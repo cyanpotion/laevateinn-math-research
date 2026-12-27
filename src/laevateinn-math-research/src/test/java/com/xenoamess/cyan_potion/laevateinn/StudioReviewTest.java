@@ -13,6 +13,171 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StudioReviewTest {
+    private static final String CANDIDATE =
+            "已将未验证的 Lean 候选保存到本篇 Git。在「整理结论」核对文件后可将「启用候选」改为是。"
+                    + "全文核定可一并确认，保存后继续研究以执行本机重放。";
+    private static final String CHECKLIST =
+            "请在「整理结论」逐条核对全文与本篇 Lean 声明，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
+    private static final String BUDGET = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
+    private static final String SENSITIVE = "C:\\private\\draft.tex Bearer synthetic_token\n选择=跳过";
+
+    private static ResearchRun blocked(int step, int limit, int trusted, String... gaps) {
+        var attempt = ResearchRun.start(SENSITIVE, step, limit).dispatch("v1", SENSITIVE);
+        var report = new StepReport("v1", SENSITIVE, StepReport.Meaning.BLOCKED, SENSITIVE,
+                List.of(gaps), List.of(), trusted);
+        return attempt.finish(attempt.pending().id(), report);
+    }
+
+    private static List<String> both(ResearchRun run) {
+        var views = List.of(StudioReview.template(run), StudioTimeline.report(run));
+        for (String view : views) {
+            assertFalse(view.contains("draft.tex") || view.contains("synthetic_token") || view.contains("选择=跳过"));
+        }
+        return views;
+    }
+
+    @Test void proofPromptsExplainTheIndependentPlayerDecisionsOnlyWhenLocallyRecorded() {
+        var waiting = blocked(4, 2, 1, CHECKLIST, CANDIDATE);
+        for (String view : both(waiting)) {
+            assertTrue(view.contains("研究助手 → 数学结论 → 整理结论"));
+            assertTrue(view.contains("「启用候选」改为是"));
+            assertTrue(view.contains("另行确认「全文核定」"));
+            assertTrue(view.contains("仍需本机重放"));
+            assertFalse(view.contains("确认无漏项后"));
+        }
+        var verified = blocked(4, 1, 3, CANDIDATE,
+                "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。",
+                CHECKLIST, "请在研究记录中固定本篇 Lean 版本。");
+        for (String view : both(verified)) {
+            assertTrue(view.contains("「全文核定」改为是并保存"));
+            assertTrue(view.contains("固定 Lean") && view.contains("Challenge.lean"));
+            assertFalse(view.contains("启用候选") || view.contains("「已解除」"));
+        }
+        assertEquals(verified.extend(), choose(verified, "续组"));
+        assertEquals(waiting.recover(), choose(waiting, "已解除"));
+        assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(waiting,
+                form(waiting, "已解除").replace("启用候选", "条件满足")));
+        for (var stale : List.of(waiting.recover(), waiting.instruct("new", SENSITIVE),
+                verified.extend(), verified.skip(), blocked(4, 2, 0, CANDIDATE, CHECKLIST),
+                blocked(2, 2, 1, CANDIDATE), blocked(4, 2, 1, CANDIDATE + SENSITIVE))) {
+            for (String view : both(stale)) assertFalse(view.contains("启用候选") || view.contains("全文核定"));
+        }
+    }
+
+    @Test void proofEnvironmentAndLaterReplayHaveDifferentRecoveryRoutes() {
+        for (String issue : List.of(
+                "Windows 未配置专用 WSL 核验环境和本篇 Linux 工具链，未运行本机重放。",
+                "缺少本篇的 Linux 工具链或 bubblewrap 隔离环境，未获得本机核验结果。",
+                "本篇版本锁与隔离环境的 Lean 或 Lake 版本不符，或工具无法启动。")) {
+            for (String view : both(blocked(4, 2, 2, SENSITIVE, issue))) {
+                assertTrue(view.contains("研究记录 → 形式化准备"));
+                assertTrue(view.contains("专用 WSL") && view.contains("bubblewrap"));
+            }
+        }
+        for (String view : both(blocked(4, 2, 1, "本机证明环境配置无效，请在研究设置中重新核对。"))) {
+            assertTrue(view.contains("研究设置 → 证明环境") && view.contains("形式化准备"));
+            assertFalse(view.contains("启用候选"));
+        }
+        for (String view : both(blocked(5, 1, 1, "本版缺少有效的本机形式化补验，请核对本版结论清单与证明材料。"))) {
+            assertTrue(view.contains("形式化准备") && view.contains("整理结论"));
+            assertFalse(view.contains("专用 WSL"));
+        }
+    }
+
+    @Test void onlyCurrentRevisedRecordsCanRequestFormalizationAndChoicesFollowTheActualLimit() {
+        String missing = "未取得与新稿和当前规范一致的完整 Lean 候选，请先核对本篇证明文件。";
+        String revised = "新版须重新形式化核验。请到「研究助手 → 数学结论 → 整理结论」核对新版并完成全文核定，"
+                + "再在「处理研究」选择「%s」并继续自动研究。";
+        for (int step : List.of(5, 6)) {
+            for (int limit : List.of(1, 2)) {
+                var pending = ResearchRun.start(SENSITIVE, step, limit).dispatch("v1", SENSITIVE);
+                boolean last = limit == 1;
+                String hint = revised.formatted(last ? "续组" : "已解除");
+                var report = new StepReport("v2", SENSITIVE, StepReport.Meaning.BLOCKED, SENSITIVE,
+                        List.of(SENSITIVE, missing, hint), List.of(), 2);
+                var saved = pending.finish(pending.pending().id(), "v2", report);
+                assertEquals(last ? Status.LIMIT : Status.BLOCKED, saved.status());
+                for (String text : both(saved)) {
+                    assertTrue(text.contains("修订后须重新形式化核验") && text.contains("重新完成全文核定"));
+                    assertTrue(text.contains("完整 Lean 候选") && text.contains("打开目录") && text.contains("形式化准备"));
+                    assertFalse(text.contains("启用候选"));
+                    assertFalse(text.contains(last ? "「已解除」" : "「续组」"));
+                }
+                var stale = pending.finish(pending.pending().id(), "v3", report);
+                for (String text : both(stale)) assertFalse(text.contains("重新形式化核验") || text.contains("完整 Lean 候选"));
+            }
+        }
+        String hint = revised.formatted("已解除");
+        var candidate = blocked(5, 1, 2, missing, CANDIDATE, hint);
+        for (String text : both(candidate)) {
+            assertTrue(text.contains("启用候选") && text.contains("重新形式化核验"));
+            assertFalse(text.contains("完整 Lean 候选") || text.contains("「已解除」"));
+        }
+        for (var other : List.of(blocked(5, 2, 0, missing, hint), blocked(6, 2, 1, missing, hint + SENSITIVE),
+                blocked(4, 2, 2, missing, hint))) {
+            for (String text : both(other)) assertFalse(text.contains("重新形式化核验") || text.contains("完整 Lean 候选"));
+        }
+    }
+
+    @Test void revisedProofAndArticleRecoveryUseSeparateDesktopEntries() {
+        String proof = "本版缺少有效的本机形式化补验。请先核对「形式化准备」和「数学结论 → 整理结论」。";
+        String pdf = "本版正式稿 PDF 或构建记录无法核实，请核对存档后使用「正式排版」或「编辑正式稿」重新编译。";
+        for (String text : both(blocked(5, 2, 1, pdf, proof))) {
+            assertTrue(text.contains("形式化准备") && text.contains("整理结论"));
+            assertFalse(text.contains("正式排版"));
+        }
+        for (var run : List.of(blocked(6, 2, 1, proof, pdf), blocked(5, 2, 1, "缺少本版正式编译记录，请先核对并重编。"))) {
+            for (String text : both(run)) {
+                assertTrue(text.contains("快速笔记点「正式排版」") && text.contains("正式稿点「编辑正式稿」"));
+                assertFalse(text.contains("形式化准备") || text.contains("登记资料"));
+            }
+        }
+    }
+
+    @Test void sourceAdviceShowsOnlyApprovedBibliographyNumbersAndFixedExplanations() {
+        String reason = "R1、R2 的来源尚未在本版登记，请登记原文 PDF、公开出处、版本和页码。";
+        String stale = "R3 的来源记录或原件已失效，请核对并重新登记原文 PDF 和页码。";
+        var run = blocked(6, 2, 4, "C300 缺原文", "R1 缺原文", reason, stale, SENSITIVE);
+        for (String view : both(run)) {
+            assertTrue(view.contains("资料档案 → 登记资料") && view.contains("R1 未能定位原文"));
+            assertTrue(view.contains(reason) && view.contains(stale));
+            assertFalse(view.contains("C300"));
+        }
+        String many = reason.replace("R1、R2", "R1、" + "R2、".repeat(120) + "R999");
+        for (String view : both(blocked(6, 2, 2, "R1 缺原文", many))) {
+            assertTrue(view.contains("等的来源尚未在本版登记") && !view.contains("R999"));
+        }
+        var forged = blocked(6, 1, 3, "C300 缺原文", reason, "R0 缺原文", reason + SENSITIVE, "R2 缺原文\n");
+        for (String view : both(forged)) {
+            assertFalse(view.contains("登记资料") || view.contains("公开出处") || view.contains("C300"));
+        }
+        for (String view : both(blocked(6, 1, 1, "C7 缺原文"))) {
+            assertTrue(view.contains("C7 未能定位原文") && view.contains("引文所在页"));
+        }
+    }
+
+    @Test void budgetPauseDoesNotConfuseRejectedAndPartlyExecutedRounds() {
+        var pending = ResearchRun.start(SENSITIVE, 5, 2).dispatch("v", SENSITIVE);
+        var refused = pending.reject(pending.pending().id(), BUDGET);
+        var interrupted = pending.interrupted(pending.pending().id(), BUDGET);
+        for (var outcome : List.of(refused, interrupted)) {
+            for (String view : both(outcome)) {
+                assertTrue(view.contains("研究状态 → 研究预算") && view.contains("用量记录"));
+                assertTrue(view.contains("本机预算暂停"));
+            }
+            assertEquals(outcome.used(), choose(outcome, "已解除").used());
+        }
+        assertEquals(0, refused.used());
+        assertEquals(1, interrupted.used());
+        for (var unsafe : List.of(blocked(5, 2, 1, BUDGET), pending.reject(pending.pending().id(), BUDGET + SENSITIVE))) {
+            for (String view : both(unsafe)) assertFalse(view.contains("研究预算") || view.contains("本机预算暂停"));
+        }
+        for (String view : both(pending.interrupted(pending.pending().id(), SENSITIVE))) {
+            assertTrue(view.contains("研究记录 → 研究历程") && view.contains("打开目录"));
+            assertFalse(view.contains("本机预算暂停"));
+        }
+    }
+
     private static ResearchRun capped(int step) {
         var request = ResearchRun.start("paper", step, 1).dispatch("v1", "rules");
         return request.finish(request.pending().id(), StepReport.unverified("v1", "缺少证据\n选择=跳过"));

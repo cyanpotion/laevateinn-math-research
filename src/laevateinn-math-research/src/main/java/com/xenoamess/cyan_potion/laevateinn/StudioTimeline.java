@@ -41,6 +41,9 @@ final class StudioTimeline {
             case STOPPED -> text.append("已停止，已保留进度和本组计数。\n");
             case NONE -> { }
         }
+        if (run.hold() != ResearchRun.Hold.NONE) {
+            text.append("先在最新版「研究记录」点「恢复研究」，再处理待办。\n");
+        }
         text.append(status(run)).append("\n第 ").append(run.group()).append(" 组  ·  已用 ")
                 .append(run.used()).append(" / ").append(run.limit()).append(" 次");
         if (run.pending() != null) text.append("  ·  另预留 1 次");
@@ -54,12 +57,13 @@ final class StudioTimeline {
         String skipped = skippedSteps.stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
         text.append("\n本地指令 ").append(instructions).append(" 条  ·  本目标人工跳过")
                 .append(skipped.isEmpty() ? "  无" : "第 " + skipped + " 步，仍未核实");
+        for (String hint : StudioReview.guidance(run)) text.append("\n· ").append(hint);
         if (run.phase() == ResearchRun.Status.SHELVED) appendShelfChecks(text, run);
         var target = currentTarget(run.history());
         if (!skipped.isEmpty()) appendSkipped(text, target);
         if (!run.gaps().isEmpty() && !skippedSteps.contains(run.step())) {
             text.append("\n\n本步缺口与待核记录  ·  ").append(run.gaps().size()).append(" 项");
-            appendGaps(text, run.gaps(), GAPS);
+            appendGaps(text, run.gaps(), target);
         }
 
         int size = run.history().size();
@@ -114,14 +118,15 @@ final class StudioTimeline {
         return switch (run.phase()) {
             case READY -> run.hold() == ResearchRun.Hold.NONE ? "就绪，等待派发。" : "本步尚未结束。";
             case PENDING -> "已预留请求，正在等待回执。";
-            case UNKNOWN -> "尚未确认请求是否受理。请先核对回执，不自动重发。";
-            case BLOCKED -> "遇到阻碍，需先核对并解除阻碍才能继续。";
+            case UNKNOWN -> "尚未确认请求是否受理。确认后台处理已停止后，到「研究记录 → 核对请求」处理，不自动重发。";
+            case BLOCKED -> "遇到阻碍。核对并解决后到「研究记录 → 处理研究」选择「已解除」。"
+                    + (run.used() == run.limit() ? "本组已用完，解除后还须决定续组、停下或跳过。" : "");
             case PAUSED -> "本步结果已通过，恢复后才推进。";
             case STOPPED -> "本步已停止。";
             case LIMIT -> "本组已达上限，本步未通过。"
                     + (run.hold() == ResearchRun.Hold.NONE ? "请选择" : "恢复后可选择")
-                    + "继续一组、停止或跳过本步。";
-            case COLLISION -> "遇到撞题，请决定寻找衍生问题，或结束本篇并退回思维池。";
+                    + "继续一组、停止或跳过本步。请到「研究记录 → 处理研究」决定。";
+            case COLLISION -> "遇到撞题。到「研究记录 → 处理研究」决定寻找衍生问题，或保留文件并结束本篇。";
             case SHELVED -> "流程已结束，论文已上架。结论和引用仍以核验记录为准。";
             case POOL -> "本批已结束，仅保留核实的题卡。";
             case FAILED -> "本篇研究已终止，未上架。";
@@ -167,12 +172,13 @@ final class StudioTimeline {
     // A skip's unresolved items are cleared from the live checkpoint when the next step starts.
     // Keep a short, local-only summary even after that decision leaves the recent-event window.
     private static void appendSkipped(StringBuilder text, List<ResearchRun.Event> history) {
-        for (var event : history) {
+        for (int i = 0; i < history.size(); i++) {
+            var event = history.get(i);
             if (event.action() != ResearchRun.Action.SKIP || event.step() < 0 || event.step() >= STEPS.length) continue;
             text.append("\n· 第 ").append(event.step()).append(" 步  ").append(STEPS[event.step()])
                     .append("  ·  第 ").append(event.group()).append(" 组已达上限，仍有 ")
                     .append(event.gaps().size()).append(" 项待核");
-            appendGaps(text, event.gaps(), GAPS);
+            appendGaps(text, event.gaps(), history.subList(0, i));
         }
     }
 
@@ -194,8 +200,8 @@ final class StudioTimeline {
         return switch (event.action()) {
             case DISPATCH -> dispatchLabel(history, index);
             case UNKNOWN -> "受理情况待核对";
-            case REJECT -> "未受理，已释放预留";
-            case INTERRUPT -> "受理后中断，未取得结果";
+            case REJECT -> "未受理，已释放预留" + StudioReview.transportReason(history, index);
+            case INTERRUPT -> "受理后中断，未取得结果" + StudioReview.transportReason(history, index);
             case INSTRUCT -> "记录第 " + instruction + " 条本地指令";
             case QUARANTINE -> "版本或指令已变，隔离旧提案";
             case RETRY -> retryLabel(event) + "，仍有 " + event.gaps().size() + " 项待核";
@@ -209,7 +215,7 @@ final class StudioTimeline {
             case SKIP -> "本组已达上限，人工跳过，保留 " + event.gaps().size() + " 项缺口";
             case COLLISION -> "撞题，等候决定";
             case DERIVE -> "撞题后改找衍生问题，重新开题，原目标的跳过记录不沿用";
-            case ABANDON -> "撞题后结束本篇，退回思维池";
+            case ABANDON -> "撞题后结束本篇，保留稿件和证据，未上架";
         };
     }
 
@@ -224,13 +230,29 @@ final class StudioTimeline {
         };
     }
 
-    private static void appendGaps(StringBuilder text, List<String> gaps, int limit) {
+    // A model may quote exact local check labels. Count its gaps, but only label the
+    // verifier's own suffix, including when a skip has moved it into the history.
+    private static List<String> checks(List<String> gaps, List<ResearchRun.Event> history) {
+        for (var event : history.reversed()) {
+            if (!event.gaps().equals(gaps)) break;
+            switch (event.action()) {
+                case RETRY, BLOCK -> {
+                    return event.report() == null ? List.of() : StudioReview.localChecks(event);
+                }
+                case PAUSE, STOP, RESUME, EXTEND, RECOVER, DISPATCH, UNKNOWN, INSTRUCT -> { }
+                default -> { return List.of(); }
+            }
+        }
+        return List.of();
+    }
+
+    private static void appendGaps(StringBuilder text, List<String> gaps, List<ResearchRun.Event> history) {
         int shown = 0;
-        for (String gap : gaps) {
+        for (String gap : checks(gaps, history)) {
             String label = GAP_LABELS.get(gap);
             if (label != null) {
                 text.append("\n    · ").append(label);
-                if (++shown == limit) break;
+                if (++shown == GAPS) break;
             }
         }
         if (shown < gaps.size()) text.append("\n    另有 ").append(gaps.size() - shown).append(" 项，详情未在此展开。");

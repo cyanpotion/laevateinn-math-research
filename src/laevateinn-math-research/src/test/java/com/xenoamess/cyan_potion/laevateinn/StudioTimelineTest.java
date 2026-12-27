@@ -13,6 +13,51 @@ class StudioTimelineTest {
     private static final String PRIVATE = "Bearer not-for-the-screen";
 
     @Test
+    void neverDisplayModelSuppliedLocalCheckLabelsEvenAfterSkipping() {
+        var pending = ResearchRun.start(PRIVATE, 4, 1).dispatch("v1", PRIVATE);
+        var report = new StepReport("v1", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
+                List.of("缺少核验 · 全文结论清单", "请核对盲核会话和表格的独立性", "回执重复 · 可读 PDF", PRIVATE),
+                List.of(new StepReport.Receipt(StepReport.Check.INVENTORY, "v1", PRIVATE, PRIVATE)));
+        var capped = pending.finish(pending.pending().id(), report);
+        for (var run : List.of(capped, capped.pause(), capped.skip(), capped.stop().resume().skip())) {
+            String text = StudioTimeline.report(run);
+            assertTrue(text.contains("缺少核验 · 同版 Lean"));
+            assertFalse(text.contains("全文结论清单") || text.contains("回执重复") || text.contains("盲核会话"));
+            assertFalse(text.contains(PRIVATE));
+        }
+    }
+
+    @Test
+    void neverAttributeAnEarlierBudgetTextToAnUnrelatedInterruptedAttempt() {
+        var pending = ResearchRun.start(PRIVATE, 6, 3).dispatch("v", PRIVATE);
+        var model = new StepReport("v", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
+                List.of("本机预算不足或记录不可用，请在研究状态中核对研究预算。"), List.of());
+        var second = pending.finish(pending.pending().id(), model).dispatch("v", PRIVATE);
+        var unknown = second.uncertain(second.pending().id());
+        String waiting = StudioTimeline.report(unknown);
+        assertTrue(waiting.contains("研究记录 → 核对请求"));
+        assertFalse(waiting.contains("预算") || waiting.contains("打开目录"));
+        var settled = unknown.interrupted(second.pending().id(), PRIVATE);
+        String result = StudioTimeline.report(settled);
+        assertTrue(result.contains("受理后中断") && result.contains("打开目录"));
+        assertFalse(result.contains("预算") || result.contains(PRIVATE));
+    }
+
+
+    @Test
+    void heldLastRoundShowsTheResumeAndLimitDecisionsInOrder() {
+        var pending = ResearchRun.start(PRIVATE, 1, 1).dispatch("v", PRIVATE);
+        var paused = pending.pause().interrupted(pending.pending().id(), PRIVATE);
+        String view = StudioTimeline.report(paused);
+        assertTrue(view.contains("「恢复研究」") && view.indexOf("「恢复研究」") < view.indexOf("「已解除」"));
+        assertTrue(view.contains("解除后还须决定续组、停下或跳过"));
+        assertFalse(view.contains(PRIVATE));
+        assertFalse(StudioTimeline.report(paused.resume()).contains("「恢复研究」"));
+        String recovered = StudioTimeline.report(paused.resume().recover());
+        assertTrue(recovered.contains("本组已达上限") && !recovered.contains("「已解除」"));
+    }
+
+    @Test
     void missingAndNewRunsNeverImplyProgress() {
         assertTrue(StudioTimeline.report(null).contains("无法判断进度"));
         String text = StudioTimeline.report(ResearchRun.start(PRIVATE, 4));

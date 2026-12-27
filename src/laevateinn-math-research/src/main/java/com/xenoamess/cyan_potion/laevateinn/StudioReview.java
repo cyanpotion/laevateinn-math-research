@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -19,6 +20,7 @@ import java.util.stream.Collectors;
 /** A local decision form. The caller owns checkpoint persistence and any later dispatch. */
 final class StudioReview {
     private static final String FIELD = "选择=";
+    private static final String BUDGET = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern LOCATOR = Pattern.compile(
             "(?:(?:定理|引理|命题|公式|推论|Theorem|Lemma|Proposition|Equation|Corollary|Thm\\.) ?"
@@ -50,6 +52,7 @@ final class StudioReview {
                 text.append("解除后本组还剩 ").append(run.limit() - run.used()).append(" 次。\n");
             }
         }
+        for (String hint : guidance(run)) text.append("# ").append(hint).append('\n');
         for (var choice : choices) {
             text.append("# 「").append(choice.key).append("」 ").append(choice.detail).append('\n');
         }
@@ -129,12 +132,18 @@ final class StudioReview {
 
     // reject() and interrupted() carry earlier gaps forward. Only a newly appended,
     // recognized reason may be attributed to this particular transport attempt.
-    private static String transportReason(List<ResearchRun.Event> history, int index) {
+    private static String transportGap(List<ResearchRun.Event> history, int index) {
         if (index == 0) return "";
         var before = history.get(index - 1).gaps();
         var after = history.get(index).gaps();
         if (after.size() != before.size() + 1 || !after.subList(0, before.size()).equals(before)) return "";
-        return switch (after.getLast()) {
+        return after.getLast();
+    }
+
+    static String transportReason(List<ResearchRun.Event> history, int index) {
+        return switch (transportGap(history, index)) {
+            case BUDGET -> " · 本机预算暂停";
+            case "暂停前尚未发出请求", "停机前尚未发出请求" -> " · 尚未发出请求";
             case "授权问题" -> " · 请核对授权问题";
             case "本轮未受理，请核对账号、模型、订阅和可用额度。" -> " · 请核对模型、方案授权及可用额度";
             case "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。" ->
@@ -145,6 +154,108 @@ final class StudioReview {
             case "本地准备未完成，请核对本步要求及稿件。" -> " · 请核对本步要求和本机稿件";
             case "人工已核实请求未受理" -> " · 已人工核实";
             case "人工已核实请求已受理但结果无法恢复" -> " · 已人工核实结果无法恢复";
+            default -> "";
+        };
+    }
+
+    // Never match free-form model gaps, transport details, absolute paths or tool output by substring.
+    // Older records lack provenance for stage diagnostics. Their typed outcomes are still useful.
+    private static final String CHECKLIST = "请在「整理结论」逐条核对全文与本篇 Lean 声明，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
+    private static final String CLAIMS = "在最新版「研究记录 → 研究助手 → 数学结论 → 整理结论」";
+    private static final String REVISED = "新版须重新形式化核验。请到「研究助手 → 数学结论 → 整理结论」核对新版并完成全文核定，"
+            + "再在「处理研究」选择「";
+    private static final Pattern MISSING_SOURCE = Pattern.compile("([RC][1-9][0-9]{0,3}) 缺原文");
+
+    static List<String> guidance(ResearchRun run) {
+        if (run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT) return List.of();
+        var history = run.history();
+        for (int i = history.size() - 1; i >= 0; i--) {
+            var event = history.get(i);
+            if (event.step() != run.step() || event.group() != run.group()) break;
+            switch (event.action()) {
+                case STOP, PAUSE, RESUME -> { continue; }
+                case REJECT, INTERRUPT -> {
+                    if (run.phase() != ResearchRun.Status.BLOCKED) return List.of();
+                    if (transportGap(history, i).equals(BUDGET)) {
+                        return List.of("本机预算不足或记录不可用。到「更多功能 → 研究状态 → 研究预算」核对全室和本篇上限。",
+                                "可在「研究状态 → 用量记录」核对本机记录。预算暂停不代表订阅额度耗尽。");
+                    }
+                    if (event.action() == ResearchRun.Action.INTERRUPT) {
+                        return List.of("本轮已受理但结果不完整。先核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。");
+                    }
+                    return List.of();
+                }
+                case BLOCK, RETRY -> {
+                    if (event.report() == null || !event.gaps().equals(run.gaps())) return List.of();
+                    return event.report().localGaps().stream().map(gap -> advice(event.step(), gap))
+                            .filter(hint -> !hint.isEmpty()).distinct().limit(6).toList();
+                }
+                default -> { return List.of(); }
+            }
+        }
+        return List.of();
+    }
+
+    private static String advice(int step, String gap) {
+        if (step < 4 || step > 6) return "";
+        // Derive available choices exclusively from the saved status, even on a revised edition.
+        if (step == 5 || step == 6) {
+            switch (gap) {
+                case REVISED + "已解除」并继续自动研究。", REVISED + "续组」并继续自动研究。" -> {
+                    return "修订后须重新形式化核验。" + CLAIMS + "重新完成全文核定，保存后再回「处理研究」。";
+                }
+                case "未取得与新稿和当前规范一致的完整 Lean 候选，请先核对本篇证明文件。" -> {
+                    return "新版缺少符合当前规范的完整 Lean 候选。点「打开目录」核对本篇 lean 下的声明和证明，再看「研究记录 → 形式化准备」。";
+                }
+                case "缺少本版正式编译记录，请先核对并重编。",
+                        "本版正式稿 PDF 或构建记录无法核实，请核对存档后使用「正式排版」或「编辑正式稿」重新编译。" -> {
+                    return "正式稿 PDF 或构建记录待核实。核对存档后回研究桌，快速笔记点「正式排版」，正式稿点「编辑正式稿」重新编译。";
+                }
+            }
+        }
+        if (step == 6) {
+            if (ReferenceStage.sourceGuidance(gap)) {
+                // Only local bibliography numbers and one exact known diagnosis can reach this branch.
+                int split = gap.indexOf(' ');
+                if (split <= 32) return gap;
+                return gap.substring(0, gap.lastIndexOf('、', 32)) + "等" + gap.substring(split + 1);
+            }
+            var source = MISSING_SOURCE.matcher(gap);
+            boolean missing = source.matches();
+            if (missing || gap.equals("原文版本或页码已变化，请重新初核。")) {
+                return (missing ? source.group(1) + " 未能定位原文。" : "原文版本或页码有变。")
+                        + "在最新版「研究记录 → 研究助手 → 资料档案 → 登记资料」核对来源、PDF 版本及引文所在页。";
+            }
+        }
+        return switch (gap) {
+            case "已将未验证的 Lean 候选保存到本篇 Git。在「整理结论」核对文件后可将「启用候选」改为是。"
+                    + "全文核定可一并确认，保存后继续研究以执行本机重放。" ->
+                    "Lean 候选已保存，尚未核验。" + CLAIMS + "逐项比对声明、证明与原文。"
+                            + "确认采用后把「启用候选」改为是。另行确认「全文核定」，保存后仍需本机重放。";
+            case "无法新增或回读本版 Lean 候选。请检查本篇 Git 和已有候选，在「整理结论」核对后继续。",
+                    "本篇已有证明文件或核定记录，已保留原件。请先核对本篇 Lean 输入。" + CHECKLIST ->
+                    CLAIMS + "检查已有候选与核定记录。点「打开目录」核对本篇 Lean 文件，保留原件。";
+            case CHECKLIST, "本轮发现清单外的候选行，请对照原文复核漏项后重新核定。",
+                    "请核对本版登记清单、前提与 Challenge 中的单行 theorem 声明。已有独立登记不会自动覆盖。",
+                    "声明、核定记录、核验会话或规范已变更，请重新核定本版。", "核验期间清单或规范已变更，请重新核定。" ->
+                    CLAIMS + "逐条核对前提、证据位置和声明名，确认无漏项后将「全文核定」改为是并保存。";
+            case "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。" ->
+                    "点「打开目录」核对本篇 lean 目录中的独立声明 Challenge.lean 和证明 Solution.lean。";
+            case "请在研究记录中固定本篇 Lean 版本。", "无法确认版本锁，请在研究记录中固定本篇 Lean 版本并重新核对。" ->
+                    "到「研究记录 → 固定 Lean」核对本篇版本。版本锁不会安装工具。";
+            case "本机证明环境配置无效，请在研究设置中重新核对。" ->
+                    "到「研究设置 → 证明环境」重新核对本机配置，再回本篇「研究记录 → 形式化准备」检查。";
+            case "Windows 未配置专用 WSL 核验环境和本篇 Linux 工具链，未运行本机重放。",
+                    "缺少本篇的 Linux 工具链或 bubblewrap 隔离环境，未获得本机核验结果。",
+                    "本篇版本锁与隔离环境的 Lean 或 Lake 版本不符，或工具无法启动。",
+                    "当前 Lake 未提供可核实的隔离比较功能。" ->
+                    "本机证明工具或隔离环境未就绪。先看「研究记录 → 形式化准备」，再核对锁定的 Lean、Lake 和 Linux bubblewrap。"
+                            + "Windows 请在「研究设置 → 证明环境」核对专用 WSL。";
+            case "本机重放未完成，请核对清单、同版证明材料、锁定工具链及 Linux 隔离环境。",
+                    "本版缺少有效的本机形式化补验，请核对本版结论清单与证明材料。",
+                    "本版缺少有效的本机形式化补验。请先核对「形式化准备」和「数学结论 → 整理结论」。",
+                    "本版需补验受影响的 Lean 和本机 Comparator 证明。" ->
+                    "本版仍缺证明核验。到「研究记录 → 形式化准备」检查材料，再到「研究助手 → 数学结论 → 整理结论」复核本版清单。";
             default -> "";
         };
     }
@@ -179,7 +290,7 @@ final class StudioReview {
         return result.toString();
     }
 
-    private static List<String> localChecks(ResearchRun.Event event) {
+    static List<String> localChecks(ResearchRun.Event event) {
         var issues = event.report().unresolved();
         var gaps = event.gaps();
         if (gaps.size() < issues.size() || !gaps.subList(0, issues.size()).equals(issues)) return List.of();
@@ -269,7 +380,7 @@ final class StudioReview {
         var report = event.report();
         if (report.meaning() == StepReport.Meaning.BLOCKED) text.append("# 主任务遇到阻碍，本轮已计次。\n");
         if (!report.unresolved().isEmpty()) {
-            text.append("# 回复另列 ").append(report.unresolved().size()).append(" 项未解决事项，请核对原记录。\n");
+            text.append("# 本轮另列 ").append(report.unresolved().size()).append(" 项未解决事项，请核对原记录。\n");
         }
         // finish() appends its own checks after the report's free-form unresolved entries.
         // Never let a pasted issue masquerade as one of those local checks.
