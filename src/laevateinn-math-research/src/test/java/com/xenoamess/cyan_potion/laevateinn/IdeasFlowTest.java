@@ -32,10 +32,77 @@ final class IdeasFlowTest {
         return StudioAssistantActions.save("ideas", notebook, id, 1, game, profile(), form);
     }
 
+    private String history(Notebook notebook, String id, String form) throws IOException {
+        return StudioAssistantActions.save("ideashistory", notebook, id, 1, game, profile(), form);
+    }
+
     private static String reference(String response) {
         var match = Pattern.compile("猜想号 ([a-f0-9-]{36})").matcher(response);
         assertTrue(match.find(), response);
         return match.group(1);
+    }
+
+    @Test void previousEditionAllowsPagedSearchAndEvidenceReviewButNoEditsOrTransfers() throws IOException {
+        var notebook = new Notebook(game, profile());
+        String id = draft(notebook, "Trees");
+        String original = form(notebook, id, "猜想").replace("陈述=", "陈述=最长路径有公共边")
+                .replace("条件=", "条件=有限树").replace("动机=", "动机=考察中心边").replace("卡点=", "卡点=偶直径");
+        String ref = reference(submit(notebook, id, original));
+        String counterexample = form(notebook, id, "反例").replace("猜想号=", "猜想号=" + ref)
+                .replace("对象=", "对象=四叶星形树").replace("假设核对=", "假设核对=连通无圈")
+                .replace("违反结论=", "违反结论=只交于中心").replace("复验=", "复验=叶间距离均为二");
+        String receipt = submit(notebook, id, counterexample);
+        var match = Pattern.compile("证据号 ([a-f0-9-]{36})").matcher(receipt);
+        assertTrue(match.find(), receipt);
+        String evidence = match.group(1);
+        String review = form(notebook, id, "复核").replace("猜想号=", "猜想号=" + ref)
+                .replace("证据号=", "证据号=" + evidence).replace("决定=", "决定=采纳").replace("理由=", "理由=核实两条直径");
+        assertTrue(submit(notebook, id, review).contains("人工采纳"));
+        String experiment = form(notebook, id, "实验").replace("猜想号=", "猜想号=" + ref)
+                .replace("检查数=", "检查数=1").replace("枚举或种子=", "枚举或种子=逐一")
+                .replace("程序=", "程序=枚举器").replace("输出=", "输出=成立");
+        for (int n = 2; n <= 13; n++) {
+            assertTrue(submit(notebook, id, experiment.replace("范围=", "范围=路径图 n=" + n)).contains("手录证据已保存"));
+        }
+        for (int n = 1; n <= 6; n++) {
+            reference(submit(notebook, id, original.replace("有限树", "有限树且直径为 " + n)));
+        }
+        String transfer = form(notebook, id, "放入思维池").replace("猜想号=", "猜想号=" + ref)
+                .replace("选题标题=", "选题标题=奇直径").replace("研究问题=", "研究问题=中心边是否唯一")
+                .replace("确认转入=", "确认转入=是");
+        notebook.saveDraft(id, 1, "Updated paths", "The diameter is odd.");
+
+        var reopened = new Notebook(game, profile());
+        Path archive = profile().resolve("conjectures/book.json");
+        Path head = reopened.store().open(id).directory().resolve(".git/logs/HEAD");
+        byte[] saved = Files.readAllBytes(archive);
+        String log = Files.readString(head);
+        var cards = reopened.topics().cards();
+        assertFalse(StudioAssistantActions.report("ideas", reopened, id, 1, game, profile()).contains(ref));
+        String search = StudioAssistantActions.template("ideashistory", reopened, id, 1, game, profile());
+        assertTrue(search.contains("操作=检索") && !search.contains("复核签="), search);
+        String found = history(reopened, id, search.replace("检索页=", "检索页=2"));
+        assertTrue(found.contains("第 2 / 2 页") && found.contains(ref), found);
+        String recall = search.replace("操作=检索", "操作=回顾").replace("猜想号=", "猜想号=" + ref);
+        assertFalse(history(reopened, id, recall).contains(evidence));
+        String detail = history(reopened, id, recall.replace("回顾页=", "回顾页=2"));
+        assertTrue(detail.contains("回顾第 2 / 2 页") && detail.contains(evidence), detail);
+        assertTrue(detail.contains("四叶星形树") && detail.contains("核实两条直径"), detail);
+        assertTrue(detail.contains("考察中心边") && detail.contains("偶直径"), detail);
+
+        assertThrows(IOException.class, () -> submit(reopened, id, original));
+        assertThrows(IOException.class, () -> StudioAssistantActions.excerpt("ideas", reopened, id, 1, game, profile()));
+        assertThrows(IOException.class, () -> StudioAssistantActions.template("ideashistory", reopened, id, 2, game, profile()));
+        for (String write : new String[]{original.replace("有限树", "无限树"), counterexample,
+                review.replace("决定=采纳", "决定=重查"), transfer}) {
+            assertTrue(history(reopened, id, write).contains("历史版本仅供检索和回顾"));
+        }
+        String latest = StudioAssistantActions.template("ideas", reopened, id, 2, game, profile());
+        assertTrue(history(reopened, id, latest.replace("操作=猜想", "操作=检索")).contains("版签"));
+        assertFalse(StudioAssistantActions.report("ideas", reopened, id, 2, game, profile()).contains(ref));
+        assertArrayEquals(saved, Files.readAllBytes(archive));
+        assertEquals(log, Files.readString(head));
+        assertEquals(cards, reopened.topics().cards());
     }
 
     @Test void identicalDraftsKeepSeparateHypothesesAndReadOnlyRevisionSearchAfterRestart() throws IOException {

@@ -83,10 +83,11 @@ final class StudioAssistantsTest {
         }
     }
 
-    @Test void earlierEditionsOfferReportsOnlyAndBusyStateHasNoHitTargets() throws IOException {
+    @Test void earlierEditionsOfferReadOnlyIdeaSearchAndBusyStateHasNoHitTargets() throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             var canvas = new StudioCanvas();
             s.paper = paper();
+            s.kind = Notebook.Kind.NOTES;
             for (int page = 0; page < PAGES.size(); page++) {
                 s.progress = "";
                 s.edition = 1;
@@ -144,6 +145,12 @@ final class StudioAssistantsTest {
                 assertNotNull(form, key);
                 assertEquals(report.y(), form.y());
                 assertTrue(report.x() < form.x());
+            } else if (!editable && key.equals("ideas") && s.kind == Notebook.Kind.NOTES) {
+                expected.add("edit_ideashistory");
+                var history = canvas.find("edit_ideashistory");
+                assertNotNull(history);
+                assertEquals(report.y(), history.y());
+                assertTrue(report.x() < history.x());
             }
         }
         if (page > 0) expected.add("help_prev");

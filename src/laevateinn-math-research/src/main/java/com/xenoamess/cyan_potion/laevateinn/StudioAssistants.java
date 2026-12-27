@@ -37,9 +37,9 @@ final class StudioAssistants {
     // Rendering only consults the open session. Each desk rechecks the archived files when used.
     private static String restriction(ResearchSession s, String key) {
         if (!s.progress.isEmpty()) return "请稍候";
-        if (s.edition != s.paper.versions().size()) return "历史版只读";
+        if (s.edition != s.paper.versions().size() && !key.equals("ideas")) return "历史版只读";
         boolean imported = s.kind == Notebook.Kind.IMPORTED;
-        boolean missingPdf = s.paper.versions().getLast().pdf().isEmpty();
+        boolean missingPdf = s.paper.versions().get(s.edition - 1).pdf().isEmpty();
         return switch (key) {
             case "claims", "leandesk" -> s.kind == Notebook.Kind.NOTES ? null : "需研究笔记";
             case "texdesk" -> s.kind == Notebook.Kind.NOTES && s.run != null ? null : "需可编辑原稿";
@@ -81,6 +81,11 @@ final class StudioAssistants {
             if (ready) c.button("helper_" + item.key(), item.name(), 82, y, 184, 49, false, false);
             else c.text(item.name(), 83, y + 32, 20, MUTED);
             String reason = restriction(s, item.key());
+            if (!latest && item.key().equals("ideas") && reason == null) {
+                c.lines("查找本版猜想，回看证据和复核理由。", 294, y + 31, 368, 18, 1, INK);
+                c.button("edit_" + StudioAssistantActions.IDEA_HISTORY, "检索与回顾", 677, y, 156, 49, false, true);
+                continue;
+            }
             if (item.key().equals("auditdesk") && reason == null && s.edition > 1 && s.editor != null) {
                 c.lines("当前审稿  第 " + s.edition + " 版\n重评对象  第 " + (s.edition - 1) + " 版",
                         294, y + 17, 216, 17, 2, INK);

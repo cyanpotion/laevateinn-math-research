@@ -24,6 +24,19 @@ public final class IdeaDesk {
     private static final String UNAVAILABLE = "暂时读不到所选版本或猜想簿，请核对本机存档后再试。";
     private static final int PAGE_SIZE = 6;
     private static final int EVIDENCE_PAGE_SIZE = 12;
+    private static final String HISTORY_FORM = """
+            # 第 %d 版猜想簿只供查阅。保留版签，每次只填一种操作。
+            版签=%s
+            操作=检索
+            # 检索时各项可留空。填写猜想号可查原条目及直接修订版。
+            猜想号=
+            关键词=
+            # 可选无证据、待复核、已否决、有限实验、纸面证明、反例或前作。
+            状态筛选=
+            检索页=
+            # 操作改为回顾时，只填猜想号和可选的回顾页，查看证据与复核理由。
+            回顾页=
+            """;
     private static final String FORM = """
             # 本次只填一组。每项一行，保留版签。
             版签=%s
@@ -187,16 +200,33 @@ public final class IdeaDesk {
         }
     }
 
+    public static String historyTemplate(Notebook notebook, String paperId, int edition, Path profile) throws IOException {
+        var desk = new IdeaDesk(notebook, paperId, edition, profile);
+        return HISTORY_FORM.formatted(edition, desk.ticket);
+    }
+
+    public static String historyQuery(Notebook notebook, String paperId, int edition, Path profile, String form)
+            throws IOException {
+        return submit(notebook, paperId, edition, profile, form, true);
+    }
+
     /** Record one human observation or review. Never alter a manuscript or request model work. */
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile, String form)
             throws IOException {
+        return submit(notebook, paperId, edition, profile, form, false);
+    }
+
+    private static String submit(Notebook notebook, String paperId, int edition, Path profile, String form,
+                                 boolean readOnly) throws IOException {
         if (paperId == null || paperId.isBlank() || edition < 1) return MISSING;
         try {
             var desk = new IdeaDesk(notebook, paperId, edition, profile);
             var request = IdeaForm.parse(form, desk.ticket);
-            if (!request.get("操作").equals("回顾") && !request.get("操作").equals("检索")
-                    && notebook.store().open(paperId).versions().size() != edition) {
-                return "历史版本仅供回顾，请切换到最新版后再记录。";
+            if (request.get("操作").equals("回顾") || request.get("操作").equals("检索")) {
+                return desk.query(request);
+            }
+            if (readOnly || notebook.store().open(paperId).versions().size() != edition) {
+                return "历史版本仅供检索和回顾，请切换到最新版后再记录。";
             }
             if (request.get("操作").equals("复核")) {
                 return IdeaReviews.locked(profile, () -> desk.apply(request, notebook.topics()));
@@ -235,7 +265,7 @@ public final class IdeaDesk {
         var out = new StringBuilder("猜想簿  ·  第 " + source.edition() + " 版  ·  " + entries.size() + " 条\n");
         if (entries.isEmpty()) return out + "先写一句能判断真假的陈述，列出适用条件。记录只留在本机。";
         out.append("仅列本版手录。有限实验不能证明一般结论。填猜想号可回顾更多记录。\n");
-        if (entries.size() > PAGE_SIZE) out.append("先列最近六条。把记录表单的操作改为检索，可按关键词查找或翻页。\n");
+        if (entries.size() > PAGE_SIZE) out.append("先列最近六条。用右侧表单的检索操作可按关键词查找或翻页。\n");
         for (Page entry : entries.stream().limit(PAGE_SIZE).toList()) out.append(describe(entry, 0));
         return out.toString();
     }
@@ -413,16 +443,27 @@ public final class IdeaDesk {
                 + "\n在本版猜想簿按来源检索可找回原猜想。";
     }
 
+    private static Page selectedPage(List<Page> entries, IdeaForm form) throws IdeaForm.Invalid {
+        String ref = form.get("猜想号");
+        if (ref.isEmpty()) return null;
+        var matches = entries.stream().filter(p -> matches(p.id(), ref)).toList();
+        if (matches.size() != 1) throw new IdeaForm.Invalid("请核对本版唯一的猜想号。前八位重复时，请检索并填写完整编号。");
+        return matches.getFirst();
+    }
+
+    private String query(IdeaForm form) throws IOException {
+        var entries = pages();
+        Page page = selectedPage(entries, form);
+        if (form.get("操作").equals("检索")) return search(entries, page, form);
+        if (page == null) return "请先填写本版猜想号。";
+        int section = form.get("回顾页").isEmpty() ? 1 : Integer.parseInt(form.get("回顾页"));
+        return "本版回顾  ·  有限实验不能证明一般结论。\n" + describe(page, section);
+    }
+
     private String apply(IdeaForm form, TopicPool topics) throws IOException {
         String operation = form.get("操作");
         var entries = pages();
-        Page page = null;
-        if (!form.get("猜想号").isEmpty()) {
-            var matches = entries.stream().filter(p -> matches(p.id(), form.get("猜想号"))).toList();
-            if (matches.size() != 1) return "请核对本版唯一的猜想号。前八位重复时，请检索并填写完整编号。";
-            page = matches.getFirst();
-        }
-        if (operation.equals("检索")) return search(entries, page, form);
+        Page page = selectedPage(entries, form);
         if (operation.equals("猜想")) {
             String precise = form.get("陈述");
             var statement = new Statement(precise, precise, form.get("条件"), "玩家", "数学",
@@ -447,10 +488,6 @@ public final class IdeaDesk {
         }
         if (page == null) return "请先填写本版猜想号。";
         if (operation.equals("放入思维池")) return transfer(page, form, topics);
-        if (operation.equals("回顾")) {
-            int section = form.get("回顾页").isEmpty() ? 1 : Integer.parseInt(form.get("回顾页"));
-            return "本版回顾  ·  有限实验不能证明一般结论。\n" + describe(page, section);
-        }
         Change change;
         if (operation.equals("证明")) {
             change = new PaperProof(source, form.get("证明正文"), form.get("假设核对"), form.get("依赖核对"));

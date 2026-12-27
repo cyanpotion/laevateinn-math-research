@@ -31,6 +31,7 @@ import static java.util.Map.entry;
 final class StudioAssistantActions {
     // A local form attached to the review desk, with no independent report or excerpt action.
     static final String PREVIOUS_REVIEW = "auditprevious";
+    static final String IDEA_HISTORY = "ideashistory";
 
     @FunctionalInterface
     private interface Read {
@@ -45,7 +46,7 @@ final class StudioAssistantActions {
 
     private record Desk(String title, Read report, Read excerpt, Read template, Write save) { }
 
-    private enum Access { REPORT, EXCERPT, EDIT }
+    private enum Access { REPORT, EXCERPT, EDIT, IDEA_HISTORY }
 
     // Reject a suspicious excerpt as a whole. Editing fragments can change a mathematical assertion.
     private static final Pattern SENSITIVE = Pattern.compile(
@@ -135,6 +136,10 @@ final class StudioAssistantActions {
 
     static String template(String key, Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
+        if (IDEA_HISTORY.equals(key)) {
+            select("ideas", notebook, paperId, edition, Access.IDEA_HISTORY);
+            return IdeaDesk.historyTemplate(notebook, paperId, edition, profile);
+        }
         boolean previous = PREVIOUS_REVIEW.equals(key);
         Desk desk = select(previous ? "auditdesk" : key, notebook, paperId, edition, Access.EDIT);
         if (previous) return ReviewDesk.previousTemplate(notebook, paperId, edition, gameHome, profile);
@@ -143,6 +148,10 @@ final class StudioAssistantActions {
 
     static String save(String key, Notebook notebook, String paperId, int edition, Path gameHome, Path profile,
                        String form) throws IOException {
+        if (IDEA_HISTORY.equals(key)) {
+            select("ideas", notebook, paperId, edition, Access.IDEA_HISTORY);
+            return IdeaDesk.historyQuery(notebook, paperId, edition, profile, form);
+        }
         boolean previous = PREVIOUS_REVIEW.equals(key);
         Desk desk = select(previous ? "auditdesk" : key, notebook, paperId, edition, Access.EDIT);
         if (previous) return ReviewDesk.savePrevious(notebook, paperId, edition, gameHome, profile, form);
@@ -158,7 +167,9 @@ final class StudioAssistantActions {
         if (edition < 1 || edition > versions.size() || versions.get(edition - 1).number() != edition) {
             throw new IOException("请先选择本篇已保存的稿件版本。");
         }
-        if (access != Access.REPORT && edition != versions.size()) {
+        if (access == Access.IDEA_HISTORY) {
+            if (!key.equals("ideas") || edition == versions.size()) throw new IOException("请选择猜想簿的历史版本。");
+        } else if (access != Access.REPORT && edition != versions.size()) {
             throw new IOException("历史版本仅供查阅，请打开最新稿件。");
         }
         if (access == Access.EDIT && notebook.kind(paperId) == Notebook.Kind.IMPORTED) {
