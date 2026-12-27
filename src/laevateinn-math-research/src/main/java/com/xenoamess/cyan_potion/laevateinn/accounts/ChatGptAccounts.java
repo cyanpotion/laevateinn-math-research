@@ -165,8 +165,11 @@ public final class ChatGptAccounts {
         Slot slot = slots.get(owner);
         if (slot == null || !owner.equals(selected) || identity == null || !identity.planEnabled()
                 || slot.identity().orElse(null) != identity || windows == null) return;
-        if (slot.observedLogin == identity && slot.windows != null
-                && !windows.observedAt().isAfter(slot.windows.observedAt())) return;
+        if (slot.observedLogin == identity && slot.windows != null) {
+            // After a clock correction a sample in the future is unusable and must not block a fresh one.
+            Instant previous = slot.windows.observedAt();
+            if (!windows.observedAt().isAfter(previous) && !previous.isAfter(Instant.now())) return;
+        }
         slot.observedLogin = identity;
         slot.windows = windows;
     }

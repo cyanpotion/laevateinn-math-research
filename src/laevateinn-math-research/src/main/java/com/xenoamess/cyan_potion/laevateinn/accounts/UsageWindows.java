@@ -44,7 +44,8 @@ public final class UsageWindows {
     public static Optional<UsageWindows> fromHeaders(HttpHeaders headers, Instant now) {
         return read(now, "OpenAI 响应头", (name, field) -> {
             var values = headers.allValues("x-codex-" + name + "-" + field);
-            return values.isEmpty() ? "" : values.size() == 1 ? values.getFirst().strip() : "invalid";
+            if (values.isEmpty()) return "";
+            return values.size() == 1 && !values.getFirst().isBlank() ? values.getFirst().strip() : "invalid";
         });
     }
 

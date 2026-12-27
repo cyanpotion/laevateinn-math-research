@@ -75,7 +75,7 @@ class UsageWindowsTest {
         for (var minutes : List.of("0", "-30", "60.5", "9999999999999999")) {
             assertTrue(read(Map.of(USED, List.of("42"), MINUTES, List.of(minutes))).isEmpty(), minutes);
         }
-        for (var reset : List.of("0", "invalid", "9999999999999999", Long.toString(NOW.getEpochSecond()))) {
+        for (var reset : List.of("", " ", "0", "invalid", "9999999999999999", Long.toString(NOW.getEpochSecond()))) {
             assertTrue(read(Map.of(USED, List.of("42"), MINUTES, List.of("30"),
                     RESET, List.of(reset))).isEmpty(), reset);
         }

@@ -135,7 +135,7 @@ final class AccountStore {
         if (PRIVATE_ALIAS.matcher(visible.replaceAll("\\p{Cf}", "")).find()) {
             throw new IllegalArgumentException("账号别名请勿填写邮箱、密码或令牌。");
         }
-        if (visible.isEmpty() || visible.codePoints().anyMatch(c -> Character.isISOControl(c)
+        if (visible.isEmpty() || alias.codePoints().anyMatch(c -> Character.isISOControl(c)
                 || Character.getType(c) == Character.FORMAT || c == '\u2028' || c == '\u2029')
                 || entries.stream().anyMatch(e -> !e.id().equals(except)
                         && displayName(e.alias()).equalsIgnoreCase(visible))) {

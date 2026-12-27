@@ -66,6 +66,19 @@ class AccountDisplayTest {
         assertTrue(reopened.stream().allMatch(row -> row.windows().isEmpty()));
     }
 
+    @Test void aClockCorrectionCannotPreventNewReadingsOrAllowOlderRepliesToReplaceThem() throws Exception {
+        var accounts = SyntheticAccounts.open(home);
+        var owner = accounts.add("A");
+        var login = accounts.login(owner);
+        accounts.select(owner);
+        var now = Instant.now();
+        accounts.observeWindows(owner, login, reading(now.plusSeconds(3600), "25"));
+        var fresh = reading(now, "75");
+        accounts.observeWindows(owner, login, fresh);
+        accounts.observeWindows(owner, login, reading(now.minusSeconds(2), "90"));
+        assertSame(fresh, accounts.profiles().getFirst().windows().orElseThrow());
+    }
+
     private static UsageWindows reading(Instant time, String used) {
         return UsageWindows.fromHeaders(HttpHeaders.of(Map.of(
                 "x-codex-primary-used-percent", List.of(used),
