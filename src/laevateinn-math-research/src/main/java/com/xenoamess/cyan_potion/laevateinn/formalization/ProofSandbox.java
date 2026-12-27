@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -21,6 +22,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class ProofSandbox {
     private static final int OUTPUT_LIMIT = 512 * 1024;
     private static final String MISSING = "缺少本篇的 Linux 工具链或 bubblewrap 隔离环境，未获得本机核验结果。";
+    private static final Set<List<String>> COMMANDS = Set.of(
+            List.of("lean", "--version"), List.of("lean", "Audit.lean"), List.of("lake", "--version"),
+            List.of("lake", "help", "comparator"), List.of("lake", "check"), List.of("lake", "check", "--json"),
+            List.of("lake", "comparator"), List.of("lake", "comparator", "--json"));
     // The command is fixed. The only manuscript input consists of six base64 records on stdin.
     private static final String LOAD = "umask 077; "
             + "for f in lakefile.toml lake-manifest.json Challenge.lean Solution.lean comparator.json Audit.lean; "
@@ -38,30 +43,39 @@ final class ProofSandbox {
     }
 
     static ProofSandbox open(Path root, String lock) throws IOException {
-        var argv = new ArrayList<String>();
-        String tools;
+        return open(root, lock, null);
+    }
+
+    static ProofSandbox open(Path root, String lock, Path profile) throws IOException {
         if (java.io.File.separatorChar == '\\') {
             // Opt in to one trusted Linux installation. Never start the player's default WSL environment.
-            String distribution = System.getProperty("laevateinn.proof.wsl", "");
-            tools = System.getProperty("laevateinn.proof.toolchain", "");
-            require(distribution.matches("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
-                    && tools.matches("/(?:opt|usr/local)/(?:[a-zA-Z0-9_+][-a-zA-Z0-9._+]*/)*[a-zA-Z0-9_+][-a-zA-Z0-9._+]*"),
-                    "Windows 未配置专用 WSL 核验环境和本篇 Linux 工具链，未运行本机重放。");
+            var selected = ProofEnvironment.resolve(profile, root);
             Path wsl = Path.of(System.getenv().getOrDefault("SystemRoot", ""), "System32", "wsl.exe");
-            require(wsl.isAbsolute() && Files.isRegularFile(wsl), MISSING);
-            argv.addAll(List.of(wsl.toString(), "--distribution", distribution, "--cd", "/", "--exec"));
-        } else {
-            require("Linux".equals(System.getProperty("os.name")) && Files.isExecutable(Path.of("/usr/bin/bwrap")), MISSING);
-            String tag = LeanToolchains.choose(lock).version();
-            var found = LeanToolchains.installed().stream().filter(s -> s.version().equals(tag)).findFirst()
-                    .orElseThrow(() -> new IOException(MISSING));
-            Path bin = Path.of(found.localRoot());
-            require(bin.equals(bin.toRealPath()) && !bin.startsWith(root.toRealPath()) && !root.toRealPath().startsWith(bin)
-                    && bin.resolve("bin").equals(bin.resolve("bin").toRealPath())
-                    && bin.resolve("lib").equals(bin.resolve("lib").toRealPath()), MISSING);
-            tools = bin.toString();
+            require(wsl.isAbsolute() && Files.isRegularFile(wsl) && wsl.equals(wsl.toRealPath())
+                    && !wsl.startsWith(root.toRealPath()), MISSING);
+            var argv = new ArrayList<>(wslArguments(selected));
+            argv.addFirst(wsl.toString());
+            return new ProofSandbox(argv);
         }
-        argv.addAll(List.of("/usr/bin/bwrap", "--unshare-all", "--new-session", "--die-with-parent", "--clearenv",
+        require("Linux".equals(System.getProperty("os.name")) && Files.isExecutable(Path.of("/usr/bin/bwrap")), MISSING);
+        String tag = LeanToolchains.choose(lock).version();
+        var found = LeanToolchains.installed().stream().filter(s -> s.version().equals(tag)).findFirst()
+                .orElseThrow(() -> new IOException(MISSING));
+        Path bin = Path.of(found.localRoot());
+        require(bin.equals(bin.toRealPath()) && !bin.startsWith(root.toRealPath()) && !root.toRealPath().startsWith(bin)
+                && bin.resolve("bin").equals(bin.resolve("bin").toRealPath())
+                && bin.resolve("lib").equals(bin.resolve("lib").toRealPath()), MISSING);
+        return new ProofSandbox(isolated(bin.toString()));
+    }
+
+    static List<String> wslArguments(ProofEnvironment selected) {
+        var args = new ArrayList<>(List.of("--distribution", selected.distribution(), "--cd", "/", "--exec"));
+        args.addAll(isolated(selected.toolchainRoot()));
+        return List.copyOf(args);
+    }
+
+    private static List<String> isolated(String tools) {
+        return List.of("/usr/bin/bwrap", "--unshare-all", "--new-session", "--die-with-parent", "--clearenv",
                 "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
                 // Debian's /usr/bin/which can point here. Lake probes its sandbox and bundled checker via which.
                 "--ro-bind-try", "/etc/alternatives/which", "/etc/alternatives/which",
@@ -74,11 +88,12 @@ final class ProofSandbox {
                 "--setenv", "HOME", "/tmp/home", "--setenv", "PATH", "/tools/bin:/usr/bin:/bin",
                 "--setenv", "LANG", "C.UTF-8", "--setenv", "LEAN_NUM_THREADS", "2",
                 "--", "/usr/bin/prlimit", "--cpu=120", "--fsize=268435456", "--nproc=256", "--nofile=1024",
-                "--", "/usr/bin/timeout", "--kill-after=3s", "120s", "/bin/sh", "-ec", LOAD, "local-replay"));
-        return new ProofSandbox(argv);
+                "--", "/usr/bin/timeout", "--kill-after=3s", "120s", "/bin/sh", "-ec", LOAD, "local-replay");
     }
 
     Observation invoke(List<String> command, byte[] input) throws IOException, InterruptedException {
+        command = List.copyOf(command);
+        require(COMMANDS.contains(command), "仅能运行固定的核验命令。");
         var argv = new ArrayList<>(prefix);
         argv.add("/tools/bin/" + command.getFirst());
         argv.addAll(command.subList(1, command.size()));

@@ -31,11 +31,17 @@ public final class ProofStage implements Stage {
         LocalProofVerifier.Outcome verify(Path root, Formalization.Inventory inventory) throws IOException, InterruptedException;
     }
 
-    private final Verifier verifier;
+    @FunctionalInterface
+    private interface ConfiguredVerifier {
+        LocalProofVerifier.Outcome verify(Path profile, Path root, Formalization.Inventory inventory)
+                throws IOException, InterruptedException;
+    }
 
-    public ProofStage() { this(LocalProofVerifier::verify); }
+    private final ConfiguredVerifier verifier;
 
-    ProofStage(Verifier verifier) { this.verifier = verifier; }
+    public ProofStage() { verifier = LocalProofVerifier::verifyForProfile; }
+
+    ProofStage(Verifier fixture) { verifier = (profile, root, inventory) -> fixture.verify(root, inventory); }
 
     @Override public boolean needsIndependent(Context c) { return false; }
 
@@ -206,7 +212,7 @@ public final class ProofStage implements Stage {
             return Evidence.awaiting(c, "请核对本版登记清单、前提与 Challenge 中的单行 theorem 声明。已有独立登记不会自动覆盖。");
         }
         guard(c);
-        var outcome = verifier.verify(root, inventory);
+        var outcome = verifier.verify(c.profile(), root, inventory);
         guard(c);
         if (!approved.equals(review(c)) || !policy.equals(rules(c))
                 || !inventory.equals(JSON.readValue(outcome.inventoryBytes(), Formalization.Inventory.class)))

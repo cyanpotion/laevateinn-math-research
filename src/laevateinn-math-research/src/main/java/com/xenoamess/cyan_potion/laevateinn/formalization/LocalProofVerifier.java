@@ -21,7 +21,8 @@ import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha
 
 /**
  * Local Lake replay of player-reviewed, independently inventoried proof sources. No model input or publication.
- * Native Linux selects the Elan installation for this paper's exact pin. Windows requires two explicit JVM
+ * Native Linux selects the Elan installation for this paper's exact pin. Windows takes a locally selected
+ * WSL distribution and toolchain root from the trusted player profile, or two explicit startup
  * properties, {@code laevateinn.proof.wsl} for a dedicated WSL distribution and
  * {@code laevateinn.proof.toolchain} for its trusted toolchain root below /opt or /usr/local.
  * Both require bubblewrap with nested namespaces and the bundled Lake check and comparator commands.
@@ -70,10 +71,23 @@ public final class LocalProofVerifier {
      * Statement digests cover the UTF-8 theorem header from theorem through the type, trimmed before :=.
      */
     public static Outcome verify(Path paperRoot, Inventory inventory) throws IOException, InterruptedException {
-        return verify(paperRoot, inventory, null);
+        return verify(paperRoot, inventory, null, null);
+    }
+
+    /** Profile must be supplied by the desktop session. No path or launch setting is accepted from a paper. */
+    public static Outcome verifyForProfile(Path profile, Path paperRoot, Inventory inventory)
+            throws IOException, InterruptedException {
+        require(profile != null && profile.isAbsolute() && profile.equals(profile.normalize()),
+                "本机证明环境配置无效，请在研究设置中重新核对。");
+        return verify(paperRoot, inventory, null, profile);
     }
 
     static Outcome verify(Path root, Inventory inventory, Runner fixture) throws IOException, InterruptedException {
+        return verify(root, inventory, fixture, null);
+    }
+
+    private static Outcome verify(Path root, Inventory inventory, Runner fixture, Path profile)
+            throws IOException, InterruptedException {
         require(inventory != null, "请先完成独立的全文清点。");
         byte[] bytes = JSON.writeValueAsBytes(inventory);
         var runs = new ArrayList<Run>();
@@ -83,7 +97,7 @@ public final class LocalProofVerifier {
             try {
                 var frozen = JSON.readValue(bytes, Inventory.class);
                 var source = ProofSource.freeze(new ProofInputs(root), frozen);
-                Runner sandbox = fixture == null ? ProofSandbox.open(root, source.inputs().toolchain())::invoke : fixture;
+                Runner sandbox = fixture == null ? ProofSandbox.open(root, source.inputs().toolchain(), profile)::invoke : fixture;
                 replay(sandbox, source, frozen, runs, issues);
             } catch (IOException | IllegalArgumentException | SecurityException failed) {
                 issues.add(failed instanceof Diagnostic ? failed.getMessage()
