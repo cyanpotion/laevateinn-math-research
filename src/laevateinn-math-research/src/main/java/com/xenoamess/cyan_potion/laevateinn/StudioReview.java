@@ -23,7 +23,7 @@ final class StudioReview {
     private static final String BUDGET = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
     private static final String REFUSAL = "本轮未受理，请核对账号、模型、订阅和可用额度。";
     private static final String INCOMPLETE = "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。";
-    private static final String HELD_REPLY = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
+    static final String HELD_REPLY = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
     private static final String CHECK_ACCOUNT = "到「研究设置 → 账号管理」核对原账号。若显示用量暂停，请先查「管理用量」，"
             + "确认可用后选原账号点「核对后恢复」。";
     private static final String REAUTHORIZE = "恢复账号不会重发请求。新任务首选不会接手本篇。"
@@ -172,6 +172,11 @@ final class StudioReview {
     // Never match free-form model gaps, transport details, absolute paths or tool output by substring.
     // Older records lack provenance for stage diagnostics. Their typed outcomes are still useful.
     private static final String CHECKLIST = "请在「整理结论」逐条核对全文与本篇 Lean 声明，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
+    private static final String CHECKLIST_WITH_SUPPLEMENTS = "请在「整理结论」逐条核对全文与本篇 Lean 声明，逐项处理补项，"
+            + "补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
+    private static final String EXISTING_PROOF = "本篇已有证明文件或核定记录，已保留原件。请先核对本篇 Lean 输入。";
+    private static final Pattern NATIVE_FAILURE = Pattern.compile("本机 Lean 核验未完成（(?:prepare|leanVersion|lakeVersion|"
+            + "audit|challenge|solution|exportChallenge|exportSolution|replay|compare|cleanup)）。请核对工具链和本版证明。");
     private static final String CLAIMS = "在最新版「研究记录 → 研究助手 → 数学结论 → 整理结论」";
     private static final String REVISED = "新版须重新形式化核验。请到「研究助手 → 数学结论 → 整理结论」核对新版并完成全文核定，"
             + "再在「处理研究」选择「";
@@ -219,6 +224,9 @@ final class StudioReview {
     private static String advice(int step, String gap) {
         if (step > 0 && HELD_REPLY.equals(gap)) return HELD_REPLY + "已计入本组次数，不会自动重发。";
         if (step < 4 || step > 6) return "";
+        if (NATIVE_FAILURE.matcher(gap).matches()) {
+            return "本机 Lean 核验未完成。先看「研究记录 → 形式化准备」，核对工具链、本版声明和证明后重放。";
+        }
         // Derive available choices exclusively from the saved status, even on a revised edition.
         if (step == 5 || step == 6) {
             switch (gap) {
@@ -254,8 +262,14 @@ final class StudioReview {
                     "Lean 候选已保存，尚未核验。" + CLAIMS + "逐项比对声明、证明与原文。"
                             + "确认采用后把「启用候选」改为是。另行确认「全文核定」，保存后仍需本机重放。";
             case "无法新增或回读本版 Lean 候选。请检查本篇 Git 和已有候选，在「整理结论」核对后继续。",
-                    "本篇已有证明文件或核定记录，已保留原件。请先核对本篇 Lean 输入。" + CHECKLIST ->
+                    EXISTING_PROOF + CHECKLIST, EXISTING_PROOF + CHECKLIST_WITH_SUPPLEMENTS ->
                     CLAIMS + "检查已有候选与核定记录。点「打开目录」核对本篇 Lean 文件，保留原件。";
+            case CHECKLIST_WITH_SUPPLEMENTS, "发现未登记的候选结论。请在「整理结论」逐项核对补项并重新全文核定。" ->
+                    CLAIMS + "逐条核对前提、证据位置和声明名，处理全部补项后将「全文核定」改为是并保存。";
+            case "Solution 中有定理只写了 by，请为每条声明补齐证明策略。" ->
+                    "点「打开目录」检查 Solution.lean。每个定理的 by 后都要有证明策略，续行须缩进。";
+            case "原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。" ->
+                    "本机比较未通过。核对本版导出、目标和公理清单，重新运行并保留完整报告。";
             case CHECKLIST, "本轮发现清单外的候选行，请对照原文复核漏项后重新核定。",
                     "请核对本版登记清单、前提与 Challenge 中的单行 theorem 声明。已有独立登记不会自动覆盖。",
                     "声明、核定记录、核验会话或规范已变更，请重新核定本版。", "核验期间清单或规范已变更，请重新核定。" ->
