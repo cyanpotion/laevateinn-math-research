@@ -29,12 +29,17 @@ final class StudioLibrary {
 
     static void paint(StudioCanvas c, ResearchSession s) {
         int count = s.papers.size();
-        c.title("论文书架", 90, 163, 31, INK);
-        c.text((s.unavailable == 0 ? "共 " : "可见 ") + count + " 篇", 236, 161, 16, GOLD);
+        c.title("论文书架", 90, 146, 27, INK);
+        c.text((s.unavailable == 0 ? "共 " : "可见 ") + count + " 篇", 91, 171, 16, GOLD);
+        if (StudioKnowledge.available(s)) c.button("shelf_knowledge", "数学知识库", 211, 130, 115, 42, false, true);
+        else c.disabledButton("数学知识库", 211, 130, 115, 42);
         // A damaged manifest can be absent from the catalog altogether. Keep this reachable even on an empty shelf.
-        c.button("check_library", "检查论文库", 322, 130, 126, 42, false, false);
+        c.button("check_library", "检查论文库", 333, 130, 117, 42, false, false);
         if (s.papers.stream().anyMatch(book -> book.versions().stream().anyMatch(v -> v.pdf().isPresent()))) {
             c.button("last_page", "接着上次读", 457, 130, 127, 42, false, false);
+        } else if (count == 0 && s.progress.isEmpty()) {
+            // A recipient with no readable papers cannot reach the desk's paper tools.
+            c.button("verify_zip", "独立复编", 457, 130, 127, 42, false, true);
         }
         c.button("import", "导入 PDF", 595, 130, 108, 42, true, true);
         if (!s.researchInProgress()) c.button("legacy_import", "批量导入", 714, 130, 120, 42, false, true);

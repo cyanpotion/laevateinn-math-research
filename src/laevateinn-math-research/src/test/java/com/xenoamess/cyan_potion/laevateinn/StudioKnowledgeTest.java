@@ -1,0 +1,138 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.crosspaper.SearchDesk;
+import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.List;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_A;
+import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
+
+@Timeout(90)
+final class StudioKnowledgeTest {
+    @TempDir Path home;
+
+    private static void click(ResearchSession room, String id) {
+        var button = room.state().path("controls").valueStream()
+                .filter(item -> item.path("id").asText().equals(id)).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing control " + id));
+        var position = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
+        assertTrue(room.input("ui_click", position).path("ok").asBoolean(), id);
+    }
+
+    private static void submit(ResearchSession room, String form) throws InterruptedException {
+        click(room, "shelf_knowledge");
+        assertTrue(room.formOpen());
+        room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+        room.chatText(form);
+        click(room, "form_confirm");
+        while (!room.progress.isEmpty()) {
+            room.tick();
+            Thread.sleep(5);
+        }
+        assertEquals(ResearchSession.Screen.REPORT, room.screen, room.message);
+        assertEquals("数学知识库", room.reportTitle);
+        assertFalse(room.hasHelper());
+    }
+
+    @Test void queryFromSecondShelfPageKeepsBothAnEmptyDeskAndAnOpenOldEditionIntact() throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.nativeEditor();
+            var store = room.notebook.store();
+            store.create("paths", "Paths");
+            store.saveDraft("paths", "Old maximal trail.", null);
+            store.saveDraft("paths", "A maximal trail.", null);
+            store.create("trees", "Trees");
+            store.saveDraft("trees", "Another maximal trail.", null);
+            for (int n = 0; n < 5; n++) store.create("extra" + n, "Unwritten " + n);
+            click(room, "library");
+            click(room, "next");
+            assertEquals(1, room.shelf);
+            assertNull(room.paper);
+            assertThrows(IllegalArgumentException.class,
+                    () -> room.execute("press", JSON.createObjectNode().put("id", "shelf_knowledge")));
+            click(room, "shelf_knowledge");
+            click(room, "form_cancel");
+            assertFalse(room.formOpen());
+            assertFalse(room.researchInProgress());
+
+            var query = SearchDesk.shelfTemplate().replace("词句=", "词句=maximal trail");
+            submit(room, query);
+            assertTrue(room.report.contains("已查 2 版，命中 2 处"), room.report);
+            assertTrue(room.report.contains("Paths · 第 2 版 · 源码第"), room.report);
+            assertTrue(room.report.contains("Trees · 第 1 版 · 源码第"), room.report);
+            assertFalse(room.report.contains("maximal trail"));
+            click(room, "report_close");
+            assertEquals(ResearchSession.Screen.LIBRARY, room.screen);
+            assertEquals(1, room.shelf);
+            assertNull(room.paper);
+
+            click(room, "previous");
+            int paths = room.papers.indexOf(store.open("paths"));
+            if (paths >= 6) click(room, "next");
+            click(room, "book_" + paths);
+            click(room, "older");
+            var original = room.paper;
+            assertEquals(1, room.edition);
+            click(room, "library");
+            submit(room, query.replace("版本=最新", "版本=全部"));
+            assertTrue(room.report.contains("已查 3 版，命中 3 处"), room.report);
+            click(room, "report_close");
+            assertSame(original, room.paper);
+            assertEquals(1, room.edition);
+            assertEquals(original, store.open("paths"));
+        }
+    }
+
+    @Test void visibleScopeIsExplicitAndCannotSilentlyExpandOrFallBackToAnotherVersion() throws Exception {
+        var book = new Notebook(home, home.resolve("profile"));
+        var store = book.store();
+        store.create("a", "First");
+        var visible = store.saveDraft("a", "An edge.", null);
+        var shelf = List.of(visible);
+        store.create("b", "Second");
+        store.saveDraft("b", "A hidden edge.", null);
+        for (String scope : List.of("", "范围=本篇", "范围=其他论文", "范围=书架\n版本=所选")) {
+            assertTrue(SearchDesk.searchShelf(book, shelf, "词句=edge\n" + scope).contains("未开始检索"), scope);
+        }
+        String form = "词句=edge\n范围=书架";
+        var results = SearchDesk.searchShelf(book, shelf, form);
+        assertTrue(results.contains("已查 1 版，命中 1 处"), results);
+        assertTrue(results.contains("书架 1 · First"), results);
+        assertFalse(results.contains("Second"));
+        assertTrue(SearchDesk.searchShelf(book, shelf, "词句=edge\n范围=b").contains("命中 0 处"));
+        store.saveDraft("a", "A changed edge.", null);
+        assertTrue(SearchDesk.searchShelf(book, shelf, form).contains("书架记录已变化"));
+    }
+
+    @Test void shelfFiltersRegisteredClaimsWithoutDisclosingPremisesOrEditingEvidence() throws Exception {
+        Path game = Files.isDirectory(Path.of("math_research_public")) ? Path.of("") : Path.of("src/laevateinn-math-research");
+        var book = new Notebook(game, home.resolve("profile"), home.resolve("papers"));
+        var store = book.store();
+        store.create("a", "Trees");
+        var paper = store.saveDraft("a", "Two long paths.", null);
+        var source = Files.readAllBytes(paper.versions().getFirst().source());
+        var digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source));
+        var claim = new KnowledgeIndex.Claim("L1", "", "graph", "Check the endpoints.", List.of("finite tree"),
+                KnowledgeIndex.Status.CONJECTURE, "", List.of(), List.of("p.4"),
+                new KnowledgeIndex.Evidence("notes", "author", digest), List.of());
+        var original = JSON.writeValueAsBytes(new KnowledgeIndex.Manuscript("a", 1, digest, List.of(claim)));
+        store.saveEvidence("a", "research/claims.json", original);
+        var form = "范围=书架\n类型=结论卡\n领域=graph\n前提=finite\n状态=猜想，待核";
+        String results = SearchDesk.searchShelf(book, List.of(paper), form);
+        assertTrue(results.contains("结论 L1 · p.4 · 符合筛选条件 · 登记为猜想"), results);
+        assertFalse(results.contains("finite tree"));
+        assertTrue(SearchDesk.searchShelf(book, List.of(paper), form.replace("猜想，待核", "已证")).contains("命中 0 处"));
+        assertArrayEquals(original, store.readEvidence("a", "research/claims.json").orElseThrow());
+    }
+}

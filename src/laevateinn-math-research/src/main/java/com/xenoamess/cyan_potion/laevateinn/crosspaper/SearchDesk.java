@@ -93,42 +93,71 @@ public final class SearchDesk {
     /** Local confirmation dialog. No authorization to expand a search comes from the manuscript. */
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
+        return template("本篇", "所选", "范围填「其他论文」排除本篇所有版本，填「书架」包含本篇，也可用逗号分隔论文编号");
+    }
+
+    /** A shelf search has no implicit current paper, even if one is open on the desk. */
+    public static String shelfTemplate() {
+        return template("书架", "最新", "确认后只查本机当前书架。范围可改为逗号分隔的论文编号");
+    }
+
+    private static String template(String scope, String version, String hint) {
         return """
                 词句=
-                范围=本篇
-                版本=所选
+                范围=%s
+                版本=%s
                 类型=全文
                 章节=
                 领域=
                 状态=
                 前提=
-                # 范围填「其他论文」排除本篇所有版本，填「书架」包含本篇，也可用逗号分隔论文编号
+                # %s
                 # 版本可改为最新、旧版、全部、2 或 1-3
                 # 类型可改为定理、标题或结论卡。结论卡仅查最新稿
                 # 结论卡可按领域全名、状态或前提词句筛选。有筛选时词句可留空
                 # 状态可填已证、猜想、实验观察、已反驳、已过期、待核，多选用逗号分隔
                 # 章节可填标题中的词语，包含下级章节，留空查所有章节
                 # 中英文可混排，支持跨行词句或公式。仅按文字匹配，不推断公式等价
-                """;
+                """.formatted(scope, version, hint);
+    }
+
+    /** Query the explicitly confirmed shelf or paper IDs without changing the desk's selected version. */
+    public static String searchShelf(Notebook notebook, List<Paper> visible, String form) {
+        return search(notebook, null, 0, List.copyOf(visible), form);
     }
 
     /** The shared editor's confirmation action executes a single query. It writes no file. */
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile, String form)
             throws IOException {
+        if (paperId == null) return MISSING;
+        return search(notebook, paperId, edition, null, form);
+    }
+
+    private static String search(Notebook notebook, String paperId, int edition, List<Paper> visible, String form) {
         Query query;
         try {
             query = Query.parse(form, paperId);
         } catch (IllegalArgumentException malformed) {
+            if (paperId == null) return "未开始检索。范围请填「书架」或论文编号，版本请填最新、旧版、全部或版号。"
+                    + "词句填 1 至 128 字。结论卡只查最新稿，按领域、状态或前提筛选时可不填词句。";
             return "未开始检索。请填写 1 至 128 字的词句，按模板选定范围、版本和类型。"
                     + "领域、状态、前提仅适用于结论卡，有筛选时可不填词句。结论卡只支持所选或最新版本，不支持章节筛选。";
         }
         try {
             checkCancelled();
-            var current = selected(notebook, paperId, edition);
-            checkCancelled();
-            if (current == null) return MISSING;
+            if (paperId != null) {
+                var current = selected(notebook, paperId, edition);
+                checkCancelled();
+                if (current == null) return MISSING;
+            }
+            var papers = notebook.store().list();
+            if (visible != null) {
+                // Preserve the visible numbering and exclude hidden or newly added papers.
+                if (!new HashSet<>(papers).containsAll(visible)) return "书架记录已变化，请重新打开书架再查。";
+                papers = visible;
+            }
             Search search = new Search(notebook, query);
-            search.run(paperId, edition);
+            search.run(paperId, edition, papers);
             checkCancelled();
             return search.results();
         } catch (CancellationException cancelled) {
@@ -157,7 +186,7 @@ public final class SearchDesk {
                          String type, String section, String field, Set<KnowledgeIndex.Status> statuses,
                          String premise) {
         static Query parse(String form, String paperId) {
-            if (form == null || form.length() > 2048 || paperId == null) throw new IllegalArgumentException();
+            if (form == null || form.length() > 2048) throw new IllegalArgumentException();
             var fields = new HashMap<String, String>();
             for (String raw : form.lines().toList()) {
                 String line = raw.strip();
@@ -168,7 +197,11 @@ public final class SearchDesk {
             }
             String phrase = fields.getOrDefault("词句", "");
             String scope = fields.getOrDefault("范围", "本篇");
-            String version = fields.getOrDefault("版本", "所选");
+            String version = fields.getOrDefault("版本", paperId == null ? "最新" : "所选");
+            // Never infer consent to query the whole collection from a missing or desk-relative scope.
+            if (paperId == null && (scope.equals("本篇") || scope.equals("其他论文") || version.equals("所选"))) {
+                throw new IllegalArgumentException();
+            }
             String type = fields.getOrDefault("类型", "全文");
             String section = fields.getOrDefault("章节", "");
             String field = fields.getOrDefault("领域", "");
@@ -240,8 +273,7 @@ public final class SearchDesk {
             this.rules = notebook.rules();
         }
 
-        void run(String paperId, int edition) throws IOException {
-            List<Paper> papers = store.list();
+        void run(String paperId, int edition, List<Paper> papers) throws IOException {
             Set<String> seen = new HashSet<>();
             editions: for (int i = 0; i < papers.size(); i++) {
                 checkCancelled();

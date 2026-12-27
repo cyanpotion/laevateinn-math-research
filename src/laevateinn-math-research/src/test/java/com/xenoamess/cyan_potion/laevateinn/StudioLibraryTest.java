@@ -98,8 +98,13 @@ final class StudioLibraryTest {
             press(s, "library");
             assertEquals(1, s.unavailable);
             assertTrue(s.papers.isEmpty());
-            assertEquals(Set.of("check_library", "import", "legacy_import"), paint(new StudioCanvas(), s));
+            var canvas = new StudioCanvas();
+            assertEquals(Set.of("check_library", "verify_zip", "import", "legacy_import"), paint(canvas, s));
+            assertTrue(canvas.find("verify_zip").nativeOnly());
+            assertEquals("verify_zip", canvas.hit(520, 151));
+            assertEquals("check_library", canvas.hit(391, 151));
             press(s, "check_library");
+            assertFalse(paint(canvas, s).contains("verify_zip"));
             long start = System.nanoTime();
             while (!s.progress.isEmpty() && System.nanoTime() - start < Duration.ofSeconds(15).toNanos()) {
                 s.tick();
@@ -109,6 +114,7 @@ final class StudioLibraryTest {
             assertTrue(s.report.contains("只读自检"));
             press(s, "report_close");
             assertEquals(ResearchSession.Screen.LIBRARY, s.screen);
+            assertTrue(paint(canvas, s).contains("verify_zip"));
             assertEquals("invalid", Files.readString(state));
         }
     }
@@ -130,7 +136,12 @@ final class StudioLibraryTest {
             s.notebook.saveRun(id, run);
             press(s, "library");
             assertEquals(List.of(Kind.COMPLETED), s.kinds);
-            assertFalse(paint(new StudioCanvas(), s).contains("last_page"));
+            var canvas = new StudioCanvas();
+            assertFalse(paint(canvas, s).contains("last_page"));
+            assertTrue(canvas.find("shelf_knowledge").nativeOnly());
+            assertEquals("shelf_knowledge", canvas.hit(268, 151));
+            assertEquals("check_library", canvas.hit(391, 151));
+            assertFalse(paint(canvas, s).contains("verify_zip"));
             assertTrue(StudioLibrary.hint(Kind.COMPLETED, paper).contains("源文件"));
             assertTrue(StudioLibrary.hint(Kind.COMPLETED, paper).contains("研究历程"));
             press(s, "book_0");
