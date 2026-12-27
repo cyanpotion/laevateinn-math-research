@@ -1,0 +1,143 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/** Native manuscript editor. Only the game thread owns the session and uncommitted text. */
+final class StudioArticle {
+    @FunctionalInterface interface Saved { void accept(Paper paper) throws IOException; }
+
+    private static final String FORMAL = "正式排版  ·  确认后在本机用 pdfLaTeX 编译，成功才归档源码、PDF 和构建记录到本机 Git。"
+            + "\n首行英文标题，换行写英文正文。用 # 标题 分节，$x$ 写行内公式，\\[x\\] 写独立公式。";
+    private static final String QUICK = "快速笔记  ·  首行标题，换行写正文。确认后保存到本机 Git。"
+            + "\n只生成纯文本预览，公式照录，不编译 TeX。";
+    private static final String RETRY = "输入仅暂存在本次游戏中。请再点同一编辑按钮取回。";
+    private static final String CHANGED = "研究记录、工作稿或版本已变化，请先核对本篇最新存档。";
+    private static final String KEEP_ARTICLE = "本版为正式稿，请使用正式排版继续改稿，不能存为快速笔记。";
+    private static final Pattern LATIN = Pattern.compile("\\p{IsLatin}");
+
+    // A failed edit belongs to one paper and one operation. Never rebase it onto a newer edition.
+    private record Slot(Path directory, String id, boolean formal) { }
+    private record Buffer(int edition, String original, String value) { }
+    private final Map<Slot, Buffer> buffers = new HashMap<>();
+
+    /** Recognize the canonical source independently of the availability of a build receipt. */
+    static boolean isArticle(Notebook book, Paper paper, int edition) throws IOException {
+        return edition > 0 && edition <= paper.versions().size()
+                && ArticleSource.read(book.store().readVersion(paper.id(), edition, 32 * 1024 * 1024)).isPresent();
+    }
+
+    /** Also used by the quick-save command and by the discussion proposal editor. */
+    static void checkQuick(Notebook book, Paper paper, int edition) throws IOException {
+        current(book, paper, edition);
+        if (isArticle(book, paper, edition)) throw new IOException(KEEP_ARTICLE);
+    }
+
+    private static ResearchRun current(Notebook book, Paper paper, int edition) throws IOException {
+        if (paper == null || edition != paper.versions().size()
+                || !paper.equals(book.store().open(paper.id())) || book.kind(paper.id()) != Notebook.Kind.NOTES) {
+            throw new IOException(CHANGED);
+        }
+        var run = book.run(paper.id()).orElseThrow(() -> new IOException(CHANGED));
+        if (run.pending() != null) throw new IOException("请先核对本篇尚未结束的请求。");
+        return run;
+    }
+
+    private static boolean editable(ResearchSession s) {
+        return (s.screen == ResearchSession.Screen.DESK || s.screen == ResearchSession.Screen.PAPER_TOOLS)
+                && s.kind == Notebook.Kind.NOTES && s.paper != null && s.edition == s.paper.versions().size()
+                && s.run != null && s.run.pending() == null && !s.automating() && s.progress.isEmpty();
+    }
+
+    private record Selection(Notebook book, Paper paper, int edition, ResearchRun run, ResearchSession.Screen screen) {
+        boolean matches(ResearchSession s) {
+            return book == s.notebook && paper == s.paper && edition == s.edition
+                    && run.equals(s.run) && screen == s.screen && editable(s);
+        }
+
+        String text() throws IOException {
+            if (!run.equals(current(book, paper, edition))) throw new IOException(CHANGED);
+            var draft = book.draft(paper.id());
+            if (draft.isPresent() != (edition > 0)) throw new IOException(CHANGED);
+            return draft.map(d -> d.title() + "\n" + d.body()).orElse("");
+        }
+    }
+
+    void request(ResearchSession s, boolean formal, Saved saved) throws IOException {
+        if (!editable(s) || s.editor == null) {
+            s.message = "只能编辑本篇最新稿，请先结束在途任务并核对未结请求。";
+            return;
+        }
+        var selected = new Selection(s.notebook, s.paper, s.edition, s.run, s.screen);
+        var slot = new Slot(s.paper.directory(), s.paper.id(), formal);
+        var pending = buffers.get(slot);
+        String original = selected.text();
+        if (pending != null && (pending.edition != s.edition || !pending.original.equals(original))) {
+            s.edit("这份暂存基于旧稿，请先复制需要的内容，再从最新版改稿。确认后清除暂存，取消保留。不会写入论文。",
+                    pending.value, ignored -> buffers.remove(slot, pending));
+            return;
+        }
+        if (!formal && isArticle(s.notebook, s.paper, s.edition)) {
+            s.message = KEEP_ARTICLE;
+            return;
+        }
+        String caption = (pending == null ? "" : "已取回上次未保存的输入。\n")
+                + (formal ? FORMAL : QUICK) + "\n只在本机保存新版本，不上传，不推进研究步骤。";
+        // Capture the text before the selection check: even a late callback must be recoverable.
+        s.editor.request(caption, pending == null ? original : pending.value, value -> {
+            var input = new Buffer(selected.edition, original, value);
+            buffers.put(slot, input);
+            if (!selected.matches(s)) {
+                s.message = CHANGED + RETRY;
+                return;
+            }
+            s.async(formal ? "正在本机排版并核对 PDF…" : "正在保存快速笔记…",
+                    () -> save(s, selected, slot, input, saved));
+        });
+    }
+
+    private Runnable save(ResearchSession s, Selection selected, Slot slot, Buffer input, Saved saved) {
+        String[] lines = input.value.split("\\r\\n|\\r|\\n", 2);
+        if (lines.length != 2 || lines[0].isBlank() || lines[1].isBlank()
+                || slot.formal && (!LATIN.matcher(lines[0]).find() || !LATIN.matcher(lines[1]).find())) {
+            return () -> s.message = "请在首行写英文标题，换行写英文正文。" + RETRY;
+        }
+        Paper result;
+        try {
+            if (!input.original.equals(selected.text())) return () -> s.message = CHANGED + RETRY;
+            if (slot.formal) {
+                result = selected.book.saveArticle(slot.id, input.edition, lines[0].strip(), lines[1]);
+            } else {
+                checkQuick(selected.book, selected.paper, input.edition);
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                result = selected.book.saveDraft(slot.id, input.edition, lines[0].strip(), lines[1]);
+            }
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            return () -> s.message = "已中止操作，请核对存档。" + RETRY;
+        } catch (IOException | RuntimeException failure) {
+            // Native TeX and filesystem errors may contain paths and private manuscript fragments.
+            String hint = slot.formal ? "未确认排版成功，请检查公式、本机 pdfLaTeX 与最新存档。" : "未确认保存成功，请核对最新存档。";
+            return () -> s.message = hint + RETRY;
+        }
+        return () -> {
+            buffers.remove(slot, input);
+            if (!selected.matches(s)) return;
+            try {
+                saved.accept(result);
+                s.message = slot.formal ? "已编译并保存正式稿、PDF 和构建记录。证明和引用仍需核对。"
+                        : "已保存快速笔记和纯文本预览，尚未编译 TeX。";
+            } catch (IOException | RuntimeException failedToOpen) {
+                s.message = "新版本已保存，请从书架重新打开本篇。";
+            }
+        };
+    }
+}

@@ -35,7 +35,7 @@ final class StudioDesk {
             case IMPORTED -> "导入的 PDF";
             case COMPLETED -> "已上架论文";
         };
-        String edition = !latest ? "旧版只读" : editable ? "本机草稿" : "只读";
+        String edition = !latest ? "旧版只读" : !editable ? "只读" : s.formalArticle ? "本机正式稿" : "本机草稿";
         c.text(category, 764, 139, 17, GOLD);
         c.text(edition, 764, 163, 16, MUTED);
         c.button("paper_tools", "工具", 908, 121, 98, 45, false, false);
@@ -93,16 +93,19 @@ final class StudioDesk {
         } else if (status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED) {
             c.button("resume", "恢复研究", 1220, 428, 138, 45, false, false);
         }
-        c.button("edit", s.edition == 0 ? "写英文草稿" : "编辑草稿", 764, 578, 180, 52, true, true);
+        if (run.pending() == null && s.progress.isEmpty()) {
+            c.button("edit", s.formalArticle ? "编辑正式稿" : "快速笔记", 764, 578, 170, 52, true, true);
+            if (!s.formalArticle) c.button("compile_article", "正式排版", 945, 578, 151, 52, false, true);
+        }
         if (status != ResearchRun.Status.FAILED) {
-            c.button("note", "留下指令", 959, 578, 166, 52, false, true);
+            c.button("note", "留下指令", s.formalArticle ? 945 : 1108, 578, 120, 52, false, true);
         }
         if (status == ResearchRun.Status.READY && s.progress.isEmpty()) {
-            c.button("discuss", "请博士提建议", 1140, 578, 218, 52, false, true);
+            c.button("discuss", "问博士", 1240, 578, 118, 52, false, true);
             c.button("codex", "Codex 讨论", 1179, 643, 179, 45, false, true);
         } else if (s.progress.isEmpty()) {
             switch (status) {
-                case LIMIT, BLOCKED, COLLISION -> c.button("manual_review", "处理研究", 1140, 578, 218, 52, true, true);
+                case LIMIT, BLOCKED, COLLISION -> c.button("manual_review", "处理研究", 1236, 578, 122, 52, true, true);
                 default -> { }
             }
             String hint = status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED
@@ -111,7 +114,7 @@ final class StudioDesk {
             c.lines(hint, 764, 669, 594, 17, 2, INK);
             return;
         }
-        c.text("草稿在本机生成纯文本预览，未编译 TeX。", 764, 672, 17, MUTED);
+        c.text(s.formalArticle ? "正式稿每次改动都会重新编译并保存。" : "快速笔记只预览文字，正式排版会编译 TeX。", 764, 672, 17, MUTED);
         c.text("Codex 只读讨论可插话，不检索、不改稿。", 764, 703, 17, MUTED);
     }
 

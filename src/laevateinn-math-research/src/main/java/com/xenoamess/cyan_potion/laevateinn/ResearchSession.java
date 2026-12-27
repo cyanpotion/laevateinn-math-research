@@ -83,6 +83,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     final StudioCareer career;
     final StudioStory story;
     private final StudioConsent consent;
+    private final StudioDialogue dialogue = new StudioDialogue();
+    private final StudioArticle articles = new StudioArticle();
+    boolean formalArticle;
     private ResearchPilot pilot;
     StudioSchedule schedule = StudioSchedule.INITIAL;
     final StudioBudget budget;
@@ -152,7 +155,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private Supplier<StudioProposal> reviewDraft = () -> null;
 
     boolean canAdopt() {
-        return screen == Screen.REPLY && worker == null && kind == Notebook.Kind.NOTES
+        return screen == Screen.REPLY && worker == null && kind == Notebook.Kind.NOTES && !formalArticle
                 && paper != null && edition == paper.versions().size() && reviewDraft.get() != null;
     }
 
@@ -313,7 +316,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 notebook.store().readPdf(book.id(), v, 32 * 1024 * 1024), index, 1080);
         var state = notebook.run(book.id()).orElse(null);
         var source = notebook.origin(book.id()).map(Card::question).orElse("");
-        kind = notebook.kind(book.id());
+        var selectedKind = notebook.kind(book.id());
+        formalArticle = selectedKind == Notebook.Kind.NOTES && v == book.versions().size()
+                && StudioArticle.isArticle(notebook, book, v);
+        kind = selectedKind;
         if (!book.id().equals(notePaper) || noteEdition != v) helperNote = "";
         paper = book;
         run = state;
@@ -405,6 +411,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         refreshClock(Math.floorDiv(System.currentTimeMillis(), 60_000L));
         Runnable action;
         while ((action = updates.poll()) != null) action.run();
+        dialogue.sync(this);
         if (rest.expire()) {
             if (screen == Screen.DAILY && progress.isEmpty()) message = "二十分钟到了。桌上的草稿还在等你。";
             revision++;
@@ -479,7 +486,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 .put("cards", cards.size()).put("papers", papers.size()).put("selected", selected)
                 .put("readOffset", readOffset).put("edition", edition).put("pages", pages).put("page", pages == 0 ? 0 : page + 1)
                 .put("step", run == null ? 0 : run.step()).put("status", run == null ? "NONE" : run.status().name())
-                .put("autoResearch", automating()).put("busy", worker != null).put("shellEnabled", false).put("quitting", quit);
+                .put("formalArticle", formalArticle).put("autoResearch", automating())
+                .put("busy", worker != null).put("shellEnabled", false).put("quitting", quit);
         if (screen == Screen.ROOM) result.put("expression", expression().name());
         if (screen == Screen.STORY) result.set("story", JSON.valueToTree(story.state()));
         if (!cards.isEmpty()) result.put("badge", cards.get(selected).badge());
@@ -537,6 +545,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (!local) throw new IllegalArgumentException("Research room action unavailable");
             return JSON.createObjectNode().put("ok", false);
         } finally {
+            dialogue.sync(this);
             revision++;
         }
     }
@@ -769,6 +778,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void save(String title, String text) throws IOException {
         if (screen != Screen.DESK || automating() || edition != paper.versions().size()) throw new IllegalStateException();
+        if (worker != null) throw new IllegalStateException();
+        StudioArticle.checkQuick(notebook, paper, edition);
         var saved = notebook.saveDraft(paper.id(), edition, title.strip(), text);
         refresh();
         open(saved, 0, 0);
@@ -863,6 +874,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         automationStatus.clear();
         notebook = replacement;
         paper = null;
+        formalArticle = false;
         run = null;
         pdf = null;
         kind = null;
@@ -915,6 +927,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     }
                     Paper saved;
                     try {
+                        StudioArticle.checkQuick(notebook, paper, edition);
                         saved = proposal.save(notebook, form);
                     } catch (IOException failed) {
                         message = "未确认保存成功，请核对英文标题、正文、最新稿件和研究记录。";
@@ -984,15 +997,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 String[] parts = value.strip().split("\\R", 2);
                 add(parts[0], parts.length > 1 ? parts[1] : parts[0]);
             });
-            case "edit" -> {
-                var old = notebook.draft(paper.id());
-                String initial = old.map(d -> d.title() + "\n" + d.body()).orElse("");
-                edit("英文草稿  ·  首行标题，其余为正文  ·  确认保存新版本", initial, value -> {
-                    String[] parts = value.split("\\R", 2);
-                    if (parts.length != 2) throw new IllegalArgumentException();
-                    save(parts[0], parts[1]);
-                });
-            }
+            case "edit", "compile_article" -> articles.request(this, formalArticle || id.equals("compile_article"),
+                    saved -> {
+                        refresh();
+                        open(saved, 0, 0);
+                    });
             case "note" -> {
                 boolean active = automating();
                 edit(active ? "确认后把这条指令交给本篇研究，旧答复将隔离" : "给本篇研究留一条指令  ·  仅存本机", "", text -> {
@@ -1052,8 +1061,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 int size = advisor.refreshModels().size();
                 return () -> message = "已取得 " + size + " 项模型信息。";
             });
-            case "chat" -> edit("使用 ChatGPT 方案  ·  确认后仅发送本条消息，无历史和论文", "",
-                    value -> ask(false, value, false));
+            case "chat" -> dialogue.request(this, value -> ask(false, value, false));
             case "verify_codex" -> {
                 if (!codex.installed()) {
                     message = "尚未安装。请在游戏目录运行 python -I -B tools/install_codex.py。";
@@ -1399,6 +1407,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             } else result = paperTask ? advisor.research(owner, step, content, delta) : advisor.chat(owner, content, delta);
             return () -> {
                 reply = result;
+                if (!paperTask && !embedded) dialogue.completed(this, content, result);
                 if (base != null && !result.isBlank()) {
                     StudioProposal proposal = base.withReply(result);
                     reviewDraft = () -> notebook == sourceNotebook && sourcePaper.equals(paper)
@@ -1473,6 +1482,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (worker != null) worker.interrupt();
         if (pilot != null) pilot.close();
         music.close();
+        dialogue.clear();
         zenodoCredentials.close();
         advisor.close();
     }

@@ -38,7 +38,8 @@ final class StudioCommands {
                     + "Length limits apply before trimming both fields." + TEST_DATA,
                     text("title", 240, TEXT), text("question", 8192, TEXT)),
             new Spec("save_draft", "Archive local notes and a plain-text PDF preview without compiling TeX."
-                    + EDITABLE + " Only the title is trimmed after validation." + TEST_DATA,
+                    + EDITABLE + " Requires state.busy=false, state.formalArticle=false and no pending request."
+                    + " Only the title is trimmed after validation." + TEST_DATA,
                     text("title", 512, TEXT), text("body", 200_000, TEXT)),
             new Spec("instruct", "Record an instruction locally without sending it to a model." + EDITABLE
                     + " The research run must be open. Check state.status." + TEST_DATA, text("text", 8192, TEXT)),
