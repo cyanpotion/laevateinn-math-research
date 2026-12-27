@@ -2380,8 +2380,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (batch != null && !batch.faces().isEmpty()) showBatch(batch);
         message = result.message();
         if (batch != null && !batch.discards().isEmpty()) {
-            message = "入池 " + batch.cards().size() + " 张，另有 " + batch.discards().size() + " 张 F 废牌。点「F 废牌」查看和捞回。";
-        } else if (batch != null && !batch.cutoff().isBlank() && batch.cards().isEmpty() && canReadDrawTranscript()) {
+            message += "点「F 废牌」可查看和捞回 " + batch.discards().size() + " 张。";
+        }
+        if (batch != null && !batch.cutoff().isBlank() && batch.cards().isEmpty() && canReadDrawTranscript()) {
             message += batch.registered() == 0 ? "本次没有返回候选题。" :
                     "登记 " + batch.registered() + " 题，点「回看实录」查看未收录原因。";
         }

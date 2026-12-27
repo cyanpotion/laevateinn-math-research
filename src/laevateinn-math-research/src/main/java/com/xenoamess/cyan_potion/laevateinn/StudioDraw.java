@@ -127,6 +127,9 @@ final class StudioDraw {
             } else {
                 review.append("本批登记 ").append(batch.registered()).append(" 题，实际收录 ")
                         .append(batch.cards().size()).append(" 张。");
+                if (!batch.discards().isEmpty()) {
+                    review.append("另有 F 废牌 ").append(batch.discards().size()).append(" 张（未入池）。");
+                }
                 review.append("\n请求编号 ").append(batch.id()).append("  ·  目标 ").append(batch.target()).append(" 张");
                 // A ten-card result can have ten different reasons. Keep the audit readable
                 // even if the public stream buffer has already dropped the earliest text.

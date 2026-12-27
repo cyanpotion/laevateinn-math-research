@@ -134,24 +134,41 @@ final class StudioSingleDrawJourneyTest {
         return room.render().getRGB(98, 261, 708, height, null, 0, 708);
     }
 
-    @Test void anUncertainCandidateShowsTheLocalReasonBeforeTheModelText() throws Exception {
+    @Test void aRejectedCandidateRevealsAsFAndKeepsItsReasonInTheTranscriptAfterSkipping() throws Exception {
         answer = ANSWER.replace("\"clear\"", "\"uncertain\"");
         byte[] mask = drawOnce();
-        assertFalse(room.state().path("revealing").asBoolean());
+        assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
         assertTrue(room.notebook.topics().cards().isEmpty());
         var batch = room.notebook.topics().batches().getFirst();
         assertEquals(1, batch.target());
         assertEquals(1, batch.registered());
         assertTrue(batch.cards().isEmpty());
-        assertTrue(room.message.contains("登记 1 题，点「回看实录」查看未收录原因。"));
+        assertEquals(1, batch.discards().size());
+        assertEquals("F", batch.discards().getFirst().badge());
+        assertEquals(TITLE, batch.discards().getFirst().title());
+        assertEquals(batch.discards(), batch.faces());
+        press("reveal_skip");
+        assertFalse(room.state().path("revealing").asBoolean());
+        assertTrue(room.canReadDrawTranscript());
+        assertTrue(room.message.contains("登记 1 题，点「回看实录」查看未收录原因。"), () -> room.message);
+        assertTrue(room.message.contains("F 废牌"), () -> room.message);
         click("draw_transcript");
         assertTrue(room.report.contains("请求编号 " + batch.id() + "  ·  目标 1 张"));
-        assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，实际收录 0 张。"));
+        assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，实际收录 0 张。另有 F 废牌 1 张（未入池）。"));
         assertTrue(room.report.contains("T1 与前作的重合情况待核\n\n模型公开输出"));
         assertTrue(room.report.contains(answer));
         assertArrayEquals(mask, room.screenshot());
         assertFalse(room.state().toString().contains(TITLE));
         press("report_close");
+        room.close();
+
+        openPool();
+        assertFalse(room.canReadDrawTranscript());
+        assertEquals(batch, room.notebook.topics().latestReveal().orElseThrow());
+        press("reveal_replay");
+        assertTrue(room.state().path("revealing").asBoolean());
+        press("reveal_skip");
+        assertTrue(room.notebook.topics().cards().isEmpty());
         assertEquals(1, calls.size());
     }
 
