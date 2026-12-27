@@ -3,7 +3,13 @@ const themes = [
   ["scene", "晨昏学院", "从钟楼到温室，每个选题都有一处风景。"],
   ["orbit", "星轨秘仪", "深色纸面上，以星盘和曲线勾出不同的数学问题。"],
   ["paper", "植物手札", "一页研究笔记，夹着一枚植物标本。"],
-  ["print", "构形书系", "用大字、几何版画和留白，排成一套数学丛书。"]
+  ["print", "构形书系", "用大字、几何版画和留白，排成一套数学丛书。"],
+  ["ink","山水尺素","题名沿纸边竖排，山川和云气留给画心。"],
+  ["glass","流光花窗","每扇拱窗都是一枚纹章，等级嵌在窗下。"],
+  ["folded","纸间来客","折纸小动物落在一张寄给研究室的邮票上。"],
+  ["plan","几何蓝图","深蓝网格、细线和投影几何组成一页制图稿。"],
+  ["crystal","棱光标本","从黑暗中显露的晶体和折射光。"],
+  ["chalk","午后黑板","白粉笔留下小图与公式，彩色粉笔标出等级。"]
 ];
 const topics = [
   ["A", "集券的胜负次序", "公平集券机制的任意概率|反转与指定胜负次序", "能否指定任意胜负排序？", "概率论"],
@@ -138,32 +144,143 @@ function printArt(i,back) {
     repeat(4,k=>path(`M${185+k*6} 248v13`,`stroke-width="${1+k%3}"`));
 }
 
+function landscape(i,back) {
+  const edge = path("M7 38V7H38 M186 271H217V240 M7 250V271H28 M196 7H217V28");
+  if (back) return edge + group("translate(112 135)", ring(97,'stroke-width="3"')+ring(93));
+  return edge+path("M169 7H205V49H169Z",'fill="var(--h)"')+path("M16 230H208",'opacity=".35"')+
+    path("M17 241H36V260H17Z M21 248V245H32V250H22V256H31V254H26 M28 245V249 M34 254V257",
+        'stroke="#b43d2a" stroke-width="1.6"');
+}
+function glassWindow(i,back) {
+  const frame = path("M4 274V103Q4 36 112 3Q220 36 220 103V274Z",'stroke-width="2"')+
+    path("M9 269V103Q9 39 112 8Q215 39 215 103V269Z")+
+    group("translate(112 261)",path("M-23 0H23 M-38 -4L-28 0L-38 4 M38 -4L28 0L38 4")+spark(0,0,7));
+  if (back) return frame;
+  return frame+path("M8 107Q56 109 112 136Q168 109 216 107V260H8Z",'fill="#111a26" stroke="none"')+
+    path("M9 107Q56 109 112 136Q168 109 215 107 M10 111Q56 113 112 140Q168 113 214 111")+
+    group("translate(112 130) rotate(45)",'<rect x="-20" y="-20" width="40" height="40" rx="5" fill="#111a26"/>'+
+      '<rect x="-17" y="-17" width="34" height="34" rx="4" fill="currentColor"/>');
+}
+function origami(i,back) {
+  const edge = path("M15 8H209Q209 15 216 15V263Q209 263 209 270H15Q15 263 8 263V15Q15 15 15 8Z",
+    'stroke-width="2" stroke-dasharray="3 2"');
+  if (back) return edge+path("M24 207H200 M64 218H160");
+  return edge+ring(16,'transform="translate(33 34)" fill="currentColor"')+
+    path("M9 226H215",'stroke-dasharray="5 4"')+
+    group("translate(180 41) rotate(13)",ring(21)+ring(18)+repeat(3,k=>path(`M-26 ${k*4-5}q8 -4 18 0t18 0t18 0`)),
+      'opacity=".62"')+spark(28,248,5)+spark(196,248,5);
+}
+// Elevation, hidden edges and dimension lines are drawn on a shared scale.
+function blueprint(i,back) {
+  const graph = repeat(23,k=>path(`M${k*10} 0V278`))+repeat(28,k=>path(`M0 ${k*10}H224`));
+  const edge = '<rect x="6" y="6" width="212" height="266"/>';
+  const grid = group("translate(2 4)",graph,'opacity=".14" stroke-width=".5"') + edge;
+  const base = path("M-57 -3L0 -32L57 -3L0 26ZM-57 -3V13L0 42L57 13V-3M0 26V42");
+  const dashed = path("M-57 13L0 -16L57 13M0 -16V-32",'stroke-dasharray="3 4" opacity=".7"');
+  const shapes = [
+    group("translate(0 -20)",base+dashed)+group("translate(0 9)",base+dashed)+
+      path("M-57 -9V8 M0 15V38 M57 -9V8",'stroke-dasharray="3 4"'),
+    path("M0 -53L-52 28H52L0 -53L7 48L52 28M7 48L-52 28")+
+      path("M0 -53L-8 7L52 28M-8 7L-52 28",'stroke-dasharray="3 4"'),
+    repeat(6,k=>group(`rotate(${60*k})`,path("M0 0L0 -53L46 -26.5L23 -13.25L0 -53")+
+      ring(2.8,'cy="-53" fill="currentColor"')+ring(2,'cx="23" cy="-13.25" fill="currentColor"'))),
+    ring(47)+group("rotate(-19)",ellipse(47,19)+ellipse(17,47)+ellipse(35,47)+ellipse(47,37)+
+      path("M0 -57V57M-63 0H63",'stroke-dasharray="2 5"')),
+    path("M-50 -32V35M50 -32V35")+group("translate(0 -32)",ellipse(50,17))+
+      group("translate(0 35)",ellipse(50,17))+
+      repeat(16,k=>path(`M-50 ${k*4-32} Q-20 ${k*4+14} 50 ${32-k*4}`,'opacity=".75"'))
+  ];
+  const dims = path("M-74 -53V50 M-80 -53H-58 M-80 50H-58 M-78 -49L-70 -57M-78 54L-70 46")+
+    path("M-62 0H62M0 -60V56",'stroke-dasharray="5 3" opacity=".55"');
+  if(back) return grid+group("translate(112 138) scale(1.55)",shapes[0]+ring(66));
+  return grid+group("translate(128 76)",dims+shapes[i],'stroke-width="1.2"')+
+    path("M6 6H46V46H6Z M6 144H218 M6 236H218 M160 236V272",'fill="currentColor" fill-rule="evenodd"')+
+    path("M170 264L177 245L184 254L199 243L208 264Z M187 248V264");
+}
+function spectra(i,back) {
+  if (back) return ring(87,'cx="112" cy="139" opacity=".5" stroke-dasharray="1 5"');
+  return path("M12 38V12H48 M176 12H212V38 M12 240V266H48 M176 266H212V240",'stroke-width="1.9"')+
+    path("M28 227H196",'opacity=".36"')+spark(112,227,7)+
+    repeat(4,k=>path(`M${181+6*k} 21l-3 8`));
+}
+function chalk(i,back) {
+  const border = '<rect x="3" y="3" width="218" height="272" rx="4" stroke="#b38c60" stroke-width="6"/>'+
+    '<rect x="7" y="7" width="210" height="264" rx="2" stroke="#362a20" stroke-width="2"/>';
+  const ledge = path("M169 266l21 -1 M146 266l13 0",'stroke-width="5" stroke-linecap="round"')+
+    path("M12 132Q130 128 210 131 M20 134L115 131",'opacity=".64"');
+  const colored = 'stroke-linecap="round" stroke-linejoin="round" stroke-width="2"';
+  const notes = [
+    path("M-71 4q10 -4 21 -3l-8 -6M-50 1l-8 7 M-17 4Q0 -19 20 1l-7 -11M20 1l-8 3 M47 4l21 -1l-9 -6M68 3l-9 7")+
+      repeat(2,k=>ring(12,`cx="${k*68-34}" cy="2"`)),
+    path("M-5 -23L-42 0L-60 24 M-42 0L-21 24 M-5 -23L36 0L21 24M36 0L58 24")+
+      [[-5,-23],[-42,0],[36,0],[-60,24],[-21,24],[21,24],[58,24]].map(([x,y])=>ring(4,`cx="${x}" cy="${y}" fill="currentColor"`)).join(""),
+    path("M-63 25L-44 -23L-4 20ZM-4 20L18 -19L58 23ZM18 -19L-44 -23")+
+      [[-63,25],[-44,-23],[-4,20],[18,-19],[58,23]].map(([x,y])=>ring(4,`cx="${x}" cy="${y}" fill="currentColor"`)).join(""),
+    ellipse(57,29)+repeat(45,k=>ring(1.3,`cx="${(k%9-4)*16}" cy="${Math.floor(k/9)*14-28}" fill="currentColor"`)),
+    path("M-71 0H72 M0 -28V26 M-70 -1 q17 -44 35 0 t35 0t35 0t35 0")
+  ];
+  const formula = ["P(A &gt; B)","2ⁿ","G = (V, E)","N(r)","f(t + T) = f(t)"];
+  if (back) return border+group("translate(112 139) rotate(-7)",ring(67)+around(5,ellipse(30,63))+spark(0,0,18));
+  return border+ledge+path("M15 30Q29 7 49 20T51 49T16 48Q8 33 20 22")+
+    group("translate(114 92) rotate(-4)",notes[i],colored)+
+    `<text x="132" y="45" transform="rotate(-4 132 45)" text-anchor="middle" fill="#f5f0dc" stroke="none" font-family="Georgia" font-size="${i===4?20:24}" font-style="italic">${formula[i]}</text>`;
+}
 const flip = document.querySelector("#flip"), lengthToggle = document.querySelector("#length");
 const pressed = button => button.getAttribute("aria-pressed")==="true";
 function card(theme,i,back,full) {
   const [grade,name,longTitle,question,field] = topics[i];
   const [dark,light,hue,ink,paper] = palette[i];
   const [type] = themes[theme];
-  const bg = type==="scene" ? (back ? '<i class="art"></i>' :
-    `<i class="art" style="background-position:${i%3*50}% ${i>2?100:0}%"></i>`) : "";
-  const color = back ? (theme===2 ? "#45614c" : "#ffe2a0") : ["var(--l)","var(--l)","var(--h)","var(--fg)"][theme];
-  const drawing = [gilded,constellation,herbarium,printArt][theme](i,back);
+  const source = {scene:"campus",ink:"ink",glass:"glass",folded:"folded",crystal:"crystal"}[type];
+  const tile = back ? 5 : i;
+  const bg = source ? `<i class="art" style="background-image:url('${source}.png');background-position:${tile%3*50}% ${tile>2?100:0}%"></i>` : "";
+  const color = back ? (["paper","ink","folded"].includes(type) ? "#496657" : "#ffe2a0")
+    : ["var(--l)","var(--l)","var(--h)","var(--fg)","var(--h)","var(--l)","var(--h)","var(--l)","var(--l)","var(--l)"][theme];
+  const drawing = [gilded,constellation,herbarium,printArt,landscape,glassWindow,origami,blueprint,spectra,chalk][theme](i,back);
   const svg = `<svg viewBox="0 0 224 278" fill="none" stroke="currentColor" stroke-width=".85"
     style="color:${color}" aria-hidden="true">${drawing}</svg>`;
   const face = back ? "" : `<span class="letter">${grade}</span>
     <span class="copy"><b>${full ? longTitle.replace("|","<br>") : name}</b><em>${question}</em><span>${field}</span></span>`;
   return `<button class="card${back?" back":""}" data-i="${i}"
-    style="--order:${i};--d:${dark};--l:${light};--h:${hue};--p:${ink};--fg:${paper}"
+    style="--order:${i};${back?"":`--d:${dark};--l:${light};--h:${hue};--p:${ink};--fg:${paper}`}"
     aria-label="${back ? "揭开所有卡片" : grade+" · "+longTitle.replace("|","")}">${bg}${svg}${face}</button>`;
 }
+let focusGrade=0;
+const choose=document.querySelector("#choose");
+choose.innerHTML=[...topics.map(t=>t[0]),"全部卡面"].map((grade,i)=>
+  `<button data-filter="${i}" aria-pressed="${i===0}">${grade}</button>`).join("");
+choose.onclick=event=>{
+  const button=event.target.closest("button");
+  if (!button) return;
+  focusGrade=Number(button.dataset.filter);
+  for(const item of choose.children) item.setAttribute("aria-pressed",String(item===button));
+  flip.setAttribute("aria-pressed","false");
+  render();
+};
+const zoomButton=document.querySelector("#zoom");
+zoomButton.onclick=()=>{
+  zoomButton.setAttribute("aria-pressed",String(!pressed(zoomButton)));
+  document.body.classList.toggle("all",!pressed(zoomButton));
+  scaleOverview();
+};
+function scaleOverview() {
+  const section=main.querySelector('section');
+  if (section) main.style.setProperty('--scale',String(Math.min(1,section.clientWidth/(document.body.classList.contains('single')?224:1232))));
+}
+window.addEventListener("resize",scaleOverview);
 function render() {
   const back=pressed(flip), full=pressed(lengthToggle);
+  const single=focusGrade<5 || back;
+  document.body.classList.toggle("single",single);
+  document.body.classList.toggle("all",single || !pressed(zoomButton));
+  zoomButton.hidden=single;
   main.className=full?"long":"";
   main.innerHTML = themes.map(([type,title,note],t)=>`<section class="${type}">
-    <h2><small>0${t+1}</small>${title}<span>${note}</span></h2>
-    <div class="deck">${repeat(5,i=>card(t,i,back,full))}</div>
+    <h2><small>${String(t+1).padStart(2,"0")}</small>${title}<span>${note}</span></h2>
+    <div class="deck">${single ? card(t,back?0:focusGrade,back,full) : repeat(5,i=>card(t,i,false,full))}</div>
     </section>`).join("")+
-    '<p class="view">点击卡片细读题目。五枚字母并列仅供比较，X 为手录示例，抽取不会生成 X。</p>';
+    '<p class="view">点击卡片细读题目。X 为手录示例，抽取不会生成 X。</p>';
+  scaleOverview();
 }
 function reveal() {
   flip.setAttribute("aria-pressed","false");

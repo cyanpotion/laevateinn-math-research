@@ -2,11 +2,14 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>思维池 · 选题卡试样</title>
+<title>思维池 · 十套选题卡</title>
 <link rel="stylesheet" href="cards.css">
+<body class="all single">
 <header>
-  <h1>思维池 · 选题卡试样</h1>
-  <nav>
+  <h1>思维池 · 十套选题卡</h1>
+  <nav id="choose" aria-label="同题对比"></nav>
+  <nav aria-label="预览操作">
+    <button id="zoom" aria-pressed="false">原尺寸</button>
     <button id="flip" aria-pressed="false">对比牌背</button>
     <button id="length" aria-pressed="false">试读长题</button>
     <button id="play">重播揭牌</button>
@@ -15,4 +18,5 @@
 <main></main>
 <dialog><form method="dialog"><small></small><h3></h3><p></p><p></p><button>收起</button></form></dialog>
 <script src="cards.js"></script>
+</body>
 </html>

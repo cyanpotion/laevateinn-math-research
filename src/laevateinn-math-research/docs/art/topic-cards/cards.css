@@ -30,7 +30,7 @@ b { font:bold 19px/1.26 var(--serif); width:100%; text-wrap:balance }
 .long .copy em { padding-top:4px; font-size:13px }
 .view { font-size:14px; color:#b7d3c5; line-height:1.9; margin:2px auto 36px }
 .scene .card { background:var(--d); color:#fff9e6 }
-.scene .art { background:url(campus.png) 0 0 / 300% 200%; width:228px; height:228px; top:-2px; left:-2px; z-index:-3 }
+.scene .art {  width:228px; height:228px; top:-2px; left:-2px; z-index:-3 }
 .scene .card:not(.back)::before { content:""; background:linear-gradient(transparent 29%,var(--d) 60%); z-index:-2 }
 .scene .letter { color:var(--d); top:13px; left:13px }
 .scene .copy { height:125px }
@@ -65,4 +65,99 @@ dialog button { border-color:#886635; float:right }
   .drawing .card { animation:turn .64s cubic-bezier(.2,.76,.22,1) both; animation-delay:calc(var(--order) * .15s) }
   @keyframes turn { 0% { transform:perspective(600px) rotateY(90deg) translateY(16px); opacity:.15 }
     75% { transform:perspective(600px) rotateY(-5deg) translateY(-3px) } 100% { transform:none; opacity:1 } }
+}
+
+.art { width:228px; height:228px; left:-2px; top:-2px; z-index:-3; background-size:300% 200% }
+.ink .card { background:#f9f3de; color:#212620; border-radius:2px }
+.ink .card:not(.back)::before { content:""; z-index:-2;
+  background:linear-gradient(0deg,#f9f3de 19%,transparent 37%),linear-gradient(90deg,#f9f3de 10%,transparent 45%) }
+.ink .letter { color:#fff9e9; left:170px; top:13px }
+.ink .copy { height:100%; inset-inline:0; align-items:start }
+.ink b { writing-mode:vertical-rl; text-align:left; position:absolute; top:18px; left:20px; letter-spacing:3px;
+  width:auto; height:184px; text-wrap:nowrap; font: bold 21px/1.3 KaiTi,var(--serif); text-shadow:0 0 5px #fffbe9 }
+.long .ink b { font-size:16px; letter-spacing:.6px; left:16px }
+.ink .copy em { position:absolute; top:202px; left:18px; padding:0 }
+.ink .copy span { left:47px; bottom:19px; font-weight:bold }
+.ink .back .art { top:25px; clip-path:circle(41%) }
+.glass .card { color:#fff4d9; background:#111a26; border-radius:0;
+  clip-path:path("M1 277V103Q1 34 112 0Q223 34 223 103V277Z") }
+.glass .art { top:-45px; clip-path:inset(0 5px 67px) }
+.glass .card[data-i="3"]:not(.back) .art { top:-14px; clip-path:inset(0 5px 98px) }
+.glass .letter { color:#161f28; left:95px; top:115px; font-size:25px }
+.glass .copy { height:115px }
+.glass .copy span { color:var(--l); bottom:20px; font-size:13px }
+.glass .back .art { clip-path:none; width:282px; height:282px; left:-29px; top:-2px }
+.folded .card { background:#fffaeb; color:#2b2a26; border-radius:6px; mask:radial-gradient(circle at 0 50%,#0000 3px,#000 3.6px) 0 0/100% 12px,
+  radial-gradient(circle at 100% 50%,#0000 3px,#000 3.6px) 0 0/100% 12px; mask-composite:intersect }
+.folded .art { width:147px; height:147px; left:39px; top:3px; mask-image:radial-gradient(ellipse,#000 51%,transparent 72%) }
+.folded .letter { left:16px; top:21px; color:#fffbed; font: bold 22px/26px var(--roman) }
+.folded .copy { height:127px }
+.folded .copy b { font-family:KaiTi,var(--serif); font-size:21px }
+.long .folded .copy b { font-size:16px }
+.folded .copy span { bottom:20px; color:var(--h) }
+.folded .back .art { top:42px }
+.plan .card { color:#f0f9ff; background:#14416a; border-radius:2px }
+.plan .letter { top:11px; left:9px; color:#133054; font:700 27px/30px Arial }
+.plan .copy { text-align:left; align-items:start; height:122px; inset-inline:17px }
+.plan .copy b,.crystal b { font-family:"Microsoft YaHei",sans-serif }
+.plan .copy span { padding:0; letter-spacing:1px; bottom:16px; color:var(--l) }
+.crystal .card { background:#050608; border-radius:12px; color:#f8f9ff }
+.crystal .art { width:148px; height:148px; left:38px; top:7px;
+  mask-image:radial-gradient(ellipse,#000 48%,transparent 73%) }
+.crystal .letter { font:italic bold 25px Arial; left:10px; top:17px; color:var(--l); text-shadow:0 0 10px var(--l) }
+.crystal .copy { height:125px }
+.crystal .copy span { color:var(--l); bottom:19px }
+.crystal .back .art { top:65px }
+.chalk .card { color:#fffdea; background:radial-gradient(ellipse at 70% 50%,#42604f,#183b33 85%); border-radius:6px }
+.chalk .letter { font:italic 29px Georgia; color:var(--l); left:17px; top:17px; transform:rotate(-8deg) }
+.chalk .copy { height:128px; inset-inline:17px }
+.chalk b { font-family:KaiTi,var(--serif); font-size:22px }
+.long .chalk b { font-size:16px }
+.chalk .copy span { bottom:27px; color:var(--l) }
+.card:focus-visible { outline:none; box-shadow:inset 0 0 0 4px #fff, inset 0 0 0 7px #14836a }
+.all main,.all header { max-width:2544px }
+.all main { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:3.1%; padding-bottom:30px }
+.all section { container-type:inline-size; margin:0; padding-top:clamp(18px,1.6vw,36px) }
+.all .deck { zoom:var(--scale); grid-template-columns:repeat(5,224px); justify-content:space-between }
+.all .view { grid-column:1/-1; margin:30px 0 0 }
+.all h2 { font-size:clamp(18px,1.3vw,26px); margin-bottom:14px }
+.all h2 span { font-size:clamp(12px,.86vw,18px) }
+@media(max-width:1160px) {
+  .all main { grid-template-columns:1fr }
+  .all section { padding-top:26px }
+}
+@media(max-width:760px) {
+  .all h2 span { display:none }
+  .all h2 { gap:12px; margin-bottom:8px }
+  .all header { padding-top:18px }
+}
+@media(min-width:1860px) {
+  .all header { padding-top:44px }
+  .all h1 { font-size:38px }
+  .all button:not(.card) { font-size:19px }
+  .all h2 small { font-size:32px }
+  .all .view { font-size:18px }
+}
+
+#choose { gap:4px }
+#choose button { min-width:39px; padding-inline:11px }
+.single main,.single header { max-width:1232px }
+.single main { grid-template-columns:repeat(5,minmax(0,224px)); column-gap:2.25% }
+.single section { padding-top:32px }
+.single h2 { font-size:20px; gap:10px; margin-bottom:13px }
+.single h2 span { display:none }
+.single .deck { grid-template-columns:224px }
+.single .card { --order:0!important }
+.single .view { margin:30px 0 0; font-size:14px }
+.single h1 { font-size:28px }
+.single h2 small { font-size:24px }
+.single header button { font-size:15px }
+@media(max-width:960px) {
+  .single main { grid-template-columns:repeat(3,minmax(0,224px)); justify-content:space-evenly }
+}
+@media(max-width:635px) {
+  .single main { grid-template-columns:repeat(2,minmax(0,224px)); column-gap:4% }
+  .single h2 { font-size:16px; gap:6px }
+  .single header button { padding:8px 6px; font-size:14px }
+  #choose button { min-width:30px; padding-inline:7px }
 }
