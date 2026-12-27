@@ -28,17 +28,22 @@
 
 ## 已做的本机联测
 
-下表记录 2026 年 12 月 27 日在 Windows 11 Pro 22631 上的开发版验证，使用 Temurin 25.0.5.1+2、Git 2.55、Python 3.13、Node.js 24 和 MiKTeX 24.1。每次测试使用隔离的玩家档案和合成题目。没有向期刊提交稿件或向 Zenodo 公开文件。
+2026 年 12 月 27 日的 Windows 自动化验证使用隔离档案和合成题目。开发环境为 Windows 11 Pro 22631、Temurin 25.0.5.1+2、Git 2.55、Python 3.13、Node.js 24 和 MiKTeX 24.1。表中分别记录玩家截图、发行包启动和源码联测。源码联测的结果只适用于所测流程，不追溯到早期发行包。
 
-| 运行方式 | 已核对的结果 | 仍需单独验证 |
+| 证据与运行方式 | 已核对的结果 | 验收边界 |
 | --- | --- | --- |
-| 真实引擎窗口与无窗口 [MCP 操作](desktop.md#windows-验收) | 两种模式均用手录卡试过筛选、入队、丢弃、恢复，再开题、保存两版，翻页、放大、看差异，重启后从书架和队列回到同一篇。核对截图、事件、源码、PDF 和本地 Git | 系统浏览器的真实授权、真实文件管理器和长期熄屏场景 |
+| 玩家提供的[账号与聊天](client.md)截图 | 一次真实账号登录、ChatGPT 方案授权和一次联网聊天 | 仅覆盖单次会话。真实账号重启续期和整篇联网研究仍待验证 |
+| Windows [发行包启动与重启](../packaging/verify-windows.mjs) | `963c8f434` 和 `45871c90e` 均用真实引擎窗口和无窗口模式启动。`45871c90e` 两种模式各收到首次运行 28 条、重启 6 条 MCP 事件，包内 `codex-cli` 均报告 0.180.0。核对网络设置入口、资源刷新、十套卡面预览与取消、手录卡开题、保存源码与 PDF、研究历程翻页，以及重启后恢复卡面和从书架重开 | 只检查网络页的显示和操作权限，未改代理或发起联网探测。同期 Linux 包只核对文件清单和哈希，未运行客户端 |
+| Windows 本机登录恢复 | 用精简运行时和合成凭据启动三个进程。第一个用当前用户的 DPAPI 加密保存，第二个恢复并退出登录，第三个确认记录已清空。换账号、客户端、服务地址或档案位置时均拒绝读取 | 全程离线。未验证真实令牌续期或 Linux 系统密钥环 |
+| 开发版真实引擎窗口与无窗口 [MCP 操作](desktop.md#windows-验收) | 两种模式均用手录卡试过筛选、入队、丢弃、恢复，再开题、保存两版，翻页、放大、看差异，重启后从书架和队列回到同一篇。核对截图、事件、源码、PDF 和本地 Git | 真实文件管理器和长期熄屏场景仍待验证 |
+| 开发版无窗口 [研究室互动](../../../scripts/laevateinn-companion-smoke.mjs)与[抽卡](../../../scripts/laevateinn-smoke.mjs) | 核对休息时暂停触摸、十则书签故事轮换、季节预览复位、重播后重启续读。`7d234b72a` 补测手录卡丢弃、恢复和重开后保留所选卡面。十连、三十连和一百连均须桌面确认，自动化请求未抽出卡牌 | 未用真实账号抽取题目或核对订阅用量 |
+| [迁库与匿名复编](../src/test/java/com/xenoamess/cyan_potion/laevateinn/PaperDeliveryJourneyTest.java) | 断开原库后从新书架回读稿件、工作流、编译回执和本地 Git 历史。另存第二版后导出匿名第一版，再断开新库，在空目录独立复编，96 DPI 下渲染一致 | 样例在同一台 Windows 机器上完成。跨系统迁移和复编仍待验证 |
 | 双实例无窗口 | 两个档案各操作七篇论文，另外用两进程访问同一篇，核对并发写入、版本和重新打开 | 真实账号下长期运行多篇的吞吐与服务端限额 |
 | [批量委托](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioQueueJourneyTest.java) | 合成账号和本机回环服务。并行上限设为 1，首篇到限后第二篇才建库。另测授权后切账号、规则变化、建库途中暂停与重启不续发 | 真实订阅下并行运行的吞吐和用量 |
-| [同篇研究流程](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java) | `a954b86b9` 在 Windows 无窗口联测中用合成输入跑通第 1 至 7 步，全程无跳步。实际调用 Git、MiKTeX、Lean 4.37.1、本机 Comparator 和 Python 评分器。两版均编译通过，完成两轮审稿、引用初核与盲核、经验归档。上架后重开第二版，回读各步回执和书架记录 | 模型答复、检索结果和论文材料为合成数据。尚未验证真实订阅、检索完整性、论文质量或录用率 |
+| [同篇研究流程](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java) | `a954b86b9` 在 Windows 无窗口联测中用合成输入跑通第 1 至 7 步，全程无跳步。实际调用 Git、MiKTeX、Lean 4.37.1、本机 Comparator 和 Python 评分器。两版均编译通过，完成两轮审稿、引用初核与盲核、经验归档。上架后重开第二版，回读各步回执和书架记录 | 模型答复、检索结果和论文材料为合成数据。未验证真实订阅下的完整流程、检索完整性、论文质量或录用率 |
 | [原版 Codex 0.180.0](agent-runtime.md) | `a5c3d7b6f` 的[回环测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRoundProbeTest.java)启动真实本机进程，在流式回复期间连续插话两次。最后一次请求包含两条补充指令，最终答复未混入旧预览，用量与回环服务的报告一致。另用模拟会话验证超时和进程清理 | 回环服务提供合成回复，未调用真实模型或使用 ChatGPT 订阅额度。没有赋予任意 Shell 权限 |
-| [本机形式化](local-proof-checks.md) | 上述联测在第 4 步暂停，测试模拟玩家核定两项声明后继续。Windows 原生环境未隔离，两个目标均通过本机重放与比对，重开后仍能核对同版证明回执。另测十轮到限后人工跳过，跳过项没有通过回执 | 尚未用专用 WSL 2 工具链跑完真实 Lean 与 Comparator。未做 Palomar 官方核验 |
-| [发布预检](preprints-desktop.md) | 本机检查文件、版本、令牌作用域和发布状态。用模拟服务验证中断后先核对原记录 | 未连接 Zenodo 沙盒或生产账号实发 |
+| [第 4 步本机形式化](local-proof-checks.md#游戏第-4-步实测) | 模拟玩家核定两项声明后，用 Windows 原生 Lean 4.37.1 与 Comparator 重放和比对。两个目标均通过，重开可回读同版回执。另测修改证明或回执后原记录失效，十轮到限后人工跳过的项目没有通过回执 | 本次原生运行未隔离，本机通过回执有效，无需 WSL。未用真实论文或 Palomar 官方服务核验 |
+| [发布预检](preprints-desktop.md)与[回执恢复](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioPreprintRecoveryJourneyTest.java) | 检查文件、版本、令牌作用域和发布状态。`d46680804` 模拟发布响应丢失后，重开书架只读核对原记录，找回 DOI 并阻止重复提交。另测[沙盒回执](../src/test/java/com/xenoamess/cyan_potion/laevateinn/SandboxCareerFlowTest.java)不会计入期刊录用或解锁成就 | 本机模拟服务，未向 Zenodo 沙盒或生产环境实发 |
 
 Lean 4.37.1 是本次测试版本。玩家可自行选择 Lean，新论文默认跟随最新正式版。受限原生核对与隔离核对采用相同的本机通过标准。真实订阅下的整篇研究、真实论文的证明核对、期刊投稿及公开发布均未验收。开发版可继续本机试用，首版验收尚未完成。
 
