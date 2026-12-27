@@ -288,6 +288,18 @@ public final class ReferenceStage implements Stage {
      * @throws IOException when the decision, edition, archive or recorded hashes cannot be confirmed
      */
     public static void verifyPublication(Notebook notebook, String id, ResearchRun.Event passed) throws IOException {
+        verifiedPublication(notebook, id, passed);
+    }
+
+    // Reuse the exact checked tables and manuscript inventory for the local summary. Never read
+    // either table again after verifying its hash or expose its private contents in diagnostics.
+    record VerifiedPublication(ResearchRun run, int edition, String revision, ReferenceStageInventory index,
+                               JsonNode seal, JsonNode comparison) {
+        @Override public String toString() { return "VerifiedPublication[private]"; }
+    }
+
+    static VerifiedPublication verifiedPublication(Notebook notebook, String id, ResearchRun.Event passed)
+            throws IOException {
         String revision = Stage.revisionOf(notebook, id);
         var run = notebook.run(id).orElseThrow(() -> new IOException("缺少本篇核验历程。"));
         require(passed != null && passed.step() == 6 && passed.action() == ResearchRun.Action.PASS
@@ -312,7 +324,8 @@ public final class ReferenceStage implements Stage {
         require(first != null && first.attempt().rulesVersion().equals(passed.attempt().rulesVersion()),
                 "未找到先行封存的同版初核表。");
         var seal = ReferenceStageArchive.committed(notebook, id, first);
-        var index = ReferenceStageInventory.read(notebook, id, notebook.store().open(id).versions().size(), revision);
+        int edition = notebook.store().open(id).versions().size();
+        var index = ReferenceStageInventory.read(notebook, id, edition, revision);
         var receipts = passed.report().receipts();
         require(seal.path("sealed").asBoolean() && revision.equals(seal.path("revision").textValue())
                 && revision.equals(finalRecord.path("revision").textValue())
@@ -330,6 +343,7 @@ public final class ReferenceStage implements Stage {
         }
         require(revision.equals(Stage.revisionOf(notebook, id)) && notebook.run(id).filter(run::equals).isPresent(),
                 "检查期间稿件或研究记录已变化。");
+        return new VerifiedPublication(run, edition, revision, index, seal, finalRecord);
     }
 
     private static void check(Context c) throws IOException, InterruptedException {

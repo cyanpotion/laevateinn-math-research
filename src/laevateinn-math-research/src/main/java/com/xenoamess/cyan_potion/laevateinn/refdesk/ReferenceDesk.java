@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.refdesk;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceAuditSummary;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Location;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Report;
@@ -43,7 +44,9 @@ public final class ReferenceDesk {
         if (notebook.kind(paperId) == Notebook.Kind.IMPORTED) return "引用核验  ·  待核\n" + IMPORTED;
         var current = scan(notebook, paperId, edition);
         String saved = ReferenceLedger.read(profile, paperId, edition, current.digest);
-        return render(notebook, paperId, edition, profile, rules(gameHome), current, saved);
+        String verified = ReferenceAuditSummary.report(notebook, paperId, edition);
+        String manual = render(notebook, paperId, edition, profile, rules(gameHome), current, saved);
+        return verified.isEmpty() ? manual : verified + "\n\n" + manual;
     }
 
     /**
@@ -174,10 +177,10 @@ public final class ReferenceDesk {
     private static String render(Notebook notebook, String paperId, int edition, Path profile, String rules,
                                  Snapshot snapshot, String saved) {
         var index = snapshot.index;
-        var out = new StringBuilder("第 6 步  ·  引用核验  ·  第 ").append(edition).append(" 版  ·  待核\n")
+        var out = new StringBuilder("手录证据  ·  第 ").append(edition).append(" 版  ·  待核\n")
                 .append(snapshot.notes ? "按英文草稿正文定位，首行从标题下一行算起。命令仅作引文线索。"
                         : "按已归档的 main.tex 定位，行列从 1 开始。")
-                .append("\n未检查外部文献库、分章、原文和 PDF。手录证据不计入核验率。\n")
+                .append("\n手录清单未检查外部文献库、分章、原文和 PDF。手录证据不计入核验率。\n")
                 .append(rules.isEmpty() ? "第 6 步公共规范缺失或两种角色的依赖不一致，请核对规范包。"
                         : "第 6 步规范版本  " + rules.substring(0, 12))
                 .append("  ·  稿源摘要  ").append(snapshot.digest, 0, 12)

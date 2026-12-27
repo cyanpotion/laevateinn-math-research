@@ -319,9 +319,28 @@ class ReferenceStageTest {
         }
     }
 
+    @Test void summaryDoesNotTrustAnUnverifiedClaimOrPlayerSkip() throws Exception {
+        var c = ready(false);
+        var run = c.run();
+        while (run.status() == ResearchRun.Status.READY) {
+            run = run.dispatch(c.revision(), "policy");
+            run = run.finish(run.pending().id(), StepReport.unverified(c.revision(), "模型自报已通过 100%"));
+        }
+        c.notebook().saveRun(c.id(), run);
+        String pending = ReferenceAuditSummary.report(c.notebook(), c.id(), 1);
+        assertTrue(pending.contains("待核"));
+        assertFalse(pending.contains("通过") || pending.contains("100%") || pending.contains("模型自报"));
+        c.notebook().saveRun(c.id(), run.skip());
+        String skipped = ReferenceAuditSummary.report(c.notebook(), c.id(), 1);
+        assertTrue(skipped.contains("已跳过，未验证"));
+        assertFalse(skipped.contains("通过") || skipped.contains("100%"));
+    }
+
     @Test void commitsInitialThenRequiresFreshBlindReviewAndLocalPdfMatch() throws Exception {
         var c = start();
         assertFalse(stage.needsIndependent(c));
+        var view = new Notebook(HOME, c.profile(), c.notebook().collection());
+        assertTrue(ReferenceAuditSummary.report(view, c.id(), 1).contains("待核"));
         var audit = answer(table(), "one", 10, false);
         assertTrue(stage.apply(c, audit, answer(table(), "blind", 11, true)).receipts().isEmpty());
         var noSource = stage.apply(c, audit, null);
@@ -348,6 +367,9 @@ class ReferenceStageTest {
         var second = pending(c.notebook(), c.profile(), finish(first, sealed));
         assertTrue(stage.needsIndependent(second));
         assertFalse(stage.context(second).contains(source.toString()));
+        String pending = ReferenceAuditSummary.report(view, c.id(), 1);
+        assertTrue(pending.contains("待核") && pending.contains(ReferenceStageArchive.path(first.run().pending().id())));
+        assertFalse(pending.contains("100%"));
         var comparison = answer(compare(), "three", 14, false);
         for (Answer invalid : List.of(answer(table(), "early", 5, true), answer(table(), "one", 12, true),
                 answer(table(), "two", 12, false))) {
@@ -361,6 +383,22 @@ class ReferenceStageTest {
         c.notebook().saveRun(c.id(), completed);
         var passed = completed.history().getLast();
         ReferenceStage.verifyPublication(c.notebook(), c.id(), passed);
+        String archived = Files.readString(head);
+        String result = ReferenceAuditSummary.report(view, c.id(), 1);
+        assertTrue(result.contains("存档验收通过"), result);
+        for (String expected : List.of("书目真实性  1/1（100%）", "书目信息  1/1（100%）",
+                "所给 DOI  不适用（0/0）", "引文双向对应  2/2（100%）", "实质性引用原文  1/1（100%）",
+                "数学假设与结论  1/1（100%）", "撤稿及勘误  1/1（100%）", "未披露二手转引  0",
+                "虚构文献及错误归属  0", "实质性引用错误  0", "第 4 步已跳过", "第 5 步已跳过",
+                ReferenceStageArchive.path(first.run().pending().id()), ReferenceStageArchive.path(passed.attempt().id()))) {
+            assertTrue(result.contains(expected), result);
+        }
+        for (String sensitive : List.of(QUOTE, ORIGIN, source.toString(), "PrivateSourceOnly")) {
+            assertFalse(result.contains(sensitive));
+        }
+        assertEquals(archived, Files.readString(head));
+        assertEquals(completed, view.run(c.id()).orElseThrow());
+        assertFalse(ReferenceAuditSummary.report(c.notebook(), c.id(), 1).contains("100%")); // no rules in test home
         Path evidence = c.notebook().store().open(c.id()).directory().resolve("references");
         Path seal;
         try (var files = Files.list(evidence)) {
@@ -371,6 +409,9 @@ class ReferenceStageTest {
         }
         Files.writeString(seal, "{}");
         assertThrows(IOException.class, () -> ReferenceStage.verifyPublication(c.notebook(), c.id(), passed));
+        String altered = ReferenceAuditSummary.report(view, c.id(), 1);
+        assertTrue(altered.contains("待核"));
+        assertFalse(altered.contains("100%") || altered.contains("验收通过"));
     }
 
     @Test void missingRegistrationStopsAutomaticRequestsEvenIfAuditOmitsItsRows() throws Exception {

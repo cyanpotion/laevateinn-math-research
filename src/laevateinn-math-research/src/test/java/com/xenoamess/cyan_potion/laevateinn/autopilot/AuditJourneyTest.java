@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.refdesk.ReferenceDesk;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
@@ -374,6 +375,10 @@ final class AuditJourneyTest {
         assertNotEquals(before, Files.readString(head));
         assertTrue(ReviewStage.current(new Stage.Context(reopened, home, profile, saved, 1, 70, revision)));
         assertEquals(Notebook.Kind.COMPLETED, reopened.kind(id));
+        String desk = ReferenceDesk.report(reopened, id, 1, home, profile);
+        assertTrue(desk.startsWith("第 6 步自动核验  ·  第 1 版  ·  存档验收通过"), desk);
+        assertTrue(desk.contains("手录证据  ·  第 1 版  ·  待核"));
+        assertFalse(ReferenceDesk.excerpt(reopened, id, 1, home, profile).contains("存档验收通过"));
         assertEquals(Set.of(4), saved.skipped());
         assertEquals(List.of(id), reopened.store().readShelf(10).stream().map(row -> row.id()).toList());
         assertEquals(BODY, reopened.draft(id, 1).orElseThrow().body());

@@ -97,7 +97,12 @@ final class ReferenceStageArchive {
         return sha(JSON.writeValueAsBytes(item));
     }
 
-    private static String path(String attempt) {
+    static boolean recorded(ResearchRun.Event event) {
+        return event.report() != null && event.attempt() != null && event.report().receipts().stream()
+                .anyMatch(r -> r.check() == Check.COMMIT && LOCAL.equals(r.source()));
+    }
+
+    static String path(String attempt) {
         return "references/audit-" + sha(attempt.getBytes(UTF_8)) + ".json";
     }
 
@@ -142,8 +147,7 @@ final class ReferenceStageArchive {
             }
             if (event.report() == null || event.attempt() == null) continue;
             var receipts = event.report().receipts();
-            var commit = receipts.stream().filter(r -> r.check() == Check.COMMIT && LOCAL.equals(r.source())).findFirst();
-            if (commit.isEmpty()) {
+            if (!recorded(event)) {
                 fresh = false;
                 continue;
             }
