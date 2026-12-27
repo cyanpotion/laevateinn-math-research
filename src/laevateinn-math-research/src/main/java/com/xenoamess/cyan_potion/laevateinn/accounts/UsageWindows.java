@@ -82,7 +82,8 @@ public final class UsageWindows {
         String used = data.get(name, "used-percent");
         String length = data.get(name, "window-minutes");
         String epoch = data.get(name, "reset-at");
-        if (!used.matches("[0-9]{1,3}([.][0-9]{1,12})?") || !length.matches("[1-9][0-9]{0,6}")
+        // A decimal rendering of a double can need 17 significant digits (e.g. 100.0 / 3).
+        if (!used.matches("[0-9]{1,3}([.][0-9]{1,17})?") || !length.matches("[1-9][0-9]{0,6}")
                 || !epoch.isEmpty() && !epoch.matches("[0-9]{1,11}")) return Optional.empty();
         BigDecimal percent = new BigDecimal(used);
         if (percent.compareTo(BigDecimal.valueOf(100)) > 0) return Optional.empty();

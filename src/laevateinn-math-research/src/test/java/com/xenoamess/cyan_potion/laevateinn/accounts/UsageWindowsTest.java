@@ -24,6 +24,17 @@ class UsageWindowsTest {
         return UsageWindows.fromHeaders(HttpHeaders.of(fields, (name, value) -> true), NOW);
     }
 
+    @Test void fullPrecisionPercentageSurvivesAnAlreadyResetSiblingWindow() {
+        var sample = read(Map.of(
+                USED, List.of("100"), MINUTES, List.of("300"), RESET, List.of(Long.toString(NOW.getEpochSecond())),
+                "x-codex-secondary-used-percent", List.of("33.333333333333336"),
+                "x-codex-secondary-window-minutes", List.of("10080"))).orElseThrow();
+        assertEquals("Codex 7天余约67%", sample.summary(NOW).orElseThrow());
+        assertEquals(1, sample.details(NOW).size());
+        assertTrue(sample.details(NOW).getFirst().contains("副窗口"));
+        assertTrue(read(Map.of(USED, List.of("100.00000000000001"), MINUTES, List.of("300"))).isEmpty());
+    }
+
     @Test void summaryFallsBackToTheSecondaryWindowAtTheExactPrimaryReset() {
         var reset = NOW.plusSeconds(60);
         var sample = read(Map.of(
