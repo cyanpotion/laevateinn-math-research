@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Native rounds against local synthetic streams, without an account, live model or user files. */
 @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
-class CodexRoundProbeTest {
+public class CodexRoundProbeTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String NAME = "Mathematical Days with Dr. Lævateinn";
     private static final String STREAM = """
@@ -41,11 +41,11 @@ class CodexRoundProbeTest {
             """;
 
     @FunctionalInterface
-    private interface Round {
+    public interface Round {
         void run(CodexAppServer server) throws Exception;
     }
 
-    private static void runLocal(Path root, HttpHandler responses, Round round) throws Exception {
+    public static void runLocal(Path root, HttpHandler responses, Round round) throws Exception {
         var fixture = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         fixture.createContext("/v1/responses", responses);
         fixture.start();
@@ -74,7 +74,7 @@ class CodexRoundProbeTest {
         }
     }
 
-    private static void checkRequest(Path root, JsonNode request, String... inputs) {
+    public static void checkRequest(Path root, JsonNode request, String... inputs) {
         assertEquals("gpt-5.4", request.path("model").textValue());
         assertEquals("high", request.at("/reasoning/effort").textValue());
         assertTrue(request.path("stream").booleanValue());
@@ -97,7 +97,7 @@ class CodexRoundProbeTest {
         }
     }
 
-    private static void stream(HttpExchange exchange, String data) throws IOException {
+    public static void stream(HttpExchange exchange, String data) throws IOException {
         exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
         exchange.sendResponseHeaders(200, 0);
         exchange.getResponseBody().write(data.getBytes(StandardCharsets.UTF_8));
