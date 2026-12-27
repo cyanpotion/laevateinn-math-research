@@ -9,7 +9,6 @@ import com.xenoamess.cyan_potion.laevateinn.migration.LegacyCopy;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
-import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -57,7 +56,7 @@ public final class CollectionRecovery {
         SAVE_UNKNOWN("保存结果未知。请保留标记与备份，先核对本篇的本地 Git 及保存记录"),
         BAD_PRIOR("无法核对保存前的记录，提交结果未知。请保留现场，从本机历史或备份比对，勿直接采用候选内容"),
         NO_CHECKPOINT("缺少开题记录，请核对关联题卡或导入记录"),
-        BAD_CHECKPOINT("研究进度损坏或编号不符，勿直接重置"),
+        BAD_CHECKPOINT("研究进度、导入原件或论文编号无法核对，请比对备份，勿直接重置"),
         PENDING("上次请求的结果未确定，请先核对回执，勿重复派发"),
         UNLINKED("题卡与本篇关联不一致，请核对原来的论文集合"),
         MISSING_PAPER("题卡关联的论文未被识别。先切回原集合，若是误删，请从回收站或备份找回整篇目录再自检"),
@@ -102,7 +101,6 @@ public final class CollectionRecovery {
     private record Manifest(int schema, @JsonProperty("paper_id") String id, String title, List<Edition> versions) {}
     private record Edition(int number, String created, String sourceSha256,
                            @JsonProperty(required = true) String pdfSha256, String buildSha256) {}
-    private record Checkpoint(String id, boolean imported, Card origin, ResearchRun run) {}
     private record PriorEvidence(String relative, String sha256) {}
 
     private static final JsonMapper JSON = JsonMapper.builder()
@@ -455,29 +453,32 @@ public final class CollectionRecovery {
         }
         byte[] contents = read(file, 16 * 1024 * 1024);
         try {
-            var cp = JSON.readValue(contents, Checkpoint.class);
-            if (cp == null || !m.id.equals(cp.id)) throw new IOException();
-            if (cp.imported) {
-                if (cp.origin != null || cp.run != null || m.versions.isEmpty()) throw new IOException();
-                if (m.versions.getLast().pdfSha256 == null) {
-                    // A reviewed legacy manuscript may have no PDF. Require the immutable first
-                    // edition, its original bytes and the matching game ID, without launching Git.
-                    if (m.versions.size() != 1) throw new IOException();
-                    byte[] source = read(dir.resolve("editions/v001/main.tex"), 4 << 20);
-                    String text = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(source)).toString();
-                    String history = LegacyCopy.verify(dir.resolve("research/legacy"), m.title, text, null);
-                    if (!Notebook.legacyId(history).equals(m.id)) throw new IOException();
-                }
+            var cp = Notebook.inspectCheckpoint(m.id, contents);
+            if (cp.imported()) {
+                verifyImport(dir, m);
                 if (linkedCards.containsKey(m.id)) add(file, Issue.UNLINKED);
                 return;
             }
-            if (cp.run == null || !m.id.equals(cp.run.id()) || cp.run.step() == 0
-                    || cp.origin == null || cp.origin.id() == null || cp.origin.id().isBlank()) throw new IOException();
-            if (cp.run.pending() != null) add(file, Issue.PENDING);
-            if (checkLinks && !cp.origin.id().equals(linkedCards.get(m.id))) add(file, Issue.UNLINKED);
+            if (cp.pending()) add(file, Issue.PENDING);
+            if (checkLinks && !cp.cardId().equals(linkedCards.get(m.id))) add(file, Issue.UNLINKED);
         } catch (IOException | RuntimeException invalid) {
             add(file, Issue.BAD_CHECKPOINT);
         }
+    }
+
+    // A legacy project can have both its original files and a reading PDF. Only a direct PDF
+    // import has the placeholder manuscript and no history to check.
+    private static void verifyImport(Path dir, Manifest manifest) throws IOException {
+        if (manifest.versions.size() != 1 || manifest.versions.getFirst().buildSha256 != null) throw new IOException();
+        Path history = dir.resolve("research/legacy");
+        Path first = dir.resolve("editions/v001");
+        boolean hasPdf = manifest.versions.getFirst().pdfSha256 != null;
+        byte[] source = read(first.resolve("main.tex"), 4 << 20);
+        String text = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(source)).toString();
+        if (hasPdf && !present(history) && text.equals(Notebook.PDF_IMPORT_SOURCE)) return;
+        byte[] pdf = hasPdf ? read(first.resolve("main.pdf"), 32 << 20) : null;
+        String fingerprint = LegacyCopy.verify(history, manifest.title, text.isEmpty() ? null : text, pdf);
+        if (!Notebook.legacyId(fingerprint).equals(manifest.id)) throw new IOException();
     }
 
     private void checkEditions(Path dir, List<Edition> versions) {

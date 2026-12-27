@@ -28,16 +28,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.text.Normalizer;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -52,9 +49,11 @@ public final class Notebook {
                     DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
             .build();
+    /** Exact source placeholder for a standalone, read-only PDF import. */
+    public static final String PDF_IMPORT_SOURCE = "% Read-only PDF import. No manuscript source was provided.\n";
+
     private static final String STATE = "research/workflow/state.json";
     private static final ConcurrentHashMap<Path, Object> OPENINGS = new ConcurrentHashMap<>();
-    private static final Pattern TOPIC_SEPARATORS = Pattern.compile("[\\s\\p{Z}\\p{P}]+");
     private final Path collection;
     private final PaperStore store;
     private final TopicPool topics;
@@ -84,7 +83,9 @@ public final class Notebook {
     private record State(String id, boolean imported, Card origin, ResearchRun run) {
         private State {
             if (imported ? origin != null || run != null
-                    : origin == null || run == null || !run.id().equals(id) || !paperPhase(run)) {
+                    : origin == null || origin.id() == null || origin.id().isBlank()
+                    || origin.paperId() == null || origin.started() || !paperId(origin).equals(id)
+                    || run == null || !run.id().equals(id) || !paperPhase(run)) {
                 throw new IllegalArgumentException("开题记录与研究任务不符");
             }
         }
@@ -270,7 +271,7 @@ public final class Notebook {
                 throw new IOException("论文已关联其他来源");
             }
         } else {
-            if (card.started() || !paper.versions().isEmpty()) {
+            if (card.started() || !paper.versions().isEmpty() || !paper.title().equals(card.title())) {
                 throw new IOException("缺少开题记录，请先核对现有论文");
             }
             var offline = LeanToolchains.offline();
@@ -297,10 +298,8 @@ public final class Notebook {
         var papers = newOnly ? store.topicArchivesForNewPaper(id) : store.topicArchives();
         // A manual opening can recover a lost profile link. A queued opening must never do so.
         if (!newOnly && papers.stream().anyMatch(paper -> paper.id().equals(id))) return;
-        var keys = List.of(topicKey(card.title()), topicKey(card.question()));
         if (topics.knownOnPastShelf(card)) throw new DuplicateTopic(true);
-        if (localTopicsForDeduplication(papers).stream().map(Notebook::topicKey).anyMatch(keys::contains))
-            throw new DuplicateTopic(false);
+        if (topics.knownOnShelf(card, localTopicsForDeduplication(papers))) throw new DuplicateTopic(false);
     }
 
     /** One pass over the current collection for both draw admission and the final opening lock. */
@@ -358,13 +357,6 @@ public final class Notebook {
             }
         }
         return title;
-    }
-
-    // Same NFKC, case, punctuation and spacing rules as the thought pool's exact match.
-    private static String topicKey(String text) {
-        if (text == null) return "";
-        return TOPIC_SEPARATORS.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)
-                .toLowerCase(Locale.ROOT)).replaceAll("");
     }
 
     /** Frozen card as it appeared before the profile link was added. */
@@ -694,7 +686,7 @@ public final class Notebook {
         String id = UUID.randomUUID().toString();
         store.create(id, title.isBlank() ? "PDF" : title);
         write(new State(id, true, null, null), Optional.empty());
-        return store.saveDraft(id, "% Read-only PDF import. No manuscript source was provided.\n", bytes);
+        return store.saveDraft(id, PDF_IMPORT_SOURCE, bytes);
     }
 
     private static State editable(Optional<State> current) throws IOException {
@@ -707,6 +699,16 @@ public final class Notebook {
 
     private Optional<State> state(String id) throws IOException {
         return decode(id, store.readEvidence(id, STATE));
+    }
+
+    /** Only the validated link and pending status are needed by a read-only collection scan. */
+    public record Checkpoint(boolean imported, String cardId, boolean pending) { }
+
+    /** Apply the same schema, legacy report defaults and paper identity checks as reopening the notebook. */
+    public static Checkpoint inspectCheckpoint(String id, byte[] contents) throws IOException {
+        var state = decode(id, Optional.of(contents)).orElseThrow();
+        return state.imported() ? new Checkpoint(true, "", false)
+                : new Checkpoint(false, state.origin().id(), state.run().pending() != null);
     }
 
     private static Optional<State> decode(String id, Optional<byte[]> bytes) throws IOException {

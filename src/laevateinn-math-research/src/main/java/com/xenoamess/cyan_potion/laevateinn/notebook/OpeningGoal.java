@@ -47,9 +47,13 @@ public final class OpeningGoal {
             return Optional.empty();
         var report = event.report();
         var goals = report.receipts().stream().filter(r -> r.check() == StepReport.Check.DERIVATIVE).toList();
-        if (goals.size() != 1) return Optional.empty();
+        // An older search can have an intact goal file for the same paper and edition.
+        var searches = report.receipts().stream().filter(r -> r.check() == StepReport.Check.PRIOR_WORK).toList();
+        if (goals.size() != 1 || searches.size() != 1) return Optional.empty();
         var goal = goals.getFirst();
-        if (!goal.revision().equals(report.revision())
+        var search = searches.getFirst();
+        if (!goal.source().equals(search.source()) || !goal.revision().equals(search.revision())
+                || !goal.revision().equals(report.revision())
                 || !goal.location().matches("research/opening/goal-[a-f0-9]{64}\\.txt")) return Optional.empty();
         byte[] stored = reader.read(goal.location()).orElseThrow(() -> new IOException("未找到本篇已通过的衍生目标。"));
         String text = new String(stored, UTF_8);
