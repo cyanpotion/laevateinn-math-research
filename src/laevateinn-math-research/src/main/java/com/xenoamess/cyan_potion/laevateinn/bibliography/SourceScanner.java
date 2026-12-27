@@ -23,6 +23,7 @@ final class SourceScanner {
     private static final Set<String> MANY = Set.of("cites", "parencites", "textcites", "autocites",
             "footcites", "footcitetexts", "smartcites", "supercites");
     private static final Pattern VOLUME = Pattern.compile("(?:p|f|ft|s|t|a)?volcites?");
+    private static final Set<String> DELIMITED = Set.of("verb", "lstinline", "url", "nolinkurl");
     private static final Set<String> LITERAL = Set.of("verbatim", "verbatim*", "Verbatim", "Verbatim*",
             "BVerbatim", "LVerbatim", "SaveVerbatim", "VerbatimOut", "filecontents", "filecontents*",
             "lstlisting", "minted", "comment");
@@ -210,15 +211,18 @@ final class SourceScanner {
             Location at = here();
             advance();
             int start = pos;
-            while (Character.isLetter(current()) || current() == '@') advance();
+            while (Character.isLetter(current())) advance();
+            // Preserve internal control words, but allow @ itself to delimit e.g. \verb@...@.
+            if (current() == '@' && !DELIMITED.contains(text.substring(start, pos).toLowerCase(Locale.ROOT))) {
+                while (Character.isLetter(current()) || current() == '@') advance();
+            }
             if (start == pos) {
                 advance(); // An escaped %, backslash or other control symbol.
                 continue;
             }
             String command = text.substring(start, pos);
             String name = command.toLowerCase(Locale.ROOT);
-            if (name.equals("verb") || name.equals("lstinline") || name.equals("mintinline")
-                    || name.equals("url") || name.equals("nolinkurl") || name.equals("href")) {
+            if (DELIMITED.contains(name) || name.equals("mintinline") || name.equals("href")) {
                 inlineLiteral(name, at);
             } else if (name.equals("begin") || name.equals("end")) {
                 spaces();
@@ -267,9 +271,10 @@ final class SourceScanner {
                 String suffix = name.equals("bibliography") || name.equals("addbibresource") ? ".bib" : ".tex";
                 String reference = name.equals("input") && current() != '{'
                         ? bareInput() : group('{', '}', at);
-                for (String part : reference.split(",", 257)) {
+                String[] parts = name.equals("bibliography") ? reference.split(",", 257) : new String[]{reference};
+                for (String part : parts) {
                     String path = part.strip();
-                    if (!path.endsWith(suffix)) path += suffix;
+                    if (!path.toLowerCase(Locale.ROOT).endsWith(suffix)) path += suffix;
                     if (path.startsWith("./")) path = path.substring(2);
                     if (!files.contains(path)) issue(at, "文件引用未在本轮清单中解析，未自动读取");
                 }
@@ -283,7 +288,8 @@ final class SourceScanner {
                 // Natbib groups ordinary citation commands inside this wrapper.
                 spaces();
                 if (current() != '{') issue(at, "缺少合并引用组");
-            } else if (name.contains("cite") || name.startsWith("if") || DYNAMIC.contains(name)) {
+            } else if (name.contains("cite") || DYNAMIC.contains(name)
+                    || (name.startsWith("if") && !command.equals("iff"))) {
                 issue(at, "自定义引用、条件或宏展开需要人工确认");
             }
         }
