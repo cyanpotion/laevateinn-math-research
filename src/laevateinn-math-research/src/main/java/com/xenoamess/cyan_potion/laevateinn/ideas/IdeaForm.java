@@ -23,6 +23,11 @@ record IdeaForm(Map<String, String> fields) {
             int index = line.indexOf('=');
             if (index <= 0) throw new Invalid("每项写一行，用等号分开名称和内容。");
             String key = line.substring(0, index).strip();
+            // String.lines() leaves Unicode line and paragraph separators inside a pasted field.
+            if ((key.equals("选题标题") || key.equals("研究问题"))
+                    && (line.indexOf('\u2028') >= 0 || line.indexOf('\u2029') >= 0)) {
+                throw new Invalid("选题标题和研究问题各写一行，请移除内容中的换行符。");
+            }
             String value = line.substring(index + 1).strip();
             if (value.length() > 1000 || IdeaDesk.PRIVATE.matcher(value).find()) {
                 throw new Invalid("每项请控制在 1000 字内，不要填写本机路径、联系方式或凭据。");

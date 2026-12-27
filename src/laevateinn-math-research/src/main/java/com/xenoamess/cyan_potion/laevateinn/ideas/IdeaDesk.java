@@ -23,6 +23,7 @@ public final class IdeaDesk {
     private static final String MISSING = "请先打开论文并保存一版稿件，再打开猜想簿。";
     private static final String UNAVAILABLE = "暂时读不到所选版本或猜想簿，请核对本机存档后再试。";
     private static final int PAGE_SIZE = 6;
+    private static final int EVIDENCE_PAGE_SIZE = 12;
     private static final String FORM = """
             # 本次只填一组。每项一行，保留版签。
             版签=%s
@@ -317,6 +318,10 @@ public final class IdeaDesk {
     }
 
     private String describe(Page entry, int section) {
+        return describe(entry, section, evidence(entry));
+    }
+
+    private String describe(Page entry, int section, List<Item> findings) {
         boolean detail = section > 0;
         var status = latestReviews(entry);
         var s = entry.statement();
@@ -329,8 +334,7 @@ public final class IdeaDesk {
             if (!s.motivation().isBlank()) out.append("动机  ").append(brief(s.motivation(), 80)).append('\n');
             if (!s.openQuestion().isBlank()) out.append("卡点  ").append(brief(s.openQuestion(), 80)).append('\n');
         }
-        var findings = evidence(entry);
-        int count = detail ? 12 : 2;
+        int count = detail ? EVIDENCE_PAGE_SIZE : 2;
         var state = summary(findings, status);
         out.append("本版记录  ").append(state.label());
         if (state.conflict()) out.append("  ·  已采纳证据的结论冲突，请回顾并重查。");
@@ -476,9 +480,18 @@ public final class IdeaDesk {
             }
             change = review;
         }
-        book.append(page.id(), change);
-        return (change instanceof Review ? "人工复核已记录。" : "手录证据已保存。")
-                + "有限实验不能证明一般结论。\n" + describe(findPage(page.id()), 1);
+        var saved = book.append(page.id(), change);
+        // Replayed evidence keeps its original position. Reviews also belong to the finding's page.
+        UUID target = change instanceof Review review ? review.evidenceId() : saved.id();
+        var updated = findPage(page.id());
+        var findings = evidence(updated);
+        for (int i = 0; i < findings.size(); i++) {
+            if (!target.equals(findings.get(i).id())) continue;
+            return (change instanceof Review ? "人工复核已记录。" : "手录证据已保存。")
+                    + (i == 0 ? "" : "本次证据号 " + target + "。")
+                    + "有限实验不能证明一般结论。\n" + describe(updated, i / EVIDENCE_PAGE_SIZE + 1, findings);
+        }
+        throw new IOException();
     }
 
     private Page findPage(UUID id) throws IOException {
