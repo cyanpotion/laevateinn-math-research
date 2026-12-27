@@ -49,20 +49,29 @@ public class CodexRoundProbeTest {
     }
 
     public static void runLocal(Path root, HttpHandler responses, Round round) throws Exception {
+        runLocal(root, "unused-loopback-probe", responses, round);
+    }
+
+    /** Give each synthetic registration a distinct identity at the local Responses endpoint. */
+    public static void runLocal(Path root, String token, HttpHandler responses, Round round) throws Exception {
+        if (!"unused-loopback-probe".equals(token) && !token.matches("synthetic-[0-9a-f-]{36}")) {
+            throw new IllegalArgumentException("Expected a synthetic registration");
+        }
         var fixture = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         fixture.createContext("/v1/responses", responses);
         fixture.start();
         try {
-            runLoopback(root, fixture.getAddress().getPort(), false, CodexNetwork.DIRECT, round);
+            runLoopback(root, fixture.getAddress().getPort(), false, CodexNetwork.DIRECT, token, round);
         } finally {
             fixture.stop(0);
         }
     }
 
-    private static void runLoopback(Path root, int port, boolean tls, CodexNetwork network, Round round) throws Exception {
+    private static void runLoopback(Path root, int port, boolean tls, CodexNetwork network, String token,
+                                    Round round) throws Exception {
         String loopback = (tls ? "https" : "http") + "://127.0.0.1:" + port + "/v1";
         var executable = Path.of(System.getProperty("laevateinn.codex.executable"));
-        var process = CodexProcess.prepare(executable, root, "unused-loopback-probe", network);
+        var process = CodexProcess.prepare(executable, root, token, network);
         String key = "model_providers." + CodexProcess.PROVIDER + ".base_url=";
         int index = process.command().indexOf(key + "'https://api.openai.com/v1'");
         assertTrue(index >= 0);
@@ -85,7 +94,7 @@ public class CodexRoundProbeTest {
         var address = InetAddress.ofLiteral("127.0.0.1");
         try (var proxy = new ServerSocket(0, 1, address); var local = new ServerSocket(0, 1, address)) {
             var network = CodexNetwork.parse("127.0.0.1:" + proxy.getLocalPort());
-            runLoopback(root, local.getLocalPort(), true, network, server -> {
+            runLoopback(root, local.getLocalPort(), true, network, "unused-loopback-probe", server -> {
                 server.startRoundThread("gpt-5.4", "Local TLS fixture.");
                 server.startTurn("Synthetic sample.", "high");
                 local.setSoTimeout(8000);
