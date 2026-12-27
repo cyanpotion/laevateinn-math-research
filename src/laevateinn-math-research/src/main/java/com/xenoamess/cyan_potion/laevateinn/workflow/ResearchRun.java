@@ -23,7 +23,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Durable action names for audit and recovery. */
     public enum Action {
         DISPATCH, UNKNOWN, REJECT, INTERRUPT, INSTRUCT, QUARANTINE, RETRY, BLOCK, PASS,
-        PAUSE, STOP, RESUME, RECOVER, EXTEND, SKIP, COLLISION, DERIVE, ABANDON, REAUDIT
+        PAUSE, STOP, RESUME, RECOVER, EXTEND, SKIP, COLLISION, DERIVE, ABANDON, REAUDIT, RECHECK
     }
 
     /** Request reservation. Number is one-based within the current group. */
@@ -282,6 +282,26 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     public ResearchRun skip() {
         require(Status.LIMIT);
         return advance(Action.SKIP, null);
+    }
+
+    /** No extra model attempt. Keep a late pass as evidence without awarding shelf credit. */
+    public ResearchRun deferForAudit() {
+        if (step != 7 || phase != Status.SHELVED && phase != Status.PAUSED || history.isEmpty()
+                || history.getLast().action != Action.PASS && history.getLast().action != Action.RESUME) {
+            throw new IllegalStateException("当前没有待上架的经验回执");
+        }
+        return change(Action.RECHECK, used == limit ? Status.LIMIT : Status.BLOCKED, used, null,
+                List.of("未上架。第 6 步引用核验与当前稿件或规范不符，请在「处理研究」中选择「重核引用」。"), null);
+    }
+
+    /** A manual skip of lessons does not revalidate a stale reference receipt. */
+    public boolean auditNeedsRecheck() {
+        for (var event : history.reversed()) {
+            if (event.action == Action.RECHECK) return true;
+            if (event.action == Action.DERIVE || event.action == Action.REAUDIT
+                    || event.step == 7 && event.action == Action.PASS) break;
+        }
+        return false;
     }
 
     /** Only the player may reopen a completed or explicitly skipped audit before shelving. */

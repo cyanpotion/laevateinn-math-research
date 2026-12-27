@@ -175,6 +175,9 @@ final class StudioReview {
             if (event.step() != run.step() || event.group() != run.group()) break;
             switch (event.action()) {
                 case STOP, PAUSE, RESUME -> { continue; }
+                case RECHECK -> {
+                    return List.of("上架前未能确认第 6 步引用核验仍适用。请核对公共规范包，选择「重核引用」从初核重新开始。");
+                }
                 case REJECT, INTERRUPT -> {
                     if (run.phase() != ResearchRun.Status.BLOCKED) return List.of();
                     if (transportGap(history, i).equals(BUDGET)) {
@@ -311,6 +314,10 @@ final class StudioReview {
             if (event.step() != run.step() || event.action() == ResearchRun.Action.DERIVE) return;
             if (event.action() == ResearchRun.Action.INSTRUCT) {
                 text.append("# 指令已更新，旧证据待复查。\n");
+                return;
+            }
+            if (event.action() == ResearchRun.Action.RECHECK) {
+                text.append("# 引用待重核，经验回执保留，未据此上架。\n");
                 return;
             }
             if (event.action() == ResearchRun.Action.QUARANTINE || event.action() == ResearchRun.Action.INTERRUPT

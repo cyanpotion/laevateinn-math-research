@@ -16,6 +16,7 @@ import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
@@ -57,6 +58,7 @@ public final class Notebook {
     private final Path collection;
     private final PaperStore store;
     private final TopicPool topics;
+    private final RuleLoader rules;
     private final LinkedHashMap<String, String> verifiedTitles = new LinkedHashMap<>();
 
     /** Notes remain on the desk until the actual workflow shelves the paper. */
@@ -130,6 +132,7 @@ public final class Notebook {
     public Notebook(Path gameHome, Path profile, Path collection) throws IOException {
         this.collection = collection.toAbsolutePath().normalize();
         store = new PaperStore(this.collection);
+        rules = new RuleLoader(gameHome.resolve("math_research_public"));
         topics = new TopicPool(profile, gameHome.resolve("math_research_public"));
     }
 
@@ -378,13 +381,13 @@ public final class Notebook {
     }
 
     /** Append trusted workflow transitions, rejecting stale snapshots and foreign IDs. */
-    public synchronized void saveRun(String paperId, ResearchRun next) throws IOException {
+    public synchronized ResearchRun saveRun(String paperId, ResearchRun next) throws IOException {
         // Compare the exact bytes under PaperStore's writer lock, including edits from other processes.
         var expected = store.readEvidence(paperId, STATE);
         State state = editable(decode(paperId, expected));
         var previous = state.run();
         if (previous.equals(next)) {
-            return;
+            return previous;
         }
         int size = previous.history().size();
         if (!paperId.equals(next.id()) || next.limit() != previous.limit() || !State.paperPhase(next)
@@ -398,18 +401,57 @@ public final class Notebook {
                 && next.history().getLast().step() == 7
                 && next.history().getLast().action() == ResearchRun.Action.PASS;
         if (next.phase() == ResearchRun.Status.SHELVED || lessonsPassed) {
-            withEditionLock(paperId, () -> {
-                if (next.history().getLast().action() != ResearchRun.Action.SKIP) {
-                    var report = State.finalReport(next);
-                    if (report == null || !report.gaps(7).isEmpty()
-                            || !report.revision().equals(LessonBook.revision(store, paperId))) {
-                        throw new IOException("第 7 步经验回执与当前稿件不符，请重新核对最新版。");
-                    }
+            return withEditionLock(paperId, () -> {
+                if (next.history().getLast().action() == ResearchRun.Action.SKIP) {
+                    write(updated, expected);
+                    return next;
                 }
-                write(updated, expected);
-                return null;
+                var report = State.finalReport(next);
+                if (report == null || !report.gaps(7).isEmpty()
+                        || !report.revision().equals(LessonBook.revision(store, paperId))) {
+                    throw new IOException("第 7 步经验回执与当前稿件不符，请重新核对最新版。");
+                }
+                // A standalone lesson checkpoint may start directly at step seven. Any earlier
+                // work obliges us to validate the effective audit under the paper writer lock.
+                boolean priorWork = next.history().stream().anyMatch(e -> e.step() < 7);
+                try {
+                    store.saveEvidenceIf(paperId, STATE, expected,
+                            JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(updated), () -> {
+                                if (priorWork && !auditApplies(next, report.revision())) throw new StaleAudit();
+                                return true;
+                            });
+                    return next;
+                } catch (StaleAudit changed) {
+                    var deferred = next.deferForAudit();
+                    write(new State(paperId, false, state.origin(), deferred), expected);
+                    return deferred;
+                }
             });
-        } else write(updated, expected);
+        }
+        write(updated, expected);
+        return next;
+    }
+
+    private static final class StaleAudit extends IOException { }
+
+    /** A reference audit travels only with the same edition, target and live public rules. */
+    public boolean auditApplies(ResearchRun run, String revision) {
+        for (var event : run.history().reversed()) {
+            if (event.action() == ResearchRun.Action.DERIVE || event.action() == ResearchRun.Action.REAUDIT) break;
+            if (event.step() != 6) continue;
+            if (event.action() == ResearchRun.Action.SKIP) return true;
+            if (event.action() == ResearchRun.Action.PASS) {
+                if (event.attempt() == null || event.report() == null || !event.gaps().isEmpty()
+                        || !revision.equals(event.report().revision())
+                        || !event.report().gaps(6).isEmpty()) return false;
+                try {
+                    return event.attempt().rulesVersion().equals(rules.snapshot(6, RuleLoader.Role.COORDINATOR).digest());
+                } catch (IOException | SecurityException unreadable) {
+                    return false;
+                }
+            }
+        }
+        return false;
     }
 
     @FunctionalInterface

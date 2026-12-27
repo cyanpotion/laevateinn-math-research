@@ -68,6 +68,7 @@ final class StudioDecisions {
                 default -> "已跳过第 " + decision.step() + " 步，缺口仍未核验。已进入第 " + next.step()
                         + " 步，未自动发送请求。";
             };
+            case RECHECK -> "未上架。请在「处理研究」中选择「重核引用」，原记录和本组次数已保留。";
             case REAUDIT -> "已回到第 6 步，从初核重新开始。原记录已保留。请重新授权自动研究。";
             case DERIVE -> "已选 A，保留原稿，回到第 1 步。衍生目标仍需另存并重新查重，未自动发送请求。";
             case ABANDON -> "已选 C，本次研究记为失败。保留原稿和证据，未上架。";
@@ -171,6 +172,7 @@ final class StudioDecisions {
                         return;
                     }
                     s.checkpoint(next);
+                    next = s.run;
                     s.kind = notebook.kind(paper.id());
                 }
                 s.message = decisionMessage(next);

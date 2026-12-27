@@ -920,7 +920,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void checkpoint(ResearchRun next) throws IOException {
-        notebook.saveRun(paper.id(), next);
+        next = notebook.saveRun(paper.id(), next);
         run = next;
         if (next.status() == ResearchRun.Status.SHELVED) {
             kind = notebook.kind(paper.id());

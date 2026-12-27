@@ -41,6 +41,23 @@ class StudioStepChecklistTest {
         assertFalse(report.contains(PRIVATE));
     }
 
+    @Test void deferredShelfNeverCertifiesOldReferencesEvenAfterAnExplicitLessonSkip() {
+        var ready = settle(ResearchRun.start(PRIVATE, 6, 1), complete(6, "audit"));
+        var held = settle(ready, complete(7, "lesson")).deferForAudit();
+        assertTrue(held.canReaudit());
+        assertTrue(held.auditNeedsRecheck());
+        assertTrue(StudioReview.template(held).contains("引用待重核"));
+        assertTrue(StudioDecisions.decisionMessage(held).contains("未上架"));
+        assertTrue(StudioReview.guidance(held).getFirst().contains("重核引用"));
+        var shelf = held.skip();
+        assertTrue(StudioStepChecklist.report(shelf).contains("引用待重核"));
+        assertTrue(StudioTimeline.report(shelf).contains("仍适用，待重核"));
+        assertFalse(StudioTimeline.report(shelf).contains("同版已记录初核与独立盲核"));
+        assertFalse(StudioTimeline.report(shelf).contains(PRIVATE));
+        assertFalse(held.reaudit().auditNeedsRecheck());
+        assertFalse(settle(held.extend(), complete(7, "again")).auditNeedsRecheck());
+    }
+
     @Test void batchAndLastStepSkipShowTheirRealDestinationWithoutVerification() {
         for (int step : new int[]{0, 7}) {
             var limit = settle(ResearchRun.start(PRIVATE, step, 1), StepReport.unverified(PRIVATE, PRIVATE));

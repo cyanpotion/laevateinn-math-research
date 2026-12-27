@@ -159,6 +159,8 @@ final class StudioTimeline {
             text.append("\n· ").append(STEPS[step]).append("  ·  ");
             if (run.skipped().contains(step)) {
                 text.append("人工跳过，未核验");
+            } else if (step == 6 && run.auditNeedsRecheck()) {
+                text.append("上架前未能确认引用核验仍适用，待重核");
             } else if (recorded == null || !recorded.gaps(step).isEmpty()) {
                 text.append("缺少完整验收记录，待核对");
             } else if (latest == null || uncertain) {
@@ -217,6 +219,7 @@ final class StudioTimeline {
             case EXTEND -> "本组已达上限，人工同意续至第 " + (event.group() + 1) + " 组";
             case SKIP -> "本组已达上限，人工跳过，保留 " + event.gaps().size() + " 项缺口";
             case COLLISION -> "撞题，等候决定";
+            case RECHECK -> "上架前未能确认引用核验仍适用，需重核引用";
             case REAUDIT -> "人工返回第 6 步，从初核重新核验引用，旧审计保留";
             case DERIVE -> "撞题后改找衍生问题，重新开题，原目标的跳过记录不沿用";
             case ABANDON -> "撞题后结束本篇，保留稿件和证据，未上架";

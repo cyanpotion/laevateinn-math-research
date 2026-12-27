@@ -110,7 +110,7 @@ public final class ResearchScheduler implements AutoCloseable {
                 var current = notebook.run(id).orElseThrow(() -> new IOException("缺少开题记录"));
                 var next = transition.apply(current);
                 if (!current.equals(next)) {
-                    notebook.saveRun(id, next);
+                    return notebook.saveRun(id, next);
                 }
                 return next;
             }

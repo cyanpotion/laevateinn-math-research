@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
+import com.xenoamess.cyan_potion.laevateinn.career.Career;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -69,15 +71,15 @@ final class AuditJourneyTest {
         }
     }
 
-    private ResearchRun prepare() throws Exception {
+    private ResearchRun prepare(int limit) throws Exception {
         copyRules(home, 5);
         profile = home.resolve("profile");
         book = new Notebook(home, profile);
-        id = book.start(book.topics().add(TITLE, "What happens on one vertex?").id(), "").id();
+        id = book.start(book.topics().add(TITLE, "What happens on one vertex?").id(), "", limit).id();
         book.saveArticle(id, 0, TITLE, BODY);
         assertTrue(book.articleBuildVerified(id, 1));
         String revision = Stage.revisionOf(book, id);
-        ResearchRun run = ResearchRun.start(id, 4);
+        ResearchRun run = ResearchRun.start(id, 4, limit);
         while (run.status() == Status.READY) {
             var pending = run.dispatch(revision, "no-proof-environment");
             run = pending.finish(pending.pending().id(), StepReport.unverified(revision, "未做形式化验证。"));
@@ -175,6 +177,7 @@ final class AuditJourneyTest {
         final List<String> calls = new ArrayList<>();
         final Set<UUID> ids = new HashSet<>();
         boolean closed;
+        private boolean firstLessonIncomplete;
 
         Script(Notebook book, String id, int edition, Path home, Path profile) {
             this.book = book;
@@ -226,7 +229,12 @@ final class AuditJourneyTest {
                     data = compare();
                     summary = "已完成逐项对照和引用复核。";
                 }
-                case "7.1.main" -> {
+                case "7.1.main", "7.2.main" -> {
+                    if (firstLessonIncomplete && run.used() == 0) {
+                        return """
+                                {"status":"INCOMPLETE","summary":"经验尚未整理。","quote":"尚未整理","gaps":["缺经验"],"data":{}}
+                                """;
+                    }
                     assertTrue(material.contains("已跳过的步骤 [4]"));
                     data = lesson(material);
                     summary = "本轮经验整理已完成。";
@@ -240,9 +248,93 @@ final class AuditJourneyTest {
         }
     }
 
+    @Test void promptChangeAfterVerifiedLessonsBlocksTheFinalWrite() throws Exception {
+        checkStaleAudit(false);
+    }
+
+    @Test void templateChangeWhilePausedStopsResumeAtTheLastSlot() throws Exception {
+        checkStaleAudit(true);
+    }
+
+    private void changeAuditRule(String document) throws IOException {
+        Files.writeString(home.resolve("math_research_public/docs/research").resolve(document),
+                "\n\n合成测试的核验规则修订。\n", StandardOpenOption.APPEND);
+    }
+
+    // Inject the change precisely after all three real lesson receipts have been read back.
+    // While paused the audit is still current at PASS, and only changes before a later RESUME.
+    private void checkStaleAudit(boolean paused) throws Exception {
+        assumeTrue(TexCompiler.available(), "Integration requires a local TeX engine");
+        var ready = prepare(2);
+        var script = new Script(book, id, 1, home, profile);
+        script.firstLessonIncomplete = paused;
+        String revision = Stage.revisionOf(book, id);
+        var boundary = new Stage() {
+            private final LessonsStage lessons = new LessonsStage();
+            private ResearchPilot pilot;
+
+            @Override public String format(boolean independent) { return lessons.format(independent); }
+            @Override public boolean needsIndependent(Context context) { return lessons.needsIndependent(context); }
+            @Override public String context(Context context) throws IOException { return lessons.context(context); }
+
+            @Override public Evidence apply(Context context, Answer main, Answer independent)
+                    throws IOException, InterruptedException {
+                var actual = lessons.apply(context, main, independent);
+                if (!actual.gaps().isEmpty()) return actual;
+                assertEquals(StepReport.required(7), actual.receipts().stream().map(StepReport.Receipt::check)
+                        .collect(Collectors.toSet()));
+                assertTrue(LessonsStage.matchesAudit(context));
+                if (paused) pilot.change(id, ResearchRun::pause);
+                else changeAuditRule("REFERENCE_AUDIT_PROMPT.md");
+                return actual;
+            }
+        };
+        var stages = Map.<Integer, Stage>of(5, new ReviewStage(), 6, new ReferenceStage(), 7, boundary);
+        ResearchRun settled;
+        try (var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> {})) {
+            boundary.pilot = pilot;
+            settled = pilot.start(ready, 70, revision, script).toCompletableFuture().get(210, TimeUnit.SECONDS);
+        }
+        var reopened = new Notebook(home, profile);
+        assertEquals(settled, reopened.run(id).orElseThrow());
+        var persisted = settled;
+        if (paused) {
+            assertEquals(Status.PAUSED, settled.phase());
+            assertEquals(Action.PASS, settled.history().getLast().action());
+            assertTrue(LessonsStage.matchesAudit(new Stage.Context(reopened, home, profile, settled, 1, 70, revision)));
+            changeAuditRule("REFERENCE_AUDIT_TEMPLATE.md");
+            persisted = reopened.saveRun(id, settled.resume());
+        }
+
+        var checked = new Notebook(home, profile);
+        var saved = checked.run(id).orElseThrow();
+        assertEquals(persisted, saved);
+        assertFalse(LessonsStage.matchesAudit(new Stage.Context(checked, home, profile, saved, 1, 70, revision)));
+        assertEquals(paused ? Status.LIMIT : Status.BLOCKED, saved.status());
+        assertEquals(Action.RECHECK, saved.history().getLast().action());
+        assertEquals(paused ? Action.RESUME : Action.PASS, saved.history().reversed().get(1).action());
+        assertTrue(saved.gaps().stream().anyMatch(gap -> gap.contains("重核引用")));
+        assertEquals(Notebook.Kind.NOTES, checked.kind(id));
+        assertEquals(7, saved.step());
+        assertEquals(paused ? 2 : 1, saved.used());
+        assertEquals(ready.total() + 4 + saved.used(), saved.total());
+        assertEquals(settled.history(), saved.history().subList(0, settled.history().size()));
+        assertTrue(saved.history().stream().anyMatch(e -> e.step() == 6 && e.action() == Action.PASS));
+        assertEquals(0, new Career(profile).refresh(checked).completed());
+        assertTrue(new LessonBook(home).inspect(checked.store(), id, 1).indexed());
+        assertTrue(saved.canReaudit());
+        var retry = checked.saveRun(id, saved.reaudit());
+        var restarted = new Notebook(home, profile).run(id).orElseThrow();
+        assertEquals(retry, restarted);
+        assertEquals(6, restarted.step());
+        assertEquals(2, restarted.group());
+        assertEquals(0, restarted.used());
+        assertEquals(saved.total(), restarted.total());
+    }
+
     @Test void realStagesFromTwoIndependentReviewsToReopenedShelfAfterExplicitProofSkip() throws Exception {
         assumeTrue(TexCompiler.available(), "Integration requires a local TeX engine");
-        var ready = prepare();
+        var ready = prepare(10);
         var script = new Script(book, id, 1, home, profile);
         var stages = Map.<Integer, Stage>of(5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
         String revision = Stage.revisionOf(book, id);

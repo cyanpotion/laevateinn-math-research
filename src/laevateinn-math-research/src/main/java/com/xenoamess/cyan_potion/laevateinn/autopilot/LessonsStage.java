@@ -113,22 +113,7 @@ public final class LessonsStage implements Stage {
 
     // Do not carry a successful audit onto a newer manuscript. Preserve an explicit player skip.
     static boolean matchesAudit(Context context) {
-        for (var event : context.run().history().reversed()) {
-            if (event.action() == ResearchRun.Action.DERIVE || event.action() == ResearchRun.Action.REAUDIT) break;
-            if (event.step() != 6) continue;
-            if (event.action() == ResearchRun.Action.SKIP) return true;
-            if (event.action() == ResearchRun.Action.PASS) {
-                if (event.attempt() == null || event.report() == null || !event.gaps().isEmpty()
-                        || !context.revision().equals(event.report().revision())
-                        || !event.report().gaps(6).isEmpty()) return false;
-                try {
-                    return event.attempt().rulesVersion().equals(ReferenceStageArchive.currentAuditRules(context));
-                } catch (IOException unreadable) {
-                    return false;
-                }
-            }
-        }
-        return false;
+        return context.notebook().auditApplies(context.run(), context.revision());
     }
 
     private static int locate(String body, String anchor) {

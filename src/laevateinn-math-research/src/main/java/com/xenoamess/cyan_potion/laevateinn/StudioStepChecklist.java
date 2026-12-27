@@ -32,7 +32,12 @@ final class StudioStepChecklist {
             if (priorAudit && step >= 6) continue;
             if (step < 0 || step >= STEPS.length) continue;
             if (event.action() == ResearchRun.Action.SKIP) skips[step] = event;
-            if (lastDecision[step] != null || event.report() == null) continue;
+            if (lastDecision[step] != null) continue;
+            if (event.action() == ResearchRun.Action.RECHECK) {
+                lastDecision[step] = event;
+                continue;
+            }
+            if (event.report() == null) continue;
             lastDecision[step] = event;
             if (event.action() != ResearchRun.Action.PASS) continue;
             passed[step] = event.attempt() != null && event.attempt().step() == step && event.gaps().isEmpty()
@@ -46,6 +51,8 @@ final class StudioStepChecklist {
                 out.append("人工跳过，未核实");
                 if (step == 7 && run.phase() == ResearchRun.Status.SHELVED) out.append("  ·  已上架");
                 if (step == 0 && run.phase() == ResearchRun.Status.POOL) out.append("  ·  已入思维池");
+            } else if (step == 6 && run.auditNeedsRecheck()) {
+                out.append("原验收记录已保留，引用待重核");
             } else if (step == run.step()) {
                 out.append(current(run, passed[step]));
             } else if (step == 0) {
