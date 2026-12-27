@@ -292,18 +292,27 @@ final class StudioZenodo {
             return (fresh() ? "授权公开到" : "仅查询") + site() + " " + pub.sha256().substring(0, 12);
         }
 
+        private String previousRecord() {
+            if (prior == null) return "";
+            return "\n上一份已核验记录 " + prior.version() + " · 原版 DOI " + prior.doi()
+                    + (prior.conceptDoi().isEmpty() ? "\n原系列 DOI 未记录，请在原站点核对。"
+                    : "\n原系列 DOI " + prior.conceptDoi());
+        }
+
         String form() {
             String heading = caption() + "\n本机账号标识  " + pub.destination().account()
                     + "\nmain.pdf  " + pub.size() + " 字节\nSHA-256  " + pub.sha256() + "\n";
             if (verified()) return heading + outcome(current) + "\n在末行填「打开记录」或「复制本版 DOI」。\n操作=";
             if (!fresh()) {
-                return heading + outcome(current) + "\n只核对原编号的公开记录，尚在草稿阶段时也核对原草稿与附件。"
-                        + "无编号时只查本站草稿列表。不会上传、创建或发布。\n"
+                String action = current.depositId() == 0
+                        ? "仅查询原账号草稿列表的前 100 条。候选编号和预留 DOI 均不能证明本版已公开。"
+                        : "只核对原编号的公开记录，尚在草稿阶段时也核对原草稿与附件。";
+                return heading + outcome(current) + previousRecord() + "\n" + action + "不会上传、创建或发布。\n"
                         + "请在最后一行填「" + challenge() + "」。\n确认=";
             }
             var metadata = pub.metadata();
             var text = new StringBuilder(heading)
-                    .append(prior == null ? "新建公开预印本" : "发布新版本，继承并替换上一版 main.pdf，原版 DOI " + prior.doi())
+                    .append(prior == null ? "新建公开预印本" : "发布新版本，继承并替换上一版 main.pdf。" + previousRecord())
                     .append("\n将公开主 PDF 和下列元数据，发布后不保证能撤回。")
                     .append("\n上传的是经过本版引用核验的归档主 PDF，不含另行导出的本地署名稿。")
                     .append("\n类型  预印本  ·  公开获取\n题名  ").append(metadata.title())
@@ -354,9 +363,13 @@ final class StudioZenodo {
 
         private void recheck() throws IOException {
             if (Thread.currentThread().isInterrupted() || token != selection.token(pub)
-                    || !pub.equals(selection.publication(!fresh())) || fresh() && (!evidence.equals(selection.evidence(pub))
-                    || !Objects.equals(prior, selection.previous(pub)))) {
+                    || !pub.equals(selection.publication(!fresh())) || !Objects.equals(prior, selection.previous(pub))
+                    || fresh() && !evidence.equals(selection.evidence(pub))) {
                 throw new Notice(CHANGED);
+            }
+            if (!fresh()) {
+                var history = journal.history();
+                if (history.isEmpty() || !current.equals(history.getLast().receipt())) throw new Notice(CHANGED);
             }
         }
 
@@ -381,7 +394,17 @@ final class StudioZenodo {
                 var plan = client.prepare(selection.id, "v" + selection.edition, pub.pdf(), pub.metadata(), prior, this::recheck);
                 if (!plan.sha256().equals(pub.sha256()) || plan.size() != pub.size()) throw new Notice(CHANGED);
                 if (!fresh()) {
-                    if (current.depositId() == 0) return client.locateDrafts(plan);
+                    if (current.depositId() == 0) {
+                        String candidates = client.locateDrafts(plan);
+                        // A concurrent restore can change the series or recover the original ID.
+                        // Never present candidates selected using the superseded journal.
+                        recheck();
+                        String host = destination.site() == Site.SANDBOX ? "sandbox.zenodo.org" : "zenodo.org";
+                        return "第 " + selection.edition + " 版 · " + outcome(current) + previousRecord() + "\n" + candidates
+                                + "\n请登录 " + host + " 的原账号，在上传列表的草稿中按编号查找。"
+                                + (prior == null ? "" : "先核对原版和系列，系列不一致时请停止。")
+                                + "核对题名、作者与附件。候选编号和预留 DOI 均不能证明本版已公开。";
+                    }
                     var status = journal.verifyPublic(client, plan);
                     if (status.stage() == Stage.DRAFT || status.stage() == Stage.UPLOADED) {
                         return outcome(status) + "\n" + client.inspectDraft(plan, status.depositId());
@@ -411,7 +434,8 @@ final class StudioZenodo {
     private static String outcome(Receipt receipt) {
         String label = receipt.site() == Site.SANDBOX ? "Zenodo 沙盒 · 仅测试" : "Zenodo 正式站";
         String target = receipt.depositId() > 0 ? " · 编号 " + receipt.depositId() : "";
-        return label + target + "\n" + switch (receipt.stage()) {
+        String state = receipt.stage() == Stage.VERIFIED ? "" : " · 待复核";
+        return label + target + state + "\n" + switch (receipt.stage()) {
             case CREATING -> "创建结果未知，请核对原账号草稿，勿重复创建。";
             case DRAFT, UPLOADED -> "请到原站点核对已有草稿和附件。暂未确认公开。";
             case PUBLISHING -> "发布结果待确认，请稍后只读核对原记录。";

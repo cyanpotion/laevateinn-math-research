@@ -200,6 +200,79 @@ final class StudioZenodoTest {
         }
     }
 
+    @Test void recoveringAnInheritedDraftShowsTheOriginalSeriesAndRefusesChangedHistory() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var first = setup(credentials);
+            signIn(credentials);
+            Path profile = home.resolve("player");
+            Path journals = profile.resolve("publications");
+            var original = PreprintDesk.publication(book, id, 1, profile);
+            var journal = new PublicationJournal(journals, "local", SANDBOX, id, "v1", sha);
+            ZenodoClient.Receipt prior;
+            try (var client = credentials.open(SANDBOX, "local", credentials.revision(SANDBOX, "local"))) {
+                var plan = client.prepare(id, "v1", original.pdf(), original.metadata());
+                prior = journal.publish(client, plan, new ZenodoClient.Review(sha, "local-check", "local-audit", true),
+                        ZenodoClient.Confirmation.PUBLIC_RELEASE);
+            }
+            Path parent;
+            try (var files = Files.list(journals)) {
+                parent = files.findFirst().orElseThrow();
+            }
+            book.store().saveDraft(id, STATEMENT, PaperPdf.draft("Trees", "Later"));
+            var current = prepareEdition(credentials, 2);
+            var next = PreprintDesk.publication(book, id, 2, profile);
+            var attempt = new PublicationJournal(journals, "local", SANDBOX, id, "v2", sha);
+            // Stop before either PUT. Keep the inherited fields and attachment on the fake service.
+            try (var client = credentials.open(SANDBOX, "local", credentials.revision(SANDBOX, "local"))) {
+                var plan = client.prepare(id, "v2", next.pdf(), next.metadata(), prior, () -> {
+                    if (attempt.recovery() == PublicationJournal.Recovery.INSPECT_DRAFT) {
+                        throw new IOException("Interrupted before replacing metadata");
+                    }
+                });
+                assertThrows(IOException.class, () -> attempt.publish(client, plan,
+                        new ZenodoClient.Review(sha, "local-check", "local-audit", true),
+                        ZenodoClient.Confirmation.PUBLIC_RELEASE));
+            }
+            // Model a lost creation reply by restoring the last pre-response checkpoint.
+            Path active;
+            try (var files = Files.list(journals)) {
+                active = files.filter(f -> !f.equals(parent)).findFirst().orElseThrow();
+            }
+            var lines = Files.readAllLines(active);
+            assertEquals(2, lines.size());
+            Files.writeString(active, lines.getFirst() + "\n");
+            assertEquals(PublicationJournal.Recovery.LOCATE_DRAFT, attempt.recovery());
+            int sent = server.requests.size();
+            String report = PreprintDesk.report(book, id, 2, HOME, profile);
+            assertTrue(report.contains("待复核") && report.contains("只读核对"), report);
+            var preview = current.preview();
+            assertTrue(preview.form().contains("原系列 DOI " + prior.conceptDoi()));
+            String query = "仅查询沙盒 " + sha.substring(0, 12);
+            String originalLog = Files.readString(parent);
+            String differentSeries = originalLog.replace(prior.conceptDoi(), "10.5072/zenodo.120");
+            Files.writeString(parent, differentSeries);
+            assertThrows(IOException.class, () -> preview.execute(preview.form() + query));
+            assertEquals(sent, server.requests.size());
+            var wrong = current.preview();
+            assertFalse(wrong.execute(wrong.form() + query).contains("[124]"));
+            Files.writeString(parent, originalLog);
+            var changed = current.preview();
+            Files.write(active, lines);
+            assertThrows(IOException.class, () -> changed.execute(changed.form() + query));
+            assertEquals(sent + 1, server.requests.size());
+            Files.writeString(active, lines.getFirst() + "\n");
+            var retry = current.preview();
+            String found = retry.execute(retry.form() + query);
+            assertTrue(found.contains("第 2 版") && found.contains("待复核") && found.contains("同系列候选草稿编号 [124]"), found);
+            assertTrue(found.contains("原系列 DOI " + prior.conceptDoi()) && found.contains("sandbox.zenodo.org"), found);
+            assertFalse(found.contains("本版 DOI") || found.contains("Test, Alice") || found.contains("mock-test"));
+            assertEquals(List.of("GET /api/deposit/depositions", "GET /api/deposit/depositions"),
+                    server.requests.subList(sent, server.requests.size()));
+            assertEquals(PublicationJournal.Recovery.LOCATE_DRAFT, attempt.recovery());
+            assertTrue(first.preview().verified());
+        }
+    }
+
     @Test void recheckStopsIfAnUnpublishedOlderPdfDisappearsButSkipsSourceOnlyEditions() throws Exception {
         try (var credentials = new ZenodoCredentials(server)) {
             setup(credentials);

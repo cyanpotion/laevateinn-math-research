@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.preprints;
 
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Stage;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -38,7 +39,7 @@ final class ReleaseHistory {
             var last = history.getLast();
             var receipt = last.receipt();
             String id = receipt.depositId() > 0 ? " · 编号 " + receipt.depositId() : "";
-            return prefix + last.recordedAt() + id + "\n" + switch (receipt.stage()) {
+            String state = switch (receipt.stage()) {
                 case CREATING -> "草稿创建结果未知。请先在原账号查找草稿，勿重复创建。";
                 case DRAFT -> "已有远端草稿编号，尚未确认公开。请核对草稿和文件，上传结果仍需确认。";
                 case UPLOADED -> "已收到上传回执。请回读远端草稿中的文件和元数据，尚未核实公开状态。";
@@ -49,6 +50,11 @@ final class ReleaseHistory {
                         + (receipt.conceptDoi().isEmpty() ? "" : "\n系列 DOI " + receipt.conceptDoi())
                         + "\n" + receipt.publicUrl();
             };
+            if (receipt.stage() != Stage.VERIFIED) {
+                state = "待复核 · " + state
+                        + "\n请在本版报告上方点「发布核对」，历史版点「只读核对」。按「只读恢复」窗口提示仅查询原记录。";
+            }
+            return prefix + last.recordedAt() + id + "\n" + state;
         } catch (IOException | IllegalArgumentException | SecurityException ex) {
             return prefix + CONFLICT;
         }

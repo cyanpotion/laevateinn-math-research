@@ -94,6 +94,8 @@ class ReleaseHistoryTest {
                     .replace(BINDING, binding).replace("10.5072/", "10.5281/"));
             String text = ReleaseHistory.report(profile, "paper", 3, DIGEST, "account", Site.PRODUCTION);
             assertEquals(stage == Stage.VERIFIED, text.contains("正式站公开预印本记录"));
+            assertEquals(stage != Stage.VERIFIED, text.contains("待复核"));
+            assertEquals(stage != Stage.VERIFIED, text.contains("只读恢复"));
             assertFalse(report().contains("正式站公开预印本记录"));
             if (stage == Stage.DRAFT) assertTrue(text.contains("远端草稿"));
         }
