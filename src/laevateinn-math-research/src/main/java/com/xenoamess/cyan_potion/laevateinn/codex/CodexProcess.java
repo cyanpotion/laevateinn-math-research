@@ -25,7 +25,7 @@ final class CodexProcess {
     private static final String API = "https://api.openai.com/v1";
     private static final List<String> DISABLED = List.of(
             "shell_tool", "unified_exec", "shell_snapshot", "shell_snapshot_v2", "code_mode",
-            "js_repl", "apply_patch_freeform", "view_image", "web_search", "apps", "plugins", "hooks",
+            "js_repl", "apply_patch_freeform", "view_image", "apps", "plugins", "hooks",
             "multi_agent", "multi_agent_v2", "browser_use", "computer_use", "memories", "image_generation",
             "remote_control", "remote_plugin", "skill_mcp_dependency_install", "goals", "system_proxy_fallback");
     // The native release otherwise injects its bundled skill catalogue, including the absolute home path.
@@ -39,6 +39,11 @@ final class CodexProcess {
     }
 
     static ProcessBuilder prepare(Path executable, Path root, String token, CodexNetwork network) throws IOException {
+        return prepare(executable, root, token, network, false);
+    }
+
+    static ProcessBuilder prepare(Path executable, Path root, String token, CodexNetwork network, boolean webSearch)
+            throws IOException {
         if (!executable.isAbsolute() || !Files.isRegularFile(executable) || !Files.isExecutable(executable)
                 || !executable.getFileName().toString().matches("(?i)codex(\\.exe)?")) {
             throw new IOException("An absolute path to the native Codex executable is required");
@@ -70,7 +75,8 @@ final class CodexProcess {
                 provider + "request_max_retries=0", provider + "stream_max_retries=0",
                 "cli_auth_credentials_store='ephemeral'", "mcp_oauth_credentials_store='file'",
                 "shell_environment_policy.inherit='none'", "shell_environment_policy.exclude=['*']",
-                "sandbox_mode='read-only'", "approval_policy='never'", "web_search='disabled'",
+                "sandbox_mode='read-only'", "approval_policy='never'",
+                "web_search='" + searchMode(webSearch) + "'", "features.web_search=" + webSearch,
                 "allow_login_shell=false", "include_environment_context=false", "project_doc_max_bytes=0",
                 "check_for_update_on_startup=false", "feedback.enabled=false", "analytics.enabled=false",
                 "features.respect_system_proxy=" + network.system, "mcp_servers={}")) {
@@ -227,11 +233,21 @@ final class CodexProcess {
     }
 
     static void verify(JsonNode config, CodexNetwork network) throws IOException {
+        verify(config, network, false);
+    }
+
+    private static String searchMode(boolean webSearch) {
+        return webSearch ? "live" : "disabled";
+    }
+
+    static void verify(JsonNode config, CodexNetwork network, boolean webSearch) throws IOException {
         JsonNode provider = config.path("model_providers").path(PROVIDER);
         verifyRetryPolicy(provider);
         JsonNode shell = config.path("shell_environment_policy");
         JsonNode system = config.at("/features/respect_system_proxy");
+        JsonNode search = config.at("/features/web_search");
         if (!system.isBoolean() || system.booleanValue() != network.system
+                || !search.isBoolean() || search.booleanValue() != webSearch
                 || !PROVIDER.equals(config.path("model_provider").textValue())
                 || !API.equals(provider.path("base_url").textValue())
                 || !"ACCESS_TOKEN".equals(provider.path("env_key").textValue())
@@ -242,7 +258,7 @@ final class CodexProcess {
                 || !"*".equals(shell.path("exclude").path(0).textValue())
                 || !"read-only".equals(config.path("sandbox_mode").textValue())
                 || !"never".equals(config.path("approval_policy").textValue())
-                || !"disabled".equals(config.path("web_search").textValue())
+                || !searchMode(webSearch).equals(config.path("web_search").textValue())
                 || !isFalse(config.path("allow_login_shell")) || !isFalse(config.path("include_environment_context"))
                 || !bundledSkillsDisabled(config.at("/skills/config")) || !config.path("mcp_servers").isObject()
                 || !config.path("mcp_servers").isEmpty() || !config.path("plugins").isEmpty()
