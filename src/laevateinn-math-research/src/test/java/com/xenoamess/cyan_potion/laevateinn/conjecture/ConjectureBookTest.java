@@ -133,6 +133,55 @@ class ConjectureBookTest {
         assertEquals(Status.REFUTED, changed.status());
     }
 
+    private static void interruptClaimSave(PaperStore store, byte[] candidate) throws IOException {
+        Path paper = store.open("A").directory();
+        Path lock = Files.createFile(paper.resolve(".git/refs/heads/master.lock"));
+        try {
+            assertThrows(IOException.class, () -> store.saveEvidence("A", "research/claims.json", candidate));
+        } finally {
+            Files.delete(lock);
+        }
+        assertArrayEquals(candidate, Files.readAllBytes(paper.resolve("research/claims.json")));
+    }
+
+    @Test void interruptedRestoreCannotReviveAProofAfterItsRegisteredClaimWasRefuted() throws Exception {
+        var book = book();
+        book.register(id, TREE);
+        Source source = registerManifest("A", result("T1"));
+        var proof = book.append(id, new PaperProof(source, "旧论证", "已核对假设", "逐项检查了引用"));
+        book.append(id, accept(proof));
+        assertEquals(Status.PROVED, book.inspect(id).status());
+
+        var store = new PaperStore(root.resolve("papers"));
+        String path = "research/claims.json";
+        byte[] original = store.readEvidence("A", path).orElseThrow();
+        byte[] corrected = new String(original, UTF_8).replace("\"PROVED\"", "\"REFUTED\"").getBytes(UTF_8);
+        store.saveEvidence("A", path, corrected);
+        var refuted = book.source("A", 1, source.locator(), "T1");
+        assertEquals(Status.REVIEW_REQUIRED, book.inspect(id).status());
+
+        interruptClaimSave(store, original);
+        assertArrayEquals(corrected, store.readEvidence("A", path).orElseThrow());
+        var reopened = book();
+        var view = reopened.inspect(id);
+        assertEquals(Status.REVIEW_REQUIRED, view.status());
+        assertTrue(view.accepted().isEmpty());
+        assertEquals(Set.of(source), view.unavailable());
+        assertEquals(refuted, reopened.source("A", 1, source.locator(), "T1"));
+        assertThrows(IOException.class, () -> reopened.append(id, accept(proof)));
+        assertArrayEquals(original, Files.readAllBytes(store.open("A").directory().resolve(path)));
+    }
+
+    @Test void interruptedFirstClaimSaveCannotBeLinkedAsARegisteredConclusion() throws Exception {
+        var store = new PaperStore(root.resolve("papers"));
+        store.create("A", "Tree");
+        store.saveDraft("A", "Claim T1.", null);
+        interruptClaimSave(store, CLAIM.getBytes(UTF_8));
+        assertTrue(store.readEvidence("A", "research/claims.json").isEmpty());
+        assertThrows(IOException.class, () -> book().source("A", 1, "Theorem 1", "T1"));
+        assertTrue(book().source("A", 1, "Page 1", "").claimId().isEmpty());
+    }
+
     @Test void finiteSearchAndActiveWorkAreIndependentOfGeneralProof() throws Exception {
         var book = book();
         book.register(id, TREE);

@@ -222,8 +222,11 @@ public final class ConjectureBook {
         String claim = "";
         if (!claimId.isEmpty()) {
             required(claimId);
-            Path manifest = papers.open(paperId).directory().resolve("research/claims.json");
-            var record = JSON.readTree(RecoveryFiles.read(manifest, MAX_CLAIM_BYTES));
+            // A failed Git write can leave an uncommitted candidate at claims.json. Use the
+            // same published record (or absence) as the knowledge index and proof workflow.
+            byte[] manifest = papers.readEvidence(paperId, "research/claims.json", MAX_CLAIM_BYTES)
+                    .orElseThrow(() -> new IOException("未登记该版结论清单"));
+            var record = JSON.readTree(manifest);
             // Older local ledgers only contained the claims array. Newer manifests bind all three fields.
             if (record.has("paperId") || record.has("edition") || record.has("sourceSha256")) {
                 var number = record.path("edition");
