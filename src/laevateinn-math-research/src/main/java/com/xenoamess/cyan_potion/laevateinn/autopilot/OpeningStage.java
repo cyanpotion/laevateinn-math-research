@@ -133,13 +133,17 @@ public final class OpeningStage implements Stage {
         String prior = base + "-prior.txt";
         String target = OpeningGoal.text(derivative);
         String goal = OpeningGoal.path(context.id(), coordinator.requestId(), target);
-        if (!derivative.isEmpty()) archive(context, goal, target);
-        archive(context, prior, search.report());
+        byte[] goalBytes = target.getBytes(UTF_8);
+        byte[] priorBytes = search.report().getBytes(UTF_8);
+        if (!derivative.isEmpty()) archive(context, goal, goalBytes);
+        archive(context, prior, priorBytes);
         context.ensureCurrent();
         String source = coordinator.requestId();
+        // Keep the request ID intact. Bind the exact archived UTF-8 comparison, including transport pages.
+        String comparison = prior + "#" + ReferenceStageInventory.sha(priorBytes);
         if (collision || blocked) {
             var check = collision ? Check.OVERLAP : Check.PRIOR_WORK;
-            var receipt = new Receipt(check, context.revision(), source, prior);
+            var receipt = new Receipt(check, context.revision(), source, comparison);
             return new Evidence(context.revision(), List.of(receipt),
                     collision ? List.of() : List.of("衍生问题仍有阻碍，已保存本轮调查。"));
         }
@@ -161,12 +165,12 @@ public final class OpeningStage implements Stage {
         } catch (IOException unavailable) {
             return Evidence.missing(frozen, "请核对本版构建记录及 PDF 可读性，逐条对齐正文与 PDF 引用编号。");
         }
-        verify(frozen, prior, search.report());
-        if (!derivative.isEmpty()) verify(frozen, goal, target);
+        verify(frozen, prior, priorBytes);
+        if (!derivative.isEmpty()) verify(frozen, goal, goalBytes);
         frozen.ensureCurrent();
         String folder = String.format(Locale.ROOT, "editions/v%03d/", edition);
         var receipts = new ArrayList<Receipt>();
-        receipts.add(new Receipt(Check.PRIOR_WORK, revision, source, prior));
+        receipts.add(new Receipt(Check.PRIOR_WORK, revision, source, comparison));
         if (!derivative.isEmpty()) receipts.add(new Receipt(Check.DERIVATIVE, revision, source, goal));
         receipts.add(new Receipt(Check.MANUSCRIPT, revision, source, folder + "main.tex"));
         receipts.add(new Receipt(Check.BIBLIOGRAPHY, revision, source, folder + "main.tex#References"));
@@ -218,15 +222,14 @@ public final class OpeningStage implements Stage {
                 .replaceAll("[^\\p{L}\\p{N}]", "");
     }
 
-    private static void archive(Context context, String location, String text) throws IOException, InterruptedException {
+    private static void archive(Context context, String location, byte[] data) throws IOException, InterruptedException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         context.ensureCurrent();
-        context.notebook().store().saveEvidence(context.id(), location, Optional.empty(), text.getBytes(UTF_8));
-        verify(context, location, text);
+        context.notebook().store().saveEvidence(context.id(), location, Optional.empty(), data);
+        verify(context, location, data);
     }
 
-    private static void verify(Context context, String location, String text) throws IOException {
-        byte[] data = text.getBytes(UTF_8);
+    private static void verify(Context context, String location, byte[] data) throws IOException {
         var store = context.notebook().store();
         if (!Arrays.equals(data, store.readEvidence(context.id(), location, data.length).orElse(null))) {
             throw new IOException("开题证据未能完整回读，请核对本机论文记录。");

@@ -39,6 +39,10 @@ class StudioSearchHistoryTest {
     }
 
     private ResearchRun collide(List<String> sources) throws Exception {
+        return collide(sources, false);
+    }
+
+    private ResearchRun collide(List<String> sources, boolean legacy) throws Exception {
         String revision = Stage.revisionOf(book, id);
         var from = book.run(id).orElseThrow();
         var run = book.saveRun(id, from.dispatch(revision, "opening"));
@@ -57,9 +61,13 @@ class StudioSearchHistoryTest {
                 false, Meaning.COLLISION, sources);
         var evidence = new OpeningStage().apply(context, answer, null);
         assertEquals(1, evidence.receipts().size(), evidence.gaps().toString());
+        var receipt = evidence.receipts().getFirst();
+        String path = "research/opening/attempt-" + run.history().size() + "-prior.txt";
+        assertTrue(receipt.location().startsWith(path + "#"));
+        if (legacy) receipt = new StepReport.Receipt(receipt.check(), revision, receipt.source(), path);
         String quote = "前作定理一覆盖原问题。";
         var report = new StepReport(revision, quote + PRIVATE_REPLY, Meaning.COLLISION, quote, List.of(),
-                evidence.receipts());
+                List.of(receipt));
         var finished = book.saveRun(id, run.finish(run.pending().id(), report));
         assertEquals(ResearchRun.Status.COLLISION, finished.status());
         return finished;
@@ -86,8 +94,32 @@ class StudioSearchHistoryTest {
         assertFalse(fresh.contains("匹配（检索页 1）"));
     }
 
+    @Test void reCommittedLookalikeComparisonFailsItsDigestIncludingAfterDerivation() throws Exception {
+        var run = collide(List.of("https://example.org/path1"));
+        for (int i = 0; i < 2; i++) {
+            String path = "research/opening/attempt-" + (run.history().size() - 1) + "-prior.txt";
+            var bytes = book.store().readCommittedEvidence(id, path, 4 << 20).orElseThrow();
+            String view = StudioSearchHistory.report(book, run);
+            assertTrue(view.contains("匹配（检索页 1）"), view);
+            assertFalse(view.contains("旧回执"));
+            // Change both the retrieved page and the citation. The table still matches itself.
+            String changed = new String(bytes, UTF_8).replace("example.org/path1", "example.org/path7");
+            assertTrue(changed.contains("检索页 1  https://example.org/path7"));
+            book.store().saveEvidence(id, path, changed.getBytes(UTF_8));
+            assertArrayEquals(changed.getBytes(UTF_8), book.store().readCommittedEvidence(id, path, 4 << 20).orElseThrow());
+            String rejected = StudioSearchHistory.report(book, run);
+            assertTrue(rejected.contains("开题回执与本机存档无法核对"), rejected);
+            assertFalse(rejected.contains("example.org"));
+            assertFalse(rejected.contains("旧回执"));
+            if (i == 0) {
+                book.saveRun(id, run.derive());
+                run = collide(List.of("https://example.org/path1"));
+            }
+        }
+    }
+
     @Test void uncommittedTextIsRejectedAndEvenArchivedPrivateFieldsStayHidden() throws Exception {
-        var run = collide(List.of());
+        var run = collide(List.of(), true);
         String path = run.history().getLast().report().receipts().getFirst().location();
         Path file = book.store().open(id).directory().resolve(path);
         String original = Files.readString(file);
@@ -95,6 +127,7 @@ class StudioSearchHistoryTest {
                 .replace("path length", "F:\\local\\home").replace("简单无向图", "token: private-value");
         book.store().saveEvidence(id, path, dirty.getBytes(UTF_8));
         String view = StudioSearchHistory.report(book, run);
+        assertTrue(view.contains("旧回执未记录内容摘要"), view);
         assertTrue(view.contains("内容已隐藏"), view);
         assertTrue(view.contains("树上两点间的路径唯一"));
         for (String hidden : List.of("viewer@", "F:", "private-value")) assertFalse(view.contains(hidden));
@@ -114,7 +147,7 @@ class StudioSearchHistoryTest {
     }
 
     @Test void oldSurveyStillShowsTheComparisonButItsReceiptCannotBeReusedForADerivative() throws Exception {
-        var run = collide(List.of());
+        var run = collide(List.of(), true);
         var report = run.history().getLast().report();
         String path = report.receipts().getFirst().location();
         byte[] bytes = book.store().readCommittedEvidence(id, path, 4 << 20).orElseThrow();
@@ -123,6 +156,7 @@ class StudioSearchHistoryTest {
                 .replaceAll("(?m)^检索页对照 .*$|^未匹配编号 .*$", "");
         book.store().saveEvidence(id, path, legacy.getBytes(UTF_8));
         String old = StudioSearchHistory.report(book, run);
+        assertTrue(old.contains("旧回执未记录内容摘要"), old);
         assertTrue(old.contains("旧记录未附检索页"), old);
         assertTrue(old.contains("无可用回传"));
         assertTrue(old.contains("树上两点间的路径唯一"));

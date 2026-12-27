@@ -13,8 +13,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -82,6 +84,16 @@ final class OpeningStageTest {
         return context.run().finish(context.run().pending().id(), context.currentRevision(), report);
     }
 
+    private static String boundComparison(Stage.Context context, Stage.Evidence evidence, Check check) throws Exception {
+        var receipt = evidence.receipts().stream().filter(r -> r.check() == check).findFirst().orElseThrow();
+        String path = "research/opening/attempt-" + context.run().history().size() + "-prior.txt";
+        byte[] saved = context.notebook().store().readCommittedEvidence(context.id(), path, 4 << 20).orElseThrow();
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(saved));
+        assertEquals(path + "#" + digest, receipt.location());
+        assertEquals(evidence.revision(), receipt.revision());
+        return new String(saved, UTF_8);
+    }
+
     private ResearchRun collide(Stage.Context context) throws Exception {
         var data = proposal();
         ((ObjectNode) data.at("/prior/0")).put("relation", "covered").put("comparison", "与原目标完全相同");
@@ -91,7 +103,7 @@ final class OpeningStageTest {
         var receipt = result.receipts().getFirst();
         assertEquals(Check.OVERLAP, receipt.check());
         var store = context.notebook().store();
-        String record = new String(store.readEvidence(context.id(), receipt.location()).orElseThrow(), UTF_8);
+        String record = boundComparison(context, result, Check.OVERLAP);
         assertTrue(record.contains("p. 2, Theorem 1") && record.contains("完全相同"));
         assertTrue(record.contains("检索页对照 无可用回传"));
         assertTrue(record.contains("未匹配编号 [1]"));
@@ -121,8 +133,7 @@ final class OpeningStageTest {
         assertEquals(1, evidence.receipts().size());
         var receipt = evidence.receipts().getFirst();
         assertEquals(Check.OVERLAP, receipt.check());
-        var saved = c.notebook().store().readEvidence(c.id(), receipt.location()).orElseThrow();
-        var report = new String(saved, UTF_8);
+        var report = boundComparison(c, evidence, Check.OVERLAP);
         assertTrue(report.contains("检索页 1  https://example.org/paths\n检索页 2  https://example.org/extra\n"));
         assertFalse(report.contains("检索页 3"));
         assertTrue(report.contains("检索页对照 匹配（检索页 1）"));
@@ -177,6 +188,7 @@ final class OpeningStageTest {
         }
         var blocked = stage.apply(derivative, answer(proposal(), Meaning.BLOCKED), null);
         assertEquals(Check.PRIOR_WORK, blocked.receipts().getFirst().check());
+        assertTrue(boundComparison(derivative, blocked, Check.PRIOR_WORK).contains("部分重合"));
         assertEquals(ResearchRun.Status.COLLISION, settled(derivative, blocked, Meaning.BLOCKED).status());
         assertTrue(reopened.store().open(context.id()).versions().isEmpty());
     }
@@ -221,6 +233,7 @@ final class OpeningStageTest {
         var candidate = proposal().put("derivative", target);
         var evidence = stage.apply(context, answer(candidate, Meaning.COMPLETE), null);
         assertEquals(List.of(), evidence.gaps());
+        assertTrue(boundComparison(context, evidence, Check.PRIOR_WORK).contains("度数之和"));
         assertNotEquals(before.revision(), evidence.revision());
         var ready = settled(context, evidence, Meaning.COMPLETE);
         assertEquals(2, ready.step());
@@ -272,6 +285,7 @@ final class OpeningStageTest {
         var reply = StageReply.parse(envelope.toString());
         var evidence = stage.apply(context, new Stage.Answer(reply.data(), "first", true), null);
         assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        assertTrue(boundComparison(context, evidence, Check.PRIOR_WORK).contains("Vertex degrees"));
         assertEquals(StepReport.required(1), evidence.receipts().stream()
                 .map(StepReport.Receipt::check).collect(java.util.stream.Collectors.toSet()));
         assertEquals(2, settled(context, evidence, reply.meaning()).step());

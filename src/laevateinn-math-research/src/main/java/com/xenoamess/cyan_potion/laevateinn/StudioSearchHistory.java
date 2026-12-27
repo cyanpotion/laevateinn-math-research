@@ -112,10 +112,13 @@ final class StudioSearchHistory {
                 String details;
                 if (step == 1) {
                     String path = "research/opening/attempt-" + dispatch + "-prior.txt";
-                    require(location.equals(path) && (!overlap || event.action() == Action.COLLISION)
+                    boolean legacy = location.equals(path);
+                    require((legacy || location.startsWith(path + "#")) && (!overlap || event.action() == Action.COLLISION)
                             && (event.action() != Action.PASS || edition > 0));
-                    details = opening(book.store().readCommittedEvidence(run.id(), path, 4 << 20)
-                            .orElseThrow(IOException::new), overlap, event.action() == Action.PASS);
+                    byte[] bytes = book.store().readCommittedEvidence(run.id(), path, 4 << 20).orElseThrow(IOException::new);
+                    require(legacy || location.equals(path + "#" + digest(bytes)));
+                    details = (legacy ? "旧回执未记录内容摘要，仅展示当前本机已提交版本。\n" : "")
+                            + opening(bytes, overlap, event.action() == Action.PASS);
                 } else if (step == 2) {
                     require(edition > 0 && report.revision().equals(event.attempt().revision()));
                     details = journal(book, run.id(), event, edition, location);
