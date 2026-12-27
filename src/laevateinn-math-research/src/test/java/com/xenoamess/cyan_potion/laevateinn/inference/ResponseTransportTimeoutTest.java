@@ -5,6 +5,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -12,11 +13,14 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -88,6 +92,62 @@ class ResponseTransportTimeoutTest {
             caller.interrupt();
             var failure = assertThrows(ExecutionException.class, () -> read.get(3, TimeUnit.SECONDS));
             assertInstanceOf(InterruptedException.class, failure.getCause());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false,stream_silence_timeout", "true,false,stream_progress_timeout",
+            "false,true,stream_eof_timeout", "true,true,stream_eof_timeout"})
+    void stalledStreamReportsWhichDeadlineExpiredWithoutRetrying(boolean heartbeat, boolean terminal,
+                                                                String shape) throws Exception {
+        var requests = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/responses", exchange -> {
+            try (exchange) {
+                requests.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().set("x-request-id", "req_fixture");
+                exchange.sendResponseHeaders(200, 0);
+                String frame = terminal
+                        ? "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+                        : "data: {\"type\":\"response.created\",\"response\":{}}\n\n";
+                var body = exchange.getResponseBody();
+                body.write(frame.getBytes(UTF_8));
+                body.flush();
+                while (!release.await(60, TimeUnit.MILLISECONDS)) {
+                    if (!heartbeat) continue;
+                    body.write(": private\n\n".getBytes(UTF_8));
+                    body.flush();
+                }
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        var base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        var progress = new ArrayList<ResponsesClient.Progress>();
+        var phases = new ArrayList<ResponseActivity.Phase>();
+        var activity = new ResponseActivity() {
+            @Override public void accept(String value) { fail("unexpected preview"); }
+            @Override public void activity(Phase phase) { phases.add(phase); }
+        };
+        var shortLimit = Duration.ofMillis(450);
+        var longLimit = Duration.ofSeconds(4);
+        try (var transport = new ResponseTransport(base, null, heartbeat ? longLimit : shortLimit,
+                heartbeat ? shortLimit : longLimit)) {
+            var failure = assertThrows(ResponsesClient.Failure.class, () -> transport.respond(
+                    "fixture", ResponseTransport.JSON.createObjectNode(),
+                    new ResponseTransport.Stream(activity, progress::add), null));
+            assertEquals("stream_stalled", failure.code());
+            assertEquals(ResponsesClient.Kind.INTERRUPTED, failure.kind());
+            assertEquals(shape, failure.shape());
+            assertEquals(200, failure.status());
+            assertEquals("req_fixture", failure.requestId());
+            assertNull(failure.getCause());
+            assertEquals(List.of(ResponsesClient.Progress.SENDING, ResponsesClient.Progress.ACCEPTED), progress);
+            assertEquals(ResponseActivity.Phase.STALLED, phases.getLast());
+            assertFalse(phases.contains(ResponseActivity.Phase.COMPLETED));
+            assertEquals(1, requests.get());
         }
     }
 }

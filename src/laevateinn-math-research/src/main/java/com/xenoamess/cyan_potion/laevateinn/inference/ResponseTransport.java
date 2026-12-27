@@ -190,7 +190,8 @@ final class ResponseTransport implements AutoCloseable {
         private final long progressInterval;
         private volatile long byteDeadline;
         private volatile long progressDeadline;
-        private volatile boolean stalled;
+        private volatile boolean awaitingEof;
+        private volatile String stallShape;
 
         IdleBody(InputStream input, Duration silence, Duration noProgress) {
             super(input);
@@ -204,6 +205,7 @@ final class ResponseTransport implements AutoCloseable {
         void progress(boolean terminal) {
             // Nothing except a clean EOF can confirm a terminal frame. Trailing
             // comments must never keep a completed candidate open indefinitely.
+            awaitingEof = terminal;
             progressDeadline = System.nanoTime() + (terminal ? Math.min(interval, progressInterval) : progressInterval);
         }
 
@@ -211,11 +213,15 @@ final class ResponseTransport implements AutoCloseable {
             try {
                 while (true) {
                     long now = System.nanoTime();
-                    long remaining = Math.min(byteDeadline - now, progressDeadline - now);
-                    if (remaining <= 0) break;
-                    TimeUnit.NANOSECONDS.sleep(remaining);
+                    long bytes = byteDeadline - now;
+                    long progress = progressDeadline - now;
+                    if (bytes <= 0 || progress <= 0) {
+                        stallShape = awaitingEof ? "stream_eof_timeout"
+                                : bytes <= progress ? "stream_silence_timeout" : "stream_progress_timeout";
+                        break;
+                    }
+                    TimeUnit.NANOSECONDS.sleep(Math.min(bytes, progress));
                 }
-                stalled = true;
                 close();
             } catch (InterruptedException | IOException ignored) {
                 // Only close this request. The caller reports the timeout on its own thread.
@@ -244,7 +250,15 @@ final class ResponseTransport implements AutoCloseable {
             checkActive();
         }
         long start = System.nanoTime();
-        HttpResponse<InputStream> response = client.send(request, handler);
+        HttpResponse<InputStream> response;
+        try {
+            response = client.send(request, handler);
+        } catch (IOException ex) {
+            if (stream == null || !(stream.progress instanceof ResponsesClient.RoundProgress)) throw ex;
+            checkActive();
+            // The generation may have reached the server. Do not infer rejection or admit a retry.
+            throw headersFailure(ex);
+        }
         var receipt = new Receipt(response.statusCode(), response.headers().firstValue("x-request-id").orElse(""),
                 response.headers().firstValue("retry-after").orElse(""));
         // Only statuses already treated as explicit rejections by Advisor.RoundState.
@@ -289,18 +303,20 @@ final class ResponseTransport implements AutoCloseable {
             JsonNode result = decoder.read(body, receipt);
             readingStream = false;
             checkActive();
-            if (watched != null && watched.stalled) throw receipt.failure(Kind.INTERRUPTED, "stream_stalled");
+            if (watched != null && watched.stallShape != null) {
+                throw receipt.interrupted("stream_stalled", watched.stallShape);
+            }
             return result;
         } catch (IOException ex) {
-            boolean stalled = watched != null && watched.stalled;
+            String stall = watched == null ? null : watched.stallShape;
             // A lost error body cannot undo an explicit refusal. Keep only the response headers.
             if (rejectedPost && !closed && !Thread.currentThread().isInterrupted()
-                    && (stalled || !(ex instanceof Failure))) {
+                    && (stall != null || !(ex instanceof Failure))) {
                 throw receipt.serviceFailure(JSON.missingNode(), "partial");
             }
-            if (stalled) {
+            if (stall != null) {
                 stream.signal(Phase.STALLED);
-                throw receipt.failure(Kind.INTERRUPTED, "stream_stalled");
+                throw receipt.interrupted("stream_stalled", stall);
             }
             if (ex instanceof Failure failure) throw failure;
             if (ex instanceof JsonProcessingException) throw receipt.failure(Kind.INTERRUPTED, "malformed_json");
@@ -308,13 +324,17 @@ final class ResponseTransport implements AutoCloseable {
                 throw new InterruptedException();
             }
             if (readingStream && !closed) {
-                throw new Failure(Kind.INTERRUPTED, "body_interrupted", "", receipt.status,
-                        receipt.requestId, readShape(ex), receipt.retryAfter);
+                throw receipt.interrupted("body_interrupted", readShape(ex));
             }
             throw receipt.failure(Kind.INTERRUPTED, "body_interrupted");
         } finally {
             if (timer != null) timer.interrupt();
         }
+    }
+
+    static Failure headersFailure(IOException error) {
+        String shape = "stream_read_timeout".equals(readShape(error)) ? "headers_timeout" : "headers_io";
+        return new Failure(Kind.INTERRUPTED, "headers_interrupted", "", 0, "", shape, "");
     }
 
     // HttpClient may wrap a failed read several times. Never retain the exceptions or inspect
@@ -589,6 +609,7 @@ final class ResponseTransport implements AutoCloseable {
                             stream.part(event, event.path("content_index").asInt(0), event.path("text").textValue(), true);
                     case "response.web_search_call.in_progress", "response.web_search_call.searching",
                             "response.web_search_call.completed" -> {
+                        items.searchSignal(event);
                         if (recognized) {
                             stream.search(type.endsWith(".completed") ? Phase.SEARCHED : Phase.SEARCHING);
                         }
@@ -662,7 +683,11 @@ final class ResponseTransport implements AutoCloseable {
             }
         }
         if (completed == null || !data.isEmpty() || !eventType.isEmpty()) {
-            throw receipt.failure(Kind.INTERRUPTED, "missing_completion");
+            // HTTP ended cleanly. Distinguish an absent completion from an unfinished
+            // event without retaining the partial payload or advancing the receipt.
+            String shape = completed != null ? "stream_trailing_event"
+                    : data.isEmpty() && eventType.isEmpty() ? "stream_missing_completion" : "stream_truncated_event";
+            throw receipt.interrupted("missing_completion", shape);
         }
         // Only a successful, cleanly terminated stream can supply a missing item list.
         // A nonempty terminal list always wins, even when it omits a streamed item.
@@ -675,18 +700,39 @@ final class ResponseTransport implements AutoCloseable {
         private record Identity(String id, String type) {}
         private final Map<Integer, Identity> started = new HashMap<>();
         private final Map<Integer, JsonNode> finished = new HashMap<>();
+        private final Map<String, Integer> searches = new HashMap<>();
         private final Set<String> ids = new HashSet<>();
         private boolean usable = true;
         private boolean searched;
         private int remaining = ResponseBounds.EVENT_CHARS;
+
+        private static boolean validIndex(JsonNode index) {
+            return index.isIntegralNumber() && index.canConvertToInt()
+                    && index.intValue() >= 0 && index.intValue() < MAX_OUTPUT_ITEMS;
+        }
+
+        // A search can emit progress without an output_item.added. Its own completed
+        // item must still be present before other searches can supply a fallback.
+        void searchSignal(JsonNode event) {
+            if (!usable) return;
+            String id = event.path("item_id").textValue();
+            JsonNode index = event.path("output_index");
+            if (id == null || id.isBlank() || id.length() > 512 || !index.isMissingNode() && !validIndex(index)) {
+                usable = false;
+                return;
+            }
+            int previous = searches.getOrDefault(id, -1);
+            int current = index.isMissingNode() ? previous : index.intValue();
+            searches.put(id, current);
+            usable = searches.size() <= MAX_OUTPUT_ITEMS && (previous < 0 || previous == current);
+        }
 
         void observe(JsonNode event, JsonNode item, boolean done, int length) {
             if (!usable) return;
             JsonNode index = event.path("output_index");
             String id = item.path("id").textValue();
             String type = item.path("type").asText("");
-            if (!index.isIntegralNumber() || !index.canConvertToInt() || index.intValue() < 0
-                    || index.intValue() >= MAX_OUTPUT_ITEMS || id == null || id.isBlank() || id.length() > 512
+            if (!validIndex(index) || id == null || id.isBlank() || id.length() > 512
                     || !("web_search_call".equals(type) || "message".equals(type) || "reasoning".equals(type))) {
                 usable = false;
                 return;
@@ -715,8 +761,13 @@ final class ResponseTransport implements AutoCloseable {
             for (int i = 0; i < finished.size(); i++) {
                 var item = finished.get(i);
                 if (item == null) return;
+                if ("web_search_call".equals(item.path("type").textValue())) {
+                    Integer expected = searches.remove(item.path("id").textValue());
+                    if (expected != null && expected >= 0 && expected != i) return;
+                }
                 recovered.add(item);
             }
+            if (!searches.isEmpty()) return;
             ((com.fasterxml.jackson.databind.node.ObjectNode) completed).set("output", recovered);
         }
     }
@@ -832,6 +883,10 @@ final class ResponseTransport implements AutoCloseable {
 
         Failure failure(Kind kind, String code) {
             return new Failure(kind, code, "", status, requestId, "stream", retryAfter);
+        }
+
+        Failure interrupted(String code, String shape) {
+            return new Failure(Kind.INTERRUPTED, code, "", status, requestId, shape, retryAfter);
         }
 
         Failure serviceFailure(JsonNode envelope, String shape) {

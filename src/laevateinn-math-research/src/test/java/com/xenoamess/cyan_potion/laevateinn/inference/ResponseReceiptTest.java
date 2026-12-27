@@ -9,6 +9,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -22,6 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -105,6 +108,48 @@ class ResponseReceiptTest {
                 new Receipt(supplied, "req_draw", "", -1),
                 new Receipt(supplied, "req_draw", "resp_draw", 0),
                 new Receipt(supplied, "req_draw", "resp_draw", 1)), receipts);
+    }
+
+    private static Stream<Arguments> incompleteEvents() {
+        String completed = """
+                data: {"type":"response.completed","sequence_number":2,
+                data: "response":{"id":"resp_draw","status":"completed","output":[]}}
+
+                """;
+        String partial = "data: {\"type\":\"response.failed\",\"private\":";
+        return Stream.of(
+                Arguments.of("", "stream_missing_completion", 1),
+                Arguments.of("data: [DONE]\n\n", "stream_missing_completion", 1),
+                Arguments.of("event: response.completed\n", "stream_truncated_event", 1),
+                Arguments.of(partial, "stream_truncated_event", 1),
+                Arguments.of(completed + partial, "stream_trailing_event", 2));
+    }
+
+    @ParameterizedTest
+    @MethodSource("incompleteEvents")
+    void cleanHttpEndPreservesOnlyWholeEventsForAnInterruptedRound(String tail, String shape,
+                                                                    long sequence) throws Exception {
+        var progress = new ArrayList<ResponsesClient.Progress>();
+        supplied = UUID.randomUUID();
+        try (var client = open(exchange -> {
+            byte[] bytes = (START + DELTA + tail).getBytes(UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+        })) {
+            var failure = assertThrows(Failure.class, () -> client.respondRound("fixture", "model", "high",
+                    "rules", "question", true, listener, progress::add));
+            assertEquals(ResponsesClient.Kind.INTERRUPTED, failure.kind());
+            assertEquals("missing_completion", failure.code());
+            assertEquals(shape, failure.shape());
+            assertEquals(200, failure.status());
+            assertEquals("req_draw", failure.requestId());
+            assertNull(failure.getCause());
+            assertFalse(failure.toString().contains("private"));
+        }
+        assertEquals(List.of(ResponsesClient.Progress.SENDING, ResponsesClient.Progress.ACCEPTED), progress);
+        assertEquals(new Receipt(supplied, "req_draw", "resp_draw", sequence), receipts.getLast());
+        assertEquals(supplied.toString(), header);
+        assertEquals(List.of("POST /v1/responses"), requests);
     }
 
     @ParameterizedTest
