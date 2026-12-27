@@ -28,13 +28,22 @@ final class StudioPool {
             return;
         }
         if (s.discards) {
-            c.title("F 废牌", 87, 143, 34, INK);
+            int pending = s.pendingReviewCount;
+            int rejected = s.discardCount - pending;
+            String title = s.discardCount == 0 ? "未入池题目" : pending == 0 ? "F 废牌"
+                    : rejected == 0 ? "待核题目" : "待核题目与 F 废牌";
+            c.title(title, 87, 143, 34, INK);
             c.button("discard_view", "回到思维池", 682, 110, 153, 40, false, false);
-            c.text("尚未捞回   ·   " + s.cards.size() + " 张", 89, 183, 18, MUTED);
+            String split = pending > 0 && rejected > 0 ? "   ·   待核 " + pending + " 张   ·   F 废牌 " + rejected + " 张" : "";
+            c.text("共 " + s.cards.size() + " 张" + split, 89, 183, 18, MUTED);
             c.g.setColor(new Color(0xEDE4CD));
             c.g.fillRoundRect(87, 201, 748, 69, 14, 14);
             c.title("未入池", 108, 244, 22, GOLD);
-            c.text("捞回后可手动开题，原审核意见和风险提示会保留。", 223, 243, 17, INK);
+            String tip = s.discardCount == 0 ? "抽卡时未自动收录的题目会保留在这里。"
+                    : pending == 0 ? "捞回后可手动开题，原审核意见和风险提示会保留。"
+                    : rejected == 0 ? "核查尚未完成，暂不评级。可逐题选择「继续核查」。"
+                    : "待核题目可继续核查。F 废牌可捞回，原审核意见会保留。";
+            c.text(tip, 223, 243, 17, INK);
         } else {
             toolbar(c, s);
         }
@@ -44,8 +53,8 @@ final class StudioPool {
         if (s.cards.isEmpty()) {
             stack(c, s.cardSkin, null, 198, 448, CARD_SCALE);
             if (s.discards) {
-                c.title("暂无 F 废牌", 346, 376, 30, INK);
-                c.lines("抽卡时，有完整题名和问题的落选题会留在这里。捞回的题目可在思维池按 F 筛选。",
+                c.title("暂无未入池题目", 346, 376, 30, INK);
+                c.lines("抽卡后，可在这里继续核查待核题目，或查看并捞回 F 废牌。",
                         347, 427, 454, 20, 3, MUTED);
                 c.text("Esc   回到思维池", 89, 670, 17, MUTED);
                 return;
@@ -76,12 +85,13 @@ final class StudioPool {
         boolean frozen = card.grade().equals("冻结");
         stack(c, s.cardSkin, card, 198, 448, CARD_SCALE);
         String state = s.discards ? "未入池" : status(card);
-        g.setColor(card.started() ? INK : "F".equals(card.grade()) ? GOLD : frozen || s.trash ? MUTED : new Color(0x246B64));
+        g.setColor(card.pendingReview() ? StudioCardArt.PENDING_INK
+                : card.started() ? INK : "F".equals(card.grade()) ? GOLD : frozen || s.trash ? MUTED : new Color(0x246B64));
         g.fillRoundRect(321, 291, 104, 35, 10, 10);
         c.text(state, 321 + (104 - 18 * state.length()) / 2, 315, 18, Color.WHITE);
         String origin = card.manual() ? "手录" : "选题审核";
         String grade = card.grade().length() == 1 ? "评级 " + card.grade() : card.grade();
-        String label = "F".equals(card.grade()) ? "F 废牌" : origin + "  ·  " + grade;
+        String label = card.pendingReview() ? "待核  ·  尚未评级" : "F".equals(card.grade()) ? "F 废牌" : origin + "  ·  " + grade;
         excerpt(g, label + (card.field().isBlank() ? "" : "  ·  " + preview(card.field())),
                 438, 316, 222, 17, 1, GOLD, false);
         c.area("card_detail", 87, 282, 748, 330, false);
@@ -92,7 +102,12 @@ final class StudioPool {
         excerpt(g, compact(card.title(), Integer.MAX_VALUE), 320, 357, 492, 25, 2, INK, true);
         c.text("问题", 321, 433, 18, GOLD);
         excerpt(g, preview(card.question()), 386, 433, 428, 19, 3, INK, false);
-        if (frozen || card.grade().equals("D") || card.grade().equals("F")) {
+        if (card.pendingReview()) {
+            c.text("待核原因", 321, 526, 17, GOLD);
+            excerpt(g, card.reason().isBlank() ? "核查尚未完成。" : preview(card.reason()), 407, 526, 407, 17, 2, MUTED, false);
+            c.text("核查要求", 321, 591, 17, GOLD);
+            excerpt(g, preview(StudioCard.pendingRequirement(card)), 407, 591, 407, 17, 1, INK, false);
+        } else if (frozen || card.grade().equals("D") || card.grade().equals("F")) {
             c.text("F".equals(card.grade()) ? "落选原因" : "暂缓原因", 321, 526, 17, GOLD);
             String reason = "F".equals(card.grade()) ? card.reason() : StudioCard.reviewReason(card);
             excerpt(g, reason.isBlank() ? "尚未登记" : preview(reason), 407, 526, 407, 17, 2, MUTED, false);
@@ -113,6 +128,11 @@ final class StudioPool {
         c.text(number, 253 - g.getFontMetrics(g.getFont().deriveFont((float) size)).stringWidth(number) / 2, 671, size, INK);
         if (s.selected + 1 < s.cards.size()) c.button("next", "下一张", 315, 642, 103, 44, false, false);
         if (s.discards) {
+            if (card.pendingReview()) {
+                c.button("topic_recheck", "继续核查", 682, 642, 153, 44, true, true);
+                c.text("点卡片查看待核原因。确认授权后才会提交本题，历史揭牌保持原样。", 89, 718, 17, MUTED);
+                return;
+            }
             c.button("discard_rescue", "捞回思维池", 682, 642, 153, 44, true, false);
             c.text("点卡片查看完整题目和依据。捞回只改变当前思维池，历史揭牌保持原样。", 89, 718, 17, MUTED);
             return;
@@ -150,7 +170,8 @@ final class StudioPool {
         c.text((s.trash ? "垃圾桶" : "选题簿") + "   ·   " + count, 89, 183,
                 filtered || s.poolTotal > 999 ? 15 : 18, filtered ? GOLD : MUTED);
         if (!s.trash) {
-            c.button("discard_view", "F 废牌" + (s.discardCount == 0 ? "" : " " + s.discardCount),
+            String label = discardLabel(s.discardCount, s.pendingReviewCount);
+            c.button("discard_view", c.width(label, 12) > 93 ? "待核 / F 废牌" : label,
                     284, 159, 111, 34, false, false);
             if (!s.cards.isEmpty()) {
                 var selected = s.cards.get(s.selected);
@@ -197,9 +218,17 @@ final class StudioPool {
         }
     }
 
+    static String discardLabel(int total, int pending) {
+        if (total == 0) return "待核 / F 废牌";
+        if (pending == 0) return "F 废牌 " + total;
+        if (pending == total) return "待核 " + pending;
+        return "待核 " + pending + " · F " + (total - pending);
+    }
+
     static String status(Card card) {
         if (card.trashed()) return "已丢弃";
         if (card.started()) return "已开题";
+        if (card.pendingReview()) return "待核";
         return switch (card.grade()) {
             case "冻结" -> "暂缓开题";
             case "D" -> "建议暂缓";

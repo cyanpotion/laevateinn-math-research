@@ -134,7 +134,7 @@ final class StudioSingleDrawJourneyTest {
         return room.render().getRGB(98, 261, 708, height, null, 0, 708);
     }
 
-    @Test void aRejectedCandidateRevealsAsFAndKeepsItsReasonInTheTranscriptAfterSkipping() throws Exception {
+    @Test void anUnresolvedCandidateKeepsItsReasonAndCanRequestASeparateReview() throws Exception {
         answer = ANSWER.replace("\"clear\"", "\"uncertain\"");
         byte[] mask = drawOnce();
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
@@ -144,22 +144,30 @@ final class StudioSingleDrawJourneyTest {
         assertEquals(1, batch.registered());
         assertTrue(batch.cards().isEmpty());
         assertEquals(1, batch.discards().size());
-        assertEquals("F", batch.discards().getFirst().badge());
+        assertEquals("待核", batch.discards().getFirst().badge());
         assertEquals(TITLE, batch.discards().getFirst().title());
         assertEquals(batch.discards(), batch.faces());
         press("reveal_skip");
         assertFalse(room.state().path("revealing").asBoolean());
         assertTrue(room.canReadDrawTranscript());
         assertTrue(room.message.contains("登记 1 题，点「回看实录」查看未收录原因。"), () -> room.message);
-        assertTrue(room.message.contains("F 废牌"), () -> room.message);
+        assertTrue(room.message.contains("待核 1 张"), () -> room.message);
+        assertFalse(room.message.contains("F 废牌"));
         click("draw_transcript");
         assertTrue(room.report.contains("请求编号 " + batch.id() + "  ·  目标 1 张"));
-        assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，实际收录 0 张。另有 F 废牌 1 张（未入池）。"));
+        assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，实际收录 0 张。待核 1 张，可继续核查。"));
         assertTrue(room.report.contains("T1 与前作的重合情况待核\n\n模型公开输出"));
         assertTrue(room.report.contains(answer));
         assertArrayEquals(mask, room.screenshot());
         assertFalse(room.state().toString().contains(TITLE));
         press("report_close");
+        press("discard_view");
+        click("topic_recheck");
+        assertTrue(room.approval.showing(), () -> room.message);
+        assertEquals(1, calls.size());
+        click("approval_cancel");
+        assertFalse(room.approval.showing());
+        assertEquals(1, calls.size());
         room.close();
 
         openPool();

@@ -113,6 +113,57 @@ final class StudioDiscardRevealTest {
         assertFalse(reveal.firstGolden(START + 5_100_000_000L));
     }
 
+    @Test void pendingAndRejectedAreCountedSeparatelyOnTheFirstDrawAndReplay() throws IOException {
+        var canvas = new StudioCanvas();
+        var kept = List.of(card(1, "B"), card(2, "X"));
+        var others = IntStream.rangeClosed(3, 10).mapToObj(i -> card(i, i <= 5 ? "待核" : "F")).toList();
+        var batch = new Batch("batch", 10, "图论", "2026-01-01", 10, kept, List.of(), "", Map.of(), Map.of(), others);
+        for (boolean replay : List.of(false, true)) {
+            var reveal = new StudioReveal(batch, START, replay, SKIN, replay);
+            paint(canvas, reveal, 5100);
+            checkTitle(canvas, "返回 10 题 · 入池 2 张 · 待核 3 张 · 废牌 F 5 张");
+            checkTally(canvas, 570, 1); // B
+            checkTally(canvas, 852, 1); // X
+            checkTally(canvas, 949, 3); // pending
+            checkTally(canvas, 1040, 5); // F
+            checkInk(canvas, 608, 158, 224, 278, () -> StudioCardArt.face(canvas, SKIN, others.getFirst(), 0, 0));
+            checkInk(canvas, 104, 462, 224, 278, () -> StudioCardArt.face(canvas, SKIN, others.get(3), 0, 0));
+        }
+    }
+
+    @Test void allPendingUseTheUngradedMarkerWithoutAnyFCount() throws IOException {
+        var canvas = new StudioCanvas();
+        var pending = IntStream.rangeClosed(1, 10).mapToObj(i -> card(i, "待核")).toList();
+        var batch = new Batch("batch", 10, "图论", "2026-01-01", 10, List.of(), List.of(), "", Map.of(), Map.of(), pending);
+        var reveal = new StudioReveal(batch, START);
+        paint(canvas, reveal, 2200);
+        checkTally(canvas, 949, 1);
+        paint(canvas, reveal, 5100);
+        checkTally(canvas, 949, 10);
+        checkTitle(canvas, "返回 10 题 · 入池 0 张 · 待核 10 张");
+        checkInk(canvas, 707, 111, 26, 26, () ->
+                canvas.text("待核", 13 - canvas.width("待核", 11) / 2, 17, 11, StudioCardArt.PENDING_INK));
+        assertFalse(reveal.firstGolden(START + 5_100_000_000L));
+    }
+
+    @Test void replayShowsOldUnresolvedOverlapAsPendingOnTheLastPage() throws IOException {
+        var canvas = new StudioCanvas();
+        var legacy = new Card("11", "重合待核", "问题", "图论", "来源", "F", false, false, "", "",
+                "T11 与前作的重合情况待核\n初评意见　有待核实", "未注明复评条件", "batch");
+        var rejected = IntStream.rangeClosed(1, 10).mapToObj(i -> card(i, "F")).toList();
+        var archived = new Batch("batch", 10, "图论", "2026-01-01", 11, List.of(), List.of(), "", Map.of(), Map.of(),
+                java.util.stream.Stream.concat(rejected.stream(), java.util.stream.Stream.of(legacy)).toList());
+        var replay = new StudioReveal(archived, START, true, SKIN, true);
+        paint(canvas, replay, 5100);
+        checkTally(canvas, 946, 10); // Only the first page has turned.
+        paint(canvas, replay, 9200);
+        checkTitle(canvas, "返回 11 题 · 入池 0 张 · 待核 1 张 · 废牌 F 10 张");
+        checkTally(canvas, 902, 1);
+        checkTally(canvas, 993, 10);
+        assertTrue(archived.faces().getLast().pendingReview());
+        assertEquals("请核对本题与前作是否重合。", StudioCard.pendingRequirement(archived.faces().getLast()));
+    }
+
     @Test void surplusDiscardFacesReachTheShortLastPageWithoutRepeatingEarlierCards() throws IOException {
         var canvas = new StudioCanvas();
         var full = batch(List.of(card(1, "C"), card(2, "D")), 3, 10);

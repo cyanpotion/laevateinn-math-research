@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.preferences.TopicPreferences;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -127,8 +128,9 @@ final class StudioDraw {
             } else {
                 review.append("本批登记 ").append(batch.registered()).append(" 题，实际收录 ")
                         .append(batch.cards().size()).append(" 张。");
-                if (!batch.discards().isEmpty()) {
-                    review.append("另有 F 废牌 ").append(batch.discards().size()).append(" 张（未入池）。");
+                if (batch.pendingCount() > 0) review.append("待核 ").append(batch.pendingCount()).append(" 张，可继续核查。");
+                if (batch.rejectedCount() > 0) {
+                    review.append("另有 F 废牌 ").append(batch.rejectedCount()).append(" 张（未入池）。");
                 }
                 review.append("\n请求编号 ").append(batch.id()).append("  ·  目标 ").append(batch.target()).append(" 张");
                 // A ten-card result can have ten different reasons. Keep the audit readable
@@ -198,6 +200,11 @@ final class StudioDraw {
 
     static StudioDraw prepare(ResearchSession room, Path profile, int n, String focus, int attempts,
                               Consumer<String> output) throws IOException {
+        return prepare(room, profile, n, focus, attempts, output, null);
+    }
+
+    static StudioDraw prepare(ResearchSession room, Path profile, int n, String focus, int attempts,
+                              Consumer<String> output, Card pending) throws IOException {
         Notebook notebook = room.notebook;
         Advisor advisor = room.advisor;
         Path collection = room.collection;
@@ -229,8 +236,9 @@ final class StudioDraw {
                         advisor.codex(owner, room.codex.verified(), profile.resolve("codex-draw"),
                                 trace.clientRequestId(), choice, true))
                 : (request, digest) -> advisor.draw(owner, request, trace, choice, digest);
-        var plan = new TopicDraw(notebook.topics(), owner, collection, n, focus, weights,
-                notebook.topicShelf(), authorized, search, attempts);
+        var plan = new TopicDraw(notebook.topics(), owner, collection, n, focus, pending == null ? weights : java.util.Map.of(),
+                notebook.topicShelf(), authorized, search, attempts, pending,
+                () -> new TopicDraw.Sources(trace.searchSources(), trace.searchReferences()));
         trace.bind(plan.requestId());
         if (output instanceof Output panel) panel.bind(plan.requestId());
         return new StudioDraw(plan, choice, codex, trace);

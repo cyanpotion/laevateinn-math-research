@@ -15,6 +15,8 @@ import java.util.Map;
 
 /** 224 × 278 logical pixels. The atlas owns the artwork and badge, the card owns all copy. */
 final class StudioCardArt {
+    static final Color PENDING_INK = new Color(0x443F79);
+    static final Color PENDING_PAPER = new Color(0xE8E5FF);
     private static final Font SERIF = family("Source Han Serif SC", "Noto Serif CJK SC", "SimSun", "Serif");
     private static final Font SANS = family("Microsoft YaHei", "Noto Sans CJK SC", "SansSerif");
     private static final Font BRUSH = family("KaiTi", "楷体", SERIF.getName());
@@ -61,6 +63,12 @@ final class StudioCardArt {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
+            if (card.pendingReview()) {
+                // The graded tiles carry printed letters. Keep the skin's ungraded artwork behind the notice.
+                StudioSkinAtlas.draw(g, skin, "", 0, 0);
+                pending(g, card.title(), copy(card));
+                return;
+            }
             String badge = card.badge();
             // The discard face has its own printed F and shares the D tile's text contrast.
             boolean discard = "F".equals(badge);
@@ -89,6 +97,7 @@ final class StudioCardArt {
     record Copy(String question, String reason, String note) { }
 
     static Copy copy(Card card) {
+        if (card.pendingReview()) return new Copy(card.question(), "", "待核");
         if ("F".equals(card.badge())) return new Copy(card.question(), "", "F 废牌");
         String grade = card.grade();
         if ("D".equals(grade)) {
@@ -228,6 +237,30 @@ final class StudioCardArt {
         g.setColor(new Color(scheme.accent()));
         for (String row : StudioReveal.wrap(note, g.getFontMetrics(font), width, 1).lines()) {
             line(g, font, row, x, scheme.footerY(), width, size + 2, left);
+        }
+    }
+
+    private static void pending(Graphics2D g, String title, Copy text) {
+        g.setPaint(new GradientPaint(0, 77, PENDING_INK, 0, 207, new Color(0x201F3E)));
+        g.fillRoundRect(14, 77, 196, 130, 16, 16);
+        g.setColor(PENDING_PAPER);
+        g.drawRoundRect(17, 80, 190, 124, 12, 12);
+        g.fillRoundRect(78, 90, 68, 26, 22, 22);
+        g.setColor(PENDING_INK);
+        line(g, SANS.deriveFont(Font.BOLD, 16f), text.note(), 78, 103, 68, 20, false);
+        var font = SERIF.deriveFont(Font.BOLD, 16f);
+        var metrics = g.getFontMetrics(font);
+        var rows = balance(title, metrics, 170, StudioReveal.wrap(title, metrics, 170, 2)).lines();
+        int center = rows.size() == 1 ? 145 : 135;
+        g.setColor(new Color(0xFFF9E6));
+        for (var row : rows) {
+            line(g, font, row, 27, center, 170, 20, false);
+            center += 21;
+        }
+        var body = SANS.deriveFont(13f);
+        g.setColor(PENDING_PAPER);
+        for (var row : StudioReveal.wrap(text.question(), g.getFontMetrics(body), 170, 1).lines()) {
+            line(g, body, row, 27, 183, 170, 17, false);
         }
     }
 

@@ -28,6 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** One approved request and one review. Only legacy records can group several reviews. */
 public final class TopicDraw {
@@ -109,8 +110,19 @@ public final class TopicDraw {
 
     }
 
+    public record Sources(List<String> opened, List<String> cited) {
+        public Sources {
+            opened = List.copyOf(opened);
+            cited = List.copyOf(cited);
+        }
+    }
+
     record Reservation(String key, Checkpoint reserved, Map<String, Card> approved, Set<String> taken,
-                       BooleanSupplier authorized, Shelf shelf) {
+                       BooleanSupplier authorized, Shelf shelf, Card pending, Supplier<Sources> sources) {
+        Reservation(String key, Checkpoint reserved, Map<String, Card> approved, Set<String> taken,
+                    BooleanSupplier authorized, Shelf shelf) {
+            this(key, reserved, approved, taken, authorized, shelf, null, null);
+        }
         String rules() { return reserved.turns.getLast().rules; }
 
         void requireCurrent(Map<String, Checkpoint> draws) throws IOException {
@@ -133,6 +145,8 @@ public final class TopicDraw {
     private final Shelf shelf;
     private final BooleanSupplier authorized;
     private final List<String> titles;
+    private final Card pending;
+    private final Supplier<Sources> sources;
     private final List<Card> history;
     private final Checkpoint expected;
     private final Checkpoint initial;
@@ -157,7 +171,21 @@ public final class TopicDraw {
     /** Keep the same local request ID from disclosure through reservation and review. */
     public TopicDraw(TopicPool pool, UUID owner, Path collection, int target, String focus, Map<String, Integer> weights,
                      Shelf shelf, BooleanSupplier authorized, PinnedSearch search, int limit) throws IOException {
+        this(pool, owner, collection, target, focus, weights, shelf, authorized, search, limit, null, null);
+    }
+
+    public TopicDraw(TopicPool pool, UUID owner, Path collection, int target, String focus, Map<String, Integer> weights,
+                     Shelf shelf, BooleanSupplier authorized, PinnedSearch search, int limit,
+                     Card pending, Supplier<Sources> sources) throws IOException {
         validateLimit(limit);
+        this.pending = pending;
+        this.sources = sources;
+        if (pending != null) {
+            if (!pending.pendingReview() || target != 1 || !weights.isEmpty() || sources == null) {
+                throw new IllegalArgumentException("只能逐题继续核查。");
+            }
+            focus = "继续核查 " + pending.id();
+        }
         this.pool = Objects.requireNonNull(pool);
         this.shelf = Objects.requireNonNull(shelf);
         this.authorized = Objects.requireNonNull(authorized);
@@ -174,6 +202,7 @@ public final class TopicDraw {
         }
         titles = List.copyOf(shelf.titles());
         Snapshot snapshot = pool.drawSnapshot(key);
+        requirePending(snapshot);
         history = snapshot.cards;
         expected = snapshot.checkpoint;
         // Previous requests, including interrupted ones, are immutable. A new approval always
@@ -200,9 +229,16 @@ public final class TopicDraw {
     public UUID requestId() { return UUID.fromString(initial.id); }
     public String preview() { return preview; }
 
+    private void requirePending(Snapshot snapshot) throws IOException {
+        if (pending != null && !new TopicPool.Inventory(snapshot.cards(), snapshot.batches()).discards().contains(pending)) {
+            throw new IOException("待核题已变更，请重新查看。");
+        }
+    }
+
     private String request(Batch batch) throws IOException {
         String warning = expected != null && expected.turns.getLast().batch.isEmpty()
                 ? "上次请求可能已送达，未取得完整审核记录。确认后将发起独立的新请求。\n" : "";
+        if (pending != null) return warning + TopicRecheck.prompt(batch.id(), pending);
         return "请求编号 " + batch.id() + "\n目标 " + batch.target() + " 张，仅发起 1 次检索。"
                 + "按实际合格数量收录，可能多于或少于目标，也可能为 0 张。"
                 + "\n" + warning + TopicPool.requestFor(batch.target(), batch.focus(), titles, history,
@@ -243,7 +279,9 @@ public final class TopicDraw {
         }
         if (Thread.currentThread().isInterrupted()) return result(saved, "已取消。");
         return pool.withDrawLock(key, () -> {
-            if (!Objects.equals(expected, pool.drawSnapshot(key).checkpoint())) {
+            var snapshot = pool.drawSnapshot(key);
+            requirePending(snapshot);
+            if (!Objects.equals(expected, snapshot.checkpoint())) {
                 throw new IOException("选题进度已变化，请重新预览。");
             }
             return execute(Objects.requireNonNull(progress));
@@ -284,7 +322,7 @@ public final class TopicDraw {
 
         String diagnostic(Exception failure) {
             return switch (this) {
-                case PREPARE -> "审核工具或第 0 步规范不可用，已停止。本次未发起检索。请核对 Python 和规范后重新预览。";
+                case PREPARE -> "内置评分器或第 0 步规范不可用，已停止。本次未发起检索。请核对规范后重新预览。";
                 case RESERVE -> "本机进度或规范核对失败，已停止。本次未发起检索。请重新预览。";
                 case SEARCH -> (failure instanceof SearchNotice notice
                         ? Objects.requireNonNullElse(notice.drawProblem(), DrawProblem.UNKNOWN) : DrawProblem.UNKNOWN)
@@ -304,7 +342,7 @@ public final class TopicDraw {
         Stage stage = Stage.PREPARE;
         try {
             checkGrant();
-            progress.accept("正在检索 " + saved.target() + " 张 · 请求 " + initial.id);
+            progress.accept((pending != null ? "正在复核原题" : "正在检索 " + saved.target() + " 张") + " · 请求 " + initial.id);
             requireSelection();
             String digest = pool.prepareDraw();
             requireSelection();
@@ -314,7 +352,8 @@ public final class TopicDraw {
             stage = Stage.RESERVE;
             Map<String, Card> approved = new HashMap<>();
             history.forEach(card -> approved.put(card.id(), card));
-            var reservation = new Reservation(key, initial.reserve(digest), approved, Set.of(), authorized, shelf);
+            var reservation = new Reservation(key, initial.reserve(digest), approved, Set.of(), authorized, shelf,
+                    pending, sources);
             checkGrant();
             pool.reserve(key, expected, reservation.reserved);
             checkGrant();
@@ -426,7 +465,7 @@ public final class TopicDraw {
         for (Card card : part.discards()) {
             checkFace(part, card, ids);
             // An excluded field can itself be the reason this candidate was discarded.
-            if (card.manual() || !"F".equals(card.grade())) throw new IOException();
+            if (card.manual() || !("F".equals(card.grade()) || card.pendingReview())) throw new IOException();
         }
         int prior = 0, discard = 0;
         for (String issue : part.issues()) {

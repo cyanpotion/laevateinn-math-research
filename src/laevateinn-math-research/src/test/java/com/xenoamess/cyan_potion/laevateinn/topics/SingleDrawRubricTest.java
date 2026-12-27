@@ -66,7 +66,9 @@ class SingleDrawRubricTest {
         assertEquals("Parity of shortest paths in a graph", batch.cards().getFirst().title());
         assertEquals(1, batch.discards().size());
         assertEquals("Cycles in a graph", batch.discards().getFirst().title());
-        assertEquals("F", batch.discards().getFirst().badge());
+        assertEquals("待核", batch.discards().getFirst().badge());
+        assertEquals(0, batch.rejectedCount());
+        assertEquals(1, batch.pendingCount());
         assertEquals(batch.cards(), pool.cards());
         assertEquals(batch, new TopicPool(profile, RULES).latestReveal().orElseThrow());
     }

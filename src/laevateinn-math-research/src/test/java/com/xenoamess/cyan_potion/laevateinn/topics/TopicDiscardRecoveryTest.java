@@ -42,7 +42,7 @@ class TopicDiscardRecoveryTest {
         return result.toString();
     }
 
-    @Test void tenRegisteredTwoAdmittedAndEightFRemainReplayableAfterRecovery() throws IOException {
+    @Test void tenRegisteredTwoAdmittedFourPendingAndFourFrozenRemainReplayableAfterRecovery() throws IOException {
         var calls = new AtomicInteger();
         var pool = new TopicPool(profile, RULES);
         var draw = new TopicDraw(pool, UUID.randomUUID(), profile.resolve("shelf"), 10, "图论",
@@ -60,6 +60,8 @@ class TopicDiscardRecoveryTest {
         assertEquals(batch.cards(), pool.cards());
         assertEquals(8, batch.discards().size());
         assertEquals(8, batch.issues().size());
+        assertEquals(4, batch.pendingCount());
+        assertEquals(4, batch.rejectedCount());
         assertTrue(batch.issues().contains("T1 冻结"));
         assertTrue(batch.issues().contains("T3 与前作的重合情况待核"));
         var faces = new ArrayList<>(batch.cards());
@@ -68,8 +70,9 @@ class TopicDiscardRecoveryTest {
         assertEquals(10, faces.stream().map(Card::id).distinct().count());
         for (int i = 0; i < batch.discards().size(); i++) {
             var card = batch.discards().get(i);
-            assertEquals("F", card.grade());
-            assertEquals("F", card.badge());
+            String expected = batch.issues().get(i).endsWith("待核") ? "待核" : "F";
+            assertEquals(expected, card.grade());
+            assertEquals(expected, card.badge());
             assertEquals(batch.issues().get(i), card.reason().lines().findFirst().orElseThrow());
             assertEquals(batch.id(), card.batchId());
             assertFalse(card.trashed());
@@ -96,7 +99,8 @@ class TopicDiscardRecoveryTest {
         other.checkUnopened(recovered, "paper");
         assertTrue(other.markStarted(recovered.id(), "paper").started());
 
-        var second = pool.rescue(uncertain.id());
+        assertThrows(IllegalArgumentException.class, () -> pool.rescue(uncertain.id()));
+        var second = pool.rescue(batch.discards().get(2).id());
         assertTrue(pool.trash(second.id()).trashed());
         var restarted = reopen();
         assertThrows(IllegalArgumentException.class, () -> restarted.rescue(uncertain.id()));
@@ -104,7 +108,8 @@ class TopicDiscardRecoveryTest {
         assertEquals(1, restarted.cards().stream().filter(Card::trashed).count());
         assertTrue(restarted.cards().stream().anyMatch(c -> c.id().equals(recovered.id()) && c.started()));
         assertEquals(6, restarted.discards().size());
-        assertEquals(Set.copyOf(batch.discards().subList(2, 8)), Set.copyOf(restarted.discards()));
+        assertEquals(batch.discards().stream().filter(c -> !Set.of(second.id(), frozen.id()).contains(c.id())).toList(),
+                restarted.discards());
         assertEquals(second, restarted.restore(second.id()));
         assertEquals(4, restarted.cards().size());
 

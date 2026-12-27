@@ -35,17 +35,19 @@ final class StudioCard {
         g.drawLine(372, 650, 1353, 650);
         c.title("选题档案", 121, 164, 36, INK);
         StudioPool.stack(c, skin, card, 193, 349, 1.0);
-        String status = discards ? "未捞回" : card.trashed() ? "垃圾桶" : card.started() ? "已开题" : "未开题";
+        boolean pending = card.pendingReview();
+        String status = discards ? "未入池" : card.trashed() ? "垃圾桶" : card.started() ? "已开题" : "未开题";
         boolean rescued = !discards && "F".equals(card.grade());
         String origin = !card.manual() ? "抽取" : card.batchId().isBlank() ? "手录" : "手录复评";
-        if (discards) origin = "废牌";
+        if (discards && !pending) origin = "废牌";
         else if (rescued) origin = "捞回废牌";
         c.text(origin + "    ·    " + status, 103, 542, 20, INK);
-        c.text("研究评级    " + card.grade(), 103, 578, 20, GOLD);
+        c.text(pending ? "核查状态    待核" : "研究评级    " + card.grade(), 103, 578, 20,
+                pending ? StudioCardArt.PENDING_INK : GOLD);
         Font body = g.getFont();
-        boolean canStart = !discards && !card.trashed() && !card.grade().equals("冻结");
-        c.lines(discards ? "捞回后仍保留 F 档风险" : guidance(card), 103, 618, 218, 17, 1, INK);
-        c.button("card_close", discards ? "返回废牌列表" : "收起详情", 102, 655, 182, 48, !canStart, false);
+        boolean canStart = !discards && !pending && !card.trashed() && !card.grade().equals("冻结");
+        c.lines(discards && !pending ? "捞回后仍保留 F 档风险" : guidance(card), 103, 618, 218, 17, 1, INK);
+        c.button("card_close", discards ? "返回未入池列表" : "收起详情", 102, 655, 182, 48, !canStart && !pending, false);
 
         var lines = layout(g, body, card);
         int pages = Math.ceilDiv(lines.size(), ROWS);
@@ -71,8 +73,9 @@ final class StudioCard {
         }
         if (page > 0) c.button("card_prev", "上一页", 374, 665, 143, 43, false, false);
         c.text((page + 1) + "   /   " + pages, 826, 694, 19, INK);
-        if (discards && "F".equals(card.grade()) && !card.started() && !card.trashed()) {
-            c.button("discard_rescue", "捞回思维池", 987, 665, 176, 43, false, false);
+        if (discards && !card.started() && !card.trashed()) {
+            if (pending) c.button("topic_recheck", "继续核查", 987, 665, 176, 43, true, true);
+            else if ("F".equals(card.grade())) c.button("discard_rescue", "捞回思维池", 987, 665, 176, 43, false, false);
         } else if (canStart) {
             c.button("start", card.started() ? "回到论文" : rescued ? "手动开题" : "写论文", 987, 665, 176, 43, true, false);
         }
@@ -93,6 +96,7 @@ final class StudioCard {
 
     static String guidance(Card card) {
         if (card.trashed()) return "收起详情可找回原卡";
+        if (card.pendingReview()) return "尚未评级，请继续核查";
         if ("F".equals(card.grade())) return card.started() ? "原风险仍在，接续原稿" : "F 档有风险，仅手动开题";
         if (card.started()) return "接续原稿，不重复建库";
         return switch (card.grade()) {
@@ -105,15 +109,22 @@ final class StudioCard {
         };
     }
 
+    static String pendingRequirement(Card card) {
+        // Older withheld cards used the generic review placeholder even when the first check was inconclusive.
+        return card.condition().isBlank() || card.condition().equals("未注明复评条件")
+                ? "请核对本题与前作是否重合。" : card.condition();
+    }
+
     static List<Line> layout(Graphics2D g, Font body, Card card) {
         List<Line> lines = new ArrayList<>();
         section(lines, g, body.deriveFont(Font.BOLD, 23f), "题名", card.title());
         section(lines, g, body, "主领域", card.field().isBlank() ? "未指定" : card.field());
         // A long question or citation must not bury a deferral or the evidence needed to lift it.
-        boolean deferred = card.grade().equals("D") || card.grade().equals("冻结") || card.grade().equals("F");
+        boolean deferred = card.pendingReview() || card.grade().equals("D") || card.grade().equals("冻结") || card.grade().equals("F");
         if (deferred) {
-            section(lines, g, body, "取舍依据", card.reason());
-            section(lines, g, body, "复评条件", card.condition());
+            section(lines, g, body, card.pendingReview() ? "待核原因" : "取舍依据", card.reason());
+            if (card.pendingReview()) section(lines, g, body, "核查要求", pendingRequirement(card));
+            else section(lines, g, body, "复评条件", card.condition());
         }
         section(lines, g, body, "研究问题", card.question());
         section(lines, g, body, "来源", card.source());

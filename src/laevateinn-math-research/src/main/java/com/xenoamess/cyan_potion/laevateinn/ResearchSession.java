@@ -287,6 +287,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     boolean trash;
     boolean discards;
     int discardCount;
+    int pendingReviewCount;
     int selected, shelf, unavailable;
     Paper paper;
     ResearchRun run;
@@ -429,6 +430,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var pool = notebook.topics().inventory();
         var rejected = pool.discards();
         discardCount = rejected.size();
+        pendingReviewCount = (int) rejected.stream().filter(Card::pendingReview).count();
         var visible = discards ? rejected : pool.cards().reversed().stream().filter(c -> c.trashed() == trash).toList();
         var matches = filter.filter(visible, pool.batches());
         int index = 0;
@@ -610,7 +612,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case DAILY -> "今天要不要从桌角的一封信开始？";
             case POST -> "这些话，等你有空的时候再看就好。";
             case LECTURE -> "同一个问题，试着换一种讲法吧。";
-            case POOL -> discards ? "这些题目没有自动入池。捞回前，请先读一读落选原因。" : trash ? "丢弃的题目仍可放回思维池。" : "可以手动指定选题，也可以抽取一批方向。开题前，先读一读问题。";
+            case POOL -> discards ? "待核题可以继续核查前作。捞回 F 废牌前，请先读一读落选原因。" : trash ? "丢弃的题目仍可放回思维池。" : "可以手动指定选题，也可以抽取一批方向。开题前，先读一读问题。";
             case LIBRARY -> unavailable > 0 ? "有 " + unavailable + " 条记录无法读取，已暂时隐藏。请从论文工具检查论文库。"
                     : "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
             case READER -> "上下滚动，左右翻页。按 Esc 回到研究桌。";
@@ -1267,7 +1269,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         if (drawing() && switch (id) {
-            case "draw_1", "draw_10", "draw_30", "draw_100", "weights", "schedule", "step_models", "model", "effort",
+            case "draw_1", "draw_10", "draw_30", "draw_100", "topic_recheck", "weights", "schedule", "step_models", "model", "effort",
                     "models", "collection" -> true;
             default -> false;
         }) throw new IllegalStateException();
@@ -1333,9 +1335,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         if (control.nativeOnly()) {
-            if ((id.equals("auto_start") || id.equals("chat") || id.equals("discuss") || id.equals("codex") || id.startsWith("draw_")) && !advisor.planEnabled()) {
+            if ((id.equals("auto_start") || id.equals("chat") || id.equals("discuss") || id.equals("codex")
+                    || id.startsWith("draw_") || id.equals("topic_recheck")) && !advisor.planEnabled()) {
                 navigate(Screen.SETTINGS);
                 message = "请先登录并授权 ChatGPT 方案。本地手录、编辑和阅读随时可用。";
+                return;
+            }
+            if (id.equals("topic_recheck")) {
+                if (!local || !discards || (screen != Screen.POOL && screen != Screen.CARD)) throw new IllegalStateException();
+                Card pending = cards.get(selected);
+                if (!pending.pendingReview()) throw new IllegalStateException();
+                if (screen == Screen.CARD) navigate(Screen.POOL);
+                confirmDraw(1, pending.field(), pending);
                 return;
             }
             external(id);
@@ -1408,7 +1419,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     playReveal(batch, true);
                     message = batch.discards().isEmpty()
                             ? "已重播最近收录的 " + batch.cards().size() + " 张历史题卡。未联网或更改思维池。"
-                            : "重播 " + batch.faces().size() + " 张，其中 F 废牌 " + batch.discards().size() + " 张。未更改思维池。";
+                            : "重播 " + batch.faces().size() + " 张，待核 " + batch.pendingCount()
+                            + " 张，F 废牌 " + batch.rejectedCount() + " 张。未更改思维池。";
                 }
             }
             case "card_skins" -> {
@@ -2079,7 +2091,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         Supplier<Boolean> visible = () -> screen == Screen.ASSISTANTS && source == notebook
                 && selectedBook == paper && version == edition;
         String label = switch (key) {
-            case "auditdesk" -> "登记审稿  ·  确认后用本机公共 Python 评分器复算，最多约 30 秒";
+            case "auditdesk" -> "登记审稿  ·  确认后用内置评分器复算";
             case StudioAssistantActions.PREVIOUS_REVIEW -> "前版重评  ·  第 " + version + " 版审稿  ·  重评第 "
                     + (version - 1) + " 版  ·  确认后用本机评分器复算";
             case "crosspaper" -> "跨文检索  ·  仅在本机查询";
@@ -2288,7 +2300,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         case SHELVED -> state.skipped().isEmpty() ? "已归档上架，请核对成果。"
                                 : "已上架，含跳过项目，请核对未验证项。";
                         case PAUSED -> "本篇已暂停，恢复后请再次委托。";
-                        case LIMIT -> "本组已用完，请选择续试、停止或跳过。";
+                        case LIMIT -> StudioResearch.limitMessage(state);
                         case COLLISION -> "发现撞题，请决定是否改做衍生问题。";
                         case UNKNOWN, PENDING -> channel.unconfirmedNotice();
                         default -> "自动研究已停下，请查阅研究历程。";
@@ -2303,19 +2315,28 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void confirmDraw(int n, String focus) throws IOException {
+        confirmDraw(n, focus, null);
+    }
+
+    private void confirmDraw(int n, String focus, Card pending) throws IOException {
         if (drawing() || hasDrawResult()) throw new IllegalStateException();
         var output = new StudioDraw.Output();
         StudioDraw draw;
         try {
-            draw = StudioDraw.prepare(this, profile, n, focus, 1, output);
+            draw = StudioDraw.prepare(this, profile, n, focus, 1, output, pending);
         } catch (StudioConsent.Unavailable blocked) {
             message = blocked.getMessage();
             return;
         }
-        consent.request(this, review("抽取选题", false), "topics", draw.description()
+        consent.request(this, review(pending == null ? "抽取选题" : "继续核查原题", false), "topics", draw.description()
                 + " · 发送下列资料与所选规范并检索", draw.preview(),
                 approved -> {
                     if (!draw.preview().equals(approved)) throw new IllegalArgumentException();
+                    if (pending != null) {
+                        discards = false;
+                        selected = 0;
+                        refreshTopics(topicFilter, false);
+                    }
                     startDraw(n, output, progress -> draw.run(approved, progress));
                 });
     }
@@ -2386,7 +2407,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (batch != null && !batch.faces().isEmpty()) showBatch(batch);
         message = result.message();
         if (batch != null && !batch.discards().isEmpty()) {
-            message += "点「F 废牌」可查看和捞回 " + batch.discards().size() + " 张。";
+            if (batch.pendingCount() > 0) message += "待核 " + batch.pendingCount() + " 张，点「待核」可继续核查。";
+            if (batch.rejectedCount() > 0) message += "F 废牌 " + batch.rejectedCount() + " 张，可查看和捞回。";
         }
         if (batch != null && !batch.cutoff().isBlank() && batch.cards().isEmpty() && canReadDrawTranscript()) {
             message += batch.registered() == 0 ? "本次没有返回候选题。" :

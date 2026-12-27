@@ -72,6 +72,16 @@ public final class TopicPool {
     public record Card(String id, String title, String question, String field, String source, String grade,
                        boolean manual, boolean trashed, String paperId, String evidence, String reason,
                        String condition, String batchId) {
+        public boolean pendingReview() { return "待核".equals(grade); }
+
+        // Legacy draws used F for every withheld face. Only this exact, locally generated
+        // issue identifies an unresolved overlap. Never infer a result from model prose.
+        private Card recoverPending() {
+            return "F".equals(grade) && reason.lines().findFirst().orElse("").matches("T[1-9][0-9]{0,3} 与前作的重合情况待核")
+                    ? new Card(id, title, question, field, source, "待核", manual, trashed, paperId,
+                    evidence, reason, condition, batchId) : this;
+        }
+
         /** Returns the display material code. */
         public String badge() {
             return manual ? "X" : grade;
@@ -99,12 +109,15 @@ public final class TopicPool {
         }
 
         public Batch {
-            discards = List.copyOf(discards);
+            discards = discards.stream().map(Card::recoverPending).toList();
             cards = List.copyOf(cards);
             issues = List.copyOf(issues);
             weights = Collections.unmodifiableMap(new LinkedHashMap<>(weights));
             targets = Collections.unmodifiableMap(new LinkedHashMap<>(targets));
         }
+
+        public int pendingCount() { return (int) discards.stream().filter(Card::pendingReview).count(); }
+        public int rejectedCount() { return discards.size() - pendingCount(); }
 
         /** Cards shown on the table, including the F cards kept outside the pool. */
         public List<Card> faces() {
@@ -123,7 +136,8 @@ public final class TopicPool {
                     .append(" 题，实际收录 ").append(cards.size()).append(" 张");
             if (cards.size() > target) out.append("，超过目标 ").append(cards.size() - target).append(" 张");
             else if (deficit() > 0) out.append("，比目标少 ").append(deficit()).append(" 张");
-            if (!discards.isEmpty()) out.append("，另有 F 废牌 ").append(discards.size()).append(" 张（未入池）");
+            if (pendingCount() > 0) out.append("，待核 ").append(pendingCount()).append(" 张（可继续核查）");
+            if (rejectedCount() > 0) out.append("，另有 F 废牌 ").append(rejectedCount()).append(" 张（未入池）");
             out.append("。");
             fieldBalance().forEach((field, balance) -> {
                 out.append('\n').append(field).append("  ·  实得 ").append(targets.get(field) - balance)
@@ -292,6 +306,7 @@ public final class TopicPool {
             Card card = new Inventory(state.cards, state.batches).discards().stream()
                     .filter(c -> c.id().equals(id)).findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("这张废牌已捞回或不存在。"));
+            if (card.pendingReview()) throw new IllegalArgumentException("请先继续核查这道题与前作的关系。");
             if (new History(state).conflict(card.title(), card.question(), null) != null) {
                 throw new IllegalArgumentException("思维池或垃圾桶中已有同题，请查看原卡。");
             }
@@ -491,7 +506,7 @@ public final class TopicPool {
         context.put("history", approved);
         context.put("targets", targets);
         if (!weights.isEmpty()) context.put("weights", weights);
-        return """
+        return TopicScouting.workflow() + """
                 在中科院数学大类二区至四区做真实选题检索，目标 %d 张，按本轮第 0 步规范登记和审核全部候选。
                 count 是本次希望获得的可研究选题数。一次完成检索，返回一份完整的候选清单，不分批。
                 先找有具体缺口的方向，在本次检索内用原题、别名和等价表述核对后续工作，再逐题判定重合。
@@ -555,6 +570,13 @@ public final class TopicPool {
         Path directory = Files.createDirectory(folder.resolve(id));
         Object batchKey = RecoveryFiles.fileKey(directory);
         Files.writeString(directory.resolve("research.json"), json, StandardOpenOption.CREATE_NEW);
+        Card pending = reservation == null ? null : reservation.pending();
+        TopicDraw.Sources sources = reservation == null || reservation.sources() == null
+                ? null : reservation.sources().get();
+        if (sources != null) {
+            Files.writeString(directory.resolve("search-sources.json"), JSON.writeValueAsString(sources),
+                    StandardOpenOption.CREATE_NEW);
+        }
         List<String> issues = new ArrayList<>();
         List<TopicReview.Row> rows = new ArrayList<>();
         for (int i = 0; i < candidates.size(); i++) {
@@ -565,7 +587,15 @@ public final class TopicPool {
                 issues.add(key + " " + invalid.getMessage());
             }
         }
-        // Snapshot reappraisals before starting Python. The review holds no profile lock.
+        if (pending != null) {
+            TopicRecheck.requireSame(pending, rows, candidates.size());
+            var row = rows.getFirst();
+            if ((row.frozen() || row.overlap().equals("duplicate"))
+                    && (sources == null || !TopicRecheck.opened(row, sources))) {
+                throw new IOException("复核缺少与原文匹配的打开记录，保留待核题。");
+            }
+        }
+        // Snapshot reappraisals before scoring. The review holds no profile lock.
         Map<String, Card> originals = new HashMap<>();
         if (reservation != null) {
             originals.putAll(reservation.approved());
@@ -578,6 +608,7 @@ public final class TopicPool {
         Map<String, TopicReview.Assessment> grades = rows.isEmpty() ? Map.of()
                 : new TopicReview(publicRules, directory).review(rows, issues);
         String report = grades.isEmpty() ? "" : directory.resolve("topic-review.md").toString();
+        if (pending != null && !grades.containsKey("T1")) throw new IOException("复核表未通过评分校验。");
 
         if (expectedRules != null && !expectedRules.equals(drawRules().digest())) {
             throw new IOException("本轮规范已更新，请重新预览选题。");
@@ -588,6 +619,9 @@ public final class TopicPool {
         return change(state -> {
             List<Card> accepted = new ArrayList<>();
             if (reservation != null) reservation.requireCurrent(state.draws);
+            if (pending != null && !new Inventory(state.cards, state.batches).discards().contains(pending)) {
+                throw new IOException("原题已变更，请重新核对。");
+            }
             Set<String> papers = new HashSet<>();
             paperSnapshot.forEach(title -> papers.add(key(title)));
             var eligible = new ArrayList<Proposal>();
@@ -644,6 +678,9 @@ public final class TopicPool {
                 if (assessment == null) continue; // A conflicting decision was rejected and logged before review.
                 String grade = assessment.grade();
                 String exclusion = exclusion(row, grade, papers, freezes, state.frozen);
+                if (pending != null && exclusion == null && (sources == null || !TopicRecheck.opened(row, sources))) {
+                    exclusion = "与前作的重合情况待核";
+                }
                 Integer index = history.ids.get(row.previousId());
                 Card previous = index == null ? null : state.cards.get(index);
                 if (exclusion == null && reservation != null && reservation.taken().contains(row.previousId())) {
@@ -692,7 +729,8 @@ public final class TopicPool {
                 boolean manual = previous != null && previous.manual();
                 String source = manual ? previous.source() : row.source();
                 String rationale = row.rationale(assessment, source, conflict);
-                Card card = new Card(previous == null ? UUID.randomUUID().toString() : previous.id(),
+                String cardId = pending != null ? pending.id() : previous == null ? UUID.randomUUID().toString() : previous.id();
+                Card card = new Card(cardId,
                         manual ? previous.title() : row.title(), manual ? previous.question() : row.question(),
                         row.field(), source, grade, manual, false, "",
                         row.evidence(), rationale, row.condition(), id);
@@ -708,8 +746,18 @@ public final class TopicPool {
                 state.frozen.remove(key(row.question()));
             }
             issues.sort(Comparator.comparingInt(TopicPool::issueNumber));
+            var withheld = discarded(id, issues, candidates);
+            if (pending != null && !withheld.isEmpty()) {
+                var face = withheld.getFirst();
+                String note = face.reason();
+                if (rows.getFirst().overlap().equals("clear") && (sources == null || !TopicRecheck.opened(rows.getFirst(), sources))) {
+                    note += "\n本轮未取得与原文链接匹配的打开记录。";
+                }
+                withheld = List.of(new Card(pending.id(), face.title(), face.question(), face.field(), face.source(),
+                        face.grade(), false, false, "", face.evidence(), note, face.condition(), id));
+            }
             Batch batch = new Batch(id, count, focus, cutoff, candidates.size(), accepted, issues, report,
-                    weightSnapshot, targets, discarded(id, issues, candidates));
+                    weightSnapshot, targets, withheld);
             if (!batchKey.equals(RecoveryFiles.fileKey(directory))) throw new IOException("选题审核目录已更换");
             Files.writeString(directory.resolve("selection.txt"), batch.selectionSummary(), StandardOpenOption.CREATE_NEW);
             state.batches.add(batch);
@@ -963,7 +1011,7 @@ public final class TopicPool {
                     || state.frozen.contains(null) || !state.validAliases()) throw new IOException();
             for (Batch batch : state.batches) {
                 for (Card card : batch.discards()) {
-                    if (!card.grade().equals("F") || card.manual() || card.trashed() || card.started()
+                    if (!(card.grade().equals("F") || card.pendingReview()) || card.manual() || card.trashed() || card.started()
                             || !card.batchId().equals(batch.id()) || card.id().isBlank()
                             || key(card.title()).isBlank() || key(card.question()).isBlank()) throw new IOException();
                 }
@@ -1023,7 +1071,7 @@ public final class TopicPool {
         }
     }
 
-    // Do not hold the profile lock during network or Python work. Only a second worker
+    // Do not hold the profile lock during network or scoring work. Only a second worker
     // for this same approved draw is excluded. A process exit releases this lock.
     TopicDraw.Result withDrawLock(String key, TopicDraw.Work work) throws IOException {
         checkFolder();

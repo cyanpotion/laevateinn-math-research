@@ -154,7 +154,7 @@ class SingleTopicFailureTest {
         var draw = plan(rules, request -> fail("An unavailable reviewer must block the search"));
         Files.writeString(rules.resolve(TOOL), "# " + PRIVATE);
         var result = draw.run(draw.preview(), ignored -> {});
-        assertTrue(result.message().contains("审核工具"), result::message);
+        assertTrue(result.message().contains("内置评分器"), result::message);
         assertTrue(result.message().contains("未发起检索"));
         assertTrue(result.message().contains("重新预览"));
         assertFalse(result.message().contains(PRIVATE));

@@ -1,0 +1,203 @@
+package com.xenoamess.cyan_potion.laevateinn.topics;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.Sources;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class TopicRecheckTest {
+    private static final JsonMapper JSON = new JsonMapper();
+    private static final String SOURCE = "https://example.org/paths";
+    private static final Sources VISITED = new Sources(List.of(SOURCE + "#theorem-2"), List.of("https://example.org/index"));
+    private static final String ORIGINAL = "摘要未列出奇偶条件。";
+    private static final String FOUND = "原文定理二只讨论偶数阶，未覆盖奇数阶。";
+    private final UUID owner = UUID.randomUUID();
+    @TempDir Path profile;
+
+    private TopicPool pool() throws IOException {
+        return new TopicPool(profile, Path.of("math_research_public"));
+    }
+
+    private static ObjectNode row(String overlap, String evidence) {
+        var row = JSON.createObjectNode().put("title", "奇数阶路径").put("question", "奇数阶路径有多少种匹配？")
+                .put("field", "图论").put("source", SOURCE).put("overlap", overlap).put("evidence", evidence)
+                .put("reason", "核对匹配公式").put("condition", "核定定理二的阶数限制")
+                .put("confidence", "中").put("localDecision", true);
+        for (int i = 0; i < 8; i++) row.withArray("points").add(4);
+        return row;
+    }
+
+    private static String reply(ObjectNode... rows) {
+        var response = JSON.createObjectNode().put("cutoff", "2026-01-01");
+        response.putArray("candidates").addAll(List.of(rows));
+        return response.toString();
+    }
+
+    private Batch seed() throws IOException {
+        var batch = pool().accept(1, "图论", List.of(), reply(row("uncertain", ORIGINAL)));
+        assertEquals(1, batch.pendingCount(), batch::selectionSummary);
+        assertTrue(batch.cards().isEmpty());
+        return batch;
+    }
+
+    private TopicDraw preview(Card card, String response, Sources evidence) throws IOException {
+        var observed = new AtomicReference<Sources>();
+        return new TopicDraw(pool(), owner, profile.resolve("shelf"), 1, "", Map.of(), List::of, () -> true,
+                (request, rules) -> {
+                    assertTrue(observed.compareAndSet(null, evidence), "one search per approval");
+                    assertTrue(request.contains(card.evidence()) && request.contains(card.condition()));
+                    return response;
+                }, 1, card, observed::get);
+    }
+
+    private Batch confirmed(TopicDraw draw, Sources evidence) throws IOException {
+        assertEquals(1, draw.allowance());
+        String request = draw.requestId().toString();
+        assertTrue(draw.preview().contains(request));
+        var result = draw.run(draw.preview(), ignored -> { });
+        var batch = result.batch();
+        assertEquals(request, batch.id());
+        assertEquals(1, batch.registered(), result::message);
+        assertEquals(1, batch.faces().size(), result::message);
+        assertEquals(request, batch.faces().getFirst().batchId());
+        assertThrows(IOException.class, () -> draw.run(draw.preview(), ignored -> { }));
+        var sources = profile.resolve("topics").resolve(request).resolve("search-sources.json");
+        assertEquals(evidence, JSON.readValue(Files.readString(sources), Sources.class));
+        assertEquals(batch, pool().latestReveal().orElseThrow());
+        return batch;
+    }
+
+    @Test void oldUncertainFCanBeAdmittedOnlyWithANewApprovalAndVisitedSource() throws Exception {
+        var original = seed();
+        var file = profile.resolve("topics/pool.json");
+        var legacy = JSON.readTree(Files.readString(file));
+        ((ObjectNode) legacy.at("/batches/0/discards/0")).put("grade", "F");
+        Files.writeString(file, legacy.toString());
+        var card = pool().discards().getFirst();
+        assertTrue(card.pendingReview());
+        assertEquals(original, pool().latestReveal().orElseThrow());
+        assertEquals(legacy.toString(), Files.readString(file));
+        assertThrows(IllegalArgumentException.class, () -> pool().rescue(card.id()));
+        var draw = preview(card, reply(row("clear", FOUND)), VISITED);
+        assertNotEquals(original.id(), draw.requestId().toString());
+        var reviewed = confirmed(draw, VISITED);
+        assertEquals(1, reviewed.cards().size(), reviewed::selectionSummary);
+        var admitted = reviewed.cards().getFirst();
+        assertEquals(card.id(), admitted.id());
+        assertEquals("B", admitted.grade());
+        assertEquals(FOUND, admitted.evidence());
+        assertEquals(List.of(admitted), pool().cards());
+        assertTrue(pool().discards().isEmpty());
+        assertEquals(List.of(original, reviewed), pool().batches());
+        assertThrows(IOException.class, () -> preview(card, reply(row("clear", FOUND)), VISITED));
+    }
+
+    @Test void citationAloneLeavesTheLatestEvidencePendingAndOnlyThatVersionCanBeRetried() throws Exception {
+        var original = seed();
+        var card = original.discards().getFirst();
+        var cited = new Sources(List.of(SOURCE + "-other", SOURCE + "?id=2"), List.of(SOURCE));
+        var first = confirmed(preview(card, reply(row("clear", FOUND)), cited), cited);
+        assertTrue(first.cards().isEmpty());
+        assertEquals(1, first.pendingCount());
+        var stillPending = first.discards().getFirst();
+        assertTrue(stillPending.reason().contains("打开记录"));
+        assertEquals(FOUND, stillPending.evidence());
+        assertEquals(card.id(), stillPending.id());
+        assertEquals(List.of(stillPending), pool().discards());
+        assertThrows(IOException.class, () -> preview(card, reply(row("clear", FOUND)), VISITED));
+        String openIssue = "正文只给出偶数阶的推导，附录仍待核对。";
+        var second = confirmed(preview(stillPending, reply(row("uncertain", openIssue)), VISITED), VISITED);
+        assertEquals(1, second.pendingCount());
+        var latest = second.discards().getFirst();
+        assertEquals(List.of(latest), pool().discards());
+        assertEquals(openIssue, latest.evidence());
+        var third = confirmed(preview(latest, reply(row("duplicate", "附录公式三已完全覆盖。")), VISITED), VISITED);
+        assertEquals(1, third.rejectedCount());
+        assertEquals(0, third.pendingCount());
+        var rejected = third.discards().getFirst();
+        assertEquals(card.id(), rejected.id());
+        assertEquals("F", rejected.grade());
+        assertThrows(IllegalArgumentException.class, () -> preview(rejected, reply(row("clear", FOUND)), VISITED));
+        assertEquals(rejected, pool().rescue(card.id()));
+        assertEquals(List.of(rejected), pool().cards());
+        assertTrue(pool().discards().isEmpty());
+        assertEquals(List.of(original, first, second, third), pool().batches());
+        assertEquals(4, pool().batches().stream().map(Batch::id).distinct().count());
+        assertEquals(third, pool().latestReveal().orElseThrow());
+    }
+
+    @Test void oneUnchangedQuestionAndNewEvidenceAreMandatory() throws Exception {
+        var original = seed();
+        var card = original.discards().getFirst();
+        var candidate = row("clear", FOUND);
+        for (String response : List.of(reply(), reply(candidate, candidate), reply(row("clear", ORIGINAL)),
+                reply(candidate.deepCopy().put("title", "偶数阶路径")),
+                reply(candidate.deepCopy().put("question", "奇数阶树有多少种匹配？")),
+                reply(candidate.deepCopy().put("field", "代数")),
+                reply(candidate.deepCopy().put("previousId", card.id())))) {
+            var draw = preview(card, response, VISITED);
+            var result = draw.run(draw.preview(), ignored -> { });
+            assertTrue(result.batch().cutoff().isEmpty(), result::message);
+            assertEquals(List.of(original), pool().batches());
+            assertEquals(original.discards(), pool().discards());
+            assertTrue(pool().cards().isEmpty());
+            assertEquals(original, pool().latestReveal().orElseThrow());
+        }
+    }
+
+    @Test void aCitationCannotFreezeTheOriginalOrEstablishDuplication() throws Exception {
+        var original = seed();
+        var card = original.discards().getFirst();
+        var cited = new Sources(List.of("https://example.org/index"), List.of(SOURCE));
+        for (var row : List.of(row("duplicate", "据称已被附录覆盖。"),
+                row("clear", "据称命题不成立。").put("freeze", "需要冻结"))) {
+            var draw = preview(card, reply(row), cited);
+            var result = draw.run(draw.preview(), ignored -> { });
+            assertTrue(result.batch().cutoff().isEmpty(), result::message);
+            assertEquals(List.of(original), pool().batches());
+            assertEquals(List.of(card), pool().discards());
+            assertEquals(original, pool().latestReveal().orElseThrow());
+        }
+        var valid = confirmed(preview(card, reply(row("clear", FOUND)), VISITED), VISITED);
+        assertEquals(card.id(), valid.cards().getFirst().id());
+    }
+
+    @Test void aCompetingWindowInvalidatesBothOldPreviewsAndAlreadyRunningChecks() throws Exception {
+        var original = seed();
+        var card = original.discards().getFirst();
+        var winner = preview(card, reply(row("uncertain", "只查到定理二，仍需查附录。")), VISITED);
+        var attempts = new AtomicInteger();
+        var stale = new TopicDraw(pool(), UUID.randomUUID(), profile.resolve("shelf"), 1, "", Map.of(),
+                List::of, () -> true, (request, rules) -> fail("an obsolete preview must not send"), 1, card, () -> VISITED);
+        // A second account uses a different draw lock. Settle it between dispatch and admission.
+        var late = new TopicDraw(pool(), UUID.randomUUID(), profile.resolve("shelf"), 1, "", Map.of(),
+                List::of, () -> true, (request, rules) -> {
+                    assertEquals(1, attempts.incrementAndGet());
+                    confirmed(winner, VISITED);
+                    return reply(row("clear", FOUND));
+                }, 1, card, () -> VISITED);
+        var result = late.run(late.preview(), ignored -> { });
+        assertEquals(1, attempts.get());
+        assertTrue(result.batch().cutoff().isEmpty());
+        assertThrows(IOException.class, () -> stale.run(stale.preview(), ignored -> { }));
+        var latest = pool().latestReveal().orElseThrow();
+        assertEquals(winner.requestId().toString(), latest.id());
+        assertEquals(List.of(original, latest), pool().batches());
+        assertEquals(latest.discards(), pool().discards());
+        assertTrue(pool().cards().isEmpty());
+    }
+}

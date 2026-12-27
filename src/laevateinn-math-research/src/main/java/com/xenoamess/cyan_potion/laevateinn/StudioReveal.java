@@ -64,8 +64,10 @@ final class StudioReveal {
     StudioReveal(Batch batch, long startNanos, boolean reducedMotion, StudioCardSkin skin, boolean replay) {
         dealt = batch.faces();
         heading = replay ? "重播揭牌" : "选题揭晓";
-        result = "返回 " + batch.registered() + " 题 · 入池 " + batch.cards().size()
-                + " 张 · 废牌 F " + batch.discards().size() + " 张";
+        int pending = batch.pendingCount(), rejected = batch.rejectedCount();
+        result = "返回 " + batch.registered() + " 题 · 入池 " + batch.cards().size() + " 张"
+                + (pending == 0 ? "" : " · 待核 " + pending + " 张")
+                + (pending > 0 && rejected == 0 ? "" : " · 废牌 F " + rejected + " 张");
         this.skin = skin;
         this.reducedMotion = reducedMotion;
         start = startNanos;
@@ -76,7 +78,8 @@ final class StudioReveal {
         totals[0] = new int[MATERIALS.length];
         best = new Material[groups];
         for (int i = 0; i < badges.length; i++) {
-            Material badge = Material.valueOf(dealt.get(i).badge());
+            var card = dealt.get(i);
+            Material badge = card.pendingReview() ? Material.PENDING : Material.valueOf(card.badge());
             badges[i] = badge;
             int group = i / 10;
             if (badge == Material.A && goldenAt == Long.MAX_VALUE) {
@@ -164,7 +167,7 @@ final class StudioReveal {
             while (size > 14 && c.width(result, size) > 350) size--;
             c.text(result, 75, 95, size, GOLD);
             Font summaryFont = g.getFont().deriveFont(21f);
-            divider(g, 440, 600, 78);
+            divider(g, Math.max(440, 90 + c.width(result, size)), 600, 78);
             divider(g, 840, 1000, 78);
             double opening = reducedMotion ? 1 : Math.min(1, elapsed / (double) OPENING);
             if (opening < 1) orbit(g, elapsed / 1e9, OPENING / 1e9);
@@ -213,7 +216,9 @@ final class StudioReveal {
             g.setColor(i == current ? CREAM : BRASS);
             g.drawOval(x - 13, 111, 26, 26);
             if (i == current) g.drawOval(x - 16, 108, 32, 32);
-            if (done) {
+            if (material == Material.PENDING) {
+                c.text("待核", x - c.width("待核", 11) / 2, 128, 11, material.ink);
+            } else if (done) {
                 c.text(material.name(), x - 6, 130, 16, plain ? CREAM : material.ink);
             } else {
                 String page = Integer.toString(i + 1);
@@ -225,7 +230,8 @@ final class StudioReveal {
 
     private void distribution(StudioCanvas c, int revealed) {
         int[] counts = totals[revealed];
-        int slots = 4 + (counts[Material.X.ordinal()] > 0 ? 1 : 0) + (counts[Material.F.ordinal()] > 0 ? 1 : 0);
+        int slots = 0;
+        for (Material material : MATERIALS) if (material.ranked() || counts[material.ordinal()] > 0) slots++;
         int left = 720 - (60 + slots * 94) / 2;
         c.text("已揭晓", left, 803, 18, CREAM);
         int x = left;
@@ -235,6 +241,12 @@ final class StudioReveal {
             x += 94;
             var g = c.g;
             g.setColor(material.paper);
+            if (material == Material.PENDING) {
+                g.fillRoundRect(x - 19, 782, 38, 28, 20, 20);
+                c.text("待核", x - c.width("待核", 15) / 2, 802, 15, material.ink);
+                c.text("× " + count, x + 24, 803, 18, CREAM);
+                continue;
+            }
             g.fillOval(x - 14, 782, 28, 28);
             g.setColor(material.ink);
             var glyph = TALLY.createGlyphVector(g.getFontRenderContext(), material.name());
@@ -472,7 +484,8 @@ final class StudioReveal {
 
     private enum Material {
         A(0x99601A, 0xFFE2A3), B(0x465E75, 0xDCE8EB), C(0x81452B, 0xECD5BD),
-        D(0x30383F, 0xDCDAD2), X(0x205D65, 0xBDE6DC), F(0x84313F, 0xF5CED1);
+        D(0x30383F, 0xDCDAD2), X(0x205D65, 0xBDE6DC),
+        PENDING(StudioCardArt.PENDING_INK.getRGB(), StudioCardArt.PENDING_PAPER.getRGB()), F(0x84313F, 0xF5CED1);
 
         final Color ink;
         final Color paper;
@@ -482,7 +495,7 @@ final class StudioReveal {
             this.paper = new Color(paper);
         }
 
-        boolean ranked() { return this != X && this != F; }
+        boolean ranked() { return this != X && this != PENDING && this != F; }
     }
 
     private static void divider(Graphics2D g, int from, int to, int y) {
