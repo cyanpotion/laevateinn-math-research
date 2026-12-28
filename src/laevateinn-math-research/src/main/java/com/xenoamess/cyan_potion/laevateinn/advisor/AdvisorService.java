@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
 import java.util.List;
@@ -193,6 +194,15 @@ interface AdvisorService extends AutoCloseable {
             var observer = meter();
             return responses.respondRound(accounts.accessToken(owner), slug, effort, instructions, input,
                     search, delta, progress, observer);
+        }
+
+        ResponsesClient.Result roundWithTools(String slug, String effort, String instructions, String input,
+                                               boolean search, ResearchTools tools, int maxRequests, Consumer<String> delta,
+                                               ResponsesClient.RoundProgress progress)
+                throws IOException, InterruptedException {
+            var observer = meter();
+            return responses.respondWithTools(accounts.accessToken(owner), slug, effort, instructions, input,
+                    search, tools, maxRequests, delta, progress, observer);
         }
 
         @Override public void close() {

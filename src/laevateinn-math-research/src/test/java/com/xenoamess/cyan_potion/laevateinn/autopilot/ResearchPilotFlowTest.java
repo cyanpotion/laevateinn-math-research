@@ -595,6 +595,27 @@ final class ResearchPilotFlowTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void proofBudgetOnlyConsumesATurnIfARequestWasAlreadyAccepted(boolean accepted) throws Exception {
+        notebook.saveRun(id, ResearchRun.start(id, 4).instruct("proof", STEER));
+        var channel = new LocalChannel() {
+            @Override String answer(int step, Message message) throws IOException {
+                throw accepted ? ResearchPilot.Unavailable.budget(ResearchPilot.Delivery.ACCEPTED)
+                        : ResearchPilot.Unavailable.budget();
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var stopped = run(pilot, channel);
+            assertEquals(List.of(4), channel.main);
+            assertEquals(accepted ? Action.INTERRUPT : Action.REJECT, stopped.history().getLast().action());
+            assertEquals(Status.BLOCKED, stopped.status());
+            assertEquals(accepted ? 1 : 0, stopped.used());
+            assertTrue(stopped.gaps().getLast().contains("本机预算不足"));
+            assertTrue(applied.isEmpty());
+        }
+    }
+
     @Test void acceptedBlindReviewConsumesTheLastSlotOnceIfTheCoordinatorIsRejected() throws Exception {
         // Start with nine recorded unsuccessful audits. Exercise the final pair through the real scheduler.
         String rules = new RuleLoader(home.resolve("math_research_public"))

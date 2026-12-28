@@ -12,6 +12,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -777,6 +778,7 @@ public final class Advisor implements AutoCloseable {
         private final Diagnostic diagnostic;
         private final boolean usageLimited;
         private final boolean rateLimited;
+        private final boolean budgetLimited;
         private final long inputTokens;
         private final long outputTokens;
 
@@ -786,6 +788,7 @@ public final class Advisor implements AutoCloseable {
             diagnostic = round.diagnostic;
             usageLimited = round.limited;
             rateLimited = round.rateLimited;
+            budgetLimited = round.budgetLimited;
             inputTokens = round.inputTokens;
             outputTokens = round.outputTokens;
         }
@@ -793,6 +796,7 @@ public final class Advisor implements AutoCloseable {
         public Delivery delivery() { return delivery; }
         public Diagnostic diagnostic() { return diagnostic; }
         public boolean usageLimited() { return usageLimited; }
+        public boolean budgetLimited() { return budgetLimited; }
         /** Throttling alone cannot establish that the account exhausted its quota. */
         public boolean rateLimited() { return rateLimited; }
         /** Counts from this request's verified completion, or -1 when unavailable. */
@@ -896,22 +900,68 @@ public final class Advisor implements AutoCloseable {
         }
     }
 
+    /** A continuation gets a new request identifier and remaining time together. */
+    public record Reservation(UUID requestId, Duration remaining) {
+        public Reservation {
+            Objects.requireNonNull(requestId);
+            if (!remaining.isPositive()) throw new IllegalArgumentException("Missing continuation time");
+        }
+        @Override public String toString() { return "Reservation[research]"; }
+    }
+
+    public interface ToolBudget {
+        int maxRequests();
+        void beforeTool(long inputTokens, long outputTokens) throws IOException, InterruptedException;
+        Reservation next() throws IOException, InterruptedException;
+    }
+
     private static final class RoundState implements ResponsesClient.RoundProgress {
-        private final long started = System.nanoTime();
-        private final long allowance;
+        private long started;
+        private long allowance;
+        private boolean finished;
+        private final ResearchTools tools;
+        private final ToolBudget posts;
         private volatile boolean cancelled;
         volatile Delivery delivery = Delivery.REJECTED;
         volatile Diagnostic diagnostic = Diagnostic.UNKNOWN;
         volatile boolean limited;
         volatile boolean rateLimited;
+        volatile boolean budgetLimited;
         volatile long inputTokens = -1, outputTokens = -1;
 
         RoundState(Duration remaining) {
-            allowance = remaining == null ? Long.MAX_VALUE : TimeUnit.NANOSECONDS.convert(remaining);
+            this(remaining, null, null);
         }
 
-        long nanosLeft() {
+        RoundState(Duration remaining, ResearchTools tools, ToolBudget posts) {
+            deadline(remaining);
+            this.tools = tools;
+            this.posts = posts;
+        }
+
+        private synchronized void deadline(Duration remaining) {
+            started = System.nanoTime();
+            allowance = remaining == null ? Long.MAX_VALUE : TimeUnit.NANOSECONDS.convert(remaining);
+            notifyAll();
+        }
+
+        synchronized long nanosLeft() {
             return allowance - (System.nanoTime() - started);
+        }
+
+        synchronized void finish() {
+            finished = true;
+            notifyAll();
+        }
+
+        // A single Future.get timeout would charge the first POST during a local tool,
+        // then miss a shorter deadline when another request is admitted.
+        synchronized void await() throws InterruptedException, TimeoutException {
+            while (!finished) {
+                long left = nanosLeft();
+                if (left <= 0) throw new TimeoutException();
+                TimeUnit.NANOSECONDS.timedWait(this, left);
+            }
         }
 
         void checkOpen() {
@@ -939,10 +989,30 @@ public final class Advisor implements AutoCloseable {
             outputTokens = output;
         }
 
+        @Override public void beforeTool() throws IOException, InterruptedException {
+            checkOpen();
+            posts.beforeTool(inputTokens, outputTokens);
+            deadline(null);
+            checkOpen();
+        }
+
+        @Override public UUID beginRequest() throws IOException, InterruptedException {
+            checkOpen();
+            // The preceding POST was settled before the tool ran. Never attribute its
+            // acceptance or usage to a refused, cancelled or incomplete continuation.
+            delivery = Delivery.REJECTED;
+            inputTokens = outputTokens = -1;
+            var ticket = posts.next();
+            deadline(ticket.remaining());
+            checkOpen();
+            return ticket.requestId();
+        }
+
         void failed(Failure failure) {
             diagnostic = Diagnostic.from(failure);
             limited = failure.kind() == ResponsesClient.Kind.USAGE_LIMIT;
             rateLimited = failure.kind() == ResponsesClient.Kind.RATE_LIMIT;
+            budgetLimited = failure.kind() == ResponsesClient.Kind.BUDGET;
             // A refusal or a usage stop after an accepted event cannot refund the attempt.
             if (delivery != Delivery.UNKNOWN) return;
             boolean refused = switch (failure.status()) {
@@ -1004,7 +1074,18 @@ public final class Advisor implements AutoCloseable {
     public MeteredRound executeMeteredRound(UUID owner, ResearchInstructions.Message message, boolean requireSearch,
                                             Consumer<String> delta, Choice override, Duration remaining)
             throws IOException, InterruptedException {
-        var round = new RoundState(remaining);
+        return executeMeteredRound(owner, message, requireSearch, delta, override, remaining, null, null);
+    }
+
+    /** Tool continuations share the registration. Each POST has its own deadline and budget receipt. */
+    public MeteredRound executeMeteredRound(UUID owner, ResearchInstructions.Message message, boolean requireSearch,
+                                            Consumer<String> delta, Choice override, Duration remaining,
+                                            ResearchTools tools, ToolBudget posts)
+            throws IOException, InterruptedException {
+        var round = new RoundState(remaining, tools, posts);
+        if (tools != null && posts == null) {
+            throw new RoundFailure(round, "本轮工具缺少独立的请求预算。");
+        }
         if (remaining == null || !remaining.isPositive()) {
             round.diagnostic = Diagnostic.DEADLINE;
             throw new RoundFailure(round, "本轮没有剩余研究时间，未发送请求。");
@@ -1015,9 +1096,16 @@ public final class Advisor implements AutoCloseable {
         }
         boolean cancelled = false;
         try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
-            var result = workers.submit(() -> execute(owner, message, requireSearch, delta, override, round));
+            var result = workers.submit(() -> {
+                try {
+                    return execute(owner, message, requireSearch, delta, override, round);
+                } finally {
+                    round.finish();
+                }
+            });
             try {
-                return result.get(round.nanosLeft(), TimeUnit.NANOSECONDS);
+                round.await();
+                return result.get();
             } catch (TimeoutException expired) {
                 // Cancel only this request. Other papers may share the same Responses client.
             } catch (InterruptedException stopped) {
@@ -1139,7 +1227,16 @@ public final class Advisor implements AutoCloseable {
         try {
             MeteredRound answer;
             ResponsesClient.DrawResult draw = null;
-            if (lookup == Lookup.DRAW) {
+            if (round != null && round.tools != null) {
+                if (!(connection instanceof AdvisorService.Registered registered) || !owner.equals(registered.owner())
+                        || (lookup != Lookup.OFF && lookup != Lookup.SOURCED) || !history.isEmpty()) {
+                    throw new Notice("请核对本轮工具授权及绑定的账号。");
+                }
+                var result = registered.roundWithTools(selected.slug(), selected.effort(), instructions, input,
+                        lookup == Lookup.SOURCED, round.tools, round.posts.maxRequests(), preview, round);
+                // Intermediate usage already belongs to the closed tickets. Only the last one is still open.
+                answer = new MeteredRound(result.text(), round.inputTokens, round.outputTokens, result.searchSources());
+            } else if (lookup == Lookup.DRAW) {
                 draw = connection.draw(selected.slug(), selected.effort(), instructions, input, preview);
                 // Keep the candidate JSON byte-for-byte separate from search metadata.
                 answer = new MeteredRound(draw.text(), -1, -1);

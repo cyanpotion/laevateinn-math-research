@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
@@ -108,6 +109,7 @@ public final class ResearchAgent implements AutoCloseable {
     // Per invocation, so an attempted second submission cannot overwrite an active turn's evidence.
     private static final class RoundState {
         final long started;
+        final ResearchTools tools;
         final CountDownLatch finished = new CountDownLatch(1);
         Thread watchdog;
         volatile boolean interruptedByDeadline;
@@ -118,7 +120,10 @@ public final class ResearchAgent implements AutoCloseable {
         long inputTokens = -1, outputTokens = -1;
         boolean pauseWriteFailed;
 
-        RoundState(long started) { this.started = started; }
+        RoundState(long started, ResearchTools tools) {
+            this.started = started;
+            this.tools = tools;
+        }
 
         // Join even on cancellation. A late timer must never interrupt the caller's next job.
         void stopWatchdog() {
@@ -345,7 +350,8 @@ public final class ResearchAgent implements AutoCloseable {
             throws IOException, InterruptedException {
         if (webSearch) throw new Notice("只读讨论须使用未开启检索的独立会话。");
         if (step < 1 || step > 7) throw new IllegalArgumentException("请选择第 1 至 7 步。");
-        return submit(step, null, questionAndApprovedDraft, timeout, delta, new RoundState(clock.nanoTime()), digest).text();
+        return submit(step, null, questionAndApprovedDraft, timeout, delta,
+                new RoundState(clock.nanoTime(), null), digest).text();
     }
 
     /**
@@ -362,7 +368,13 @@ public final class ResearchAgent implements AutoCloseable {
     /** Same one-shot contract as executeRound, including any verified per-turn token counts. */
     public MeteredRound executeMeteredRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
-        var round = new RoundState(clock.nanoTime());
+        return executeMeteredRound(message, timeout, delta, null);
+    }
+
+    /** Only the coordinator's explicitly approved round may install its own workspace tools. */
+    public MeteredRound executeMeteredRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
+                                            ResearchTools tools) throws IOException, InterruptedException {
+        var round = new RoundState(clock.nanoTime(), tools);
         try {
             return completeRound(message, timeout, delta, round);
         } catch (RoundFailure failure) {
@@ -455,6 +467,7 @@ public final class ResearchAgent implements AutoCloseable {
                 if (invoked) round.delivery = Delivery.UNKNOWN;
                 throw new IOException("本次研究请求已经使用或取消，不能重复提交。");
             }
+            if (round.tools != null && chatCitations) throw new IOException("聊天不能使用论文工作区工具。");
             if (network == null) throw new IOException("请先修复本档案的网络设置。");
             invoked = true;
             // Only the invocation claiming this agent may report its outcome.
@@ -578,6 +591,7 @@ public final class ResearchAgent implements AutoCloseable {
                 }));
             }
             if (chatCitations) opened.enableChatCitations();
+            if (round.tools != null) opened.enableResearchTools(round.tools);
             if (instructions == null) opened.startThread(model);
             else opened.startRoundThread(model, instructions);
             checkRequestGrant(opened);

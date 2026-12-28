@@ -10,21 +10,23 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
-/** Each session owns one metered Responses call on the approved registration. */
+/** One isolated research round on the approved registration, with a separate ticket for each POST. */
 final class ResponsesResearchProvider implements ResearchProvider {
     private static final UUID NIL = new UUID(0, 0);
 
-    // Bind the POST to this round's budget entry. Stream fragments never enter the workflow.
+    // Bind each POST to its own budget entry. Stream fragments never enter the workflow.
     static final class Monitor implements ResponseActivity, AutoCloseable {
         private final Path profile;
-        private final UUID id;
+        private UUID id;
         private Receipt latest;
         private long attempted;
         private boolean dirty;
+        private Unavailable blocked;
 
         Monitor(Path profile, UUID id) {
             this.profile = profile;
@@ -34,6 +36,46 @@ final class ResponsesResearchProvider implements ResearchProvider {
         @Override public UUID clientRequestId() { return id; }
         @Override public void activity(Phase phase) { }
         @Override public void accept(String preview) { }
+
+        Advisor.ToolBudget continuations(UUID owner, Control control) throws Unavailable {
+            if (control.posts() == null) throw new Unavailable(Delivery.REJECTED);
+            int maximum = control.posts().maxRequests();
+            if (maximum <= 0) throw Unavailable.budget();
+            var used = new HashSet<UUID>();
+            used.add(owner);
+            used.add(NIL);
+            used.add(id);
+            return new Advisor.ToolBudget() {
+                @Override public int maxRequests() { return maximum; }
+
+                @Override public void beforeTool(long input, long output) throws IOException, InterruptedException {
+                    close();
+                    try {
+                        control.posts().beforeTool(input, output);
+                        if (!control.valid().getAsBoolean()) throw new Unavailable(Delivery.REJECTED);
+                    } catch (Unavailable stop) {
+                        blocked = stop;
+                        throw stop;
+                    }
+                }
+
+                @Override public Advisor.Reservation next() throws IOException, InterruptedException {
+                    try {
+                        if (!control.valid().getAsBoolean()) throw new Unavailable(Delivery.REJECTED);
+                        UUID next = control.posts().next();
+                        if (next == null || !used.add(next)) throw new Unavailable(Delivery.REJECTED);
+                        id = next;
+                        latest = null;
+                        attempted = 0;
+                        dirty = false;
+                        return new Advisor.Reservation(next, control.check());
+                    } catch (Unavailable stop) {
+                        blocked = stop;
+                        throw stop;
+                    }
+                }
+            };
+        }
 
         @Override public void receipt(Receipt value) {
             if (profile == null || !id.equals(value.clientRequestId()) || value.responseId().isEmpty()) return;
@@ -102,24 +144,28 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 if (closed || worker != null) throw new Unavailable(Delivery.REJECTED);
                 worker = Thread.currentThread();
             }
-            try {
+            var monitor = new Monitor(profile, request.id());
+            try (monitor) {
                 if (owner.equals(request.id()) || NIL.equals(request.id())) throw new Unavailable(Delivery.REJECTED);
                 var choice = new Advisor.Choice(request.model(), request.effort());
                 var remaining = control.check();
                 synchronized (this) {
                     if (closed) throw new Unavailable(Delivery.REJECTED);
                 }
-                try (var monitor = new Monitor(profile, request.id())) {
-                    var round = advisor.executeMeteredRound(owner, request.message(), request.search(),
-                            monitor, choice, remaining);
-                    return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
-                }
+                var posts = request.tools() == null ? null : monitor.continuations(owner, control);
+                var round = advisor.executeMeteredRound(owner, request.message(), request.search(),
+                        monitor, choice, remaining, request.tools(), posts);
+                return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
             } catch (Advisor.RoundFailure failure) {
+                // Advisor sanitizes service errors. Keep only the original local admission decision.
+                if (monitor.blocked != null) throw monitor.blocked;
                 var delivery = Delivery.valueOf(failure.delivery().name());
                 var issue = Issue.valueOf(failure.diagnostic().name());
                 if (delivery == Delivery.ACCEPTED && failure.inputTokens() >= 0 && failure.outputTokens() >= 0) {
+                    if (failure.budgetLimited()) throw Unavailable.budget(failure.inputTokens(), failure.outputTokens());
                     throw Unavailable.withheld(failure.inputTokens(), failure.outputTokens(), issue);
                 }
+                if (delivery != Delivery.UNKNOWN && failure.budgetLimited()) throw Unavailable.budget(delivery);
                 if (delivery != Delivery.UNKNOWN && failure.rateLimited() && !failure.usageLimited()) {
                     throw Unavailable.rateLimited(delivery);
                 }

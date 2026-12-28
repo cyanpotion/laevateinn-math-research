@@ -23,12 +23,21 @@ public interface ResearchProvider {
     /** Create a new, isolated session. Do not dispatch a request before execute. */
     Session open(Request request) throws IOException;
 
-    record Request(UUID id, Message message, String model, String effort, boolean search, boolean independent) {
+    /** A workspace grant belongs to one coordinator request. Independent reviewers see only their message. */
+    record Request(UUID id, Message message, String model, String effort, boolean search, boolean independent,
+                   ResearchTools tools) {
+        public Request(UUID id, Message message, String model, String effort, boolean search, boolean independent) {
+            this(id, message, model, effort, search, independent, null);
+        }
+
         public Request {
             Objects.requireNonNull(id);
             Objects.requireNonNull(message);
             Objects.requireNonNull(model);
             Objects.requireNonNull(effort);
+            if (independent && tools != null) {
+                throw new IllegalArgumentException("Independent reviews cannot access the research workspace");
+            }
         }
         @Override public String toString() { return "Research request " + id; }
     }
@@ -41,8 +50,19 @@ public interface ResearchProvider {
         @Override public String toString() { return "Research result"; }
     }
 
+    /** One initial POST is already reserved. A tool result needs its own reservation before sending. */
+    interface Posts {
+        default int maxRequests() { return Integer.MAX_VALUE; }
+        void beforeTool(long inputTokens, long outputTokens) throws IOException, InterruptedException;
+        UUID next() throws IOException, InterruptedException;
+    }
+
     /** Call immediately before dispatch, including after any blocking local setup. */
-    record Control(BooleanSupplier valid, Supplier<Duration> remaining) {
+    record Control(BooleanSupplier valid, Supplier<Duration> remaining, Posts posts) {
+        public Control(BooleanSupplier valid, Supplier<Duration> remaining) {
+            this(valid, remaining, null);
+        }
+
         public Duration check() throws ResearchPilot.Unavailable {
             if (!valid.getAsBoolean()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
             Duration time = remaining.get();

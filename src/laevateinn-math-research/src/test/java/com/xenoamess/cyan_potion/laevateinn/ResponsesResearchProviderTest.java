@@ -1,13 +1,16 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.*;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +29,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -34,6 +38,13 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(20)
 class ResponsesResearchProviderTest {
     private static final Control READY = new Control(() -> true, () -> Duration.ofSeconds(10));
+    private static final String TOOL = """
+            data: {"type":"response.completed","sequence_number":0,"response":{"id":"resp_tool","status":"completed",
+            "usage":{"input_tokens":11,"output_tokens":5},"output":[
+            {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque-fixture"},
+            {"type":"function_call","namespace":"research_tools","name":"check","id":"fc_1",
+            "call_id":"call_1","status":"completed","arguments":"{}"}]}}
+            """.replace("\n", "") + "\n\n";
     private static final String COMPLETE = """
             data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3000000000,"output_tokens":7},"output":[
             {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[{"type":"url","url":"https://math.example.test/tree"}]}},
@@ -48,6 +59,7 @@ class ResponsesResearchProviderTest {
     private ResponsesResearchProvider provider;
     private volatile int status = 200;
     private volatile String answer = COMPLETE;
+    private volatile CountDownLatch holdReply;
 
     @BeforeEach void start(@TempDir Path home) throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -58,6 +70,13 @@ class ResponsesResearchProviderTest {
             calls.incrementAndGet();
             posts.add(new Post(List.copyOf(exchange.getRequestHeaders().getOrDefault("X-Client-Request-Id", List.of())),
                     new String(exchange.getRequestBody().readAllBytes(), UTF_8)));
+            if (holdReply != null) {
+                try {
+                    holdReply.await(8, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             reply(exchange, status, answer);
         });
         server.start();
@@ -87,6 +106,176 @@ class ResponsesResearchProviderTest {
 
     private Session open(UUID id, String input) {
         return provider.open(new Request(id, new Message("Search", input), "gpt-6-astra", "high", true, false));
+    }
+
+    private Session withTools(UUID id, boolean search, ResearchTools.Handler handler) {
+        var schema = JsonNodeFactory.instance.objectNode().put("type", "object").put("additionalProperties", false);
+        schema.putObject("properties");
+        var grant = new ResearchTools(List.of(new ResearchTools.Definition("check", "Check a statement", schema)), handler);
+        return provider.open(new Request(id, new Message("Check", "Trees"), "gpt-6-astra", "high", search, false, grant));
+    }
+
+    private static class Tickets implements Posts {
+        final UUID second = UUID.randomUUID();
+        int settled, reserved;
+
+        @Override public int maxRequests() { return 2; }
+        @Override public void beforeTool(long input, long output) {
+            assertEquals(11, input);
+            assertEquals(5, output);
+            settled++;
+        }
+        @Override public UUID next() throws Unavailable {
+            assertEquals(1, settled);
+            reserved++;
+            return second;
+        }
+
+        Control control() { return new Control(READY.valid(), READY.remaining(), this); }
+    }
+
+    @Test void toolPostsHaveSeparateReceiptsAndOnlyTheLastUsageRemainsUnsettled(@TempDir Path profile) throws Exception {
+        provider = new ResponsesResearchProvider(advisor, owner, profile);
+        var first = UUID.randomUUID();
+        var tickets = new Tickets();
+        answer = TOOL;
+        try (var session = withTools(first, true, (name, arguments) -> {
+            assertEquals(1, tickets.settled);
+            assertEquals(0, tickets.reserved);
+            assertEquals("resp_tool", BudgetLog.response(profile, first).orElseThrow().responseId());
+            answer = COMPLETE.replace("\"response\":{", "\"sequence_number\":0,\"response\":{\"id\":\"resp_answer\",");
+            return "local-result";
+        })) {
+            var result = session.execute(tickets.control());
+            assertEquals(new Result("Answer", List.of("https://math.example.test/tree"), 3_000_000_000L, 7), result);
+        }
+        assertEquals(1, tickets.reserved);
+        assertEquals("resp_answer", BudgetLog.response(profile, tickets.second).orElseThrow().responseId());
+        for (UUID id : List.of(first, tickets.second)) {
+            var post = posts.remove();
+            assertEquals(List.of(id.toString()), post.ids());
+            assertTrue(post.body().contains("research_tools") && post.body().contains("web_search"));
+            assertTrue(post.body().contains("gpt-6-astra") && post.body().contains("\"effort\":\"high\""));
+            assertEquals(id.equals(tickets.second), post.body().contains("local-result"));
+            assertFalse(post.body().contains(owner.toString()));
+        }
+        assertEquals(2, calls.get());
+    }
+
+    @Test void toolGrantRequiresAnAuthorizedBudgetAndHonorsTheLastAvailablePost() {
+        answer = TOOL;
+        var id = UUID.randomUUID();
+        ResearchTools.Handler never = (name, arguments) -> fail("no continuation authorized");
+        var denied = assertThrows(Unavailable.class, () -> withTools(id, false, never).execute(READY));
+        assertEquals(Delivery.REJECTED, denied.delivery());
+        assertEquals(0, calls.get());
+        var tickets = new Tickets() {
+            @Override public int maxRequests() { return 1; }
+        };
+        var failure = assertThrows(Unavailable.class, () -> withTools(id, false, never).execute(tickets.control()));
+        assertTrue(failure.budgetLimited());
+        assertEquals(Delivery.ACCEPTED, failure.delivery());
+        assertEquals(11, failure.inputTokens());
+        assertEquals(5, failure.outputTokens());
+        assertEquals(1, calls.get());
+        assertEquals(0, tickets.settled);
+        assertEquals(0, tickets.reserved);
+    }
+
+    @Test void continuationRefusalCannotReusePreviouslyAcceptedUsage() {
+        for (int code : List.of(400, 500)) {
+            var tickets = new Tickets();
+            status = 200;
+            answer = TOOL;
+            try (var session = withTools(UUID.randomUUID(), false, (name, arguments) -> {
+                status = code;
+                answer = "{}";
+                return "local-result";
+            })) {
+                var failure = assertThrows(Unavailable.class, () -> session.execute(tickets.control()));
+                assertEquals(code == 400 ? Delivery.REJECTED : Delivery.UNKNOWN, failure.delivery());
+                assertEquals(-1, failure.inputTokens());
+                assertEquals(-1, failure.outputTokens());
+                assertEquals(1, tickets.settled);
+                assertEquals(1, tickets.reserved);
+            }
+        }
+        assertEquals(4, calls.get());
+    }
+
+    @Test void admissionRefusedAfterToolIsReportedWithoutSendingAnyContinuation() {
+        var stop = Unavailable.budget();
+        var tickets = new Tickets() {
+            @Override public UUID next() throws Unavailable { throw stop; }
+        };
+        answer = TOOL;
+        try (var session = withTools(UUID.randomUUID(), false, (name, arguments) -> "local-result")) {
+            assertSame(stop, assertThrows(Unavailable.class, () -> session.execute(tickets.control())));
+            assertEquals(1, tickets.settled);
+            assertEquals(1, calls.get());
+        }
+    }
+
+    @Test void authorizationAndRemainingTimeAreRecheckedBeforeTheNextPost() {
+        for (boolean revoked : List.of(true, false)) {
+            var tickets = new Tickets();
+            var valid = new AtomicBoolean(true);
+            var control = new Control(valid::get,
+                    () -> tickets.reserved == 0 ? Duration.ofSeconds(10) : Duration.ZERO, tickets);
+            answer = TOOL;
+            try (var session = withTools(UUID.randomUUID(), false, (name, arguments) -> {
+                valid.set(!revoked);
+                return "local-result";
+            })) {
+                var stop = assertThrows(Unavailable.class, () -> session.execute(control));
+                assertEquals(Delivery.REJECTED, stop.delivery());
+                assertEquals(!revoked, stop.budgetLimited());
+                assertEquals(1, tickets.settled);
+                assertEquals(revoked ? 0 : 1, tickets.reserved);
+            }
+        }
+        assertEquals(2, calls.get());
+    }
+
+    @Test void closingTheSessionDuringAToolCannotSendItsResult() throws Exception {
+        var running = new CountDownLatch(1);
+        var tickets = new Tickets();
+        answer = TOOL;
+        try (var session = withTools(UUID.randomUUID(), false, (name, arguments) -> {
+            running.countDown();
+            new CountDownLatch(1).await(8, TimeUnit.SECONDS);
+            return fail("tool was not cancelled");
+        }); var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var attempt = workers.submit(() -> assertThrows(Unavailable.class, () -> session.execute(tickets.control())));
+            assertTrue(running.await(5, TimeUnit.SECONDS));
+            session.close();
+            assertEquals(Delivery.ACCEPTED, attempt.get(5, TimeUnit.SECONDS).delivery());
+            assertEquals(1, tickets.settled);
+            assertEquals(0, tickets.reserved);
+            assertEquals(1, calls.get());
+        }
+    }
+
+    @Test void localWorkOutlivesTheFirstTicketAndTheNextPostGetsItsOwnShorterDeadline() {
+        var tickets = new Tickets();
+        var control = new Control(READY.valid(), () -> tickets.reserved == 0
+                ? Duration.ofSeconds(2) : Duration.ofMillis(700), tickets);
+        var release = new CountDownLatch(1);
+        answer = TOOL;
+        try (var session = withTools(UUID.randomUUID(), true, (name, arguments) -> {
+            Thread.sleep(2150);
+            holdReply = release;
+            answer = COMPLETE;
+            return "local-result";
+        })) {
+            var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(Delivery.UNKNOWN, failure.delivery());
+            assertEquals(Unavailable.Issue.DEADLINE, failure.issue());
+            assertEquals(-1, failure.inputTokens());
+            assertEquals(2, calls.get());
+        } finally {
+            release.countDown();
+        }
     }
 
     private void assertTrace(UUID id) {

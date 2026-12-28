@@ -132,7 +132,7 @@ final class CodexResearchProvider implements ResearchProvider {
                     }
                     Duration remaining = check(control);
                     var reply = agent.executeMeteredRound(request.message(),
-                            remaining.compareTo(LIMIT) < 0 ? remaining : LIMIT, ignored -> {});
+                            remaining.compareTo(LIMIT) < 0 ? remaining : LIMIT, ignored -> {}, request.tools());
                     return new Result(reply.text(), request.search() ? reply.searchSources() : List.of(),
                             reply.inputTokens(), reply.outputTokens());
                 }

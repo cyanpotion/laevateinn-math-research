@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
@@ -11,6 +12,7 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Capability
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Control;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Request;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Result;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,6 +33,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -62,6 +65,83 @@ class CodexResearchProviderTest {
 
     private static Request request(boolean search, boolean independent) {
         return new Request(UUID.randomUUID(), new Message("role", "approved"), "chosen", "high", search, independent);
+    }
+
+    private static ResearchTools tools(AtomicInteger calls) {
+        var schema = JsonNodeFactory.instance.objectNode().put("type", "object");
+        var definition = new ResearchTools.Definition("check_draft", "Check approved draft", schema);
+        return new ResearchTools(List.of(definition), (name, arguments) -> {
+            calls.incrementAndGet();
+            return "checked " + arguments.path("section").asInt();
+        });
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void onlyTheApprovedCoordinatorThreadCanCallTheTool(boolean search) throws Exception {
+        var enabled = new CodexResearchProvider(binding, new NetworkProxy(home), true);
+        var calls = new AtomicInteger();
+        var request = new Request(UUID.randomUUID(), new Message("role", "approved"), "chosen", "high",
+                search, false, tools(calls));
+        server.events = """
+                {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":20,"windowDurationMins":300}}}}
+                """;
+        try (var session = enabled.open(request)) {
+            assertNull(server.pipe);
+            var pending = new FutureTask<>(() -> session.execute(control));
+            Thread.startVirtualThread(pending);
+            assertTrue(running.await(10, TimeUnit.SECONDS));
+            var start = server.pipe.sent(0);
+            assertEquals("thread/start", start.path("method").asText());
+            assertEquals("research_tools", start.at("/params/dynamicTools/0/name").asText());
+            assertEquals("check_draft", start.at("/params/dynamicTools/0/tools/0/name").asText());
+            assertEquals("read-only", start.at("/params/sandbox").asText());
+            assertFalse(server.pipe.sent(1).at("/params/sandboxPolicy/networkAccess").asBoolean(true));
+            assertEquals(0, calls.get());
+            server.pipe.send("""
+                    {"id":20,"method":"item/tool/call","params":{"threadId":"T","turnId":"A","callId":"r1",\
+                    "namespace":"research_tools","tool":"check_draft","arguments":{"section":2}}}
+                    """);
+            var reply = server.pipe.pendingControl();
+            assertEquals(20, reply.path("id").asInt());
+            assertTrue(reply.at("/result/success").asBoolean());
+            assertEquals("checked 2", reply.at("/result/contentItems/0/text").asText());
+            server.pipe.send(completed("proposal"));
+            assertEquals(new Result("proposal", List.of(), 4, 2), pending.get(10, TimeUnit.SECONDS));
+        }
+        server.events = completed("fresh");
+        for (boolean independent : List.of(false, true)) {
+            var legacy = request(search, independent);
+            assertNull(legacy.tools());
+            try (var session = enabled.open(legacy)) {
+                assertEquals("fresh", session.execute(control).text());
+                assertTrue(server.pipe.sent(0).at("/params/dynamicTools").isMissingNode());
+            }
+        }
+        assertEquals(1, calls.get());
+    }
+
+    @Test void blindReviewAndChatCannotReceiveWorkspaceAccess() throws Exception {
+        var calls = new AtomicInteger();
+        var grant = tools(calls);
+        var message = new Message("role", "approved");
+        assertThrows(IllegalArgumentException.class,
+                () -> new Request(UUID.randomUUID(), message, "chosen", "high", true, true, grant));
+        var chat = new CodexResearchProvider(request -> {
+            var agent = binding.bind(request);
+            agent.enableChatCitations();
+            return agent;
+        }, new NetworkProxy(home), true);
+        var request = new Request(UUID.randomUUID(), message, "chosen", "high", true, false, grant);
+        try (var session = chat.open(request)) {
+            assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> session.execute(control)).delivery());
+        }
+        assertNull(server.pipe);
+        server.events = completed("chat");
+        try (var session = chat.open(request(true, false))) {
+            assertEquals("chat", session.execute(control).text());
+            assertTrue(server.pipe.sent(0).at("/params/dynamicTools").isMissingNode());
+        }
+        assertEquals(0, calls.get());
     }
 
     @Test void noBindingOnOpenSearchOrRevokedApproval() throws Exception {

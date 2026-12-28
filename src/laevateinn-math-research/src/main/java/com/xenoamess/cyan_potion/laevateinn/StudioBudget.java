@@ -141,7 +141,7 @@ final class StudioBudget {
                 throw new IOException(DAMAGED);
             }
             active.add(entry.requestId());
-            return new Ticket(permit, entry.requestId());
+            return new Ticket(permit, entry);
         } catch (Denied denied) {
             String scope = Scope.ROOM.equals(denied.scope()) ? "全室" : "本篇";
             String reason = switch (denied.reason()) {
@@ -172,15 +172,28 @@ final class StudioBudget {
 
     final class Ticket implements AutoCloseable {
         private final Permit permit;
-        private final String request;
+        private final Request entry;
         private boolean finished;
 
-        private Ticket(Permit permit, String request) {
+        private Ticket(Permit permit, Request entry) {
             this.permit = permit;
-            this.request = request;
+            this.entry = entry;
         }
 
         Duration remaining() { return permit.remaining(); }
+
+        // A tool can take time. Check capacity before invoking it, then atomically admit the
+        // continuation against the latest policy when its output is actually ready to send.
+        void checkContinuation() throws IOException {
+            if (!"coordinator".equals(entry.role())) throw new IOException("独立核对不能调用研究工具。");
+            var limits = preview(entry.paper());
+            if (!limits.room().available() || !limits.paper().available()) throw new IOException("研究预算已达上限。");
+        }
+
+        Ticket continuation(UUID next) throws IOException {
+            if (!"coordinator".equals(entry.role())) throw new IOException("独立核对不能调用研究工具。");
+            return begin(entry.owner().registration(), entry.paper(), entry.step(), false, entry.model(), next);
+        }
 
         void finish(Outcome outcome) { finish(new Usage(outcome, -1, -1)); }
 
@@ -196,7 +209,7 @@ final class StudioBudget {
                     blocked = true;
                 } finally {
                     finished = true;
-                    active.remove(request);
+                    active.remove(entry.requestId());
                     release();
                     if (interrupted) Thread.currentThread().interrupt();
                 }
@@ -310,6 +323,10 @@ final class StudioBudget {
     // Elapsed time shown to the player is a snapshot. Compare the actual request
     // counts, policy and time ceiling instead of comparing a ticking display.
     record Allowance(int concurrent, int requests, Limits limits, boolean timeExhausted) {
+        boolean available() {
+            return !timeExhausted && concurrent < limits.concurrent() && requests < limits.requests();
+        }
+
         static Allowance at(Summary usage, Limits limits) {
             return new Allowance(usage.concurrent(), usage.requests(), limits,
                     usage.activeTime().compareTo(limits.time()) >= 0);

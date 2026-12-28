@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -32,6 +33,9 @@ interface ResearchSession extends AutoCloseable {
     /** Recheck the same local grant, without refreshing tokens or reusing a newer login. */
     boolean authorized();
     default void enableChatCitations() {}
+    default void enableResearchTools(ResearchTools tools) throws IOException {
+        throw new IOException("此连接不支持论文工作区工具。");
+    }
     default void observeRateLimits(Consumer<JsonNode> observer) {}
     void startThread(String model) throws IOException;
     void startRoundThread(String model, String instructions) throws IOException;
@@ -102,6 +106,8 @@ interface ResearchSession extends AutoCloseable {
         }
 
         @Override public void enableChatCitations() { server.enableChatCitations(); }
+
+        @Override public void enableResearchTools(ResearchTools tools) { server.enableResearchTools(tools); }
 
         @Override public void observeRateLimits(Consumer<JsonNode> observer) {
             server.observeRateLimits(observer);

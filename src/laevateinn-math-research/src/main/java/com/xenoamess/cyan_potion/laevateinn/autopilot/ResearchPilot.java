@@ -143,14 +143,30 @@ public final class ResearchPilot implements AutoCloseable {
         }
 
         public static Unavailable withheld(long inputTokens, long outputTokens, Issue issue) {
+            return completed(inputTokens, outputTokens, Reason.OTHER, issue);
+        }
+
+        private static Unavailable completed(long inputTokens, long outputTokens, Reason reason, Issue issue) {
             if (inputTokens < 0 || outputTokens < 0 || inputTokens > Long.MAX_VALUE - outputTokens) {
                 throw new IllegalArgumentException("Invalid completed usage");
             }
-            return new Unavailable(Delivery.ACCEPTED, Reason.OTHER, inputTokens, outputTokens,
+            return new Unavailable(Delivery.ACCEPTED, reason, inputTokens, outputTokens,
                     java.util.Objects.requireNonNull(issue));
         }
 
-        public static Unavailable budget() { return new Unavailable(Delivery.REJECTED, Reason.BUDGET); }
+        public static Unavailable budget() { return budget(Delivery.REJECTED); }
+
+        /** An earlier POST in the same tool exchange may already have been accepted. */
+        public static Unavailable budget(Delivery delivery) {
+            if (delivery != Delivery.ACCEPTED && delivery != Delivery.REJECTED) throw new IllegalArgumentException();
+            return new Unavailable(delivery, Reason.BUDGET);
+        }
+
+        public static Unavailable budget(long inputTokens, long outputTokens) {
+            return completed(inputTokens, outputTokens, Reason.BUDGET, Issue.UNKNOWN);
+        }
+
+        public boolean budgetLimited() { return reason == Reason.BUDGET; }
 
         public static Unavailable rateLimited(Delivery delivery) {
             return new Unavailable(delivery, Reason.RATE_LIMIT);
@@ -627,7 +643,7 @@ public final class ResearchPilot implements AutoCloseable {
         } catch (Unavailable e) {
             if (e.reason == Unavailable.Reason.BUDGET) {
                 String reason = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
-                return accepted ? Result.interrupted(reason) : Result.rejected(reason);
+                return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(reason) : Result.rejected(reason);
             }
             if (e.delivery == Delivery.UNKNOWN) return Result.unknown();
             if (e.reason == Unavailable.Reason.RATE_LIMIT) {

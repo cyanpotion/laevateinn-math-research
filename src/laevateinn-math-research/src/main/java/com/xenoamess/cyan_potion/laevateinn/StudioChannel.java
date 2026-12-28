@@ -194,7 +194,9 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     private ResearchPilot.Response deliver(ResearchProvider.Request request, StudioBudget.Ticket ticket)
             throws IOException, InterruptedException {
-        var control = new ResearchProvider.Control(this::valid, ticket::remaining);
+        var posts = mode == StudioExecution.Mode.DIRECT && request.tools() != null
+                ? new StudioToolPosts(ticket, this::valid) : null;
+        var control = posts == null ? new ResearchProvider.Control(this::valid, ticket::remaining) : posts.control();
         control.check();
         try (var opened = routes.open(request)) {
             synchronized (this) {
@@ -203,13 +205,16 @@ final class StudioChannel implements ResearchPilot.Channel {
             }
             try {
                 var result = opened.session().execute(control);
-                if (request.search() && result.searchSources().stream().noneMatch(source -> !source.isBlank())) {
-                    ticket.finish(new Usage(Outcome.FAILED, result.inputTokens(), result.outputTokens()));
-                    throw ResearchPilot.Unavailable.accepted(ResearchPilot.Unavailable.Issue.NO_SOURCE);
-                }
-                ticket.finish(new Usage(Outcome.COMPLETED, result.inputTokens(), result.outputTokens()));
+                boolean missing = request.search() && result.searchSources().stream().noneMatch(source -> !source.isBlank());
+                var usage = new Usage(missing ? Outcome.FAILED : Outcome.COMPLETED, result.inputTokens(), result.outputTokens());
+                if (posts == null) ticket.finish(usage);
+                else posts.finish(usage);
+                if (missing) throw ResearchPilot.Unavailable.accepted(ResearchPilot.Unavailable.Issue.NO_SOURCE);
                 return new ResearchPilot.Response(result.text(), result.searchSources());
+            } catch (ResearchPilot.Unavailable failure) {
+                throw posts == null ? failure : posts.failed(failure);
             } finally {
+                if (posts != null) posts.close();
                 synchronized (this) { active = null; }
             }
         }
