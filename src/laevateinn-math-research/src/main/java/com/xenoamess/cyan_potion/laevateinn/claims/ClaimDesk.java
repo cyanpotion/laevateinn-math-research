@@ -112,6 +112,11 @@ public final class ClaimDesk {
         return text;
     }
 
+    private static List<Row> restoreRows(List<Entry> entries) {
+        return entries.stream().map(e -> new Row(e.id(), e.lines(), e.statement(), e.premises(),
+                e.evidence(), e.lean(), e.dependencies())).toList();
+    }
+
     /** A shelved paper retains its approved inventory. All editing paths still require live notes. */
     public static Optional<Review> reviewed(Notebook notebook, String id, int edition, Path profile) throws IOException {
         var store = new ClaimStore(profile);
@@ -126,8 +131,7 @@ public final class ClaimDesk {
     private static Optional<Review> approval(Page page, String challenge, Path profile) throws IOException {
         if (challenge.isEmpty() || !page.record.lines().skip(2).findFirst().orElse("").equals(APPROVAL + challenge))
             return Optional.empty();
-        var rows = page.entries.stream().map(e -> new Row(e.id(), e.lines(), e.statement(), e.premises(),
-                e.evidence(), e.lean(), e.dependencies())).toList();
+        var rows = restoreRows(page.entries);
         var excluded = page.unmarked();
         if (!page.record.lines().skip(3).findFirst().orElse("").equals(exclusions(excluded))) return Optional.empty();
         // Bind each new approval to its unique save, even if the rows were restored verbatim.
@@ -227,6 +231,12 @@ public final class ClaimDesk {
     /** Count only unsaved excerpts for this manuscript, excluding proposals with a proof draft. */
     public static int pendingCount(Notebook notebook, String id, int edition, Path profile) throws IOException {
         return pendingRows(notebook, id, edition, profile).map(pending -> pending.rows.size()).orElse(0);
+    }
+
+    /** Local continuation only. The rows retain unapproved free text and must stay out of prompts. */
+    public static List<Row> pendingCandidates(Notebook notebook, String id, int edition, Path profile)
+            throws IOException {
+        return pendingRows(notebook, id, edition, profile).map(pending -> restoreRows(pending.rows)).orElse(List.of());
     }
 
     /** Step four only. Point into the authorized manuscript without sharing the form or any free text. */
