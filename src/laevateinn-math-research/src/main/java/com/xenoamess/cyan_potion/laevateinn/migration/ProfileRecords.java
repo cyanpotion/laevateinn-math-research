@@ -17,6 +17,11 @@ final class ProfileRecords {
     private static final Pattern MANUSCRIPT = Pattern.compile(
             "[\\t\\P{Cc}]{1,255}+\\n[\\t\\n\\r\\P{Cc}]|[\\t\\P{Cc}]{256}");
     private static final String UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+    // SourceDesk keeps an edition index beside cached PDFs and zero-byte removal markers.
+    // A bare digest.json is common in research data. Require the parent or the archive header for it.
+    private static final Pattern SOURCE_INDEX = Pattern.compile("[0-9a-f]{64}\\.json");
+    private static final Pattern SOURCE_FILE = Pattern.compile(
+            "(?i:public-[0-9a-f]{64}\\.pdf|removed-[0-9a-f]{64}|" + SOURCE_INDEX.pattern() + "\\.cleared)");
     // Match short, distinctive record fields, including those spanning the scanner's 512-character overlap.
     // Ordinary TSV tables and unrelated network research must remain eligible.
     private static final Pattern RECORD = Pattern.compile(
@@ -51,9 +56,14 @@ final class ProfileRecords {
             + "\"sha256\"\\s{0,16}:\\s{0,16}\"[0-9a-f]{64}\"\\s{0,16},\\s{0,16}"
             + "\"prefix\"\\s{0,16}:\\s{0,16}\\[\\s{0,16}\\{\\s{0,16}"
             + "\"(?:target|statement|proof)\"\\s{0,16}:\\s{0,16}\""
+            // SourceDesk.Archive writes this envelope even when the last pointer was removed.
+            + "|\\{\\s{0,16}\"scope\"\\s{0,16}:\\s{0,16}\"" + SOURCE_INDEX.pattern() + "\"\\s{0,16},\\s{0,16}"
+            + "\"checksum\"\\s{0,16}:\\s{0,16}\"[0-9a-f]{64}\"\\s{0,16},\\s{0,16}"
+            + "\"items\"\\s{0,16}:\\s{0,16}\\{"
             // Private drafts and coordinator history carry a binding key and a content digest.
             + "|(?:proof-scratch|stage-history|manuscript-scratch)-v1\\t[0-9a-f]{64}\\t[0-9a-f]{64}\\r?\\n"
             // Git tree entries retain the original names even after a file disappears from the worktree.
+            + "|(?:100644|100755) " + SOURCE_FILE.pattern() + "\\x00"
             + "|(?:100644|100755|40000) (?i:send-accounts\\.json|last-reading\\.tsv|reading-bookmarks|reading-archive"
             + "|chatgpt-registration\\.json|renewal\\.bin|\\.renewal\\.lock|draw-requests|draw-stops)\\x00"
             + "|40000 (?i:revision-recovery|proof-batches|proof-scratch|stage-history|manuscript-scratch)\\x00");
@@ -62,10 +72,11 @@ final class ProfileRecords {
 
     static boolean named(Path entry) {
         String name = entry.getFileName().toString().toLowerCase(Locale.ROOT);
-        if (NAMES.contains(name)) return true;
+        if (NAMES.contains(name) || SOURCE_FILE.matcher(name).matches()) return true;
         if (entry.getNameCount() < 2) return false;
         String parent = entry.getParent().getFileName().toString();
-        return name.equals("proxy.tsv") && parent.equalsIgnoreCase("network")
+        return parent.equalsIgnoreCase("sources") && SOURCE_INDEX.matcher(name).matches()
+                || name.equals("proxy.tsv") && parent.equalsIgnoreCase("network")
                 || name.equals("watch.json") && parent.equalsIgnoreCase("tracking")
                 || name.equals("selection.json") && parent.equalsIgnoreCase("rules");
     }
