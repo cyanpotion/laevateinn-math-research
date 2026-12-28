@@ -159,8 +159,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     }
 
     private Optional<ProofScratch.Draft> revisionDraft(String revision) throws IOException {
-        var old = RevisionProof.previous(room.notebook, id, revision, profile, owner.id().toString(), mode.name());
-        return old.isEmpty() ? Optional.empty() : scratch(old.get()).load();
+        return RevisionProof.draft(room.notebook, id, revision, profile, owner.id().toString(), mode.name());
     }
 
     private String restoreRevision(PaperWorkspace work, String revision, ProofScratch.Draft current)

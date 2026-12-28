@@ -10,6 +10,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -53,16 +54,30 @@ public final class StageHistory {
         return digest(key + "\0" + identifier(request));
     }
 
+    private record Match(Round round, Round preceding) {}
+
+    private Match lookup(String request, String revision) throws IOException {
+        String target = requestKey(request);
+        identifier(revision);
+        var data = ProfileFiles.readFormalization(profile, CATEGORY, key + ".bin");
+        if (data.isEmpty()) return null;
+        var match = verify(data.get(), target, null);
+        return match != null && match.round.revision.equals(revision) ? match : null;
+    }
+
     /** Check the exact local request and revision within this binding, without rendering any answers. */
     public static boolean containsRequest(Path profile, String id, int step, String account, String harness,
                                           String request, String revision) throws IOException {
-        var store = new StageHistory(profile, id, step, account, harness);
-        String key = store.requestKey(request);
-        identifier(revision);
-        var data = ProfileFiles.readFormalization(store.profile, CATEGORY, store.key + ".bin");
-        if (data.isEmpty()) return false;
-        var round = store.verify(data.get(), key, null);
-        return round != null && round.revision.equals(revision);
+        return new StageHistory(profile, id, step, account, harness).lookup(request, revision) != null;
+    }
+
+    /** Only the adjacent answer on the same revision. Its contents still require independent validation. */
+    public static Optional<String> precedingAnswer(Path profile, String id, int step, String account, String harness,
+                                                   String request, String revision) throws IOException {
+        var match = new StageHistory(profile, id, step, account, harness).lookup(request, revision);
+        if (match == null || match.preceding == null || !match.preceding.revision.equals(revision))
+            return Optional.empty();
+        return Optional.of(match.preceding.answer);
     }
 
     // ProfileFiles aborts a locked edit on IOException. A replay need not replace a potentially large file.
@@ -81,7 +96,7 @@ public final class StageHistory {
             ProfileFiles.updateFormalization(store.profile, CATEGORY, store.key + ".bin", current -> {
                 if (current.isPresent()) {
                     var prior = store.verify(current.get(), round.request, null);
-                    if (round.equals(prior)) throw new Replay();
+                    if (prior != null && round.equals(prior.round)) throw new Replay();
                     if (prior != null) throw new IOException("本轮研究历史与已有记录不一致，已保留原记录。");
                 }
                 return store.extend(current.orElse(null), round);
@@ -132,17 +147,19 @@ public final class StageHistory {
     }
 
     // Return a matching round only after checking every record, including the tail after a match.
-    private Round verify(byte[] data, String requestKey, Rendered history) throws IOException {
+    private Match verify(byte[] data, String requestKey, Rendered history) throws IOException {
         if (data.length <= HEADER || !Arrays.equals(data, 0, HEADER, header(data), 0, HEADER)) {
             throw new IOException(DAMAGED);
         }
         var input = ByteBuffer.wrap(data).position(HEADER);
         var seen = new HashSet<String>();
-        Round found = null;
+        Match found = null;
+        Round previous = null;
         while (input.hasRemaining()) {
             var round = new Round(field(input), identifier(field(input)), field(input), field(input));
             if (!REQUEST.matcher(round.request).matches() || !seen.add(round.request)) throw new IOException(DAMAGED);
-            if (round.request.equals(requestKey)) found = round;
+            if (round.request.equals(requestKey)) found = new Match(round, previous);
+            previous = round;
             if (history != null) {
                 history.last = history.text.length();
                 history.text.append("第 ").append(step).append(" 步 · 第 ").append(seen.size()).append(" 轮\n")

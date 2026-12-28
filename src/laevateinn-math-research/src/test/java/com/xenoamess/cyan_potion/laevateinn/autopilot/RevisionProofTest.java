@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -94,6 +95,33 @@ class RevisionProofTest {
         String newest = save(2);
         assertTrue(previous(second).isEmpty());
         assertTrue(previous(newest).isEmpty());
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"inline", "file", "mismatch", "malformed", "unsafe", "missing"})
+    void onlyRestoreAnInlineInventoryFromTheMatchingCompletedAnswer(String variant) throws Exception {
+        book.saveRun(id, revise(pass(first, true), second));
+        var store = new ProofScratch(profile, id, first, "author", "CODEX");
+        var draft = new ProofScratch.Draft("problem", "solution", variant.equals("file") ? "[{}]" : "");
+        if (!variant.equals("missing")) store.save(draft);
+        String text = "本版全文所有数学结论均已完成形式化证明。";
+        String claims = """
+                [{"line":1,"statement":"Result","target":"Example.one","premises":"无","evidenceLine":2}]""";
+        String reply = """
+                {"status":"COMPLETE","summary":"%s","quote":"%s","gaps":[],"data":{"claims":%s}}"""
+                .formatted(text, text, claims);
+        if (variant.equals("mismatch")) reply = reply.replace(text, "另一份答复");
+        if (variant.equals("malformed")) reply = reply.replace("evidenceLine", "extra");
+        if (variant.equals("unsafe")) reply = reply.replace("Result", "/home/user/private");
+        StageHistory.append(profile, id, 4, "author", "CODEX", "coordinator", first, reply, "not an inventory");
+        remember("author", "CODEX", opinion.toString(), first);
+        var restored = RevisionProof.draft(book, id, second, profile, "author", "CODEX");
+        if (variant.equals("missing")) {
+            assertTrue(restored.isEmpty());
+        } else {
+            assertEquals(variant.equals("inline") ? claims : draft.claims(), restored.orElseThrow().claims());
+            assertEquals(draft, store.load().orElseThrow());
+        }
+        assertTrue(new ProofScratch(profile, id, second, "author", "CODEX").load().isEmpty());
     }
 
     @Test void requiresTheIndependentRequestWithinThisExactBinding() throws Exception {

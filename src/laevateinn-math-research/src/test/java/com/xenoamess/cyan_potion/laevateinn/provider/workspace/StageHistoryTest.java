@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -35,6 +36,10 @@ class StageHistoryTest {
 
     private boolean contains(String request, String revision) throws IOException {
         return StageHistory.containsRequest(profile, PAPER, 4, ACCOUNT, "CODEX", request, revision);
+    }
+
+    private Optional<String> preceding(String request, String revision) throws IOException {
+        return StageHistory.precedingAnswer(profile, PAPER, 4, ACCOUNT, "CODEX", request, revision);
     }
 
     private List<Path> records() throws IOException {
@@ -91,6 +96,30 @@ class StageHistoryTest {
         assertArrayEquals(before, Files.readAllBytes(file));
     }
 
+    @Test void precedingAnswerIsExactlyOneAdjacentFieldWithinTheSameBindingAndRevision() throws IOException {
+        assertTrue(preceding("review", "v1").isEmpty());
+        assertTrue(Files.notExists(profile.resolve("stage-history")));
+        String answer = "  𝔸\r\n稿件版本　v2\n本轮答复\n诊断与复核意见\n  ";
+        append("early", "v1", "earlier answer", "");
+        append("coordinator", "v1", answer, "private diagnostics");
+        append("review", "v1", "independent review", "private review diagnostics");
+        append("other-edition", "v2", "another edition", "");
+        append("back", "v1", "", "must not be returned");
+        append("last", "v1", "unrelated", "");
+        var file = records().getFirst();
+        byte[] before = Files.readAllBytes(file);
+        assertEquals(Optional.of(answer), preceding("review", "v1"));
+        assertTrue(preceding("early", "v1").isEmpty());
+        assertTrue(preceding("missing", "v1").isEmpty());
+        assertTrue(preceding("review", "v2").isEmpty());
+        assertTrue(preceding("other-edition", "v1").isEmpty());
+        assertTrue(preceding("back", "v1").isEmpty());
+        assertEquals(Optional.of(""), preceding("last", "v1"));
+        assertTrue(StageHistory.precedingAnswer(profile, PAPER, 4, "other", "CODEX", "review", "v1").isEmpty());
+        assertTrue(StageHistory.precedingAnswer(profile, PAPER, 4, ACCOUNT, "DIRECT", "review", "v1").isEmpty());
+        assertArrayEquals(before, Files.readAllBytes(file));
+    }
+
     @Test void paperStepRegistrationHarnessAndProfileRemainIndependentEvenWhenRecordsAreMoved() throws IOException {
         append("same", "v1", "original", "");
         var first = records().getFirst();
@@ -141,10 +170,13 @@ class StageHistoryTest {
 
     @Test void damagedAndLinkedRecordsAreNeverAdoptedOrOverwritten() throws Exception {
         append("first", "v1", "private answer", "private diagnostics");
+        append("review", "v1", "verdict", "private review diagnostics");
+        assertEquals(Optional.of("private answer"), preceding("review", "v1"));
         var file = records().getFirst();
         var link = Files.createLink(profile.resolve("other"), file);
         assertThrows(IOException.class, this::read);
         assertThrows(IOException.class, () -> contains("first", "v1"));
+        assertThrows(IOException.class, () -> preceding("review", "v1"));
         assertThrows(IOException.class, () -> append("next", "v2", "more", ""));
         Files.delete(link);
         byte[] good = Files.readAllBytes(file);
@@ -167,6 +199,7 @@ class StageHistoryTest {
             Files.write(file, bytes);
             assertThrows(IOException.class, this::read);
             assertThrows(IOException.class, () -> contains("first", "v1"));
+            assertThrows(IOException.class, () -> preceding("review", "v1"));
             var failure = assertThrows(IOException.class, () -> append("first", "v1", "private answer", "private diagnostics"));
             assertFalse(failure.getMessage().contains("private"));
             assertArrayEquals(bytes, Files.readAllBytes(file));

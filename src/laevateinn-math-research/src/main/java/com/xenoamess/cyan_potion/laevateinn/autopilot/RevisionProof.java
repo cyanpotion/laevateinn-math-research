@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -16,6 +18,43 @@ public final class RevisionProof {
 
     public static Optional<String> previous(Notebook book, String id, String revision, Path profile,
                                             String account, String harness) throws IOException {
+        return previousReport(book, id, revision, profile, account, harness).map(StepReport::revision);
+    }
+
+    public static Optional<ProofScratch.Draft> draft(Notebook book, String id, String revision, Path profile,
+                                                      String account, String harness) throws IOException {
+        var previous = previousReport(book, id, revision, profile, account, harness);
+        if (previous.isEmpty()) return Optional.empty();
+        var pass = previous.get();
+        var stored = new ProofScratch(profile, id, pass.revision(), account, harness).load();
+        if (stored.isEmpty()) return stored;
+        if (!stored.get().claims().isBlank()) {
+            StageReply.checkForRepair(stored.get().claims());
+            return stored;
+        }
+        var answer = StageHistory.precedingAnswer(profile, id, 4, account, harness,
+                pass.receipts().getLast().source(), pass.revision());
+        if (answer.isEmpty()) return stored;
+        // Restore just the submitted array, never the surrounding answer, diagnostics or opinion.
+        try {
+            var prior = StageReply.parse(answer.get());
+            if (prior.meaning() != StepReport.Meaning.COMPLETE || !prior.gaps().isEmpty()
+                    || !prior.summary().equals(pass.reply()) || !prior.quote().equals(pass.quote())) return stored;
+            var data = prior.data();
+            ProofSubmission.validate(data, true);
+            var claims = data.get("claims").toString();
+            OutboundMaterial.check(claims, true);
+            StageReply.checkForRepair(claims);
+            var files = stored.get();
+            return Optional.of(new ProofScratch.Draft(files.challenge(), files.solution(), claims));
+        } catch (IOException invalid) {
+            // A malformed optional inventory cannot block access to a checked scratch draft.
+            return stored;
+        }
+    }
+
+    private static Optional<StepReport> previousReport(Notebook book, String id, String revision, Path profile,
+                                                        String account, String harness) throws IOException {
         var run = book.run(id).orElse(null);
         if (run == null || run.step() != 4
                 || run.pending() != null && !run.pending().revision().equals(revision)) return Optional.empty();
@@ -42,7 +81,7 @@ public final class RevisionProof {
                     || !LessonBook.revision(store, id).equals(revision)
                     || book.harness(id).filter(mode -> mode.name().equals(harness)).isEmpty()
                     || !StageHistory.containsRequest(profile, id, 4, account, harness, opinion.source(), prior)) break;
-            return Optional.of(prior);
+            return Optional.of(report);
         }
         return Optional.empty();
     }
