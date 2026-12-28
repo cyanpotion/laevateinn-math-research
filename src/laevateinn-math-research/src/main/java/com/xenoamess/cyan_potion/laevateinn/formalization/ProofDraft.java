@@ -133,6 +133,7 @@ public final class ProofDraft {
             "List.count_eq_zero", "List.count_pos_iff", "List.count_eq_countP", "List.countP_map", "Function.comp_def",
             "List.countP_eq_length_filter", "List.count_cons", "List.range_succ_eq_map", "List.countP_cons",
             "List.count_filter", "List.count_range", "List.getElem?_append",
+            "List.drop_drop", "List.take_append_drop", "List.length_take_of_le", "Nat.le_of_not_ge", "List.cons_ne_nil",
             "imp_not_comm", "Or.elim", "Exists.elim", "List.eq_nil_or_concat", "Bool.eq_false_or_eq_true");
     private static final List<String> SIMPLE = List.of("rfl", "trivial", "assumption", "decide", "constructor",
             "left", "right", "contradiction", "symm", "simp");
@@ -166,6 +167,9 @@ public final class ProofDraft {
                 例如 (w : List (Option Bool)) : List.length (List.filterMap id (List.reverse w)) = List.length (List.filterMap id w)
                 可用 rw [List.filterMap_reverse, List.length_reverse] 证明。
                 List.getD p i Option.none 按从 0 起的下标取值，默认值只能写 Option.none。列表用变量或括号内的列表，下标用变量或自然数。
+                List.take i w 取前 i 项，List.drop i w 去掉前 i 项。下标只用 0、1、i、(i + 1)、(List.length l) 或
+                (List.length l + 1)，i、l 须已绑定。列表用变量或括号内的列表。标记下标 i 的 false 可写
+                List.take 1 (List.drop i w) = List.cons false List.nil。若证明切分互逆，需恢复原词和原下标，反向需恢复两侧列表。
                 在 List (Option Bool) 中按值列出位置，只接受固定模板 %s。
                 j 须为新名称，两处 p 须为同一变量。匹配值也可用 Option.none、(Option.some false) 或 (Option.some b)，b 已绑定。
                 List.map Option.some 只接一个列表变量或括号内的上述筛选。每条引理须在清单中有独立目标。
@@ -330,6 +334,9 @@ public final class ProofDraft {
                 // Validate the shape here. The ordinary expression walk still checks the list itself.
                 if (!optionLookup(items, i, locals)) return false;
                 operand = true;
+            } else if (item.equals("List.take") || item.equals("List.drop")) {
+                if (!slice(items, i, locals)) return false;
+                operand = true;
             } else if (item.equals("List.filter")) {
                 i = positions(items, i, locals, depth);
                 if (i < 0) return false;
@@ -378,20 +385,43 @@ public final class ProofDraft {
         return next.equals(")") || next.equals(":") || BINARY.contains(next);
     }
 
-    private static boolean optionLookup(List<String> items, int at, Set<String> locals) {
-        int list = at + 1;
-        if (list >= items.size()) return false;
+    // Look ahead only. The expression walk still checks nesting, vocabulary and scope inside parentheses.
+    private static int listArgumentEnd(List<String> items, int list, Set<String> locals) {
+        if (list >= items.size()) return -1;
         if (items.get(list).equals("(")) {
             int open = 1;
             while (open > 0 && ++list < items.size()) {
                 if (items.get(list).equals("(")) open++;
                 else if (items.get(list).equals(")")) open--;
             }
-        } else if (!locals.contains(items.get(list))) return false;
-        if (list + 2 >= items.size()) return false;
+            return open == 0 ? list : -1;
+        }
+        return locals.contains(items.get(list)) ? list : -1;
+    }
+
+    private static boolean optionLookup(List<String> items, int at, Set<String> locals) {
+        int list = listArgumentEnd(items, at + 1, locals);
+        if (list < 0 || list + 2 >= items.size()) return false;
         String index = items.get(list + 1);
         return (locals.contains(index) || NUMBER.matcher(index).matches())
                 && items.get(list + 2).equals("Option.none") && endOfTerm(items, list + 2);
+    }
+
+    // Only 0, 1, i, (i + 1), (List.length l) and (List.length l + 1) can index a slice.
+    private static boolean slice(List<String> items, int at, Set<String> locals) {
+        int i = at + 1;
+        if (i >= items.size()) return false;
+        String index = items.get(i++);
+        if (index.equals("(")) {
+            boolean length = i < items.size() && items.get(i).equals("List.length");
+            if (length) i++;
+            if (i >= items.size() || !locals.contains(items.get(i++))) return false;
+            if (i + 1 < items.size() && items.get(i).equals("+") && items.get(i + 1).equals("1")) i += 2;
+            else if (!length) return false;
+            if (i >= items.size() || !items.get(i++).equals(")")) return false;
+        } else if (!locals.contains(index) && !index.equals("0") && !index.equals("1")) return false;
+        int end = listArgumentEnd(items, i, locals);
+        return end >= 0 && endOfTerm(items, end);
     }
 
     // Match every token, including both occurrences of the list and the new, non-escaping index.
