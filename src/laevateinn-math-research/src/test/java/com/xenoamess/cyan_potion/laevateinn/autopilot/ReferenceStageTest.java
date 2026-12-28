@@ -46,6 +46,7 @@ class ReferenceStageTest {
     private static final String FINISHED = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
     private static final String BODY = "# Introduction\nEvery tree is connected [1].\n\n"
             + "# References\n[1] A. Example. Tree properties. 2025. " + ORIGIN;
+    private static final String PATH_CLAIM = "Every two vertices in a tree are joined by a path";
     private static final Path HOME = Path.of("").toAbsolutePath();
     private static final String PROMPT = "docs/research/REFERENCE_AUDIT_PROMPT.md";
     private final ReferenceStage stage = new ReferenceStage();
@@ -788,9 +789,27 @@ class ReferenceStageTest {
         assertEquals(Set.of("I2-C1-MATHEMATICS"), ReferenceStageIssues.stored(packet.path("issues")));
     }
 
+    @Test void citationTodoPreventsSealingUntilRevisedAndRecheckedEvenWhenAllRowsPass() throws Exception {
+        String old = BODY.replace("[1].", "[1].\n" + PATH_CLAIM + " [TODO: citation needed].");
+        var ready = ready(true, old);
+        var first = pending(ready.notebook(), ready.profile(), ready.run());
+        register(first);
+        var clean = table();
+        clean.putArray("omissions");
+        var failed = stage.apply(first, answer(clean, "first", 1, false), null);
+        assertEquals(List.of("正文第 3 行有待补引用，请核对原文后补齐书目和编号。"), failed.gaps());
+        assertFalse(failed.receipts().stream().anyMatch(r -> r.check() == Check.INITIAL));
+        var retry = finish(first, failed);
+        assertEquals(6, retry.step());
+        assertEquals(ResearchRun.Status.READY, retry.status());
+        var repair = pending(first.notebook(), first.profile(), retry);
+        assertFalse(stage.needsIndependent(repair));
+        // The manuscript itself must supply the missing location even if neither reply lists it.
+        repairAndRecheckPathCitation(repair, old.replace("[TODO: citation needed]", "[1]"), List.of());
+    }
+
     @Test void blindOmissionRequiresARevisionAndARecheckAtTheNewCitation() throws Exception {
-        String claim = "Every two vertices in a tree are joined by a path";
-        String old = BODY.replace("[1].", "[1].\n" + claim + ".");
+        String old = BODY.replace("[1].", "[1].\n" + PATH_CLAIM + ".");
         var ready = ready(true, old);
         var first = pending(ready.notebook(), ready.profile(), ready.run());
         register(first);
@@ -809,24 +828,29 @@ class ReferenceStageTest {
         var ignored = stage.apply(retry, answer(table(), "unchanged", 7, false), null);
         assertEquals(List.of(ReferenceOmissions.OPEN), ignored.gaps());
         var repair = pending(first.notebook(), first.profile(), finish(retry, ignored));
+        repairAndRecheckPathCitation(repair, old.replace(PATH_CLAIM + ".", PATH_CLAIM + " [1]."), List.of(3));
+    }
+
+    private void repairAndRecheckPathCitation(Context repair, String corrected, List<Integer> reportedLines) throws Exception {
         var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
-                .put("body", old.replace(claim + ".", claim + " [1].")).put("reason", "按原文第一段为路径存在性的论述补引。");
+                .put("body", corrected).put("reason", "按原文第一段为路径存在性的论述补引。");
         edit.putArray("issues");
         edit.putArray("pending");
-        edit.putArray("omissions").add(3);
+        reportedLines.forEach(edit.putArray("omissions")::add);
         var revised = stage.apply(repair, answer(edit, "fix", 9, false), null);
-        assertNotEquals(first.revision(), revised.revision());
-        assertTrue(first.notebook().articleBuildVerified(first.id(), 2));
-        var current = pending(first.notebook(), first.profile(), finish(repair, revised));
+        assertNotEquals(repair.revision(), revised.revision());
+        assertTrue(repair.notebook().articleBuildVerified(repair.id(), 2));
+        var current = pending(repair.notebook(), repair.profile(), finish(repair, revised));
         register(current, "S2", ORIGIN);
         assertFalse(stage.needsIndependent(current));
         var full = table();
         full.putArray("omissions");
         var citation = (ObjectNode) full.at("/rows/1").deepCopy();
-        full.withArray("rows").add(citation.put("id", "C2").put("claim", claim));
+        full.withArray("rows").add(citation.put("id", "C2").put("claim", PATH_CLAIM));
         var clean = stage.apply(current, answer(full, "new-initial", 11, false), null);
-        var last = pending(first.notebook(), first.profile(), finish(current, clean));
+        var last = pending(current.notebook(), current.profile(), finish(current, clean));
         assertTrue(stage.needsIndependent(last));
+        String problem = "I1-L3-OMISSION1";
         assertTrue(stage.context(last).contains(problem));
         assertFalse(stage.material(last, true).contains(problem));
         var decision = compare();

@@ -16,7 +16,8 @@ class ReferenceOmissionMarkerTest {
     @Test void aValidCitationCannotHideAnExplicitOmissionFromEitherInventory() {
         for (String marker : List.of("[citation needed]", "[ CITE ]", "[ref]", "[]", "[\t]", "[?]", "[@smith2024]",
                 "[TODO: cite]", "[source\u00a0needed]", "[missing reference]", "(citation needed)",
-                "[Citation\nRequired]", "［待补引用］")) {
+                "[Citation\nRequired]", "［待补引用］", "[TODO: citation needed]", "［TODO：add reference］",
+                "(TODO: missing source)")) {
             String body = "Paths are finite [1].\r\n\r\nThe following result also holds " + marker + "." + REFERENCES;
             var gap = assertThrows(ReferenceStageInventory.Missing.class,
                     () -> ReferenceStageInventory.scan("", "", body, body), marker);
@@ -26,7 +27,7 @@ class ReferenceOmissionMarkerTest {
     }
 
     @Test void repairPositionsAreBodyLinesOnlyAndKeepSeparateOmissionsOnTheSameLine() throws IOException {
-        String body = "Trees are connected [1].\r\n\r\nTwo claims [citation needed] and [??].\r\n"
+        String body = "Trees are connected [1].\r\n\r\nTwo claims [TODO: citation needed] and [??].\r\n"
                 + "A formula $a[ref]$.\nA further claim [Citation\nRequired].\n"
                 + "  # REFERENCES  \n[1] A. Example, [ref] (2024) https://example.org/trees";
         assertEquals(List.of(3, 3, 5), ReferenceStageInventory.omissionLines(body));

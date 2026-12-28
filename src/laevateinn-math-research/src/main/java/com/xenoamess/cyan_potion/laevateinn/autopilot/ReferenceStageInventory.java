@@ -44,10 +44,12 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
             + "|\\[\\h*+" + MARKER + "\\h*+]|\\\\(?i:[a-z]*cite|bibitem)|\\?\\?");
     // Require an explicit placeholder or an unresolved citation key. Ordinary prose can discuss citations.
     private static final String CITATION = "(?:cite|citation|ref|reference|source)s?";
+    private static final String TODO = "(?:todo\\s*+[:：]?\\s*+)?";
     private static final String MISSING_CITATION = "(?:" + CITATION + "\\s++(?:needed|required|missing)"
             + "|(?:missing|add)\\s++" + CITATION + "|待补(?:引用|引文|文献))";
-    private static final Pattern OMISSION = Pattern.compile("(?iU)[\\[［]\\s*+(?:-?@|(?:[?？]++|" + MISSING_CITATION
-            + "|(?:todo\\s*+[:：]?\\s*+)?" + CITATION + ")?\\s*+[\\]］])|[(（]\\s*+" + MISSING_CITATION + "\\s*+[)）]");
+    private static final Pattern OMISSION = Pattern.compile("(?iU)[\\[［]\\s*+(?:-?@|(?:[?？]++|" + TODO
+            + "(?:" + MISSING_CITATION + "|" + CITATION + "))?\\s*+[\\]］])"
+            + "|[(（]\\s*+" + TODO + MISSING_CITATION + "\\s*+[)）]");
     private static final Pattern RANGE = Pattern.compile("(?U)" + MARKER + "\\s*+(?:[\\p{Pd}−]++|\\.{2,3}|…)\\s*+" + MARKER);
     private static final Pattern SENTENCE_END = Pattern.compile("(?<!\\b\\p{L})[.!?]\\h++(?=[A-Z·\\[])|;\\h++");
     private static final Pattern DOI = Pattern.compile("(?i)\\b10\\.[0-9]{4,9}/[^\\s]+");
