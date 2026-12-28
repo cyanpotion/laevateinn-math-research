@@ -63,6 +63,32 @@ final class StudioQueuePriorityTest {
         }
     }
 
+    @Test void membershipTracksReorderingRemovalRestartAndReadmission() throws Exception {
+        List<String> ids;
+        try (var room = open()) {
+            add(room, "Trees", "Count leaves.");
+            add(room, "Paths", "Count edges.");
+            add(room, "Cycles", "Count vertices.");
+            ids = room.cards.stream().map(TopicPool.Card::id).toList();
+            press(room, "queue_open", "queue_add_all");
+            assertTrue(ids.stream().allMatch(room.queue::contains));
+            edit(room).accept("3=65%\n1=");
+            assertTrue(room.queue.contains(ids.getLast()));
+            assertFalse(room.queue.contains(ids.get(1)));
+            assertTrue(room.queue.contains(ids.getFirst()));
+            assertTrue(room.queue.view().canAddAll());
+        }
+        try (var room = open()) {
+            assertFalse(room.queue.contains(ids.get(1)));
+            press(room, "queue_open", "queue_add_all");
+            assertTrue(ids.stream().allMatch(room.queue::contains));
+            assertEquals(List.of("Trees", "Cycles", "Paths"),
+                    room.queue.view().rows().stream().map(StudioQueueView.Row::title).toList());
+            edit(room).accept("确认清空");
+            assertTrue(ids.stream().noneMatch(room.queue::contains));
+        }
+    }
+
     @Test void anOpeningInAnotherWindowLocksTheGoalOfAnAlreadyDisplayedForm() throws Exception {
         try (var room = open()) {
             add(room, "Trees", "Count leaves.");

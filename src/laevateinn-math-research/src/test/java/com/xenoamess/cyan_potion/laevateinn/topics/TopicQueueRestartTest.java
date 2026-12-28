@@ -26,6 +26,44 @@ class TopicQueueRestartTest {
                 .put("question", question)).path("ok").asBoolean());
     }
 
+    @Test void largeSelectionReopensInOrderWithoutGrantingAnyResearch() throws IOException {
+        Path profile = home.resolve("profile");
+        var pool = new TopicPool(profile, Path.of("math_research_public"));
+        var reply = JSON.createObjectNode().put("cutoff", "2026-01-01");
+        var rows = reply.putArray("candidates");
+        for (int i = 0; i < 2_100; i++) {
+            var points = rows.addObject().put("title", "Topic " + i).put("question", "Question " + i)
+                    .put("field", "Graphs").put("source", "https://example.test/graphs")
+                    .put("evidence", "Section 1").put("reason", "Fixture").put("condition", "Check")
+                    .put("overlap", "clear").put("confidence", "中").put("localDecision", true).putArray("points");
+            for (int d = 0; d < 8; d++) points.add(4);
+        }
+        var cards = pool.accept(10, "Graphs", List.of(), reply.toString()).cards();
+        assertEquals(2_100, cards.size());
+        try (var room = new ResearchSession(home, profile, false)) {
+            press(room, "pool", "queue_open", "queue_add_all");
+            assertEquals(cards.size(), room.state().path("poolQueueSize").asInt());
+        }
+        var queue = new TopicQueue(profile, home.resolve("researches"));
+        var saved = queue.read();
+        var displayed = cards.reversed(); // The pool shows the most recent card first.
+        assertEquals(displayed.size(), saved.entries().size());
+        for (int i = 0; i < displayed.size(); i++) {
+            assertEquals(TopicQueue.Entry.of(displayed.get(i), 70), saved.entries().get(i));
+        }
+        try (var files = Files.list(profile.resolve("topic-queues"))) {
+            assertTrue(Files.size(files.filter(p -> p.toString().endsWith(".txt")).findFirst().orElseThrow()) > 192 * 1024);
+        }
+        try (var room = new ResearchSession(home, profile, false)) {
+            press(room, "pool", "queue_open");
+            var state = room.state();
+            assertEquals(cards.size(), state.path("poolQueueSize").asInt());
+            assertFalse(state.path("poolQueueActive").asBoolean());
+            assertEquals(0, state.path("papers").asInt());
+            assertEquals(saved, queue.read());
+        }
+    }
+
     @Test void restoringTheMiddleCardRequiresExplicitReentryAtTheTail() throws IOException {
         Path profile = home.resolve("profile");
         var queue = new TopicQueue(profile, home.resolve("researches"));

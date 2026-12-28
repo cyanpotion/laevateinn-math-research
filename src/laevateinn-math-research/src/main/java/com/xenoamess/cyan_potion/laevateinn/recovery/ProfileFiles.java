@@ -139,10 +139,7 @@ public final class ProfileFiles {
 
     /** Read a complete research record by its verified size. The caller validates its encoding and schema. */
     public static Optional<byte[]> readFormalization(Path profile, String category, String id) throws IOException {
-        Path target = formalizationFile(profile, category, id);
-        synchronized (guard(target)) {
-            return loadFormalization(target);
-        }
+        return readComplete(formalizationFile(profile, category, id));
     }
 
     /** Apply the same locked, atomic edit to a complete research record, without a profile byte quota. */
@@ -154,6 +151,27 @@ public final class ProfileFiles {
         Path target = file(profile, category, id);
         if (!FORMALIZATION.contains(category)) throw new IOException("请核对形式化记录的类别。");
         return target;
+    }
+
+    /** Read the existing profile/collection queue by its verified size, without a per-profile byte quota. */
+    public static Optional<byte[]> readTopicQueue(Path profile, String scope) throws IOException {
+        return readComplete(topicQueueFile(profile, scope));
+    }
+
+    /** Update the same queue under its original category lock. */
+    public static void updateTopicQueue(Path profile, String scope, Edit edit) throws IOException {
+        updateFile(topicQueueFile(profile, scope), edit, true);
+    }
+
+    private static Path topicQueueFile(Path profile, String scope) throws IOException {
+        if (scope == null || !scope.matches("[0-9a-f]{64}")) throw new IOException("研究队列标识无效。");
+        return file(profile, "topic-queues", "queue-" + scope + ".txt");
+    }
+
+    private static Optional<byte[]> readComplete(Path target) throws IOException {
+        synchronized (guard(target)) {
+            return loadComplete(target);
+        }
     }
 
     /**
@@ -187,7 +205,7 @@ public final class ProfileFiles {
         updateFile(target, edit, false);
     }
 
-    private static void updateFile(Path target, Edit edit, boolean formalization) throws IOException {
+    private static void updateFile(Path target, Edit edit, boolean complete) throws IOException {
         Path directory = target.getParent();
         synchronized (guard(target)) {
             createDirectories(directory);
@@ -204,10 +222,10 @@ public final class ProfileFiles {
                  var held = RecoveryFiles.awaitLock(channel)) {
                 if (!held.isValid()) throw new IOException("档案锁不可用");
                 requireDirectory(directory, key);
-                var current = formalization ? loadFormalization(target) : load(target, MAX_BYTES);
+                var current = complete ? loadComplete(target) : load(target, MAX_BYTES);
                 Optional<byte[]> editable = current.isEmpty() ? Optional.empty()
-                        : Optional.of(copy(current.get(), formalization));
-                byte[] next = copy(edit.apply(editable), formalization);
+                        : Optional.of(copy(current.get(), complete));
+                byte[] next = copy(edit.apply(editable), complete);
                 requireDirectory(directory, key);
                 replace(target, current, next, key);
             } catch (OverlappingFileLockException nested) {
@@ -216,9 +234,9 @@ public final class ProfileFiles {
         }
     }
 
-    private static byte[] copy(byte[] bytes, boolean formalization) throws IOException {
-        if (bytes == null || !formalization && bytes.length > MAX_BYTES) {
-            throw new IOException(formalization ? "档案缺失" : "档案缺失或超过 16 MiB");
+    private static byte[] copy(byte[] bytes, boolean complete) throws IOException {
+        if (bytes == null || !complete && bytes.length > MAX_BYTES) {
+            throw new IOException(complete ? "档案缺失" : "档案缺失或超过 16 MiB");
         }
         byte[] copy = RecoveryFiles.allocate(bytes.length);
         System.arraycopy(bytes, 0, copy, 0, bytes.length);
@@ -251,7 +269,7 @@ public final class ProfileFiles {
         return present(file) ? Optional.of(RecoveryFiles.read(file, limit)) : Optional.empty();
     }
 
-    private static Optional<byte[]> loadFormalization(Path file) throws IOException {
+    private static Optional<byte[]> loadComplete(Path file) throws IOException {
         return present(file) ? Optional.of(RecoveryFiles.read(file)) : Optional.empty();
     }
 

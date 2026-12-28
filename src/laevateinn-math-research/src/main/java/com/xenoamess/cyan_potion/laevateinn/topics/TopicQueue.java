@@ -23,9 +23,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** An ordered local selection only. Restoring it grants no permission to start work. */
 public final class TopicQueue {
-    private static final String CATEGORY = "topic-queues";
-    private static final int LIMIT = 1000;
-    private static final int MAX_BYTES = 192 * 1024;
+    private static final int BODY = 64 + 1; // v1 SHA-256 hex digest and LF
+    private static final int MAX_LINE = 96 + 1 + 64 + 1 + 3; // ID, fingerprint, percentage and two tabs
     private static final Pattern ID = Pattern.compile("[a-zA-Z0-9_-]{1,96}");
     private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern HEADER = Pattern.compile("v1\t[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
@@ -33,13 +32,11 @@ public final class TopicQueue {
 
     private final Path profile;
     private final String scope;
-    private final String filename;
 
     /** The paper collection need not exist yet. Only the profile is used for storage. */
     public TopicQueue(Path profile, Path collection) {
         this.profile = profile.toAbsolutePath().normalize();
         scope = hash(pathKey(this.profile), pathKey(collection.toAbsolutePath().normalize()));
-        filename = "queue-" + scope + ".txt";
     }
 
     private static String pathKey(Path path) {
@@ -86,47 +83,64 @@ public final class TopicQueue {
 
     /** Read without creating a profile, a collection or any papers. */
     public Snapshot read() throws IOException {
-        return decode(ProfileFiles.read(profile, CATEGORY, filename, MAX_BYTES));
+        return decode(ProfileFiles.readTopicQueue(profile, scope));
     }
 
     /** Atomically replace the selection shown to the player, refusing stale or conflicting edits. */
     public Snapshot replace(Snapshot before, List<Entry> entries) throws IOException {
+        try {
+            return save(before, entries);
+        } catch (ArithmeticException | OutOfMemoryError unavailable) {
+            throw new IOException("本机内存不足，无法保存完整研究队列。", unavailable);
+        }
+    }
+
+    private Snapshot save(Snapshot before, List<Entry> entries) throws IOException {
         var unique = new LinkedHashMap<String, Entry>();
         for (Entry entry : entries) {
             Entry prior = unique.putIfAbsent(entry.cardId(), entry);
             if (prior != null && !prior.equals(entry)) throw new IOException("同一张卡存在不同版本或目标，请重新核对");
-            if (unique.size() > LIMIT) throw new IOException("研究队列最多保存 1000 张卡");
         }
         // A fresh revision even for clearing avoids accepting an old empty window after changes.
-        var body = new StringBuilder("v1\t").append(UUID.randomUUID()).append('\n');
+        var header = ("v1\t" + UUID.randomUUID() + "\n").getBytes(US_ASCII);
+        long size = BODY + header.length;
         for (Entry entry : unique.values()) {
-            body.append(entry.cardId()).append('\t').append(entry.fingerprint()).append('\t')
-                    .append(entry.goal()).append('\n');
+            size += entry.cardId().length() + entry.fingerprint().length() + Integer.toString(entry.goal()).length() + 3;
         }
-        String version = hash(scope, body.toString());
-        byte[] data = (version + "\n" + body).getBytes(US_ASCII);
-        ProfileFiles.update(profile, CATEGORY, filename, current -> {
+        var data = ByteBuffer.allocate(Math.toIntExact(size));
+        data.position(BODY).put(header);
+        for (Entry entry : unique.values()) {
+            data.put((entry.cardId() + "\t" + entry.fingerprint() + "\t" + entry.goal() + "\n").getBytes(US_ASCII));
+        }
+        String version = queueVersion(data.array());
+        data.position(0).put(version.getBytes(US_ASCII)).put((byte) '\n');
+        var result = new Snapshot(version, List.copyOf(unique.values()));
+        ProfileFiles.updateTopicQueue(profile, scope, current -> {
             if (!decode(current).equals(before)) throw new IOException("研究队列已更新，请刷新后重新核对");
-            return data;
+            return data.array();
         });
-        return new Snapshot(version, List.copyOf(unique.values()));
+        return result;
     }
 
     private Snapshot decode(Optional<byte[]> current) throws IOException {
         if (current.isEmpty()) return new Snapshot(hash(scope, "empty"), List.of());
-        byte[] bytes = current.get();
-        if (bytes.length > MAX_BYTES) throw damaged();
-        String text = new String(bytes, US_ASCII);
-        if (text.indexOf('\n') != 64 || !text.endsWith("\n")) throw damaged();
-        String version = text.substring(0, 64);
-        String body = text.substring(65);
-        if (!version.equals(hash(scope, body))) throw damaged();
-        String[] lines = body.split("\n", LIMIT + 3);
-        if (lines.length < 2 || lines.length > LIMIT + 2 || !HEADER.matcher(lines[0]).matches()) throw damaged();
+        try {
+            return parse(current.get());
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException("本机内存不足，无法读取完整研究队列。", unavailable);
+        }
+    }
+
+    private Snapshot parse(byte[] bytes) throws IOException {
+        if (bytes.length <= BODY || bytes[BODY - 1] != '\n' || bytes[bytes.length - 1] != '\n') throw damaged();
+        String version = new String(bytes, 0, BODY - 1, US_ASCII);
+        if (!HASH.matcher(version).matches() || !version.equals(queueVersion(bytes))) throw damaged();
+        var input = ByteBuffer.wrap(bytes).position(BODY);
+        if (!HEADER.matcher(line(input)).matches()) throw damaged();
         var ids = new HashSet<String>();
         var entries = new ArrayList<Entry>();
-        for (int i = 1; i < lines.length - 1; i++) {
-            String[] fields = lines[i].split("\t", 4);
+        while (input.hasRemaining()) {
+            String[] fields = line(input).split("\t", 4);
             if (fields.length != 3 || !GOAL.matcher(fields[2]).matches() || !ids.add(fields[0])) throw damaged();
             try {
                 entries.add(new Entry(fields[0], fields[1], Integer.parseInt(fields[2])));
@@ -137,11 +151,35 @@ public final class TopicQueue {
         return new Snapshot(version, entries);
     }
 
+    // Bound each line before allocating its text. Never split an untrusted file into one large array.
+    private static String line(ByteBuffer input) throws IOException {
+        int start = input.position();
+        while (input.hasRemaining() && input.position() - start <= MAX_LINE) {
+            byte b = input.get();
+            if (b < 0) throw damaged();
+            if (b == '\n') return new String(input.array(), start, input.position() - start - 1, US_ASCII);
+        }
+        throw damaged();
+    }
+
     private static IOException damaged() {
         return new IOException("研究队列损坏或与当前档案、论文集合不符，请核对本地记录");
     }
 
+    // Preserve the v1 length-prefixed hash without allocating a second copy of the ASCII body.
+    private String queueVersion(byte[] data) {
+        var digest = digest(scope);
+        int length = data.length - BODY;
+        digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(length).array());
+        digest.update(data, BODY, length);
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
     private static String hash(String... fields) {
+        return HexFormat.of().formatHex(digest(fields).digest());
+    }
+
+    private static MessageDigest digest(String... fields) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             ByteBuffer size = ByteBuffer.allocate(Integer.BYTES);
@@ -150,7 +188,7 @@ public final class TopicQueue {
                 digest.update(size.putInt(0, bytes.length).array());
                 digest.update(bytes);
             }
-            return HexFormat.of().formatHex(digest.digest());
+            return digest;
         } catch (NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
         }

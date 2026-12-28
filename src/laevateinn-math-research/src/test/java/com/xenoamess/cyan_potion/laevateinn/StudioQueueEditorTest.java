@@ -59,17 +59,21 @@ class StudioQueueEditorTest {
         assertThrows(IllegalArgumentException.class, () -> parse(entries, cards, "1=2#" + "x".repeat(524288)));
     }
 
-    @Test void theLastNumberOfAFullQueueRemainsEditable() {
+    @Test void aLargeGeneratedFormRemainsEditableThroughItsLastFiveDigitNumber() {
         var pool = new java.util.LinkedHashMap<String, Card>();
-        for (int i = 1; i <= 1000; i++) {
+        for (int i = 1; i <= 10_001; i++) {
             String id = "card-" + i;
             pool.put(id, new Card(id, "📏".repeat(40), "Question", "", "📏".repeat(20),
                     "A", false, false, "", "", "", "", "batch"));
         }
         var all = pool.values().stream().map(c -> Entry.of(c, 70)).toList();
         String text = template(all, pool);
-        assertEquals(all, parse(all, pool, text));
-        assertEquals(List.of(Entry.of(pool.get("card-1000"), 9)), parse(all, pool, "1000=9"));
+        assertTrue(text.length() > 512 * 1024);
+        assertEquals(all, parse(all, pool, text.replace("\n", "\r\n")));
+        assertEquals(List.of(Entry.of(pool.get("card-10001"), 9), all.getFirst()), parse(all, pool, "10001=9\n1="));
+        for (String bad : List.of("10002=7", "10001=5\n10001=6", "01001=0", "2147483648=1", "１0001=9")) {
+            assertThrows(IllegalArgumentException.class, () -> parse(all, pool, bad));
+        }
     }
 
     @Test void reappraisalMustBeRemovedBeforeRejoiningEvenForTheSameTitleAndGrade() {

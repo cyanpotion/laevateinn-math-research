@@ -16,8 +16,10 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 /** The local reading list survives a restart. Each permission to send a new paper lives only in this room. */
@@ -27,6 +29,7 @@ final class StudioQueue implements AutoCloseable {
     private final RuleLoader rules;
     private final StudioConsent consent;
     private final Map<String, Card> cards = new HashMap<>();
+    private final Set<String> queuedIds = new HashSet<>();
     private final Map<String, String> status = new HashMap<>();
     private final ArrayDeque<Grant> waiting = new ArrayDeque<>();
     private TopicQueue store;
@@ -62,7 +65,7 @@ final class StudioQueue implements AutoCloseable {
         cards.clear();
         status.clear();
         store = selection.store();
-        snapshot = selection.snapshot();
+        setSnapshot(selection.snapshot());
     }
 
     boolean showing() { return page >= 0 && room.screen == ResearchSession.Screen.POOL; }
@@ -78,8 +81,14 @@ final class StudioQueue implements AutoCloseable {
     }
 
     private List<Entry> entries() { return snapshot == null ? List.of() : snapshot.entries(); }
+    private void setSnapshot(Snapshot next) {
+        snapshot = next;
+        queuedIds.clear();
+        for (var entry : entries()) queuedIds.add(entry.cardId());
+    }
+
     int size() { return entries().size(); }
-    boolean contains(String id) { return entries().stream().anyMatch(e -> e.cardId().equals(id)); }
+    boolean contains(String id) { return queuedIds.contains(id); }
     static boolean available(Card c) {
         return c != null && !c.started() && !c.trashed() && !"冻结".equals(c.grade()) && !"F".equals(c.grade());
     }
@@ -118,7 +127,7 @@ final class StudioQueue implements AutoCloseable {
         if (active() && !current.equals(snapshot)) pause();
         if (!current.equals(snapshot)) status.clear();
         var pool = room.notebook.topics().cards();
-        snapshot = current;
+        setSnapshot(current);
         cards.clear();
         for (var c : pool) cards.put(c.id(), c);
         clampPage();
@@ -180,7 +189,7 @@ final class StudioQueue implements AutoCloseable {
                 list.add(Entry.of(item, 70));
             }
         }
-        if (before < list.size()) snapshot = store.replace(snapshot, list);
+        if (before < list.size()) setSnapshot(store.replace(snapshot, list));
         room.message = "已加入 " + (list.size() - before) + " 张，队列共 " + size() + " 张。"
                 + (manualOnly == 0 ? "未创建论文或发送请求。" : "已跳过 " + manualOnly + " 张 F 档废牌，仅可手动开题。");
     }
@@ -197,7 +206,7 @@ final class StudioQueue implements AutoCloseable {
                     if (!reloadForEdit()) return;
                     try {
                         var edited = StudioQueueEditor.parse(before.entries(), cards, value);
-                        snapshot = store.replace(before, edited);
+                        setSnapshot(store.replace(before, edited));
                         clampPage();
                         room.message = "已保存 " + size() + " 项，未开始研究。";
                     } catch (IllegalArgumentException invalid) {
@@ -212,7 +221,7 @@ final class StudioQueue implements AutoCloseable {
         if (opening != null && opening.grant.card.id().equals(id)) throw new IOException();
         var next = store.replace(current, current.entries().stream().filter(e -> !e.cardId().equals(id)).toList());
         if (active()) pause();
-        snapshot = next;
+        setSnapshot(next);
     }
 
     // No durable entry contains a channel or an authorization. Pin what the player saw.

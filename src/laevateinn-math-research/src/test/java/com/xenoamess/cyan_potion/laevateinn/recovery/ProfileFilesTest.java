@@ -95,6 +95,27 @@ class ProfileFilesTest {
         }
     }
 
+    @Test void queueAccessUsesOnlyTheExactLegacyFilenameAndTheSameSafeRecordChecks() throws IOException {
+        String scope = "1a".repeat(32);
+        for (String invalid : List.of("", "a", "A".repeat(64), "a".repeat(65), "../" + scope, scope + ".txt")) {
+            assertThrows(IOException.class, () -> ProfileFiles.readTopicQueue(profile(), invalid));
+            assertThrows(IOException.class, () -> ProfileFiles.updateTopicQueue(profile(), invalid, old -> fail()));
+        }
+        assertTrue(ProfileFiles.readTopicQueue(profile(), scope).isEmpty());
+        assertTrue(Files.notExists(profile()));
+        String name = "queue-" + scope + ".txt";
+        ProfileFiles.write(profile(), "topic-queues", name, new byte[]{1});
+        assertArrayEquals(new byte[]{1}, ProfileFiles.readTopicQueue(profile(), scope).orElseThrow());
+        ProfileFiles.updateTopicQueue(profile(), scope, old -> new byte[]{old.orElseThrow()[0], 2});
+        assertArrayEquals(new byte[]{1, 2}, ProfileFiles.read(profile(), "topic-queues", name, 2).orElseThrow());
+        assertThrows(IOException.class, () -> ProfileFiles.readFormalization(profile(), "topic-queues", name));
+        var file = profile().resolve("topic-queues").resolve(name);
+        Files.createLink(temp.resolve("alias"), file);
+        assertThrows(IOException.class, () -> ProfileFiles.readTopicQueue(profile(), scope));
+        assertThrows(IOException.class, () -> ProfileFiles.updateTopicQueue(profile(), scope, old -> fail()));
+        assertArrayEquals(new byte[]{1, 2}, Files.readAllBytes(file));
+    }
+
     @Test void refusingHardLinksIncludesLockFileAndNewLinksDuringAnEdit() throws Exception {
         Path other = Files.writeString(temp.resolve("elsewhere"), "do not overwrite");
         Path directory = Files.createDirectories(profile().resolve("journal"));

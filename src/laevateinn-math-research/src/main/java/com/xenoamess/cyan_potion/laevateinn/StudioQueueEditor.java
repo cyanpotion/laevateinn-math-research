@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
 /** A local edit of one ordered queue snapshot. Only that snapshot supplies card IDs and fingerprints. */
 final class StudioQueueEditor {
     private static final int INHERIT = -1;
-    private static final Pattern NUMBER = Pattern.compile("[1-9][0-9]{0,3}");
+    private static final Pattern NUMBER = Pattern.compile("[1-9][0-9]*");
     private static final Pattern GOAL = Pattern.compile("0|[1-9][0-9]?|100");
 
     private StudioQueueEditor() { }
@@ -73,7 +73,11 @@ final class StudioQueueEditor {
     }
 
     static List<Entry> parse(List<Entry> entries, Map<String, Card> cards, String input) {
-        if (input == null || input.length() > 512 * 1024) throw new IllegalArgumentException("请核对队列表单长度。");
+        // Keep the old editing allowance for short selections. Scale it for longer generated forms,
+        // including supplementary characters in labels, comments and Windows line endings.
+        if (input == null || input.length() > Math.max(512 * 1024L, 512L * entries.size())) {
+            throw new IllegalArgumentException("请核对队列表单长度。");
+        }
         // A bare CR stays inside a line in the editor, but String.lines() would end a comment there.
         input = input.replace("\r\n", "\n");
         if (input.codePoints().anyMatch(c -> c != '\n' && c != '\t' && unsafe(c))) {
@@ -81,6 +85,7 @@ final class StudioQueueEditor {
         }
         if (input.strip().equals("确认清空")) return List.of();
         var rows = new LinkedHashMap<Integer, Integer>();
+        int digits = Integer.toString(entries.size()).length();
         Integer common = null;
         for (var lines = input.lines().iterator(); lines.hasNext();) {
             String line = lines.next();
@@ -95,7 +100,7 @@ final class StudioQueueEditor {
                 if (common != null) throw new IllegalArgumentException("统一目标只能填一次。");
                 common = goal;
             } else {
-                int number = NUMBER.matcher(key).matches() ? Integer.parseInt(key) : 0;
+                int number = key.length() <= digits && NUMBER.matcher(key).matches() ? Integer.parseInt(key) : 0;
                 if (number == 0 || number > entries.size()) {
                     throw new IllegalArgumentException("请使用本次队列的原编号，新增题卡请从思维池加入。");
                 }

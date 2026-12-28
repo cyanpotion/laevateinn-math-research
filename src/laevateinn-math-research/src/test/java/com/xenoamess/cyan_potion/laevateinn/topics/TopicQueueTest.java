@@ -7,15 +7,19 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TopicQueueTest {
@@ -127,11 +131,65 @@ class TopicQueueTest {
         assertThrows(IllegalArgumentException.class, () -> new Entry("x", "untrusted text", 10));
         var queue = queue();
         var entries = IntStream.range(0, 1001).mapToObj(i -> entry("id" + i, 70)).toList();
-        Snapshot full = queue.replace(queue.read(), entries.subList(0, 1000));
+        Snapshot full = queue.replace(queue.read(), entries);
         assertEquals(full, queue().read());
-        assertThrows(IOException.class, () -> queue.replace(full, entries));
+        var conflicting = new ArrayList<>(entries);
+        conflicting.add(entry("id1000", 71));
+        assertThrows(IOException.class, () -> queue.replace(full, conflicting));
         assertThrows(IOException.class, () -> queue.replace(full, List.of(entry("a", 70), entry("a", 80))));
         assertEquals(full, queue.read());
+    }
+
+    @Test void queueCanGrowPastTheProfileRecordQuotaReopenAndShrink() throws IOException {
+        String prefix = "a".repeat(90), hash = "b".repeat(64);
+        var entries = IntStream.range(0, 104_000)
+                .mapToObj(i -> new Entry(prefix + (100_000 + i), hash, i % 101)).toList();
+        var store = queue();
+        var original = store.read();
+        var saved = store.replace(original, entries);
+        assertTrue(Files.size(recordFile()) > 16 * 1024 * 1024);
+        var reopened = queue().read();
+        assertEquals(saved.version(), reopened.version());
+        assertTrue(entries.equals(reopened.entries()));
+        assertThrows(IOException.class, () -> store.replace(original, List.of()));
+        var reduced = queue().replace(reopened, List.of(entries.getLast(), entries.getFirst()));
+        assertEquals(reduced, queue().read());
+        assertEquals(List.of(entries.getLast(), entries.getFirst()), reduced.entries());
+    }
+
+    // Write the original v1 representation independently of the queue encoder.
+    private static String legacy(Path file, String rows) throws Exception {
+        String scope = file.getFileName().toString().substring("queue-".length(), "queue-".length() + 64);
+        String body = "v1\t12345678-1234-1234-1234-123456789abc\n" + rows;
+        var digest = MessageDigest.getInstance("SHA-256");
+        for (String field : List.of(scope, body)) {
+            var bytes = field.getBytes(UTF_8);
+            digest.update(ByteBuffer.allocate(4).putInt(bytes.length).array());
+            digest.update(bytes);
+        }
+        String version = HexFormat.of().formatHex(digest.digest());
+        Files.writeString(file, version + "\n" + body);
+        return version;
+    }
+
+    @Test void oldV1QueuesStayEditableButMalformedRowsWithValidDigestsFailClosed() throws Exception {
+        var store = queue();
+        store.replace(store.read(), List.of());
+        var file = recordFile();
+        String row = "a\t" + "c".repeat(64) + "\t100\n";
+        String version = legacy(file, row);
+        var before = queue().read();
+        assertEquals(new Snapshot(version, List.of(new Entry("a", "c".repeat(64), 100))), before);
+        var saved = store.replace(before, List.of(entry("x", 0)));
+        assertEquals(saved, queue().read());
+        for (String invalid : List.of(row + row, row.replace("100", "00"), row.replace("100", "101"),
+                "x".repeat(200_000) + row, "无效" + row, row + "\n", row.stripTrailing())) {
+            legacy(file, invalid);
+            var contents = Files.readAllBytes(file);
+            assertThrows(IOException.class, store::read);
+            assertThrows(IOException.class, () -> store.replace(saved, List.of()));
+            assertArrayEquals(contents, Files.readAllBytes(file));
+        }
     }
 
     @Test
