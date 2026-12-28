@@ -42,6 +42,12 @@ final class StudioDeskProofProgressTest {
             var report = new StepReport("v2", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
                     List.of("待核 L42。"), List.of());
             var retry = pending.finish(pending.pending().id(), report);
+            String label = step == 5 ? "审稿改版后补证中" : "引用修订后补证中";
+            assertEquals(label, StudioDesk.deskStatus(pending, true));
+            assertEquals(label, StudioDesk.deskStatus(retry.dispatch("v2", "rules"), true));
+            assertEquals("本轮进行中", StudioDesk.deskStatus(retry.dispatch("other", "rules"), true));
+            assertEquals("已暂停", StudioDesk.deskStatus(pending.pause(), true));
+            assertEquals("等待回复", StudioDesk.deskStatus(pending, false));
             assertEquals("上轮反馈 1 条，尚未通过全文核验。\n提及位置  ·  L42", StudioDesk.proofProgress(retry));
         }
     }
@@ -60,6 +66,7 @@ final class StudioDeskProofProgressTest {
             assertEquals(2, ready.group());
             var proof = ready.stop().resume().instruct("id", PRIVATE).dispatch("v2", "rules");
             assertEquals("第 5 步审稿时修改了正文，正在为新版补证。", StudioDesk.proofProgress(proof));
+            assertEquals("审稿改版后补证中", StudioDesk.deskStatus(proof, true));
         }
     }
 

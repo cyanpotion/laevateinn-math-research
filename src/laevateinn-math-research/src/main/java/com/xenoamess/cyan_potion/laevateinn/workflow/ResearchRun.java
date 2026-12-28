@@ -348,7 +348,15 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 && event.report.localGaps().contains(REVISION_PROOF_GAP);
     }
 
-    private record Continuation(int step, int group, int used) {}
+    private record Continuation(int step, int group, int used, Event edit) {}
+
+    /** The step that changed the manuscript under verification, even after several proof retries. */
+    public int proofRevisionStep() {
+        if (step != 4 || status() != Status.PENDING || pending == null) return 0;
+        var continuation = revisionContinuation();
+        if (continuation == null || !pending.revision.equals(continuation.edit.report.revision())) return 0;
+        return continuation.edit.step;
+    }
 
     // Recover the editing step from its settled request, including a later decision at the limit.
     // This also works after proof retries, pauses, transport recovery and notebook reloads.
@@ -368,11 +376,11 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                         || event.action == Action.RESUME || event.action == Action.INSTRUCT) continue;
             }
             if (!requiresRevisionProof(event)) return null;
-            if (decision == null) return new Continuation(event.step, event.group, event.attempt.number);
+            if (decision == null) return new Continuation(event.step, event.group, event.attempt.number, event);
             if (event.attempt.number != groupLimit(event.step, event.group)) return null;
             // Extending the editing step grants its next group. Skipping review still requires proof.
-            return decision.action == Action.EXTEND ? new Continuation(event.step, event.group + 1, 0)
-                    : new Continuation(6, 1, 0);
+            return decision.action == Action.EXTEND ? new Continuation(event.step, event.group + 1, 0, event)
+                    : new Continuation(6, 1, 0, event);
         }
         return null;
     }

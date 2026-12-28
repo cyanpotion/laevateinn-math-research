@@ -183,7 +183,7 @@ final class StudioDesk {
 
     static String deskStatus(ResearchRun run, boolean active) {
         if (active && run.step() == 4) {
-            if (run.status() == ResearchRun.Status.PENDING) return "本轮进行中";
+            if (run.status() == ResearchRun.Status.PENDING) return proofStatus(run);
             if (run.status() == ResearchRun.Status.READY) return "已委托，等待派发";
         }
         return label(run.status());
@@ -199,6 +199,12 @@ final class StudioDesk {
     private static final Pattern HIDDEN = Pattern.compile("[\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}\\p{Cc}&&[^\\n\\r\\t]]");
     private static WeakReference<ResearchRun> lastProof = new WeakReference<>(null);
     private static String lastProgress = "";
+    private static String lastStatus = "";
+
+    private static synchronized String proofStatus(ResearchRun run) {
+        proofProgress(run);
+        return lastStatus;
+    }
 
     // A checkpoint is immutable. Reuse its display text between frames without retaining the journal.
     static synchronized String proofProgress(ResearchRun run) {
@@ -206,6 +212,11 @@ final class StudioDesk {
                 && run.status() != ResearchRun.Status.READY) return "";
         if (!lastProof.refersTo(run)) {
             lastProgress = previousProof(run);
+            lastStatus = switch (run.proofRevisionStep()) {
+                case 5 -> "审稿改版后补证中";
+                case 6 -> "引用修订后补证中";
+                default -> "本轮进行中";
+            };
             lastProof = new WeakReference<>(run);
         }
         return lastProgress;
