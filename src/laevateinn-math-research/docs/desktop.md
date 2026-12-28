@@ -9,7 +9,7 @@
 | 我想做什么 | 从哪里开始 |
 | --- | --- |
 | 离线写第一篇 | [思维池 → 手动指定选题 → 写论文](manual/first-paper.md)。每篇开一个本机 Git 仓库，重选同一张卡可以接着写 |
-| 排版公式、连续追问或切换对话 | [研究桌排版与临时聊天](manual/desk-and-chat.md)。排版用本机 pdfLaTeX，发送聊天消息需授权 ChatGPT 账号 |
+| 排版公式、连续追问或切换对话 | [研究桌排版与聊天](manual/desk-and-chat.md)。排版用本机 pdfLaTeX，发送聊天消息需授权 ChatGPT 账号 |
 | 配置 ChatGPT 连接 | 在[研究设置 → 网络代理](#网络代理)选择连接方式。未登录也能测试授权服务是否可达 |
 | 让博士找题 | 在「思维池」设置领域配比，[确认一次抽卡请求](thought-pool.md#确认一次抽卡请求)。选择目标张数（1、10、30 或 100），保留全部合格题卡。游戏不为展示废牌增加检索数量，不拆批、不补抽 |
 | 查看抽卡进度 | [等待页](thought-pool.md#查看抽卡进度和灵感实录)显示本次请求的进度和最近服务事件。保活只表示服务有回应。点「后台抽卡」后可聊天、研究已有题目或读 PDF。在思维池点「查看抽卡」返回等待页 |
@@ -146,8 +146,10 @@ Codex 有时只报告请求受限。此时可先等待，再到「管理用量�
 **后台联网**时，游戏每 4 分钟为各个可用账号读取模型目录，最多同时检查 2 个账号。每次 `GET /v1/models` 超时 5 秒，不附论文或问题。服务可能随响应提供 Codex 窗口读数。在「账号管理」或「研究状态」点[用量详情](client.md#用量详情能看到什么)，可查看各登录账号已有的读数。缺少读数时不推算余额。请点「账号管理 → 管理用量」，在浏览器核对真实方案用量。明确触限时游戏会暂停原账号，确认可用后在该行点「核对后恢复」。恢复不会重发请求。
 
 - 「和博士聊聊」用 `Enter` 发送，`Shift+Enter` 换行。用滚轮或 `Page Up`、`Page Down` 翻看回答。各段保留自己的模型、推理强度和草稿，回复中改选只影响后续消息。换号或重新登录后想带上旧问答，请[核对前文后确认续聊](manual/desk-and-chat.md#哪些内容会随追问发送)。
-- 点「＋ 新对话」另起话题。[历史对话](manual/desk-and-chat.md#让博士接着上一轮回答)只列有问答或非空白草稿的对话。用滚轮或 `Page Up`、`Page Down` 翻页，↑、↓ 选择，`Enter` 打开。可按开始时间和最近更新时间找回「未发送的草稿」。
-- 每段的完整问答都能回看。原版 Codex 可在同一线程连续追问，直连按模型窗口整理前文。[压缩上下文](manual/desk-and-chat.md#长对话怎样继续)可能额外消耗方案用量，不会删除本机历史。
+- 新对话默认把通过安全检查的完整问答以明文写入本机玩家档案。若只想保留到退出游戏，请在首次发送前点页顶的「本机保存」，切换到[「临时对话」](manual/desk-and-chat.md#本机保存和临时对话)。
+- 点「＋ 新对话」另起话题。[历史对话](manual/desk-and-chat.md#让博士接着上一轮回答)只列有问答或非空白草稿的对话。用滚轮或 `Page Up`、`Page Down` 翻页，↑、↓ 选择，`Enter` 打开。本次游戏中可按开始时间和最近更新时间找回「未发送的草稿」。退出后草稿清除。
+- 重开游戏后，从「历史对话」手动打开已保存的问答。首次带上这些问答发送时，即使账号没变，也要预览并同意。只想发送新问题，可选「仅发本条」。
+- 原版 Codex 可在本次游戏中沿用同一线程连续追问，直连按模型窗口整理前文。[压缩上下文](manual/desk-and-chat.md#长对话怎样继续)可能额外消耗方案用量，不会删除本机历史。
 - 未委托时，研究桌的「留下指令」只记入本篇历史。选题抽卡以及第 1 步开题、第 2 步选刊时的「问博士」都要求公开检索记录。「问博士」的回复只供复核。[抽题预览](thought-pool.md#确认一次抽卡请求)包括既有论文题名与历史题卡（含垃圾桶）。单抽和连抽通过审核的题卡都可能多于或少于目标。
 - 登录授权、发起联网委托、发布核对、编辑身份、导入文件和打开论文目录需要在本机界面操作。经授权的自动研究协调轮可在[隔离副本](agent-runtime.md#协调轮怎样使用本机工具)中读写文件和执行 Shell 命令。工具结果会发给模型，直连时每次回传另计一次请求。开发版尚未用真实订阅完成七步联网验收。
 - 「研究设置」里的[测试方案连接](client.md#用一道公开例题测试方案连接)只接受桌面输入。面板沿用设置页，Responses 与原版 Codex 切换、预览、确认、停止和返回控件均标记为 `nativeOnly`。MCP 不能代按确认或用快捷键触发推理，截图也会遮住面板。
@@ -178,7 +180,7 @@ Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原
 
 [游戏内表单](#在游戏内填写表单)、Zenodo 令牌面板、模型或推理下拉列表、[授权预览](#在游戏内核对授权)、续聊确认、交接面板或[抽卡等待页](thought-pool.md#查看抽卡进度和灵感实录)打开时，MCP 截图遮住画面，`state.controls` 中的面板控件标为 `nativeOnly`。此时 MCP 只能用 `quit` 退出，不能输入、选择、翻页、取消、确认或修改稿件。
 
-在聊天页，已登录时 MCP 截图隐藏画面。即使已经退出登录，只要任一对话留有草稿或问答，聊天页仍遮挡截图，且只接受 MCP 的 `quit` 操作。
+在聊天页，已登录时 MCP 截图隐藏画面。退出登录后，只要任一对话留有草稿或问答，聊天页仍遮挡截图，且只接受 MCP 的 `quit` 操作。重开游戏后，即使还没选中已保存的对话，也会受到同样的保护。
 
 `engine_commands` 提供以下命令的实时参数约束。
 
@@ -187,7 +189,7 @@ Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原
 | `ui_click`、`ui_key` | 输入 1440 × 900 逻辑坐标或快捷键。`state.shortcuts` 给出当前导航绑定，例如 `F2` 对应 `pool`。键位编辑只接受桌面输入 |
 | `press` | 操作当前 `state.controls` 里的非本机专用控件。`reveal_replay` 重放上次揭牌，不会重新抽题。`state.revealing` 为真时可用 `reveal_skip` 跳过。揭牌期间状态中不返回 `badge`，已启用筛选时也不返回 `cards`，仍可读取 `poolTotal` |
 | 查看抽卡状态 | `state.drawing` 表示抽卡进行中，`state.drawBackground` 表示已转入后台，`state.drawResultReady` 表示有待查看的结果。后台抽卡时 `state.busy` 仍为真。转入后台、查看抽卡或结果、读实录和取消抽卡均需在游戏窗口操作 |
-| `press` 打开临时聊天 | 未登录且无私人内容时，在研究室首页 `ROOM` 传入 `{"id":"chat"}`，进入 `state.screen=CHAT`。可用 `chat_new` 新建、`chat_history` 显示或收起列表、`chat_input` 聚焦输入框、`chat_bottom` 回到底部、`chat_close` 收起。选用 `state.controls` 中实际列出的编号。`state.chatSessions` 只统计有问答或非空白草稿的历史对话。离线空白预览中，重复新建后仍为 0。`state.chatTurns`、`state.chatContext` 分别表示当前可回看的轮数和允许参考的轮数。模型实际使用的前文可能经过压缩。`state.chatHistory` 表示列表是否打开。`state.chatAutoSearch` 和 `state.chatSearching` 分别表示本段是否允许自动搜索、此刻是否正在搜索。搜索开关 `chat_search` 和来源操作只接受本机输入。MCP 只可在空白离线聊天中导航，不能登录、输入正文、复制、删除或发送消息 |
+| `press` 打开空白聊天 | 未登录且无私人内容时，在研究室首页 `ROOM` 传入 `{"id":"chat"}`，进入 `state.screen=CHAT`。可用 `chat_new` 新建、`chat_history` 显示或收起列表、`chat_input` 聚焦输入框、`chat_bottom` 回到底部、`chat_close` 收起。选用 `state.controls` 中实际列出的编号。`state.chatSessions` 只统计有问答或非空白草稿的历史对话。离线空白预览中，重复新建后仍为 0。`state.chatTurns`、`state.chatContext` 分别表示当前可回看的轮数和允许参考的轮数。模型实际使用的前文可能经过压缩。`state.chatHistory` 表示列表是否打开。`state.chatAutoSearch` 和 `state.chatSearching` 分别表示本段是否允许自动搜索、此刻是否正在搜索。`state.chatTemporary` 表示本段是否为临时对话。保存方式 `chat_temporary`、搜索开关 `chat_search` 和来源操作只接受本机输入。MCP 只可在空白离线聊天中导航，不能登录、输入正文、复制、删除或发送消息 |
 | `press` 打开网络代理 | 依次传入 `{"id":"settings"}`、`{"id":"network"}`，可读取 `state.screen=NETWORK`，状态中不显示手动代理地址。按 Esc 返回。设置代理、打开手动编辑框和测试连接仅限本机，MCP 不能通过此页发起网络请求 |
 | `press` 打开文献跟踪 | 从 `SETTINGS` 或 `PAPER_TOOLS` 传入 `{"id":"literature_watch"}`，核对 `state.screen=LITERATURE_WATCH`。用 `watch_back` 返回原页。`watch_settings`、`watch_check`、`watch_history` 仅限玩家在本机桌面操作。自动化和无窗口运行均不执行定时索引查询 |
 | `press` 查看或捞回 F 废牌 | 在 `POOL` 用 `discard_view` 打开或离开废牌列表，核对 `state.discards`。用 `previous`、`next` 翻看，`card_detail` 查看题目和原因。只有 `discard_rescue` 会捞回当前题，保留 F 标记和风险 |

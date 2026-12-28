@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 
 import java.io.IOException;
 import java.lang.ref.WeakReference;
+import java.nio.file.Path;
 import java.text.Normalizer;
 import java.time.Instant;
 import java.util.AbstractList;
@@ -20,7 +21,7 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Local chat in the game thread. No chat content is written to the profile or a paper. */
+/** Local chat in the game thread. Only completed non-temporary pairs can enter the local chat archive. */
 final class StudioDialogue {
     private static final Pattern RESTRICTED = Pattern.compile(
             "(?i)<<<(?:END_)?DRAFT>>>"
@@ -58,11 +59,11 @@ final class StudioDialogue {
     private static final Pattern MATRIX = Pattern.compile("\\\\begin\\{([bpvBV]?matrix|smallmatrix|aligned|cases)}"
             + "[^&\\\\]*+&[^\\\\]*+(?:\\\\\\\\[^&\\\\]*+&[^\\\\]*+)++\\\\end\\{\\1}");
 
-    record ThreadInfo(int id, String title, Instant startedAt, Instant updatedAt) {
+    record ThreadInfo(int id, String title, Instant startedAt, Instant updatedAt, boolean temporary, boolean draftOnly) {
         @Override public String toString() { return "ThreadInfo[" + id + "]"; }
     }
 
-    private record Sources(List<String> pages, boolean searched) {
+    record Sources(List<String> pages, boolean searched) {
         @Override public String toString() { return "Sources[redacted]"; }
     }
 
@@ -90,7 +91,9 @@ final class StudioDialogue {
 
     private final class Conversation {
         final int id;
-        final Instant startedAt = Instant.now();
+        Instant startedAt = Instant.now();
+        boolean temporary;
+        StudioChatArchive.Entry saved;
         Instant updatedAt = startedAt;
         Advisor.Choice choice;
         Login lastLogin;
@@ -163,7 +166,55 @@ final class StudioDialogue {
     private Pending pending;
     private String question;
 
+    private StudioChatStore store;
+
     StudioDialogue() { create(); }
+
+    void attach(Path profile) {
+        store = new StudioChatStore(profile);
+        for (var entry : store.load()) {
+            var thread = new Conversation(++next);
+            for (int i = 0; i < entry.turns().size(); i++) {
+                thread.append(entry.turns().get(i), entry.sources().get(i));
+            }
+            thread.startedAt = entry.startedAt();
+            thread.updatedAt = entry.updatedAt();
+            thread.choice = entry.choice();
+            thread.autoSearch = entry.autoSearch();
+            thread.includeHistory = entry.includeHistory();
+            thread.saved = entry;
+            threads.add(thread);
+        }
+        // Do not select a previous conversation or inherit an old login on startup.
+        if (threads.size() > 1) create();
+    }
+
+    String storageNotice() {
+        String note = store == null ? "" : store.notice();
+        if (!note.isEmpty()) return note;
+        return current.replayFrom != 0 && !current.temporary ? "含隐私的回复及后续内容仅本次可见" : "";
+    }
+
+    boolean restored() { return current.lastLogin == null && !current.turns.isEmpty(); }
+    boolean temporary() { return current.temporary; }
+
+    void toggleTemporary() {
+        if (current.turns.isEmpty() && pending == null) {
+            current.temporary = !current.temporary;
+            threadInfo = null;
+        }
+    }
+
+    private void remember() {
+        if (store == null || current.temporary || current.turns.isEmpty() || current.replayFrom != 0) return;
+        current.saved = new StudioChatArchive.Entry(current.startedAt, current.updatedAt, current.choice,
+                current.includeHistory, current.autoSearch, current.turns, current.sourcesByTurn);
+        save();
+    }
+
+    private void save() {
+        store.save(threads.stream().map(t -> t.saved).filter(Objects::nonNull).toList());
+    }
 
     private static Profile selected(ResearchSession s) {
         var id = s.advisor.selectedAccount().orElse(null);
@@ -200,10 +251,13 @@ final class StudioDialogue {
     boolean needsConsent(ResearchSession s) {
         if (!current.includeHistory || current.context.isEmpty()) return false;
         var selected = selected(s);
-        return selected != null && (!current.lastLogin.matches(selected) || current.knownSuffix < current.context.size());
+        return selected != null && (current.lastLogin == null || !current.lastLogin.matches(selected)
+                || current.knownSuffix < current.context.size());
     }
 
     void clear() {
+        if (store != null) store.close();
+        store = null;
         login = null;
         threads.clear();
         threadInfo = null;
@@ -252,7 +306,8 @@ final class StudioDialogue {
         cancel();
         threadInfo = null;
         int index = threads.indexOf(current);
-        threads.remove(index);
+        var removed = threads.remove(index);
+        if (store != null && removed.saved != null) save();
         if (threads.isEmpty()) create();
         else current = threads.get(Math.max(0, index - 1));
     }
@@ -260,7 +315,7 @@ final class StudioDialogue {
     List<ThreadInfo> threads() {
         if (threadInfo == null) {
             threadInfo = threads.reversed().stream().filter(Conversation::inHistory)
-                    .map(t -> new ThreadInfo(t.id, t.title, t.startedAt, t.updatedAt)).toList();
+                    .map(t -> new ThreadInfo(t.id, t.title, t.startedAt, t.updatedAt, t.temporary, t.turns.isEmpty())).toList();
         }
         return threadInfo;
     }
@@ -274,20 +329,24 @@ final class StudioDialogue {
     void toggleHistory() {
         current.includeHistory = !current.includeHistory;
         current.touch();
+        remember();
     }
 
     boolean autoSearch() { return current.autoSearch; }
     void toggleSearch() {
         current.autoSearch = !current.autoSearch;
         current.touch();
+        remember();
     }
 
     Advisor.Choice choice() { return current.choice; }
 
     void choice(Advisor.Choice choice) {
         // Resolving the initial default on first display is not an edit.
-        if (current.choice != null && !current.choice.equals(choice)) current.touch();
+        if (Objects.equals(choice, current.choice)) return;
+        if (current.choice != null) current.touch();
         current.choice = choice;
+        remember();
     }
 
     String draft() { return current.draft; }
@@ -348,6 +407,7 @@ final class StudioDialogue {
         current.append(new Turn(sent, answer), new Sources(List.copyOf(sources), searched));
         current.lastLogin = login;
         current.knownSuffix = included ? current.context.size() : Math.min(known + 1, current.context.size());
+        remember();
         return true;
     }
 

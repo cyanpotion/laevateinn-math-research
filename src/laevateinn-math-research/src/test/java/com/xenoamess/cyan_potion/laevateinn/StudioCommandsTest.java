@@ -197,7 +197,7 @@ final class StudioCommandsTest {
         assertTrue(state.get("shortcuts").isEmpty());
         assertTrue(state.path("chatAutoSearch").asBoolean());
         assertFalse(state.path("chatSearching").asBoolean(true));
-        assertEquals(List.of("chatAutoSearch", "chatContext", "chatHistory", "chatSearching", "chatSessions", "chatTurns"),
+        assertEquals(List.of("chatAutoSearch", "chatContext", "chatHistory", "chatSearching", "chatSessions", "chatTemporary", "chatTurns"),
                 state.properties().stream().map(java.util.Map.Entry::getKey)
                         .filter(key -> key.startsWith("chat")).sorted().toList());
         assertEquals(0, state.get("chatTurns").intValue());

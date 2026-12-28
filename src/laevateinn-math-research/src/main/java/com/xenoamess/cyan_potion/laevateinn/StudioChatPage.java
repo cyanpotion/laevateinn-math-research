@@ -70,9 +70,15 @@ final class StudioChatPage {
         g.setColor(GOLD);
         g.setFont(new Font("Serif", Font.ITALIC, 17));
         g.drawString("Dr. Lævateinn", 124, 102);
+        if (!chat.history) {
+            String mode = chat.dialogue.temporary() ? "临时对话" : "本机保存";
+            if (!chat.busy() && chat.dialogue.turns().isEmpty()) {
+                chip("chat_temporary", mode, 256, HEADER_BUTTON_Y, 106, 44, true, true);
+            } else c.text(mode, 309 - c.width(mode, 20) / 2, 74, 20, GOLD);
+        }
         if (!chat.busy()) {
-            chip("chat_history", chat.history ? "回到对话" : "历史对话", 446, HEADER_BUTTON_Y, 132, 44, true, false);
-            chip("chat_new", "＋ 新对话", 590, HEADER_BUTTON_Y, 131, 44, true, false);
+            chip("chat_history", chat.history ? "回到对话" : "历史对话", 488, HEADER_BUTTON_Y, 106, 44, true, false);
+            chip("chat_new", "＋ 新对话", 604, HEADER_BUTTON_Y, 119, 44, true, false);
         }
         chip("chat_close", "收起", 733, HEADER_BUTTON_Y, 93, 44, true, false);
     }
@@ -137,11 +143,17 @@ final class StudioChatPage {
             c.text(StudioChat.EXAMPLES.get(i), 202, y + 36, 20, INK);
             c.text("↗", 693, y + 35, 23, MUTE);
         }
+        String storage = chat.dialogue.temporary()
+                ? "临时对话和草稿只保留到退出游戏。点「临时对话」可改为本机保存。"
+                : "本机只保存已完成的问答，退出游戏后草稿会清除。点「本机保存」可改为临时对话。";
+        c.text(storage, 444 - c.width(storage, 17) / 2, 624, 17, WARM);
     }
 
     private void history() {
         c.title("历史对话", 80, 194, 29, INK);
-        c.text("对话仅在本次运行期间保留，不会写进你的论文。", 80, 842, 18, WARM);
+        String notice = chat.storageNotice();
+        c.text(notice.isEmpty() ? "本机只保存已完成的问答。临时对话和草稿只保留到退出游戏。" : notice,
+                80, 842, 18, WARM);
         var rows = chat.dialogue.threads();
         if (rows.isEmpty()) {
             emblem(350);
@@ -189,7 +201,9 @@ final class StudioChatPage {
             StudioPool.excerpt(g, item.title(), x, y + 23, 711 - x, 19, 1, INK, true);
             c.text("开始   " + CLOCK.format(item.startedAt()), x, y + 45, 15, MUTE);
             c.text("最近   " + CLOCK.format(item.updatedAt()), x + 244, y + 45, 15, MUTE);
-            if (selected) c.text("当前", 742, y + 33, 17, INK);
+            if (selected) c.text("当前", 756, y + 23, 17, INK);
+            String mode = item.temporary() ? "临时对话" : item.draftOnly() ? "草稿仅本次" : "本机保存";
+            c.text(mode, 790 - c.width(mode, 15), y + 45, 15, WARM);
         }
         if (rows.get(focus).id() != current) {
             c.text("选择一段对话即可继续。只有当前对话可以删除。", 80, 757, 19, MUTE);
@@ -232,9 +246,10 @@ final class StudioChatPage {
         boolean autoSearch = chat.dialogue.autoSearch();
         searchMode(autoSearch);
         boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.input.text().isBlank();
-        String note = "对话仅暂存，不附论文，不操作本机";
+        String note = "不会自动附上论文，模型不能操作本机";
         if (!chat.hint.isEmpty()) note = chat.hint;
         else if (chat.transcript.hasSelection()) note = "按 Ctrl+C 复制所选回复";
+        else if (hover.equals("chat_temporary")) note = "首轮问答完成后，这段对话的保存方式将固定";
         else if (!chat.busy() && hover.equals("chat_search")) {
             note = autoSearch ? "关闭搜索，仅影响本段对话" : "开启后按需搜索公开资料";
         }
@@ -268,8 +283,8 @@ final class StudioChatPage {
             c.text("发送 ↑", 726, 765, 20, enabled ? LIGHT : MUTE);
         }
         if (!chat.busy()) {
-            if (block.isEmpty()) chip("chat_login", "切换账号", 302, HEADER_BUTTON_Y, 132, 44, true, true);
-            else chip("chat_settings", "研究设置", 302, HEADER_BUTTON_Y, 132, 44, true, true);
+            if (block.isEmpty()) chip("chat_login", "切换账号", 372, HEADER_BUTTON_Y, 106, 44, true, true);
+            else chip("chat_settings", "研究设置", 372, HEADER_BUTTON_Y, 106, 44, true, true);
         }
         boolean viaPlan = block.isEmpty() || chat.busy();
         String route = !viaPlan ? "本机预览  ·  可编辑草稿，暂不能发送"
@@ -280,6 +295,13 @@ final class StudioChatPage {
             choice("chat_model", "模型", chat.modelLabel(s), 62, 279);
             choice("chat_effort", "推理", chat.effortLabel(s), 352, 191);
         } else c.lines(block, 75, 850, 464, 17, 1, WARM);
+        String notice = chat.storageNotice();
+        if (!notice.isEmpty()) {
+            int noticeWidth = c.width(notice, 16);
+            if (noticeWidth <= 268) c.text(notice, 823 - noticeWidth, 849, 16, WARM);
+            else StudioPool.excerpt(g, notice, 555, 837, 268, 16, 2, WARM, false);
+            return;
+        }
         String hint = chat.busy() ? "所选模型和推理强度用于下一条消息" : "Enter 发送   Shift+Enter 换行   Esc 收起";
         int size = 15;
         while (size > 12 && c.width(hint, size) > 268) size--;

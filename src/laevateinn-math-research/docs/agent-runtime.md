@@ -48,7 +48,9 @@
 
 [安装 Codex](getting-started.md)后可在「研究设置 → 检查 Codex」做本地探测。已选定 Codex 的请求若主程序摘要、版本或配置核验失败，就停下核对。不会调用系统 PATH 中的其他版本，也不会把该请求自动改发到另一个通道。
 
-**普通聊天的完整历史保留在本次游戏中。** [StudioDialogue](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDialogue.java)按对话隔离问答、草稿和可供追问的前文。若某条回复未通过安全检查，游戏保留原文供本机回看，后续追问只能参考它之后的完整问答。中断的半条回复不能充当完整问答。压缩前文可能额外消耗方案用量，不会删除或改写本机历史。
+**普通聊天默认在本机保存已完成问答。** 草稿、临时对话、未完成的回复、未通过安全检查的回复及本段随后的问答只留在内存。首次问答完成前可点「本机保存」切换为「临时对话」。聊天档案 `chat-history/conversations.bin` 是本机明文，和论文库分开。共享同一玩家档案的账号能够查看历史。重启只读档，不恢复旧登录授权或 Codex 线程。再次附带旧问答前先预览，取消仍保留草稿。参见[保存与重开验收](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioChatRestartTest.java)。
+
+ [StudioDialogue](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDialogue.java)按对话隔离问答、草稿和可供追问的前文。若某条回复未通过安全检查，游戏保留原文供本机回看，后续追问只能参考它之后的完整问答。中断的半条回复不能充当完整问答。压缩前文可能额外消耗方案用量，不会删除或改写本机历史。
 
 - **原版 Codex。** [聊天通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChatTransport.java)核对同一段对话、登录授权、模型、推理强度、搜索和网络设置。前文与上轮一致且原线程可用时，只把新问题交给同一线程，由原版按需压缩上下文。不满足条件时按本次获准的内容新开线程。「仅发本条」不会沿用含旧问答的线程。游戏不读取玩家个人 Codex 的对话历史。
 - **Responses 直连。** [ChatTurns](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ChatTurns.java)按角色和先后顺序组织消息。[ChatCompaction](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/ChatCompaction.java)按模型的上下文窗口和压缩阈值估算空间。需要时，用同一登录和模型分批整理获准的前文，尽量保留近期问答的原文。摘要请求不使用检索或本机工具。摘要未通过检查或无法缩短前文时停止，不用未经核验的摘要继续提问。

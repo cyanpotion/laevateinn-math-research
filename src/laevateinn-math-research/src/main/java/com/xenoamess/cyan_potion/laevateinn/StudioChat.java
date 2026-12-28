@@ -14,7 +14,7 @@ import java.util.function.Consumer;
 
 import static org.lwjgl.glfw.GLFW.*;
 
-/** One in-room conversation surface. No transcript, drafts or keystrokes are written to disk. */
+/** One in-room conversation surface. Drafts, keystrokes and streaming previews remain in memory. */
 final class StudioChat {
     static final List<String> EXAMPLES = List.of("一张三行四列的棋盘，有多少个长方形？", "陪我从一个小例子开始，练习怎么找反例。");
     final StudioChatTransport.Conversation conversation = new StudioChatTransport.Conversation();
@@ -31,6 +31,7 @@ final class StudioChat {
     private Object ticket;
     volatile StudioChatTransport.Approval approved;
     private long blink;
+    private String lastStorageNotice = "";
     private boolean stopped;
     boolean history, confirm, searching, caret = true;
     final StudioChatSources sources = new StudioChatSources();
@@ -118,10 +119,17 @@ final class StudioChat {
     void state(ObjectNode state) {
         state.put("chatTurns", dialogue.turns().size()).put("chatSessions", dialogue.threadCount())
                 .put("chatContext", dialogue.includeHistory() ? dialogue.context().size() : 0).put("chatHistory", history)
+                .put("chatTemporary", dialogue.temporary())
                 .put("chatAutoSearch", dialogue.autoSearch()).put("chatSearching", searching);
     }
 
+    String storageNotice() { return dialogue.storageNotice(); }
+
     boolean blink(boolean active) {
+        if (active && !lastStorageNotice.equals(storageNotice())) {
+            lastStorageNotice = storageNotice();
+            return true;
+        }
         if (!active || history || sources.open() || System.nanoTime() < blink) return false;
         blink = System.nanoTime() + 550_000_000L;
         caret = !caret;
@@ -270,6 +278,7 @@ final class StudioChat {
             case "chat_search" -> {
                 if (!busy() && !history) { dialogue.toggleSearch(); conversation.discard(); }
             }
+            case "chat_temporary" -> { if (!busy() && !history) dialogue.toggleTemporary(); }
             case "chat_send" -> send(s);
             case "chat_new" -> { dialogue.create(); reset(); }
             case "chat_delete" -> {
@@ -357,14 +366,15 @@ final class StudioChat {
             if (dialogue.needsConsent(s)) {
                 var history = dialogue.context();
                 int original = thread;
-                var preview = new StringBuilder("本次将把以下 ").append(history.size()).append(" 轮聊天和新消息发给新账号。")
+                var preview = new StringBuilder("本次将把以下 ").append(history.size()).append(dialogue.restored()
+                        ? " 轮聊天和新消息发给当前账号。" : " 轮聊天和新消息发给新账号。")
                         .append(approval.autoSearch() ? "本段允许按需搜索公开资料。" : "本段已关闭搜索。")
                         .append("\n如只想发新消息，请取消并关闭「带上前文」。\n");
                 for (var turn : history) {
                     preview.append("\n你\n").append(turn.question()).append("\n莱雯婷\n").append(turn.answer()).append('\n');
                 }
                 preview.append("\n本条消息\n").append(text);
-                s.approval.review("换号后续聊", "账号「" + account.alias() + "」  ·  " + model.slug() + "  ·  "
+                s.approval.review(dialogue.restored() ? "恢复后续聊" : "换号后续聊", "账号「" + account.alias() + "」  ·  " + model.slug() + "  ·  "
                         + model.effort() + "  ·  " + (approval.codex() ? "原版 Codex" : "Responses 直连")
                         + "  ·  可能消耗 ChatGPT 方案用量", preview.toString(), true, ignored -> {
                     try {

@@ -1,0 +1,115 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.StudioChatArchive.Entry;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
+import java.util.List;
+
+/** One writer per open profile. Only the newest pending immutable snapshot needs encoding. */
+final class StudioChatStore implements AutoCloseable {
+    private final Path profile;
+    private byte[] expected;
+    private volatile String notice = "";
+    private List<Entry> pending;
+    private boolean writing, readOnly;
+
+    StudioChatStore(Path profile) { this.profile = profile; }
+
+    List<Entry> load() {
+        try {
+            var existing = ProfileFiles.readChats(profile);
+            if (existing.isEmpty()) return List.of();
+            var entries = StudioChatArchive.decode(existing.get());
+            for (var entry : entries) {
+                for (var turn : entry.turns()) {
+                    if (!StudioDialogue.safe(turn.question()) || !StudioDialogue.safe(turn.answer())) {
+                        throw new IOException();
+                    }
+                }
+            }
+            expected = fingerprint(existing.get());
+            return entries;
+        } catch (IOException | RuntimeException invalid) {
+            notice = "历史读取失败，未覆盖本机记录";
+            readOnly = true;
+            return List.of();
+        }
+    }
+
+    String notice() { return notice; }
+
+    synchronized void save(List<Entry> entries) {
+        if (readOnly) return;
+        pending = entries;
+        if (writing) return;
+        writing = true;
+        notice = "正在保存本机对话";
+        Thread.ofVirtual().name("chat-archive").start(this::flush);
+    }
+
+    private void flush() {
+        boolean changed = false;
+        while (true) {
+            List<Entry> snapshot;
+            synchronized (this) {
+                snapshot = pending;
+                pending = null;
+            }
+            String result = "";
+            try {
+                byte[] bytes = StudioChatArchive.encode(snapshot);
+                byte[] stamp = fingerprint(bytes);
+                ProfileFiles.updateChats(profile, previous -> {
+                    // A second window must never resurrect a deleted conversation.
+                    if (!Arrays.equals(expected, previous.map(StudioChatStore::fingerprint).orElse(null))) {
+                        throw new StaleArchive();
+                    }
+                    return bytes;
+                });
+                expected = stamp;
+            } catch (StaleArchive conflict) {
+                changed = true;
+                result = "本机记录已变化，未保存，请重开核对";
+            } catch (IOException | RuntimeException failure) {
+                result = "本机对话保存失败，请检查档案";
+            }
+            synchronized (this) {
+                if (!changed && pending != null) continue;
+                pending = null;
+                readOnly = changed;
+                notice = result;
+                writing = false;
+                notifyAll();
+                return;
+            }
+        }
+    }
+
+    private static final class StaleArchive extends IOException { }
+
+    private static byte[] fingerprint(byte[] bytes) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(bytes);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    @Override public synchronized void close() {
+        boolean interrupted = false;
+        while (writing) {
+            try {
+                wait();
+            } catch (InterruptedException deferred) {
+                interrupted = true;
+            }
+        }
+        readOnly = true;
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+}

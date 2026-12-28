@@ -1,0 +1,159 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.StudioChatArchive.Entry;
+import com.xenoamess.cyan_potion.laevateinn.StudioDialogue.Sources;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Choice;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HexFormat;
+import java.util.List;
+
+import static com.xenoamess.cyan_potion.laevateinn.StudioChatArchive.decode;
+import static com.xenoamess.cyan_potion.laevateinn.StudioChatArchive.encode;
+import static java.nio.charset.StandardCharsets.US_ASCII;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StudioChatArchiveTest {
+    private static final String PREFIX = "chat-history-v1\t";
+    private static final int HEADER = PREFIX.length() + 65;
+    private static final String PRIVATE = "local-private-marker";
+    private static final String PAGE = "https://example.test/article";
+    private static final Instant START = Instant.parse("2026-03-05T05:30:01.123456789Z");
+    private static final Sources NONE = new Sources(List.of(), false);
+    private static final Sources FOUND = new Sources(List.of(PAGE), true);
+    private static final Turn TURN = new Turn("question", PRIVATE);
+
+    private static Entry entry(Choice choice, Turn turn, Sources sources) {
+        return new Entry(START, START.plusNanos(1), choice, true, false, List.of(turn), List.of(sources));
+    }
+
+    private static String header(byte[] bytes) throws Exception {
+        var hash = MessageDigest.getInstance("SHA-256");
+        hash.update(bytes, HEADER, bytes.length - HEADER);
+        return PREFIX + HexFormat.of().formatHex(hash.digest()) + "\n";
+    }
+
+    @Test void orderPreferencesAndSearchResultsAreLocalImmutableSnapshots() throws Exception {
+        var pages = new ArrayList<>(List.of(PAGE, "http://example.test/other"));
+        var turns = new ArrayList<>(List.of(TURN, TURN, TURN));
+        var sources = new ArrayList<>(List.of(new Sources(pages, true), NONE, new Sources(List.of(), true)));
+        var first = new Entry(START, START.plusSeconds(5), new Choice("gpt-6-astra", "medium"),
+                false, true, turns, sources);
+        turns.clear();
+        sources.clear();
+        pages.clear();
+        var entries = List.of(first, entry(null, TURN, FOUND), entry(new Choice("", "xhigh"), TURN, NONE));
+        byte[] bytes = encode(entries);
+        assertEquals(header(bytes), new String(bytes, 0, HEADER, US_ASCII));
+        var restored = decode(bytes);
+        assertEquals(entries, restored);
+        assertEquals(List.of(PAGE, "http://example.test/other"), restored.getFirst().sources().getFirst().pages());
+        assertEquals(List.of(true, false, true), restored.getFirst().sources().stream().map(Sources::searched).toList());
+        assertArrayEquals(bytes, encode(restored));
+        assertThrows(UnsupportedOperationException.class, restored::clear);
+        assertThrows(UnsupportedOperationException.class, restored.getFirst().turns()::clear);
+        assertThrows(UnsupportedOperationException.class, restored.getFirst().sources()::clear);
+        assertThrows(UnsupportedOperationException.class, restored.getFirst().sources().getFirst().pages()::clear);
+        assertFalse(restored.toString().contains(PRIVATE));
+        assertFalse(restored.toString().contains(PAGE));
+        assertTrue(decode(encode(List.of())).isEmpty());
+    }
+
+    @Test void longMessagesAndMoreThanAnUnsignedShortOfTurnsRoundTripVerbatim() throws Exception {
+        var text = "作者：本地样例\t📚\r\n∀ x, x = x\n".repeat(10_000);
+        var longEntry = entry(null, new Turn(text, text + PRIVATE), NONE);
+        int count = 65_537;
+        var many = new Entry(START, START, null, false, false,
+                Collections.nCopies(count, TURN), Collections.nCopies(count, NONE));
+        var entries = List.of(longEntry, many);
+        assertEquals(entries, decode(encode(entries)));
+    }
+
+    @Test void emptyConversationsIncompleteSourcesAndMalformedFieldsAreNotWritten() {
+        for (var invalid : List.of(
+                new Entry(START, START, null, true, true, List.of(), List.of()),
+                new Entry(START, START, null, true, true, List.of(TURN), List.of()),
+                new Entry(START, START, null, true, true, List.of(TURN), List.of(NONE, FOUND)),
+                new Entry(START, START.minusNanos(1), null, true, true, List.of(TURN), List.of(NONE)),
+                new Entry(Instant.MIN, START, null, true, true, List.of(TURN), List.of(NONE)),
+                new Entry(START, Instant.MAX, null, true, true, List.of(TURN), List.of(NONE)),
+                entry(new Choice("", "medium"), TURN, NONE),
+                entry(new Choice("bad\nmodel", "high"), TURN, NONE),
+                entry(new Choice("model", " "), TURN, NONE),
+                entry(new Choice(null, "medium"), TURN, NONE),
+                entry(null, new Turn("bad\uD800", PRIVATE), NONE),
+                entry(null, new Turn("question", PRIVATE + "\uDC00"), NONE),
+                entry(null, TURN, new Sources(List.of(PAGE), false)))) {
+            assertPrivate(assertThrows(IOException.class, () -> encode(List.of(invalid))));
+        }
+        for (var url : List.of("file:///paper", "http://127.0.0.1/paper", "https://example.test/login",
+                "https://example.test/a?token=" + PRIVATE, "https://user@example.test/paper",
+                "https://example.test/a?query=" + PRIVATE, PAGE + "#fragment")) {
+            var invalid = entry(null, TURN, new Sources(List.of(url), true));
+            assertPrivate(assertThrows(IOException.class, () -> encode(List.of(invalid))));
+        }
+    }
+
+    private static void assertPrivate(IOException error) {
+        assertNull(error.getCause());
+        assertFalse(error.toString().contains(PRIVATE));
+        assertFalse(error.toString().contains(PAGE));
+    }
+
+    private static void invalidBody(byte[] bytes) throws Exception {
+        // Recompute the checksum to exercise the parser independently of accidental damage.
+        System.arraycopy(header(bytes).getBytes(US_ASCII), 0, bytes, 0, HEADER);
+        assertPrivate(assertThrows(IOException.class, () -> decode(bytes)));
+    }
+
+    @Test void rejectsBadHeaderTruncationAndTrailingDataWithoutLoggingEitherMessage() throws Exception {
+        byte[] valid = encode(List.of(entry(null, TURN, FOUND)));
+        for (int i = 0; i < valid.length; i++) {
+            var changed = valid.clone();
+            changed[i] ^= 1;
+            assertPrivate(assertThrows(IOException.class, () -> decode(changed)));
+            var truncated = Arrays.copyOf(valid, i);
+            if (i < HEADER) assertPrivate(assertThrows(IOException.class, () -> decode(truncated)));
+            else invalidBody(truncated);
+        }
+        invalidBody(Arrays.copyOf(valid, valid.length + 1));
+    }
+
+    @Test void hostileCountsInvalidScalarsAndUnsafeLinksAreRejectedEvenWithTheRightChecksum() throws Exception {
+        byte[] valid = encode(List.of(entry(null, TURN, FOUND)));
+        int first = HEADER + Integer.BYTES;
+        int choice = first + 2 * (Long.BYTES + Integer.BYTES);
+        int turns = choice + 3;
+        int question = turns + Integer.BYTES;
+        int answer = question + Integer.BYTES + TURN.question().length();
+        int searched = answer + Integer.BYTES + TURN.answer().length();
+        int pages = searched + 1;
+        int page = pages + Integer.BYTES;
+        for (int i : List.of(HEADER, turns, question, answer, pages, page)) {
+            for (int length : List.of(-1, Integer.MAX_VALUE)) {
+                invalidBody(ByteBuffer.wrap(valid.clone()).putInt(i, length).array());
+            }
+        }
+        for (int i : List.of(choice, choice + 1, choice + 2, searched)) {
+            invalidBody(ByteBuffer.wrap(valid.clone()).put(i, (byte) 2).array());
+        }
+        invalidBody(ByteBuffer.wrap(valid.clone()).putInt(first + Long.BYTES, 1_000_000_000).array());
+        invalidBody(ByteBuffer.wrap(valid.clone()).putLong(first, Long.MAX_VALUE).array());
+        invalidBody(ByteBuffer.wrap(valid.clone()).put(searched, (byte) 0).array());
+        invalidBody(ByteBuffer.wrap(valid.clone()).put(page + Integer.BYTES, (byte) 'x').array());
+        for (int i : List.of(question, answer)) {
+            invalidBody(ByteBuffer.wrap(valid.clone()).put(i + Integer.BYTES, (byte) 0xff).array());
+            byte[] empty = valid.clone();
+            Arrays.fill(empty, i + Integer.BYTES, i + Integer.BYTES + ByteBuffer.wrap(empty).getInt(i), (byte) ' ');
+            invalidBody(empty);
+        }
+    }
+}

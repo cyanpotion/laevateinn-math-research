@@ -33,7 +33,7 @@ final class StudioApprovalPanel {
         this.title = title;
         this.payload = payload;
         this.rebind = rebind;
-        continueChat = rebind && heading.equals("换号后续聊");
+        continueChat = rebind && (heading.equals("换号后续聊") || heading.equals("恢复后续聊"));
     }
 
     void turn(int delta) {

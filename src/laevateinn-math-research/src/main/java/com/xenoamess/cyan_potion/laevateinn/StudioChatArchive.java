@@ -1,0 +1,185 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.StudioDialogue.Sources;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Choice;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.regex.Pattern;
+
+import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Local completed conversations in creation order. Login, consent and draft state have no wire fields. */
+final class StudioChatArchive {
+    private static final String PREFIX = "chat-history-v1\t";
+    private static final int HEADER = PREFIX.length() + 64 + 1;
+    private static final String INVALID = "聊天历史格式或内容不完整，请核对本地记录。";
+    private static final Pattern NAME = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._:/-]*");
+    // Instant has a wider range than the local dates rendered by the history picker.
+    private static final Instant EARLIEST = LocalDateTime.MIN.toInstant(ZoneOffset.MIN);
+    private static final Instant LATEST = LocalDateTime.MAX.toInstant(ZoneOffset.MAX);
+
+    private StudioChatArchive() { }
+
+    record Entry(Instant startedAt, Instant updatedAt, Choice choice, boolean includeHistory, boolean autoSearch,
+                 List<Turn> turns, List<Sources> sources) {
+        Entry {
+            turns = List.copyOf(turns);
+            sources = sources.stream().map(s -> new Sources(List.copyOf(s.pages()), s.searched())).toList();
+        }
+
+        @Override public String toString() { return "Entry[private chat]"; }
+    }
+
+    static byte[] encode(List<Entry> entries) throws IOException {
+        try {
+            var bytes = new ByteArrayOutputStream();
+            bytes.writeBytes(new byte[HEADER]);
+            try (var out = new DataOutputStream(bytes)) {
+                out.writeInt(entries.size());
+                for (Entry entry : entries) {
+                    validate(entry);
+                    instant(out, entry.startedAt());
+                    instant(out, entry.updatedAt());
+                    out.writeBoolean(entry.choice() != null);
+                    if (entry.choice() != null) {
+                        text(out, entry.choice().slug());
+                        text(out, entry.choice().effort());
+                    }
+                    out.writeBoolean(entry.includeHistory());
+                    out.writeBoolean(entry.autoSearch());
+                    out.writeInt(entry.turns().size());
+                    // Each source list travels with its own pair, even for repeated questions.
+                    for (int i = 0; i < entry.turns().size(); i++) {
+                        Turn turn = entry.turns().get(i);
+                        text(out, turn.question());
+                        text(out, turn.answer());
+                        Sources sources = entry.sources().get(i);
+                        out.writeBoolean(sources.searched());
+                        out.writeInt(sources.pages().size());
+                        for (String page : sources.pages()) text(out, page);
+                    }
+                }
+            }
+            byte[] result = bytes.toByteArray();
+            System.arraycopy(header(result), 0, result, 0, HEADER);
+            return result;
+        } catch (IOException | RuntimeException invalid) {
+            // Parser and encoder diagnostics must never include a message, model name or address.
+            throw new IOException(INVALID);
+        }
+    }
+
+    static List<Entry> decode(byte[] bytes) throws IOException {
+        try {
+            if (bytes.length < HEADER || !Arrays.equals(bytes, 0, HEADER, header(bytes), 0, HEADER)) {
+                throw new IOException(INVALID);
+            }
+            var in = ByteBuffer.wrap(bytes, HEADER, bytes.length - HEADER);
+            var entries = new ArrayList<Entry>();
+            for (int n = length(in); n > 0; n--) {
+                Instant started = instant(in);
+                Instant updated = instant(in);
+                Choice choice = flag(in) ? new Choice(text(in), text(in)) : null;
+                boolean history = flag(in);
+                boolean search = flag(in);
+                var turns = new ArrayList<Turn>();
+                var sources = new ArrayList<Sources>();
+                for (int t = length(in); t > 0; t--) {
+                    turns.add(new Turn(text(in), text(in)));
+                    boolean searched = flag(in);
+                    var pages = new ArrayList<String>();
+                    for (int p = length(in); p > 0; p--) pages.add(text(in));
+                    sources.add(new Sources(pages, searched));
+                }
+                var entry = new Entry(started, updated, choice, history, search, turns, sources);
+                validate(entry);
+                entries.add(entry);
+            }
+            if (in.hasRemaining()) throw new IOException(INVALID);
+            return List.copyOf(entries);
+        } catch (IOException | RuntimeException invalid) {
+            throw new IOException(INVALID);
+        }
+    }
+
+    private static void validate(Entry entry) throws IOException {
+        if (entry.startedAt().isBefore(EARLIEST) || entry.updatedAt().isAfter(LATEST)
+                || entry.updatedAt().isBefore(entry.startedAt()) || entry.turns().isEmpty()
+                || entry.turns().size() != entry.sources().size()) throw new IOException(INVALID);
+        var choice = entry.choice();
+        if (choice != null && !choice.equals(new Choice("", "xhigh"))
+                && (!NAME.matcher(choice.slug()).matches() || !NAME.matcher(choice.effort()).matches())) {
+            throw new IOException(INVALID);
+        }
+        for (Sources sources : entry.sources()) {
+            if (!sources.searched() && !sources.pages().isEmpty()) throw new IOException(INVALID);
+            for (String page : sources.pages()) {
+                if (ResponsesClient.publicPage(page).filter(page::equals).isEmpty()) throw new IOException(INVALID);
+            }
+        }
+    }
+
+    private static void instant(DataOutputStream out, Instant instant) throws IOException {
+        out.writeLong(instant.getEpochSecond());
+        out.writeInt(instant.getNano());
+    }
+
+    private static Instant instant(ByteBuffer in) throws IOException {
+        long seconds = in.getLong();
+        int nanos = in.getInt();
+        if (nanos < 0 || nanos >= 1_000_000_000) throw new IOException(INVALID);
+        return Instant.ofEpochSecond(seconds, nanos);
+    }
+
+    private static boolean flag(ByteBuffer in) throws IOException {
+        int value = in.get();
+        if (value != 0 && value != 1) throw new IOException(INVALID);
+        return value == 1;
+    }
+
+    // Every item consumes at least a byte. Never use an untrusted count to preallocate a collection.
+    private static int length(ByteBuffer in) throws IOException {
+        int size = in.getInt();
+        if (size < 0 || size > in.remaining()) throw new IOException(INVALID);
+        return size;
+    }
+
+    private static void text(DataOutputStream out, String text) throws IOException {
+        var encoded = UTF_8.newEncoder().encode(CharBuffer.wrap(text));
+        out.writeInt(encoded.remaining());
+        out.write(encoded.array(), encoded.arrayOffset() + encoded.position(), encoded.remaining());
+    }
+
+    private static String text(ByteBuffer in) throws IOException {
+        int size = length(in);
+        var encoded = in.slice(in.position(), size);
+        in.position(in.position() + size);
+        return UTF_8.newDecoder().decode(encoded).toString();
+    }
+
+    private static byte[] header(byte[] bytes) {
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            digest.update(bytes, HEADER, bytes.length - HEADER);
+            return (PREFIX + HexFormat.of().formatHex(digest.digest()) + "\n").getBytes(US_ASCII);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+}

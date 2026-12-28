@@ -322,6 +322,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     ResearchSession(Path home, Path profile, boolean nativeMode, Advisor supplied) throws IOException {
         this.home = home.toAbsolutePath().normalize();
         this.profile = Files.createDirectories(profile).toAbsolutePath().normalize();
+        chat.dialogue.attach(this.profile);
         this.nativeMode = nativeMode;
         codex = new CodexRuntime(this.home);
         execution = new StudioExecution(this.profile);
@@ -1378,7 +1379,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         if (chatOpen()) {
-            if (!local && advisor.signedIn()) throw new IllegalStateException();
+            if (!local && (advisor.signedIn() || id.equals("chat_temporary"))) throw new IllegalStateException();
             if (id.equals("chat_login") || id.equals("chat_settings")) {
                 chat.deselect();
                 navigate(id.equals("chat_login") ? Screen.ACCOUNTS : Screen.SETTINGS);
