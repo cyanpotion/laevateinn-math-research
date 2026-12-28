@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk.Row;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -45,6 +46,32 @@ final class ProofBatchTest {
         assertEquals("exact Example.first n", all.at("/1/proof").textValue());
         row(all, 2).put("proof", "changed");
         assertEquals("exact Example.second n", next.at("/1/proof").textValue());
+    }
+
+    private static Row claim(String name) {
+        return new Row("C1", List.of(1), "Claim", "None", "Proof", name);
+    }
+
+    @Test void numberedReferencesAreAbsoluteAndScopedToPriorQualifiedTargets() throws IOException {
+        var items = List.of(claim(A), claim(B), claim(C));
+        assertEquals("rw [← Example.first n, Example.second]\nexact Example.second (Example.first n)",
+                ProofBatch.resolve("rw [← #1 n, #2]\nexact #2 (#1 n)", items, 2));
+        assertEquals("simp [Example.first, Example.second]",
+                ProofBatch.resolve("simp [#1, #2]", items, 2));
+        assertEquals("apply Example.first", ProofBatch.resolve("apply #1", items, 1));
+        assertEquals("exact h", ProofBatch.resolve("exact h", items, 0));
+        var combined = rows(B, C);
+        row(combined, 0).put("proof", ProofBatch.resolve("exact #1 n", items, 1));
+        row(combined, 1).put("proof", ProofBatch.resolve("exact #2 n", items, 2));
+        assertEquals("exact Example.second n", ProofBatch.append(TARGETS, rows(A), combined).at("/2/proof").textValue());
+        for (String bad : List.of("#", "#0", "#01", "#2", "#3", "#999", "#1000", "#-1", "#1foo",
+                "##1", "#1.lemma", "A.#1", "x#1", "#1#1", "(#3)", "Example.first#1", "#1 #01")) {
+            assertThrows(IOException.class, () -> ProofBatch.resolve("exact " + bad, items, 1));
+        }
+        for (String bad : List.of("Single", "local", "lower.name"))
+            assertThrows(IOException.class, () -> ProofBatch.resolve("exact #1", List.of(claim(bad)), 1));
+        assertThrows(IOException.class, () -> ProofBatch.resolve("exact #1" + " ".repeat(8184), items, 1));
+        assertThrows(IOException.class, () -> ProofBatch.resolve("exact #1" + " ".repeat(8185), items, 1));
     }
 
     @Test void requiresAnOrderedPrefixAndTheNextContiguousSlice() {

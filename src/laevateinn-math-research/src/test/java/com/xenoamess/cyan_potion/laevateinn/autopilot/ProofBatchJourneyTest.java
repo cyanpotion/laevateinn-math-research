@@ -140,6 +140,7 @@ final class ProofBatchJourneyTest {
             assertEquals(rows, ClaimDesk.pendingCandidates(reopened, id, 1, profile));
             String material = stage.context(context);
             assertTrue(material.contains("另拟名称"));
+            assertTrue(stage.format(false).contains("exact #1 n"));
             assertFalse(material.contains("Enum.example") || material.contains("DraftClaim"));
             var position = POSITION.matcher(material);
             assertTrue(position.find());
@@ -148,13 +149,15 @@ final class ProofBatchJourneyTest {
             data.putArray("claims");
             data.putObject("proofBatch").put("key", position.group(1)).put("start", index)
                     .putArray("items").addObject().put("statement", "(n : Nat) : n = n")
-                    .put("proof", index == 1 ? "rfl" : "exact DraftClaim.c1_2 n");
+                    .put("proof", index == 1 ? "rfl" : "exact #1 n");
             var result = stage.apply(context, new Stage.Answer(data, "reply", false), null);
             assertEquals(index == 2, result.requiresPlayer(), result.gaps().toString());
             assertTrue(result.receipts().isEmpty());
             assertTrue(ClaimDesk.reviewed(reopened, id, 1, profile).isEmpty());
             assertEquals(index == 2, reopened.store().readEvidence(id, CANDIDATE).isPresent());
         }
+        byte[] candidate = book.store().readCommittedEvidence(id, CANDIDATE, 2 << 20).orElseThrow();
+        assertEquals("exact DraftClaim.c1_2 n", JSON.readTree(candidate).at("/declarations/1/proof").textValue());
         var form = ClaimDesk.template(open(), id, 1, GAME, profile);
         assertTrue(form.contains("启用候选=否") && form.contains("全文核定=否"));
         assertEquals(List.of("DraftClaim.c1_2", "DraftClaim.c1"), form.lines().filter(line -> line.startsWith("V1C"))
@@ -189,17 +192,19 @@ final class ProofBatchJourneyTest {
         assertTrue(saved.gaps().getFirst().contains("暂存 1 项"));
         var original = ProofBatchStore.load(context, policy, rows).prefix();
         assertEquals(1, original.size());
-        for (int fault = 0; fault < 6; fault++) {
+        for (int fault = 0; fault < 7; fault++) {
             switch (fault) {
                 case 0 -> { } // Replay the same segment.
                 case 1 -> part.put("start", 3);
                 case 2 -> part.put("start", 2).put("key", "unrelated");
                 case 3 -> { part.put("key", position.group(1)); item.put("target", "Example.b"); }
                 case 4 -> { item.remove("target"); item.put("proof", "private-tactic"); }
-                case 5 -> { item.put("proof", "rfl"); data.putArray("declarations"); }
+                case 5 -> item.put("proof", "exact #2");
+                case 6 -> { item.put("proof", "rfl"); data.putArray("declarations"); }
             }
             var rejected = stage.apply(context, answer, null);
             assertFalse(rejected.gaps().isEmpty());
+            if (fault == 5) assertTrue(ProofStage.batchHint(rejected.gaps().getFirst()).contains("#1"));
             assertFalse(rejected.gaps().toString().contains("private-tactic"));
             assertTrue(rejected.receipts().isEmpty());
             assertEquals(original, ProofBatchStore.load(context, policy, rows).prefix());

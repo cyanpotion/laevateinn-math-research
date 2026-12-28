@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Validate a contiguous prefix of the inventory without changing either input. */
@@ -40,6 +41,27 @@ final class ProofBatch {
         }
         ProofDraft.validateTargets(result.stream().map(Row::target).toList());
         return List.copyOf(result);
+    }
+
+    private static final Pattern REFERENCE = Pattern.compile("(?<=[ (\\[,←])#([1-9][0-9]{0,2})(?=[ ,)\\]\\r\\n]|$)");
+
+    // Resolve only whole tokens in an incoming tactic. Persist ordinary Lean, never a relative reference.
+    static String resolve(String proof, List<Row> rows, int position) throws IOException {
+        if (proof.indexOf('#') < 0) return proof;
+        if (proof.length() > 8192) throw new IOException();
+        var matcher = REFERENCE.matcher(proof);
+        var result = new StringBuilder();
+        while (matcher.find()) {
+            int index = Integer.parseInt(matcher.group(1)) - 1;
+            if (index >= position || index >= rows.size()) throw new IOException();
+            String name = rows.get(index).target();
+            if (name.indexOf('.') <= 0 || !Character.isUpperCase(name.charAt(0))) throw new IOException();
+            matcher.appendReplacement(result, Matcher.quoteReplacement(name));
+            if (result.length() > 8192) throw new IOException();
+        }
+        matcher.appendTail(result);
+        if (result.indexOf("#") >= 0 || result.length() > 8192) throw new IOException();
+        return result.toString();
     }
 
     static ArrayNode append(List<String> targets, ArrayNode prior, JsonNode next) throws IOException {

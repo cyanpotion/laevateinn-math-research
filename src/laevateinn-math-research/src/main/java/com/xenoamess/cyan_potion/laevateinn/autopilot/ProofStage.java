@@ -31,6 +31,7 @@ public final class ProofStage implements Stage {
     private static final String RULES_CHANGED = "第 4 步规范已变更，请重新冻结并核对。";
     private static final String FORMAT = "请只提交 claims 清单和可选的 declarations 声明草案，不接受模型提供的核验结果。";
     private static final String BATCH_FORMAT = "分批提交时 claims 为空数组，只另填 proofBatch 的 key、start 和连续非空的 items。每项只写 statement 和 proof。";
+    private static final String BATCH_REFERENCE = "分批证明引用有误。请用 #1 这样的清单序号引用有合规全名的前项，不可引用本项或后项。";
     private static final String BATCH_CHANGED = "清单或分批进度有变化，请按本轮清单码和起点继续，或重交完整清单和全部证明。";
     private static final String BATCH_BLOCKED = "本机分批草稿无法安全读写。请检查档案或改交完整清单和全部证明。";
     private static final String BATCH_INCOMPLETE = "末段未保存。请复核全文，从本轮起点重交末段。如需改前段，请重交完整清单和全部证明。";
@@ -47,7 +48,7 @@ public final class ProofStage implements Stage {
     private static final String FIELDS = "清单含非法栏位，请核对正文、前提和目标。";
     private static final String APPROVED = "本版已核定，请仅复核清单，不再提交证明草案。";
     private static final String UNFINISHED = "尚未明确完成全文形式化。请补齐漏项和证明并逐项核对，确实完成后再按指定原句报告。";
-    private static final List<String> CONTINUE = List.of(FORMAT, BATCH_FORMAT, BATCH_CHANGED,
+    private static final List<String> CONTINUE = List.of(FORMAT, BATCH_FORMAT, BATCH_REFERENCE, BATCH_CHANGED,
             BATCH_INCOMPLETE, EMPTY, MISSING, COUNT, INVALID, FIELDS, APPROVED, UNFINISHED);
     private static final Pattern BATCH_PROGRESS = Pattern.compile(
             "已暂存 ([1-9][0-9]{0,2}) 项声明，共 ([1-9][0-9]{0,2}|1000) 项。尚未验证，下轮从第 ([1-9][0-9]{0,2}|1000) 项继续。");
@@ -95,6 +96,8 @@ public final class ProofStage implements Stage {
                 分批时 data 仅按此结构填写，key 和 start 照抄本轮清单码和起点，items 从该序号连续给出一项或多项。
                 {"claims":[],"proofBatch":{"key":"清单码","start":1,"items":[{"statement":"(n : Nat) : n = n","proof":"rfl"}]}}
                 每项仅填 statement 和 proof。目标名由本机按顺序补入。不得跳过难项，不得虚构前段内容。
+                仅在分批的 proof 中，可用 #1 指代清单第 1 项，如 exact #1 n、rw [← #1 n]。
+                只可引用已有完整限定名的前项，编号按整份清单计算。不可猜测声明名或前项的命题。
                 中间段标 INCOMPLETE，在 gaps 说明未完成项。末段也须复核全文，尚有疑点时不要宣称完成。
                 要替换前段或清单时，重交完整 claims 和全部 declarations。无法忠实表述时说明具体障碍。
                 玩家核定并在本机重放后才判定覆盖。不能宣称已执行官方核验。
@@ -185,7 +188,8 @@ public final class ProofStage implements Stage {
     /** Display only bounded progress and recognized local diagnostics from the current attempt. */
     public static String batchHint(String gap) {
         if (gap == null) return "";
-        if (BATCH_INCOMPLETE.equals(gap) || BATCH_BLOCKED.equals(gap) || BATCH_CHANGED.equals(gap)) return gap;
+        if (BATCH_INCOMPLETE.equals(gap) || BATCH_BLOCKED.equals(gap)
+                || BATCH_CHANGED.equals(gap) || BATCH_REFERENCE.equals(gap)) return gap;
         var progress = BATCH_PROGRESS.matcher(gap);
         if (!progress.matches()) return "";
         int saved = Integer.parseInt(progress.group(1));
@@ -265,9 +269,14 @@ public final class ProofStage implements Stage {
         for (var item : part.get("items")) {
             if (!item.isObject() || item.size() != 2 || !item.path("statement").isTextual()
                     || !item.path("proof").isTextual()) return Evidence.missing(c, BATCH_FORMAT);
-            var target = batch.rows.get(batch.prefix.size() + items.size()).target();
-            items.addObject().put("target", target).put("statement", item.get("statement").textValue())
-                    .put("proof", item.get("proof").textValue());
+            int position = batch.prefix.size() + items.size();
+            try {
+                String proof = ProofBatch.resolve(item.get("proof").textValue(), batch.rows, position);
+                items.addObject().put("target", batch.rows.get(position).target())
+                        .put("statement", item.get("statement").textValue()).put("proof", proof);
+            } catch (IOException badReference) {
+                return Evidence.missing(c, BATCH_REFERENCE);
+            }
         }
         ArrayNode merged;
         try {
