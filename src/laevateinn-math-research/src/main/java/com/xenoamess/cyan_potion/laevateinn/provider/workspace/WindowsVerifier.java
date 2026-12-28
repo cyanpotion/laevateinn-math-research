@@ -20,6 +20,7 @@ public final class WindowsVerifier {
     private static final String ERROR = "无法安全完成本次 Windows 隔离核验。";
     private static final int MODULE_LIMIT = 256 << 20;
     private static final int EXPORT_LIMIT = 128 << 20;
+    private static final Set<String> COMPARISON = Set.of("Challenge.ndjson", "Solution.ndjson", "comparator.json");
 
     private WindowsVerifier() {}
 
@@ -38,16 +39,15 @@ public final class WindowsVerifier {
                 && timeoutMillis > 0 && maxOutputBytes >= 0);
         try {
             var command = List.copyOf(argv);
-            var inputs = Map.copyOf(files);
-            var hashes = fingerprints(command, inputs, artifact);
+            var inputs = prepare(command, Map.copyOf(files), artifact);
             Path parent = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
             try (var process = WindowsResearchProcess.create(parent)) {
                 Path work = process.workspace();
                 Object key = RecoveryFiles.fileKey(work);
                 LeanWorkspaceKit.installVerifier(work, toolchain);
                 require(key.equals(RecoveryFiles.fileKey(work)));
-                stage(work, inputs, hashes);
-                var result = command.getFirst().equals("leanexport.exe")
+                stage(work, inputs);
+                var result = inputs.exporter()
                         ? process.runExporter(command, timeoutMillis, maxOutputBytes)
                         : process.runVerifier(command, timeoutMillis, maxOutputBytes);
                 // The job and all descendants have stopped. Transfer only the requested ordinary file.
@@ -68,33 +68,57 @@ public final class WindowsVerifier {
         }
     }
 
-    // WindowsResearchProcess checks the full command line. Bind each step to just its own input files here.
-    static Map<String, byte[]> fingerprints(List<String> command, Map<String, byte[]> files, String artifact)
-            throws IOException {
-        var names = inputs(command, artifact);
-        require(names.equals(files.keySet()));
+    record Inputs(Map<String, byte[]> files, Map<String, byte[]> hashes, boolean exporter) {
+        @Override public String toString() { return "Windows verifier inputs"; }
+    }
+
+    // WindowsResearchProcess checks the full command line. Keep all scripts fixed and separate from paper data.
+    static Inputs prepare(List<String> command, Map<String, byte[]> files, String artifact) throws IOException {
+        require(command.size() >= 2);
+        var stage = new HashMap<>(files);
+        String module = exportModule(command);
+        if (command.equals(WindowsLakeComparator.command())) {
+            require(artifact.isEmpty() && stage.keySet().equals(COMPARISON));
+            var generated = WindowsLakeComparator.files(stage.remove("comparator.json").clone());
+            require(generated.keySet().equals(Set.of("Driver.lean", "Theorems.txt", "Axioms.txt")));
+            stage.putAll(generated);
+        } else if (!module.isEmpty()) {
+            require(artifact.isEmpty() && stage.keySet().equals(Set.of(module + ".olean", "Symbols.txt")));
+            var generated = WindowsLeanExporter.files(module, stage.remove("Symbols.txt").clone());
+            require(generated.keySet().equals(Set.of("Export" + module + ".lean", "Symbols.txt")));
+            stage.putAll(generated);
+        } else {
+            require(inputs(command, artifact).equals(stage.keySet()));
+        }
         var hashes = new HashMap<String, byte[]>();
         var digest = sha256();
-        for (String name : names) {
-            byte[] bytes = files.get(name);
-            require(bytes != null && bytes.length > 0);
+        for (var entry : stage.entrySet()) {
+            String name = entry.getKey();
+            byte[] bytes = entry.getValue();
+            require(bytes != null && (bytes.length > 0 || name.equals("Axioms.txt")));
             if (name.endsWith(".olean")) require(bytes.length <= MODULE_LIMIT);
             if (name.endsWith(".ndjson")) require(bytes.length <= EXPORT_LIMIT);
             hashes.put(name, digest.digest(bytes));
         }
-        return hashes;
+        boolean exporter = !module.isEmpty() || command.getFirst().equals("leanexport.exe");
+        return new Inputs(Map.copyOf(stage), Map.copyOf(hashes), exporter);
+    }
+
+    private static String exportModule(List<String> command) {
+        for (String module : List.of("Challenge", "Solution"))
+            if (command.equals(WindowsLeanExporter.command(module))) return module;
+        return "";
     }
 
     // The arrays may be large. Hash the exact chunks written and reject changes since entry before launch.
-    private static void stage(Path work, Map<String, byte[]> inputs, Map<String, byte[]> hashes)
-            throws IOException, InterruptedException {
-        if (inputs.isEmpty()) return;
-        long size = inputs.values().stream().mapToLong(bytes -> bytes.length).sum();
+    private static void stage(Path work, Inputs inputs) throws IOException, InterruptedException {
+        if (inputs.files().isEmpty()) return;
+        long size = inputs.files().values().stream().mapToLong(bytes -> bytes.length).sum();
         require(Files.getFileStore(work).getUsableSpace() >= size);
         var buffer = new byte[64 * 1024];
         var digest = sha256();
-        for (var entry : hashes.entrySet()) {
-            byte[] bytes = inputs.get(entry.getKey());
+        for (var entry : inputs.hashes().entrySet()) {
+            byte[] bytes = inputs.files().get(entry.getKey());
             try (var out = Files.newOutputStream(work.resolve(entry.getKey()), CREATE_NEW, NOFOLLOW_LINKS)) {
                 for (int position = 0; position < bytes.length;) {
                     if (Thread.interrupted()) throw new InterruptedException();
@@ -118,7 +142,6 @@ public final class WindowsVerifier {
     }
 
     private static Set<String> inputs(List<String> command, String artifact) throws IOException {
-        require(command.size() >= 2);
         String program = command.getFirst();
         String argument = command.get(1);
         if (program.equals("lean.exe") && argument.equals("-o")) {
@@ -140,7 +163,7 @@ public final class WindowsVerifier {
         if (program.equals("leanchecker.exe") && argument.equals("--silent"))
             return Set.of("Solution.ndjson");
         if (program.equals("lake.exe") && argument.equals("comparator"))
-            return Set.of("Challenge.ndjson", "Solution.ndjson", "comparator.json");
+            return COMPARISON;
         throw new IOException(ERROR);
     }
 

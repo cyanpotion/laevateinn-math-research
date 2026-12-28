@@ -44,6 +44,7 @@ final class WindowsResearchProcess implements AutoCloseable {
             List.of("lean.exe", "-o", "Challenge.olean", "Challenge.lean"),
             List.of("lean.exe", "-o", "Solution.olean", "Solution.lean"),
             List.of("leanchecker.exe", "--silent", "--from-export", "Solution.ndjson"),
+            List.of("lean.exe", "--plugin=tools/bin/libLake_shared.dll=initialize_Lake", "--run", "Driver.lean"),
             List.of("lake.exe", "comparator", "--json", "--challenge-from-export", "Challenge.ndjson",
                     "--solution-from-export", "Solution.ndjson", "--inadvisably-no-sandbox"));
     private enum Use { SHELL, VERIFIER }
@@ -166,13 +167,15 @@ final class WindowsResearchProcess implements AutoCloseable {
         } catch (NullPointerException invalid) {
             throw new IOException(ERROR);
         }
-        if (export) {
+        boolean driver = argv.equals(WindowsLeanExporter.command("Challenge"))
+                || argv.equals(WindowsLeanExporter.command("Solution"));
+        if (export && !driver) {
             if (argv.size() < 4 || !argv.getFirst().equals("leanexport.exe")
                     || !Set.of("Challenge", "Solution").contains(argv.get(1)) || !argv.get(2).equals("--"))
                 throw new IOException(ERROR);
             for (String symbol : argv.subList(3, argv.size()))
                 if (symbol.length() > 240 || !SYMBOL.matcher(symbol).matches()) throw new IOException(ERROR);
-        } else if (!VERIFIER.contains(argv)) throw new IOException(ERROR);
+        } else if (!export && !VERIFIER.contains(argv)) throw new IOException(ERROR);
         var executable = workspace.resolve("tools/bin").resolve(argv.getFirst());
         // All following arguments are exact literals or dotted identifiers. No shell or PATH lookup.
         // CreateProcessW limits the complete UTF-16 line, including terminator, to 32767 code units.

@@ -12,10 +12,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.IntStream;
 
-import static com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsVerifier.fingerprints;
+import static com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsVerifier.prepare;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -25,6 +28,79 @@ class WindowsVerifierTest {
             "--challenge-from-export", "Challenge.ndjson", "--solution-from-export", "Solution.ndjson",
             "--inadvisably-no-sandbox");
     private static final List<String> VERSION = List.of("lean.exe", "--version");
+
+    private static Map<String, byte[]> fingerprints(List<String> command, Map<String, byte[]> files, String artifact)
+            throws IOException {
+        return prepare(command, files, artifact).hashes();
+    }
+
+    @Test void comparatorOnlyReceivesExportsAndFixedInputsRebuiltFromConfiguration() throws Exception {
+        var config = """
+                {"challenge_module":"Challenge","solution_module":"Solution","theorem_names":["trial"],
+                 "definition_names":[],"permitted_axioms":[]}
+                """.getBytes(UTF_8);
+        var command = WindowsLakeComparator.command();
+        var files = Map.of("Challenge.ndjson", new byte[]{1}, "Solution.ndjson", new byte[]{2},
+                "comparator.json", config);
+        var prepared = prepare(command, files, "");
+        assertFalse(prepared.exporter());
+        assertEquals(Set.of("Driver.lean", "Theorems.txt", "Axioms.txt", "Solution.ndjson", "Challenge.ndjson"),
+                prepared.files().keySet());
+        assertEquals(prepared.files().keySet(), prepared.hashes().keySet());
+        var generated = WindowsLakeComparator.files(config);
+        generated.forEach((name, bytes) -> assertArrayEquals(bytes, prepared.files().get(name)));
+        assertEquals(0, prepared.files().get("Axioms.txt").length);
+        assertThrows(IOException.class, () -> prepare(command, files, "Solution.olean"));
+        for (String name : List.of("Driver.lean", "Theorems.txt", "Axioms.txt", "Symbols.txt", "Solution.lean")) {
+            var extra = new HashMap<>(files);
+            extra.put(name, new byte[]{1});
+            assertThrows(IOException.class, () -> prepare(command, extra, ""));
+        }
+        var invalid = new HashMap<>(files);
+        invalid.put("comparator.json", "{}".getBytes(UTF_8));
+        assertThrows(IOException.class, () -> prepare(command, invalid, ""));
+    }
+
+    @Test void exporterOnlyReceivesItsOwnModuleAndRegeneratedInputs() throws Exception {
+        for (String module : List.of("Challenge", "Solution")) {
+            var command = WindowsLeanExporter.command(module);
+            var symbols = "Example.identity\n".getBytes(UTF_8);
+            var files = Map.of(module + ".olean", new byte[]{1}, "Symbols.txt", symbols);
+            var prepared = prepare(command, files, "");
+            assertTrue(prepared.exporter());
+            String driver = "Export" + module + ".lean";
+            assertEquals(Set.of(module + ".olean", "Symbols.txt", driver), prepared.files().keySet());
+            assertEquals(prepared.files().keySet(), prepared.hashes().keySet());
+            assertArrayEquals(symbols, prepared.files().get("Symbols.txt"));
+            assertThrows(IOException.class, () -> prepare(command, files, module + ".olean"));
+            String other = module.equals("Solution") ? "Challenge" : "Solution";
+            assertThrows(IOException.class, () -> prepare(WindowsLeanExporter.command(other), files, ""));
+            var extra = new HashMap<>(files);
+            extra.put(driver, new byte[]{1});
+            assertThrows(IOException.class, () -> prepare(command, extra, ""));
+            var invalid = new HashMap<>(files);
+            invalid.put("Symbols.txt", "../Example\n".getBytes(UTF_8));
+            assertThrows(IOException.class, () -> prepare(command, invalid, ""));
+        }
+    }
+
+    @Test void longSymbolListsAreFilesForBothOfficialApis() throws Exception {
+        var targets = IntStream.range(0, 4097).mapToObj(i -> "Trial.proof" + i).toList();
+        byte[] symbols = WindowsLeanExporter.symbols(targets);
+        assertTrue(symbols.length > 32767);
+        var exporter = prepare(WindowsLeanExporter.command("Challenge"),
+                Map.of("Challenge.olean", new byte[]{1}, "Symbols.txt", symbols), "");
+        assertArrayEquals(symbols, exporter.files().get("Symbols.txt"));
+
+        byte[] config = """
+                {"challenge_module":"Challenge","solution_module":"Solution","theorem_names":["%s"],
+                 "definition_names":[],"permitted_axioms":["propext"]}
+                """.formatted(String.join("\",\"", targets)).getBytes(UTF_8);
+        var comparator = prepare(WindowsLakeComparator.command(), Map.of("Challenge.ndjson", new byte[]{1},
+                "Solution.ndjson", new byte[]{2}, "comparator.json", config), "");
+        assertTrue(comparator.files().get("Theorems.txt").length > 32767);
+        assertEquals("propext", new String(comparator.files().get("Axioms.txt"), UTF_8));
+    }
 
     @Test void stageOnlyTheFilesForThisStepAndDetachTheBytes() throws Exception {
         byte[] data = {1};
@@ -121,6 +197,17 @@ class WindowsVerifierTest {
             assertFalse(exported.output().contains("PANIC"));
             assertTrue(exported.stderr().contains("PANIC"));
             assertEquals(0, exported.artifact().length);
+            try (var files = Files.list(root)) { assertEquals(0, files.count()); }
+
+            byte[] names = WindowsLeanExporter.symbols(List.of("Trial.identity"));
+            var valid = WindowsVerifier.run(tools, WindowsLeanExporter.command("Solution"),
+                    Map.of("Solution.olean", compiled.artifact(), "Symbols.txt", names),
+                    "", 30000, 128 << 20);
+            assertEquals(0, valid.exitCode());
+            assertFalse(valid.timedOut() || valid.truncated());
+            assertTrue(valid.stderr().isEmpty());
+            assertTrue(valid.output().contains("identity"));
+            assertEquals(0, valid.artifact().length);
             try (var files = Files.list(root)) { assertEquals(0, files.count()); }
         } finally {
             System.setProperty("java.io.tmpdir", previous);
