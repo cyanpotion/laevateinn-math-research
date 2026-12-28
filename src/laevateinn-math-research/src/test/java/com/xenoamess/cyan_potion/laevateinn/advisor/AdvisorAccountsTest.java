@@ -536,7 +536,8 @@ class AdvisorAccountsTest {
     }
 
     @Test void usageStopDuringRefreshDiscardsTheDelayedDirectoryUntilExplicitResume() throws Exception {
-        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var advisor = open()) {
+        // Keep the delayed refresh independent of other tests saturating the virtual thread scheduler.
+        try (var pool = Executors.newSingleThreadExecutor(); var advisor = open()) {
             UUID owner = advisor.addAccount("A");
             advisor.login(owner);
             advisor.selectAccount(owner);
