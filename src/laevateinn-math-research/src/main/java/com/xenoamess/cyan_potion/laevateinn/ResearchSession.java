@@ -747,6 +747,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     void tickDraw(long clockNanos, StudioDraw.Output output) {
         String previous = drawBackground && screen == Screen.POOL ? drawWait.status() : null;
+        String observedStage = !drawBackground && drawWait.observing() ? drawWait.stage() : null;
         String text = output == null ? "" : output.drainTo(drawWait);
         if (!text.isEmpty()) drawWait.append(text);
         // Retain deltas in the tray without painting a hidden transcript on each token.
@@ -757,7 +758,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         long frame = clockNanos / (drawWait.observing() || options.reduceRevealMotion()
                 ? 1_000_000_000L : 33_333_333L);
-        if ((attentive && frame != drawFrame) || (drawWait.observing() && !text.isEmpty())) {
+        // Reconnecting clears the previous preview even when no new text arrived this tick.
+        if ((attentive && frame != drawFrame)
+                || observedStage != null && (!text.isEmpty() || !observedStage.equals(drawWait.stage()))) {
             drawFrame = frame;
             revision++;
         }
@@ -2600,9 +2603,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         if (!drawBackground || screen == Screen.POOL) revision++;
                     });
                 });
-                if (output.stalled()) {
+                // Preserve the final attempt's receipt and actual reconnect count when available.
+                if (output.stalled() && result.stop() == null) {
                     result = new TopicDraw.Result(result.batch(),
-                            "等待服务进展超时，已停止本次请求，未自动重发。已审核的题卡保留。");
+                            "等待服务进展超时，已停止本次请求。已审核的题卡保留。");
                 }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();

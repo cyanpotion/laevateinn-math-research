@@ -15,7 +15,7 @@
 | 谁登录、给谁令牌 | 游戏按本次绑定的账号取得访问令牌，放在 `Authorization: Bearer` 请求头 | 游戏核对同一账号后把访问令牌放入子进程环境变量 `ACCESS_TOKEN`。子进程不接收刷新令牌 |
 | 可用能力 | 按任务配置服务端 `web_search`，授权协调轮可调用研究函数。不向在途请求插话 | 按请求启用实时网页检索。授权协调轮可调用游戏提供的动态工具。原生 Shell、原生文件改写和 MCP 仍关闭。只读论文讨论和自动研究的协调会话可尝试即时插话 |
 | 会话边界 | 游戏自己管理历史和选定的材料，每次提交本轮输入 | 每次请求新开进程、会话线程和工作目录。同一轮内的插话使用当前线程。没有复用个人 Codex 登录或跨号恢复线程 |
-| 重试 | 直连抽卡只发送一次模型 POST，断流不重发 | 所有内置 Codex 会话统一采用[原版重试设置](agent-runtime.md#原版-codex-如何重试)，`request_max_retries=4`、`stream_max_retries=5`。同一轮内可能多次发送模型 POST |
+| 重试 | 抽卡传输中断时，游戏可在[当前轮内接续](agent-runtime.md#直连抽卡如何接续)最多 5 次。每次额外 POST 都可能消耗方案额度 | 所有内置 Codex 会话统一采用[原版重试设置](agent-runtime.md#原版-codex-如何重试)，`request_max_retries=4`、`stream_max_retries=5`。同一轮内可能多次发送模型 POST |
 
 **怎么看调用记录**　要定位一次调用，可核对它是否有原版子进程与 `thread/start`、`turn/start` 等交互。看见 `/v1/responses`、模型名称、设置页的 Codex 版本或用量里的「Codex 窗口」，都不能单独判断是哪条路径。网络代理只改变连接方式。
 
@@ -58,37 +58,41 @@
 
 **每次授权只启动一批抽卡。** 游戏不拆批、不补抽、不重新发起整批，也不在中途换号或换通道。同一批可以多次搜索和打开网页。预览中的[请求编号](../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicDraw.java)由游戏生成，随选题要求发送，不能用作服务端的回复、线程或轮次标识。
 
-[选题请求](../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java)里的 `count` 是本批目标张数，`targets` 是各领域的建议数量，`weights` 是可选的领域配比。回复里的 `candidates` 可以为空，也可能包含落选题。揭牌数为本批入池张数加上 [F 废牌](thought-pool.md#查看和捞回-f-废牌)张数。游戏不会为了展示废牌提高 `count` 或另发一批。若请求中断且无法确认结果，就不能按收录零张处理。
+[选题请求](../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java)里的 `count` 是本批目标张数，`targets` 是各领域的建议数量，`weights` 是可选的领域配比。回复里的 `candidates` 可以为空，也可能包含落选题。揭牌数为本批入池张数、[待核题](thought-pool.md#继续核查待核题)张数和 [F 废牌](thought-pool.md#查看和捞回-f-废牌)张数之和。游戏不会为了展示废牌提高 `count` 或另发一批。若请求中断且无法确认结果，就不能按收录零张处理。
+
+直连传输中断后，只有当前轮仍在运行且授权仍然有效时，游戏才会等待后尝试重连，最多 5 次。沿用原账号、模型、`count` 和 `X-Client-Request-Id`。有可用的公开文字或已完成检索的公开来源时，随原材料一起交给模型作为临时参考，请它按原进度继续并返回一份完整 JSON。否则只发送原材料。游戏仅审核最后一份经核验的完整答复。取消、权限变化、明确拒绝或回复格式冲突时不会自动接续。
 
 使用原版 Codex 时，游戏只调用一次 `turn/start`。[原版内部重试](agent-runtime.md#原版-codex-如何重试)可能向模型服务发送多次 POST，产生额外用量。不能保证从中断的文字处继续生成，也不能保证多次尝试只计费一次。一个抽卡编号或一对线程、轮次编号无法证明模型只收到一次请求。
 
 ### 抽卡回执里有什么
 
-[抽卡回执](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDrawRequest.java)保存在玩家档案的 `draw-requests/<请求编号>`。每条记录有八列，用制表符分隔。识别不到的服务端编号留空，没有可用的事件序号时记为 `-1`。
+[抽卡回执](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDrawRequest.java)主文件位于玩家档案 `draw-requests/<请求编号>`。直连有多次尝试时，主文件记录末次尝试，较早的回执按序号另存。每条记录有八列，用制表符分隔。识别不到的服务端编号留空，没有可用的事件序号时记为 `-1`。
+
+例如直连实际重连两次，首次 POST 的回执存为 `<请求编号>.http-1`，第一次重连的回执存为 `<请求编号>.http-2`，第二次重连的回执在无后缀的主文件里。等待重连时取消，没有发出新的 POST，就不增加重连次数。每次重连单独记录服务端编号和事件序号。
 
 | 列 | 字段 | 用途和限制 |
 | --- | --- | --- |
-| 1 | 客户端请求编号（UUID） | 两条通道都用预览里的编号关联本批。直连时，[发送端](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransport.java)还将它写入 `X-Client-Request-Id` 请求头。可用于[向服务方核对请求](https://developers.openai.com/api/reference/overview/)，不能据此判定服务已受理或授权重发 |
+| 1 | 客户端请求编号（UUID） | 两条通道都用预览里的编号关联本批。直连时，[发送端](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransport.java)还将它写入 `X-Client-Request-Id` 请求头。同一批内接续沿用该编号。可用于[向服务方核对请求](https://developers.openai.com/api/reference/overview)，不能据此推断服务端已去重、已受理或只计费一次 |
 | 2、3 | 通道、目标张数 | `DIRECT` 或 `CODEX`，以及本批的 `count`。实收数另查本机审核报告 |
-| 4 | 直连请求 ID | 来自服务端响应头 `x-request-id`，与客户端请求编号分开记录 |
+| 4 | 直连请求 ID | 来自服务端响应头 `x-request-id`。同一批可能有多次 POST，按尝试序号核对各次服务端编号 |
 | 5 | 直连响应 ID | 从已核验的响应事件读取 `response.id` 或 `response_id`，用于识别同一份回复 |
 | 6 | 直连最后事件序号 | 最近保存的 `sequence_number`，表示本机已核验到的事件位置。写盘可能滞后，不能凭序号判断已完成或推算用量 |
 | 7、8 | 原版 Codex 0.180.0 的 `threadId`、`turnId` | [本机进程](../src/main/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchAgent.java)确认的原线程与原轮次编号。二者只用于关联，不能凭编号重新启动生成 |
 
 游戏只把上述元数据写入抽卡回执，不把原始事件流保存到磁盘。回执不含提示词、正文或凭据。[迁移检查](../src/main/java/com/xenoamess/cyan_potion/laevateinn/migration/ProfileRecords.java)排除 `draw-requests` 目录及可识别的回执记录。回执保存失败不会丢弃已核验的答复，也不会触发重新生成。
 
-直连在检索或本机审核阶段停止时，另在 `draw-stops/<请求编号>` 写入一份本机终止记录。字段为版本、请求编号、受理标记与阶段和原因代码、关联上述八列回执的校验值。只有明确收到受理事件才标为已受理。记录不含网页、题目、正文或原始报错，不会发给模型。旧档缺少记录、文件损坏或回执不匹配时，界面不会推断原因。两类目录均排除在论文迁移之外。
+直连在检索或本机审核阶段停止时，另在 `draw-stops/<请求编号>` 写入一份本机终止记录。字段为版本、请求编号、末次尝试的受理标记、阶段、原因代码和关联主回执的校验值。有过接续时还会记录重连次数。只有明确收到受理事件才标为已受理，末次状态不代表此前各次均未送达。记录不含网页、题目、正文或原始报错，不会发给模型。旧档缺少记录、文件损坏或回执不匹配时，界面不会推断原因。两类目录均排除在论文迁移之外。
 
 ### 中断后能否接收原结果
 
-点「后台抽卡」只会收起进度面板。原任务仍在运行时可点「查看抽卡」继续跟踪。[中断后](thought-pool.md#请求中断后怎样核对)先核对原任务。直连看原 HTTP 流是否仍在，Codex 看游戏与原进程之间的连接和原轮次是否仍有效。
+点「后台抽卡」只收起进度面板。[中断后](thought-pool.md#请求中断后怎样核对)先确认本轮是否还在运行。直连重连期间或 Codex 原轮次仍在重试时，可点「查看抽卡」继续跟踪。
 
-| 抽卡通道 | 能继续接收的条件 | 原 HTTP 流或本机 Codex 会话终止后 |
+| 抽卡通道 | 当前轮次仍在运行时 | 本轮终止或退出游戏后 |
 | --- | --- | --- |
-| 用 ChatGPT 登录（SIWC）的 [Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java) | 游戏发送一次 `POST /v1/responses`，使用 `stream=true`、`store=false`，沿原连接接收输出 | 游戏不请求后台生成，断流后不能凭回复编号重新下载结果，也不会重新提交输入 |
+| 用 ChatGPT 登录（SIWC）的 [Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java) | 若传输中断，可在本轮内发起新的 POST。通过核验的完整 `response.completed` 事件已足以结束等待，无须等 HTTP 连接关闭 | 不能凭响应编号重新下载结果，重开游戏不会自动重发 |
 | 原版 [Codex App Server 0.180.0](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java) | 抽卡线程设置 `ephemeral=true`。原进程和本机通信仍在，原轮次与授权有效且未超时或取消时，游戏继续等待本轮事件。原版可以在这一轮内重连模型服务 | 线程和轮次编号不足以恢复已终止的生成。游戏不会调用 `thread/resume` 找回这轮抽卡，也不会另开一轮替代它 |
 
-**直连的事件游标只用于核对。** [OpenAI 后台模式指南](https://developers.openai.com/api/docs/guides/background)说明，启用后台生成和流式传输后，可用响应 ID 和 `starting_after` 从已保存的事件位置续读。[SIWC 对 ChatGPT 方案的限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)要求 HTTP 请求使用 `stream=true`、`store=false`，不支持 `background`。本游戏因此不能用上述后台接口轮询或续读断开的抽卡请求。
+**直连的事件游标只用于核对。** [OpenAI 后台模式指南](https://developers.openai.com/api/docs/guides/background)说明，启用后台生成和流式传输后，可用响应 ID 和 `starting_after` 从已保存的事件位置续读。[SIWC 对 ChatGPT 方案的限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)要求 HTTP 请求使用 `stream=true`、`store=false`，不支持 `background`，也不能用 `previous_response_id` 传递历史。直连把所需上下文放进新请求的 `input`，无法用后台接口轮询或续读断开的抽卡响应。
 
 **原版 Codex 只在同一轮内核对终帧。** 原版 0.180.0 的[线程参数](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L124-L129)包含临时线程选项，[终帧](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/turn.rs#L600-L605)携带线程编号和本轮数据，[轮次摘要](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs#L390-L424)可能只含展示信息。
 

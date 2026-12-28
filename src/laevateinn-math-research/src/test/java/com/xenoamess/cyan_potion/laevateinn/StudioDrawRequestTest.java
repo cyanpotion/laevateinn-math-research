@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -126,6 +127,163 @@ final class StudioDrawRequestTest {
         assertEquals(List.of(id.toString(), "DIRECT", "1", "req_fixed", "resp_fixed", "18", "", ""), fields());
     }
 
+    private List<String> archived(int post) throws IOException {
+        var bytes = ProfileFiles.read(profile, CATEGORY, id + ".http-" + post, 512).orElseThrow();
+        return List.of(new String(bytes, UTF_8).split("\t", -1));
+    }
+
+    @Test void retryRotatesOnlyOnTheBoundNewPostAndDoesNotMixReceiptOrSearchEvidence() throws Exception {
+        var request = new StudioDrawRequest(profile, output, false, 30, () -> true);
+        request.bind(id);
+        var start = new Receipt(id, "", "", -1);
+        request.receipt(start);
+        request.activity(Phase.CONNECTING);
+        request.activity(Phase.ACCEPTED);
+        request.receipt(new Receipt(id, "req_old", "resp_old", 0));
+        request.receipt(new Receipt(id, "req_old", "resp_old", 51));
+        request.drawSources(List.of("https://example.org/old"), List.of("https://example.org/old-reference"));
+        request.accept(BODY);
+        request.drawInterrupted(Diagnostic.RESET_AFTER_DONE);
+        request.activity(Phase.RETRYING);
+        request.activity(Phase.RETRYING);
+        request.receipt(new Receipt(UUID.randomUUID(), "", "", -1));
+        request.receipt(new Receipt(id, "req_unexpected", "", -1));
+        assertEquals(0, request.reconnects());
+        assertTrue(ProfileFiles.read(profile, CATEGORY, id + ".http-1", 512).isEmpty());
+        request.beforeDrawReconnect();
+        request.receipt(start);
+        request.activity(Phase.CONNECTING);
+        assertEquals(1, request.reconnects());
+        assertEquals(id, request.clientRequestId());
+        assertEquals(List.of(id.toString(), "DIRECT", "30", "req_old", "resp_old", "51", "", ""), archived(1));
+        var empty = List.of(id.toString(), "DIRECT", "30", "", "", "-1", "", "");
+        assertEquals(empty, fields());
+        assertTrue(request.searchSources().isEmpty());
+        assertTrue(request.searchReferences().isEmpty());
+        request.receipt(new Receipt(id, "req_old", "resp_old", 52));
+        request.receipt(new Receipt(id, "", "resp_old", 52));
+        assertEquals(empty, fields());
+        request.receipt(new Receipt(id, "req_new", "", -1));
+        request.receipt(new Receipt(id, "req_new", "resp_new", 0));
+        request.receipt(new Receipt(id, "req_old", "resp_old", 53));
+        request.activity(Phase.ACCEPTED);
+        request.drawSources(List.of("https://example.org/new"), List.of());
+        request.finish();
+        assertFalse(request.saveFailed());
+        assertEquals(List.of(id.toString(), "DIRECT", "30", "req_new", "resp_new", "0", "", ""), fields());
+        assertEquals(List.of("https://example.org/new"), request.searchSources());
+        assertTrue(request.searchReferences().isEmpty());
+        assertFalse(Files.exists(profile.resolve("draw-stops")));
+    }
+
+    @Test void fiveReconnectsKeepSixSeparateCursorsAndOnlyTheLastFailureInThePreview() throws Exception {
+        var request = new StudioDrawRequest(profile, output, false, 30, () -> true);
+        request.bind(id);
+        for (int i = 0; i <= 5; i++) {
+            if (i > 0) {
+                request.activity(Phase.RETRYING);
+                request.beforeDrawReconnect();
+                assertEquals(i - 1, request.reconnects());
+            }
+            request.receipt(new Receipt(id, "", "", -1));
+            request.activity(Phase.CONNECTING);
+            assertEquals(i, request.reconnects());
+            request.receipt(new Receipt(id, "req_" + i, "", -1));
+            request.activity(Phase.CONNECTED);
+            if (i < 5) {
+                request.activity(Phase.ACCEPTED);
+                request.receipt(new Receipt(id, "req_" + i, "resp_" + i, 51 - i));
+                request.drawInterrupted(Diagnostic.RESET_AFTER_DONE);
+            }
+        }
+        String finalNotice = request.finish(new Stop(Stage.SEARCH, DrawProblem.SOCKET_RESET));
+        assertTrue(finalNotice.contains("受理情况未知") && finalNotice.contains("重置"), finalNotice);
+        assertFalse(finalNotice.contains("事件序号") || finalNotice.contains("完成事件"));
+        assertEquals(List.of(id.toString(), "DIRECT", "30", "req_5", "", "-1", "", ""), fields());
+        for (int i = 0; i < 5; i++) {
+            assertEquals(List.of(id.toString(), "DIRECT", "30", "req_" + i, "resp_" + i,
+                    Integer.toString(51 - i), "", ""), archived(i + 1));
+        }
+        String previous = StudioDrawRequest.previous(profile, id, 30);
+        assertTrue(previous.contains("重连 5 次") && previous.contains(finalNotice), previous);
+        assertFalse(previous.contains(id.toString()) || previous.contains("req_") || previous.contains("resp_"));
+        var stop = profile.resolve("draw-stops").resolve(id.toString());
+        String record = Files.readString(stop);
+        assertTrue(record.contains("RETRIES_5"));
+        Files.writeString(stop, record.replace("RETRIES_5", "RETRIES_4"));
+        assertEquals("受理情况和终止原因未知", StudioDrawRequest.previous(profile, id, 30));
+    }
+
+    @Test void revocationOrCancellationDuringBackoffLeavesTheOldReceiptAndCountUntouched() throws Exception {
+        var allowed = new AtomicBoolean(true);
+        var request = new StudioDrawRequest(profile, output, false, 30, allowed::get);
+        assertThrows(IOException.class, request::beforeDrawReconnect);
+        request.bind(id);
+        request.receipt(new Receipt(id, "req_one", "resp_one", 51));
+        request.activity(Phase.ACCEPTED);
+        request.activity(Phase.SEARCHING);
+        request.activity(Phase.RETRYING);
+        allowed.set(false);
+        assertThrows(IOException.class, request::beforeDrawReconnect);
+        allowed.set(true);
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(InterruptedException.class, request::beforeDrawReconnect);
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        var summary = request.finish(new Stop(Stage.SEARCH, DrawProblem.CANCELLED));
+        assertThrows(IOException.class, request::beforeDrawReconnect);
+        request.receipt(new Receipt(id, "", "", -1));
+        assertEquals(0, request.reconnects());
+        assertTrue(summary.contains("检索网页") && summary.contains("已取消"));
+        assertEquals(summary, StudioDrawRequest.previous(profile, id, 30));
+        assertEquals(List.of(id.toString(), "DIRECT", "30", "req_one", "resp_one", "51", "", ""), fields());
+        assertTrue(ProfileFiles.read(profile, CATEGORY, id + ".http-1", 512).isEmpty());
+    }
+
+    @Test void aMissingGrantOrFinishingDuringTheGrantCheckFailsClosed() {
+        var legacy = new StudioDrawRequest(profile, output, false, 1);
+        legacy.bind(id);
+        assertThrows(IOException.class, legacy::beforeDrawReconnect);
+        var unavailable = new StudioDrawRequest(profile, output, false, 1, () -> {
+            throw new IllegalStateException("private-account");
+        });
+        unavailable.bind(id);
+        assertFalse(assertThrows(IOException.class, unavailable::beforeDrawReconnect)
+                .getMessage().contains("private-account"));
+        var holder = new StudioDrawRequest[1];
+        holder[0] = new StudioDrawRequest(profile, output, false, 1, () -> {
+            holder[0].finish();
+            return true;
+        });
+        holder[0].bind(id);
+        assertThrows(IOException.class, holder[0]::beforeDrawReconnect);
+    }
+
+    @Test void archiveFailureDoesNotBlockTheLatestReceiptAndCanRecoverOnFinish() throws Exception {
+        var request = new StudioDrawRequest(profile, output, false, 1, () -> true);
+        request.bind(id);
+        request.receipt(new Receipt(id, "req_old", "resp_old", 51));
+        Path blocker = Files.createDirectory(profile.resolve(CATEGORY).resolve(id + ".http-1"));
+        request.activity(Phase.RETRYING);
+        request.beforeDrawReconnect();
+        request.receipt(new Receipt(id, "", "", -1));
+        request.receipt(new Receipt(id, "req_new", "resp_new", 2));
+        assertTrue(request.saveFailed());
+        assertEquals(List.of(id.toString(), "DIRECT", "1", "req_new", "resp_new", "2", "", ""), fields());
+        Files.delete(blocker);
+        request.activity(Phase.ACCEPTED);
+        request.drawInterrupted(Diagnostic.INTERRUPTED_AFTER_COMPLETION);
+        var summary = request.finish(new Stop(Stage.SEARCH, DrawProblem.TRUNCATED_BODY));
+        assertFalse(request.saveFailed());
+        assertTrue(summary.contains("已收到完成事件") && summary.contains("事件序号为 2"));
+        assertEquals(List.of(id.toString(), "DIRECT", "1", "req_old", "resp_old", "51", "", ""), archived(1));
+        var reopened = StudioDrawRequest.previous(profile, id, 1);
+        assertTrue(reopened.contains("重连 1 次") && reopened.contains(summary));
+    }
+
     @Test void codexUsesTheBoundFileAndStoresOnlyNativeIdentifiers() throws Exception {
         var text = new StringBuilder();
         var request = new StudioDrawRequest(profile, text::append, true, 1);
@@ -137,6 +295,10 @@ final class StudioDrawRequestTest {
         request.nativeTurn(thread, BODY);
         assertTrue(ProfileFiles.read(profile, CATEGORY, id.toString(), 4096).isEmpty());
         request.nativeTurn(thread, turn);
+        request.activity(Phase.RETRYING);
+        request.receipt(new Receipt(id, "", "", -1));
+        assertThrows(IOException.class, request::beforeDrawReconnect);
+        assertEquals(0, request.reconnects());
         request.nativeTurn(UUID.randomUUID().toString(), UUID.randomUUID().toString());
         request.accept(BODY);
         request.finish();

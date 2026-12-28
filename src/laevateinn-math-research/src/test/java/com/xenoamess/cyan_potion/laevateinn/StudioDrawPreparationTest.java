@@ -11,6 +11,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +47,53 @@ class StudioDrawPreparationTest {
 
     @AfterEach void stop() {
         if (catalog != null) catalog.stop(0);
+    }
+
+    @Test void directFailureAfterOneReconnectReportsTheActualAttemptAndDiscardsTheOldPreview() throws Exception {
+        var rules = home.resolve("math_research_public");
+        Files.createDirectories(rules.resolve("analysis"));
+        String scorer = "analysis/review_topics.py";
+        Files.copy(Path.of("math_research_public", scorer), rules.resolve(scorer));
+        Files.writeString(rules.resolve("draw.md"), "Check graph questions.");
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":[],"steps":{"0":["draw.md","analysis/review_topics.py"]}}
+                """);
+        var profile = home.resolve("player");
+        try (var room = open(profile)) {
+            var owner = room.advisor.addAccount("合成注册");
+            room.advisor.login(owner);
+            room.advisor.selectAccount(owner);
+            var ids = new CopyOnWriteArrayList<String>();
+            catalog.createContext("/v1/responses", exchange -> {
+                try (exchange) {
+                    exchange.getRequestBody().readAllBytes();
+                    ids.add(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"));
+                    // The first stream ends mid-response. The second has a terminal protocol error.
+                    String frame = ids.size() == 1 ? """
+                            data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_first"}}
+
+                            data: {"type":"response.output_text.delta","sequence_number":1,"delta":"temporary text"}
+
+                            """ : "data: invalid\n\n";
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    byte[] bytes = frame.getBytes(UTF_8);
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                }
+            });
+            var output = new StudioDraw.Output();
+            var draw = StudioDraw.prepare(room, profile, 1, "图论", 1, output);
+            assertTrue(ids.isEmpty());
+            assertTrue(draw.description().contains("公开草稿和网页线索"));
+            var result = draw.run(draw.preview(), output::next);
+            assertEquals(2, ids.size(), result::message);
+            assertNotNull(ids.getFirst());
+            assertEquals(ids.getFirst(), ids.getLast());
+            assertTrue(result.message().contains("已尝试自动接续 1 次，未补抽"), result::message);
+            assertFalse(result.message().contains("未自动重发"));
+            assertEquals("", output.finishTranscript());
+            assertTrue(room.notebook.topics().batches().isEmpty());
+        }
     }
 
     @Test void registrationAloneCannotOpenAPreview() throws Exception {
@@ -107,7 +155,11 @@ class StudioDrawPreparationTest {
             var before = room.notebook.topics().inventory();
             var draw = StudioDraw.prepare(room, profile, 10, "随机树", 2);
             assertTrue(draw.description().startsWith("仅发起 1 轮检索，不自动补抽"));
+            assertTrue(draw.description().contains("同一批、同一模型最多自动接续 5 次"));
+            assertTrue(draw.description().contains("可能额外消耗额度"));
+            assertFalse(draw.description().contains("Codex"));
             String preview = draw.preview();
+            assertFalse(preview.contains("自动接续"));
             assertTrue(preview.contains("目标 10 张，仅发起 1 次检索"));
             assertTrue(preview.contains("可能多于或少于目标"));
             assertFalse(preview.contains("最多再检索"));

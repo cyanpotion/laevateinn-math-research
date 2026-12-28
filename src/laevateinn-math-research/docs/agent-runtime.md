@@ -38,7 +38,7 @@
 | 入口 | 模型请求 | 能否改变论文 |
 | --- | --- | --- |
 | [和博士聊聊](manual/desk-and-chat.md#让博士接着上一轮回答) | 默认带上同一临时对话中最近可用的问答，可切到「仅发本条」。新对话默认「自动搜索」，允许按需查公开网页。不自动附论文，不调用本机工具 | 只在聊天页显示，不写稿、不改变研究指令 |
-| [思维池抽题](thought-pool.md#确认一次抽卡请求) | 游戏每批只启动一次。Codex 只发一次 `turn/start`，允许[原版内部重试](#原版-codex-如何重试)。直连只发一次模型 POST。两条通道都须完成公开检索 | 本机收录全部合格题卡。有内容的落选题以 [F 废牌](thought-pool.md#查看和捞回-f-废牌)一同揭晓，不追加生成请求。玩家选卡后才能开题 |
+| [思维池抽题](thought-pool.md#确认一次抽卡请求) | 游戏每批只启动一次。Codex 只发一次 `turn/start`，允许[原版内部重试](#原版-codex-如何重试)。[直连在本轮内接续](#直连抽卡如何接续)最多 5 次。两条通道都须完成公开检索 | 本机收录全部合格题卡。待核题和 [F 废牌](thought-pool.md#查看和捞回-f-废牌)一起揭晓，不为凑数补抽。玩家选卡后才能开题 |
 | 问博士 | 本篇通道，按预览发送资料，不可插话。第 1 步开题和第 2 步[选刊](venues-desktop.md#在研究桌手动选刊)必须联网检索，第 3 至 7 步不检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
 | 论文讨论 | 本篇通道，每次确认另开只读请求，不检索。仅 Codex 可插话 | 完整草稿可另行采纳，不计入自动轮次 |
 | [中文伴读](access-inventory.md#中文伴读会发送什么) | 已开题论文沿用本篇通道，导入稿按预览时的「新论文」设置。两路均用当前账号默认模型和推理强度，每段另开只读请求，不检索、不可插话 | 译注保存在本机玩家档案，不改稿、不开题、不占研究轮次。[每段请求占用研究预算](#中文伴读怎样计次和停止) |
@@ -67,7 +67,17 @@
 
 [原版的轮次执行代码](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/turn.rs)可以在同一轮中再次请求模型。两项设置分别作用于不同环节，不能相加得出本轮的 POST 总数。一次 `turn/start` 可能对应多次模型 POST，产生额外用量。重试后不保证从断开的字句接写，也不能保证多次尝试只计费一次。游戏按任务登记的[本机请求数](#本机预算和中断记录)无法反推出实际 POST 次数或费用。
 
-**每批抽卡只启动一轮。** 原版在当前轮内部重试时，游戏仍等待同一线程、同一轮的结果。收到终止状态、取消或超时后，游戏不再发第二个 `turn/start`，也不另开一批。直连抽卡只发送一次 `POST /v1/responses`，断流不重发。[ChatGPT 方案的 HTTP 通道](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)不支持 `background`。可查阅[抽卡回执与恢复条件](access-inventory.md#抽卡请求与恢复边界)。
+**每批抽卡只启动一轮。** 原版在当前轮内部重试时，游戏仍等待同一线程、同一轮的结果。收到终止状态、取消或超时后，游戏不再发第二个 `turn/start`，也不另开一批。
+
+## 直连抽卡如何接续
+
+[Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java)和 Codex 一样，把传输故障的恢复限制在当前活动轮内。直连由游戏发起重连。玩家只授权一批，账号、模型、选题方向、配比、目标张数 `count` 和本批请求编号保持不变。
+
+1. **传输中断。** [接续判定](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/DrawContinuation.java)识别响应头或正文传输中断、等待进展超时，以及缺少完成信号等情况。只有本轮仍在运行，才按 250、500、1,000、2,000、4,000 毫秒的顺序等待。每次等待后[重新核对账号和权限](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)，通过才再次发送 `POST /v1/responses`。首次之外最多接续 5 次，额外请求可能消耗额度。取消、权限变化、明确拒绝或回复格式冲突时停止接续。
+2. **传回已有进度。** 若已收到可用的公开文字或已完成检索的公开来源，游戏把这些内容作为临时上下文随原材料发送，请模型从已有进度继续，交回一份完整 JSON。这些文字和网址只供继续核查，不能代替最后一次响应中的检索证据。若没有可用内容，沿用原材料重连。不会按已经显示的候选数扣减目标张数。
+3. **确认完整答复。** [流式传输](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransport.java)收到并核验完整的 [`response.completed` 事件](https://developers.openai.com/api/docs/guides/streaming-responses)后即可结束等待，HTTP 尾部迟到不会单独导致失败。仅有部分文字或 `response.output_text.done` 不能确认整份答复完成。游戏只把最后一份经核验的完整答复交给本机审核，不拼接不同尝试的候选清单。
+
+[ChatGPT 方案的 HTTP 通道](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)要求 `stream=true`、`store=false`，上下文通过 `input` 传递，不支持 `background` 和 `previous_response_id`。接续会产生新的 HTTP 请求，无法按事件序号续读原响应。退出游戏后不会在后台重发。各次服务端编号见[抽卡回执与恢复条件](access-inventory.md#抽卡请求与恢复边界)。
 
 ## 研究请求如何使用代理
 

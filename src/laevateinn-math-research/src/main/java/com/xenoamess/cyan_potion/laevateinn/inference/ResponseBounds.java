@@ -33,6 +33,8 @@ final class ResponseBounds {
         textChars = stageReply ? ResearchTools.REPLY_BUFFER : TEXT_CHARS;
     }
 
+    void resetPreview() { available = TEXT_CHARS; }
+
     // The wire stream includes repeated text in deltas, snapshots and the terminal frame.
     long responseBytes() { return stageReply ? Runtime.getRuntime().maxMemory() / 4 : 64L << 20; }
 

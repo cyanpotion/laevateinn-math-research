@@ -16,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -41,14 +42,15 @@ import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 final class StudioDrawWaitJourneyTest {
     private static final String FOCUS = "随机路径的顶点个数";
     private static final String SOURCE = "https://example.invalid/paths";
-    private enum Ending { COMPLETE, CANCEL, EOF }
+    private enum Ending { COMPLETE, CANCEL, EOF, DONE_ONLY, SERVICE_ERROR, CONFLICT }
     private enum FinishesFirst { CHAT, DRAW }
-    private record Request(String path, String auth, JsonNode body) { }
-    private record Reply(String text, CompletableFuture<Void> first, CompletableFuture<Void> second,
-                         CompletableFuture<Boolean> finish) {
+    private record Request(String path, String auth, String clientId, JsonNode body) { }
+    private record Reply(String text, boolean truncated, CompletableFuture<Void> first, CompletableFuture<Void> second,
+                         CompletableFuture<Ending> finish) {
         Reply(int from, int to) { this(topics(from, to)); }
-        Reply(String text) {
-            this(text, new CompletableFuture<>(), new CompletableFuture<>(), new CompletableFuture<>());
+        Reply(String text) { this(text, false); }
+        Reply(String text, boolean truncated) {
+            this(text, truncated, new CompletableFuture<>(), new CompletableFuture<>(), new CompletableFuture<>());
         }
     }
 
@@ -98,7 +100,7 @@ final class StudioDrawWaitJourneyTest {
         for (var reply : replies) {
             reply.first.complete(null);
             reply.second.complete(null);
-            reply.finish.complete(false);
+            reply.finish.complete(Ending.CANCEL);
         }
         if (room != null) room.close();
         if (server != null) server.stop(0);
@@ -126,19 +128,31 @@ final class StudioDrawWaitJourneyTest {
 
     private void respond(HttpExchange exchange) throws IOException {
         try (exchange) {
-            var request = new Request(exchange.getRequestURI().getPath(), exchange.getRequestHeaders().getFirst("Authorization"),
-                    JSON.readTree(exchange.getRequestBody()));
+            var headers = exchange.getRequestHeaders();
+            var request = new Request(exchange.getRequestURI().getPath(), headers.getFirst("Authorization"),
+                    headers.getFirst("X-Client-Request-Id"), JSON.readTree(exchange.getRequestBody()));
             int index;
             synchronized (calls) {
                 index = calls.size();
                 calls.add(request);
             }
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
-            exchange.sendResponseHeaders(200, 0);
-            if (index >= replies.size()) return;
+            if (index >= replies.size()) {
+                exchange.sendResponseHeaders(400, -1);
+                return;
+            }
             var reply = replies.get(index);
+            // Simulate a socket cut by closing before the advertised content length.
+            if (reply.truncated) exchange.getResponseHeaders().set("Connection", "close");
+            exchange.sendResponseHeaders(200, reply.truncated ? 1_000_000 : 0);
             boolean draw = request.body().path("tool_choice").asText().equals("required");
             String text = reply.text;
+            if (text.isEmpty()) {
+                event(exchange, JSON.createObjectNode().put("type", "response.created")
+                        .set("response", JSON.createObjectNode()));
+                reply.finish.orTimeout(30, TimeUnit.SECONDS).join();
+                return;
+            }
             int split = draw ? text.indexOf("How many vertices") : -1;
             if (split < 0) split = text.length() / 2;
             reply.first.orTimeout(30, TimeUnit.SECONDS).join();
@@ -147,7 +161,26 @@ final class StudioDrawWaitJourneyTest {
             reply.second.orTimeout(30, TimeUnit.SECONDS).join();
             event(exchange, JSON.createObjectNode().put("type", "response.output_text.delta")
                     .put("delta", text.substring(split)));
-            if (!reply.finish.orTimeout(30, TimeUnit.SECONDS).join()) return;
+            switch (reply.finish.orTimeout(30, TimeUnit.SECONDS).join()) {
+                case EOF, CANCEL -> { return; }
+                case DONE_ONLY -> {
+                    exchange.getResponseBody().write("data: [DONE]\n\n".getBytes(UTF_8));
+                    exchange.getResponseBody().flush();
+                    return;
+                }
+                case SERVICE_ERROR -> {
+                    var failed = JSON.createObjectNode().put("type", "response.failed");
+                    failed.putObject("response").putObject("error").put("code", "server_error");
+                    event(exchange, failed);
+                    return;
+                }
+                case CONFLICT -> {
+                    exchange.getResponseBody().write("event: response.completed\n".getBytes(UTF_8));
+                    event(exchange, JSON.createObjectNode().put("type", "response.output_text.delta").put("delta", "!"));
+                    return;
+                }
+                case COMPLETE -> { }
+            }
             var done = JSON.createObjectNode().put("type", "response.completed");
             var output = done.putObject("response").put("status", "completed").putArray("output");
             if (draw) output.addObject().put("type", "web_search_call").put("status", "completed")
@@ -200,8 +233,8 @@ final class StudioDrawWaitJourneyTest {
     }
 
     private int[] transcript() {
-        // The first three lines exclude both the timer and the changing connection hint in the middle.
-        return room.render().getRGB(98, 261, 708, 90, null, 0, 708);
+        // The third row overlaps the centered reconnect notice while the transcript is empty.
+        return room.render().getRGB(98, 261, 708, 58, null, 0, 708);
     }
 
     private int[] streamText(Reply reply, int[] before) throws InterruptedException {
@@ -215,9 +248,9 @@ final class StudioDrawWaitJourneyTest {
 
     private void finish(Reply reply, Ending ending) throws InterruptedException {
         if (ending == Ending.CANCEL) click("cancel");
-        else reply.finish.complete(ending == Ending.COMPLETE);
+        else reply.finish.complete(ending);
         await(() -> !room.researchInProgress());
-        reply.finish.complete(false);
+        reply.finish.complete(Ending.CANCEL);
         room.tick();
         assertNull(room.drawWait);
     }
@@ -231,7 +264,7 @@ final class StudioDrawWaitJourneyTest {
         assertNull(room.drawWait);
     }
 
-    @ParameterizedTest @EnumSource(Ending.class)
+    @ParameterizedTest @EnumSource(value = Ending.class, names = {"COMPLETE", "CANCEL", "DONE_ONLY"})
     void switchingViewsNeverResendsAndOnlyCompletionRevealsCards(Ending ending) throws Exception {
         var reply = new Reply(1, 10);
         replies.add(reply);
@@ -304,7 +337,9 @@ final class StudioDrawWaitJourneyTest {
         assertEquals("/v1/responses", request.path());
         assertEquals("Bearer synthetic-" + owner, request.auth());
         assertEquals(question, request.body().at("/input/0/content").textValue());
-        assertFalse(request.body().has("tools"));
+        assertEquals(1, request.body().path("tools").size());
+        assertEquals("web_search", request.body().at("/tools/0/type").textValue());
+        assertEquals("auto", request.body().path("tool_choice").asText("auto"));
         assertFalse(request.body().toString().contains(FOCUS));
 
         // Hold both completion events while the two requests stream over independent connections.
@@ -318,21 +353,21 @@ final class StudioDrawWaitJourneyTest {
         assertSame(waiting, room.drawWait);
         assertArrayEquals(privateScreen, room.screenshot());
         if (first == FinishesFirst.CHAT) {
-            chat.finish.complete(true);
+            chat.finish.complete(Ending.COMPLETE);
             await(() -> !room.chat.busy());
             assertEquals(history, room.chat.dialogue.turns());
             assertSame(waiting, room.drawWait);
             assertTrue(room.notebook.topics().cards().isEmpty());
-            draw.finish.complete(true);
+            draw.finish.complete(Ending.COMPLETE);
         } else {
-            draw.finish.complete(true);
+            draw.finish.complete(Ending.COMPLETE);
             await(() -> room.drawWait == null);
             assertTrue(room.chatOpen());
             assertTrue(room.chat.busy());
             assertEquals(chat.text, room.chat.partial.toString());
             assertEquals(draft, room.chat.input.text());
             assertNotNull(control("chat_stop"));
-            chat.finish.complete(true);
+            chat.finish.complete(Ending.COMPLETE);
         }
         await(() -> room.drawWait == null && !room.chat.busy());
         assertTrue(room.chatOpen());
@@ -357,6 +392,7 @@ final class StudioDrawWaitJourneyTest {
         int previous = replies.size();
         replies.add(reply);
         preview(target);
+        await(() -> control("approval_confirm") != null);
         assertEquals(previous, calls.size());
         click("approval_confirm");
         await(() -> calls.size() > previous);
@@ -369,7 +405,9 @@ final class StudioDrawWaitJourneyTest {
         assertEquals(target, context.path("count").asInt());
         assertEquals(FOCUS, context.path("focus").textValue());
         assertFalse(context.has("taken"));
-        return UUID.fromString(context.path("requestId").asText()).toString();
+        var id = UUID.fromString(context.path("requestId").asText()).toString();
+        assertEquals(id, request.clientId());
+        return id;
     }
 
     private void completeDraw(int target, Reply reply) throws Exception {
@@ -442,8 +480,86 @@ final class StudioDrawWaitJourneyTest {
         assertEquals(2, calls.size());
     }
 
-    @ParameterizedTest @EnumSource(value = Ending.class, names = { "CANCEL", "EOF" })
-    void interruptedTenNeverResendsAndTheNextApprovalStartsAFreshTen(Ending ending) throws Exception {
+    private void reconnect(Reply lost, Reply resumed, int[] empty) throws InterruptedException {
+        var original = calls.getLast();
+        var panel = room.drawWait;
+        replies.add(resumed);
+        lost.finish.complete(Ending.EOF);
+        await(() -> calls.size() >= replies.size() || !room.researchInProgress());
+        assertEquals(replies.size(), calls.size(), () -> room.message);
+        assertSame(panel, room.drawWait);
+        assertTrue(panel.observing());
+        assertArrayEquals(empty, transcript(), "The old preview must clear before new deltas arrive");
+        var next = calls.getLast();
+        assertEquals(original.clientId(), next.clientId());
+        assertEquals(original.auth(), next.auth());
+        assertEquals(original.path(), next.path());
+        assertEquals(original.body().required("model"), next.body().required("model"));
+        assertEquals(original.body().required("reasoning"), next.body().required("reasoning"));
+        assertEquals(original.body().required("tools"), next.body().required("tools"));
+        assertEquals("required", next.body().path("tool_choice").textValue());
+        var input = next.body().path("input");
+        assertEquals(original.body().at("/input/0"), input.get(0));
+        if (lost.text.isEmpty()) {
+            assertEquals(original.body().path("input"), input);
+        } else {
+            assertEquals(3, input.size());
+            assertEquals("assistant", input.at("/1/role").textValue());
+            assertEquals(lost.text, input.at("/1/content").textValue());
+            assertEquals("user", input.at("/2/role").textValue());
+            assertTrue(input.at("/2/content").asText().contains("继续"));
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void oneDrawRecoversBeforeOrAfterPreviewAndSettlesOnlyTheCompleteAnswer(boolean preview) throws Exception {
+        var lost = preview ? new Reply(101, 102) : new Reply("", true);
+        var id = confirmDraw(1, lost);
+        click("draw_live");
+        var empty = transcript();
+        if (preview) streamText(lost, empty);
+        var resumed = new Reply(1, 1);
+        reconnect(lost, resumed, empty);
+        var pool = room.notebook.topics();
+        assertTrue(pool.batches().isEmpty());
+        assertTrue(pool.cards().isEmpty());
+        resumed.first.complete(null);
+        await(() -> !Arrays.equals(empty, transcript()));
+        resumed.second.complete(null);
+        finish(resumed, Ending.COMPLETE);
+        assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
+        room.execute("press", JSON.createObjectNode().put("id", "reveal_skip"));
+        assertEquals(2, calls.size());
+        var batch = pool.latestReveal().orElseThrow();
+        assertEquals(List.of(batch), pool.batches());
+        assertEquals(id, batch.id());
+        assertEquals(1, batch.target());
+        assertEquals(1, batch.registered());
+        assertEquals(List.of("Paths of length 1"), pool.cards().stream().map(Card::title).toList());
+    }
+
+    @ParameterizedTest @EnumSource(value = Ending.class, names = {"SERVICE_ERROR", "CONFLICT", "COMPLETE", "DONE_ONLY"})
+    void aLaterSocketCutCannotReopenAnErrorOrATerminalFrame(Ending ending) throws Exception {
+        var reply = new Reply(topics(1, 1), true);
+        var id = confirmDraw(1, reply);
+        reply.first.complete(null);
+        reply.second.complete(null);
+        finish(reply, ending);
+        assertEquals(1, calls.size());
+        var pool = room.notebook.topics();
+        assertEquals(ending == Ending.COMPLETE, room.state().path("revealing").asBoolean(), () -> room.message);
+        if (ending == Ending.COMPLETE) {
+            assertEquals(1, pool.batches().size());
+            assertEquals(id, pool.latestReveal().orElseThrow().id());
+            assertEquals(1, pool.cards().size());
+        } else {
+            assertTrue(pool.batches().isEmpty());
+            assertTrue(pool.cards().isEmpty());
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void cancellingTheInitialOrResumedStreamLeavesTheNextTenIndependent(boolean afterDisconnect) throws Exception {
         completeDraw(10, new Reply(1, 8));
         var first = room.notebook.topics().latestReveal().orElseThrow();
         assertEquals(8, first.cards().size());
@@ -455,9 +571,16 @@ final class StudioDrawWaitJourneyTest {
         click("draw_live");
         var empty = transcript();
         streamText(interrupted, empty);
-        finish(interrupted, ending);
+        if (afterDisconnect) {
+            var resumed = new Reply(121, 130);
+            reconnect(interrupted, resumed, empty);
+            streamText(resumed, empty);
+            interrupted = resumed;
+        }
+        finish(interrupted, Ending.CANCEL);
         assertFalse(room.state().path("revealing").asBoolean(), () -> room.message);
-        assertEquals(2, calls.size());
+        int sent = afterDisconnect ? 3 : 2;
+        assertEquals(sent, calls.size());
         room.close();
 
         openRoom();
@@ -468,21 +591,23 @@ final class StudioDrawWaitJourneyTest {
         assertEquals(1, pool.batches().size());
         preview(10);
         click("approval_cancel");
-        assertEquals(2, calls.size());
+        assertEquals(sent, calls.size());
 
         var fresh = new Reply(11, 20);
         var freshId = confirmDraw(10, fresh);
         assertNotEquals(interruptedId, freshId);
+        assertEquals(1, calls.getLast().body().path("input").size());
         var input = calls.getLast().body().at("/input/0/content").asText();
         assertTrue(input.contains("可能已送达"));
         assertFalse(input.contains("Paths of length 101"));
+        assertFalse(input.contains("Paths of length 121"));
         click("draw_live");
         assertArrayEquals(empty, transcript());
         streamText(fresh, empty);
         finish(fresh, Ending.COMPLETE);
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
         room.execute("press", JSON.createObjectNode().put("id", "reveal_skip"));
-        assertEquals(3, calls.size());
+        assertEquals(sent + 1, calls.size());
         assertEquals(2, pool.batches().size());
         var latest = pool.latestReveal().orElseThrow();
         assertEquals(freshId, latest.id());

@@ -199,7 +199,7 @@ public final class ResearchInstructions {
 
     private static String progress(ResearchRun run, String rulesVersion) {
         if (run.step() == 0) {
-            return "第 0 步仅发起一次生成请求，在本次请求内完成公开检索，不拆分、不补抽、不重发。\n";
+            return "第 0 步每批仅启动一轮，在本轮内完成公开检索，不拆分、不补抽。断流接续时沿用同一批，只提交一份完整清单。\n";
         }
         String progress = "每轮须按实际证据说明采用的条款、修改、版本、产物位置、未决编号及恢复条件。由调度器核验并决定下一轮。\n"
                 + "第 %d 步，第 %d 组，本组第 %d/%d 次发送，计入本次后剩余 %d 次。\n"

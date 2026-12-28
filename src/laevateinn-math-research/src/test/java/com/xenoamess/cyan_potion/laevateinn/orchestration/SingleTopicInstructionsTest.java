@@ -46,7 +46,7 @@ class SingleTopicInstructionsTest {
         assertTrue(message.instructions().contains(round.rules().text()));
         assertFalse(message.instructions().contains("树的边界问题"));
         String local = message.instructions().split("本轮规范原文", 2)[0];
-        for (var term : List.of("仅发起一次生成请求", "单抽也可收录 0 张或多张", "cutoff", "candidates", "空数组",
+        for (var term : List.of("每批仅启动一轮", "断流接续时沿用同一批", "单抽也可收录 0 张或多张", "cutoff", "candidates", "空数组",
                 "targets", "weights", "field", "正权重领域即使建议数为 0 也可收录", "权重不影响评分",
                 "不得按目标截断", "证据不足不凑数", "不自动开题")) {
             assertTrue(local.contains(term), term);

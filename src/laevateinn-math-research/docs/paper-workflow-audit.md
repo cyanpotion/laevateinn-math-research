@@ -12,7 +12,7 @@
 
 | 步骤 | 我的设计问题及影响 | 整改状态和验收依据 |
 | --- | --- | --- |
-| 0 抽题 | 曾把待核当作淘汰，玩家看不到证据缺在哪里。改正分档之后，超长数组仍会被整批拒收。 | 已分开待核、重复和废牌。还需验证超长返回的首尾候选都能独立复评。每批仍只发一次生成请求。 |
+| 0 抽题 | 曾把待核当作淘汰，玩家看不到证据缺在哪里。改正分档之后，超长数组仍会被整批拒收。 | 已分开待核、重复和废牌。还需验证超长返回的首尾候选都能独立复评。每批只启动一轮，传输中断时可在本轮内重试。 |
 | 1 开题 | 把题名、文献和整稿锁进一次回复。续写时只拿摘要，模型可能重做已失败的路线。 | 已给协调者可读写工作副本。多文件工程跨轮无损续写仍待完成。应拿一篇分章稿中断重开，检查失败记录、引理和未完成段是否都能续用。 |
 | 2 选刊 | 把模型的建议、政策是否允许、当前能否占位绑在一起。候选路线多一条也可能整份被拒。 | 已发送整表。还要拆开建议与占位，让费用待查或名额冲突仅影响相关安排，保存其他已查证的路线。 |
 | 3 优化 | 要求首次收束必须产生文字差异，迫使模型无意义地改稿。 | 已修复（`650a4f09f`）。同版核查 32 项通过，覆盖已达标、未达标但有依据收束、估计未知及错误提高估计。仍需明示区间下界的选择。 |
@@ -39,7 +39,7 @@
 
 ## 第 0 步　选题与入池
 
-**原意与后续决定。** 手册第 6–26 行要求查重、A 至 D 分档、揭牌、保留或丢弃、手录 X 卡和自主开题。研究约定第 19–27 行要求查最强前作、逐题留依据、如实报告不足。每批只启动一次生成请求，目标为 1、10、30 或 100 张。实际合格多少收多少，可为零，也可超出目标。待核题可继续核查，F 废牌可手动捞回。保留这些决定，不能为了提高出卡率拆批、补抽或把未知判成失败。
+**原意与后续决定。** 手册第 6–26 行要求查重、A 至 D 分档、揭牌、保留或丢弃、手录 X 卡和自主开题。研究约定第 19–27 行要求查最强前作、逐题留依据、如实报告不足。每批只启动一轮，目标为 1、10、30 或 100 张。直连断流后可[在本轮内接续](agent-runtime.md#直连抽卡如何接续)最多 5 次，目标不变。只审核最后一份经核验的完整答复。实际合格多少收多少，可为零，也可超出目标。待核题可继续核查，F 废牌可手动捞回。保留这些决定，不能为了提高出卡率拆批、补抽或把未知判成失败。
 
 **基线与影响。** [TopicDraw 第 378–405 行](https://github.com/xenoamess-s-civilization/xenoamess-s-civilization/blob/c7593978e4a25bf7c065374d88d42a6fa257931e/src/laevateinn-math-research/src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicDraw.java#L378-L405) 只调用一次抽题服务。一次请求内可查多页，原版进程的内部重试和玩家另发的待核复查应与补抽分开计。[选题规则](../math_research_public/docs/research/TOPIC_SELECTION.md)与 [TopicPool 第 511–523 行](https://github.com/xenoamess-s-civilization/xenoamess-s-civilization/blob/c7593978e4a25bf7c065374d88d42a6fa257931e/src/laevateinn-math-research/src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java#L511-L523) 都按实收处理。[TopicPool 第 552–598 行](https://github.com/xenoamess-s-civilization/xenoamess-s-civilization/blob/c7593978e4a25bf7c065374d88d42a6fa257931e/src/laevateinn-math-research/src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java#L552-L598) 要求完整候选数组，超过 1,000 条就整批拒收。[TopicPool 第 692–715 行](https://github.com/xenoamess-s-civilization/xenoamess-s-civilization/blob/c7593978e4a25bf7c065374d88d42a6fa257931e/src/laevateinn-math-research/src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java#L692-L715) 把垃圾桶的同题也排除，作者可能因此错过有新证据的旧方向。[TopicPool 第 844–860 行](https://github.com/xenoamess-s-civilization/xenoamess-s-civilization/blob/c7593978e4a25bf7c065374d88d42a6fa257931e/src/laevateinn-math-research/src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java#L844-L860) 区分重复、待核和缺项，[TopicPool 第 302–315 行](https://github.com/xenoamess-s-civilization/xenoamess-s-civilization/blob/c7593978e4a25bf7c065374d88d42a6fa257931e/src/laevateinn-math-research/src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java#L302-L315) 阻止把待核题当废牌捞回。
 

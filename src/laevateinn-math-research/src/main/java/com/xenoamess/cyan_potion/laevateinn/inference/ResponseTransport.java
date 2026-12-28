@@ -131,9 +131,30 @@ final class ResponseTransport implements AutoCloseable {
         // Do not reserve a continuation if the tool result cannot fit in the request.
         byte[] payload = stream.bounds.encode(body);
         checkActive();
-        HttpRequest request = builder.header("X-Client-Request-Id", stream.newRequest().toString())
-                .POST(singleUseBody(payload)).build();
-        return exchange(request, stream, windows, (input, receipt) -> readStream(input, receipt, stream));
+        UUID id = stream.newRequest();
+        builder.header("X-Client-Request-Id", id.toString());
+        for (int reconnects = 0; ; reconnects++) {
+            HttpRequest request = builder.POST(singleUseBody(payload)).build();
+            try {
+                return exchange(request, stream, windows, (input, receipt) -> readStream(input, receipt, stream));
+            } catch (Failure failure) {
+                if (stream.draw == null || stream.end != StreamEnd.OPEN
+                        || !DrawContinuation.recoverable(failure, reconnects)) throw failure;
+                checkActive();
+                // Subscription continuations carry context in input. Each response has
+                // its own server identifiers and ordering, even with the same client ID.
+                payload = stream.bounds.encode(stream.draw.resume(body, stream.displayed.shown.toString()));
+                stream.signal(Phase.RETRYING);
+                checkActive();
+                Thread.sleep(250L << reconnects);
+                checkActive();
+                stream.listener.beforeDrawReconnect();
+                checkActive();
+                stream.trace = new ResponseActivity.Receipt(id, "", "", -1);
+                stream.bounds.resetPreview();
+                stream.available = ResponseBounds.TEXT_CHARS;
+            }
+        }
     }
 
     // A client request ID is for tracing, not deduplication. Even if HttpClient internally
@@ -264,7 +285,8 @@ final class ResponseTransport implements AutoCloseable {
         try {
             response = client.send(request, handler);
         } catch (IOException ex) {
-            if (stream == null || !(stream.progress instanceof ResponsesClient.RoundProgress)) throw ex;
+            if (stream == null || stream.draw == null && !(stream.progress instanceof ResponsesClient.RoundProgress)) throw ex;
+            if (stream.draw != null && ex instanceof javax.net.ssl.SSLException) throw ex;
             checkActive();
             // The generation may have reached the server. Do not infer rejection or admit a retry.
             throw headersFailure(ex);
@@ -417,6 +439,7 @@ final class ResponseTransport implements AutoCloseable {
 
         final ResponseBounds bounds;
         final ObjectReader reader;
+        private final DrawContinuation draw;
         private final Consumer<Progress> progress;
         private final ResponseActivity listener;
         private final Set<UUID> requestIds = new HashSet<>();
@@ -431,12 +454,16 @@ final class ResponseTransport implements AutoCloseable {
         private StreamEnd end;
 
         Stream(Consumer<String> delta, Consumer<Progress> progress) {
-            this(delta, progress, false);
+            this(delta, progress, false, null);
         }
 
-        Stream(Consumer<String> delta, Consumer<Progress> progress, boolean proofInventory) {
+        Stream(Consumer<String> delta, Consumer<Progress> progress, boolean proofInventory, DrawContinuation draw) {
+            this.draw = draw;
             this.progress = progress;
-            listener = delta instanceof ResponseActivity observer ? observer : null;
+            listener = delta instanceof ResponseActivity observer ? observer : draw == null ? null : new ResponseActivity() {
+                @Override public void activity(Phase phase) { }
+                @Override public void accept(String text) { delta.accept(text); }
+            };
             boolean research = proofInventory || listener != null && listener.stageReply();
             bounds = new ResponseBounds(listener == null ? delta : ignored -> { }, research);
             reader = research ? RESEARCH : STANDARD;
@@ -562,7 +589,7 @@ final class ResponseTransport implements AutoCloseable {
         BufferedReader lines = stream.bounds.lines(body);
         StringBuilder data = new StringBuilder();
         String eventType = "";
-        // Deltas are previews. Hold the candidate answer and tool calls until a clean EOF.
+        // Deltas are previews. Local tool calls also require a clean HTTP end.
         JsonNode completed = null;
         var calls = new StreamCalls(stream.bounds.eventChars);
         var items = new StreamItems(stream.bounds.eventChars);
@@ -705,6 +732,7 @@ final class ResponseTransport implements AutoCloseable {
                         }
                         if ("web_search_call".equals(item.path("type").textValue())) {
                             if (finished && "completed".equals(item.path("status").textValue())) {
+                                if (stream.draw != null) stream.draw.observeSearch(item);
                                 stream.search(Phase.SEARCHED);
                             } else if (!finished && "in_progress".equals(item.path("status").textValue())) {
                                 stream.search(Phase.SEARCHING);
@@ -735,6 +763,9 @@ final class ResponseTransport implements AutoCloseable {
                     boolean identified = recognized && (event.hasNonNull("response_id") || response.hasNonNull("id"));
                     stream.checkpoint(receipt.requestId, identified ? responseId : null, sequence);
                 }
+                // As in Codex, a validated terminal SSE frame finishes a draw. Do not wait
+                // for an unrelated HTTP close or lose the answer if the proxy drops the tail.
+                if (completed != null && stream.draw != null) break;
                 // Repeated searches and private deltas can be real work despite
                 // showing only a generic heartbeat in the UI. Never expose their data.
                 if (body instanceof IdleBody watched && (recognized || privateProgress(type, event))) {
@@ -749,7 +780,7 @@ final class ResponseTransport implements AutoCloseable {
                     : data.isEmpty() && eventType.isEmpty() ? "stream_missing_completion" : "stream_truncated_event";
             throw receipt.interrupted("missing_completion", shape);
         }
-        // Only a successful, cleanly terminated stream can supply a missing item list.
+        // Only a validated completion can supply a missing item list.
         // A nonempty terminal list always wins, even when it omits a streamed item.
         if (completed.path("output").isEmpty()) items.restore(completed);
         return completed;
@@ -959,7 +990,7 @@ final class ResponseTransport implements AutoCloseable {
             if (next < previous) throw protocol(ProtocolIssue.SEQUENCE_REVERSED);
             // A Responses cursor orders the events we receive. A forward jump alone
             // cannot prove that the connection dropped. Still require the terminal
-            // response, complete items and a clean EOF before using any output.
+            // response and complete items before using any output.
             return next;
         }
 

@@ -298,7 +298,7 @@ public final class ResponsesClient implements AutoCloseable {
         @Override public String toString() { return "DrawResult[research]"; }
     }
 
-    /** Require the same single completed search as before, preserving whichever metadata it supplied. */
+    /** One draw. Reconnect inside this turn and use only the final response's search evidence. */
     public DrawResult respondDraw(String token, String slug, String effort, String instructions, String input,
                                   Consumer<String> delta, Consumer<UsageWindows> windows)
             throws IOException, InterruptedException {
@@ -382,7 +382,9 @@ public final class ResponsesClient implements AutoCloseable {
             throw new IllegalArgumentException("Model, reasoning effort and prompt are required");
         }
         Map<String, String> approved = Map.copyOf(documents);
-        var stream = new ResponseTransport.Stream(delta, progress, grant != null && grant.proofInventory());
+        // Only a draw supplies the opened-page collector. Never replay a tool, chat or paper round.
+        var stream = new ResponseTransport.Stream(delta, progress, grant != null && grant.proofInventory(),
+                opened == null ? null : new DrawContinuation());
         ObjectNode request = ResponseTransport.JSON.createObjectNode()
                 .put("model", slug).put("stream", true).put("store", false).put("instructions", instructions);
         request.putObject("reasoning").put("effort", effort);
@@ -657,7 +659,7 @@ public final class ResponsesClient implements AutoCloseable {
     }
 
     // Validate and collect in one pass over the terminal metadata. Never fetch links or resolve hosts.
-    private static void collectPages(Set<String> pages, JsonNode entries, String type) {
+    static void collectPages(Set<String> pages, JsonNode entries, String type) {
         if (!entries.isArray()) return;
         for (JsonNode entry : entries) {
             if (pages.size() == 128) return;

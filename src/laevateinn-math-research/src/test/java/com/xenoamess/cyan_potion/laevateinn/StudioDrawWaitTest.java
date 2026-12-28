@@ -11,6 +11,7 @@ import java.awt.RenderingHints;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -94,6 +95,66 @@ final class StudioDrawWaitTest {
         assertArrayEquals(status, pixels(223, 209, 454, 25));
         assertFalse(Arrays.equals(request, pixels(223, 234, 454, 25)));
         assertEquals(view, canvas.find("draw_view"));
+    }
+
+    @Test void directRetryClearsTheOldPreviewAndKeepsTheOriginalClocksThroughBothConnectionEvents() {
+        long second = 1_000_000_000L;
+        var output = new StudioDraw.Output();
+        var id = UUID.randomUUID();
+        output.bind(id, false);
+        wait.progress("正在检索 10 张 · 请求 " + id);
+        wait.press("draw_live");
+        output.activity(Phase.ACCEPTED, START);
+        output.activity(Phase.SEARCHED, START + second);
+        output.activity(Phase.GENERATING, START + 2 * second);
+        output.accept(lines(0, 20));
+        wait.append(output.drainTo(wait));
+        body(wait);
+        wait.scroll(1);
+        var old = body(wait);
+        assertNotNull(canvas.find("draw_latest"));
+        output.accept("尚未显示的文字");
+        output.activity(Phase.STALLED, START + 3 * second);
+        assertTrue(output.stalled());
+        output.activity(Phase.RETRYING, START + 4 * second);
+        assertFalse(output.stalled());
+        wait.append(output.drainTo(wait));
+        assertTrue(wait.stage().contains("直连") && wait.stage().contains("重连"));
+        assertTrue(wait.status().endsWith(" · 请求 " + id));
+        assertTrue(wait.emptyHint().contains("已清除"));
+        assertFalse(Arrays.equals(old, body(wait)));
+        assertNull(canvas.find("draw_latest"));
+        for (var phase : new Phase[]{Phase.CONNECTING, Phase.CONNECTED}) {
+            output.activity(phase, START + 5 * second);
+            wait.append(output.drainTo(wait));
+            assertFalse(wait.status().contains("Codex"));
+            assertTrue(wait.status().endsWith(" · 请求 " + id));
+            assertEquals("受理后已等待 01:10", wait.transcriptHeader(START + 70 * second));
+            assertEquals("最近一次服务事件 · 68 秒前", wait.eventAge(START + 70 * second));
+            assertFalse(wait.emptyHint().contains("开始计时"));
+        }
+        output.activity(Phase.ACCEPTED, START + 71 * second);
+        wait.append(output.drainTo(wait));
+        assertEquals("受理后已等待 01:12", wait.transcriptHeader(START + 72 * second));
+        output.activity(Phase.GENERATING, START + 73 * second);
+        output.accept("本轮重新收到的正文");
+        wait.append(output.drainTo(wait));
+        assertArrayEquals(expected("本轮重新收到的正文"), body(wait));
+        assertEquals("本轮重新收到的正文", output.finishTranscript());
+    }
+
+    @Test void reconnectWithinOneFrameKeepsTheEarliestAdmissionAndDropsUnseenText() {
+        var output = new StudioDraw.Output();
+        output.bind(UUID.randomUUID(), false);
+        output.activity(Phase.ACCEPTED, START);
+        output.accept("重连前的预览");
+        output.activity(Phase.RETRYING, START + 1_000_000_000L);
+        output.activity(Phase.CONNECTING, START + 2_000_000_000L);
+        output.activity(Phase.CONNECTED, START + 3_000_000_000L);
+        assertEquals("", output.drainTo(wait));
+        assertEquals("受理后已等待 00:04", wait.transcriptHeader(START + 4_000_000_000L));
+        assertEquals("最近一次服务事件 · 4 秒前", wait.eventAge(START + 4_000_000_000L));
+        assertEquals("", output.finishTranscript());
     }
 
     @Test void waitingAnimationIsIndependentOfTheTargetAndUnreviewedText() {

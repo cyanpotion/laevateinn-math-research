@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.inference;
 
+import java.io.IOException;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -9,7 +10,7 @@ import java.util.regex.Pattern;
  * Receives visible text and payload-free activity updates on the requesting thread.
  * After the headers, a stream stops after 150 seconds without bytes or 10 minutes
  * without a recognized response event. Keepalives only extend the byte deadline.
- * The terminal frame allows 150 seconds for a clean end. Stalls never cause a retry.
+ * Draws can reconnect within the active turn. Other callers require a clean end.
  */
 public interface ResponseActivity extends Consumer<String> {
     enum Phase {
@@ -35,12 +36,15 @@ public interface ResponseActivity extends Consumer<String> {
     /** Optional caller-generated ID for the first POST. The transport supplies a fresh UUID by default. */
     default UUID clientRequestId() { return null; }
 
+    /** Called on the worker after backoff, before another HTTP attempt for an active draw. */
+    default void beforeDrawReconnect() throws IOException, InterruptedException { }
+
     /** A local request for a complete research envelope. Does not grant access to tools. */
     default boolean stageReply() { return false; }
 
     /** A local trace update. Neither an ID nor a sequence number authorizes a retry or proves completion. */
     default void receipt(Receipt value) { }
 
-    /** Text is provisional until COMPLETED, which requires a clean end and a validated result. */
+    /** Text is provisional until COMPLETED, which requires a validated terminal result. */
     void activity(Phase phase);
 }

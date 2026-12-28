@@ -21,10 +21,15 @@ final class StudioDraw {
         private Phase phase, pendingSearch;
         private Long pendingAcceptance, pendingRetry;
         private long lastEvent, lastPhase, searchAt;
-        private boolean stalled;
+        private boolean stalled, direct;
         private String requestId = "";
 
         void bind(UUID id) { requestId = id.toString(); }
+
+        void bind(UUID id, boolean codex) {
+            bind(id);
+            direct = !codex;
+        }
 
         String requestNote() { return requestId.isEmpty() ? "" : " 请求编号 " + requestId; }
 
@@ -34,7 +39,10 @@ final class StudioDraw {
 
         synchronized void activity(Phase event, long now) {
             if (finished) return;
-            if (event == Phase.CONNECTING || event == Phase.CONNECTED) pendingAcceptance = null;
+            if ((event == Phase.CONNECTING || event == Phase.CONNECTED) && pendingRetry == null) {
+                pendingAcceptance = null;
+                lastEvent = 0;
+            }
             if (event == Phase.CONNECTING || event == Phase.CONNECTED || event == Phase.RETRYING) pendingSearch = null;
             if (event == Phase.ACCEPTED && pendingAcceptance == null) pendingAcceptance = now;
             if (event == Phase.SEARCHING || event == Phase.SEARCHED) {
@@ -42,12 +50,15 @@ final class StudioDraw {
                 searchAt = now;
             }
             if (event == Phase.RETRYING) {
+                stalled = false;
                 pendingRetry = now;
                 lastEvent = 0;
                 visible = false;
                 written = drained = 0;
                 buffer = null;
-            } else if (event != Phase.STALLED) lastEvent = now;
+            } else if (event != Phase.STALLED && event != Phase.CONNECTING && event != Phase.CONNECTED) {
+                lastEvent = now;
+            }
             if (event != Phase.HEARTBEAT) {
                 phase = event;
                 lastPhase = now;
@@ -62,10 +73,10 @@ final class StudioDraw {
             if (pendingAcceptance != null && (phase != Phase.ACCEPTED || lastPhase != pendingAcceptance)) {
                 panel.activity(Phase.ACCEPTED, pendingAcceptance);
             }
-            if (pendingRetry != null && phase != Phase.RETRYING) panel.activity(Phase.RETRYING, pendingRetry);
+            if (pendingRetry != null) panel.retry(direct, pendingRetry);
             // Search and text can arrive in one tick. Neither a blank delta nor a heartbeat proves a search.
             if (pendingSearch != null && pendingSearch != phase) panel.activity(pendingSearch, searchAt);
-            if (phase != null) panel.activity(phase, lastPhase);
+            if (phase != null && phase != Phase.RETRYING) panel.activity(phase, lastPhase);
             if (lastEvent != 0 && lastEvent != lastPhase) panel.activity(Phase.HEARTBEAT, lastEvent);
             clearActivity();
         }
@@ -239,7 +250,7 @@ final class StudioDraw {
                 && (!codex || room.codex.installed()) && models.valid(room) && usageAvailable(advisor)
                 && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
                 && owner.equals(account.id()) && account.identity().orElse(null) == identity);
-        var trace = new StudioDrawRequest(profile, output, codex, n);
+        var trace = new StudioDrawRequest(profile, output, codex, n, authorized);
         TopicDraw.PinnedSearch search = codex
                 ? new StudioCodexDraw(advisor, room.network, authorized, trace, () ->
                         advisor.codex(owner, room.codex.verified(), profile.resolve("codex-draw"),
@@ -249,7 +260,7 @@ final class StudioDraw {
                 notebook.topicShelf(), authorized, search, attempts, pending,
                 () -> new TopicDraw.Sources(trace.searchSources(), trace.searchReferences()));
         trace.bind(plan.requestId());
-        if (output instanceof Output panel) panel.bind(plan.requestId());
+        if (output instanceof Output panel) panel.bind(plan.requestId(), codex);
         // Private local history belongs only in the consent caption, never in the search payload.
         String previous = plan.unfinishedRequest()
                 .map(id -> "\n上次同条件抽题未完成。" + StudioDrawRequest.previous(profile, id, n)
@@ -267,7 +278,9 @@ final class StudioDraw {
     }
 
     String description() {
-        String route = codex ? "原版 Codex · 必须检索并逐一打开公开网页" : "Responses 直连 · 必须进行网页检索";
+        String route = codex ? "原版 Codex · 必须检索并逐一打开公开网页"
+                : "Responses 直连 · 必须进行网页检索。断线后同一批、同一模型最多自动接续 5 次，可能额外消耗额度。"
+                + "接续时会带上本轮已收到的公开草稿和网页线索";
         return "仅发起 1 轮检索，不自动补抽" + previous + " · " + route + " · " + model.slug() + " · " + model.effort()
                 + (draw.usesPrivateRules() ? " · 私人规范已核准摘录" : " · 内置公共规范");
     }
@@ -286,7 +299,9 @@ final class StudioDraw {
         }
         String message = result.message();
         if (!terminal.isEmpty()) {
-            message = "本次没有完整审核记录。" + terminal + "。本轮未确认，未自动重发。";
+            int reconnects = trace.reconnects();
+            message = "本次没有完整审核记录。" + terminal + "。本轮未确认，"
+                    + (reconnects == 0 ? "未自动重发。" : "已尝试自动接续 " + reconnects + " 次，未补抽。");
         }
         if (trace.saveFailed()) {
             message += "服务回执或终止记录未能保存。";

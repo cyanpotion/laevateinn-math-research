@@ -44,6 +44,7 @@ final class StudioOneRoundJourneyTest {
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     private final CompletableFuture<Boolean> completeStream = new CompletableFuture<>();
     private volatile String interruptedSuffix;
+    private volatile int dropThrough = 1;
     private HttpServer server;
     private ResearchSession room;
     private UUID owner;
@@ -126,8 +127,8 @@ final class StudioOneRoundJourneyTest {
                     .putArray("content").addObject().put("type", "output_text").put("text", text);
             byte[] prefix = ("data: " + start + "\n\ndata: " + delta + "\n\n").getBytes(UTF_8);
             if (interruptedSuffix != null) {
-                // A sparse event number forces an immediate receipt write. The test waits for
-                // that write before breaking the HTTP body, even when the last SSE frame is valid.
+                // Keep the HTTP body open after sending a valid completion. A proxy may
+                // truncate the very last byte or never forward the transport terminator.
                 done.put("sequence_number", 130);
                 byte[] terminal = ("data: " + done + "\n\n" + interruptedSuffix).getBytes(UTF_8);
                 exchange.sendResponseHeaders(200, prefix.length + terminal.length + 1);
@@ -143,8 +144,8 @@ final class StudioOneRoundJourneyTest {
             var body = exchange.getResponseBody();
             body.write(prefix);
             body.flush();
-            // Drop the connection inside event 2 only after the game has received event 1.
-            boolean complete = completeStream.orTimeout(30, TimeUnit.SECONDS).join();
+            // The game sees event 1 before the proxy drops the connection in event 2.
+            boolean complete = call > dropThrough || completeStream.orTimeout(30, TimeUnit.SECONDS).join();
             body.write(end, 0, complete ? end.length : end.length / 2);
             body.flush();
         }
@@ -224,7 +225,7 @@ final class StudioOneRoundJourneyTest {
         assertEquals(1, entries.size());
         var turns = entries.getFirst().required("turns");
         assertEquals(1, turns.size());
-        assertEquals(lastEvent == 2 ? id : "", turns.at("/0/batch").textValue());
+        assertEquals(lastEvent == 1 ? "" : id, turns.at("/0/batch").textValue());
         return id;
     }
 
@@ -287,81 +288,70 @@ final class StudioOneRoundJourneyTest {
         assertTrue(room.notebook.topics().batches().isEmpty());
     }
 
-    @Test void brokenConnectionRetainsTheLastCompleteEventWithoutCreatingCardsOrResending() throws Exception {
+    @Test void brokenConnectionResumesTheSameDrawAndSettlesOnlyTheCompletedAnswer() throws Exception {
         preview(0);
         click("approval_confirm");
         await(() -> room.drawWait != null && room.drawWait.stage().equals("已收到公开正文"));
         completeStream.complete(false);
         await(() -> !room.drawing());
-        assertEquals(1, requests.size());
-        String id = checkReceipt(1, 1);
-        assertTrue(room.message.contains(id), () -> room.message);
-        assertTrue(room.message.contains("最后记录的事件序号为 1"), () -> room.message);
-        assertFalse(room.message.contains("已收到完成事件"));
-        assertFalse(room.message.contains("实际收录 0 张"));
-        assertTrue(room.lastDrawTranscript.contains("本次没有完整审核记录。 请求编号 " + id));
+        assertEquals(2, requests.size(), () -> room.message);
+        var first = requests.getFirst();
+        var next = requests.getLast();
+        assertEquals(first.clientId(), next.clientId());
+        assertEquals(first.body().at("/input/0"), next.body().at("/input/0"));
+        assertEquals("assistant", next.body().at("/input/1/role").asText());
+        assertEquals(candidates(1, 8), next.body().at("/input/1/content").asText());
+        assertEquals("user", next.body().at("/input/2/role").asText());
+        assertEquals(first.clientId(), checkReceipt(2, 2));
+        var batch = room.notebook.topics().latestReveal().orElseThrow();
+        assertEquals(12, batch.registered());
+        assertEquals(12, batch.cards().size());
+        assertEquals(12, room.notebook.topics().cards().size());
+        assertEquals(1, room.notebook.topics().batches().size());
         room.close();
         openPool();
-        preview(1);
-        click("approval_cancel");
-        assertEquals(id, checkReceipt(1, 1));
-        assertTrue(room.notebook.topics().batches().isEmpty());
-        assertTrue(room.notebook.topics().cards().isEmpty());
-        assertEquals(1, requests.size());
+        assertEquals(batch, room.notebook.topics().latestReveal().orElseThrow());
+        assertEquals(2, requests.size());
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void losingTheHttpTailAfterCompletionNeverDealsCardsOrRetries(boolean done) throws Exception {
+    void aValidatedCompletionSettlesWithoutWaitingForHttpShutdown(boolean done) throws Exception {
         interruptedSuffix = done ? "data: [DONE]\n\n" : "";
         preview(0);
         click("approval_confirm");
-        await(() -> {
-            if (requests.isEmpty()) return false;
-            try {
-                var receipt = ProfileFiles.read(room.profile, "draw-requests", requests.getFirst().clientId(), 512);
-                return receipt.isPresent() && new String(receipt.get(), UTF_8).endsWith("\t130\t\t");
-            } catch (IOException writing) {
-                return false;
-            }
-        });
-        completeStream.complete(false);
         await(() -> !room.drawing());
+        assertFalse(completeStream.isDone());
+        completeStream.complete(false);
         assertEquals(1, requests.size());
         String id = checkReceipt(1, 130);
-        String summary = StudioDrawRequest.previous(room.profile, UUID.fromString(id), 10);
-        assertTrue(summary.contains("已收到完成事件"), summary);
-        assertEquals(done, summary.contains("和结束标记"), summary);
-        assertTrue(summary.contains("最后记录的事件序号为 130"), summary);
-        assertTrue(room.message.contains(summary) && room.message.contains("本轮未确认，未自动重发"), () -> room.message);
-        assertFalse(room.message.contains("resp_draw_1") || room.message.contains("req_draw_1"));
-        assertTrue(room.notebook.topics().batches().isEmpty());
-        assertTrue(room.notebook.topics().cards().isEmpty());
+        assertFalse(Files.exists(room.profile.resolve("draw-stops").resolve(id)));
+        assertEquals(8, room.notebook.topics().cards().size());
+        assertEquals(1, room.notebook.topics().batches().size());
         room.close();
         openPool();
-        assertEquals(summary, StudioDrawRequest.previous(room.profile, UUID.fromString(id), 10));
-        preview(1);
-        click("approval_cancel");
+        assertEquals(8, room.notebook.topics().latestReveal().orElseThrow().cards().size());
         assertEquals(1, requests.size());
-        assertTrue(room.notebook.topics().batches().isEmpty());
-        assertTrue(room.notebook.topics().cards().isEmpty());
     }
 
     @Test void aSingleDrawCanReopenItsStopLocallyWithoutResendingThePreviousTrace() throws Exception {
+        dropThrough = 6;
         preview(0, 1);
         click("approval_confirm");
         await(() -> room.drawWait != null && room.drawWait.stage().equals("已收到公开正文"));
         completeStream.complete(false);
         await(() -> !room.drawing());
-        assertEquals(1, requests.size());
+        assertEquals(6, requests.size(), () -> room.message);
         String id = requests.getFirst().clientId();
         String row = Files.readString(room.profile.resolve("draw-requests").resolve(id));
-        assertEquals(id + "\tDIRECT\t1\treq_draw_1\tresp_draw_1\t1\t\t", row);
+        assertEquals(id + "\tDIRECT\t1\treq_draw_6\tresp_draw_6\t1\t\t", row);
         String record = Files.readString(room.profile.resolve("draw-stops").resolve(id));
-        assertTrue(record.matches("v1\t" + id + "\tACCEPTED:GENERATING:SEARCH:[A-Z_]+\t[0-9a-f]{64}"), record);
+        assertTrue(record.matches("v1\t" + id + "\tACCEPTED:GENERATING:SEARCH:[A-Z_]+:RETRIES_5\t[0-9a-f]{64}"), record);
         var summary = StudioDrawRequest.previous(room.profile, UUID.fromString(id), 1);
         assertTrue(summary.contains("服务已受理") && summary.contains("接收正文") && summary.contains("中断"), summary);
-        assertTrue(room.message.contains(summary), () -> room.message);
+        assertTrue(room.message.contains("已尝试自动接续 5 次"), () -> room.message);
+        assertEquals(1, requests.stream().map(Request::clientId).distinct().count());
+        assertTrue(room.notebook.topics().cards().isEmpty());
         room.close();
         openPool();
         assertFalse(StudioDraw.prepare(room, room.profile, 1, FOCUS + "变更", 1).description().contains(summary));
@@ -378,7 +368,7 @@ final class StudioOneRoundJourneyTest {
                 room.approval.review(heading, title, text, rebind, accept);
             }
         };
-        preview(1, 1);
+        preview(6, 1);
         String caption = captions.getFirst();
         assertTrue(caption.contains("上次同条件抽题未完成。" + summary + "。确认后会发起新请求。"), caption);
         var canvas = new StudioCanvas();
@@ -391,15 +381,15 @@ final class StudioOneRoundJourneyTest {
             canvas.g.dispose();
         }
         click("approval_cancel");
-        assertEquals(1, requests.size());
+        assertEquals(6, requests.size(), () -> room.message);
         assertTrue(room.notebook.topics().batches().isEmpty());
-        preview(1, 1);
+        preview(6, 1);
         click("approval_confirm");
         await(() -> !room.drawing());
-        assertEquals(2, requests.size());
+        assertEquals(7, requests.size());
         var next = requests.getLast();
         assertNotEquals(id, next.clientId());
-        for (String local : List.of(id, "resp_draw_1", "req_draw_1", "服务已受理", "接收正文", summary, record)) {
+        for (String local : List.of(id, "resp_draw_6", "req_draw_6", "服务已受理", "接收正文", summary, record)) {
             assertFalse(next.body().toString().contains(local));
         }
         assertEquals(row, Files.readString(room.profile.resolve("draw-requests").resolve(id)));

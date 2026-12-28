@@ -15,7 +15,6 @@ final class StudioDrawWait {
     private static final int TEXT = 19, WIDTH = 708, VISIBLE = 10;
     private static final int BUFFER = 65_536, MAX_ROW = 256;
     private static final long SECOND = 1_000_000_000L;
-    private static final String RETRY = "Codex 正在重连，同一轮继续，不另开一批";
 
     private final String target;
     private final long start;
@@ -25,7 +24,7 @@ final class StudioDrawWait {
     private Phase phase, lastSearch;
     private Long acceptedAt, heartbeatAt, searchAt, generatingAt, textAt;
     private long lastEvent;
-    private boolean received, discardedText;
+    private boolean received, discardedText, direct, reconnecting;
     private boolean observing, cancelling;
     private final StringBuilder pending = new StringBuilder();
     private final String[] rows = new String[1024];
@@ -51,7 +50,8 @@ final class StudioDrawWait {
         // Only report public milestones in the background tray. A heartbeat has no payload or stage.
         Phase visible = phase == Phase.GENERATING && textAt == null ? lastSearch : phase;
         String milestone = switch (visible) {
-            case RETRYING -> RETRY;
+            case RETRYING -> retryStatus();
+            case CONNECTING, CONNECTED -> reconnecting ? stage() : null;
             case SEARCHING -> "正在检索网页";
             case SEARCHED -> "已完成一次网页检索";
             case GENERATING -> "正在接收公开正文";
@@ -71,7 +71,7 @@ final class StudioDrawWait {
     }
 
     private void restartPreview() {
-        // Codex replays the answer from the start. Drop the failed attempt even when the player
+        // Both routes replay the answer from the start. Drop the failed attempt even when the player
         // was reading an older row or had never opened the transcript. Keep this turn's clocks.
         discardedText |= textAt != null;
         pending.setLength(0);
@@ -84,14 +84,24 @@ final class StudioDrawWait {
         lastSearch = null;
     }
 
+    void retry(boolean direct, long nowNanos) {
+        this.direct = direct;
+        activity(Phase.RETRYING, nowNanos);
+    }
+
+    private String retryStatus() {
+        return direct ? "直连中断，正在重连，同一轮继续，不补抽" : "Codex 正在重连，同一轮继续，不另开一批";
+    }
+
     void activity(Phase next, long nowNanos) {
         // Establishing the transport and a local timeout are not progress events.
         if (next == Phase.CONNECTING || next == Phase.CONNECTED) {
-            resetActivity();
+            if (!reconnecting) resetActivity();
         } else if (next == Phase.RETRYING) {
-            // Codex is recovering the same turn. This local notice is not new server progress.
+            reconnecting = true;
             restartPreview();
         } else if (next != Phase.STALLED) {
+            if (next != Phase.HEARTBEAT) reconnecting = false;
             switch (next) {
                 case ACCEPTED -> {
                     if (acceptedAt == null) acceptedAt = nowNanos;
@@ -116,9 +126,9 @@ final class StudioDrawWait {
         if (cancelling) return "正在结束请求";
         return switch (phase) {
             case null -> "正在准备请求";
-            case CONNECTING -> "正在连接服务";
-            case CONNECTED -> "已连接，等待首个事件";
-            case RETRYING -> RETRY;
+            case CONNECTING -> reconnecting ? "正在重新连接，接续本轮请求" : "正在连接服务";
+            case CONNECTED -> reconnecting ? "已重新连接，等待本轮回复" : "已连接，等待首个事件";
+            case RETRYING -> retryStatus();
             case ACCEPTED -> onlyHeartbeats() ? "已受理 · 保活信号只表示服务有回应" : "请求已启动";
             case SEARCHING -> "网页检索工具正在工作";
             case SEARCHED -> "网页检索工具已完成一次操作";
@@ -323,7 +333,8 @@ final class StudioDrawWait {
         if (cancelling) return "已审核的题卡会保留。";
         return switch (phase) {
             case null -> "请求受理后，这里会显示等待时间。";
-            case CONNECTING, CONNECTED -> "等待服务确认受理后开始计时。";
+            case CONNECTING, CONNECTED -> reconnecting ? "等待接续本轮的公开正文，题卡以本机审核为准。"
+                    : "等待服务确认受理后开始计时。";
             case RETRYING -> discardedText ? "已清除重连前的临时文字，题卡以本机审核为准。"
                     : "正在重连，恢复后会在这里显示本轮公开文字。";
             case HEARTBEAT -> "收到服务保活信号，仍在等待受理确认。";

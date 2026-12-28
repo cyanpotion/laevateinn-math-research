@@ -1229,6 +1229,30 @@ public final class Advisor implements AutoCloseable {
         void drawInterrupted(Diagnostic diagnostic);
     }
 
+    private record DrawGrant(ChatGptAuth.Account login, long revision) {}
+
+    private DrawGrant drawGrant() {
+        if (accounts == null) return new DrawGrant(service.apply(null).account().orElse(null), -1);
+        long revision = accounts.selectedGrantRevision();
+        return new DrawGrant(selectedProfile().filter(Profile::availableForNewTask)
+                .flatMap(Profile::identity).orElse(null), revision);
+    }
+
+    // A reconnect is another dispatch. A turn must survive both the backoff and the caller's check
+    // with its original login, even if the same registration has been selected or resumed again.
+    private void checkDrawReconnect(Request request, DrawGrant grant) throws IOException, InterruptedException {
+        if (grant == null || currentRequest() != request) throw new InterruptedException();
+        // Consult other windows' stop markers without holding the Advisor lock across disk I/O.
+        if (accounts != null) accounts.refreshUsagePause();
+        synchronized (this) {
+            if (checkActive() != request) throw new InterruptedException();
+            requirePlan(request.owner());
+            DrawGrant current = drawGrant();
+            if (grant.login() == null || grant.login() != current.login() || grant.revision() != current.revision())
+                throw new Notice("本轮抽卡的账号或授权已变化，未重新连接。");
+        }
+    }
+
     private MeteredRound send(UUID owner, String instructions, List<Turn> history, String input, Lookup lookup,
                               Consumer<String> delta, RoundState round, Choice override)
             throws IOException, InterruptedException {
@@ -1241,24 +1265,36 @@ public final class Advisor implements AutoCloseable {
         Choice selected;
         Catalog snapshot;
         Request request;
+        DrawGrant grant;
         synchronized (this) {
             request = checkActive();
             selected = resolveChoice(owner, override);
             snapshot = catalog;
+            grant = lookup == Lookup.DRAW ? drawGrant() : null;
         }
         Consumer<String> textPreview = guarded(request, round, delta);
-        Consumer<String> preview = delta instanceof ResponseActivity listener ? new ResponseActivity() {
-            private final Consumer<Phase> phases = guarded(request, round, listener::activity);
-            private final Consumer<Receipt> receipts = guarded(request, round, listener::receipt);
+        ResponseActivity listener = delta instanceof ResponseActivity activity ? activity : null;
+        Consumer<String> preview = listener == null && grant == null ? textPreview : new ResponseActivity() {
+            private final Consumer<Phase> phases = listener == null ? ignored -> {}
+                    : guarded(request, round, listener::activity);
+            private final Consumer<Receipt> receipts = listener == null ? ignored -> {}
+                    : guarded(request, round, listener::receipt);
 
             @Override public UUID clientRequestId() {
-                return currentRequest() == request ? listener.clientRequestId() : null;
+                return listener != null && currentRequest() == request ? listener.clientRequestId() : null;
             }
-            @Override public boolean stageReply() { return listener.stageReply(); }
+            @Override public void beforeDrawReconnect() throws IOException, InterruptedException {
+                checkDrawReconnect(request, grant);
+                if (listener != null) {
+                    listener.beforeDrawReconnect();
+                    checkDrawReconnect(request, grant);
+                }
+            }
+            @Override public boolean stageReply() { return listener != null && listener.stageReply(); }
             @Override public void receipt(Receipt value) { receipts.accept(value); }
             @Override public void accept(String text) { textPreview.accept(text); }
             @Override public void activity(Phase phase) { phases.accept(phase); }
-        } : textPreview;
+        };
         AdvisorService connection = service.apply(owner);
         try {
             MeteredRound answer;
