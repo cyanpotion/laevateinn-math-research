@@ -26,7 +26,6 @@ import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.laevateinn.StudioExecution.Feature.CHAT;
 import static com.xenoamess.cyan_potion.laevateinn.StudioExecution.Mode.DIRECT;
-import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER;
 
@@ -36,6 +35,7 @@ final class StudioChatTransportTest {
     private static final Advisor.Choice CHOICE = new Advisor.Choice("chosen", "high");
     private static final String QUESTION = "那正方形呢？";
     private static final String ANSWER = "正方形有四条边。";
+    private static final String HISTORY_ACK = "{\"id\":2,\"result\":{}}";
     private final SyntheticCodexCheck codex = new SyntheticCodexCheck();
     private final AtomicInteger directCalls = new AtomicInteger();
     private final StringBuilder preview = new StringBuilder();
@@ -113,29 +113,47 @@ final class StudioChatTransportTest {
         var history = List.of(new Turn("你会数边吗？", "会的。"),
                 new Turn("三角形呢？", "三条边。\n例子里有引号 \"question\"。"));
         approve();
+        codex.historyReply = HISTORY_ACK;
         assertEquals(ANSWER, send(history));
         assertEquals("临时片段", preview.toString());
         var thread = codex.pipe.sent(0).path("params");
         assertTrue(thread.path("ephemeral").asBoolean());
         assertEquals("chosen", thread.path("model").asText());
-        assertTrue(thread.path("baseInstructions").asText().startsWith(Advisor.CHAT));
+        assertEquals(Advisor.CHAT, thread.path("baseInstructions").asText());
         assertFalse(thread.has("experimentalRawEvents"));
-        var turn = codex.pipe.sent(1).path("params");
+        var injection = codex.pipe.sent(1);
+        assertEquals("thread/inject_items", injection.path("method").asText());
+        assertEquals("T", injection.at("/params/threadId").asText());
+        var items = injection.at("/params/items");
+        assertEquals(2 * history.size(), items.size());
+        for (int i = 0; i < items.size(); i++) {
+            var item = items.get(i);
+            var pair = history.get(i / 2);
+            boolean user = i % 2 == 0;
+            assertEquals("message", item.path("type").asText());
+            assertEquals(user ? "user" : "assistant", item.path("role").asText());
+            assertEquals(1, item.path("content").size());
+            assertEquals(user ? "input_text" : "output_text", item.at("/content/0/type").asText());
+            assertEquals(user ? pair.question() : pair.answer(), item.at("/content/0/text").asText());
+        }
+        assertEquals("turn/start", codex.pipe.sent(2).path("method").asText());
+        var turn = codex.pipe.sent(2).path("params");
         assertEquals("high", turn.path("effort").asText());
         assertFalse(turn.at("/sandboxPolicy/networkAccess").asBoolean(true));
         assertEquals(1, turn.path("input").size());
-        var input = JSON.readTree(turn.at("/input/0/text").asText());
-        assertEquals(2, input.size());
-        assertEquals(QUESTION, input.path("question").asText());
-        assertEquals(history.size(), input.path("history").size());
-        for (int i = 0; i < history.size(); i++) {
-            var pair = input.path("history").get(i);
-            assertEquals(2, pair.size());
-            assertEquals(history.get(i).question(), pair.path("user").asText());
-            assertEquals(history.get(i).answer(), pair.path("assistant").asText());
-        }
+        assertEquals(QUESTION, turn.at("/input/0/text").asText());
         var first = codex.pipe;
         assertTrue(first.isAlive());
+        first.send("{\"id\":4,\"result\":{\"turn\":{\"id\":\"B\"}}}\n"
+                + codex.events.replace("\"A\"", "\"B\""));
+        var continued = new ArrayList<>(history);
+        continued.add(new Turn(QUESTION, ANSWER));
+        approve();
+        assertEquals(ANSWER, send(continued));
+        assertSame(first, codex.pipe);
+        assertEquals("turn/start", first.sent(3).path("method").asText());
+        assertEquals(QUESTION, first.sent(3).at("/params/input/0/text").asText());
+        codex.historyReply = null;
         approve();
         assertEquals(ANSWER, send(List.of()));
         assertNotSame(first, codex.pipe);
@@ -166,9 +184,47 @@ final class StudioChatTransportTest {
         var first = codex.pipe;
         room.chat.approved = new StudioChatTransport.Approval(
                 StudioConsent.previewAccount(room.advisor.profiles()), room.execution.mode(CHAT), false, 45);
+        codex.historyReply = HISTORY_ACK;
         assertEquals(ANSWER, send(List.of(new Turn(QUESTION, ANSWER))));
         assertNotSame(first, codex.pipe);
         assertFalse(first.isAlive());
+    }
+
+    @Test void withdrawnApprovalWithholdsHistoryAndTheNewQuestion() throws Exception {
+        approve();
+        codex.historyReply = HISTORY_ACK;
+        codex.beforeHistory = () -> room.chat.approved = null;
+        assertThrows(StudioChatTransport.Unavailable.class, () -> send(List.of(new Turn("旧问题", "旧回答"))));
+        assertEquals("thread/start", codex.pipe.sent(0).path("method").asText());
+        assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(1));
+        assertFalse(codex.pipe.isAlive());
+    }
+
+    @Test void approvalIsRecheckedBetweenRestoringHistoryAndSendingTheQuestion() throws Exception {
+        approve();
+        codex.historyReply = HISTORY_ACK;
+        codex.beforeTurn = () -> room.chat.approved = null;
+        assertHistoryStopped();
+    }
+
+    @Test void rejectedHistoryDoesNotRetryOrSendTheQuestionAlone() throws Exception {
+        approve();
+        codex.historyReply = "{\"id\":2,\"error\":{\"code\":-32600,\"message\":\"rejected\"}}";
+        assertHistoryStopped();
+    }
+
+    @Test void unexpectedHistoryAcknowledgementStopsBeforeTheQuestion() throws Exception {
+        approve();
+        codex.historyReply = "{\"id\":2,\"result\":{\"turn\":{\"id\":\"A\"}}}";
+        assertHistoryStopped();
+    }
+
+    private void assertHistoryStopped() throws Exception {
+        assertThrows(StudioChatTransport.Unavailable.class, () -> send(List.of(new Turn("旧问题", "旧回答"))));
+        assertEquals("thread/inject_items", codex.pipe.sent(1).path("method").asText());
+        assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(2));
+        assertFalse(codex.pipe.isAlive());
+        assertTrue(preview.isEmpty());
     }
 
     @Test void codexRetryReachesThePreviewBetweenDeltasWithoutASecondTurn() throws Exception {

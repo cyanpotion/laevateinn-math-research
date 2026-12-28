@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
@@ -117,6 +118,7 @@ public final class ResearchAgent implements AutoCloseable {
         final boolean stageReply;
         final Runnable turnApproval;
         final UUID coordinatorRequest;
+        final List<Turn> initialHistory;
         final CountDownLatch finished = new CountDownLatch(1);
         Thread watchdog;
         volatile boolean interruptedByDeadline;
@@ -132,15 +134,17 @@ public final class ResearchAgent implements AutoCloseable {
         }
 
         RoundState(long started, ResearchTools tools, boolean stageReply) {
-            this(started, tools, stageReply, null, null);
+            this(started, tools, stageReply, null, null, List.of());
         }
 
-        RoundState(long started, ResearchTools tools, boolean stageReply, Runnable turnApproval, UUID coordinatorRequest) {
+        RoundState(long started, ResearchTools tools, boolean stageReply, Runnable turnApproval, UUID coordinatorRequest,
+                   List<Turn> initialHistory) {
             this.started = started;
             this.tools = tools;
             this.stageReply = stageReply;
             this.turnApproval = turnApproval;
             this.coordinatorRequest = coordinatorRequest;
+            this.initialHistory = List.copyOf(initialHistory);
         }
 
         Stage idleStage() {
@@ -461,7 +465,14 @@ public final class ResearchAgent implements AutoCloseable {
      */
     public MeteredRound executeChatTurn(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
                                         Runnable approval) throws IOException, InterruptedException {
-        var round = new RoundState(clock.nanoTime(), null, false, Objects.requireNonNull(approval), null);
+        return executeChatTurn(message, timeout, delta, approval, List.of());
+    }
+
+    /** Only the first question may restore previously approved, complete chat messages. */
+    public MeteredRound executeChatTurn(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
+                                        Runnable approval, List<Turn> initialHistory)
+            throws IOException, InterruptedException {
+        var round = new RoundState(clock.nanoTime(), null, false, Objects.requireNonNull(approval), null, initialHistory);
         return executeLiveTurn(message, timeout, delta, round);
     }
 
@@ -470,7 +481,7 @@ public final class ResearchAgent implements AutoCloseable {
                                                 ResearchTools tools, Runnable approval)
             throws IOException, InterruptedException {
         var round = new RoundState(clock.nanoTime(), Objects.requireNonNull(tools), true,
-                Objects.requireNonNull(approval), Objects.requireNonNull(request));
+                Objects.requireNonNull(approval), Objects.requireNonNull(request), List.of());
         return executeLiveTurn(message, timeout, ignored -> {}, round);
     }
 
@@ -480,6 +491,9 @@ public final class ResearchAgent implements AutoCloseable {
         boolean idle = false;
         try {
             if (round.coordinatorRequest == null && message != null) {
+                if (chatInstructions != null && !round.initialHistory.isEmpty()) {
+                    throw round.failure("已开始的聊天不能再次载入历史消息。");
+                }
                 if (chatInstructions != null && !chatInstructions.equals(message.instructions())) {
                     throw round.failure("聊天指令已变化，请重新开始聊天。");
                 }
@@ -726,6 +740,10 @@ public final class ResearchAgent implements AutoCloseable {
             opened.startCoordinatorThread(model, contextWindow, autoCompactTokenLimit);
         } else if (round.turnApproval != null) {
             opened.startChatThread(model, instructions, contextWindow, autoCompactTokenLimit);
+            if (!round.initialHistory.isEmpty()) {
+                checkRequestGrant(opened, round);
+                opened.injectChatHistory(round.initialHistory);
+            }
         } else opened.startRoundThread(model, instructions);
         return opened;
     }

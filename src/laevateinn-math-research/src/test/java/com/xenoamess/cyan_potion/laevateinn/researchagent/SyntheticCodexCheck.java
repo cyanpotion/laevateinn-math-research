@@ -14,6 +14,8 @@ public final class SyntheticCodexCheck {
     private final String threadId;
     private final String turnId;
     public String events;
+    public String historyReply;
+    public Runnable beforeHistory = () -> {};
     public Runnable beforeTurn = () -> {};
     public Runnable released = () -> {};
     public SyntheticCodexPipe pipe;
@@ -43,12 +45,15 @@ public final class SyntheticCodexCheck {
                     var grant = ResearchSession.grant(() -> accounts.profiles().stream()
                             .filter(p -> owner.equals(p.id()) && p.selected() && !p.usageLimited())
                             .findFirst().flatMap(ChatGptAccounts.Profile::identity));
-                    return new ResearchSession.Native(pipe.open(directory, events, webSearch, threadId, turnId),
+                    boolean restore = historyReply != null;
+                    return new ResearchSession.Native(pipe.open(directory, events, webSearch, threadId, turnId, historyReply),
                             () -> accounts.markUsageLimited(owner),
                             new java.util.function.BooleanSupplier() {
                                 private int checks;
                                 @Override public boolean getAsBoolean() {
-                                    if (++checks == 2) beforeTurn.run();
+                                    checks++;
+                                    if (restore && checks == 2) beforeHistory.run();
+                                    if (checks == (restore ? 3 : 2)) beforeTurn.run();
                                     return grant.getAsBoolean();
                                 }
                             });

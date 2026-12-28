@@ -5,11 +5,13 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -44,6 +46,9 @@ interface ResearchSession extends AutoCloseable {
     default void startChatThread(String model, String instructions, long contextWindow, long autoCompactTokenLimit)
             throws IOException {
         startRoundThread(model, instructions);
+    }
+    default void injectChatHistory(List<Turn> history) throws IOException {
+        throw new IOException("此连接不支持载入聊天历史。");
     }
     default void startCoordinatorThread(String model, long contextWindow, long autoCompactTokenLimit) throws IOException {
         throw new IOException("此连接不支持主笔连续研究。");
@@ -140,6 +145,10 @@ interface ResearchSession extends AutoCloseable {
         @Override public void startChatThread(String model, String instructions, long contextWindow,
                                               long autoCompactTokenLimit) throws IOException {
             server.startChatThread(model, instructions, contextWindow, autoCompactTokenLimit);
+        }
+
+        @Override public void injectChatHistory(List<Turn> history) throws IOException {
+            server.injectChatHistory(history);
         }
 
         @Override public void startCoordinatorThread(String model, long contextWindow, long autoCompactTokenLimit)

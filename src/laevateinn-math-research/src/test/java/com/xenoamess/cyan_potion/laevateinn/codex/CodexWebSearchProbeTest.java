@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -54,7 +55,7 @@ final class CodexWebSearchProbeTest {
         var owner = accounts.add("合成聊天");
         accounts.login(owner);
         accounts.select(owner);
-        var history = JSON.createArrayNode();
+        var history = new ArrayList<Turn>();
         var requests = new ConcurrentLinkedQueue<JsonNode>();
         var attempts = List.of(new Attempt(true, "HTTP 是应用层协议。"),
                 new Attempt(true, "可以参看 RFC 9110。", OPEN), new Attempt(true, "它定义了 HTTP 语义。"));
@@ -62,9 +63,8 @@ final class CodexWebSearchProbeTest {
         for (int i = 0; i < attempts.size(); i++) {
             var attempt = attempts.get(i);
             var question = questions.get(i);
-            String input = history.isEmpty() ? question : JSON.createObjectNode()
-                    .put("question", question).set("history", history).toString();
-            var message = new Message("请回答本条消息，必要时查阅公开网页。", input);
+            var prior = List.copyOf(history);
+            var message = new Message("请回答本条消息，必要时查阅公开网页。", question);
             var expected = attempt.calls().length == 0 ? List.of(Phase.CONNECTED, Phase.ACCEPTED)
                     : List.of(Phase.CONNECTED, Phase.ACCEPTED, Phase.SEARCHING, Phase.SEARCHED);
             var phases = new ArrayList<Phase>();
@@ -78,18 +78,19 @@ final class CodexWebSearchProbeTest {
             }, server -> {
                 try (var agent = SyntheticDiscussion.bind(accounts, owner, root.resolve("chat"), UUID.randomUUID(),
                         new RuleLoader(root.resolve("unused")), server, true)) {
-                    var result = agent.executeMeteredRound(message, Duration.ofSeconds(30), new ResponseActivity() {
+                    agent.enableChatCitations();
+                    var result = agent.executeChatTurn(message, Duration.ofSeconds(30), new ResponseActivity() {
                         @Override public void activity(Phase phase) { phases.add(phase); }
                         @Override public void accept(String text) {
                             assertEquals(expected, phases);
                             preview.append(text);
                         }
-                    });
+                    }, () -> {}, prior);
                     assertEquals(expected, phases);
                     assertEquals(attempt.answer(), preview.toString());
                     var pages = attempt.calls().length == 0 ? List.<String>of() : List.of(OPENED);
                     assertEquals(new ResearchAgent.MeteredRound(attempt.answer(), 11, 7, pages), result);
-                    history.addObject().put("user", question).put("assistant", result.text());
+                    history.add(new Turn(question, result.text()));
                 }
             });
             assertEquals(1, requests.size());
@@ -97,7 +98,7 @@ final class CodexWebSearchProbeTest {
             assertEquals("auto", request.path("tool_choice").textValue());
             assertFalse(request.hasNonNull("previous_response_id") || request.hasNonNull("conversation"));
             assertFalse(request.toString().contains(OPENED));
-            CodexRoundProbeTest.checkRequest(directory, request, true, message.instructions(), input);
+            CodexRoundProbeTest.checkRestoredChatRequest(directory, request, true, prior, message);
         }
     }
 

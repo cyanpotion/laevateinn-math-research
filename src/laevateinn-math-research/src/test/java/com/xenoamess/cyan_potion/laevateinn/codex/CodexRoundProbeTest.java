@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -21,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -146,6 +148,23 @@ public class CodexRoundProbeTest {
 
     private static void checkSelectedRequest(Path root, JsonNode request, String model, String effort,
                                              boolean webSearch, boolean workspace, String... inputs) {
+        checkSelectedRequest(root, request, model, effort, webSearch, workspace, false, inputs);
+    }
+
+    static void checkRestoredChatRequest(Path root, JsonNode request, boolean webSearch, List<Turn> history,
+            ResearchInstructions.Message current) {
+        var text = new java.util.ArrayList<String>();
+        text.add(current.instructions());
+        for (var turn : history) {
+            text.add(turn.question());
+            text.add(turn.answer());
+        }
+        text.add(current.input());
+        checkSelectedRequest(root, request, "gpt-5.4", "high", webSearch, false, true, text.toArray(String[]::new));
+    }
+
+    private static void checkSelectedRequest(Path root, JsonNode request, String model, String effort,
+                                             boolean webSearch, boolean workspace, boolean restoredChat, String... inputs) {
         assertEquals(model, request.path("model").textValue());
         assertEquals(effort, request.at("/reasoning/effort").textValue());
         assertTrue(request.path("stream").booleanValue());
@@ -153,7 +172,10 @@ public class CodexRoundProbeTest {
         var messages = request.path("input");
         assertEquals(inputs.length, messages.size());
         for (int i = 0; i < inputs.length; i++) {
-            assertEquals(i == 0 ? "developer" : "user", messages.path(i).path("role").textValue());
+            boolean answer = restoredChat && i > 0 && i % 2 == 0;
+            assertEquals(i == 0 ? "developer" : answer ? "assistant" : "user", messages.path(i).path("role").textValue());
+            if (restoredChat && i > 0)
+                assertEquals(answer ? "output_text" : "input_text", messages.path(i).at("/content/0/type").textValue());
             assertEquals(1, messages.path(i).path("content").size());
             assertEquals(inputs[i], messages.path(i).at("/content/0/text").textValue());
         }
@@ -193,6 +215,41 @@ public class CodexRoundProbeTest {
     @Test void astraChatOnlyReceivesTheApprovedMessagesWithoutHostedSearch(@TempDir Path root) throws Exception {
         checkAstraRound(Files.createDirectory(root.resolve("first-probe")), "gpt-6-astra", false);
         checkAstraRound(Files.createDirectory(root.resolve("second-probe")), "gpt-6.3-astra", false);
+    }
+
+    @Test void nativeChatRestoresApprovedRolesWithoutWritingARollout(@TempDir Path root) throws Exception {
+        var history = new java.util.ArrayList<Turn>();
+        for (int i = 0; i < 40; i++) {
+            history.add(new Turn("How many sides in polygon " + i + "?", "Polygon " + i + " has " + (3 + i)
+                    + " sides.\nEach counts once."));
+        }
+        var current = new ResearchInstructions.Message("Answer briefly.", "And an octagon?");
+        var requests = new ConcurrentLinkedQueue<JsonNode>();
+        runLocal(root, exchange -> {
+            try (exchange) {
+                requests.add(JSON.readTree(exchange.getRequestBody()));
+                stream(exchange, STREAM);
+            }
+        }, server -> {
+            server.startChatThread("gpt-5.4", current.instructions(), 0, 0);
+            server.injectChatHistory(history);
+            assertThrows(IllegalStateException.class, () -> server.injectChatHistory(history));
+            server.startTurn(current.input(), "high");
+            var result = server.awaitCompletion(Duration.ofSeconds(15), ignored -> {});
+            assertTrue(result.successful());
+            assertEquals(11, result.inputTokens());
+            assertEquals(7, result.outputTokens());
+        });
+        assertEquals(1, requests.size());
+        checkRestoredChatRequest(root, requests.remove(), false, history, current);
+        try (var files = Files.walk(root)) {
+            for (var file : files.filter(Files::isRegularFile).toList()) {
+                assertFalse(file.getFileName().toString().endsWith(".jsonl"));
+                var data = new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1);
+                assertFalse(data.contains(current.input()) || data.contains("How many sides in polygon")
+                        || data.contains("Each counts once."));
+            }
+        }
     }
 
     @Test void nativeChatKeepsPriorRolesOnTheSameEphemeralThread(@TempDir Path root) throws Exception {

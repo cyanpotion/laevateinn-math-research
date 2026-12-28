@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
@@ -12,6 +13,7 @@ import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +35,7 @@ public final class CodexAppServer implements AutoCloseable {
     private final Path home;
     private final boolean webSearch;
     private boolean chatCitations;
+    private boolean freshChat;
     private CodexResearchTools researchTools;
     private String coordinatorModel;
     private String userAgent;
@@ -170,7 +173,30 @@ public final class CodexAppServer implements AutoCloseable {
                                                 long autoCompactTokenLimit) throws IOException {
         if (instructions == null || instructions.isBlank()) throw new IllegalArgumentException("Empty instructions");
         if (researchTools != null) throw new IllegalStateException("Chat cannot use research tools");
-        return thread(null, model, instructions, limits(contextWindow, autoCompactTokenLimit));
+        String id = thread(null, model, instructions, limits(contextWindow, autoCompactTokenLimit));
+        freshChat = true;
+        return id;
+    }
+
+    /** Restore only text roles. Native thread/resume with history would create a persistent rollout. */
+    public synchronized void injectChatHistory(List<Turn> history) throws IOException {
+        if (!freshChat || !connected()) throw new IllegalStateException("Expected a fresh chat thread");
+        if (history.isEmpty()) throw new IllegalArgumentException("Expected completed chat messages");
+        var items = new ArrayList<Map<String, Object>>();
+        for (var pair : history) {
+            items.add(Map.of("type", "message", "role", "user",
+                    "content", List.of(Map.of("type", "input_text", "text", pair.question()))));
+            items.add(Map.of("type", "message", "role", "assistant",
+                    "content", List.of(Map.of("type", "output_text", "text", pair.answer()))));
+        }
+        freshChat = false;
+        try {
+            var reply = rpc.request("thread/inject_items", Map.of("threadId", threadId, "items", items));
+            if (!reply.isEmpty()) throw new IOException("Unexpected chat history acknowledgement");
+        } catch (IOException | RuntimeException failed) {
+            close();
+            throw failed;
+        }
     }
 
     /** Keep the role fixed. Each turn supplies its own current step, rules and workspace. */
@@ -295,6 +321,7 @@ public final class CodexAppServer implements AutoCloseable {
         if (threadId == null || turn != null || coordinatorModel != null || researchTools != null && turnStarted != 0) {
             throw new IllegalStateException("A thread with no pending turn is required");
         }
+        freshChat = false;
         return startTurn(text, effort, null);
     }
 

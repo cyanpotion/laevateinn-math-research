@@ -52,7 +52,7 @@
 
  [StudioDialogue](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDialogue.java)按对话隔离问答、草稿和可供追问的前文。若某条回复未通过安全检查，游戏保留原文供本机回看，后续追问只能参考它之后的完整问答。中断的半条回复不能充当完整问答。压缩前文可能额外消耗方案用量，不会删除或改写本机历史。
 
-- **原版 Codex。** [聊天通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChatTransport.java)核对同一段对话、登录授权、模型、推理强度、搜索和网络设置。前文与上轮一致且原线程可用时，只把新问题交给同一线程，由原版按需压缩上下文。不满足条件时按本次获准的内容新开线程。「仅发本条」不会沿用含旧问答的线程。游戏不读取玩家个人 Codex 的对话历史。
+- **原版 Codex。** [聊天通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChatTransport.java)核对同一段对话、登录授权、模型、推理强度、搜索和网络设置。前文与上轮一致且原线程可用时，只把新问题交给同一线程，由原版按需压缩上下文。不满足条件时新开临时线程，先用 `thread/inject_items` 按原来的用户与助手角色载入获准问答，再次检查授权后用 `turn/start` 发送新问题。旧的工具调用、推理和压缩状态不随之恢复。载入失败时保留原对话，停止发送。「仅发本条」不会沿用含旧问答的线程。游戏不读取玩家个人 Codex 的对话历史。
 - **Responses 直连。** [ChatTurns](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ChatTurns.java)按角色和先后顺序组织消息。[ChatCompaction](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/ChatCompaction.java)按模型的上下文窗口和压缩阈值估算空间。需要时，用同一登录和模型分批整理获准的前文，尽量保留近期问答的原文。摘要请求不使用检索或本机工具。摘要未通过检查或无法缩短前文时停止，不用未经核验的摘要继续提问。
 
 - **搜索与来源。** 两条通道都按发送时本段对话的「自动搜索」开关执行。开启后模型也可以直接回答，聊天无需提交研究任务要求的检索证据。点「来源 N」可查看本轮服务回传并经游戏筛选的公开网址。游戏不从回复正文提取来源，也不把来源列表自动附到下次请求。正文中的链接仍可能随前文发送。原版 Codex 还可能把引用放在最终消息的 `url_citation` 中。只在聊天开启搜索、同一次尝试中检索成功且最终消息编号和正文一致时，才把这些公开链接列为来源。原生重试清空前次记录。论文研究仍按各步骤要求核对网页，聊天里的引用不能替代研究证据。
