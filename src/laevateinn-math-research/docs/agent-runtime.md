@@ -144,10 +144,10 @@
 ## 本机能执行什么
 
 - **写稿和归档**由 [Notebook](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java)管理。游戏把英文段落、分节和允许的数学表达式转换为[固定 TeX 稿件](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleSource.java)，调用[本机 pdfLaTeX](../src/main/java/com/xenoamess/cyan_potion/laevateinn/texbuild/TexCompiler.java)，关闭 Shell escape，保存构建结果和本篇本地 Git 记录。副本里的 Shell 实验不会改变正式稿件的构建方式。
-- **第 4 步生成候选。** [ProofStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)在源码模式下接收与正文行号对应的 `claims`，从本轮隔离副本读取 `lean/Challenge.lean` 和 `lean/Solution.lean`。证明写在 Lean 文件中。若本轮取得非空源码，[ProofScratch](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/ProofScratch.java)可在玩家档案中暂存。后续获授权的同账号、同通道、同篇同版协调轮能从副本读取并续写。游戏核对两份文件的声明及清单对应关系，通过后把未验证的候选保存到本篇 Git。玩家在[本机预览](claims-desktop.md#更换证明候选)中核对并决定是否启用。
+- **第 4 步生成候选。** [ProofStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)在源码模式下接收与正文行号对应的 `claims`，从本轮隔离副本读取 `lean/Challenge.lean` 和 `lean/Solution.lean`。证明写在 Lean 文件中。若本轮取得非空源码，[ProofScratch](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/ProofScratch.java)可在玩家档案中暂存。后续获授权的同账号、同通道、同篇同版协调轮能从副本读取并续写。游戏核对两份文件的声明及清单对应关系，通过后把未验证的候选保存到本篇 Git。游戏只自动启用当前玩家档案、论文库和稿件对应的完整候选。手动启用、玩家标注、原件改动或来源冲突时，保留原件，按[人工接管说明](claims-desktop.md#更换证明候选)核对。
 - **旧版结构化候选的分批续写。** 此段只适用于使用 `declarations` 或 `proofBatch` 的旧格式。已有未核定候选且预留版本与规则相符时，下一轮把清单码、起始序号、原文和证明位置发给模型。未写项和遗漏提示优先，余量内再列最近暂存项的正文位置。续写优先提交空 `claims` 和 `proofBatch`，后者只含 `key`、`start` 和连续的 `items`。每项只接收 `statement`、`proof`，声明名从本机清单按顺序补入。如果起点的推导仍有缺口，协议允许在 `INCOMPLETE` 下用正确的清单码和起点提交空 `items` 并说明缺口。此时不写暂存、不签发凭据，下轮仍从同一项开始。提交非空证明也仅代表候选，语法检查无法判断推导是否已经闭合。模型看不到本机保存的证明和标注。主程序按完整目标排序检查本轮与前段，拒绝跳号、覆盖和混交。分批草稿只存入本机 `proof-batches`，按论文库、论文、版本、规范和清单内容隔离，重开时重新检查。仅玩家可在[校对暂存](claims-desktop.md#校对暂存的证明)修改单项证明，更新前核对当前工作流、原始清单和已读前段。修改清单或前段命题要重交完整 `claims` 和 `declarations`。非末批若有某一项的声明或证明超出受限语法，本机重新检查并暂存它之前连续合格的部分。进度与首个错误位置一起记入本地报告，下轮优先补这一项。清单码、起点、格式或编号引用出错时整批拒绝。末批按整批核对，缺少全文完成语义或未通过整份检查时保留此前的进度，重交末段。
-- **正式核验。** 实际通过须用[匹配的本机工具链](local-proof-checks.md)重放 Lean 与 Comparator。Windows 可以原生执行，隔离环境可选。还须回读同版清单、规范、人工核定和逐项目标的交集。
-- **第 5、6 步修订。** [ReviewStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReviewStage.java)使用[内置 Java 评分器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/review/ReviewScorer.java)核对原始评分脚本的摘要和量表，再复算综合分。两步只有协调者可以随修订稿附 `proofDraft`。新版编译和回读成功后，再核对第 4 步规范摘要、修订稿行号和全部声明。未跳过形式化时，无论是否取得新候选，均暂停等待玩家核定新版，在当前步骤补验。旧分数不能计入新版的两轮独立审稿。
+- **正式核验。** 实际通过须用[匹配的本机工具链](local-proof-checks.md)重放 Lean 与 Comparator。Windows 可以原生执行，隔离环境可选。还须回读本版自动候选或人工核定记录、清单和规范，核对逐项目标的交集，再由独立模型对照全文、协调答复、证明和执行证据。可修正的问题退回第 4 步续做。
+- **第 5、6 步修订。** [ReviewStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReviewStage.java)使用[内置 Java 评分器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/review/ReviewScorer.java)核对原始评分脚本的摘要和量表，再复算综合分。两步只有协调者可以随修订稿附 `proofDraft`。新版编译和回读成功后，再核对第 4 步规范摘要、修订稿行号和全部声明。除旧档已跳过形式化的情形，修稿后会回第 4 步重新核验全文，取得独立复核意见再回原步骤。两步各自保留已用轮次，授权或本组用尽时暂停。旧分数不能计入新版的两轮独立审稿。
 - **第 6 步复核。** [ReferenceStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStage.java)需要补审时按第 5 步的两种角色重读规范，占用第 6 步轮次。审稿依据齐备或已明确跳过审稿后，再全量初核、独立盲核和裁决。短引须在本版[已登记的来源 PDF](sources-desktop.md)中核对。若核验失败且能读出书目，[本机来源检查](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStageSources.java)按书目编号查登记、权限、原件版本、文字层和歧义。查出缺件时暂停，不把本机路径或原文片段带进操作提示。材料可读取仍需逐条核实引文。
 - **授权边界**不包含直接修改原项目、加载玩家的 MCP 或插件、Palomar 官方核验、投稿、付款或公开预印本。工具进程和文件访问的验证范围见[隔离验收](codex-isolation.md)。
 
@@ -155,7 +155,7 @@
 
 自动研究进度和判定保存在本篇 `research/workflow/state.json`。模型交回的 `gaps` 排在前面，调度器追加本地核验缺口，并在 [StepReport](../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java) 中记录末尾的本机条数 `localGapCount`。旧记录未标明来源时不推断。[研究决策](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioReview.java)和[研究历程](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioTimeline.java)仅将可识别的本机诊断转为具体操作提示。预算、拒绝与中断提示只核对本次新增的已知原因，避免把历史待办或模型原话当作本次系统故障。
 
-核定清单和来源登记在玩家档案中，实际重放记录、独立审稿、引用审计分别存于本篇 `research/proofs/`、`research/reviews/`、`references/`。回执须与当次会话、稿件和材料相符。保留[论文集合和玩家档案](manual/storage-map.md)才能完整核对。
+自动启用记录、人工核定清单和来源登记在玩家档案中，实际重放记录、独立审稿、引用审计分别存于本篇 `research/proofs/`、`research/reviews/`、`references/`。回执须与当次会话、稿件和材料相符。保留[论文集合和玩家档案](manual/storage-map.md)才能完整核对。
 
 ## 当前验证和启用条件
 

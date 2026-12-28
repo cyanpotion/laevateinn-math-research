@@ -45,6 +45,7 @@
 | `paper.json` | 论文编号和各版清单。不要只拷正文，也不要让同一集合出现两份相同编号的论文，否则打开时可能无法确定对应目录 |
 | `manuscript/` 和 `editions/v001/` 等 | 当前工作副本与分版归档。检查 `main.tex` 和已有的 `main.pdf`。导入的 PDF 有本机副本，外部原文件另行保管 |
 | `research/workflow/state.json` | 研究阶段和插话等进度。单独恢复旧版正文可能与现有进度不符 |
+| `research/proofs/candidates/`、`research/proofs/` 和 `research/claims.json` | Git 中的分版证明候选、核验清单、执行记录和结论登记。与 `lean/` 下的题面、证明、依赖清单和比较配置一起保留 |
 | `research/texdesk/`、`lean/` 和其他研究资料 | 另存的 TeX 稿、`lean/DraftV001.lean` 等证明草稿及已有的 `lean/lean-toolchain` 版本锁定。设置中的新论文默认值不能代替旧稿的版本信息 |
 | `.git/`、`.gitignore`、`.local/` 和 `private/` | 每篇独立的本地 Git 历史及可能未纳入版本控制的本机资料。仅克隆 Git、导出原稿快照或重建脱敏包都可能漏文件 |
 
@@ -78,7 +79,8 @@
 | `dispatch/`、`discussions/`、`probes/` | 发送状态、讨论记录和诊断资料可能缺失。曾经送达状态不明的讨论要先核对，避免重复发送 |
 | `venues/`、`journal/plans.json`、`submissions/ledger.json` | 可能失去版本对应的政策、首投计划、在投稿件与期限记录。计划与真实投稿需分别核对，缺失台账会影响冲突提示 |
 | `reviews/`、`claims/`、`reference-desk/`、`letters/`、`sources/`、`bibdesk/` 等 | 本地审稿记录、核对资料与研究工具草稿可能缺失。部分资料还需对应论文版本与内容一致 |
-| `proof-scratch/` | 第 4 步的[隔离副本](../agent-runtime.md#协调轮怎样使用本机工具)中尚未核定的 Lean 源码可能丢失。暂存按档案路径、论文、版本、账号和通道区分。换号或换档案路径后不会自动恢复这份暂存 |
+| `proof-scratch/` | 第 4 步的[隔离副本](../agent-runtime.md#协调轮怎样使用本机工具)中尚未交齐的 Lean 源码可能丢失。暂存按档案路径、论文、版本、账号和通道区分。换号或换档案路径后不会自动恢复这份暂存 |
+| `proof-activations/`、`proof-registrations/` 和 `proof-checks/` | 可能失去候选来源、自动登记和同版核验索引。自动启用还要核对原玩家档案、论文库和论文目录。单独复制文件不能授权游戏替换新位置的证明。`claims/` 中的人工标注和核定另行保存 |
 | `preprint-drafts/`、`publications/` | 前者保存本版预印本的元数据草稿，后者保存本机发布记录，部分请求的结果可能仍未知。请另行备份论文集合中的同版 PDF。恢复档案不会同步线上状态，重新提交前请用原账号到对应的 Zenodo 沙盒或正式站核对草稿与公开记录 |
 | `lesson-drafts/` | 尚未整理入册的经验草稿与档案路径、游戏路径、论文目录和版本绑定。迁移前请先保存一份可读副本，换路径后原草稿可能无法自动显示 |
 
