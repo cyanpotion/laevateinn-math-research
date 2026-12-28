@@ -97,6 +97,28 @@ class ReferenceSubmissionTest {
         }
     }
 
+    @Test void everyPageExcerptNeedsItsOwnPhysicalPageAndSubstantialText() throws IOException {
+        var data = audit();
+        var row = ((ObjectNode) data.at("/rows/1")).put("locator", "Definition and proof");
+        var parts = row.putArray("quote");
+        invalid(data, false, "data.rows[1].quote");
+        parts.addObject().put("page", 1).put("text", "x>0");
+        var last = parts.addObject().put("page", 2).put("text", "The tree has no cycles. ".repeat(100));
+        ReferenceSubmission.validate(data, true);
+        ReferenceSubmission.progress(data);
+        row.put("locator", "PDF p.1");
+        invalid(data, false, "data.rows[1].locator");
+        row.put("locator", "Definition and proof");
+        last.put("page", 0);
+        invalid(data, false, "data.rows[1].quote[1].page");
+        last.put("page", "PrivateOnly");
+        invalid(data, false, "data.rows[1].quote[1].page");
+        last.put("page", 2).put("text", "Page 2");
+        invalid(data, true, "data.rows[1].quote[1].text");
+        last.put("text", "x\u200by");
+        invalid(data, true, "data.rows[1].quote[1].text");
+    }
+
     @Test void incompleteNotesStayOpenButActualInitialTablesAndRevisionsGetFieldDiagnostics() throws IOException {
         var note = JSON.createObjectNode();
         note.putArray("pending").add("R1");
@@ -171,7 +193,10 @@ class ReferenceSubmissionTest {
         invalid(data, false, "data.omissions[0]");
         data.put("body", " ");
         invalid(data, false, "data.body");
-        data.put("reason", "修订");
+        data.put("body", "Edited manuscript.").put("reason", "据首页改年份");
+        data.withArray("omissions").removeAll().add(1);
+        ReferenceSubmission.validate(data, false);
+        data.put("reason", "  ");
         invalid(data, false, "data.reason");
     }
 
@@ -212,7 +237,7 @@ class ReferenceSubmissionTest {
         }
     }
 
-    @Test void correctionSearchKeepsEveryWorkEvenAfterItStopsRepeatingUrls() throws IOException {
+    @Test void correctionSearchKeepsTheLastWorkAndItsPublicPage() throws IOException {
         var data = audit();
         var work = (ObjectNode) data.at("/rows/0");
         var rows = data.putArray("rows");
@@ -225,6 +250,6 @@ class ReferenceSubmissionTest {
         assertEquals(rows.size(), checks.size());
         assertEquals("R10001", checks.get(10_000).path("id").asText());
         assertTrue(checks.get(10_000).has("status"));
-        assertFalse(checks.get(10_000).has("page"));
+        assertEquals(work.required("corrections"), checks.get(10_000).required("page"));
     }
 }

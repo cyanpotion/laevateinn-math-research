@@ -367,19 +367,15 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                 List.copyOf(uses), Map.copyOf(sites));
     }
 
-    /** Rebuild from the frozen article alone. The URL budget never drops an R or C coordinate. */
+    /** Rebuild the full index from the frozen article alone. */
     String material() {
         var result = new StringBuilder("冻结稿引文索引（R 书目，C 引文）。行:列从英文正文首行第 1 列起，"
                 + "不计标题，P 是本稿 PDF 页序。每条 R 的出处取该行末尾链接。\n");
-        int budget = 4096;
         for (int i = 0; i < works.size(); i++) {
             String id = works.get(i).id();
             result.append(id).append(' ').append(sites.get(id).locator());
             String origin = origins.get(i);
-            if (origin.length() <= budget && publicPointer(origin)) {
-                result.append(' ').append(origin);
-                budget -= origin.length();
-            }
+            if (publicPointer(origin)) result.append(' ').append(origin);
             result.append('\n');
         }
         for (var site : uses) {
@@ -391,7 +387,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
 
     // Only repeat simple bibliography links. Do not copy query strings, local hosts or access parameters.
     private static boolean publicPointer(String origin) {
-        return origin.length() <= 180 && !origin.contains("?") && !origin.contains("#")
+        return !origin.contains("?") && !origin.contains("#")
                 && ResponsesClient.publicPage(origin).isPresent();
     }
 

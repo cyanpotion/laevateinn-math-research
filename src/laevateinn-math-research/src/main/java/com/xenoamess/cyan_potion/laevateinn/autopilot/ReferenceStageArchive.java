@@ -67,7 +67,6 @@ final class ReferenceStageArchive {
                 + "网址相同不能证明已读原文、书目属实或没有勘误。未匹配不等于未检索，须回到原文核对。");
         var checks = report.putArray("checks");
         int listed = 0;
-        int budget = 16_384;
         var rows = answer.data().path("rows");
         if (rows.isArray()) for (var row : rows) {
             String id = row.path("id").asText("");
@@ -79,10 +78,7 @@ final class ReferenceStageArchive {
                 continue;
             }
             String url = page.orElseThrow();
-            if (url.length() <= budget) {
-                detail.put("page", url);
-                budget -= url.length();
-            }
+            detail.put("page", url);
             if (pages.contains(url)) {
                 detail.put("status", "本次检索列出该页");
                 listed++;

@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Verdict;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -135,16 +136,42 @@ final class ReferenceSubmission {
     private static void revise(JsonNode data) throws IOException {
         ids(data, "issues", "data");
         if (data.has("pending")) ids(data, "pending", "data");
-        require(field(data, "reason", "data").length() >= 10, "data.reason", "请用至少 10 个字符说明原因、来源位置和影响。");
+        field(data, "reason", "data");
         field(data, "title", "data");
         var body = data.path("body");
         require(body.isTextual() && !body.textValue().isBlank(), "data.body", "须提交修订后的完整英文正文和书目字符串。");
     }
 
-    private static void location(JsonNode row, String path) throws IOException {
-        require(SourceDesk.hasQuoteContent(field(row, "quote", path)), path + ".quote",
-                "请从同一页连续摘录足以核对和定位的最短原文，不能只填页码、标点或不可见字符。");
-        field(row, "locator", path);
+    record Passage(int page, String text) {
+        @Override public String toString() { return "Passage[private]"; }
+    }
+
+    /** Legacy text has one locator. Each separately quoted passage names its own physical PDF page. */
+    static List<Passage> location(JsonNode row, String path) throws IOException {
+        int requested = ReferenceStageSources.physicalPage(field(row, "locator", path));
+        var quote = row.path("quote");
+        String key = path + ".quote";
+        String guidance = "请逐段摘录足以核对和定位的连续原文，不能只填页码、标点或不可见字符。";
+        if (quote.isTextual()) {
+            String text = field(row, "quote", path);
+            require(SourceDesk.hasQuoteContent(text), key, guidance);
+            return List.of(new Passage(requested, text));
+        }
+        require(quote.isArray() && !quote.isEmpty(), key, "请填连续原文字符串或非空的分段引文数组，每段含 page 和 text。");
+        var passages = new ArrayList<Passage>();
+        for (int i = 0; i < quote.size(); i++) {
+            var part = quote.get(i);
+            String at = key + "[" + i + "]";
+            var page = part.path("page");
+            require(page.isIntegralNumber() && page.canConvertToInt() && page.intValue() > 0,
+                    at + ".page", "须填写来源 PDF 从 1 起算的实际页序。");
+            require(requested == 0 || requested == page.intValue(), path + ".locator",
+                    "单页定位与分段引文页序冲突。跨页请在 locator 写明章节或论证位置，逐段填写实际页序。");
+            String text = field(part, "text", at);
+            require(SourceDesk.hasQuoteContent(text), at + ".text", guidance);
+            passages.add(new Passage(page.intValue(), text));
+        }
+        return passages;
     }
 
     private static void decision(JsonNode item, String path) throws IOException {

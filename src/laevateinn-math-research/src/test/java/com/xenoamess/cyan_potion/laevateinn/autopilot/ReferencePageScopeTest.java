@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Freeze;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
@@ -144,6 +145,33 @@ class ReferencePageScopeTest {
                 "PDF p.0", "PDF p.023", "PDF p.9999", "Chapter 1 (PDF p.2)")) {
             assertEquals(0, ReferenceStageSources.physicalPage(locator), locator);
         }
+    }
+
+    @Test void everyPartMustMatchItsRegisteredPageAndCannotBeSplicedIntoOneQuote() throws Exception {
+        var context = dispatch(ready(3));
+        var index = ReferenceStageInventory.read(context);
+        var freeze = new Freeze(id, revision, context.run().pending().id(), index.manifest());
+        var data = table("Definition and proof");
+        var row = (ObjectNode) data.at("/rows/1");
+        var parts = row.putArray("quote");
+        parts.addObject().put("page", 1).put("text", INTRO);
+        var last = parts.addObject().put("page", 2).put("text", QUOTE);
+        var answer = new Stage.Answer(data, "test", true, Instant.EPOCH, Instant.EPOCH.plusSeconds(1),
+                false, StepReport.Meaning.COMPLETE);
+        assertThrows(ReferenceStageSources.OutsideRegistration.class,
+                () -> ReferenceStageTable.read(context, index, freeze, answer, "test"));
+        register(2);
+        var table = ReferenceStageTable.read(context, index, freeze, answer, "test");
+        assertTrue(table.locations().get("C1").endsWith("#page=1,2"));
+        last.put("page", 1);
+        assertThrows(ReferenceStageInventory.Missing.class,
+                () -> ReferenceStageTable.read(context, index, freeze, answer, "test"));
+        last.put("page", 2).put("text", "Every tree has a cycle");
+        assertThrows(ReferenceStageInventory.Missing.class,
+                () -> ReferenceStageTable.read(context, index, freeze, answer, "test"));
+        row.put("quote", INTRO + " " + QUOTE);
+        assertThrows(ReferenceStageInventory.Missing.class,
+                () -> ReferenceStageTable.read(context, index, freeze, answer, "test"));
     }
 
     @Test void printedAndImpossiblePagesKeepTheConfiguredRetryLimit() throws Exception {

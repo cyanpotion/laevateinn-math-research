@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
@@ -172,14 +173,18 @@ class ReferenceStageTest {
     }
 
     private Path register(Context c, String id, String origin) throws IOException {
-        var pdf = Files.write(root.resolve("local-example-" + id + ".pdf"), PaperPdf.draft("Property", QUOTE + "\nPrivateSourceOnly"));
+        return register(c, id, origin, QUOTE + "\nPrivateSourceOnly", "1");
+    }
+
+    private Path register(Context c, String id, String origin, String text, String pages) throws IOException {
+        var pdf = Files.write(root.resolve("local-example-" + id + ".pdf"), PaperPdf.draft("Property", text));
         String form = SourceDesk.template(c.notebook(), c.id(), c.edition(), HOME, c.profile())
                 .replace("\n编号=\n", "\n编号=" + id + "\n")
                 .replace("\n题名=\n", "\n题名=Tree properties\n")
                 .replace("\n来源=\n", "\n来源=" + origin + "\n")
                 .replace("\n版本=\n", "\n版本=v1\n")
                 .replace("\n用途=\n", "\n用途=Definition\n")
-                .replace("\n页码=\n", "\n页码=1\n")
+                .replace("\n页码=\n", "\n页码=" + pages + "\n")
                 .replace("\nPDF=\n", "\nPDF=" + pdf + "\n");
         String saved = SourceDesk.save(c.notebook(), c.id(), c.edition(), HOME, c.profile(), form);
         assertTrue(saved.contains("已登记"), saved);
@@ -279,19 +284,19 @@ class ReferenceStageTest {
         assertTrue(query.material().contains("R1 5:4 P1\n"));
     }
 
-    @Test void longBibliographiesKeepEveryCoordinateWithinTheLinkBudget() throws Exception {
+    @Test void longBibliographiesKeepEveryCoordinateAndSafePublicLink() throws Exception {
         var body = new StringBuilder("The works are related ");
         for (int i = 1; i <= 500; i++) body.append('[').append(i).append(']');
         body.append(".\n# References");
         for (int i = 1; i <= 500; i++) {
             body.append("\n[").append(i).append("] A. Example 2025. ").append(ORIGIN).append('/').append(i);
         }
+        body.append('/').append("a".repeat(200));
         var index = ReferenceStageInventory.scan("", "", body.toString(), body.toString());
         String material = index.material();
         assertEquals(1001, material.lines().count());
-        assertTrue(material.contains("R500 502:1 P1\n"));
+        assertTrue(material.contains("R500 502:1 P1 " + ORIGIN + "/500/" + "a".repeat(200) + "\n"));
         assertTrue(material.contains("C500 R500 "));
-        assertTrue(material.length() < 25_000);
     }
 
     @Test void blindAndCoordinatorReceiveOnlyFrozenCoordinatesBeforeComparingTheirOwnFindings() throws Exception {
@@ -479,8 +484,11 @@ class ReferenceStageTest {
 
     private CheckedRound checkedRound(String rationale) throws Exception {
         var first = start();
-        Path source = register(first);
+        Path source = register(first, "S1", ORIGIN, QUOTE + "\n" + "PrivateSourceOnly\n".repeat(56)
+                + PATH_CLAIM, "1-2");
+        assertEquals(2, PaperPdf.pageCount(source));
         var initial = table().put("account", "PrivateAccountOnly");
+        citeBothPages(initial.at("/rows/1"));
         ((ObjectNode) initial.at("/rows/1/checks/MATHEMATICS")).put("basis", rationale)
                 .put("session", "PrivateNestedSession");
         var sealed = stage.apply(first, answer(initial, "initial-session", 10, false), null);
@@ -495,6 +503,7 @@ class ReferenceStageTest {
         Path branch = dir.resolve(".git/refs/heads/master");
         String before = Files.readString(branch);
         var blind = table();
+        citeBothPages(blind.at("/rows/1"));
         ((ObjectNode) blind.at("/rows/1")).put("origin", "PrivateUnusedColumn");
         finding(blind, 1, "MATHEMATICS", "FAIL");
         ((ObjectNode) blind.path("faults")).withArray("SUBSTANTIVE_ERROR").add("C1");
@@ -503,12 +512,20 @@ class ReferenceStageTest {
                 .put("quote", QUOTE).put("locator", "p.1").put("result", "PASS")
                 .put("basis", "原文的定义涵盖本稿所述情形。").put("account", "PrivateRulingAccount");
         recheck(review, "I1-C1-SUBSTANTIVE_ERROR", "C1");
+        citeBothPages(review.at("/rulings/0"));
+        citeBothPages(review.at("/rechecks/0"));
         var checked = stage.apply(c, answer(review, calls.coordinator().toString(), 14, false),
                 answer(blind, calls.independent().toString(), 12, true));
         assertTrue(checked.gaps().isEmpty(), checked.gaps().toString());
         return new CheckedRound(c, checked, source,
                 dir.resolve(ReferenceStageArchive.path(first.run().pending().id())),
                 dir.resolve(ReferenceStageArchive.path(run.pending().id())), branch, before);
+    }
+
+    private static void citeBothPages(JsonNode row) {
+        var parts = ((ObjectNode) row).put("locator", "Definition and proof").putArray("quote");
+        parts.addObject().put("page", 1).put("text", QUOTE);
+        parts.addObject().put("page", 2).put("text", PATH_CLAIM).put("extra", "PrivateMetadata");
     }
 
     @Test void pendingComparisonReopensBothCommitsAndSharesOnlyProtocolFields() throws Exception {
@@ -526,6 +543,19 @@ class ReferenceStageTest {
         assertEquals("compare", data.at("/comparison/mode").asText());
         assertEquals("MATHEMATICS", data.at("/comparison/rulings/0/metric").asText());
         assertEquals("I1-C1-SUBSTANTIVE_ERROR", data.at("/comparison/rechecks/0/id").asText());
+        for (String path : List.of("/initial/rows/1", "/blind/rows/1", "/comparison/rulings/0",
+                "/comparison/rechecks/0")) {
+            var parts = data.at(path).required("quote");
+            assertEquals(2, parts.size());
+            assertEquals(1, parts.at("/0/page").intValue());
+            assertEquals(QUOTE, parts.at("/0/text").textValue());
+            assertEquals(2, parts.at("/1/page").intValue());
+            assertEquals(PATH_CLAIM, parts.at("/1/text").textValue());
+        }
+        for (Path packet : List.of(fixture.seal(), fixture.packet())) {
+            String locator = JSON.readTree(Files.readString(packet)).at("/sourcePages/C1").textValue();
+            assertTrue(locator.matches("sha256:[0-9a-f]{64}#page=1,2"), locator);
+        }
         assertEquals(2, data.at("/coverage/blindMatched").asInt());
         assertEquals(2, data.at("/metrics/CORRESPONDENCE/passed").asInt());
         assertEquals(0, data.at("/openFaults/SUBSTANTIVE_ERROR").asInt(-1));
@@ -1390,7 +1420,7 @@ class ReferenceStageTest {
         var blind = table();
         finding(blind, 1, "ORIGINAL_TEXT", "PENDING");
         var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
-                .put("body", BODY.replace("2025", "2024")).put("reason", "核对原文后修正书目年份并重查定义。");
+                .put("body", BODY.replace("2025", "2024")).put("reason", "据首页改年份");
         edit.putArray("issues").add("R1");
         var changed = stage.apply(second, answer(edit, "edit", 16, false), answer(blind, "blind", 14, true));
         assertFalse(changed.requiresPlayer());

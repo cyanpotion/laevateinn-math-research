@@ -38,12 +38,16 @@ public final class ReferenceStage implements Stage {
             逐篇打开一手来源，全文核对漏引及每个主张。发现一标多主张时列为待核，修订时拆成多个标记。
             用冻结稿索引逐条回到正文和书目，自行复点并查漏引。索引的 P 是本稿页序，不能填作所引原文页码。
             登记的来源 PDF 仅在本机核对，不随请求发送。请依法查阅同版公开原文及上下文，不能以检索摘要替代。
-            短引须能在登记范围内定位到唯一一页。遇到“缺原文”请核对版本、页码和逐字短引，不得编造。
-            data.mode="audit"，rows 数组每行含 id、quote（对应来源 PDF 同一页内的连续原文，只摘够核对并唯一定位的最短片段，
-            须有实质内容，不能只写页码或标点，另须遵守本轮来源与规范的引用要求）、
+            引文须足以核对主张和上下文，按实际论证选择段数与长度，遵守本轮来源与规范的引用要求。
+            遇到“缺原文”请核对来源版本、页序和逐字摘录，不得编造。每段须能在登记范围内唯一定位到一页。
+            data.mode="audit"，rows 数组每行含 id、quote（来源原文，格式见下）、
             locator（原文位置）、checks（键为适用的指标名，值为 {"result":"PASS|FAIL|PENDING","basis":"逐项依据"}）。
-            确认所引原件的 PDF 实际页序时，locator 单独写作 PDF p.2（从 1 起），章节和版本写在依据中。
-            若只知道印刷页码或章节，按实际所见记录，不得将其当作 PDF 页序。
+            单段 quote 可直接填页内连续原文字符串。确认来源 PDF 实际页序时，locator 单独写作 PDF p.2（从 1 起）。
+            跨页或多处证据用分段数组，例如 "quote":[{"page":2,"text":"第一个前提原文"},{"page":3,"text":"结论原文"}]。
+            每段 page 填同版来源 PDF 的实际页序，text 填该页连续原文，不能只写页码或标点。不要跨页拼成一句引文。
+            分段时 locator 写章节或论证位置，basis 交代各段之间的联系、上下文和版本。对照裁定与复查同样适用。
+            若只知道印刷页码或章节，可为单段原文按实际所见记录位置，不得将印刷页码当作 PDF 页序。
+            缺少核对所需的跨页材料或无法确认来源页序时，列出待核项和缺口，不得报通过。
             # References 下每行 [1] 作者、题名、年、末尾 HTTPS 来源，依次为 R1、R2。R 行另含 origin 原样来源链接、
             corrections 实查勘误渠道 HTTPS 地址。指标 AUTHENTICITY、METADATA、CORRESPONDENCE、CORRECTIONS，
             书目有 DOI 时另加 DOI。依据写清查阅版本与日期、核实范围，勘误渠道与影响，缺原文不得报通过。
@@ -401,6 +405,13 @@ public final class ReferenceStage implements Stage {
     // rows and findings. Never forward these, local evidence metadata or source-file locators.
     private static void fields(JsonNode from, ObjectNode to, String... names) throws IOException {
         for (String name : names) {
+            if (name.equals("quote") && from.path(name).isArray()) {
+                var parts = to.putArray(name);
+                for (var part : from.path(name)) {
+                    fields(part, parts.addObject().put("page", part.path("page").intValue()), "text");
+                }
+                continue;
+            }
             String value = field(from, name);
             anonymous(value);
             if (name.equals("origin") || name.equals("corrections")) {
@@ -462,7 +473,8 @@ public final class ReferenceStage implements Stage {
         String body = edit.path("body").textValue();
         var issues = ReferenceStageTable.ids(edit.path("issues"));
         boolean omissions = ReferenceOmissions.current(c.edition(), ReferenceStageIssues.stored(packet.path("issues")));
-        require((!issues.isEmpty() || omissions) && field(edit, "reason").length() >= 10 && body != null && !body.isBlank(),
+        field(edit, "reason");
+        require((!issues.isEmpty() || omissions) && body != null && !body.isBlank(),
                 "修稿须有问题编号、影响说明和完整正文。");
         require(!original.body().equals(body), "修稿须包含实际的正文或书目改动。");
         var subjects = ReferenceStageInventory.checkEditIds(original.body(), issues);

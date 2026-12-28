@@ -21,6 +21,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.require;
 
@@ -55,13 +56,35 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
     }
 
     private static String source(Context c, String origin, JsonNode item, String id) throws IOException {
-        String quote = field(item, "quote");
-        int requested = ReferenceStageSources.physicalPage(item.path("locator").textValue());
+        List<ReferenceSubmission.Passage> passages;
         try {
-            var page = SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(), origin, quote, requested);
+            passages = ReferenceSubmission.location(item, id);
+        } catch (IOException invalid) {
+            throw new ReferenceStageInventory.Missing("核验表缺少有效字段 quote。");
+        }
+        String document = null;
+        var pages = new StringJoiner(",");
+        for (var passage : passages) {
+            var match = locate(c, origin, id, passage);
+            if (passages.size() == 1) return match;
+            // SourceDesk verifies the bytes, the registration and the exact page on each call.
+            // Never combine excerpts if a replacement happened between two reads.
+            String fingerprint = match.substring(0, match.indexOf('#'));
+            if (document == null) document = fingerprint;
+            require(document.equals(fingerprint), id + " 缺原文");
+            pages.add(Integer.toString(passage.page()));
+        }
+        return document + "#page=" + pages;
+    }
+
+    private static String locate(Context c, String origin, String id, ReferenceSubmission.Passage passage)
+            throws IOException {
+        try {
+            var page = SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(),
+                    origin, passage.text(), passage.page());
             if (page.isPresent()) return page.orElseThrow();
         } catch (SourceDesk.UnregisteredPage outside) {
-            throw new ReferenceStageSources.OutsideRegistration(id, requested);
+            throw new ReferenceStageSources.OutsideRegistration(id, passage.page());
         } catch (java.io.InterruptedIOException cancelled) {
             throw cancelled;
         } catch (IOException | SecurityException unreadable) {
@@ -200,6 +223,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         int number = Integer.parseInt(id.substring(1));
         if (id.startsWith("C")) number = index.uses().get(number - 1).number();
         String page = source(c, index.origins().get(number - 1), row, id);
+        require(page.split("#")[0].equals(locations.get(id).split("#")[0]), "原文版本或页码已变化，请重新初核。");
         return finding(verdict, page, field(row, "locator"));
     }
 }
