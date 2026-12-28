@@ -6,12 +6,11 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
-import com.xenoamess.cyan_potion.laevateinn.formalization.ProofPrelude;
+import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
 import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -19,10 +18,8 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -34,7 +31,6 @@ final class ProofStageInventory {
                     DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES).build();
     static final String CLAIMS = "research/claims.json";
     private static final int MAX = 2 * 1024 * 1024;
-    private static final Pattern HEAD = Pattern.compile("(?:public )?(theorem ([a-zA-Z_][a-zA-Z_0-9'.]*+).*?)\\h*:=\\h*by sorry");
     private ProofStageInventory() {}
 
     static String hash(byte[] bytes) {
@@ -54,17 +50,7 @@ final class ProofStageInventory {
         var store = c.notebook().store();
         var bytes = store.readEvidence(c.id(), "lean/Challenge.lean", 4 * 1024 * 1024).orElseThrow(IOException::new);
         if (bytes.length > 100 * 1024 || !review.challengeSha256().equals(hash(bytes))) throw new IOException();
-        var headers = new LinkedHashMap<String, String>();
-        byte[] body = ProofPrelude.body(bytes);
-        for (String line : UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString().lines().toList()) {
-            line = line.strip();
-            if (line.isEmpty() || line.startsWith("--")) continue;
-            if (headers.isEmpty() && List.of("module", "import Init", "import Std", "public section",
-                    "public import Init", "public import Std").contains(line)) continue;
-            var match = HEAD.matcher(line);
-            if (!match.matches() || headers.put(match.group(2), hash(match.group(1).strip().getBytes(UTF_8))) != null)
-                throw new IOException();
-        }
+        var headers = LocalProofVerifier.challengeHeaders(bytes);
         var claimsByTarget = new HashMap<String, Formalization.Claim>();
         var ids = new HashSet<String>();
         var rows = new ArrayList<KnowledgeIndex.Claim>();

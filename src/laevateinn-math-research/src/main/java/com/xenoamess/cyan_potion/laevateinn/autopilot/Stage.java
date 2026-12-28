@@ -69,8 +69,14 @@ public interface Stage {
 
     /** The transport certifies a completed search and allocates a fresh local request ID. */
     record Answer(JsonNode data, String requestId, boolean searched, Instant started, Instant submitted,
-                  boolean blindReadOnly, StepReport.Meaning meaning, List<String> searchSources) {
+                  boolean blindReadOnly, StepReport.Meaning meaning, List<String> searchSources, ProofSources sources) {
+        public Answer(JsonNode data, String requestId, boolean searched, Instant started, Instant submitted,
+                      boolean blindReadOnly, StepReport.Meaning meaning, List<String> searchSources) {
+            this(data, requestId, searched, started, submitted, blindReadOnly, meaning, searchSources, null);
+        }
+
         public Answer {
+            if (blindReadOnly && sources != null) throw new IllegalArgumentException("Independent review is read-only");
             searchSources = searched ? List.copyOf(searchSources) : List.of();
         }
 

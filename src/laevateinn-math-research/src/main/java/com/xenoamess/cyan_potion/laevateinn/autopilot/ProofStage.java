@@ -25,6 +25,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Step 4 accepts only human-reviewed statements and local, source-bound replay artifacts. */
 public final class ProofStage implements Stage {
@@ -39,7 +40,12 @@ public final class ProofStage implements Stage {
     private static final String BATCH_BLOCKED = "本机分批草稿无法安全读写。请检查档案或改交完整清单和全部证明。";
     private static final String BATCH_INCOMPLETE = "末段未保存。请复核全文，从本轮起点重交末段。如需改前段，请重交完整清单和全部证明。";
     private static final String EMPTY = "本版尚无核定清单。请逐行清点全文数学结论，提交非空 claims 及对应的 Lean 证明。";
-    private static final String MISSING = "仅有结论清单，缺少证明。请在下一轮重交完整 claims，为每个目标补齐 declarations 的声明与证明。";
+    private static final String OLD_MISSING = "仅有结论清单，缺少证明。请在下一轮重交完整 claims，为每个目标补齐 declarations 的声明与证明。";
+    private static final String MISSING = "仅有结论清单，缺少证明。请在下一轮按当前提交方式补齐每个目标的声明与证明。";
+    private static final String SOURCE_FORMAT = "源码模式下 data 仅含 claims 数组。两份 Lean 文件须写入本轮工作区。";
+    private static final String SOURCE_MISMATCH = "请核对两份 Lean 文件。声明头须一致，名称和顺序须逐项对应完整清单，Solution 须包含每项证明。";
+    private static final String SOURCE_DETAILS = "请为每项结论补齐 target、premises 和 evidenceLine，再提交两份 Lean 文件。";
+    private static final String INVENTORY_MISMATCH = "请核对本版登记清单、前提与 Challenge 中的 theorem 声明。已有独立登记不会自动覆盖。";
     private static final String MISSING_CHALLENGE = "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。";
     private static final String PIN = "请在研究记录中固定本篇 Lean 版本。";
     // ProofDraft.assemble requires a single draft covering every target in the inventory.
@@ -81,9 +87,10 @@ public final class ProofStage implements Stage {
 
     @Override public boolean needsIndependent(Context c) { return false; }
 
-    @Override public String format(boolean independent) {
-        return """
-                整份提交时 data 仅含 claims 和 declarations 两个数组。清点正文、附录、补编中的全部数学结论，
+    private static final String POSITIONS = "当前可编辑稿件首行是题名。正文每行以 L 和行号及制表符开头，空行也计数。"
+            + "行号字段只取整数，statement 仅摘录该行原文，不复制行号和制表符。\n";
+    private static final String CLAIM_FORMAT = """
+                清点正文、附录、补编中的全部数学结论，
                 含未编号结果、反例与构造。保留假设、量词和边界。每项 claims 只填 line（正文从 1 起的行号）、
                 statement（该行原样摘录的英文结论，单行）、target（Lean 声明名）、premises（单行前提，
                 多条用全角分号分隔，无前提写「无」）、evidenceLine（证明或构造在正文中的起始行号，从 1 起）。
@@ -92,6 +99,50 @@ public final class ProofStage implements Stage {
                 逐项检查前提能否同时成立，勿将待证的最短性、唯一性或其他结论列作前提。若前提不可能成立，
                 在 gaps 中说明，不用空真命题替代一般结论。区分任意选择与相邻限制，双射应核对双向构造。
                 evidenceLine 取本项直接论证的起点，勿统一指向章节开头。少量样例不能替代一般证明。
+                """;
+
+    public static boolean usesSources(Context c) throws IOException {
+        return c.run().step() == 4 && c.edition() > 0 && review(c).isEmpty();
+    }
+
+    public static String sourceFormat() {
+        return POSITIONS + CLAIM_FORMAT + """
+                最终答复的 data 仅含 claims 数组。通过 research_tools.write_file(path, content) 分别写入
+                lean/Challenge.lean 和 lean/Solution.lean 两份完整 Lean 源文件。不要将源码或策略放进答复 JSON。
+                若工作区已有草稿，先用 research_tools.read_file(path) 读取两份文件，核对本版原文后接续修改。
+                写入会替换整个文件，保留仍正确的前文。每轮及时保存进展，下一轮可在同一工作区续写。
+                需要导入时使用 import Init 或 import Std。两份文件按 claims 顺序逐项写同名顶层 theorem，
+                声明头逐字一致，跨行时续行缩进。辅助引理写在证明内部，不添加额外顶层命令。
+                Challenge 只给独立命题，证明位置写 := by sorry。Solution 在 := by 后换行缩进写真实证明，
+                可以使用多行推导、局部 have、calc、多次归纳或嵌套归纳。不要导入 Challenge 或使用占位证明。
+                不写构建脚本、核验配置、证明回执或通过标记。不能因形式化困难而删减结论、弱化目标或添加假设。
+                未完成时标 INCOMPLETE，在 gaps 中说明剩余目标及具体障碍。只有全文全部结论的两份文件都完成时，
+                才标 COMPLETE，summary 与 quote 同写「本版全文所有数学结论均已完成形式化证明。」。
+                源码只作为候选。玩家确认并完成本机核验后才判定覆盖，不得代报核验结果。
+                """;
+    }
+
+    /** A file workspace resumes its own drafts without the legacy batch instructions. */
+    public static String sourceContext(Context c) throws IOException {
+        if (!usesSources(c)) return "";
+        var notes = ClaimDesk.excerpt(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
+        var previous = previousReport(c);
+        if (previous == null) return notes;
+        var out = new StringBuilder();
+        for (String gap : previous.localGaps()) {
+            if (OLD_MISSING.equals(gap)) gap = MISSING;
+            if (List.of(SOURCE_FORMAT, SOURCE_MISMATCH, SOURCE_DETAILS, UNFINISHED, PIN, MISSING,
+                    MISSING_CHALLENGE, EMPTY, FIELDS).contains(gap)) {
+                out.append(gap).append('\n');
+            } else if (CANDIDATE_NUMBER.matcher(gap).lookingAt() && !nativeFailureAdvice(gap).isEmpty()) {
+                out.append(gap.endsWith(Problem.DETAILS.reason) ? SOURCE_DETAILS : gap).append('\n');
+            }
+        }
+        return out.append(notes).toString();
+    }
+
+    @Override public String format(boolean independent) {
+        return "整份提交时 data 仅含 claims 和 declarations 两个数组。" + CLAIM_FORMAT + """
                 能完整给出所有目标的 Lean 声明和证明草案时，整份提交，由本地拼装预览。禁止文件路径、执行指令、
                 回执或通过标志。未能忠实给出全部声明与证明时，标 INCOMPLETE，可暂省 declarations，交回清单并在 gaps 中逐项说明。
                 超过 %d 项时，保留完整 claims，省略 declarations，标 INCOMPLETE 并在 gaps 中说明超限，禁止删减结论。
@@ -111,10 +162,8 @@ public final class ProofStage implements Stage {
     }
 
     @Override public String format(Context c, boolean independent) throws IOException {
-        String positions = "当前可编辑稿件首行是题名。正文每行以 L 和行号及制表符开头，空行也计数。"
-                + "行号字段只取整数，statement 仅摘录该行原文，不复制行号和制表符。\n";
-        if (c.edition() < 1 || review(c).isEmpty()) return positions + format(independent);
-        return positions + """
+        if (c.edition() < 1 || review(c).isEmpty()) return POSITIONS + format(independent);
+        return POSITIONS + """
                 data 仅含 claims 数组。清点正文、附录、补编中的全部数学结论，含未编号结果、反例与构造。
                 每项只填 line（正文从 1 起的行号）、statement（该行原样摘录的英文结论，单行）、
                 target（拟用的 Lean 声明名，未知填空字符串）。保留假设、量词和边界。存在漏项或不确定性请在 gaps 说明。
@@ -164,7 +213,8 @@ public final class ProofStage implements Stage {
             var batch = batch(c);
             if (batch != null) {
                 int offset = batch.prefix.size();
-                return (report.localGaps().contains(MISSING) ? "上轮仅有结论清单，缺少证明。\n" : previous)
+                return (report.localGaps().contains(MISSING) || report.localGaps().contains(OLD_MISSING)
+                        ? "上轮仅有结论清单，缺少证明。\n" : previous)
                         + (batch.original.equals(batch.rows) ? "" : "本机将为不符合 Lean 规则的建议名另拟名称。不要填写目标名。\n")
                         + "本轮优先从第 " + (offset + 1) + " 项写 proofBatch。先核对该项原文、前提和证据行，"
                         + "claims 填 []。后项困难不影响先交能忠实证明的连续前段。"
@@ -284,6 +334,7 @@ public final class ProofStage implements Stage {
 
     private static String lastCorrection(StepReport report) {
         for (String gap : report.localGaps()) {
+            if (OLD_MISSING.equals(gap)) gap = MISSING;
             String advice = CONTINUE.contains(gap) ? gap : nativeFailureAdvice(gap);
             if (!advice.isEmpty()) return "上轮本机核对发现：" + advice + "\n";
             if (gap.equals(PIN))
@@ -300,9 +351,11 @@ public final class ProofStage implements Stage {
                 || !rules(c).equals(c.run().pending().rulesVersion()))
             return Evidence.awaiting(c, "第 4 步稿件、指令或规范已变更，请重新核对。");
         JsonNode data = coordinator == null || independent != null || coordinator.blindReadOnly() ? null : coordinator.data();
+        var sources = coordinator == null ? null : coordinator.sources();
         if (data == null || !data.isObject() || !data.path("claims").isArray()
-                || data.size() != 1 && (data.size() != 2 || !data.path("declarations").isArray() && !data.has("proofBatch")))
-            return Evidence.missing(c, FORMAT);
+                || data.size() != 1 && (sources != null || data.size() != 2
+                    || !data.path("declarations").isArray() && !data.has("proofBatch")))
+            return Evidence.missing(c, sources == null ? FORMAT : SOURCE_FORMAT);
         if (data.has("proofBatch")) {
             if (review(c).isPresent()) return Evidence.missing(c, APPROVED);
             if (!data.get("claims").isEmpty()) return Evidence.missing(c, BATCH_FORMAT);
@@ -320,7 +373,7 @@ public final class ProofStage implements Stage {
                     return Evidence.awaiting(c, "发现未登记的候选结论。请在「整理结论」逐项核对补项并重新全文核定。");
                 }
             }
-            if (data.has("declarations")) return Evidence.missing(c, APPROVED);
+            if (sources != null || data.has("declarations")) return Evidence.missing(c, APPROVED);
             if (coordinator.meaning() != StepReport.Meaning.COMPLETE) return Evidence.missing(c, UNFINISHED);
             return replay(c);
         }
@@ -328,8 +381,18 @@ public final class ProofStage implements Stage {
         for (int i = 0; i < rows.size(); i++) {
             var row = rows.get(i);
             if (row.target().isBlank() || row.premises().isBlank() || row.evidence().isBlank())
-                return pending(c, rows, Problem.DETAILS.reject(i + 1).error());
+                return pending(c, rows, sources == null ? Problem.DETAILS.reject(i + 1).error() : SOURCE_DETAILS);
+            if (sources != null) {
+                // A reserved name cannot be repaired by renaming the target without also rewriting both files.
+                try {
+                    ProofDraft.validateTargets(List.of(row.target()));
+                } catch (IOException invalid) {
+                    return Evidence.missing(c, Problem.TARGET.reject(i + 1).error());
+                }
+            }
         }
+        if (sources != null)
+            return proposeSources(c, rows, sources, coordinator.meaning() == StepReport.Meaning.COMPLETE);
         if (!data.has("declarations")) return pending(c, rows, MISSING);
         return propose(c, rows, data.get("declarations"), coordinator.meaning() == StepReport.Meaning.COMPLETE);
     }
@@ -460,10 +523,39 @@ public final class ProofStage implements Stage {
         }
         // A saved candidate is immutable until the player enables it. Do not freeze a partial reply.
         if (!complete) return pending(c, rows, UNFINISHED);
+        return stageDraft(c, () -> ClaimDesk.proposeProof(c.notebook(), c.id(), c.edition(), c.profile(), rows, draft));
+    }
+
+    private static Evidence proposeSources(Context c, List<ClaimDesk.Row> rows, ProofSources sources, boolean complete)
+            throws IOException, InterruptedException {
+        if (!complete) return pending(c, rows, UNFINISHED);
+        if (rows.size() > MAX_DRAFT_TARGETS) return pending(c, rows, DRAFT_LIMIT);
+        List<String> targets;
+        try {
+            var headers = LocalProofVerifier.reviewHeaders(
+                    sources.challenge().getBytes(UTF_8), sources.solution().getBytes(UTF_8));
+            targets = List.copyOf(headers.keySet());
+        } catch (IOException invalid) {
+            return pending(c, rows, SOURCE_MISMATCH);
+        }
+        if (!targets.equals(rows.stream().map(ClaimDesk.Row::target).toList()))
+            return pending(c, rows, SOURCE_MISMATCH);
+        return stageDraft(c, () -> ClaimDesk.proposeProofSources(c.notebook(), c.id(), c.edition(), c.profile(),
+                rows, sources.challenge(), sources.solution()));
+    }
+
+    @FunctionalInterface
+    private interface CandidateWriter {
+        boolean write() throws IOException;
+    }
+
+    private static Evidence stageDraft(Context c, CandidateWriter writer) throws IOException, InterruptedException {
         guard(c);
+        if (c.run().step() == 4 && !c.run().pending().rulesVersion().equals(rules(c)))
+            return Evidence.awaiting(c, RULES_CHANGED);
         boolean available;
         try {
-            available = ClaimDesk.proposeProof(c.notebook(), c.id(), c.edition(), c.profile(), rows, draft);
+            available = writer.write();
         } catch (IllegalArgumentException invalid) {
             return Evidence.missing(c, FIELDS);
         } catch (IOException unavailable) {
@@ -590,7 +682,7 @@ public final class ProofStage implements Stage {
             inventory = read(c, approved.get(), session, true);
         } catch (IOException | IllegalArgumentException bad) {
             guard(c);
-            return Evidence.awaiting(c, "请核对本版登记清单、前提与 Challenge 中的单行 theorem 声明。已有独立登记不会自动覆盖。");
+            return Evidence.awaiting(c, INVENTORY_MISMATCH);
         }
         guard(c);
         if (!policy.equals(rules(c))) return Evidence.awaiting(c, RULES_CHANGED);
@@ -625,7 +717,8 @@ public final class ProofStage implements Stage {
     /** Render only known local stage failures. Never copy process output into the player guidance. */
     public static String nativeFailureAdvice(String gap) {
         if (gap == null) return "";
-        if (gap.equals(DRAFT_LIMIT)
+        if (gap.equals(DRAFT_LIMIT) || gap.equals(INVENTORY_MISMATCH)
+                || gap.equals(SOURCE_FORMAT) || gap.equals(SOURCE_MISMATCH) || gap.equals(SOURCE_DETAILS)
                 || gap.equals("本机 Comparator 未执行。请核对本机 Lake 是否可启动。")
                 || gap.equals("原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。")) return gap;
         if (gap.startsWith("declarations ")) {
