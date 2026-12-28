@@ -10,9 +10,13 @@ import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
@@ -31,16 +35,21 @@ final class LeanWorkspaceKit implements AutoCloseable {
     private static final byte[] PROGRAM = (WINDOWS ? "MZ" : "\177ELF").getBytes(US_ASCII);
     private static final byte[] MODULE = ("olean\004\001" + RELEASE.substring(1) + "\0").getBytes(US_ASCII);
     private static final Pattern NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,100}");
-    private final ArrayDeque<Path> created = new ArrayDeque<>();
+    private record Module(Path source, Path destination, String name) {}
+
+    private final ConcurrentLinkedDeque<Path> created = new ConcurrentLinkedDeque<>();
+    private final ConcurrentLinkedQueue<Module> pending = new ConcurrentLinkedQueue<>();
     private final Path tools;
     private final Object key;
     private final boolean includeIr;
+    private final int workers;
     private final byte[] buffer = new byte[64 * 1024];
     private long remaining = 1536L * 1024 * 1024;
     private int entries = 12000;
 
-    private LeanWorkspaceKit(Path workspace, boolean includeIr) throws IOException {
-        this.includeIr = includeIr;
+    private LeanWorkspaceKit(Path workspace, boolean verifier, Verifier selection) throws IOException {
+        includeIr = verifier && selection != Verifier.COMPARE;
+        workers = verifier ? Math.min(4, Runtime.getRuntime().availableProcessors()) : 1;
         tools = create(workspace.resolve("tools"));
         key = RecoveryFiles.fileKey(tools);
     }
@@ -72,7 +81,7 @@ final class LeanWorkspaceKit implements AutoCloseable {
             require(work.attributes().isDirectory());
             Object original = RecoveryFiles.fileKey(source);
             // Module-mode imports may need IR. The fixed comparison driver imports only the default Init.
-            try (var kit = new LeanWorkspaceKit(workspace, toolchain != null && selection != Verifier.COMPARE)) {
+            try (var kit = new LeanWorkspaceKit(workspace, toolchain != null, selection)) {
                 kit.copy(source, selection);
                 require(original.equals(RecoveryFiles.fileKey(source)) && work.key().equals(RecoveryFiles.fileKey(workspace)));
                 interrupted();
@@ -150,6 +159,7 @@ final class LeanWorkspaceKit implements AutoCloseable {
             module(source, modules, group);
             directory(source.resolve(group), modules.resolve(group), 0);
         }
+        if (!pending.isEmpty()) copyPending();
         if (!WINDOWS) {
             Path exe = bin.resolve(EXE);
             file(root.resolve("bin").resolve(EXE), exe, PROGRAM);
@@ -177,23 +187,66 @@ final class LeanWorkspaceKit implements AutoCloseable {
     }
 
     private void module(Path source, Path destination, String name) throws IOException, InterruptedException {
+        if (workers == 1) copyModule(source, destination, name, buffer);
+        else pending.add(new Module(source, destination, name));
+    }
+
+    // Collect names and create directories on the installer thread. Each worker then checks and
+    // copies complete modules into this workspace, with no writes shared between workspaces.
+    private void copyPending() throws IOException, InterruptedException {
+        int count = Math.min(workers, pending.size());
+        var pool = Executors.newFixedThreadPool(count, Thread.ofPlatform().name("lean-module-", 0).factory());
+        try {
+            var tasks = new ExecutorCompletionService<Void>(pool);
+            for (int i = 0; i < count; i++) {
+                tasks.submit(() -> {
+                    byte[] block = new byte[buffer.length];
+                    for (Module next; (next = pending.poll()) != null;)
+                        copyModule(next.source(), next.destination(), next.name(), block);
+                    return null;
+                });
+            }
+            for (int i = 0; i < count; i++) tasks.take().get();
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof InterruptedException cancelled) throw cancelled;
+            if (failure.getCause() instanceof Error error) throw error;
+            throw new IOException(INVALID);
+        } finally {
+            // Stop siblings on failure or cancellation, and join every writer before rollback.
+            pool.shutdownNow();
+            pool.close();
+        }
+    }
+
+    private void copyModule(Path source, Path destination, String name, byte[] block)
+            throws IOException, InterruptedException {
         for (String suffix : List.of(".olean", ".olean.server", ".olean.private"))
-            file(source.resolve(name + suffix), destination.resolve(name + suffix), MODULE);
+            file(source.resolve(name + suffix), destination.resolve(name + suffix), MODULE, block);
         if (includeIr) {
-            file(source.resolve(name + ".ir"), destination.resolve(name + ".ir"), MODULE);
+            file(source.resolve(name + ".ir"), destination.resolve(name + ".ir"), MODULE, block);
             // A meta import can need a private dependency's IR signature. Older local subsets may omit it.
             Path signature = source.resolve(name + ".ir.sig");
             if (!Files.notExists(signature, NOFOLLOW_LINKS))
-                file(signature, destination.resolve(name + ".ir.sig"), MODULE);
+                file(signature, destination.resolve(name + ".ir.sig"), MODULE, block);
         }
     }
 
     private void file(Path source, Path destination, byte[] header) throws IOException, InterruptedException {
+        file(source, destination, header, buffer);
+    }
+
+    private synchronized void reserve(long size) throws IOException {
+        require(size <= remaining);
+        remaining -= size;
+    }
+
+    private void file(Path source, Path destination, byte[] header, byte[] buffer)
+            throws IOException, InterruptedException {
         interrupted();
         var before = RecoveryFiles.inspect(source);
         long size = before.attributes().size();
-        require(before.attributes().isRegularFile() && size > header.length && size <= remaining);
-        remaining -= size;
+        require(before.attributes().isRegularFile() && size > header.length);
+        reserve(size);
         try (var in = Files.newInputStream(source, NOFOLLOW_LINKS)) {
             require(Arrays.equals(header, in.readNBytes(header.length)));
             // Fresh files inherit the workspace's permissions. Never copy ACLs, links or metadata.

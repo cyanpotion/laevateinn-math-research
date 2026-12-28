@@ -138,6 +138,43 @@ class LeanWorkspaceKitTest {
     }
 
     @Test @EnabledOnOs(OS.WINDOWS)
+    void moduleCopiesRollBackTogetherAndRetryWithIndependentBuffersAndFiles() throws Exception {
+        var root = fixture();
+        var lib = root.resolve("lib/lean");
+        var dir = Files.createDirectory(lib.resolve("Init/Data"));
+        for (var name : List.of("Init", "Init/Prelude"))
+            Files.writeString(lib.resolve(name + ".ir"), "olean\004\0014.37.1\0" + name);
+        for (int i = 0; i < 16; i++) {
+            String name = "Item" + i;
+            module(dir, name);
+            Files.writeString(dir.resolve(name + ".ir"), "olean\004\0014.37.1\0" + name.repeat(30000));
+        }
+        var work = workspace();
+        var marker = Files.writeString(work.resolve("existing"), "keep");
+        var signature = Files.writeString(dir.resolve("Item7.ir.sig"), "olean\004\0014.37.0\0invalid");
+        var failure = assertThrows(IOException.class, () -> LeanWorkspaceKit.installVerifier(work, root, Verifier.COMPILE));
+        assertFalse(failure.getMessage().contains(root.toString()));
+        assertTrue(Files.notExists(work.resolve("tools")));
+        assertEquals("keep", Files.readString(marker));
+
+        Files.writeString(signature, "olean\004\0014.37.1\0signature");
+        var other = workspace();
+        for (Path target : List.of(work, other)) {
+            LeanWorkspaceKit.installVerifier(target, root, Verifier.COMPILE);
+            var copy = target.resolve("tools/lib/lean");
+            try (var paths = Files.walk(lib)) {
+                for (var file : paths.filter(Files::isRegularFile).toList()) {
+                    Path output = copy.resolve(lib.relativize(file));
+                    assertEquals(-1, Files.mismatch(file, output));
+                    assertFalse(Files.isSameFile(file, output));
+                }
+            }
+        }
+        Files.writeString(work.resolve("tools/lib/lean/Init/Data/Item7.ir"), "edited");
+        assertEquals(-1, Files.mismatch(dir.resolve("Item7.ir"), other.resolve("tools/lib/lean/Init/Data/Item7.ir")));
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
     void presentIrSignaturesMustPassTheSameChecksAsModules() throws Exception {
         var root = fixture();
         var lib = root.resolve("lib/lean");
