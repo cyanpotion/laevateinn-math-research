@@ -308,6 +308,54 @@ class ProofStageTest {
         assertThrows(IOException.class, () -> stage.apply(c, proposal(PROPOSAL), null));
     }
 
+    @Test void replayRetainsEverySafeDiagnosisAndTargetInOrderAcrossReopening() throws Exception {
+        var body = new ArrayList<String>();
+        var challenge = new StringBuilder();
+        var rows = new StringBuilder();
+        var diagnostics = new ArrayList<String>();
+        for (int n = 1; n <= 10; n++) {
+            String target = "Example.identity" + n;
+            String statement = "Theorem " + n + ". " + n + " equals itself.";
+            body.add(statement);
+            challenge.append("theorem ").append(target).append(" : (").append(n).append(" : Nat) = ")
+                    .append(n).append(" := by sorry\n");
+            rows.append("\nC").append(n).append("｜").append(n).append("｜").append(statement)
+                    .append("｜无｜｜Proof ").append(n).append("｜").append(target);
+            diagnostics.add("Solution.lean:" + n + ":4: error: unsolved goals");
+        }
+        var c = start(String.join("\n", body));
+        save(c, "lean/Challenge.lean", challenge.toString());
+        String template = form(c).lines().filter(line -> line.startsWith("#")).collect(Collectors.joining("\n"));
+        submit(c, template.replace("全文核定=否", "全文核定=是") + rows);
+        String detail = "Solution.lean:11:2: error: type mismatch\n  " + "Nat → ".repeat(80) + "Bool";
+        diagnostics.add(detail);
+        var expected = new ArrayList<String>();
+        var stage = new ProofStage((root, inventory) -> {
+            byte[] bytes = JSON.writeValueAsBytes(inventory);
+            byte[] replay = JSON.writeValueAsBytes(new Replay(inventory.revision(), inventory.session(), hash(bytes), List.of()));
+            var checked = Formalization.verify(root, inventory.revision(), inventory.session(), bytes, replay);
+            assertEquals(20, checked.gaps().size());
+            expected.add(checked.summary());
+            expected.addAll(diagnostics);
+            expected.addAll(checked.gaps());
+            var issues = new ArrayList<>(diagnostics);
+            issues.add(detail);
+            issues.add(checked.gaps().getFirst());
+            issues.addAll(List.of("C:\\private", "/home/private", "private@example.org", "请复核清单疑点 · private",
+                    "独立清单未核对稿源", "API_KEY=private"));
+            var result = new Result(checked.inventoryVerified(), checked.known(), checked.lean(), checked.comparator(),
+                    checked.both(), issues, checked.receipts(), checked.isolation());
+            return new LocalProofVerifier.Outcome(result, bytes, replay);
+        });
+        var evidence = stage.apply(c, proposal(EMPTY), null);
+        assertEquals(expected, evidence.gaps());
+        var report = new StepReport(c.revision(), COMPLETE, StepReport.Meaning.BLOCKED, COMPLETE,
+                evidence.gaps(), evidence.receipts(), evidence.gaps().size());
+        c.notebook().saveRun(c.id(), c.run().finish(c.run().pending().id(), report));
+        var reopened = new Notebook(home, home).run(c.id()).orElseThrow();
+        assertEquals(expected, reopened.history().getLast().report().localGaps());
+    }
+
     @Test void reopeningAfterComparatorFailuresCarriesOnlyTheLastLocalDiagnosis() throws Exception {
         var c = start();
         approve(c);

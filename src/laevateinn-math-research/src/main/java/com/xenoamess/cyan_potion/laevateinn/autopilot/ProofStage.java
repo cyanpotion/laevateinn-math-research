@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -841,18 +842,27 @@ public final class ProofStage implements Stage {
                 archive(c, outcome.inventoryBytes()), archive(c, outcome.replayBytes()));
         guard(c);
         var checked = verify(c, pin);
-        var gaps = new LinkedHashSet<String>();
-        if (!outcome.result().passed() || !checked.passed()) {
-            gaps.add(checked.summary());
-            outcome.result().gaps().stream().filter(ProofStage::safe).limit(8).forEach(gaps::add);
-            checked.gaps().stream().filter(ProofStage::safe).limit(8).forEach(gaps::add);
-        }
         if (!checked.receipts().equals(outcome.result().receipts()))
             return Evidence.awaiting(c, "回读结果与本机执行记录不同，请复核冻结输入并重新运行。");
         guard(c);
         if (!approved.equals(review(c)) || !policy.equals(rules(c)))
             return Evidence.awaiting(c, "核验期间清单或规范已变更，请重新核定。");
-        if (gaps.isEmpty()) {
+        var gaps = new LinkedHashSet<String>();
+        if (!outcome.result().passed() || !checked.passed()) {
+            String summary = checked.summary();
+            gaps.add(summary);
+            // The verifier and the independent reread overlap. Keep each distinct diagnosis in
+            // source order and budget the complete history entry, never a prefix of the targets.
+            long remaining = Formalization.readBudget() - summary.length();
+            for (var diagnostics : List.of(outcome.result().gaps(), checked.gaps())) {
+                for (var gap : diagnostics) {
+                    if (gaps.contains(gap) || !safe(gap)) continue;
+                    remaining -= gap.length() + 1L;
+                    if (remaining < 0) return Evidence.awaiting(c, "内存不足以保存完整核验反馈。请释放内存后重新核验。");
+                    gaps.add(gap);
+                }
+            }
+        } else {
             ProfileFiles.write(c.profile().toAbsolutePath().normalize(), "proof-checks", key(c) + ".json",
                     JSON.writeValueAsBytes(pin));
             if (!current(c)) return Evidence.awaiting(c, "无法回读本版核验结果，请重新核对。");
@@ -912,8 +922,14 @@ public final class ProofStage implements Stage {
     }
 
     private static boolean safe(String gap) {
-        return gap.length() < 300 && !gap.contains("/") && !gap.contains("\\") && !gap.contains("@")
-                && !gap.contains("独立清单未核对稿源") && !gap.contains("请复核清单疑点");
+        if (gap.isBlank() || gap.contains("/") || gap.contains("\\") || gap.contains("@")
+                || gap.contains("独立清单未核对稿源") || gap.contains("请复核清单疑点")) return false;
+        try {
+            OutboundMaterial.check(gap, true);
+            return true;
+        } catch (IOException sensitive) {
+            return false;
+        }
     }
 
     private record Pin(String session, String policy, String review, String inventory, String replay) {}
