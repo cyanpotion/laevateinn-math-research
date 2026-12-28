@@ -1,0 +1,117 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Path;
+import java.util.List;
+
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.JSON;
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.hash;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Profile-local recovery only. A partial declaration list never approves a claim or issues a receipt. */
+final class ProofBatchStore {
+    private static final String CATEGORY = "proof-batches";
+    private static final int LIMIT = 4 * 1024 * 1024;
+    private static final String DAMAGED = "本版分批声明草稿无法核对，请检查本机档案。";
+    private static final String CHANGED = "本版分批声明草稿或论文库已变化，请重新打开核对。";
+
+    private ProofBatchStore() {}
+
+    record Snapshot(String key, ArrayNode prefix) {
+        @Override public String toString() { return "ProofBatchStore.Snapshot"; }
+    }
+
+    private record Binding(String key, Object collection, List<String> targets) {
+        void check(Stage.Context c) throws IOException {
+            if (!collection.equals(RecoveryFiles.fileKey(c.notebook().collection()))) throw new IOException(CHANGED);
+        }
+
+        ArrayNode validate(ArrayNode prefix) throws IOException {
+            if (prefix == null || prefix.isEmpty() || prefix.size() >= targets.size()) throw new IOException(DAMAGED);
+            return ProofBatch.append(targets, JSON.createArrayNode(), prefix);
+        }
+
+        @Override public String toString() { return "ProofBatchStore.Binding"; }
+    }
+
+    private static Binding bind(Stage.Context c, String rules, List<ClaimDesk.Row> rows) throws IOException {
+        Path collection = c.notebook().collection();
+        var entry = RecoveryFiles.inspect(collection);
+        if (!entry.attributes().isDirectory()) throw new IOException(CHANGED);
+        rows = List.copyOf(rows);
+        // Row omits dependencies from the historical review digest. Bind the ordered edges separately.
+        var dependencies = rows.stream().map(ClaimDesk.Row::dependencies).toList();
+        var data = List.of("proof-batch-v1", collection.toString(), entry.key().toString(), c.id(),
+                c.edition(), c.revision(), rules, rows, dependencies);
+        var targets = rows.stream().map(ClaimDesk.Row::target).toList();
+        return new Binding(hash(JSON.writeValueAsBytes(data)), entry.key(), targets);
+    }
+
+    private static Path profile(Stage.Context c) throws IOException {
+        Path profile = c.profile().toAbsolutePath().normalize();
+        Path collection = c.notebook().collection();
+        if (profile.startsWith(collection) || collection.startsWith(profile.resolve(CATEGORY))) {
+            throw new IOException("请将分批声明草稿保存在独立的玩家档案中。");
+        }
+        return profile;
+    }
+
+    static Snapshot load(Stage.Context c, String rules, List<ClaimDesk.Row> rows) throws IOException {
+        var binding = bind(c, rules, rows);
+        var data = ProfileFiles.read(profile(c), CATEGORY, binding.key() + ".json", LIMIT);
+        var prefix = data.isEmpty() ? JSON.createArrayNode() : decode(binding, data.get());
+        binding.check(c);
+        return new Snapshot(binding.key(), prefix);
+    }
+
+    static void save(Stage.Context c, String rules, List<ClaimDesk.Row> rows, ArrayNode prefix) throws IOException {
+        var binding = bind(c, rules, rows);
+        var checked = binding.validate(prefix);
+        var record = JSON.createObjectNode().put("key", binding.key()).put("sha256", digest(binding.key(), checked));
+        record.set("prefix", checked);
+        byte[] bytes = JSON.writeValueAsBytes(record);
+        if (bytes.length > LIMIT) throw new IOException("本版分批声明草稿过长。");
+        ProfileFiles.update(profile(c), CATEGORY, binding.key() + ".json", current -> {
+            if (current.isPresent()) {
+                var saved = decode(binding, current.get());
+                if (saved.isEmpty() || saved.size() > checked.size()) throw new IOException(CHANGED);
+                for (int i = 0; i < saved.size(); i++) {
+                    if (!saved.get(i).equals(checked.get(i))) throw new IOException(CHANGED);
+                }
+            }
+            binding.check(c);
+            return bytes;
+        });
+        binding.check(c);
+    }
+
+    private static String digest(String key, ArrayNode prefix) throws IOException {
+        return hash(JSON.writeValueAsBytes(List.of(key, prefix)));
+    }
+
+    private static ArrayNode decode(Binding binding, byte[] bytes) throws IOException {
+        if (bytes.length > LIMIT) throw new IOException(DAMAGED);
+        try {
+            var record = JSON.readTree(UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString());
+            if (!record.isObject() || record.size() != 3 || !record.path("key").isTextual()
+                    || !record.path("sha256").isTextual() || !(record.path("prefix") instanceof ArrayNode prefix)) {
+                throw new IOException(DAMAGED);
+            }
+            if (!binding.key().equals(record.get("key").textValue())) return JSON.createArrayNode();
+            var checked = binding.validate(prefix);
+            if (!digest(binding.key(), checked).equals(record.get("sha256").textValue())) {
+                throw new IOException(DAMAGED);
+            }
+            return checked;
+        } catch (IOException | IllegalArgumentException invalid) {
+            // Parser diagnostics may contain private statements or proof text.
+            throw new IOException(DAMAGED);
+        }
+    }
+}
