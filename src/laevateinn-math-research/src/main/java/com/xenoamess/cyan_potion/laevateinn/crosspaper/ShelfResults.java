@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -22,6 +23,7 @@ public final class ShelfResults {
     private final Notebook book;
     private final String report;
     private final List<Hit> hits;
+    private final boolean multiplePapers;
 
     @FunctionalInterface
     interface Source { String read(Notebook book) throws IOException; }
@@ -29,11 +31,13 @@ public final class ShelfResults {
 
     // Assemble one node per exact claim before publishing the search, even in cyclic proofs.
     static final class Hit {
+        private final int slot;
         private final String label;
         private final Source source;
         private final List<Link> links = new ArrayList<>();
 
-        Hit(String label, Source source) {
+        Hit(int slot, String label, Source source) {
+            this.slot = slot;
             this.label = label;
             this.source = source;
         }
@@ -47,11 +51,24 @@ public final class ShelfResults {
         this.book = book;
         this.report = report;
         this.hits = List.copyOf(hits);
+        multiplePapers = this.hits.stream().mapToInt(hit -> hit.slot).distinct().limit(2).count() == 2;
     }
 
     public String report() { return report; }
 
     public List<String> labels() { return hits.stream().map(Hit::label).toList(); }
+
+    /** Selection indices belong to this notebook instance, even if the next shelf looks identical. */
+    public boolean belongsTo(Notebook active) { return book == active; }
+
+    /** Distinct visible paper slots, regardless of duplicate titles and repeated editions. */
+    public boolean multiplePapers() { return multiplePapers; }
+
+    /** Original hit indices on other papers, valid only for this search. */
+    public List<Integer> otherPapers(int index) {
+        int slot = hits.get(index).slot;
+        return IntStream.range(0, hits.size()).filter(i -> hits.get(i).slot != slot).boxed().toList();
+    }
 
     /** A row is selected by its original index, never by a possibly shortened title or masked claim ID. */
     public String read(int index) throws IOException {

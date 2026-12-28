@@ -167,6 +167,113 @@ final class StudioKnowledgeTest {
         assertTrue(SearchDesk.searchShelf(book, shelf, form).contains("书架记录已变化"));
     }
 
+    private static boolean visible(ResearchSession room, String id) {
+        return room.state().path("controls").valueStream().anyMatch(item -> id.equals(item.path("id").asText()));
+    }
+
+    @Test void compareOnlyDifferentPapersAndRestoreTheOriginalPageWhenAnOldHitGoesStale() throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.nativeEditor();
+            var store = room.notebook.store();
+            for (String id : List.of("a", "b")) {
+                store.create(id, "Same title");
+                store.saveDraft(id, ("Path " + id + " old.\n").repeat(10), null);
+                store.saveDraft(id, "Path " + id + " new.", null);
+            }
+            click(room, "library");
+            submit(room, "范围=a\n版本=全部\n词句=Path");
+            assertTrue(room.report.contains("命中 11 处"), room.report);
+            assertFalse(visible(room, "knowledge_compare"));
+            click(room, "report_close");
+            submit(room, "范围=书架\n版本=全部\n词句=Path");
+            String results = room.report;
+            click(room, "report_next");
+            click(room, "knowledge_compare");
+            click(room, "choice_next");
+            click(room, "choice_9");
+            click(room, "choice_0");
+            await(room);
+            var pair = room.knowledge.comparison();
+            assertNotNull(pair, room.message);
+            assertTrue(pair.left.text.contains("〔10〕书架 1") && pair.left.text.contains("第 1 版")
+                    && pair.left.text.contains("源码第 9 行") && pair.left.text.contains("old."));
+            assertTrue(pair.right.text.contains("〔12〕书架 2") && pair.right.text.contains("第 2 版")
+                    && pair.right.text.contains("new."));
+            click(room, "knowledge_source");
+            assertNull(room.knowledge.comparison());
+            assertSame(results, room.report);
+            assertEquals(1, room.reportPage);
+            click(room, "knowledge_compare");
+            click(room, "choice_9");
+            var other = room.papers.get(1);
+            store.saveDraft(other.id(), "Newer draft.", null);
+            click(room, "choice_0");
+            await(room);
+            assertTrue(room.message.contains("来源现不可访问"), room.message);
+            assertSame(results, room.report);
+            assertEquals(1, room.reportPage);
+            assertNull(room.knowledge.comparison());
+            assertNull(room.paper);
+        }
+    }
+
+    @Test void bothClaimCardsCanTurnPagesPrivatelyAndKeepTheOriginalDesk() throws Exception {
+        Path game = Files.isDirectory(Path.of("math_research_public")) ? Path.of("") : Path.of("src/laevateinn-math-research");
+        Path profile = Files.createDirectories(home.resolve("profile"));
+        Files.writeString(profile.resolve("collection.txt"), home.resolve("papers").toString());
+        try (var room = new ResearchSession(game, profile, false)) {
+            room.nativeEditor();
+            var book = room.notebook;
+            assertEquals(home.resolve("papers"), book.collection());
+            var store = book.store();
+            for (String id : List.of("a", "b")) {
+                store.create(id, "Two paths");
+                store.saveDraft(id, "First edition.", null);
+                store.saveDraft(id, "Second edition.", null);
+                register(book, id, ("Private " + id + " statement.\n").repeat(20), List.of());
+            }
+            click(room, "library");
+            click(room, "book_" + room.papers.indexOf(store.open("a")));
+            click(room, "older");
+            var original = room.paper;
+            click(room, "library");
+            submit(room, "范围=书架\n类型=结论卡\n词句=statement");
+            assertThrows(IllegalArgumentException.class,
+                    () -> room.execute("press", JSON.createObjectNode().put("id", "knowledge_compare")));
+            click(room, "knowledge_compare");
+            click(room, "choice_1");
+            assertFalse(visible(room, "choice_1"));
+            click(room, "choice_0");
+            await(room);
+            var pair = room.knowledge.comparison();
+            assertNotNull(pair, room.message);
+            assertTrue(pair.left.text.contains("Private b statement."));
+            assertTrue(pair.right.text.contains("Private a statement."));
+            for (var column : List.of(pair.left, pair.right)) {
+                assertTrue(column.text.contains("第 2 版") && column.text.contains("适用前提")
+                        && column.text.contains("原稿定位\np.4"));
+            }
+            assertTrue(room.privateDraftReport());
+            assertFalse(room.state().toString().contains("statement."));
+            room.nativeCapture(() -> fail("A comparison must stay private"));
+            assertTrue(room.screenshot().length > 0);
+            assertThrows(IllegalArgumentException.class,
+                    () -> room.execute("press", JSON.createObjectNode().put("id", "knowledge_left_next")));
+            click(room, "knowledge_left_next");
+            assertEquals(1, pair.left.page());
+            assertEquals(0, pair.right.page());
+            click(room, "knowledge_right_next");
+            click(room, "knowledge_left_prev");
+            assertEquals(0, pair.left.page());
+            assertEquals(1, pair.right.page());
+            click(room, "report_close");
+            assertNull(room.knowledge.comparison());
+            assertEquals(ResearchSession.Screen.LIBRARY, room.screen);
+            assertSame(original, room.paper);
+            assertEquals(1, room.edition);
+        }
+    }
+
     private static void register(Notebook book, String id, String statement, List<KnowledgeIndex.Use> uses)
             throws Exception {
         var paper = book.store().open(id);

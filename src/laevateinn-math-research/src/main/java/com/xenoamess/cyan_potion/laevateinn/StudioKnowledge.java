@@ -15,21 +15,25 @@ final class StudioKnowledge {
     private record Visit(ShelfResults.Position position, int page) {}
     private final ArrayDeque<Visit> history = new ArrayDeque<>();
     private ShelfResults.Position source;
+    private StudioKnowledgeComparison comparison;
     private int returnPage, selected;
 
     void clear() {
         results = null;
         source = null;
+        comparison = null;
         history.clear();
         returnPage = selected = 0;
     }
 
     boolean reading(ResearchSession s) {
-        return s.screen == ResearchSession.Screen.REPORT && SOURCE.equals(s.reportTitle);
+        return s.screen == ResearchSession.Screen.REPORT && (SOURCE.equals(s.reportTitle) || comparison != null);
     }
 
+    StudioKnowledgeComparison comparison() { return comparison; }
+
     private boolean current(ResearchSession s) {
-        return s.screen == ResearchSession.Screen.REPORT && results != null
+        return s.screen == ResearchSession.Screen.REPORT && results != null && results.belongsTo(s.notebook)
                 && s.report == results.report() && s.progress.isEmpty();
     }
 
@@ -39,7 +43,48 @@ final class StudioKnowledge {
             if (source != null && source.hasDependencies())
                 c.button("knowledge_links", "查看依赖", X, Y, 206, HEIGHT, false, true);
             c.button("knowledge_source", history.isEmpty() ? "回到结果" : "回到来源", 492, Y, 166, HEIGHT, false, true);
+        } else if (current(s) && results.multiplePapers()) {
+            c.button("knowledge_source", "查看来源", X, Y, 192, HEIGHT, false, true);
+            c.button("knowledge_compare", StudioKnowledgeComparison.TITLE, 470, Y, 189, HEIGHT, true, true);
         } else if (current(s)) c.button("knowledge_source", "查看来源  ·  选择命中位置", X, Y, WIDTH, HEIGHT, false, true);
+    }
+
+    void compare(ResearchSession s) {
+        if (!current(s) || !results.multiplePapers()) return;
+        var shown = results;
+        var labels = shown.labels();
+        s.picker.open("左栏 · 选择当前目标", labels, selected, X, Y, WIDTH, HEIGHT, left -> {
+            if (results != shown || !current(s)) return;
+            var others = shown.otherPapers(left);
+            s.picker.open("右栏 · 选择另一篇的来源", others.stream().map(labels::get).toList(), 0,
+                    X, Y, WIDTH, HEIGHT, choice -> {
+                        if (results == shown && current(s)) openComparison(s, left, others.get(choice));
+                    });
+        });
+    }
+
+    private void openComparison(ResearchSession s, int left, int right) {
+        var shown = results;
+        s.async("正在核对两篇稿件和原文定位…", () -> {
+            StudioKnowledgeComparison pair;
+            try {
+                pair = new StudioKnowledgeComparison(shown.read(left), shown.read(right));
+            } catch (IOException | SecurityException | CancellationException unavailable) {
+                return () -> {
+                    if (results == shown && current(s)) s.message = "来源现不可访问。请核对两篇稿件后重新检索。";
+                };
+            }
+            return () -> {
+                if (results != shown || !current(s)) return;
+                selected = left;
+                returnPage = s.reportPage;
+                comparison = pair;
+                s.reportTitle = StudioKnowledgeComparison.TITLE;
+                s.report = "";
+                s.reportPage = 0;
+                s.message = "本机只读。点「回到结果」返回原检索页。";
+            };
+        });
     }
 
     void links(ResearchSession s) {
@@ -69,6 +114,7 @@ final class StudioKnowledge {
 
     private void returnToResults(ResearchSession s) {
         source = null;
+        comparison = null;
         history.clear();
         s.report = results.report();
         s.reportTitle = RESULTS;
@@ -123,7 +169,7 @@ final class StudioKnowledge {
         var book = s.notebook;
         var visible = s.papers;
         s.edit("数学知识库  ·  确认后只在本机检索当前书架", SearchDesk.shelfTemplate(), form -> {
-            if (!available(s) || !s.papers.equals(visible)) {
+            if (s.notebook != book || !available(s) || !s.papers.equals(visible)) {
                 s.message = "书架记录已变化，请重新打开数学知识库。";
                 return;
             }

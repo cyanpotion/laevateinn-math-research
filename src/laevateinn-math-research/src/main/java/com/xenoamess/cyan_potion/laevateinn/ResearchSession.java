@@ -1884,6 +1884,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "knowledge_source" -> knowledge.choose(this);
             case "knowledge_links" -> knowledge.links(this);
             case "legacy_preview" -> migration();
+            case "knowledge_compare" -> knowledge.compare(this);
+            case "knowledge_left_prev", "knowledge_left_next", "knowledge_right_prev", "knowledge_right_next" ->
+                    knowledge.comparison().turn(id);
             case "budget_settings" -> {
                 String scope = paper == null ? null : paper.id();
                 edit("研究预算  ·  自动研究与中文伴读共用", budget.template(scope), form -> {
@@ -2775,6 +2778,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (privateDraftReport()) report = "";
         task++;
         if (drawWorker != null && drawOutput != null) drawWorker.interrupt();
+        knowledge.clear();
         drawWorker = null;
         drawResult = null;
         clearTranscript();

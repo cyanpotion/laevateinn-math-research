@@ -297,6 +297,7 @@ final class StudioCanvas {
         }
         int w = switch (s.screen) {
             case DESK, READER, CARD, DIFF -> 1370;
+            case REPORT -> s.knowledge.comparison() == null ? 852 : 1370;
             default -> 852;
         };
         g.setColor(new Color(18, 10, 6, 104));
@@ -339,6 +340,10 @@ final class StudioCanvas {
 
     private void reply(ResearchSession s) {
         boolean report = s.screen == ResearchSession.Screen.REPORT;
+        if (report && s.knowledge.comparison() != null) {
+            s.knowledge.comparison().paint(this);
+            return;
+        }
         title(report ? s.reportTitle : "博士的回信", 78, 156, 32, INK);
         if (report) s.knowledge.paint(this, s);
         if (s.zoteroControls()) button("zotero_search", "Zotero 检索", 325, 122, 178, 42, false, true);

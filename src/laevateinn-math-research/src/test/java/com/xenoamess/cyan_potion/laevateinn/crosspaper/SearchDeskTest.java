@@ -536,6 +536,24 @@ class SearchDeskTest {
         assertEquals(middle.read(), end.follow(0).read());
     }
 
+    @Test void comparisonIndicesAreBoundToOneNotebookAndTheOriginalVisibleOrder() throws Exception {
+        var first = notebook.store().open("A");
+        var second = notebook.store().open("B");
+        String form = "范围=书架\n版本=全部\n词句=path";
+        var forward = SearchDesk.shelfResults(notebook, List.of(first, second), form);
+        var reversed = SearchDesk.shelfResults(notebook, List.of(second, first), form);
+        assertTrue(forward.belongsTo(notebook));
+        assertFalse(forward.belongsTo(new Notebook(GAME, root.resolve("other-profile"), root.resolve("papers"))));
+        assertTrue(forward.multiplePapers());
+        assertEquals(List.of(forward.labels().size() - 1), forward.otherPapers(0));
+        assertEquals(List.of(0), reversed.otherPapers(1));
+        assertTrue(forward.read(0).contains("Trees"));
+        assertTrue(reversed.read(0).contains("Graphs"));
+        var single = SearchDesk.shelfResults(notebook, List.of(first), form);
+        assertFalse(single.multiplePapers());
+        assertTrue(single.otherPapers(0).isEmpty());
+    }
+
     @Test void failsClosedOnBadInputDamageOverlongRowsAndSensitiveHeadings() throws Exception {
         for (var form : List.of("词句= ", "词句=a\n范围=../secret", "词句=x\n范围=本篇\n范围=书架",
                 "词句=x\n版本=3-2", "词句=x\n版本=0", "词句=" + "字".repeat(129), "范围=书架")) {

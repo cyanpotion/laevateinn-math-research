@@ -313,7 +313,7 @@ public final class SearchDesk {
                             reserve(paper.directory().resolve("research/claims.json"), 2 * MB);
                             claims.put(paper.id(), new Scope(i + 1, latest, prefix, paper));
                         } else {
-                            inspect(paper, version, prefix);
+                            inspect(i + 1, paper, version, prefix);
                             checkCancelled();
                             completed++;
                         }
@@ -365,7 +365,7 @@ public final class SearchDesk {
                 // A match may include the full premise or alias. Display only its category.
                 String reason = hit.match().split(" · ", 2)[0];
                 var direct = links(index, pin);
-                add(scope.prefix + " · 结论 " + claimLabel(pin.key()) + " · " + label(claim.locations().getFirst())
+                add(scope.slot, scope.prefix + " · 结论 " + claimLabel(pin.key()) + " · " + label(claim.locations().getFirst())
                         + " · " + reason + " · 登记为" + STATUSES.get(claim.status())
                         + (hit.needsReview() ? " · 依赖待复核" : "")
                         + positions("依赖", direct.sources) + positions("用于", direct.consumers),
@@ -396,7 +396,7 @@ public final class SearchDesk {
                 if (target == null) {
                     var entry = index.find(key).orElseThrow(IOException::new);
                     if (scope == null || scope.edition != entry.pin().edition()) throw new IOException();
-                    target = new ShelfResults.Hit(scope.prefix + " · 结论 " + claimLabel(key)
+                    target = new ShelfResults.Hit(scope.slot, scope.prefix + " · 结论 " + claimLabel(key)
                             + " · 登记为" + STATUSES.get(entry.claim().status())
                             + (review.contains(key) ? " · 依赖待复核" : ""),
                             ShelfResults.claim(scope.paper, entry, index.rulesDigest()));
@@ -441,7 +441,7 @@ public final class SearchDesk {
                     + (items.size() > 3 ? " 等 " + items.size() + " 项" : "");
         }
 
-        private void inspect(Paper paper, PaperStore.Version version, String prefix) throws IOException {
+        private void inspect(int slot, Paper paper, PaperStore.Version version, String prefix) throws IOException {
             String source = store.readVersion(paper.id(), version.number(), Math.min(2 * MB, 24 * MB - bytes));
             byte[] encoded = source.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             bytes += encoded.length;
@@ -458,14 +458,14 @@ public final class SearchDesk {
             });
             if (pdf != null) scan.pdf(pdf);
             else scan.tex(source);
-            pending.forEach(this::add);
+            pending.forEach((label, sourceLink) -> add(slot, label, sourceLink));
             partial |= scan.partial;
         }
 
-        private void add(String result, ShelfResults.Source source) {
+        private void add(int slot, String result, ShelfResults.Source source) {
             if (hits.size() < MAX_HITS) {
                 String number = withLinks ? "〔" + (hits.size() + 1) + "〕" : "";
-                hits.add(new ShelfResults.Hit(number + result, source));
+                hits.add(new ShelfResults.Hit(slot, number + result, source));
             }
             else hitLimitExceeded = true;
         }
