@@ -34,7 +34,7 @@ import java.util.regex.Pattern;
  * No credentials, catalog, or conversation are cached between calls.
  */
 public final class ResponsesClient implements AutoCloseable {
-    private static final String RESEARCH_NAMESPACE = "research_tools";
+    static final String RESEARCH_NAMESPACE = "research_tools";
     private static final Pattern ASTRA = Pattern.compile("gpt-([0-9]++(?:\\.[0-9]++)*+)-astra");
     private static final Pattern VERSION_PART = Pattern.compile("0*([0-9]++)");
     private static final Comparator<String> NUMERIC_ORDER = Comparator.comparingInt(String::length)

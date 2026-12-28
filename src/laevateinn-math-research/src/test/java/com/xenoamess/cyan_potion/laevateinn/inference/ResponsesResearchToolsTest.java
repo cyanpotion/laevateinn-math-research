@@ -123,6 +123,62 @@ class ResponsesResearchToolsTest {
                 + "],\"usage\":{\"input_tokens\":7,\"output_tokens\":3,\"total_tokens\":10}}}\n\n";
     }
 
+    private static String done(int index, String item) {
+        return "data: {\"type\":\"response.output_item.done\",\"output_index\":" + index + ",\"item\":" + item + "}\n\n";
+    }
+
+    @Test void aCompletedEmptyEnvelopeCanFinishASearchedToolRound() throws Exception {
+        String reason = REASON.replace("\"summary\":[]", "\"summary\":[{\"text\":\"private fixture\"}]");
+        String search = SEARCH.replace("\"action\"", "\"id\":\"ws1\",\"action\"");
+        String delta = "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\","
+                + "\"delta\":\"{\\\"proof\\\":\\\"rfl\\\"}\"}\n\n";
+        replies.add(done(0, reason) + done(1, search) + delta + done(2, CALL) + completed("resp_first"));
+        replies.add(completed("resp_second", ANSWER));
+        assertEquals("done", askWithSearch().text());
+        assertEquals(2, requests.size());
+        requests.remove();
+        var next = requests.remove().body().path("input");
+        assertEquals(JSON.readTree(REASON), next.get(1));
+        assertEquals(JSON.readTree(search), next.get(2));
+        assertEquals(JSON.readTree(CALL), next.get(3));
+        assertEquals("call_1", next.get(4).path("call_id").textValue());
+        assertEquals("compile-fixture", next.get(4).path("output").textValue());
+        assertEquals(1, actions.stream().filter("lean_compile"::equals).count());
+        assertFalse(next.toString().contains("private fixture"));
+    }
+
+    @Test void aLocalToolAloneMayBeDeliveredByFinishedItems() throws Exception {
+        replies.add(done(0, CALL) + completed("resp_first"));
+        replies.add(completed("resp_second", ANSWER));
+        assertEquals("done", ask(2).text());
+        assertEquals(1, actions.stream().filter("lean_compile"::equals).count());
+        assertEquals(2, requests.size());
+    }
+
+    @Test void incompleteConflictingOrUnboundItemsNeverAuthorizeAnyTool() throws Exception {
+        String fragment = "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\","
+                + "\"delta\":\"{\"}\n\n";
+        String empty = completed("resp_first");
+        for (var stream : List.of(
+                done(0, CALL) + completed(""),
+                done(0, CALL) + completed("resp_first", ANSWER),
+                done(1, CALL) + empty,
+                done(0, REASON) + done(0, CALL) + empty,
+                done(0, REASON.replace("opaque-fixture", "")) + done(1, CALL) + empty,
+                done(0, CALL).replace(".done", ".added") + empty,
+                done(0, CALL.replace("completed", "in_progress")) + empty,
+                done(0, CALL.replace("\"status\":\"completed\",", "")) + empty,
+                done(0, CALL.replace("research_tools", "other")) + empty,
+                fragment + done(0, CALL) + empty,
+                done(0, CALL) + done(1, CALL) + empty)) {
+            replies.add(stream);
+            assertThrows(Failure.class, () -> ask(2));
+            assertEquals(1, requests.size());
+            requests.remove();
+            assertFalse(actions.contains("lean_compile"));
+        }
+    }
+
     private ResponsesClient.Result ask(int max) throws Exception {
         return client.respondWithTools("fixture", "chosen", "high", "instructions", "question",
                 tools, max, activity, progress, null);

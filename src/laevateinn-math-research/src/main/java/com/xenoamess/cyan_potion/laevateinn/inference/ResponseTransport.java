@@ -795,6 +795,9 @@ final class ResponseTransport implements AutoCloseable {
                             if (reason != null) throw receipt.failure(Kind.INCOMPLETE, reason);
                             throw receipt.protocol(ProtocolIssue.INVALID_COMPLETION);
                         }
+                        // Check identity and arguments against the final item list, including
+                        // completed SSE items. Never patch a nonempty list that omits a call.
+                        if (response.path("output").isEmpty()) items.restore(response);
                         calls.verify(response.path("output"), receipt);
                         completed = response;
                         stream.end = StreamEnd.COMPLETED;
@@ -822,9 +825,6 @@ final class ResponseTransport implements AutoCloseable {
                     : data.isEmpty() && eventType.isEmpty() ? "stream_missing_completion" : "stream_truncated_event";
             throw receipt.interrupted("missing_completion", shape);
         }
-        // Only a validated completion can supply a missing item list.
-        // A nonempty terminal list always wins, even when it omits a streamed item.
-        if (completed.path("output").isEmpty()) items.restore(completed);
         return completed;
     }
 
@@ -834,7 +834,7 @@ final class ResponseTransport implements AutoCloseable {
         return index.isIntegralNumber() && index.canConvertToInt() && index.intValue() >= 0 ? index.intValue() : -1;
     }
 
-    /** Some plans finish a web search with output=[] after sending each full item separately. */
+    /** Some plans finish a tool round with output=[] after sending each full item separately. */
     private static final class StreamItems {
         private record Identity(String id, String type) {}
         private final Map<Integer, Identity> started = new HashMap<>();
@@ -842,7 +842,7 @@ final class ResponseTransport implements AutoCloseable {
         private final Map<String, Integer> searches = new HashMap<>();
         private final Set<String> ids = new HashSet<>();
         private boolean usable = true;
-        private boolean searched;
+        private boolean hasTool;
         private int remaining;
 
         StreamItems(int eventChars) { remaining = eventChars; }
@@ -869,7 +869,8 @@ final class ResponseTransport implements AutoCloseable {
             String id = item.path("id").textValue();
             String type = item.path("type").asText("");
             if (i < 0 || id == null || id.isBlank()
-                    || !("web_search_call".equals(type) || "message".equals(type) || "reasoning".equals(type))) {
+                    || !("web_search_call".equals(type) || "message".equals(type) || "reasoning".equals(type)
+                    || "function_call".equals(type))) {
                 usable = false;
                 return;
             }
@@ -885,13 +886,29 @@ final class ResponseTransport implements AutoCloseable {
                 return;
             }
             // The decoder still validates message roles, phases, text, tool status and sources.
-            // Never keep private reasoning content in the fallback buffer.
-            if ("web_search_call".equals(type)) searched = true;
-            finished.put(i, "reasoning".equals(type) ? JSON.createObjectNode().put("type", type) : item);
+            // The separate document reader still requires explicit terminal authorization.
+            if ("function_call".equals(type) && (!"completed".equals(item.path("status").textValue())
+                    || !ResponsesClient.RESEARCH_NAMESPACE.equals(item.path("namespace").textValue()))) {
+                usable = false;
+                return;
+            }
+            if ("web_search_call".equals(type) || "function_call".equals(type)) hasTool = true;
+            // Stateless tools need the provider's opaque continuation. Do not retain
+            // reasoning text or summaries, expose the token to the tool, or persist it.
+            if ("reasoning".equals(type)) {
+                var continuation = JSON.createObjectNode().put("type", type).put("id", id);
+                continuation.putArray("summary");
+                if (item.path("encrypted_content").isTextual()) {
+                    continuation.set("encrypted_content", item.get("encrypted_content"));
+                }
+                item = continuation;
+            }
+            finished.put(i, item);
         }
 
         void restore(JsonNode completed) {
-            if (!usable || !searched || !started.isEmpty() || completed.path("id").asText("").isBlank()) return;
+            if (!usable || !hasTool || !started.isEmpty() || !completed.path("id").isTextual()
+                    || completed.path("id").textValue().isBlank()) return;
             var recovered = JSON.createArrayNode();
             for (int i = 0; i < finished.size(); i++) {
                 var item = finished.get(i);
