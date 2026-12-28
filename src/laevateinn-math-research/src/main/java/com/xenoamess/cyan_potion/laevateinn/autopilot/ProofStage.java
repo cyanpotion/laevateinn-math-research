@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
@@ -29,6 +30,10 @@ public final class ProofStage implements Stage {
     private static final String REVIEW = "请在「整理结论」逐条核对全文与本篇 Lean 声明，逐项处理补项，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
     private static final String RULES_CHANGED = "第 4 步规范已变更，请重新冻结并核对。";
     private static final String FORMAT = "请只提交 claims 清单和可选的 declarations 声明草案，不接受模型提供的核验结果。";
+    private static final String BATCH_FORMAT = "分批提交时 claims 为空数组，只另填 proofBatch 的 key、start 和连续非空的 items。每项只写 statement 和 proof。";
+    private static final String BATCH_CHANGED = "清单或分批进度有变化，请按本轮清单码和起点继续，或重交完整清单和全部证明。";
+    private static final String BATCH_BLOCKED = "本机分批草稿无法安全读写。请检查档案或改交完整清单和全部证明。";
+    private static final String BATCH_INCOMPLETE = "末段未保存。请复核全文，从本轮起点重交末段。如需改前段，请重交完整清单和全部证明。";
     private static final String EMPTY = "本版尚无核定清单。请逐行清点全文数学结论，提交非空 claims 及对应的 Lean 证明。";
     private static final String MISSING = "仅有结论清单，缺少证明。请在下一轮重交完整 claims，为每个目标补齐 declarations 的声明与证明。";
     private static final String MISSING_CHALLENGE = "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。";
@@ -42,7 +47,8 @@ public final class ProofStage implements Stage {
     private static final String FIELDS = "清单含非法栏位，请核对正文、前提和目标。";
     private static final String APPROVED = "本版已核定，请仅复核清单，不再提交证明草案。";
     private static final String UNFINISHED = "尚未明确完成全文形式化。请补齐漏项和证明并逐项核对，确实完成后再按指定原句报告。";
-    private static final List<String> CONTINUE = List.of(FORMAT, EMPTY, MISSING, COUNT, INVALID, FIELDS, APPROVED, UNFINISHED);
+    private static final List<String> CONTINUE = List.of(FORMAT, BATCH_FORMAT, BATCH_CHANGED,
+            BATCH_INCOMPLETE, EMPTY, MISSING, COUNT, INVALID, FIELDS, APPROVED, UNFINISHED);
     private static final Pattern DECLARATION_NUMBER = Pattern.compile("第 ([1-9][0-9]{0,2}|" + MAX_DRAFT_TARGETS + ") 项");
     private static final String REJECTED = "未通过检查。";
     private static final String LEGACY_ADVICE = "请逐项核对 target、statement 和 proof 的语法与策略。";
@@ -71,7 +77,7 @@ public final class ProofStage implements Stage {
 
     @Override public String format(boolean independent) {
         return """
-                data 仅含 claims 和 declarations 两个数组。清点正文、附录、补编中的全部数学结论，
+                整份提交时 data 仅含 claims 和 declarations 两个数组。清点正文、附录、补编中的全部数学结论，
                 含未编号结果、反例与构造。保留假设、量词和边界。每项 claims 只填 line（正文从 1 起的行号）、
                 statement（该行原样摘录的英文结论，单行）、target（Lean 声明名）、premises（单行前提，
                 多条用全角分号分隔，无前提写「无」）、evidenceLine（证明或构造在正文中的起始行号，从 1 起）。
@@ -80,10 +86,15 @@ public final class ProofStage implements Stage {
                 逐项检查前提能否同时成立，勿将待证的最短性、唯一性或其他结论列作前提。若前提不可能成立，
                 在 gaps 中说明，不用空真命题替代一般结论。区分任意选择与相邻限制，双射应核对双向构造。
                 evidenceLine 取本项直接论证的起点，勿统一指向章节开头。少量样例不能替代一般证明。
-                请在同一轮给出所有目标的 Lean 声明和证明草案，由本地拼装预览。禁止文件路径、执行指令、
+                能完整给出所有目标的 Lean 声明和证明草案时，整份提交，由本地拼装预览。禁止文件路径、执行指令、
                 回执或通过标志。未能忠实给出全部声明与证明时，标 INCOMPLETE，可暂省 declarations，交回清单并在 gaps 中逐项说明。
                 超过 %d 项时，保留完整 claims，省略 declarations，标 INCOMPLETE 并在 gaps 中说明超限，禁止删减结论。
-                后续轮次针对本机指出的缺口继续实做，重交完整清单和可提供的完整证明，不能只交修改项或反复列计划。
+                篇幅不足时先提交完整 claims。后续资料列出清单码和 start 时，可沿用该清单分批写证明。
+                分批时 data 仅按此结构填写，key 和 start 照抄本轮清单码和起点，items 从该序号连续给出一项或多项。
+                {"claims":[],"proofBatch":{"key":"清单码","start":1,"items":[{"statement":"(n : Nat) : n = n","proof":"rfl"}]}}
+                每项仅填 statement 和 proof。目标名由本机按顺序补入。不得跳过难项，不得虚构前段内容。
+                中间段标 INCOMPLETE，在 gaps 说明未完成项。末段也须复核全文，尚有疑点时不要宣称完成。
+                要替换前段或清单时，重交完整 claims 和全部 declarations。无法忠实表述时说明具体障碍。
                 玩家核定并在本机重放后才判定覆盖。不能宣称已执行官方核验。
                 """.formatted(MAX_DRAFT_TARGETS) + ProofDraft.instructions();
     }
@@ -113,14 +124,14 @@ public final class ProofStage implements Stage {
 
     // A fresh delegation or a rejected dispatch does not supersede the last settled result.
     // Never carry model gaps, proposed Lean code or raw verifier output into another request.
-    private static String continuation(Context c, boolean unsaved) throws IOException {
-        if (c.run().step() != 4) return "";
+    private static StepReport previousReport(Context c) throws IOException {
+        if (c.run().step() != 4) return null;
         for (var event : c.run().history().reversed()) {
             if (event.step() != 4) break;
             switch (event.action()) {
                 case DISPATCH, EXTEND, RECOVER, REJECT, PAUSE, STOP, RESUME -> { continue; }
                 case RETRY, BLOCK -> { }
-                default -> { return ""; }
+                default -> { return null; }
             }
             var attempt = event.attempt();
             if (event.report() == null || attempt == null || attempt.step() != 4 || attempt.group() != event.group()
@@ -128,16 +139,49 @@ public final class ProofStage implements Stage {
                     || attempt.instructionCount() != c.run().instructions().size()
                     || !event.report().revision().equals(c.revision()) || !attempt.revision().equals(c.revision())
                     || !attempt.rulesVersion().equals(rules(c)) || !c.revision().equals(c.currentRevision())) break;
-            String previous = lastCorrection(event.report());
-            if (!unsaved) return previous;
-            try {
-                return previous + ClaimDesk.pendingLocations(c.notebook(), c.id(), c.edition(), c.profile());
-            } catch (IOException | IllegalArgumentException badCandidate) {
-                if (Thread.currentThread().isInterrupted()) throw badCandidate;
-                return previous;
-            }
+            return event.report();
         }
-        return "";
+        return null;
+    }
+
+    private static String continuation(Context c, boolean unsaved) throws IOException {
+        var report = previousReport(c);
+        if (report == null) return "";
+        String previous = lastCorrection(report);
+        if (!unsaved) return previous;
+        try {
+            var batch = batch(c);
+            if (batch != null) {
+                int offset = batch.prefix.size();
+                return (report.localGaps().contains(MISSING) ? "上轮仅有结论清单，缺少证明。\n" : previous)
+                        + "分批续写可用。清单码 " + batch.key + "，start=" + (offset + 1)
+                        + "。本机暂存 " + offset + " 项声明，未验证。\n"
+                        + ClaimDesk.pendingLocations(c.notebook(), c.id(), c.edition(), c.profile(), offset);
+            }
+            return previous + ClaimDesk.pendingLocations(c.notebook(), c.id(), c.edition(), c.profile());
+        } catch (IOException | IllegalArgumentException badCandidate) {
+            if (Thread.currentThread().isInterrupted()) throw badCandidate;
+            return previous;
+        }
+    }
+
+    private record Batch(String key, List<ClaimDesk.Row> rows, ArrayNode prefix) {
+        @Override public String toString() { return "ProofStage.Batch"; }
+    }
+
+    private static Batch batch(Context c) throws IOException {
+        var rows = ClaimDesk.pendingCandidates(c.notebook(), c.id(), c.edition(), c.profile());
+        if (rows.isEmpty() || rows.size() > MAX_DRAFT_TARGETS) return null;
+        for (var row : rows) {
+            if (row.target().isBlank() || row.premises().isBlank() || row.evidence().isBlank()) return null;
+        }
+        try {
+            ProofDraft.validateTargets(rows.stream().map(ClaimDesk.Row::target).toList());
+        } catch (IOException invalid) {
+            return null;
+        }
+        var saved = ProofBatchStore.load(c, rules(c), rows);
+        return new Batch(saved.key().substring(0, 16), rows, saved.prefix());
     }
 
     private static String lastCorrection(StepReport report) {
@@ -159,8 +203,13 @@ public final class ProofStage implements Stage {
             return Evidence.awaiting(c, "第 4 步稿件、指令或规范已变更，请重新核对。");
         JsonNode data = coordinator == null || independent != null || coordinator.blindReadOnly() ? null : coordinator.data();
         if (data == null || !data.isObject() || !data.path("claims").isArray()
-                || data.size() != 1 && (data.size() != 2 || !data.path("declarations").isArray()))
+                || data.size() != 1 && (data.size() != 2 || !data.path("declarations").isArray() && !data.has("proofBatch")))
             return Evidence.missing(c, FORMAT);
+        if (data.has("proofBatch")) {
+            if (review(c).isPresent()) return Evidence.missing(c, APPROVED);
+            if (!data.get("claims").isEmpty()) return Evidence.missing(c, BATCH_FORMAT);
+            return append(c, data.get("proofBatch"), coordinator.meaning() == StepReport.Meaning.COMPLETE);
+        }
         var checked = checkCandidates(c, data.get("claims"));
         if (checked.error() != null) return Evidence.missing(c, checked.error());
         var rows = checked.rows();
@@ -185,6 +234,57 @@ public final class ProofStage implements Stage {
         }
         if (!data.has("declarations")) return pending(c, rows, MISSING);
         return propose(c, rows, data.get("declarations"), coordinator.meaning() == StepReport.Meaning.COMPLETE);
+    }
+
+    private static Evidence append(Context c, JsonNode part, boolean complete) throws IOException, InterruptedException {
+        if (!part.isObject() || part.size() != 3 || !part.path("key").isTextual()
+                || !part.path("start").isInt() || !part.path("items").isArray() || part.get("items").isEmpty())
+            return Evidence.missing(c, BATCH_FORMAT);
+        if (previousReport(c) == null) return Evidence.missing(c, BATCH_CHANGED);
+        Batch batch;
+        try {
+            batch = batch(c);
+        } catch (IOException unreadable) {
+            guard(c);
+            return Evidence.awaiting(c, BATCH_BLOCKED);
+        }
+        if (batch == null || !batch.key.equals(part.get("key").textValue())
+                || batch.prefix.size() + 1 != part.get("start").intValue()) return Evidence.missing(c, BATCH_CHANGED);
+        if (part.get("items").size() > batch.rows.size() - batch.prefix.size()) return Evidence.missing(c, BATCH_FORMAT);
+        ArrayNode items = JSON.createArrayNode();
+        for (var item : part.get("items")) {
+            if (!item.isObject() || item.size() != 2 || !item.path("statement").isTextual()
+                    || !item.path("proof").isTextual()) return Evidence.missing(c, BATCH_FORMAT);
+            var target = batch.rows.get(batch.prefix.size() + items.size()).target();
+            items.addObject().put("target", target).put("statement", item.get("statement").textValue())
+                    .put("proof", item.get("proof").textValue());
+        }
+        ArrayNode merged;
+        try {
+            merged = ProofBatch.append(batch.rows.stream().map(ClaimDesk.Row::target).toList(), batch.prefix, items);
+        } catch (ProofDraft.InvalidDeclaration invalid) {
+            return Evidence.missing(c, "declarations " + invalid.getMessage());
+        } catch (IOException invalid) {
+            return Evidence.missing(c, INVALID);
+        }
+        guard(c);
+        String policy = c.run().pending().rulesVersion();
+        if (!policy.equals(rules(c))) return Evidence.awaiting(c, RULES_CHANGED);
+        if (!batch.rows.equals(ClaimDesk.pendingCandidates(c.notebook(), c.id(), c.edition(), c.profile())))
+            return Evidence.awaiting(c, BATCH_CHANGED);
+        if (merged.size() == batch.rows.size()) {
+            if (!complete) return Evidence.missing(c, BATCH_INCOMPLETE);
+            return propose(c, batch.rows, merged, true);
+        }
+        try {
+            ProofBatchStore.save(c, policy, batch.rows, merged);
+        } catch (IOException failure) {
+            guard(c);
+            return Evidence.awaiting(c, BATCH_BLOCKED);
+        }
+        guard(c);
+        return Evidence.missing(c, "已暂存 " + merged.size() + " 项声明，共 " + batch.rows.size()
+                + " 项。尚未验证，下轮从第 " + (merged.size() + 1) + " 项继续。");
     }
 
     private static Evidence pending(Context c, List<ClaimDesk.Row> rows, String problem)
