@@ -213,9 +213,10 @@ final class StudioReview {
     private static final String EXISTING_PROOF = "本篇已有证明文件或核定记录，已保留原件。请先核对本篇 Lean 输入。";
     private static final String PROOF_CONFLICT = "本版结论或证明文件已有其他改动，已保留原件。请在「整理结论」核对差异。";
     private static final Pattern NATIVE_PROGRESS = Pattern.compile(
-            "本版已核定 ([1-9][0-9]{0,9}) 项声明。原生核验尝试 ([0-9]) 条命令，正常退出 ([0-9]) 条。"
+            "本版(?:清单含|已核定) ([1-9][0-9]{0,9}) 项声明。原生核验尝试 ([0-9]) 条命令，正常退出 ([0-9]) 条。"
                     + "(最后一条(?:超时|未取得退出码|退出码 (-?[1-9][0-9]{0,9}))。)?");
     private static final String CLAIMS = "在最新版「研究记录 → 研究助手 → 数学结论 → 整理结论」";
+    private static final String MANUAL_PROOF = "人工接管或文件冲突时，" + CLAIMS + "核对清单。只查看请直接关闭。";
     private static final String MISSING_CHALLENGE = "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。";
     private static final String REVISED = "新版须重新形式化核验。请到「研究助手 → 数学结论 → 整理结论」核对新版并完成全文核定，"
             + "再在「处理研究」选择「";
@@ -388,7 +389,8 @@ final class StudioReview {
                 long code = Long.parseLong(progress.group(5));
                 if (code < Integer.MIN_VALUE || code > Integer.MAX_VALUE) return "";
             }
-            return gap + "正常退出不代表证明通过。";
+            // Historical reports counted submitted declarations even when the player never approved them.
+            return "本版清单含 " + gap.substring(progress.start(1)) + "正常退出不代表证明通过。";
         }
         // Derive available choices exclusively from the saved status, even on a revised edition.
         if (step == 5 || step == 6) {
@@ -452,7 +454,7 @@ final class StudioReview {
             case "本机证明环境配置无效，请在研究设置中重新核对。" ->
                     "到「研究设置 → 证明环境」重新核对本机配置，再回本篇「研究记录 → 形式化准备」检查。";
             case "原生检查仅接受本版受限声明生成的完整题面、解答、配置与公理检查。请重新核对证明草案。" ->
-                    "原生检查仅接受本版受限证明草案。" + CLAIMS + "核对同版声明、题面、解答、配置与公理检查。";
+                    "本次原生核验无法从受限证明草案重建同版输入。先到「研究记录 → 形式化准备」核对证明材料。" + MANUAL_PROOF;
             case "请只指定一套启动参数，选择原生工具链或 WSL。" ->
                     "原生与 WSL 启动参数冲突。保留 laevateinn.proof.nativeRoot 或成对的 WSL 启动参数后重启。";
             case "请检查本机原生工具链与临时目录，不能从论文中加载工具或构建配置。" ->
@@ -480,7 +482,8 @@ final class StudioReview {
                     "本版缺少有效的本机形式化补验，请核对本版结论清单与证明材料。",
                     "本版缺少有效的本机形式化补验。请先核对「形式化准备」和「数学结论 → 整理结论」。",
                     "本版需补验受影响的 Lean 和本机 Comparator 证明。" ->
-                    "本版仍缺证明核验。到「研究记录 → 形式化准备」检查材料，再到「研究助手 → 数学结论 → 整理结论」复核本版清单。";
+                    "本版仍缺证明核验。先到「研究记录 → 形式化准备」检查工具链和材料。"
+                            + "委托有效、条件齐备时，可由自动研究补验。" + MANUAL_PROOF;
             default -> "";
         };
     }

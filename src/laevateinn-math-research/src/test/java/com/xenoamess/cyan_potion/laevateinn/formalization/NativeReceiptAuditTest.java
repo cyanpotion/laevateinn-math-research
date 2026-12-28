@@ -75,6 +75,8 @@ class NativeReceiptAuditTest {
     @Test void aTimeoutIsSeparateFromAnExitStatus() {
         var timed = new NativeLeanProcess.Step("audit", 120010, null, true, "", "");
         var report = new NativeProofReplay.Audit(2, Map.of(), List.of(timed), "timeout").summary();
+        assertTrue(report.startsWith("本版清单含 2 项声明。"), report);
+        assertFalse(report.contains("已核定"));
         assertTrue(report.contains("超时") && report.contains("正常退出 0 条"));
         assertFalse(report.contains("退出码"));
     }

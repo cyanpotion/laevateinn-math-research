@@ -93,15 +93,19 @@ py -3.13 -I -B -X utf8 src/laevateinn-math-research/tools/probe_native_lean.py -
 
 ### 游戏第 4 步实测
 
+**当前自动流程。** 在有效委托下，若你未接管本版且文件无冲突，游戏可自动启用来源和版次相符的完整候选，无需你填写「启用候选」或「全文核定」。本机核验通过后，还须由独立模型复核。研究记录中的「本版清单含 2 项声明」只说明清单中有两项，不能据此判断是否经过人工核定或通过核验。
+
+**旧版人工核定样例。** 下列历史测试记录保留了当时的操作步骤。
+
 2026 年 12 月 27 日，Windows 无窗口集成测试使用上述真实工具链和合成稿件，从核定游戏生成的证明草案开始，完成本机重放、发出两项回执、进入第 5 步并重开档案。记录为未隔离。修改证明或改变回执字节后，原有记录失效。另一次用 `2 + 2 = 5` 和 `rfl` 构造的错误证明在 Lean 检查时失败，仅保留清点回执。以上均未使用真实论文或 Palomar 官方服务。
 
 同一套 Windows 原生工具链也通过了[四项归纳证明](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraftInductionTest.java)和[两项逆序清单](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStageInventoryOrderTest.java)的核验。表单顺序与题面相反时，程序仍按声明对应的结论编号记录结果。[回执回读测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeComparatorReportTest.java)使用合成日志，确认缺少公理审计或两列导出摘要不一致时不能判为通过。
 
 2026 年 12 月 28 日，Windows 本机 [Pascal 行和样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofPascalNativeTest.java)从第 0 行递推，证明任意自然数 `n` 的第 `n` 行二项式系数之和等于 `2^n`。候选声明使用固定的 Pascal 递推式，可把它放在有限和中。求和上限允许一层或两层 `Nat.succ`。自然数归纳可用 `induction n generalizing k with` 对另一个显式自然数参数泛化。原生输入重建成功，Lean 4.37.1 与本机 Comparator 均通过 15/15，前 13 项无公理依赖，最后两项仅用 `propext`。这是未隔离的独立合成稿，结果不会写回研究中的论文。
 
-`119e5ccd1` 的[单抽全流程用例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java#L217)在 Windows 无窗口模式下用同一张卡跑通第 0 至 7 步，全程无跳步。第 4 步先停在全文核定。模拟玩家确认第二版的两项声明后，工具链重新编译本版证明，`Counts.total` 与 `Counts.zero` 均通过 Lean 4.37.1 和本机 Comparator 核对。重开上架稿后，同版证明回执仍有效。本次原生核对未隔离。单抽使用本机回环服务，登录、检索、模型答复和稿件均为合成样例，未连接真实订阅或 Palomar 官方服务。
+`119e5ccd1` 的单抽全流程用例在 Windows 无窗口模式下用同一张卡跑通第 0 至 7 步，全程无跳步。当时第 4 步先停在全文核定。模拟玩家确认第二版的两项声明后，工具链重新编译本版证明，`Counts.total` 与 `Counts.zero` 均通过 Lean 4.37.1 和本机 Comparator 核对。重开上架稿后，同版证明回执仍有效。本次原生核对未隔离。单抽使用本机回环服务，登录、检索、模型答复和稿件均为合成样例，未连接真实订阅或 Palomar 官方服务。
 
-单独复测这条流程时，除下述工具链设置外，还需设置 `-Dlaevateinn.test.tex=true`，在 JUnit 控制台中用 `--select-method=com.xenoamess.cyan_potion.laevateinn.autopilot.FullJourneyTest#fromSingleDrawThroughNativeProofToReopenedShelfWithoutSkippingAnyStage` 只选择该方法。
+**复测当前自动流程。** 现行 [FullJourneyTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java) 会检查本机自动启用候选时没有写入人工核定。除下述工具链设置外，还需设置 `-Dlaevateinn.test.tex=true`，在 JUnit 控制台中用 `--select-method=com.xenoamess.cyan_potion.laevateinn.autopilot.FullJourneyTest#fromSingleDrawThroughNativeProofToReopenedShelfWithoutSkippingAnyStage` 只选择该方法。
 
 在运行本模块的 JUnit 测试时，将 `laevateinn.test.nativeLean` 设为可信原生工具链根目录。若使用其他版本，同步指定 `laevateinn.test.nativeVersion`。测试入口见 [NativeProofStageTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativeProofStageTest.java) 和 [LocalProofVerifierTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/LocalProofVerifierTest.java)。测试仅在临时目录内生成合成论文。
 

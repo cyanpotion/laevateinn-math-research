@@ -104,7 +104,7 @@
 ## 启用候选和本机验收
 
 1. 游戏将完整候选存入本篇 Git 的 `research/proofs/candidates/v<版号>.json`。玩家档案、论文库、本篇同版稿件及候选摘要都相符时，自动安装题面、解答、`lean/lake-manifest.json` 和 `lean/comparator.json`。同版重做或换版时，只自动替换本机自动安装且未被改动的文件。
-2. 在[形式化准备](../local-proof-checks.md)核对本篇 Lean 版本锁和工具链，再继续研究。游戏对照本版清单、题面声明头与 `research/claims.json`，绑定版次、稿源、候选来源或人工核定记录、规范和本次会话。缺少锁定版本或清单不符时暂停核对，已有独立登记不会被自动覆盖。
+2. 游戏自动核对本篇 Lean 版本锁和工具链。提示缺失或不符时，再到[形式化准备](../local-proof-checks.md)查看。游戏对照本版清单、题面声明头与 `research/claims.json`，绑定版次、稿源、候选来源或人工核定记录、规范和本次会话。清单不符时暂停核对，已有独立登记不会被自动覆盖。
 3. 本机检查干净构建、编译、内核重放、依赖和公理，运行 Comparator 逐项目标比对。每项均须对应同一编号、声明名和声明摘要。解答不得缺定义或使用占位，允许的公理只有 `propext`、`Classical.choice`、`Quot.sound`。命令超时、退出码异常、缺少某项目标或任一检查失败都会留下缺口。
 4. 游戏在 `research/proofs/<摘要>.json` 分别归档清单和重放记录，回读后比对本轮回执。`INVENTORY` 表示全文清点核对通过，`LOCAL_PROOFS` 要求非空清单中每一项同时通过两项本机检查。两项分别通过的数目不能代替交集。成功后本机保存 `proof-checks` 关联记录。稿件、自动候选或人工核定记录、输入或规范变化时须重新核对。
 5. 自动研究确认本轮报告完成、没有缺口且有本机回执后，另请模型只读复核。复核前后再次对照材料。复核存疑或否决时，具体意见交回协调者重做。模型意见不能签发或补齐本机回执。
@@ -154,7 +154,7 @@
 
 工作区新增 Windows 隔离核验路径。原生模式可以逐字节重建的受限输入仍能在可信工具链上执行。Windows 遇到无法按受限语法重建的源码或命令行过长时，须使用锁定的 Lean 4.37.1 和可用的隔离环境，无法隔离时不能直接运行任意源码。
 
-工作区另有 [AutomaticLeanTrial](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/AutomaticLeanTrial.java)，可判读单份解答的隔离试编结果并过滤敏感输出。第 4 步在工作区交付完整解答并明确声明完成后调用它。实际跑过但退出异常、诊断不全或解答含占位时，保留草稿并把诊断交给下一轮，不会把这份失败解答锁成等待核定的候选。缺少可用环境时不能据此签发回执。[工作区工具试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)、[玩家手动试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProofCorrection.java)和[正式双项核验](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/LocalProofVerifier.java)各有独立入口，不能据此推断每轮都自动试编过。
+工作区另有 [AutomaticLeanTrial](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/AutomaticLeanTrial.java)，可判读单份解答的隔离试编结果并过滤敏感输出。第 4 步在工作区交付完整解答并明确声明完成后调用它。实际试编时若退出异常、诊断不全或解答含占位，这份解答不会进入正式核验。若授权和运行条件允许继续，下一轮可根据诊断修正草稿。缺少可用环境时不能据此签发回执。[工作区工具试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)、[玩家手动试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProofCorrection.java)和[正式双项核验](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/LocalProofVerifier.java)各有独立入口，不能据此推断每轮都自动试编过。
 
 ## 对照源码
 

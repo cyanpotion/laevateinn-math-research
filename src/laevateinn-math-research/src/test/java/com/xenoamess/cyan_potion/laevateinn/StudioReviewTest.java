@@ -119,6 +119,7 @@ class StudioReviewTest {
         }
         for (String view : both(blocked(4, 2, 1, input))) {
             assertTrue(view.contains("受限证明草案") && view.contains("整理结论"));
+            assertTrue(view.contains("形式化准备") && view.contains("人工接管或文件冲突时"));
             assertFalse(view.contains("WSL"));
         }
         for (String view : both(blocked(4, 2, 0, input, tools))) {
@@ -169,6 +170,9 @@ class StudioReviewTest {
         String pdf = "本版正式稿 PDF 或构建记录无法核实，请核对存档后使用「正式排版」或「编辑正式稿」重新编译。";
         for (String text : both(blocked(5, 2, 1, pdf, proof))) {
             assertTrue(text.contains("形式化准备") && text.contains("整理结论"));
+            assertTrue(text.contains("委托有效") && text.contains("可由自动研究补验"));
+            assertTrue(text.contains("人工接管或文件冲突时") && text.contains("只查看请直接关闭"));
+            assertFalse(text.contains("启用候选") || text.contains("全文核定"));
             assertFalse(text.contains("正式排版"));
         }
         for (var run : List.of(blocked(6, 2, 1, proof, pdf), blocked(5, 2, 1, "缺少本版正式编译记录，请先核对并重编。"))) {

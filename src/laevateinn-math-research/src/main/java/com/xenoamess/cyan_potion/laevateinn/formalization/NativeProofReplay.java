@@ -37,7 +37,7 @@ final class NativeProofReplay {
         String summary() {
             long completed = commands.stream().filter(step -> Integer.valueOf(0).equals(step.exitCode())
                     && !step.timedOut()).count();
-            String status = "本版已核定 " + reviewedDeclarations + " 项声明。原生核验尝试 " + commands.size()
+            String status = "本版清单含 " + reviewedDeclarations + " 项声明。原生核验尝试 " + commands.size()
                     + " 条命令，正常退出 " + completed + " 条。";
             if (commands.isEmpty()) return status;
             var last = commands.getLast();
