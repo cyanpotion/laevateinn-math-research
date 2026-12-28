@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.migration.CollectionMigration;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
@@ -55,7 +56,7 @@ final class StudioCollectionSwitch {
         var queue = StudioQueue.readSelection(profile, path);
         // Perform the complete two-shelf check after slow preparation, as close to the write as possible.
         Object sourceKey = copy == null ? null : RecoveryFiles.fileKey(source.collection());
-        if (copy != null && !path.equals(copy.verifyForSwitch())) throw new IOException("副本目录已变化。");
+        if (copy != null && !path.equals(copy.verifyForSwitch(source.collection()))) throw new IOException("副本目录已变化。");
         checkCancelled();
         return new Prepared(home, profile, source, replacement, sourceKey, targetKey, shelf, pool, queue, exclusions);
     }
@@ -103,6 +104,25 @@ final class StudioCollectionSwitch {
                 }
             }
             if (!indexed) message = "已切换论文集合。未能补记原集合的查重信息，请核对原稿和本机档案。";
+            // A manual switch, including an old caller passing true without a verified copy,
+            // must never transfer drafts. This runs on the worker, outside the preference lock.
+            if (verifiedCopy && sourceKey != null) {
+                int copied = 0, failed = 0;
+                for (int i = 0; i < shelf.papers.size(); i++) {
+                    var paper = shelf.papers.get(i);
+                    if (shelf.kinds.get(i) != Notebook.Kind.NOTES || paper.versions().isEmpty()) continue;
+                    try {
+                        checkCancelled();
+                        if (!sourceKey.equals(RecoveryFiles.fileKey(source.collection()))
+                                || !targetKey.equals(RecoveryFiles.fileKey(path))) throw new IOException();
+                        if (ProofStage.copyPending(source, replacement, home, profile, paper.id())) copied++;
+                    } catch (IOException | RuntimeException unavailable) {
+                        failed++;
+                    }
+                }
+                if (copied > 0) message += "已接续 " + copied + " 篇的待审清单。";
+                if (failed > 0) message += "有 " + failed + " 篇的证明草稿未能核对，请保留原库。";
+            }
             var career = new StudioCareer(profile);
             try {
                 career.refresh(replacement);

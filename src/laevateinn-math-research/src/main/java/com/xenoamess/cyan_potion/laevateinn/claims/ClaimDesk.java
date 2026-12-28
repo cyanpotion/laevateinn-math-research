@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -42,6 +43,8 @@ public final class ClaimDesk {
     private static final String GENERATION = "approval-v2:";
     private static final String EXCLUDED = "# 已核对误报行=";
     private static final int MAX_FORM = 4 * 1024 * 1024;
+    private static final String CANDIDATES = "claim-candidates";
+    private static final String CANDIDATES_CHANGED = "论文库、稿件或待审候选已变化，请重新打开核对。";
     private static final String CHANGED = "工作稿与本版存档不符，请先核对英文正文并重新打开最新稿件。";
     private static final String REVISED = "本版未沿用旧稿核定或证明结果。请逐项核对现有 Lean 文件与本版英文结论，重新核定并在本机重放。";
 
@@ -78,13 +81,18 @@ public final class ClaimDesk {
     /** Candidate evidence can invalidate coverage, never replace annotations or confer human approval. */
     public static void propose(Notebook notebook, String id, int edition, Path profile, List<Row> rows)
             throws IOException {
+        var scope = CandidateScope.of(notebook);
         var page = editable(notebook, id, edition, new ClaimStore(profile));
         if (rows.isEmpty()) return;
         String text = page.saved() ? "" : candidateRows(page, rows);
         ClaimDeskFindings.observe(profile, page.key, page.lines, rows);
         if (page.saved()) return;
-        ProfileFiles.write(profile.toAbsolutePath().normalize(), "claim-candidates", digest(page.key) + ".txt",
-                text.getBytes(UTF_8));
+        byte[] bytes = text.getBytes(UTF_8);
+        ProfileFiles.update(profile.toAbsolutePath().normalize(), CANDIDATES, scope.name(page), current -> {
+            scope.check();
+            return bytes;
+        });
+        scope.check();
     }
 
     /** Save an inert proposal in this paper's Git history. Never enable files or grant approval here. */
@@ -203,22 +211,51 @@ public final class ClaimDesk {
         return text.toString();
     }
 
-    private static Optional<List<Entry>> proposedRows(Path profile, Page page) throws IOException {
-        var candidate = ProfileFiles.read(profile.toAbsolutePath().normalize(), "claim-candidates",
-                digest(page.key) + ".txt", MAX_FORM);
+    private record CandidateScope(Path collection, Object identity) {
+        static CandidateScope of(Notebook book) throws IOException {
+            Path collection = book.collection().toAbsolutePath().normalize();
+            var entry = RecoveryFiles.inspect(collection);
+            if (!entry.attributes().isDirectory()) throw new IOException(CANDIDATES_CHANGED);
+            return new CandidateScope(collection, entry.key());
+        }
+
+        String name(Page page) {
+            return digest("claim-candidates-v2\0" + collection + "\0" + identity + "\0" + page.key) + ".txt";
+        }
+
+        void check() throws IOException {
+            if (!identity.equals(RecoveryFiles.fileKey(collection))) throw new IOException(CANDIDATES_CHANGED);
+        }
+    }
+
+    private static Optional<List<Entry>> proposedRows(Notebook notebook, Path profile, Page page) throws IOException {
+        var scope = CandidateScope.of(notebook);
+        Path player = profile.toAbsolutePath().normalize();
+        var candidate = ProfileFiles.read(player, CANDIDATES, scope.name(page), MAX_FORM);
+        // An older unscoped suggestion is a read-only fallback until this collection has its own.
+        if (candidate.isEmpty()) candidate = ProfileFiles.read(player, CANDIDATES, digest(page.key) + ".txt", MAX_FORM);
+        scope.check();
         if (candidate.isEmpty()) return Optional.empty();
         var content = UTF_8.newDecoder().decode(ByteBuffer.wrap(candidate.get())).toString();
-        return Optional.of(ClaimForm.parse(content, page.lines));
+        try {
+            return Optional.of(ClaimForm.parse(content, page.lines));
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("无法核对待审候选，请检查本机档案。");
+        }
     }
 
     private record PendingRows(Page page, List<Entry> rows, List<String> body) {}
 
+    private static boolean acceptsCandidates(Notebook notebook, Path profile, Page page) throws IOException {
+        return !page.saved() && !page.priorUnavailable
+                && ClaimDeskDraft.read(notebook, profile, page.id, page.edition, page.key, page.lines).isEmpty();
+    }
+
     private static Optional<PendingRows> pendingRows(Notebook notebook, String id, int edition, Path profile)
             throws IOException {
         var page = editable(notebook, id, edition, new ClaimStore(profile));
-        if (page.saved() || page.priorUnavailable
-                || ClaimDeskDraft.read(notebook, profile, id, edition, page.key, page.lines).isPresent()) return Optional.empty();
-        var rows = proposedRows(profile, page).orElse(List.of());
+        if (!acceptsCandidates(notebook, profile, page)) return Optional.empty();
+        var rows = proposedRows(notebook, profile, page).orElse(List.of());
         if (rows.isEmpty()) return Optional.empty();
         var body = notebook.draft(id, edition).orElseThrow(IOException::new).body().lines().toList();
         for (var row : rows) {
@@ -237,6 +274,39 @@ public final class ClaimDesk {
     public static List<Row> pendingCandidates(Notebook notebook, String id, int edition, Path profile)
             throws IOException {
         return pendingRows(notebook, id, edition, profile).map(pending -> restoreRows(pending.rows)).orElse(List.of());
+    }
+
+    /** Called after verifying the copied collection. Carry only unsaved rows and preserve any target edits. */
+    public static void copyPendingCandidates(Notebook source, Notebook target, String id, int edition,
+                                             Path profile, List<Row> expected) throws IOException {
+        var from = CandidateScope.of(source);
+        var to = CandidateScope.of(target);
+        if (from.identity.equals(to.identity) || expected == null || expected.isEmpty())
+            throw new IOException(CANDIDATES_CHANGED);
+        var pending = pendingRows(source, id, edition, profile).orElseThrow(() -> new IOException(CANDIDATES_CHANGED));
+        var rows = restoreRows(pending.rows);
+        var page = editable(target, id, edition, new ClaimStore(profile));
+        if (!rows.equals(expected) || !pending.page.key.equals(page.key) || !acceptsCandidates(target, profile, page))
+            throw new IOException(CANDIDATES_CHANGED);
+        Path player = profile.toAbsolutePath().normalize();
+        String name = to.name(page);
+        byte[] bytes = candidateRows(page, rows).getBytes(UTF_8);
+        var existing = ProfileFiles.read(player, CANDIDATES, name, MAX_FORM);
+        if (existing.isPresent()) {
+            if (!Arrays.equals(existing.get(), bytes)) throw new IOException(CANDIDATES_CHANGED);
+        } else {
+            ProfileFiles.update(player, CANDIDATES, name, current -> {
+                from.check();
+                to.check();
+                if (current.isPresent()) throw new IOException(CANDIDATES_CHANGED);
+                return bytes;
+            });
+        }
+        from.check();
+        to.check();
+        if (!rows.equals(pendingCandidates(source, id, edition, profile))
+                || !rows.equals(pendingCandidates(target, id, edition, profile)))
+            throw new IOException(CANDIDATES_CHANGED);
     }
 
     /** Step four only. Point into the authorized manuscript without sharing the form or any free text. */
@@ -307,7 +377,7 @@ public final class ClaimDesk {
         if (edition > 1 && !page.saved()) warning += "# " + REVISED + "\n";
         if (!page.saved() && !page.priorUnavailable) {
             try {
-                var candidate = proposedRows(profile, page);
+                var candidate = proposedRows(notebook, profile, page);
                 if (candidate.isPresent()) {
                     rows = candidate.get();
                     warning += "# 以下是待审候选。请逐项核对正文，删误报、补漏项并填写证据位置。保存不代表证明通过。\n";
@@ -546,7 +616,7 @@ public final class ClaimDesk {
         if (page.saved() || page.priorUnavailable) return;
         try {
             var proof = ClaimDeskDraft.read(notebook, profile, page.id, page.edition, page.key, page.lines);
-            var rows = proof.isPresent() ? proof.get().rows() : proposedRows(profile, page).orElse(List.of());
+            var rows = proof.isPresent() ? proof.get().rows() : proposedRows(notebook, profile, page).orElse(List.of());
             if (rows.isEmpty()) return;
             text.append("\n自动研究待审 ").append(rows.size()).append(" 项，尚未核定。");
             text.append(proof.isPresent()

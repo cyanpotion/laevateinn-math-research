@@ -75,7 +75,14 @@ final class ProofBatchStore {
     }
 
     static void save(Stage.Context c, String rules, List<ClaimDesk.Row> rows, ArrayNode prefix) throws IOException {
+        save(c, rules, rows, prefix, null);
+    }
+
+    /** A verified migration may only create a new record at the exact, previously checked destination. */
+    static void save(Stage.Context c, String rules, List<ClaimDesk.Row> rows, ArrayNode prefix,
+                     String emptyDestination) throws IOException {
         var binding = bind(c, rules, rows);
+        if (emptyDestination != null && !emptyDestination.equals(binding.key())) throw new IOException(CHANGED);
         var checked = binding.validate(prefix);
         var record = JSON.createObjectNode().put("key", binding.key()).put("sha256", digest(binding.key(), checked));
         record.set("prefix", checked);
@@ -83,6 +90,7 @@ final class ProofBatchStore {
         if (bytes.length > LIMIT) throw new IOException("本版分批声明草稿过长。");
         ProfileFiles.update(profile(c), CATEGORY, binding.key() + ".json", current -> {
             if (current.isPresent()) {
+                if (emptyDestination != null) throw new IOException(CHANGED);
                 var saved = decode(binding, current.get());
                 if (saved.isEmpty() || saved.size() > checked.size()) throw new IOException(CHANGED);
                 for (int i = 0; i < saved.size(); i++) {

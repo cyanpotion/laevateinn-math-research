@@ -186,6 +186,12 @@ public final class CollectionMigration {
                     + "\n切换后请只在新位置继续写作，避免两处稿件分叉。";
         }
 
+        /** A copy of a different shelf cannot authorize transferring the active shelf's private drafts. */
+        public Path verifyForSwitch(Path selected) throws IOException {
+            if (!preview.source.equals(selected)) throw new IOException(CHANGED);
+            return verifyForSwitch();
+        }
+
         /** Recheck both copies immediately before applying the player's separate switch decision. */
         public Path verifyForSwitch() throws IOException {
             return safely(() -> {

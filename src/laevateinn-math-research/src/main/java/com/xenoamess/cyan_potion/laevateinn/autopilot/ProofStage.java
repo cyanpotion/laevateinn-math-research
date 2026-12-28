@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -197,6 +198,40 @@ public final class ProofStage implements Stage {
         }
         var saved = ProofBatchStore.load(c, rules(c), rows);
         return new Batch(saved.key().substring(0, 16), rows, saved.draft(), saved.prefix());
+    }
+
+    /** Only for the just-verified local copy. No profile material is added to either Git repository. */
+    public static boolean copyPending(Notebook source, Notebook target, Path home, Path profile, String id)
+            throws IOException {
+        var run = source.run(id).orElse(null);
+        if (run == null || run.step() != 4) return false;
+        int edition = source.store().open(id).versions().size();
+        var rows = ClaimDesk.pendingCandidates(source, id, edition, profile);
+        if (rows.isEmpty()) return false;
+        var from = new Context(source, home, profile, run, edition, 70, Stage.revisionOf(source, id));
+        var to = new Context(target, home, profile, run, edition, from.targetPercent(), from.revision());
+        from.ensureCurrent();
+        to.ensureCurrent();
+        String policy = rules(from);
+        var report = previousReport(from);
+        if (run.pending() != null || report == null) throw new IOException(BATCH_CHANGED);
+        var before = ProofBatchStore.load(from, policy, rows);
+        for (String gap : report.localGaps()) {
+            var progress = BATCH_PROGRESS.matcher(gap);
+            if (progress.matches() && (Integer.parseInt(progress.group(1)) != before.prefix().size()
+                    || Integer.parseInt(progress.group(2)) != rows.size())) throw new IOException(BATCH_CHANGED);
+        }
+        var existing = ProofBatchStore.load(to, policy, rows);
+        if (!existing.prefix().isEmpty() && !existing.prefix().equals(before.prefix()))
+            throw new IOException(BATCH_CHANGED);
+        ClaimDesk.copyPendingCandidates(source, target, id, edition, profile, rows);
+        from.ensureCurrent();
+        to.ensureCurrent();
+        if (!policy.equals(rules(to)) || !before.equals(ProofBatchStore.load(from, policy, rows))
+                || !existing.equals(ProofBatchStore.load(to, policy, rows))) throw new IOException(BATCH_CHANGED);
+        if (!before.prefix().isEmpty() && existing.prefix().isEmpty())
+            ProofBatchStore.save(to, policy, rows, before.prefix(), existing.key());
+        return true;
     }
 
     /** Display only bounded progress and recognized local diagnostics from the current attempt. */
