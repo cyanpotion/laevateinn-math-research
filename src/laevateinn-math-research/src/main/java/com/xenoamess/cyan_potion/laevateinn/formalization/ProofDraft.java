@@ -193,6 +193,8 @@ public final class ProofDraft {
                 j 须为新名称，两处 p 须为同一变量。匹配值也可用 Option.none、(Option.some false) 或 (Option.some b)，b 已绑定。
                 List.map Option.some 只接一个列表变量或括号内的上述筛选。每条引理须在清单中有独立目标。
                 若 h 用显式 List.append 给出分解，处理 List.count 时优先试 simp [h]。
+                若目标使用显式 List.append，而重写引理（如 List.take_append_drop）匹配 ++，先用 List.append_eq 改写。
+                用 List.countP_eq_length_filter 时核对筛选的底层列表。原列表与下标列表不同，须另证计数相等。
                 对 0 ≤ i < n 求和可用 List.sum (List.range n) 或 List.sum (List.map (fun i : Nat => 2 * i + 1) (List.range n))。
                 同一奇数和也可写作 (Nat.rec 0 (fun i s => s + (2 * i + 1)) n : Nat)。求和上限用已绑定变量，
                 也可加一或两层 (Nat.succ n)。索引 i 和累加器 s 须为新名字。求和项只用索引、外层变量、

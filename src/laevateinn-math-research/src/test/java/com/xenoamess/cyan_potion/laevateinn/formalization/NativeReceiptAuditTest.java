@@ -153,4 +153,51 @@ class NativeReceiptAuditTest {
         assertTrue(report.passed(), report::report);
         assertTrue(report.both().contains("A"));
     }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    void splitRewriteNeedsTheSameAppendNotation() throws Exception {
+        var tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
+        String text = "Cutting at any index and joining the two parts recovers the list.";
+        String statement = "(w : List Bool) (i : Nat) : List.append (List.take i w) (List.drop i w) = w";
+        String name = "Cut.reconstruct";
+        var failed = check(tools, text, new Declaration(name, statement, "rw [List.take_append_drop]"));
+        assertAuditRejected(failed);
+
+        assertTrue(ProofDraft.instructions().contains("先用 List.append_eq 改写"));
+        var fixed = check(tools, text, new Declaration(name, statement, "rw [List.append_eq, List.take_append_drop]"));
+        assertFixed(failed, fixed);
+    }
+
+    private void assertFixed(LocalProofVerifier.Outcome failed, LocalProofVerifier.Outcome fixed) throws Exception {
+        assertArrayEquals(failed.inventoryBytes(), fixed.inventoryBytes());
+        assertTrue(fixed.result().passed(), fixed.result()::report);
+        var replay = Formalization.verify(root, "edition", "session", fixed.inventoryBytes(), fixed.replayBytes());
+        assertTrue(replay.passed(), replay::report);
+        assertTrue(replay.both().contains("A"));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    void countingPositionsRequiresRelatingTwoDifferentLists() throws Exception {
+        var tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
+        String text = "One base choice plus the red indices has size one plus the number of red steps.";
+        String statement = "(p : List (Option Bool)) : List.length"
+                + " (List.cons Option.none (List.map Option.some (List.filter"
+                + " (fun j : Nat => BEq.beq (List.getD p j Option.none) (Option.some true))"
+                + " (List.range (List.length p))))) = 1 + List.count (Option.some true) p";
+        String name = "Cut.weightChoices";
+        String incomplete = "rw [List.count_eq_countP, List.countP_eq_length_filter]\nsimp [Nat.add_comm]";
+        var failed = check(tools, text, new Declaration(name, statement, incomplete));
+        assertAuditRejected(failed);
+
+        String proof = """
+                induction p with
+                | nil => rfl
+                | cons b t ih =>
+                  rw [List.count_cons, ← Nat.add_assoc, ← ih]
+                  simp
+                  rw [← List.countP_eq_length_filter, ← List.countP_eq_length_filter]
+                  simp [List.range_succ_eq_map, List.countP_map, Function.comp_def, List.countP_cons, Nat.add_comm, Nat.add_left_comm]""";
+        var fixed = check(tools, text, new Declaration(name, statement, proof));
+        assertFixed(failed, fixed);
+    }
 }
