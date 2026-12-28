@@ -42,6 +42,7 @@ public final class ClaimDesk {
 
     private static final String APPROVAL = "# 全文核定=是 ";
     private static final String GENERATION = "approval-v2:";
+    private static final String APPROVED_CANDIDATE = GENERATION + "candidate:";
     private static final String EXCLUDED = "# 已核对误报行=";
     private static final int MAX_FORM = 4 * 1024 * 1024;
     private static final int MAX_LOCATIONS = 4096;
@@ -134,9 +135,24 @@ public final class ClaimDesk {
         var page = latest(notebook, id, edition, store, false);
         if (!page.saved() || !matchesWorkingCopy(notebook, page)) return Optional.empty();
         String sha = challenge(notebook, id);
-        if (ClaimDeskDraft.awaiting(notebook, profile, id, edition, sha)) return Optional.empty();
+        if (approvalToken(notebook, profile, page, sha).isEmpty()) return Optional.empty();
         var review = approval(page, sha, profile);
         return review.isPresent() && !page.record.equals(store.read(id, edition)) ? Optional.empty() : review;
+    }
+
+    // Keep the candidate digest inside the signed-off generation, independently of the original
+    // activation path. Existing generations and hand-written declarations have no such field.
+    private static Optional<String> approvalToken(Notebook notebook, Path profile, Page page, String sha)
+            throws IOException {
+        String token = "";
+        if (page.record.startsWith(APPROVED_CANDIDATE, 65)
+                && page.record.lines().skip(2).findFirst().orElse("").equals(APPROVAL + sha)) {
+            int start = 65 + APPROVED_CANDIDATE.length();
+            int end = page.record.indexOf(':', start);
+            if (end - start != 64) return Optional.empty();
+            token = page.record.substring(start, end);
+        }
+        return ClaimDeskDraft.approvalToken(notebook, profile, page.id, page.edition, sha, token);
     }
 
     private static Optional<Review> approval(Page page, String challenge, Path profile) throws IOException {
@@ -404,7 +420,7 @@ public final class ClaimDesk {
         try {
             String sha = challenge(notebook, paperId);
             try {
-                if (ClaimDeskDraft.awaiting(notebook, profile, paperId, edition, sha)) {
+                if (approvalToken(notebook, profile, page, sha).isEmpty()) {
                     warning += "# 上次启用尚未完成，或现有声明仍属旧候选。不能沿用旧核定，请核对本版证明。\n";
                     sha = "";
                 }
@@ -464,10 +480,13 @@ public final class ClaimDesk {
             requested.validate(form, entries);
         }
         var decision = form.lines().filter(line -> line.startsWith("# 全文核定=是")).toList();
+        String generation = "";
         if (!decision.isEmpty()) {
             String sha = requested == null ? challenge(notebook, paperId) : requested.challenge();
-            if (requested == null && ClaimDeskDraft.awaiting(notebook, profile, paperId, edition, sha))
-                throw new IOException("本版证明尚未启用，请先核对并确认本版候选，不能核定旧声明。");
+            String token = requested == null ? approvalToken(notebook, profile, page, sha)
+                    .orElseThrow(() -> new IOException("本版证明尚未启用，请先核对并确认本版候选，不能核定旧声明。"))
+                    : requested.token();
+            generation = token.isEmpty() ? GENERATION : APPROVED_CANDIDATE + token + ":";
             if (sha.isEmpty() || !decision.equals(List.of(APPROVAL + sha)))
                 throw new IOException("本篇 Lean 声明已变动或核定标记无效，请重新打开核对。");
             if (entries.stream().anyMatch(e -> e.statement().isBlank() || e.premises().isBlank()
@@ -482,7 +501,7 @@ public final class ClaimDesk {
                     + (exceptions.isEmpty() ? "" : exceptions + "\n") + payload;
         }
         // A unique generation rejects old dialogs even after reverting to identical annotations.
-        String body = (decision.isEmpty() ? "" : GENERATION) + UUID.randomUUID() + "\n" + payload;
+        String body = generation + UUID.randomUUID() + "\n" + payload;
         String record = digest(page.key + "\n" + body) + "\n" + body;
         if (requested != null) {
             if (record.getBytes(UTF_8).length > MAX_FORM) throw new IOException("本版清单过长，请精简后再保存。");
@@ -668,7 +687,7 @@ public final class ClaimDesk {
                         text.append('\n').append(CHANGED);
                     } else {
                         String sha = challenge(notebook, page.id);
-                        if (ClaimDeskDraft.awaiting(notebook, profile, page.id, page.edition, sha))
+                        if (approvalToken(notebook, profile, page, sha).isEmpty())
                             text.append("\n本版证明尚未启用，不能沿用旧核定。请在「整理结论」重新确认。");
                         else if (!stamp.equals(APPROVAL + sha)) text.append("\n独立声明已变化，请重新核定本版清单。");
                         else if (approval(page, sha, profile).isEmpty())

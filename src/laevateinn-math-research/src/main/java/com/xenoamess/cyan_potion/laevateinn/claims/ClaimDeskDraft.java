@@ -186,17 +186,23 @@ final class ClaimDeskDraft {
         }
     }
 
-    // A new unconfirmed candidate may share the EXACT declaration with the previous solution.
-    // In that case the old declaration hash alone cannot authorize replay.
-    static boolean awaiting(Notebook notebook, Path profile, String id, int edition, String challenge)
-            throws IOException {
+    // An empty Optional blocks approval. An empty token denotes a manually managed declaration.
+    // A moved approval can still require its original candidate. This never grants permission to
+    // overwrite a file: only the journal for this exact profile and collection can do that.
+    static Optional<String> approvalToken(Notebook notebook, Path profile, String id, int edition,
+                                          String challenge, String token) throws IOException {
         var active = Journal.of(notebook, profile, id).read();
-        if (active.interrupted()) return true;
-        if (!active.active() || !active.inputs.getLast().equals(challenge)) return false;
-        if (active.edition != edition) return true;
+        if (active.interrupted()) return Optional.empty();
+        if (active.active() && active.inputs.getLast().equals(challenge)) {
+            if (active.edition != edition || !token.isEmpty() && !active.candidate.equals(token)) return Optional.empty();
+            token = active.candidate;
+        }
+        if (token.isEmpty()) return Optional.of("");
         var source = notebook.store().readEvidence(id, location(edition), MAX);
-        return source.isEmpty() || !active.candidate.equals(digest(decode(source.get())));
+        return source.isPresent() && token.equals(digest(decode(source.get()))) ? Optional.of(token) : Optional.empty();
     }
+
+    String token() { return token; }
 
     List<ClaimForm.Entry> rows() { return rows; }
 
