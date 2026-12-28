@@ -49,6 +49,8 @@ final class AuditJourneyTest {
     static final String SECOND = "A singleton tree has no edges.";
     static final String ZERO = "At zero edges the two counts are both zero.";
     static final String ORIGIN = "https://example.invalid/trees";
+    static final String PREPRINT = "https://arxiv.org/abs/2401.12345v2";
+    static final String UNSUPPORTED = "Every tree contains a cycle";
     static final String CITATION = "A. Example. Trees. 2025.";
     private static final String BODY = "# Introduction\n" + FIRST + "\n\n# Boundary case\n" + SECOND
             + "\nIt has no pair of distinct vertices.\n\n# References\n[1] " + CITATION + " " + ORIGIN;
@@ -137,10 +139,10 @@ final class AuditJourneyTest {
         return response;
     }
 
-    private static ObjectNode audit(String note) {
+    private static ObjectNode audit(String note, String origin) {
         var data = JSON.createObjectNode().put("mode", "audit");
         var rows = data.putArray("rows");
-        var reference = rows.addObject().put("id", "R1").put("origin", ORIGIN).put("corrections", ORIGIN + "/history")
+        var reference = rows.addObject().put("id", "R1").put("origin", origin).put("corrections", origin + "/history")
                 .put("locator", "Definition, p. 1").put("quote", QUOTE).putObject("checks");
         for (var metric : List.of("AUTHENTICITY", "METADATA", "CORRECTIONS", "CORRESPONDENCE")) {
             reference.putObject(metric).put("result", "PASS").put("basis", note + "，按样例的版本记录核对。");
@@ -186,6 +188,7 @@ final class AuditJourneyTest {
         private final int edition;
         private final Path home;
         private final Path profile;
+        private final boolean repairBlindQuote;
         final List<String> calls = new ArrayList<>();
         final List<UUID> opinions = new ArrayList<>();
         final Set<UUID> ids = new HashSet<>();
@@ -194,11 +197,16 @@ final class AuditJourneyTest {
         private boolean firstLessonIncomplete;
 
         Script(Notebook book, String id, int edition, Path home, Path profile) {
+            this(book, id, edition, home, profile, false);
+        }
+
+        Script(Notebook book, String id, int edition, Path home, Path profile, boolean repairBlindQuote) {
             this.book = book;
             this.id = id;
             this.edition = edition;
             this.home = home;
             this.profile = profile;
+            this.repairBlindQuote = repairBlindQuote;
         }
 
         @Override public boolean valid() { return !closed; }
@@ -213,7 +221,7 @@ final class AuditJourneyTest {
             assertFalse(material.contains(home.toString()));
             assertFalse(material.contains("local-source.pdf"));
             if (scheduledStep == 6 && independent && !search) {
-                assertEquals("6.2.main", calls.getLast());
+                assertEquals(repairBlindQuote ? "6.4.main" : "6.2.main", calls.getLast());
                 assertNotEquals(run.pending().calls().independent(), request);
                 assertNotEquals(run.pending().calls().coordinator(), request);
                 var digest = Pattern.compile("(?m)^executionSha256=([0-9a-f]{64})$").matcher(material);
@@ -221,12 +229,21 @@ final class AuditJourneyTest {
                 execution = digest.group(1);
                 assertTrue(material.contains(SUMMARY));
                 assertTrue(material.contains(BLIND));
+                if (repairBlindQuote) {
+                    var payload = JSON.readTree(material.substring(material.lastIndexOf('\n') + 1));
+                    var blind = JSON.readTree(payload.required("blindReply").asText());
+                    assertEquals(QUOTE, blind.at("/data/rows/1/quote").textValue());
+                    var evidence = JSON.readTree(payload.required("evidence").asText());
+                    assertFalse(evidence.toString().contains(UNSUPPORTED));
+                    assertEquals(2, evidence.at("/coverage/blindMatched").intValue());
+                }
                 opinions.add(request);
                 return ReferenceVerdictTest.pass(material);
             }
             assertEquals(run.step() == 6 || independent && run.step() == 5, search);
             String role = run.step() + "." + run.pending().number() + (independent ? ".independent" : ".main");
             calls.add(role);
+            String origin = repairBlindQuote ? PREPRINT : ORIGIN;
             boolean verified = !run.skipped().contains(4);
             String boundary = verified ? ZERO : SECOND;
             if (independent) assertTrue(material.contains(boundary));
@@ -249,18 +266,30 @@ final class AuditJourneyTest {
                     assertTrue(material.contains("核对树的连通性定义"));
                     data = respond(run.used() == 0 ? boundary : FIRST, verified);
                 }
-                case "6.1.main" -> {
-                    assertFalse(material.contains(BLIND));
-                    data = audit(INITIAL);
+                case "6.1.main", "6.3.main" -> {
+                    if (role.equals("6.1.main")) {
+                        assertFalse(material.contains(BLIND));
+                    } else {
+                        assertTrue(repairBlindQuote);
+                        assertTrue(material.contains("C1 缺原文") && material.contains(UNSUPPORTED));
+                        assertTrue(SourceDesk.matchQuote(book, id, edition, profile, origin, UNSUPPORTED).isEmpty());
+                        assertTrue(SourceDesk.matchQuote(book, id, edition, profile, origin, QUOTE).isPresent());
+                    }
+                    data = audit(INITIAL, origin);
                     summary = "本版全篇参考文献及引用初核已完成，仍需独立盲核及对照。";
                 }
-                case "6.2.independent" -> {
+                case "6.2.independent", "6.4.independent" -> {
+                    if (role.equals("6.4.independent")) assertTrue(repairBlindQuote);
                     assertFalse(material.contains(INITIAL));
                     assertFalse(message.instructions().contains(INITIAL));
-                    data = audit(BLIND);
+                    assertFalse(material.contains(UNSUPPORTED));
+                    data = audit(BLIND, origin);
+                    if (repairBlindQuote && role.equals("6.2.independent"))
+                        ((ObjectNode) data.at("/rows/1")).put("quote", UNSUPPORTED);
                     summary = "本版全篇参考文献及引用的独立盲核已完成。";
                 }
-                case "6.2.main" -> {
+                case "6.2.main", "6.4.main" -> {
+                    if (role.equals("6.4.main")) assertTrue(repairBlindQuote);
                     assertTrue(material.contains(INITIAL) && material.contains(BLIND));
                     data = compare();
                     summary = SUMMARY;
@@ -277,8 +306,8 @@ final class AuditJourneyTest {
                 }
                 default -> throw new AssertionError(role + "  " + run.gaps());
             }
-            boolean initial = role.equals("6.1.main");
-            String quote = role.equals("6.2.main") ? CONCLUSION : scheduledStep == 6 ? summary : "已完成";
+            boolean initial = role.equals("6.1.main") || role.equals("6.3.main");
+            String quote = SUMMARY.equals(summary) ? CONCLUSION : scheduledStep == 6 ? summary : "已完成";
             var response = JSON.createObjectNode().put("status", initial ? "INCOMPLETE" : "COMPLETE")
                     .put("summary", summary).put("quote", quote);
             var gaps = response.putArray("gaps");

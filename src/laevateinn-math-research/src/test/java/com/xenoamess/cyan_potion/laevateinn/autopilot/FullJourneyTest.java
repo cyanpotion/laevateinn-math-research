@@ -13,7 +13,11 @@ import com.xenoamess.cyan_potion.laevateinn.formalization.ProofEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprintTest;
+import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
@@ -37,6 +41,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -70,6 +75,7 @@ final class FullJourneyTest {
     private Article article;
     private boolean nativeProof;
     private boolean direct;
+    private boolean repairErrors;
     private ProofRound proofRound;
     @TempDir Path home;
     private Path profile;
@@ -149,10 +155,32 @@ final class FullJourneyTest {
 
     private final class ThroughProof implements ResearchPilot.Channel {
         private final ManuscriptJourneyTest.Script author = new ManuscriptJourneyTest.Script(book, id, home, article);
-        private final AuditJourneyTest.Script audit = new AuditJourneyTest.Script(book, id, 2, home, profile);
+        private final AuditJourneyTest.Script audit = new AuditJourneyTest.Script(book, id, 2, home, profile, repairErrors);
+        private int downloads;
 
         @Override public boolean valid() { return author.valid(); }
         @Override public void close() { author.close(); audit.close(); }
+
+        @Override public Optional<ResearchPilot.Preprints> preprints() {
+            if (!repairErrors) return Optional.empty();
+            return Optional.of((origin, active) -> {
+                assertTrue(active.getAsBoolean());
+                assertEquals(AuditJourneyTest.PREPRINT, origin);
+                assertEquals(1, ++downloads);
+                var pdf = PublicPreprintTest.stamped("2401.12345v2", "Trees\nEvery tree is connected.");
+                return Optional.of(PublicPreprint.verify(origin, pdf));
+            });
+        }
+
+        @Override public void remember(int step, UUID request, String current, String text, String evidence)
+                throws IOException {
+            if (repairErrors) StageHistory.append(profile, id, step, "synthetic", "offline",
+                    request.toString(), current, text, evidence);
+        }
+
+        @Override public String previousAttempts(int step) throws IOException {
+            return repairErrors ? StageHistory.read(profile, id, step, "synthetic", "offline") : "";
+        }
 
         @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                 throws IOException {
@@ -161,7 +189,7 @@ final class FullJourneyTest {
             if (step > 4) return audit.send(request, message, search, independent, step);
             assertEquals(4, step);
             assertFalse(search);
-            if (nativeProof) return proofRound.send(request, message, independent, direct);
+            if (nativeProof) return proofRound.send(request, message, independent, direct, repairErrors);
             assertFalse(independent);
             assertTrue(proofRequests.add(request));
             var run = book.run(id).orElseThrow();
@@ -204,6 +232,9 @@ final class FullJourneyTest {
         private final String theorem;
         private final List<String> targets;
         private final ProofSources files;
+        private ResearchRun.Attempt failed;
+        private UUID failedRequest;
+        private String failedReply;
         private ResearchRun.Attempt attempt;
         private UUID coordinator;
         private String reply;
@@ -222,26 +253,51 @@ final class FullJourneyTest {
         }
 
         String send(UUID request, Message message, boolean independent, boolean workspace) throws IOException {
+            return send(request, message, independent, workspace, false);
+        }
+
+        private String send(UUID request, Message message, boolean independent, boolean workspace, boolean failFirst)
+                throws IOException {
             var run = book.run(id).orElseThrow();
             assertEquals(4, run.step());
             assertEquals(Status.PENDING, run.status());
-            assertEquals(0, run.used(), run.gaps()::toString);
-            assertEquals(1, run.pending().number());
+            assertEquals(failed == null ? 0 : 1, run.used(), run.gaps()::toString);
+            assertEquals(failed == null ? 1 : 2, run.pending().number());
             assertEquals(Stage.revisionOf(book, id), run.pending().revision());
             assertTrue(ClaimDesk.reviewed(book, id, 2, profile).isEmpty());
             if (!independent) {
                 assertNull(coordinator, "Unexpected second proof submission");
                 assertTrue(message.input().contains(theorem));
-                assertTrue(ClaimDesk.automatic(book, id, 2, profile).isEmpty());
-                assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
-                assertTrue(book.store().readEvidence(id, "lean/Solution.lean").isEmpty());
+                if (failed == null) {
+                    assertTrue(ClaimDesk.automatic(book, id, 2, profile).isEmpty());
+                    assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
+                    assertTrue(book.store().readEvidence(id, "lean/Solution.lean").isEmpty());
+                } else {
+                    assertNotEquals(failedRequest, request);
+                    assertEquals(failed.revision(), run.pending().revision());
+                    assertTrue(ClaimDesk.automatic(book, id, 2, profile).isPresent());
+                    assertArrayEquals(files.solution().replace("rw [Nat.add_mul, Nat.one_mul]", "rfl").getBytes(UTF_8),
+                            book.store().readEvidence(id, "lean/Solution.lean").orElseThrow());
+                    assertTrue(message.input().contains(failedReply));
+                    assertTrue(message.input().contains("本机 Lean 核验未完成（solution）"));
+                }
+                reply = declarations(book.draft(id, 2).orElseThrow().body().lines().toList(), theorem, targets, workspace);
+                if (failFirst && failed == null) {
+                    // The two sides are propositionally equal but are not definitionally equal for variable m.
+                    var invalid = JSON.readTree(reply);
+                    ((ObjectNode) invalid.at("/data/declarations/0")).put("proof", "rfl");
+                    failed = run.pending();
+                    failedRequest = request;
+                    failedReply = invalid.toString();
+                    return failedReply;
+                }
                 attempt = run.pending();
                 coordinator = request;
-                reply = declarations(book.draft(id, 2).orElseThrow().body().lines().toList(), theorem, targets, workspace);
                 return reply;
             }
             assertEquals(attempt, run.pending());
             assertNotEquals(coordinator, request);
+            assertNotEquals(failedRequest, request);
             automatic = ClaimDesk.automatic(book, id, 2, profile).orElseThrow();
             assertTrue(automatic.approvalSha256().matches("auto:[0-9a-f]{64}"));
             assertEquals(targets, automatic.rows().stream().map(ClaimDesk.Row::target).toList());
@@ -264,7 +320,18 @@ final class FullJourneyTest {
             assertTrue(c.run().history().stream().allMatch(e ->
                     e.action() == Action.DISPATCH || e.action() == Action.RETRY || e.action() == Action.PASS));
             var events = c.run().history().stream().filter(e -> e.step() == 4).toList();
-            assertEquals(List.of(Action.DISPATCH, Action.PASS), events.stream().map(ResearchRun.Event::action).toList());
+            assertEquals(failed == null ? List.of(Action.DISPATCH, Action.PASS)
+                            : List.of(Action.DISPATCH, Action.RETRY, Action.DISPATCH, Action.PASS),
+                    events.stream().map(ResearchRun.Event::action).toList());
+            if (failed != null) {
+                var rejected = events.get(1);
+                assertEquals(failed, rejected.attempt());
+                assertEquals(c.revision(), rejected.report().revision());
+                assertTrue(rejected.report().localGaps().stream().anyMatch(g -> g.contains("（solution）")));
+                assertTrue(rejected.report().localGaps().stream().anyMatch(g -> g.contains("最后一条退出码 1。")));
+                assertEquals(List.of(Check.INVENTORY), rejected.report().receipts().stream()
+                        .map(StepReport.Receipt::check).toList());
+            }
             assertEquals(attempt, events.getLast().attempt());
             assertEquals(c.revision(), attempt.revision());
             assertEquals(c.revision(), events.getLast().report().revision());
@@ -405,6 +472,15 @@ final class FullJourneyTest {
     @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void singleAuthorizationRepairsNativeProofAndUnsupportedBlindQuoteThroughReopenedShelf() throws Exception {
+        repairErrors = true;
+        nativeJourney();
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
     void directResponsesFromSingleDrawThroughWorkspaceAndAutomaticProofToReopenedShelf() throws Exception {
         direct = true;
         nativeJourney();
@@ -417,7 +493,12 @@ final class FullJourneyTest {
         String previous = System.setProperty(NATIVE_ROOT, tools.toString());
         try {
             nativeProof = true;
-            journey(counting(), System.getProperty("laevateinn.test.nativeVersion", "4.37.1"), 1);
+            var plan = counting();
+            if (repairErrors) {
+                // Use the automatic source lookup for the revised bibliography, with an offline transport.
+                plan.optimization().put("body", plan.revised().replace(AuditJourneyTest.ORIGIN, AuditJourneyTest.PREPRINT));
+            }
+            journey(plan, System.getProperty("laevateinn.test.nativeVersion", "4.37.1"), 1);
         } finally {
             if (previous == null) System.clearProperty(NATIVE_ROOT);
             else System.setProperty(NATIVE_ROOT, previous);
@@ -477,7 +558,8 @@ final class FullJourneyTest {
                 4, new ProofStage(), 5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
         ResearchRun finished;
         try (var responses = direct ? new ResponsesJourney(home, profile, id, AuditJourneyTest.ORIGIN, FILES) : null;
-             var pilot = new ResearchPilot(book, home, profile, 1, stages, citationFixture(book, home, profile))) {
+             var pilot = new ResearchPilot(book, home, profile, 1, stages,
+                     repairErrors ? ignored -> {} : citationFixture(book, home, profile))) {
             if (nativeProof) proofRound = new ProofRound(book, id, home, profile, TOTAL, List.of(GENERAL, ZERO), FILES);
             var script = new ThroughProof();
             var result = send(pilot, direct ? responses.channel(script) : script);
@@ -496,10 +578,14 @@ final class FullJourneyTest {
             }
             assertEquals(Status.SHELVED, finished.status(), () -> finished.step() + " " + finished.gaps());
             opinions.verify(finished, script.audit);
-            assertEquals(List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
-                    "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), script.audit.calls);
+            assertEquals(repairErrors ? 1 : 0, script.downloads);
+            assertEquals(repairErrors
+                    ? List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main", "6.1.main",
+                            "6.2.independent", "6.2.main", "6.3.main", "6.4.independent", "6.4.main", "7.1.main")
+                    : List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
+                            "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), script.audit.calls);
         }
-        assertEquals(nativeProof ? 10 : 19, finished.total());
+        assertEquals(repairErrors ? 13 : nativeProof ? 10 : 19, finished.total());
         assertEquals(nativeProof ? Set.of() : Set.of(4), finished.skipped());
         var passed = finished.history().stream().filter(e -> e.action() == Action.PASS).toList();
         assertEquals(nativeProof ? List.of(1, 2, 3, 4, 5, 6, 7) : List.of(1, 2, 3, 5, 6, 7),
@@ -526,6 +612,7 @@ final class FullJourneyTest {
                     .containsAll(StepReport.required(event.step())));
         }
         var context = new Stage.Context(reopened, home, profile, finished, 2, 35, Stage.revisionOf(reopened, id));
+        if (repairErrors) verifyRepairedAudit(context);
         assertTrue(ReviewStage.current(context));
         ReferenceStage.verifyPublication(reopened, id, passed.stream().filter(e -> e.step() == 6).findFirst().orElseThrow());
         assertTrue(LessonsStage.matchesAudit(context));
@@ -556,5 +643,27 @@ final class FullJourneyTest {
             assertEquals(2, state.path("edition").intValue());
             assertTrue(state.path("pages").intValue() > 0);
         }
+    }
+
+    private void verifyRepairedAudit(Stage.Context c) throws IOException {
+        var events = c.run().history().stream().filter(e -> e.step() == 6 && e.report() != null).toList();
+        assertEquals(List.of(Action.RETRY, Action.RETRY, Action.RETRY, Action.PASS),
+                events.stream().map(ResearchRun.Event::action).toList());
+        assertTrue(events.stream().allMatch(e -> c.revision().equals(e.report().revision())));
+        var rejected = events.get(1);
+        assertTrue(rejected.report().localGaps().contains("C1 缺原文"));
+        assertEquals(List.of(Check.COMMIT), rejected.report().receipts().stream().map(StepReport.Receipt::check).toList());
+        var bad = ReferenceStageArchive.committed(c.notebook(), id, rejected);
+        assertEquals(AuditJourneyTest.UNSUPPORTED, bad.at("/blind/data/rows/1/quote").textValue());
+        var repeated = events.get(2);
+        var fresh = ReferenceStageArchive.committed(c.notebook(), id, repeated);
+        assertTrue(fresh.required("sealed").asBoolean());
+        var passed = ReferenceStageArchive.committed(c.notebook(), id, events.getLast());
+        assertEquals(repeated.attempt().id(), passed.required("initialAttempt").asText());
+        assertNotEquals(events.getFirst().attempt().id(), passed.required("initialAttempt").asText());
+        assertNotEquals(bad.at("/blind/session").asText(), passed.at("/blind/session").asText());
+        assertEquals("Every tree is connected", passed.at("/blind/data/rows/1/quote").textValue());
+        assertEquals(SourceDesk.Availability.READY, SourceDesk.probe(c.notebook(), id, c.edition(), profile,
+                AuditJourneyTest.PREPRINT));
     }
 }
