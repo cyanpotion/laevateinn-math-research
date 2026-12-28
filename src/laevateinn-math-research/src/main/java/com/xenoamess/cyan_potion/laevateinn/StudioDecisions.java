@@ -149,7 +149,18 @@ final class StudioDecisions {
             }
             String template = StudioReview.template(run);
             String title = "处理研究  ·  只填写首行，确认后记录决定";
-            if (run.step() == 4 && !s.automating() && s.progress.isEmpty()
+            if (StudioReview.budgetPause(run)) {
+                if (!s.progress.isEmpty() || s.automating()) {
+                    s.message = "请等当前任务结束后再核对本机预算。";
+                    return;
+                }
+                s.async("正在核对本机研究预算…", () -> {
+                    String summary = s.budget.decisionSummary(paper.id());
+                    return () -> {
+                        if (selected()) requestDecision(dialog, template, template, title, "\n" + summary);
+                    };
+                });
+            } else if (run.step() == 4 && !s.automating() && s.progress.isEmpty()
                     && ProofStage.needsCurrentProofPosition(StudioReview.guidance(run))) {
                 s.async("正在核对本机暂存证明…", () -> {
                     String position = proofPosition();
@@ -180,7 +191,11 @@ final class StudioDecisions {
         }
 
         private void requestDecision(Dialog dialog, String template, String initial, String title) {
-            dialog.edit(title, initial, input -> {
+            requestDecision(dialog, template, initial, title, "");
+        }
+
+        private void requestDecision(Dialog dialog, String template, String initial, String title, String budget) {
+            dialog.edit(title + budget, initial, input -> {
                 if (input == null) return;
                 if (!current()) return;
                 boolean receipt = StudioReview.awaitingReceipt(run);
@@ -213,7 +228,7 @@ final class StudioDecisions {
                         default -> throw new IllegalStateException();
                     };
                     s.message = "决定未保存。" + prompt + "。";
-                    requestDecision(dialog, template, intact && first <= 32 ? text : template, s.message);
+                    requestDecision(dialog, template, intact && first <= 32 ? text : template, s.message, budget);
                     return;
                 }
                 if (next != run) {

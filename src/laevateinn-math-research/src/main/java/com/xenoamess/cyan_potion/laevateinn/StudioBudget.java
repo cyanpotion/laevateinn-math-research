@@ -38,8 +38,8 @@ final class StudioBudget {
             第 4 步核验证明，第 6 步先盲核再对照引用。
             各自通过本机验收后，另发 1 次独立只读模型复核请求。
             """ + REVIEW_COST + CORRECTION_COST;
-    private static final String REVIEW_LIMIT = """
-            第 5、6 步开始独立审稿或盲核前，全室和本篇均须至少剩 2 次请求。
+    static final String REVIEW_MINIMUM = "第 5、6 步开始独立审稿或盲核前，全室和本篇均须至少剩 2 次请求。";
+    private static final String REVIEW_LIMIT = REVIEW_MINIMUM + "\n" + """
             独立核对和协调答复分别记账，其他论文可能先用完余量。
             最终复核和格式修正各按 1 次检查余量，不预留后续额度。""";
     private static final Set<Path> HELD = new HashSet<>();
@@ -381,6 +381,14 @@ final class StudioBudget {
 
     synchronized String summary(String paper) {
         return summaries().apply(paper);
+    }
+
+    // A local snapshot for the decision dialog. The current policy may differ from the one at dispatch.
+    synchronized String decisionSummary(String paper) {
+        var usage = summaries();
+        if (blocked) return DAMAGED;
+        return "打开窗口时的本机请求预算（已用/上限），暂停时的用量可能不同。\n"
+                + usage.apply(paper) + "\n" + usage.apply(null);
     }
 
     // Elapsed time shown to the player is a snapshot. Compare the actual request

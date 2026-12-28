@@ -209,7 +209,9 @@ final class StudioResearch {
         if (!editable) return "只有进行中的研究笔记可以调整目标。";
         return switch (run.status()) {
             case LIMIT -> limitMessage(run) + (run.skipBlock().isEmpty() ? "\n跳过的环节仍记为未核验。" : "");
-            case BLOCKED -> "请在「研究历程」核对阻碍，再点「处理研究」确认已解除或停下。"
+            case BLOCKED -> (StudioReview.budgetPause(run)
+                    ? "本机预算暂停。点「处理研究」核对本篇和全室的请求用量与上限。"
+                    : "请在「研究历程」核对阻碍，再点「处理研究」确认已解除或停下。")
                     + (run.used() == run.groupLimit() ? "\n本组已达上限。解除后仍需决定" + StudioReview.limitOptions(run) + "。" : "");
             case COLLISION -> "点「处理研究」选择 A 另找衍生问题并重新查重，或 C 结束本篇。\n两种选择都保留原稿和记录。";
             case PENDING, UNKNOWN -> "本次请求已预留。暂停只阻止后续派发，原请求的结果仍需核对。";

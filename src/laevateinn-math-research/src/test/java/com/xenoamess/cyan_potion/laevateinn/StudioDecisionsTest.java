@@ -1,20 +1,26 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -137,6 +143,96 @@ final class StudioDecisionsTest {
             assertEquals(blocked.recover(), notebook.run(paper).orElseThrow());
             assertEquals(ResearchRun.Status.READY, s.run.status());
             assertTrue(s.message.contains("还可用 10 次") && s.message.contains("未自动发送"));
+        }
+    }
+
+    private ResearchRun budgetStop(int step) throws IOException {
+        var pending = ResearchRun.start(paper, step).dispatch("v1", "rules");
+        return notebook.saveRun(paper, pending.reject(pending.pending().id(),
+                "本机预算不足或记录不可用，请在研究状态中核对研究预算。"));
+    }
+
+    private static void finishBudgetCheck(ResearchSession s) throws InterruptedException {
+        assertFalse(s.progress.isEmpty());
+        while (!s.progress.isEmpty()) {
+            s.tick();
+            if (!s.progress.isEmpty()) Thread.sleep(5);
+        }
+    }
+
+    private Dialog budgetDialog(ResearchSession s) throws Exception {
+        var dialog = new Dialog();
+        StudioDecisions.handle(s, profile, "manual_review", dialog);
+        finishBudgetCheck(s);
+        assertEquals(StudioReview.template(s.run), dialog.text);
+        return dialog;
+    }
+
+    @Test @Timeout(30)
+    void repeatedClicksAndLeavingThePaperDoNotOpenAnOutdatedBudgetDialog() throws Exception {
+        var blocked = budgetStop(5);
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "manual_review", dialog);
+            StudioDecisions.handle(s, profile, "manual_review", dialog);
+            assertNull(dialog.text);
+            assertTrue(s.execute("press", JSON.createObjectNode().put("id", "library")).path("ok").asBoolean());
+            finishBudgetCheck(s);
+            assertNull(dialog.text);
+            assertEquals(blocked, notebook.run(paper).orElseThrow());
+        }
+    }
+
+    @Test @Timeout(30)
+    void reviewShowsCurrentLocalUsageWithoutChangingTheDecisionOrClaimingAPastCause() throws Exception {
+        var blocked = budgetStop(6);
+        try (var s = open()) {
+            s.budget.save(paper, s.budget.template(paper).replace("全室累计请求=不限", "全室累计请求=2")
+                    .replace("本篇累计请求=不限", "本篇累计请求=3"));
+            var owner = UUID.randomUUID();
+            for (var id : List.of("other", paper)) {
+                try (var ticket = s.budget.begin(owner, id, 4, false, "private-model", UUID.randomUUID())) {
+                    ticket.finish(Outcome.COMPLETED);
+                }
+            }
+            var before = BudgetLog.load(profile);
+            var dialog = budgetDialog(s);
+            assertTrue(dialog.title.contains("本机请求预算") && dialog.title.contains("暂停时的用量可能不同"));
+            assertTrue(dialog.title.contains("本篇同时 0/不限 · 累计 1/3 次"));
+            assertTrue(dialog.title.contains("全室同时 0/不限 · 累计 2/2 次"));
+            assertFalse(dialog.title.contains("private-model") || dialog.title.contains(owner.toString()));
+            assertTrue(dialog.text.startsWith("选择=\n") && dialog.text.contains("已用 0/10 轮"));
+            assertTrue(dialog.text.contains("至少剩 2 次请求") && dialog.text.contains("重新授权"));
+            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=已解除").replace("0/10 轮", "3/10 轮"));
+            assertTrue(dialog.title.contains("已恢复说明") && dialog.title.contains("累计 2/2 次"));
+            assertEquals(blocked, notebook.run(paper).orElseThrow());
+            assertEquals(before, BudgetLog.load(profile));
+
+            s.budget.save(paper, s.budget.template(paper).replace("全室累计请求=2", "全室累计请求=4"));
+            var adjusted = BudgetLog.load(profile);
+            var fresh = budgetDialog(s);
+            assertTrue(fresh.title.contains("累计 2/4 次"));
+            assertFalse(fresh.title.contains("已达上限"));
+            assertEquals(dialog.text, fresh.text);
+            fresh.accept.accept(fresh.text.replaceFirst("选择=", "选择=已解除"));
+            assertEquals(blocked.recover(), notebook.run(paper).orElseThrow());
+            assertTrue(s.message.contains("未自动发送"));
+            assertEquals(adjusted, BudgetLog.load(profile));
+        }
+    }
+
+    @Test @Timeout(30)
+    void unavailableBudgetNeverInventsUsageOrRepairsTheRecord() throws Exception {
+        var blocked = budgetStop(4);
+        Path file = Files.createDirectories(profile.resolve("research-budget")).resolve("requests.bin");
+        Files.writeString(file, "private contents");
+        try (var s = open()) {
+            var dialog = budgetDialog(s);
+            assertTrue(dialog.title.contains("无法安全读写") && dialog.title.contains("重启"));
+            assertFalse(dialog.title.contains("累计") || dialog.title.contains("private"));
+            assertFalse(dialog.text.contains("至少剩 2 次请求"));
+            assertEquals(blocked, notebook.run(paper).orElseThrow());
+            assertEquals("private contents", Files.readString(file));
         }
     }
 

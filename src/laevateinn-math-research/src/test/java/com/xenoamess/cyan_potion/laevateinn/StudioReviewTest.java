@@ -210,15 +210,22 @@ class StudioReviewTest {
         var refused = pending.reject(pending.pending().id(), BUDGET);
         var interrupted = pending.interrupted(pending.pending().id(), BUDGET);
         for (var outcome : List.of(refused, interrupted)) {
+            assertTrue(StudioReview.budgetPause(outcome));
+            assertTrue(StudioReview.budgetPause(outcome.stop().resume()));
+            assertTrue(StudioResearch.guidance(outcome, false, true).contains("本篇和全室"));
+            assertTrue(StudioReview.template(outcome).contains("已用 " + outcome.used() + "/2 轮"));
             for (String view : both(outcome)) {
                 assertTrue(view.contains("研究状态 → 研究预算") && view.contains("用量记录"));
                 assertTrue(view.contains("本机预算暂停"));
+                assertTrue(view.contains("至少剩 2 次请求") && view.contains("不代表订阅额度耗尽"));
             }
             assertEquals(outcome.used(), choose(outcome, "已解除").used());
         }
         assertEquals(0, refused.used());
         assertEquals(1, interrupted.used());
         for (var unsafe : List.of(blocked(5, 2, 1, BUDGET), pending.reject(pending.pending().id(), BUDGET + SENSITIVE))) {
+            assertFalse(StudioReview.budgetPause(unsafe));
+            assertFalse(StudioResearch.guidance(unsafe, false, true).contains("预算"));
             for (String view : both(unsafe)) assertFalse(view.contains("研究预算") || view.contains("本机预算暂停"));
         }
         for (String view : both(pending.interrupted(pending.pending().id(), SENSITIVE))) {

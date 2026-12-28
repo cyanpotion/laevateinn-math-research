@@ -53,9 +53,10 @@ final class StudioReview {
         if (!choices.isEmpty()) {
             text.append(FIELD).append("\n# 只在首行填一项，保留其余说明。这里不会发送请求。\n");
         }
+        String unit = budgetPause(run) ? " 轮" : " 次";
         text.append("# 第 ").append(run.step()).append(" 步 · 第 ").append(run.group())
                 .append(" 组 · 已用 ").append(run.used()).append('/').append(run.groupLimit())
-                .append(" 次 · 累计 ").append(run.total()).append(" 次\n");
+                .append(unit).append(" · 累计 ").append(run.total()).append(unit).append('\n');
         if (run.status() == ResearchRun.Status.LIMIT) {
             text.append("# 本组次数已用完。取消后仍可回到这里决定。\n");
             if (run.step() > 0) text.append("# 只改下一组可填「续组 3」给 3 轮，可选 1 到 999 轮。"
@@ -65,7 +66,7 @@ final class StudioReview {
             if (run.used() == run.groupLimit()) {
                 text.append("本组次数已用完，解除后还须再次点「处理研究」。\n");
             } else {
-                text.append("解除后本组还剩 ").append(run.groupLimit() - run.used()).append(" 次。\n");
+                text.append("解除后本组还剩 ").append(run.groupLimit() - run.used()).append(unit).append("。\n");
             }
         }
         if ((run.phase() == ResearchRun.Status.LIMIT || run.phase() == ResearchRun.Status.BLOCKED)
@@ -263,6 +264,29 @@ final class StudioReview {
         return false;
     }
 
+    private static int lastResult(ResearchRun run) {
+        var history = run.history();
+        for (int i = history.size() - 1; i >= 0; i--) {
+            var event = history.get(i);
+            if (event.step() != run.step() || event.group() != run.group()) break;
+            switch (event.action()) {
+                case STOP, PAUSE, RESUME -> { }
+                default -> { return i; }
+            }
+        }
+        return -1;
+    }
+
+    static boolean budgetPause(ResearchRun run) {
+        if (run.status() != ResearchRun.Status.BLOCKED || run.step() == 0) return false;
+        int i = lastResult(run);
+        if (i < 0) return false;
+        return switch (run.history().get(i).action()) {
+            case REJECT, INTERRUPT -> BUDGET.equals(transportGap(run.history(), i));
+            default -> false;
+        };
+    }
+
     static List<String> guidance(ResearchRun run) {
         boolean betweenBatches = run.step() == 4 && run.phase() == ResearchRun.Status.READY;
         if (!betweenBatches && run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT)
@@ -272,11 +296,10 @@ final class StudioReview {
             return List.of("修订稿已返回第 4 步。自动研究将重新核验新版全文证明，并由独立模型复核后继续研究。");
         }
         var history = run.history();
-        for (int i = history.size() - 1; i >= 0; i--) {
+        int i = lastResult(run);
+        if (i >= 0) {
             var event = history.get(i);
-            if (event.step() != run.step() || event.group() != run.group()) break;
             switch (event.action()) {
-                case STOP, PAUSE, RESUME -> { continue; }
                 case RECHECK -> {
                     return List.of("上架前未能确认第 6 步引用核验仍适用。请核对公共规范包，选择「重核引用」从初核重新开始。");
                 }
@@ -284,8 +307,12 @@ final class StudioReview {
                     if (run.phase() != ResearchRun.Status.BLOCKED) return List.of();
                     String reason = transportGap(history, i);
                     if (reason.equals(BUDGET)) {
-                        return List.of("本机预算不足或记录不可用。到「更多功能 → 研究状态 → 研究预算」核对全室和本篇上限。",
-                                "可在「研究状态 → 用量记录」核对本机记录。预算暂停不代表订阅额度耗尽。");
+                        var hints = new java.util.ArrayList<String>();
+                        hints.add("本机预算暂停不代表订阅额度耗尽。一轮研究可能用多次请求。");
+                        if (run.step() == 5 || run.step() == 6) hints.add(StudioBudget.REVIEW_MINIMUM);
+                        hints.add("到「更多功能 → 研究状态 → 研究预算」核对或调整全室和本篇上限。");
+                        hints.add("在「研究状态 → 用量记录」查明细。等并发请求结束或解决预算问题后，再选「已解除」。");
+                        return List.copyOf(hints);
                     }
                     if (event.action() == ResearchRun.Action.INTERRUPT) {
                         var issue = acceptedIssue(history, i, reason);
