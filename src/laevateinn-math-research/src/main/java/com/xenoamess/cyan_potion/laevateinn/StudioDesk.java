@@ -177,8 +177,23 @@ final class StudioDesk {
             c.lines(activity, 764, 671, 585, 18, 2, INK);
         } else {
             c.lines(activity, 964, 598, 394, 17, 2, INK);
-            c.lines(previous, 764, 660, 594, 17, 3, MUTED);
+            c.lines(wrapPositions(c, previous), 764, 660, 594, 17, 3, MUTED);
         }
+    }
+
+    private static final String POSITIONS = "\n提及位置  ·  ";
+
+    static String wrapPositions(StudioCanvas c, String previous) {
+        int offset = previous.indexOf(POSITIONS);
+        if (offset < 0) return previous;
+        int start = offset + 1;
+        // Match the desk caption's 594 px column and the canvas's 6 px wrap margin.
+        if (c.width(previous.substring(start), 17) <= 588) return previous;
+        int split = previous.lastIndexOf('、');
+        while (split >= start && c.width(previous.substring(start, split), 17) > 588) {
+            split = previous.lastIndexOf('、', split - 1);
+        }
+        return split < start ? previous : previous.substring(0, split) + "\n" + previous.substring(split + 1);
     }
 
     static String deskStatus(ResearchRun run, boolean active) {
@@ -285,7 +300,7 @@ final class StudioDesk {
             }
             if (length >= 64) break;
         }
-        return positions.isEmpty() ? "" : "\n提及位置  ·  " + String.join("、", positions);
+        return positions.isEmpty() ? "" : POSITIONS + String.join("、", positions);
     }
 
     // Use the same composite font to measure and draw fallback glyphs. Keep tall combining

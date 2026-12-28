@@ -123,6 +123,21 @@ final class StudioDeskProofProgressTest {
         assertEquals("", StudioDesk.proofProgress(next.dispatch("v2", "rules")));
     }
 
+    @Test void proofLineRangesStayTogetherOnTheDesk() throws java.io.IOException {
+        var canvas = new StudioCanvas();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            String ranges = "上轮反馈 1 条，尚未通过全文核验。\n提及位置  ·  L3、L9、L45–65、L109–137、L141、L201、L49–53、L123–137、L144–170";
+            String shown = StudioDesk.wrapPositions(canvas, ranges);
+            assertEquals(3, shown.lines().count());
+            assertTrue(shown.lines().allMatch(line -> canvas.width(line, 17) <= 588));
+            assertEquals(ranges, shown.substring(0, shown.lastIndexOf('\n')) + "、" + shown.substring(shown.lastIndexOf('\n') + 1));
+            assertEquals(BATCH, StudioDesk.wrapPositions(canvas, BATCH));
+        } finally {
+            canvas.g.dispose();
+        }
+    }
+
     @Test void longProgressFitsTheDeskAndKeepsPauseAndInstructionsAvailable() throws java.io.IOException {
         var run = retry(ResearchRun.start("test", 4), 1, "请回读正文 L165，复核定理 3.2。",
                 "请核对 L127–139。" + "第 12345678 项，".repeat(100), "本机提示").dispatch("v1", "rules");
