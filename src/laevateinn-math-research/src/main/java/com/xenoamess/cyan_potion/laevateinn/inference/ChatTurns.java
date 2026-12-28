@@ -31,16 +31,17 @@ public final class ChatTurns {
     private static final int PAIR_BYTES =
             "{\"role\":\"user\",\"content\":\"\"},{\"role\":\"assistant\",\"content\":\"\"},".length();
 
-    static void append(ArrayNode input, List<Turn> history, String current, int instructionChars) throws Failure {
+    static void append(ArrayNode input, List<Turn> history, String current, int instructionChars, int requestBytes)
+            throws Failure {
         if (history == null) throw new IllegalArgumentException("An explicit history list is required");
         // Bound the tree before allocating a node for every pair. ResponseBounds.encode still
         // enforces the exact UTF-8 byte budget after JSON escaping, tools and settings.
         long minimum = (long) instructionChars + current.length() + (long) history.size() * PAIR_BYTES;
-        if (minimum > ResponseBounds.REQUEST_BYTES) throw new Failure(Kind.INCOMPLETE, "input_too_long");
+        if (minimum > requestBytes) throw new Failure(Kind.INCOMPLETE, "input_too_long");
         for (var turn : new ArrayList<>(history)) {
             if (turn == null) throw new IllegalArgumentException("Only complete chat turns can be sent");
             minimum += (long) turn.question().length() + turn.answer().length();
-            if (minimum > ResponseBounds.REQUEST_BYTES) throw new Failure(Kind.INCOMPLETE, "input_too_long");
+            if (minimum > requestBytes) throw new Failure(Kind.INCOMPLETE, "input_too_long");
             input.addObject().put("role", "user").put("content", turn.question());
             input.addObject().put("role", "assistant").put("content", turn.answer());
         }

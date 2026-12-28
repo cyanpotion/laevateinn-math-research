@@ -117,10 +117,9 @@ class PaperWorkspaceTest {
         assertEquals(1, cleanups.get());
     }
 
-    @Test void malformedEncodingOrExcessiveUtf8BytesCannotReplaceAGoodFile() throws Exception {
+    @Test void malformedEncodingCannotReplaceAGoodFile() throws Exception {
         try (var workspace = filesOnly()) {
             assertTrue(write("request.txt", "\ud800").contains("无法访问"));
-            assertTrue(write("request.txt", "🙂".repeat(2 * 1024 * 1024 + 1)).contains("无法访问"));
             assertEquals(INPUT, read("request.txt"));
             assertEquals(INPUT, call("read_file", path("request.txt").putNull("offset").putNull("length")));
             for (var definition : grant.definitions()) {
@@ -132,6 +131,68 @@ class PaperWorkspaceTest {
                     new byte[]{(byte) 0xc3, 0x28});
             assertTrue(read("lean/Solution.lean").contains("无法访问"));
             assertThrows(IOException.class, workspace::draft);
+        }
+    }
+
+    @Test void previewAndConsecutivePagesUseTheSameUnicodeOffsets() throws Exception {
+        String first = "🙂".repeat(12 * 1024);
+        String middle = INPUT.repeat(3 * 1024);
+        String all = first + middle + "尾";
+        assertSame(first, PaperWorkspace.preview(first));
+        assertEquals(first + "\n[next offset=12288]", PaperWorkspace.preview(all));
+        try (var work = PaperWorkspace.initialize(root, all, "", valid::get, command -> fail(), () -> {})) {
+            grant = work.tools();
+            assertEquals(PaperWorkspace.preview(all), read("request.txt"));
+            assertEquals(middle + "\n[next offset=24576]", call("read_file", path("request.txt").put("offset", 12288)));
+            assertEquals("尾", call("read_file", path("request.txt").put("offset", 24576)));
+            assertEquals("🙂甲\n[next offset=12289]", call("read_file", path("request.txt")
+                    .put("offset", 12287).put("length", 2)));
+            assertEquals("𝔸🙂乙\n[next offset=12292]", call("read_file", path("request.txt")
+                    .put("offset", 12289).put("length", 3)));
+        }
+    }
+
+    @Test void commandsCannotReuseABytePositionFromAnEarlierFile() throws Exception {
+        try (var work = open(command -> {
+            Path file = root.resolve("edited");
+            var original = Files.getLastModifiedTime(file);
+            Files.writeString(file, "a🙂b");
+            Files.setLastModifiedTime(file, original);
+            return "changed";
+        })) {
+            assertEquals("saved", write("edited", "🙂ab"));
+            assertEquals("🙂\n[next offset=1]", call("read_file", path("edited").put("length", 1)));
+            assertEquals("changed", run("edit"));
+            assertEquals("🙂b", call("read_file", path("edited").put("offset", 1)));
+        }
+    }
+
+    @Test void resultOffsetsPageBothFilesAndSearchMatches() throws Exception {
+        try (var work = filesOnly()) {
+            assertEquals("saved", write("a", "one hit\ntwo hits\n"));
+            assertEquals("saved", write("b", "last hit"));
+            assertEquals("b\nrequest.txt\n", call("list_files", JsonNodeFactory.instance.objectNode().put("offset", 1)));
+            var terms = JsonNodeFactory.instance.objectNode().put("literal", "hit");
+            assertEquals("b:1: last hit\n", call("search_files", terms.put("offset", 2)));
+            assertTrue(call("search_files", terms.put("offset", -1)).contains("无法访问"));
+            assertTrue(call("search_files", terms.putNull("offset")).startsWith("a:1: one hit\n"));
+        }
+    }
+
+    @Test void aLargeLeanModuleCanBeRestoredPagedPatchedAndSavedWithoutSendingItAll() throws Exception {
+        String body = "-- ".concat("x".repeat(900)).concat("\n").repeat(10_000);
+        String path = "lean/Solution.lean";
+        String patch = "*** Begin Patch\n*** Update File: " + path
+                + "\n@@\n-  sorry\n+  trivial\n*** End of File\n*** End Patch";
+        try (var work = filesOnly()) {
+            work.restore(new Draft(CHALLENGE, body + "theorem last : True := by\n  sorry\n"));
+            assertEquals(PaperWorkspace.preview(body), read(path));
+            assertEquals("patched", call("apply_patch", JsonNodeFactory.instance.objectNode().put("patch", patch)));
+            String tail = "theorem last : True := by\n  trivial\n";
+            assertEquals(tail, call("read_file", path(path).put("offset", body.length())));
+            assertEquals(new Draft(CHALLENGE, body + tail), work.draft());
+            assertEquals("saved", write(path, body + tail));
+            assertEquals(tail, call("read_file", path(path).put("offset", body.length())));
         }
     }
 

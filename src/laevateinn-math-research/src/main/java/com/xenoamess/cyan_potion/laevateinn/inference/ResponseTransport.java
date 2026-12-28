@@ -4,12 +4,14 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -49,6 +51,7 @@ final class ResponseTransport implements AutoCloseable {
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectReader STANDARD = JSON.reader(), PROOF = ResearchTools.proofReader(JSON);
     private final ProxySelector proxy;
     private final HttpClient shared;
     private final Set<HttpClient> active = ConcurrentHashMap.newKeySet();
@@ -126,7 +129,7 @@ final class ResponseTransport implements AutoCloseable {
                 .header("Accept", "text/event-stream")
                 .header("Content-Type", "application/json");
         // Do not reserve a continuation if the tool result cannot fit in the request.
-        byte[] payload = ResponseBounds.encode(body);
+        byte[] payload = stream.bounds.encode(body);
         checkActive();
         HttpRequest request = builder.header("X-Client-Request-Id", stream.newRequest().toString())
                 .POST(singleUseBody(payload)).build();
@@ -400,7 +403,8 @@ final class ResponseTransport implements AutoCloseable {
             }
         }
 
-        private final ResponseBounds deltas;
+        final ResponseBounds bounds;
+        final ObjectReader reader;
         private final Consumer<Progress> progress;
         private final ResponseActivity listener;
         private final Set<UUID> requestIds = new HashSet<>();
@@ -414,10 +418,14 @@ final class ResponseTransport implements AutoCloseable {
         private Phase search;
 
         Stream(Consumer<String> delta, Consumer<Progress> progress) {
+            this(delta, progress, false);
+        }
+
+        Stream(Consumer<String> delta, Consumer<Progress> progress, boolean proofInventory) {
             this.progress = progress;
             listener = delta instanceof ResponseActivity observer ? observer : null;
-            // Keep the original delta limit independent of optional display snapshots.
-            deltas = new ResponseBounds(listener == null ? delta : ignored -> { });
+            bounds = new ResponseBounds(listener == null ? delta : ignored -> { }, proofInventory);
+            reader = proofInventory ? PROOF : STANDARD;
         }
 
         private UUID newRequest() throws IOException, InterruptedException {
@@ -536,13 +544,13 @@ final class ResponseTransport implements AutoCloseable {
 
     private JsonNode readStream(InputStream body, Receipt receipt, Stream stream)
             throws IOException, InterruptedException {
-        BufferedReader lines = ResponseBounds.lines(body);
+        BufferedReader lines = stream.bounds.lines(body);
         StringBuilder data = new StringBuilder();
         String eventType = "";
         // Deltas are previews. Hold the candidate answer and tool calls until a clean EOF.
         JsonNode completed = null;
-        var calls = new StreamCalls();
-        var items = new StreamItems();
+        var calls = new StreamCalls(stream.bounds.eventChars);
+        var items = new StreamItems(stream.bounds.eventChars);
         boolean done = false;
         boolean accepted = false;
         boolean firstLine = true;
@@ -563,7 +571,7 @@ final class ResponseTransport implements AutoCloseable {
                 }
                 eventType = next;
             } else if (line.startsWith("data:")) {
-                if (line.length() - 5 + 1 > ResponseBounds.EVENT_CHARS - data.length()) {
+                if (line.length() - 5 + 1 > stream.bounds.eventChars - data.length()) {
                     throw receipt.failure(Kind.INCOMPLETE, "output_too_long");
                 }
                 data.append(line, 5, line.length()).append('\n');
@@ -595,7 +603,7 @@ final class ResponseTransport implements AutoCloseable {
                     if (completed == null && body instanceof IdleBody watched) watched.progress(true);
                     continue;
                 }
-                JsonNode event = JSON.readTree(payload);
+                JsonNode event = stream.reader.readTree(payload);
                 // "message" is SSE's default envelope. It neither supplies a JSON
                 // event type nor conflicts with the specific type inside the envelope.
                 if ("message".equals(declared)) declared = "";
@@ -636,7 +644,7 @@ final class ResponseTransport implements AutoCloseable {
                     case "response.output_text.delta" -> {
                         if (!event.path("delta").isTextual()) throw receipt.protocol(ProtocolIssue.INVALID_DELTA);
                         String delta = event.path("delta").textValue();
-                        stream.deltas.accept(delta);
+                        stream.bounds.accept(delta);
                         stream.part(event, event.path("content_index").asInt(0), delta, false);
                     }
                     case "response.output_text.done" ->
@@ -739,7 +747,9 @@ final class ResponseTransport implements AutoCloseable {
         private final Set<String> ids = new HashSet<>();
         private boolean usable = true;
         private boolean searched;
-        private int remaining = ResponseBounds.EVENT_CHARS;
+        private int remaining;
+
+        StreamItems(int eventChars) { remaining = eventChars; }
 
         private static boolean validIndex(JsonNode index) {
             return index.isIntegralNumber() && index.canConvertToInt()
@@ -849,7 +859,9 @@ final class ResponseTransport implements AutoCloseable {
         private final Map<String, Call> calls = new HashMap<>();
         private final Map<String, StringBuilder> arguments = new HashMap<>();
         private final Set<String> finishedArguments = new HashSet<>();
-        private int remaining = ResponseBounds.EVENT_CHARS;
+        private int remaining;
+
+        StreamCalls(int eventChars) { remaining = eventChars; }
 
         void arguments(JsonNode event, boolean finished, Receipt receipt) throws Failure {
             String id = event.path("item_id").textValue();

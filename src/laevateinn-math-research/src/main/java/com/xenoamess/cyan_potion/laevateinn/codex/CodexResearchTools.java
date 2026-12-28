@@ -28,6 +28,8 @@ final class CodexResearchTools {
         this.grant = Objects.requireNonNull(grant);
     }
 
+    boolean proofInventory() { return grant.proofInventory(); }
+
     List<Map<String, Object>> definitions() {
         var functions = grant.definitions().stream().map(tool -> Map.<String, Object>of("type", "function",
                 "name", tool.name(), "description", tool.description(), "inputSchema", tool.inputSchema())).toList();

@@ -6,8 +6,9 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
+import java.io.BufferedReader;
 import java.io.IOException;
-import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
@@ -19,13 +20,13 @@ import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 
 /** A disposable copy for one coordinator request. Even successful commands leave untrusted files. */
 public final class PaperWorkspace implements AutoCloseable {
     private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
-    private static final int FILE_BYTES = 8 * 1024 * 1024;
     private static final int OUTPUT = 12 * 1024;
     private static final Pattern DEVICE = Pattern.compile(
             "(?iu)(?:con|prn|aux|nul|conin\\$|conout\\$|(?:com|lpt)[0-9¹²³]) *(?:\\..*)?");
@@ -38,6 +39,10 @@ public final class PaperWorkspace implements AutoCloseable {
     private boolean closed;
     private boolean prepared;
     private boolean missingLean;
+    private Page next;
+
+    // A byte position only. Never leave a file handle open between tools or across a shell command.
+    private record Page(Path path, RecoveryFiles.Entry entry, long offset, long position) {}
 
     @FunctionalInterface interface Shell {
         String run(String command) throws IOException, InterruptedException;
@@ -67,6 +72,19 @@ public final class PaperWorkspace implements AutoCloseable {
 
     private static String output(int exit, String text, boolean timeout, boolean truncated) {
         return "exit=" + exit + (timeout ? " timeout" : "") + (truncated ? " truncated" : "") + "\n" + text;
+    }
+
+    /** Match the first read_file page without scanning the rest of an authorized request. */
+    public static String preview(String text) {
+        if (text.length() <= OUTPUT) return text;
+        int end = 0;
+        for (int i = 0; i < OUTPUT && end < text.length(); i++)
+            end += Character.charCount(text.codePointAt(end));
+        return end == text.length() ? text : text.substring(0, end) + continuation(OUTPUT);
+    }
+
+    private static String continuation(long offset) {
+        return "\n[next offset=" + offset + "]";
     }
 
     static PaperWorkspace initialize(Path root, String input, String leanLock, BooleanSupplier valid,
@@ -107,18 +125,25 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     public ResearchTools tools() {
+        return tools(false);
+    }
+
+    public ResearchTools tools(boolean proofInventory) {
         return new ResearchTools(List.of(
-                define("read_file", "Read a UTF-8 file. Optional zero-based Unicode offset and length. "
-                        + "Read request.txt for this turn's material.", "path", "offset", "length"),
-                define("list_files", "List regular files in the research copy."),
-                define("search_files", "Find a case-sensitive literal in lines of text in the research copy.", "literal"),
+                define("read_file", "Read up to 12288 Unicode code points from a UTF-8 file. Use the next offset "
+                        + "to continue. Offset is zero-based. Pass null for defaults. Read request.txt for this turn's material.",
+                        "path", "offset", "length"),
+                define("list_files", "List regular files. Pass null or the next offset to page through results.", "offset"),
+                define("search_files", "Find lines containing a case-sensitive literal. Pass null or the next match "
+                        + "offset to page through results.", "literal", "offset"),
                 define("apply_patch", "Apply one *** Begin Patch ... *** End Patch operation. Use *** Add File: "
-                        + "or *** Update File: with a relative path and unique @@ context.", "patch"),
+                        + "or *** Update File: with a relative path and unique @@ context. For a large file send only "
+                        + "the changes. To append, put @@, +lines, then *** End of File on separate lines.", "patch"),
                 define("write_file", "Create or replace a UTF-8 file in the research copy. Creates parent folders.",
                         "path", "content"),
                 define("run_shell", "Run a command in the isolated research copy using "
                         + (WINDOWS ? "Windows cmd.exe" : "/bin/sh") + ". No network. Check exit status and diagnostics.",
-                        "command")), this::invoke);
+                        "command")), this::invoke, proofInventory);
     }
 
     private void check() throws IOException {
@@ -130,11 +155,11 @@ public final class PaperWorkspace implements AutoCloseable {
         return args.get(name).textValue();
     }
 
-    private static int integer(JsonNode args, String name, int fallback) throws IOException {
+    private static long integer(JsonNode args, String name, long fallback) throws IOException {
         if (!args.hasNonNull(name)) return fallback;
         var value = args.get(name);
-        if (!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue() < 0) throw new IOException();
-        return value.intValue();
+        if (!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() < 0) throw new IOException();
+        return value.longValue();
     }
 
     // Do not race a sandbox child, even if the provider issues parallel calls.
@@ -143,17 +168,17 @@ public final class PaperWorkspace implements AutoCloseable {
         String result;
         try {
             result = switch (name) {
-                case "read_file" -> slice(read(field(args, "path")), integer(args, "offset", 0),
+                case "read_file" -> page(field(args, "path"), integer(args, "offset", 0),
                         integer(args, "length", OUTPUT));
-                case "list_files" -> ResearchFiles.list(root);
-                case "search_files" -> ResearchFiles.search(root, field(args, "literal"));
+                case "list_files" -> ResearchFiles.list(root, integer(args, "offset", 0));
+                case "search_files" -> ResearchFiles.search(root, field(args, "literal"), integer(args, "offset", 0));
                 case "apply_patch" -> {
-                    String patch = field(args, "patch");
-                    String path = ResearchPatch.path(patch);
+                    var patch = ResearchPatch.parse(field(args, "patch"));
+                    String path = patch.path();
                     String old;
                     try { old = read(path); }
                     catch (NoSuchFileException absent) { old = null; }
-                    write(path, ResearchPatch.apply(patch, old));
+                    write(path, patch.apply(old));
                     yield "patched";
                 }
                 case "write_file" -> {
@@ -179,6 +204,7 @@ public final class PaperWorkspace implements AutoCloseable {
 
     private String command(String command) throws IOException, InterruptedException {
         if (command.isBlank() || command.indexOf('\0') >= 0) throw new IOException();
+        next = null;
         // Never install across paths a child may have changed.
         if (!prepared) {
             prepared = true;
@@ -192,13 +218,38 @@ public final class PaperWorkspace implements AutoCloseable {
         return missingLean ? "本机无法准备锁定的 Lean 工具链。\n" + result : result;
     }
 
-    private static String slice(String text, int offset, int length) throws IOException {
-        int total = text.codePointCount(0, text.length());
-        if (offset > total || length < 1) throw new IOException();
-        int start = text.offsetByCodePoints(0, offset);
-        int n = Math.min(total - offset, Math.min(length, OUTPUT));
-        int end = text.offsetByCodePoints(start, n);
-        return text.substring(start, end) + (end < text.length() ? "\n[next offset=" + (offset + n) + "]" : "");
+    static boolean unchanged(RecoveryFiles.Entry a, RecoveryFiles.Entry b) {
+        return a.key().equals(b.key()) && a.attributes().size() == b.attributes().size()
+                && a.attributes().lastModifiedTime().equals(b.attributes().lastModifiedTime());
+    }
+
+    private String page(String name, long offset, long length) throws IOException {
+        Path path = file(name, false);
+        var entry = RecoveryFiles.inspect(path);
+        if (!entry.attributes().isRegularFile() || offset > entry.attributes().size()
+                || length < 1 || length > Integer.MAX_VALUE) throw new IOException();
+        long index = 0, position = 0;
+        if (next != null && next.path.equals(path) && next.offset <= offset && unchanged(next.entry, entry)) {
+            index = next.offset;
+            position = next.position;
+        }
+        var result = new StringBuilder();
+        try (var channel = Files.newByteChannel(path, NOFOLLOW_LINKS);
+             var reader = new BufferedReader(Channels.newReader(channel, UTF_8.newDecoder(), -1))) {
+            channel.position(position);
+            while (index - offset < Math.min(length, OUTPUT)) {
+                if ((index & 65535) == 0 && Thread.currentThread().isInterrupted()) throw new IOException();
+                int ch = reader.read();
+                if (ch == -1) break;
+                if (Character.isHighSurrogate((char) ch)) ch = Character.toCodePoint((char) ch, (char) reader.read());
+                if (index++ >= offset) result.appendCodePoint(ch);
+                position += ch < 128 ? 1 : ch < 2048 ? 2 : ch < 65536 ? 3 : 4;
+            }
+        }
+        if (index < offset || !unchanged(entry, RecoveryFiles.inspect(path))) throw new IOException();
+        next = new Page(path, entry, index, position);
+        if (position < entry.attributes().size()) result.append(continuation(index));
+        return result.toString();
     }
 
     private Path file(String name, boolean createParents) throws IOException {
@@ -228,19 +279,37 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     private String read(String name) throws IOException {
-        byte[] bytes = RecoveryFiles.read(file(name, false), FILE_BYTES);
-        return UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        Path path = file(name, false);
+        var entry = RecoveryFiles.inspect(path);
+        if (!entry.attributes().isRegularFile()) throw new IOException();
+        // A shell can leave a huge sparse file. Decode incrementally and stop on binary or malformed input.
+        try (var channel = Files.newByteChannel(path, NOFOLLOW_LINKS);
+             var reader = Channels.newReader(channel, UTF_8.newDecoder(), -1)) {
+            var text = new StringBuilder();
+            char[] chunk = new char[8192];
+            for (int n; (n = reader.read(chunk)) != -1;) {
+                if (Thread.currentThread().isInterrupted()) throw new IOException();
+                for (int i = 0; i < n; i++) if (chunk[i] == 0) throw new IOException();
+                text.append(chunk, 0, n);
+            }
+            if (!unchanged(entry, RecoveryFiles.inspect(path))) throw new IOException();
+            return text.toString();
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException("本机内存不足，无法完整读取工作副本。", unavailable);
+        }
     }
 
     private void write(String name, String content) throws IOException {
-        if (content.length() > FILE_BYTES || !UTF_8.newEncoder().canEncode(content)) throw new IOException();
-        var bytes = content.getBytes(UTF_8);
-        if (bytes.length > FILE_BYTES) throw new IOException();
         Path target = file(name, true);
         Path temp = Files.createTempFile(target.getParent(), "writing-", ".tmp");
         try {
-            Files.write(temp, bytes);
+            try (var out = Files.newBufferedWriter(temp, UTF_8, NOFOLLOW_LINKS)) {
+                out.write(content);
+            }
+            check();
+            if (Thread.currentThread().isInterrupted()) throw new IOException();
             Files.move(temp, target, REPLACE_EXISTING, ATOMIC_MOVE);
+            next = null;
         } finally {
             Files.deleteIfExists(temp);
         }

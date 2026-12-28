@@ -5,8 +5,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -28,6 +30,7 @@ final class CodexStdio implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectReader STANDARD = JSON.reader(), PROOF = ResearchTools.proofReader(JSON);
     // Replies and notifications are consumed on separate threads. Retain their original wire order.
     record Frame(long sequence, JsonNode body) {
         @Override public String toString() { return "Codex frame " + sequence; }
@@ -105,7 +108,8 @@ final class CodexStdio implements AutoCloseable {
             String line;
             long sequence = 0;
             while ((line = input.readLine()) != null && disconnected == null) {
-                JsonNode message = JSON.readTree(line);
+                var tools = researchTools;
+                JsonNode message = (tools != null && tools.proofInventory() ? PROOF : STANDARD).readTree(line);
                 if (!message.isObject() || (!message.has("id") && !message.path("method").isTextual())) {
                     reason = Reason.MALFORMED;
                     break;

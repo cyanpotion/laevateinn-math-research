@@ -1,16 +1,20 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Limits;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Receipt;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
@@ -30,8 +34,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -91,6 +97,67 @@ final class StudioChannelAuthorizationTest {
     private ResearchPilot.Delivery refused() {
         return assertThrows(ResearchPilot.Unavailable.class, () -> channel.sendObserved(UUID.randomUUID(),
                 new Message("Test instructions", "Count leaves."), false, false, 4)).delivery();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"4,true", "4,false", "6,false"})
+    void largeCoordinatorRequestCanBeReassembledFromUnicodeOffsets(int step, boolean proofFiles) throws Exception {
+        var book = room.notebook;
+        var card = book.topics().add("Trees", "Count the edges of a tree.");
+        var id = book.startReviewed(card, "", 10, Notebook.Harness.DIRECT).id();
+        book.saveDraft(id, 0, "Trees", "A singleton tree has no edges.");
+        String revision = Stage.revisionOf(book, id);
+        var text = new StringBuilder("Trees");
+        for (int i = 1; i <= 10_001; i++) text.append("\nL").append(i).append("\t𝔸 ≥ 0");
+        String original = text.append("\nEnd of approved material.").toString();
+        var reader = new ResearchProvider() {
+            @Override public String id() { return "reader"; }
+            @Override public String label() { return "Local reader"; }
+            @Override public Set<Capability> capabilities() { return Set.of(Capability.WEB_SEARCH); }
+
+            @Override public Session open(Request request) {
+                return new Session() {
+                    @Override public Result execute(Control control) throws IOException, InterruptedException {
+                        control.check();
+                        String page = request.message().input();
+                        assertFalse(page.contains("L10001"));
+                        assertTrue(request.message().instructions().contains("request.txt"));
+                        assertTrue(request.message().instructions().contains("offset"));
+                        assertEquals(step == 6, request.search());
+                        assertTrue(request.tools().proofInventory());
+                        var complete = new StringBuilder();
+                        var marker = Pattern.compile("\n\\[next offset=(\\d+)]\\z");
+                        int offset = 0;
+                        for (;;) {
+                            var next = marker.matcher(page);
+                            if (!next.find()) break;
+                            complete.append(page, 0, next.start());
+                            int after = Integer.parseInt(next.group(1));
+                            assertTrue(after > offset);
+                            assertEquals(offset + page.codePointCount(0, next.start()), after);
+                            offset = after;
+                            control.posts().beforeTool(8, 3);
+                            var args = JsonNodeFactory.instance.objectNode().put("path", "request.txt")
+                                    .put("offset", offset).putNull("length");
+                            page = request.tools().call("page-" + offset, "read_file", args);
+                            control.posts().next();
+                            control.check();
+                        }
+                        assertEquals(original, complete.append(page).toString());
+                        var links = request.search() ? List.of("https://example.test") : List.<String>of();
+                        return new Result("checked", links, 10, 4);
+                    }
+                    @Override public void close() { }
+                };
+            }
+        };
+        try (var fresh = new StudioChannel(room, id, profile, 70, step, new ResearchRoutes(List.of(reader)))) {
+            var response = fresh.coordinate(UUID.randomUUID(), new Message("Read the full manuscript.", original),
+                    step == 6, step, revision, proofFiles);
+            assertEquals("checked", response.text());
+            assertEquals(proofFiles, response.sources() != null);
+            assertEquals(0, requests.get());
+        }
     }
 
     @Test void switchingBackToTheSameRulesCannotRestoreAnOldDelegation() throws Exception {

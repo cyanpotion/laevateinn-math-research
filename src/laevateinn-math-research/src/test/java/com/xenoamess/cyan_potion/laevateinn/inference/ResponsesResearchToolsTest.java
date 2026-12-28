@@ -354,6 +354,49 @@ class ResponsesResearchToolsTest {
         assertEquals(1, requests.size());
     }
 
+    @Test void aProofGrantCarriesAllRowsPastThePreviewAndEventLimits() throws Exception {
+        String item = "{\"line\":1,\"statement\":\"" + "a".repeat(425) + "\"}";
+        String claims = "{\"claims\":[" + (item + ",").repeat(10_000) + "{\"line\":10001}]}";
+        assertTrue(claims.length() > ResponseBounds.EVENT_CHARS);
+        String encoded = JSON.writeValueAsString(claims);
+        String large = "data: {\"type\":\"response.output_text.delta\",\"delta\":" + encoded + "}\n\n"
+                + completed("resp_full", ANSWER.replace("\"done\"", encoded));
+        replies.add(large);
+        assertEquals("output_too_long", assertThrows(Failure.class, () -> ask(1)).code());
+
+        tools = new ResearchTools(tools.definitions(), (_, _) -> fail("unexpected call"), true);
+        replies.add(large);
+        var result = ask(1);
+        assertEquals(claims.length(), result.text().length());
+        assertTrue(claims.equals(result.text()));
+        assertTrue(previews.isEmpty());
+        assertEquals(2, requests.size());
+    }
+
+    @Test void proofContinuationsCarryTheWholeToolHistoryBeforeReservingTheNextPost() throws Exception {
+        tools = new ResearchTools(tools.definitions(), (_, _) -> "x".repeat(ResponseBounds.REQUEST_BYTES), true);
+        replies.add(completed("resp_call", REASON, CALL));
+        replies.add(completed("resp_final", ANSWER));
+        assertEquals("done", ask(2).text());
+        assertEquals(2, requests.size());
+        requests.remove();
+        var output = requests.remove().body().path("input").get(3);
+        assertEquals("call_1", output.path("call_id").textValue());
+        assertEquals(ResponseBounds.REQUEST_BYTES, output.path("output").textValue().length());
+    }
+
+    @Test void theProofReaderStillRejectsDuplicateKeysAndTrailingJson() {
+        tools = new ResearchTools(tools.definitions(), (_, _) -> fail("unexpected call"), true);
+        String event = completed("resp_invalid", ANSWER);
+        for (String invalid : List.of(event.replace("\"done\"", "\"one\",\"text\":\"two\""),
+                event.replace("\n\n", " null\n\n"))) {
+            replies.add(invalid);
+            var failure = assertThrows(Failure.class, () -> ask(1));
+            assertEquals(Kind.INTERRUPTED, failure.kind());
+            assertEquals(ResponsesClient.ProtocolIssue.MALFORMED_JSON, failure.protocolIssue());
+        }
+    }
+
     @Test void toolErrorsDoNotExposeLocalDetailsOrRetry() throws Exception {
         tools = grant((name, arguments) -> { throw new IOException("private local details"); });
         replies.add(completed("resp_one", CALL));

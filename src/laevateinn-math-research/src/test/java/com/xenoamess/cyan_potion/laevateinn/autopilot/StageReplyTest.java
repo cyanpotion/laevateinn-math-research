@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -98,6 +100,58 @@ final class StageReplyTest {
         reject(VALID.replace("0.1234567890123456789", "1e100000000"));
         reject(VALID.replace("0.1234567890123456789", "9".repeat(129)));
         reject(withData("{\"rows\":[" + "0,".repeat(65_536) + "0]}"));
+    }
+
+    @Test void readsEveryClaimAndDeclarationInAFullManuscriptOrRevision() throws IOException {
+        int count = 10_001;
+        String claims = IntStream.rangeClosed(1, count).mapToObj(i -> """
+                {"line":%d,"statement":"An identity for natural numbers.","target":"claim%d","premises":"无","evidenceLine":%d}
+                """.formatted(i, i, i)).collect(Collectors.joining(",", "[", "]"));
+        assertTrue(claims.length() > 1 << 20);
+        String declarations = declarations(count);
+        String data = "{\"claims\":" + claims + ",\"declarations\":" + declarations + "}";
+        var fourth = StageReply.parse(withData(data), 4, false).data();
+        assertEquals(count, fourth.get("claims").size());
+        assertEquals(count, fourth.get("declarations").size());
+        assertEquals("claim10001", fourth.at("/claims/10000/target").textValue());
+        String revision = withData("{\"proofDraft\":{\"data\":" + data + "}}");
+        for (int step : List.of(5, 6)) {
+            assertEquals(fourth, StageReply.parse(revision, step, false).data().at("/proofDraft/data"));
+            assertThrows(IOException.class, () -> StageReply.parse(revision, step, true));
+        }
+        reject(withData(data));
+        assertThrows(IOException.class, () -> StageReply.parse(withData(data), 3, false));
+    }
+
+    @Test void acceptsProofBatchesAboveTheTokenLimitButStillChecksTheirLastItem() throws IOException {
+        String items = declarations(12_000);
+        String batch = withData("{\"claims\":[],\"proofBatch\":{\"key\":\"batch\",\"start\":1,\"items\":" + items + "}}");
+        assertTrue(batch.length() < 1 << 20);
+        assertEquals(12_000, StageReply.parse(batch, 4, false).data().at("/proofBatch/items").size());
+        String offending = batch.replace("]}}}", ",{\"note\":\"Bearer private-example\"}]}}}");
+        var failure = assertThrows(IOException.class, () -> StageReply.parse(offending, 4, false));
+        assertFalse(failure.toString().contains("private-example"));
+        assertNull(failure.getCause());
+        assertThrows(IOException.class, () -> StageReply.parse(batch + " null", 4, false));
+        reject(batch);
+    }
+
+    @Test void evenOnProofRoundsOnlyTheDesignatedArraysMayGrow() throws IOException {
+        String proof = "p".repeat((1 << 20) + 1);
+        var envelope = withData("{\"declarations\":[{\"proof\":\"" + proof + "\"}]}");
+        assertEquals(proof, StageReply.parse(envelope, 4, false).data().at("/declarations/0/proof").textValue());
+        for (String invalid : List.of(" ".repeat(1 << 20) + VALID,
+                withData("{\"rows\":[" + "0,".repeat(65_536) + "0]}"),
+                withData("{\"nested\":{\"claims\":[\"" + proof + "\"]}}"),
+                withData("{\"claims\":[{\"proof\":\"" + proof + "\",\"proof\":1}]}"))) {
+            assertThrows(IOException.class, () -> StageReply.parse(invalid, 4, false));
+        }
+        assertThrows(IOException.class, () -> StageReply.parse(envelope, 5, false));
+    }
+
+    private static String declarations(int count) {
+        String item = "{\"statement\":\"(n : Nat) : n = n\",\"proof\":\"rfl\"}";
+        return "[" + (item + ",").repeat(count - 1) + item + "]";
     }
 
     @Test void appendsTheActualRoleFormatLiterally() {

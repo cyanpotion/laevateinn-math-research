@@ -393,11 +393,17 @@ public final class ResearchPilot implements AutoCloseable {
         var origin = notebook.origin(id).orElseThrow(() -> new IOException("缺少本篇题卡。"));
         var draft = notebook.draft(id);
         if (draft.isEmpty() && context.edition() > 0) throw new IOException("无法核对现稿。");
-        String frozen = context.run().step() == 4 && draft.isPresent()
+        boolean numbered = context.run().step() == 4 && draft.isPresent();
+        String frozen = numbered
                 ? numberedProofManuscript(draft.get())
                 : draft.map(d -> d.title() + "\n" + d.body()).orElse("");
-        String notes = "当前稿件版本号 " + context.edition() + "\n" + (useSources(stage, context, grant)
-                ? ProofStage.sourceContext(context) : stage.context(context));
+        String notes = "当前稿件版本号 " + context.edition() + "\n";
+        if (numbered) {
+            // Count the same lines as the numbered copy, including blanks and an unterminated final line.
+            notes += "本版正文共 " + draft.get().body().lines().count()
+                    + " 行（含空行）。请核对至末行，每行可能包含多项结论。\n";
+        }
+        notes += useSources(stage, context, grant) ? ProofStage.sourceContext(context) : stage.context(context);
         if (context.run().step() != 5 && context.run().step() != 6) {
             notes += "\n当前可编辑稿件\n" + frozen;
             frozen = "";
@@ -490,7 +496,7 @@ public final class ResearchPilot implements AutoCloseable {
     private static Received receive(Response raw, UUID request, Instant start, boolean search, boolean independent,
                                     Round round, Policies policies) throws IOException {
         Instant end = Instant.now();
-        StageReply reply = StageReply.parse(raw.text());
+        StageReply reply = StageReply.parse(raw.text(), round.step(), independent);
         var meaning = reply.meaning();
         var data = (ObjectNode) reply.data();
         if (round.rules().privateSource()) policies.bindPrivate(data, independent);

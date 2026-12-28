@@ -96,11 +96,34 @@ class ResearchPatchTest {
         }
     }
 
-    @Test void rejectsExcessiveHunksAndBoundsUtf8BytesInBothInputAndResult() {
-        assertThrows(IOException.class, () -> ResearchPatch.path(update("@@\n-a\n+b\n".repeat(129).stripTrailing())));
-        assertThrows(IOException.class, () -> ResearchPatch.path(update("@@\n-a\n+b" + "\n ".repeat(65_536))));
-        assertThrows(IOException.class, () -> ResearchPatch.path(update("@@\n-a\n+" + "界".repeat(3_000_000))));
-        String full = "x".repeat(8 * 1024 * 1024 - 2) + "\n";
-        assertThrows(IOException.class, () -> ResearchPatch.apply(update("@@\n+界\n*** End of File"), full));
+    @Test void aLargeSingleFilePatchCanFixThousandsOfSimilarDeclarations() throws Exception {
+        var source = new StringBuilder();
+        var patch = new StringBuilder(BEGIN + UPDATE);
+        for (int i = 1; i <= 20_000; i++) {
+            String header = "theorem t" + i + " : True := by\n";
+            source.append(header).append("  sorry\n");
+            patch.append("@@\n ").append(header).append("-  sorry\n+  trivial\n");
+        }
+        patch.append(END);
+        String original = source.toString();
+        assertEquals(original.replace("sorry", "trivial"), ResearchPatch.apply(patch.toString(), original));
+        assertThrows(IOException.class, () -> ResearchPatch.apply(patch.toString(),
+                original + "theorem t20000 : True := by\n  sorry\n"));
+    }
+
+    @Test void indexedHunksRetainExactAnchorSpacesAndDetectAmbiguousBlocks() throws Exception {
+        String patch = update("@@ label  \n-a\n+b\n@@\n tail\n-z\n+w");
+        String source = "a\nlabel  \na\ntail\nz\n";
+        assertEquals("a\nlabel  \nb\ntail\nw\n", ResearchPatch.apply(patch, source));
+        assertThrows(IOException.class, () -> ResearchPatch.apply(patch, source.replace("label  ", "label")));
+        assertThrows(IOException.class, () -> ResearchPatch.apply(patch, source + "tail\nz\n"));
+    }
+
+    @Test void acceptsUtf8PatchesAndResultsBeyondTheFormerFileLimit() throws Exception {
+        String added = "界".repeat(3_000_000);
+        String patch = BEGIN + "*** Add File: source.lean\n+" + added + "\n" + END;
+        String text = ResearchPatch.apply(patch, null);
+        assertEquals(added + "\n", text);
+        assertEquals(text + "尾\n", ResearchPatch.apply(update("@@\n+尾\n*** End of File"), text));
     }
 }

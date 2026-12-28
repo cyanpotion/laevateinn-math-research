@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.provider;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 
 import java.io.IOException;
 import java.util.HashSet;
@@ -14,6 +16,7 @@ public final class ResearchTools {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-]+");
     private final List<Definition> definitions;
     private final Handler handler;
+    private final boolean proofInventory;
     private final Set<String> seen = new HashSet<>();
 
     public record Definition(String name, String description, JsonNode inputSchema) {
@@ -34,13 +37,32 @@ public final class ResearchTools {
     }
 
     public ResearchTools(List<Definition> definitions, Handler handler) {
+        this(definitions, handler, false);
+    }
+
+    /** The local coordinator alone decides whether this turn may carry a manuscript-wide proof list. */
+    public ResearchTools(List<Definition> definitions, Handler handler, boolean proofInventory) {
         this.definitions = List.copyOf(definitions);
         this.handler = Objects.requireNonNull(handler);
+        this.proofInventory = proofInventory;
         if (this.definitions.isEmpty() || this.definitions.stream().map(Definition::name).distinct().count()
                 != this.definitions.size()) throw new IllegalArgumentException("Expected distinct research tools");
     }
 
     public List<Definition> definitions() { return definitions; }
+
+    public boolean proofInventory() { return proofInventory; }
+
+    // Leave heap for both wire encodings, streamed fragments, decoded nodes and detached copies.
+    public static final int PROOF_BUFFER = (int) Math.min(Integer.MAX_VALUE - 8L, Runtime.getRuntime().maxMemory() / 32);
+
+    /** The outer frame contains the entire proof envelope as one escaped JSON string. */
+    public static ObjectReader proofReader(ObjectMapper protocol) {
+        var reader = protocol.copy();
+        var factory = reader.getFactory();
+        factory.setStreamReadConstraints(factory.streamReadConstraints().rebuild().maxStringLength(PROOF_BUFFER).build());
+        return reader.reader();
+    }
 
     public String call(String callId, String name, JsonNode arguments) throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();

@@ -69,6 +69,22 @@ final class CodexResearchToolsTest {
         }
     }
 
+    @Test void anApprovedProofInventoryCanExceedTheDefaultJacksonStringLength() throws Exception {
+        int length = Math.min(ResearchTools.PROOF_BUFFER, JSON.getFactory().streamReadConstraints().getMaxStringLength() + 1);
+        String inventory = "a".repeat(length - 1) + "z";
+        var normal = grant((_, _) -> fail("Unexpected execution"));
+        var proof = new ResearchTools(normal.definitions(), (_, _) -> fail("Unexpected execution"), true);
+        // Whitespace asks the synthetic pipe to pass the notification straight through to the real decoder.
+        try (var wire = new SyntheticCodexPipe(); var server = wire.open(root, " " + ANSWER.replace("finished", inventory))) {
+            server.enableResearchTools(proof);
+            start(server);
+            var result = server.awaitCompletion(WAIT, _ -> {});
+            assertTrue(result.successful());
+            assertEquals(length, result.text().length());
+            assertTrue(inventory.equals(result.text()));
+        }
+    }
+
     @Test void decoderPreservesRpcIdsAndRedactsLocalErrorsAndDuplicateCalls() throws Exception {
         var count = new AtomicInteger();
         var tools = grant((name, args) -> {

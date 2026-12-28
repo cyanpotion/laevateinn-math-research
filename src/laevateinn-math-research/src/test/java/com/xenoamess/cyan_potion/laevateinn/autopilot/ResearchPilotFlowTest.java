@@ -595,6 +595,44 @@ final class ResearchPilotFlowTest {
         }
     }
 
+    @Test void proofDispatchPreservesTheLastNumberedLineAndReceivesTheEntireLargeInventory() throws Exception {
+        var data = JsonNodeFactory.instance.objectNode();
+        var claims = data.putArray("claims");
+        var body = new StringBuilder();
+        for (int i = 1; i <= 10_001; i++) {
+            if (i > 1) body.append("\r\n");
+            String statement = i + " is equal to " + i + ".";
+            body.append(statement);
+            claims.addObject().put("line", i).put("statement", statement).put("target", "identity_" + i)
+                    .put("premises", "无").put("evidenceLine", i);
+        }
+        notebook.saveDraft(id, 1, TITLE, body.toString());
+        revision = Stage.revisionOf(notebook, id);
+        notebook.saveRun(id, ResearchRun.start(id, 4).instruct("proof", STEER));
+        String reply = completed(4, false, data.toString());
+        assertTrue(reply.length() > 1 << 20);
+        var channel = new LocalChannel() {
+            @Override String answer(int step, Message message) {
+                assertTrue(message.input().contains("本版正文共 10001 行"));
+                assertTrue(message.input().contains("L10001\\t10001 is equal to 10001."));
+                assertTrue(message.input().contains(STEER));
+                return reply;
+            }
+        };
+        var stage = new SyntheticStage() {
+            @Override public Evidence apply(Context context, Answer main, Answer blind) {
+                assertEquals(data, main.data());
+                return Evidence.awaiting(context, "等待本机核对全清单。");
+            }
+        };
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1, Map.of(4, stage), ignored -> {})) {
+            var result = run(pilot, channel);
+            assertEquals(List.of(4), channel.main);
+            assertEquals(Status.BLOCKED, result.status());
+            assertTrue(result.gaps().contains("等待本机核对全清单。"));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void proofBudgetOnlyConsumesATurnIfARequestWasAlreadyAccepted(boolean accepted) throws Exception {

@@ -108,14 +108,15 @@ class ResearchFilesTest {
         }
     }
 
-    @Test void searchSkipsMalformedUtf8BinaryAndOversizedFilesWithoutLosingLaterHits() throws Exception {
+    @Test void searchSkipsMalformedUtf8AndSparseBinaryFilesWithoutLosingLaterHits() throws Exception {
         Files.write(root.resolve("bad"), new byte[]{'o', 'k', (byte) 0xc3});
         write("binary", "ok\0data");
+        write("late-binary", "ok\n".repeat(10_000) + "\0");
         try (var large = FileChannel.open(root.resolve("large"), CREATE_NEW, WRITE)) {
             large.write(ByteBuffer.wrap("ok".getBytes(UTF_8)), 8 * 1024 * 1024);
         }
         write("last.txt", "ok");
-        assertEquals("last.txt:1: ok\n[truncated]", ResearchFiles.search(root, "ok"));
+        assertEquals("last.txt:1: ok\n", ResearchFiles.search(root, "ok"));
     }
 
     @Test void bothToolsBudgetUtf8BytesIncludingTheTruncationMarker() throws Exception {
@@ -139,10 +140,43 @@ class ResearchFilesTest {
         assertEquals("[truncated]", ResearchFiles.search(root, "needle"));
     }
 
-    @Test void lineBudgetIsSharedAcrossFiles() throws Exception {
+    @Test void aWideDirectoryDoesNotHideLateModules() throws Exception {
+        for (int i = 10_000; i < 11_025; i++) write(Integer.toString(i), "");
+        write("last.lean", "last declaration");
+        assertEquals("last.lean\n", ResearchFiles.list(root, 1025));
+        assertEquals("last.lean:1: last declaration\n", ResearchFiles.search(root, "last declaration"));
+    }
+
+    @Test void searchesTheLastLineAcrossLargeModulesWithoutLoadingTheWholeFile() throws Exception {
         write("a", "\n".repeat(60_000));
         write("b", "\n".repeat(40_000) + "needle");
-        assertEquals("[truncated]", ResearchFiles.search(root, "needle"));
+        String body = ("x".repeat(160) + "\n").repeat(110_000);
+        write("lean/Solution.lean", body + "last needle");
+        assertEquals("b:40001: needle\nlean/Solution.lean:110001: last needle\n", ResearchFiles.search(root, "needle"));
+    }
+
+    @Test void matchesAcrossChunkAndCrLfBoundaries() throws Exception {
+        write("long", "x".repeat(8191) + "\r\n" + "a".repeat(8190) + "before-🙂-after\r\nlast");
+        String expected = "long:2: …" + "a".repeat(80) + "before-🙂-after\n";
+        assertEquals(expected, ResearchFiles.search(root, "before-🙂-after"));
+        assertEquals("long:3: last\n", ResearchFiles.search(root, "last"));
+    }
+
+    @Test void matchingLineOffsetsPageWithoutRepeatingOrOmittingResults() throws Exception {
+        write("hits", "hit\n".repeat(2500));
+        int count = 0;
+        do {
+            String page = ResearchFiles.search(root, "hit", count);
+            assertTrue(page.getBytes(UTF_8).length <= 12 * 1024);
+            for (var row : page.lines().toList()) {
+                if (row.startsWith("hits:")) assertEquals("hits:" + (++count) + ": hit", row);
+            }
+            if (!page.contains("[truncated]")) break;
+            assertTrue(page.endsWith("[next offset=" + count + "]\n[truncated]"));
+        } while (count < 2500);
+        assertEquals(2500, count);
+        assertThrows(IOException.class, () -> ResearchFiles.search(root, "hit", -1));
+        assertThrows(IOException.class, () -> ResearchFiles.list(root, -1));
     }
 
     @Test void bothScansHonorCancellation() throws Exception {

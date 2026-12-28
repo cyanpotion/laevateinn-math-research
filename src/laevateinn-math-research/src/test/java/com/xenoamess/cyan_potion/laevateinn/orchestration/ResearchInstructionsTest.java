@@ -77,6 +77,30 @@ class ResearchInstructionsTest {
     }
 
     @Test
+    void proofAndAuditKeepPlayerDirectionsAheadOfLongMaterialsAndOutOfBlindReview() throws Exception {
+        String direction = "先检查树的边界情形。";
+        String context = "Coordinator only.\n".repeat(10_001);
+        String manuscript = "A singleton tree has no edges.\n".repeat(10_001);
+        for (int step : List.of(4, 6)) {
+            var run = ResearchRun.start("p", step).instruct("check", direction);
+            var paper = new Paper("p", "rev-1", PAPER.title(), PAPER.question(), context, manuscript);
+            var round = assembly.prepare(run, paper);
+            String input = round.coordinator().input();
+            var data = new ObjectMapper().readTree(input);
+            assertEquals(direction, data.path("玩家补充指令").get(0).textValue());
+            assertEquals(step, data.path("玩家补充指令原始步骤号").get(0).intValue());
+            assertEquals(context, data.path("本篇获准资料").textValue());
+            assertEquals(manuscript, data.path("冻结原始材料").textValue());
+            for (String key : List.of(direction, "玩家补充指令原始步骤号", "本步待处理项")) {
+                assertTrue(input.indexOf(key) >= 0 && input.indexOf(key) < input.indexOf("本篇获准资料"));
+                assertTrue(input.indexOf(key) < input.indexOf("冻结原始材料"));
+            }
+            if (step == 6) assertEquals(manuscript, round.independent().orElseThrow().input());
+            else assertTrue(round.independent().isEmpty());
+        }
+    }
+
+    @Test
     void completedDrawRequiresPlayerSelectionAndOpeningCarriesIntoJournalAndOptimization() throws Exception {
         var batch = new Batch("batch", "draw-v1", 10, 0, "仅选题");
         var drawing = ResearchRun.start("batch", 0).instruct("1", "本批备注");

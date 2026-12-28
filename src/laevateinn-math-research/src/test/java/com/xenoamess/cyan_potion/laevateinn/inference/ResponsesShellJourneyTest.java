@@ -84,7 +84,7 @@ class ResponsesShellJourneyTest {
         try (var paper = PaperWorkspace.open(parent, PROMPT, "leanprover/lean4:v4.37.1", () -> true);
              var client = new ResponsesClient(base, HttpClient.Builder.NO_PROXY)) {
             var result = client.respondWithTools("fixture", "chosen", "high", "Use the isolated workspace.",
-                    PROMPT, paper.tools(), 7, monitor, progress, null);
+                    PROMPT, paper.tools(true), 7, monitor, progress, null);
             if (serverFailure != null) throw serverFailure;
             assertEquals("fixed", result.text());
             assertEquals(List.of("fixed"), previews);
@@ -121,7 +121,7 @@ class ResponsesShellJourneyTest {
             assertTrue(tool.path("strict").asBoolean());
             names.add(tool.path("name").textValue());
         }
-        assertEquals(Set.of("read_file", "write_file", "run_shell"), names);
+        assertEquals(Set.of("read_file", "write_file", "run_shell", "list_files", "search_files", "apply_patch"), names);
 
         var input = body.path("input");
         assertEquals(context.size() + (n == 1 ? 0 : 1), input.size());

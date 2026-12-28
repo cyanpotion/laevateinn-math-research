@@ -196,9 +196,20 @@ final class StudioChannel implements ResearchPilot.Channel {
                     help += lock.isEmpty() ? "本篇尚未锁定 Lean 工具链。\n"
                             : "先用 lean --version 核对工具链，再用 lean lean/Solution.lean 试编，按实际错误修正后重试。\n";
                 }
-                var instructions = new Message(message.instructions() + "\n" + help, message.input());
+                // Keep the full approved input in request.txt. Only the initial model message is paged.
+                String input = step == 4 || step == 6 ? PaperWorkspace.preview(message.input()) : message.input();
+                if (!input.equals(message.input())) {
+                    help += """
+                            本轮输入仅展示 request.txt 首段。文件共 %d 个 Unicode 码点，offset 从 0 起。
+                            按每段末尾的 [next offset=N] 提示用 research_tools.read_file 继续读取，
+                            path 填 request.txt，offset 填 N，length 可填 null。拼接时去掉分页提示，保留跨页的行和字段。
+                            先核对玩家补充指令和待处理项，再读至文件末尾，包括稿件末行和随附资料。未读完时填 INCOMPLETE，
+                            在 gaps 说明已核对的位置和剩余范围，不得据局部材料判定全文完成。
+                            """.formatted(message.input().codePointCount(0, message.input().length()));
+                }
+                var instructions = new Message(message.instructions() + "\n" + help, input);
                 sending = true;
-                var response = sendObserved(request, instructions, search, false, step, work.tools());
+                var response = sendObserved(request, instructions, search, false, step, work.tools(step >= 4 && step <= 6));
                 answered = true;
                 if (store == null) return response;
                 var draft = work.draft();

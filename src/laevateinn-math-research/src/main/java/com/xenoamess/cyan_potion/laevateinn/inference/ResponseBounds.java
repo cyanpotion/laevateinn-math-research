@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.inference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -19,26 +20,38 @@ final class ResponseBounds {
     static final int REQUEST_BYTES = 8 << 20;
     static final int EVENT_CHARS = 4 << 20;
     static final int TEXT_CHARS = 1 << 20;
+    final int requestBytes, eventChars, textChars;
+    final boolean proofInventory;
     private final Consumer<String> preview;
     private int available = TEXT_CHARS;
 
-    ResponseBounds(Consumer<String> preview) {
+    ResponseBounds(Consumer<String> preview, boolean proofInventory) {
         this.preview = preview;
+        this.proofInventory = proofInventory;
+        requestBytes = proofInventory ? ResearchTools.PROOF_BUFFER : REQUEST_BYTES;
+        eventChars = proofInventory ? ResearchTools.PROOF_BUFFER : EVENT_CHARS;
+        textChars = proofInventory ? ResearchTools.PROOF_BUFFER : TEXT_CHARS;
     }
 
     // The desktop appends previews across all continuations of a turn. Never clip a single delta.
     void accept(String delta) throws Failure {
-        if (delta.length() > available) throw new Failure(Kind.INCOMPLETE, "output_too_long");
+        if (delta.length() > available) {
+            // Proof inventories are consumed from the validated terminal frame. Stop previewing
+            // when the display fills, without discarding the terminal reply or accepting a fragment.
+            if (!proofInventory) throw new Failure(Kind.INCOMPLETE, "output_too_long");
+            available = 0;
+            return;
+        }
         available -= delta.length();
         if (!delta.isEmpty()) preview.accept(delta);
     }
 
     // Include tool history, document content and JSON escaping in the same allowance.
-    static byte[] encode(JsonNode request) throws IOException {
+    byte[] encode(JsonNode request) throws IOException {
         var body = new ByteArrayOutputStream();
         ResponseTransport.JSON.writeValue(new OutputStream() {
             private void reserve(int count) throws Failure {
-                if (count > REQUEST_BYTES - body.size()) throw new Failure(Kind.INCOMPLETE, "input_too_long");
+                if (count > requestBytes - body.size()) throw new Failure(Kind.INCOMPLETE, "input_too_long");
             }
 
             @Override public void write(int b) throws IOException {
@@ -55,7 +68,7 @@ final class ResponseBounds {
     }
 
     // Reject an overlong unterminated line while decoding, before BufferedReader can retain the full body.
-    static BufferedReader lines(InputStream body) {
+    BufferedReader lines(InputStream body) {
         return new BufferedReader(new FilterReader(new InputStreamReader(body, StandardCharsets.UTF_8.newDecoder())) {
             private int length;
 
@@ -63,7 +76,7 @@ final class ResponseBounds {
                 int read = super.read(buffer, offset, count);
                 for (int i = offset; i < offset + read; i++) {
                     if (buffer[i] == '\n' || buffer[i] == '\r') length = 0;
-                    else if (++length > EVENT_CHARS) throw new Failure(Kind.INCOMPLETE, "output_too_long");
+                    else if (++length > eventChars) throw new Failure(Kind.INCOMPLETE, "output_too_long");
                 }
                 return read;
             }

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -16,15 +17,20 @@ import java.util.regex.Pattern;
 
 /** One untrusted proposal from either role. Only local stage checks can issue receipts. */
 public record StageReply(StepReport.Meaning meaning, String summary, String quote, List<String> gaps, JsonNode data) {
-    private static final int MAX_REPLY = 1 << 20;
+    private static final int MAX_REPLY = 1 << 20, MAX_TOKENS = 65_536;
     private static final int MAX_SUMMARY = 4096, MAX_QUOTE = 1024, MAX_GAPS = 48, MAX_GAP = 512;
-    private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
-            .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(32).maxTokenCount(65_536)
-                    .maxNameLength(256).maxNumberLength(128).maxStringLength(MAX_REPLY).build())
-            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-            .disable(StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION).build())
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-            .build();
+    private static final JsonMapper JSON = mapper(false), PROOF = mapper(true);
+
+    private static JsonMapper mapper(boolean proof) {
+        var constraints = StreamReadConstraints.builder().maxNestingDepth(32).maxNameLength(256).maxNumberLength(128);
+        if (proof) constraints.maxStringLength(Integer.MAX_VALUE);
+        else constraints.maxTokenCount(MAX_TOKENS).maxStringLength(MAX_REPLY);
+        return JsonMapper.builder(JsonFactory.builder().streamReadConstraints(constraints.build())
+                .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                .disable(StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION).build())
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .build();
+    }
 
     private static final String CREDENTIAL = "(?:(?:access|refresh|id|auth|session|bearer)[ _-]?)?token"
             + "|api[ _-]?key|authorization|cookie|password|passwd|(?:client[ _-]?)?secret|private[ _-]?key"
@@ -47,12 +53,22 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
 
     /** Parse exactly one envelope. Do not recover a fragment from a stream or combine answers from different roles. */
     public static StageReply parse(String reply) throws IOException {
-        if (reply == null || reply.length() > MAX_REPLY || reply.isBlank()) {
+        return parse(reply, 0, false);
+    }
+
+    /** Only the local dispatch can authorize a proof inventory or a revision with an attached draft. */
+    public static StageReply parse(String reply, int step, boolean independent) throws IOException {
+        boolean proof = !independent && (step == 4 || step == 5 || step == 6);
+        if (reply == null || !proof && reply.length() > MAX_REPLY || reply.isBlank()) {
             throw new IOException("研究回复为空或超过长度上限。");
         }
         JsonNode root;
         try {
-            root = JSON.readTree(unfence(reply));
+            String body = unfence(reply);
+            if (proof && reply.length() > MAX_TOKENS) {
+                checkEnvelope(body, reply.length(), step);
+                root = PROOF.readTree(body);
+            } else root = JSON.readTree(body);
         } catch (IOException | RuntimeException invalid) {
             // Parser diagnostics can contain the manuscript and credential values.
             throw new IOException("请返回单个完整的研究 JSON 对象，避免重复字段、额外文字或过深嵌套。");
@@ -77,6 +93,32 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
         var gaps = new ArrayList<String>();
         for (var item : root.path("gaps")) gaps.add(text(item, MAX_GAP));
         return new StageReply(meaning, summary, quote, gaps, root.path("data"));
+    }
+
+    // Count a proof list as an empty array. Keep the original bounds everywhere else, including
+    // the manuscript, outer whitespace and fences. The full tree still undergoes every safety check.
+    private static void checkEnvelope(String body, int length, int step) throws IOException {
+        int tokens = 0;
+        long chars = length;
+        try (var parser = PROOF.createParser(body)) {
+            while (parser.nextToken() != null) {
+                if (parser.currentToken() == JsonToken.START_ARRAY
+                        && proofList(step, parser.getParsingContext().pathAsPointer().toString())) {
+                    long start = parser.currentTokenLocation().getCharOffset();
+                    parser.skipChildren();
+                    chars -= parser.currentLocation().getCharOffset() - start - 2;
+                    tokens++;
+                }
+                if (++tokens > MAX_TOKENS) throw new IOException();
+            }
+        }
+        if (chars > MAX_REPLY) throw new IOException();
+    }
+
+    private static boolean proofList(int step, String path) {
+        return step == 4
+                ? path.equals("/data/claims") || path.equals("/data/declarations") || path.equals("/data/proofBatch/items")
+                : path.equals("/data/proofDraft/data/claims") || path.equals("/data/proofDraft/data/declarations");
     }
 
     private static String unfence(String reply) throws IOException {

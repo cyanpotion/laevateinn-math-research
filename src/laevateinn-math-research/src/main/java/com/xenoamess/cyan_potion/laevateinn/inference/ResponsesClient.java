@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.inference;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
@@ -381,12 +382,12 @@ public final class ResponsesClient implements AutoCloseable {
             throw new IllegalArgumentException("Model, reasoning effort and prompt are required");
         }
         Map<String, String> approved = Map.copyOf(documents);
-        var stream = new ResponseTransport.Stream(delta, progress);
+        var stream = new ResponseTransport.Stream(delta, progress, grant != null && grant.proofInventory());
         ObjectNode request = ResponseTransport.JSON.createObjectNode()
                 .put("model", slug).put("stream", true).put("store", false).put("instructions", instructions);
         request.putObject("reasoning").put("effort", effort);
         ArrayNode input = request.putArray("input");
-        ChatTurns.append(input, history, prompt, instructions.length());
+        ChatTurns.append(input, history, prompt, instructions.length(), stream.bounds.requestBytes);
         boolean collectSources = search == Search.SOURCED || search == Search.CHAT;
         if (grant != null) {
             // The server stores no conversation. Replay its encrypted reasoning with the call.
@@ -462,7 +463,7 @@ public final class ResponsesClient implements AutoCloseable {
                     case "function_call" -> {
                         if (grant != null) {
                             if (toolCall != null) throw new Failure(Kind.TOOL, "parallel_calls");
-                            toolCall = validateTool(item, grant, calls);
+                            toolCall = validateTool(item, grant, calls, stream.reader);
                             continue;
                         }
                         Read read = validateRead(item, approved.keySet(), calls);
@@ -495,7 +496,7 @@ public final class ResponsesClient implements AutoCloseable {
                                 collectPages(sources, part.path("annotations"), "url_citation");
                             }
                             String value = part.path("text").textValue();
-                            if (value.length() > ResponseBounds.TEXT_CHARS - text.length()) {
+                            if (value.length() > stream.bounds.textChars - text.length()) {
                                 throw new Failure(Kind.INCOMPLETE, "output_too_long");
                             }
                             text.append(value);
@@ -672,7 +673,8 @@ public final class ResponsesClient implements AutoCloseable {
         @Override public String toString() { return "Research tool call"; }
     }
 
-    private static ToolCall validateTool(JsonNode item, ResearchTools grant, Set<String> calls) throws Failure {
+    private static ToolCall validateTool(JsonNode item, ResearchTools grant, Set<String> calls, ObjectReader reader)
+            throws Failure {
         String callId = item.path("call_id").textValue();
         String name = item.path("name").textValue();
         if (!"completed".equals(item.path("status").textValue()) || ResponseTransport.invalidItem(item)
@@ -683,7 +685,7 @@ public final class ResponsesClient implements AutoCloseable {
             throw new Failure(Kind.TOOL, "invalid_call");
         }
         try {
-            JsonNode arguments = ResponseTransport.JSON.readTree(item.path("arguments").textValue());
+            JsonNode arguments = reader.readTree(item.path("arguments").textValue());
             if (arguments.isObject()) return new ToolCall(callId, name, arguments);
         } catch (IOException invalid) {
             // Parser diagnostics can include private arguments.
