@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.formalization;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft.Declaration;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -24,21 +25,24 @@ class NativeReceiptAuditTest {
     @TempDir Path root;
 
     private LocalProofVerifier.Outcome check(Path tools, boolean valid) throws Exception {
-        LeanToolchains.lock(root, System.getProperty("laevateinn.test.nativeVersion", "4.37.1"));
         var statement = ": (2 : Nat) + 2 = " + (valid ? 4 : 5);
-        var rows = JSON.createArrayNode();
-        rows.addObject().put("target", "Trial.sum").put("statement", statement).put("proof", "rfl");
-        for (var file : ProofDraft.assemble(List.of("Trial.sum"), rows).files().entrySet()) {
+        return check(tools, "Test arithmetic.", new Declaration("Trial.sum", statement, "rfl"));
+    }
+
+    private LocalProofVerifier.Outcome check(Path tools, String sentence, Declaration item) throws Exception {
+        LeanToolchains.lock(root, System.getProperty("laevateinn.test.nativeVersion", "4.37.1"));
+        var draft = ProofDraft.assemble(List.of(item.target()), JSON.valueToTree(List.of(item)));
+        for (var file : draft.files().entrySet()) {
             Files.write(root.resolve(file.getKey()), file.getValue());
         }
-        var text = "Test arithmetic.".getBytes(UTF_8);
-        var claims = "{\"claims\":[{\"id\":\"A\",\"target\":\"Trial.sum\"}]}".getBytes(UTF_8);
+        var text = sentence.getBytes(UTF_8);
+        var claims = JSON.writeValueAsBytes(Map.of("claims", List.of(Map.of("id", "A", "target", item.target()))));
         Files.write(Files.createDirectories(root.resolve("manuscript")).resolve("main.tex"), text);
         Files.write(Files.createDirectories(root.resolve("research")).resolve("claims.json"), claims);
-        String header = "theorem Trial.sum " + statement;
+        String header = "theorem " + item.target() + " " + item.statement();
         var inventory = new Formalization.Inventory("edition", "session", sha256(claims),
                 Map.of("main.tex", sha256(text)), true, List.of(),
-                List.of(new Formalization.Claim("A", "Trial.sum", sha256(header.getBytes(UTF_8)), true)));
+                List.of(new Formalization.Claim("A", item.target(), sha256(header.getBytes(UTF_8)), true)));
         String previous = System.setProperty(NativeProofReplay.ROOT, tools.toString());
         try {
             return LocalProofVerifier.verify(root, inventory);
@@ -52,7 +56,8 @@ class NativeReceiptAuditTest {
         var log = JSON.readTree(outcome.replayBytes()).path("nativeAudit");
         assertEquals(1, log.path("reviewedDeclarations").asInt());
         assertTrue(log.path("commands").isArray());
-        assertFalse(log.toString().contains("Trial.sum") || log.toString().contains("PRIVATE"));
+        String target = JSON.readTree(outcome.inventoryBytes()).at("/claims/0/target").textValue();
+        assertFalse(log.toString().contains(target) || log.toString().contains("PRIVATE"));
         return log;
     }
 
@@ -107,7 +112,11 @@ class NativeReceiptAuditTest {
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     void unsuccessfulAuditRetainsOnlyAttemptedCommandsAndNoProofVerdict() throws Exception {
-        var attempt = check(Path.of(System.getProperty("laevateinn.test.nativeLean")), false);
+        assertAuditRejected(check(Path.of(System.getProperty("laevateinn.test.nativeLean")), false));
+    }
+
+    private static void assertAuditRejected(LocalProofVerifier.Outcome attempt) throws Exception {
+        assertTrue(attempt.result().inventoryVerified());
         assertFalse(attempt.result().passed());
         var log = audit(attempt);
         var steps = log.get("commands");
@@ -117,5 +126,31 @@ class NativeReceiptAuditTest {
         assertTrue(attempt.result().report().contains("最后一条退出码"));
         assertTrue(log.get("failure").asText().contains("（audit）"));
         assertTrue(JSON.readValue(attempt.replayBytes(), Formalization.Replay.class).runs().isEmpty());
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    void explicitAppendFailsTheCountRewriteButSimplificationPassesBothChecks() throws Exception {
+        var tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
+        String text = "A list split around a missing entry has a nonzero count of missing entries.";
+        String statement = "(w u v : List (Option Bool)) (h : w = List.append u (List.cons Option.none v))"
+                + " : ¬ List.count Option.none w = 0";
+        // In Lean 4.37.1 the rewrite pattern uses ++ and misses the explicit List.append.
+        var failed = check(tools, text, new Declaration("Path.noMark", statement, "rw [h, List.count_append]\nsimp"));
+        assertAuditRejected(failed);
+
+        var fixed = check(tools, text, new Declaration("Path.noMark", statement, "simp [h]"));
+        assertArrayEquals(failed.inventoryBytes(), fixed.inventoryBytes());
+        assertTrue(fixed.result().passed(), fixed.result()::report);
+        assertEquals(9, audit(fixed).get("commands").size());
+        var replay = JSON.readValue(fixed.replayBytes(), Formalization.Replay.class);
+        assertEquals(List.of(Formalization.Tool.LEAN, Formalization.Tool.COMPARATOR),
+                replay.runs().stream().map(Formalization.Run::tool).toList());
+        for (var run : replay.runs()) {
+            assertEquals("Path.noMark", run.targets().getFirst().target());
+            assertEquals(List.of("propext"), run.targets().getFirst().axioms());
+        }
+        var report = Formalization.verify(root, "edition", "session", fixed.inventoryBytes(), fixed.replayBytes());
+        assertTrue(report.passed(), report::report);
+        assertTrue(report.both().contains("A"));
     }
 }
