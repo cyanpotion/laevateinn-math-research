@@ -34,7 +34,7 @@ final class StudioChatStore implements AutoCloseable {
             }
             expected = fingerprint(existing.get());
             return entries;
-        } catch (IOException | RuntimeException invalid) {
+        } catch (IOException | RuntimeException | OutOfMemoryError invalid) {
             notice = "历史读取失败，未覆盖本机记录";
             readOnly = true;
             return List.of();
@@ -49,10 +49,33 @@ final class StudioChatStore implements AutoCloseable {
         if (writing) return;
         writing = true;
         notice = "正在保存本机对话";
-        Thread.ofVirtual().name("chat-archive").start(this::flush);
+        try {
+            Thread.ofVirtual().name("chat-archive").start(this::flush);
+        } catch (RuntimeException | OutOfMemoryError unavailable) {
+            stopWriter("无法启动对话保存，请检查系统资源");
+        }
+    }
+
+    private synchronized void stopWriter(String result) {
+        pending = null;
+        notice = result;
+        writing = false;
+        notifyAll();
     }
 
     private void flush() {
+        try {
+            writeSnapshots();
+        } catch (OutOfMemoryError exhausted) {
+            stopWriter("内存不足，本机对话未保存");
+        } catch (Error fatal) {
+            // close() must still be able to finish if the background writer dies.
+            stopWriter("本机对话保存中断");
+            throw fatal;
+        }
+    }
+
+    private void writeSnapshots() {
         boolean changed = false;
         while (true) {
             List<Entry> snapshot;
@@ -80,11 +103,8 @@ final class StudioChatStore implements AutoCloseable {
             }
             synchronized (this) {
                 if (!changed && pending != null) continue;
-                pending = null;
                 readOnly = changed;
-                notice = result;
-                writing = false;
-                notifyAll();
+                stopWriter(result);
                 return;
             }
         }

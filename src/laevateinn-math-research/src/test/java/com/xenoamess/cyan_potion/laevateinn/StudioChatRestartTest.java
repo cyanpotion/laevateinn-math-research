@@ -126,6 +126,19 @@ final class StudioChatRestartTest {
         assertTrue(StudioChatArchive.decode(ProfileFiles.readChats(profile()).orElseThrow()).isEmpty());
     }
 
+    @Test void failedAllocationInBackgroundWriterCannotHangProfileClose() throws Exception {
+        var store = new StudioChatStore(profile());
+        assertTrue(store.load().isEmpty());
+        store.save(new java.util.AbstractList<>() {
+            @Override public StudioChatArchive.Entry get(int index) { throw new OutOfMemoryError(); }
+            @Override public int size() { return 1; }
+        });
+        var closing = Thread.ofVirtual().start(store::close);
+        assertTrue(closing.join(java.time.Duration.ofSeconds(5)));
+        assertTrue(store.notice().contains("内存不足"));
+        assertTrue(ProfileFiles.readChats(profile()).isEmpty());
+    }
+
     @Test void damageLeavesOriginalBytesUntouched() throws Exception {
         byte[] bad = {1, 2, 3};
         ProfileFiles.updateChats(profile(), ignored -> bad);
