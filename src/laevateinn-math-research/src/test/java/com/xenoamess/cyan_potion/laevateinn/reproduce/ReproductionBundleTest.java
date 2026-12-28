@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Approva
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Material;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
@@ -105,6 +106,25 @@ class ReproductionBundleTest {
         Files.writeString(target, "mine");
         assertThrows(IOException.class, () -> preview.export(target, approve(preview)));
         assertEquals("mine", Files.readString(target));
+    }
+
+    @Test
+    void interruptedSourceOnlyExportLeavesNoArchiveAndCanRetryAtTheSamePath(@TempDir Path output) throws IOException {
+        Path target = output.resolve("retry.zip");
+        var source = ReproductionBundle.preview(store, "a", 2, Set.of(Material.SOURCE));
+        var consent = approve(source);
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(InterruptedIOException.class, () -> source.export(target, consent));
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+        try (var files = Files.list(output)) {
+            assertTrue(files.findAny().isEmpty());
+        }
+        var reopened = ReproductionBundle.preview(store, "a", 2, Set.of(Material.SOURCE));
+        assertEquals(source.receipt(), reopened.export(target, approve(reopened)));
+        assertEquals(source.receipt(), ReproductionBundle.verify(target, source.receipt().archiveSha256()));
     }
 
     @Test

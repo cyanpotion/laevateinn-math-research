@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.reproduce;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -170,6 +171,7 @@ public final class ReproductionBundle {
                 || !receipt().archiveSha256().equals(approval.archiveSha256())) {
             throw new IOException("尚未授权导出本次核对的完整内容");
         }
+        checkCancelled();
         Path file = destination.toAbsolutePath();
         Path parent = file.getParent();
         if (parent == null || parent.startsWith(collection)) {
@@ -188,11 +190,16 @@ public final class ReproductionBundle {
                 snapshot.write(output);
             }
             Receipt checked = verify(temp, receipt().archiveSha256());
+            checkCancelled();
             Files.move(temp, file);
             return checked;
         } finally {
             Files.deleteIfExists(temp);
         }
+    }
+
+    private static void checkCancelled() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("已取消导出原稿快照。");
     }
 
     /**
