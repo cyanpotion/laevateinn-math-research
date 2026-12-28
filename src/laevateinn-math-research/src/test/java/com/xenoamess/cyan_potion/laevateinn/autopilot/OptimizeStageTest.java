@@ -105,6 +105,7 @@ class OptimizeStageTest {
         assertTrue(prompt.contains("数量本身不列为缺口"));
         assertTrue(prompt.contains("只有 target 或 exhausted 有充分证据且本步确无缺口"));
         assertTrue(prompt.contains("无可靠估计本身不阻止主线收束"));
+        assertTrue(prompt.contains("未改稿且 previous 为 null 时，before 和 after 逐字摘录同一段现有论证"));
 
         var summary = "主线已讲透，录用估计未知，目标未达标。";
         var receipts = List.of(Check.REVISIONS, Check.BUILD, Check.EXHAUSTED).stream()
@@ -211,18 +212,19 @@ class OptimizeStageTest {
         assertEquals(35, old.comparison().estimate().low());
     }
 
-    private Stage.Context start() throws IOException {
+    private Stage.Context start() throws IOException, InterruptedException {
         return start(JournalStageTest.sample());
     }
 
-    private Stage.Context start(ObjectNode selection) throws IOException {
-        return start(selection, BODY);
+    private Stage.Context start(ObjectNode selection) throws IOException, InterruptedException {
+        return start(selection, BODY, false);
     }
 
-    private Stage.Context start(ObjectNode selection, String body) throws IOException {
+    private Stage.Context start(ObjectNode selection, String body, boolean compiled) throws IOException, InterruptedException {
         var book = new Notebook(HOME, profile, profile.resolve("collection"));
         var id = book.start(book.topics().add(TITLE, "Is a path unique?").id(), "stable").id();
-        book.saveDraft(id, TITLE, body);
+        if (compiled) book.saveArticle(id, 0, TITLE, body);
+        else book.saveDraft(id, TITLE, body);
         String revision = Stage.revisionOf(book, id);
         var run = book.run(id).orElseThrow().dispatch(revision, "opening");
         var opening = StepReport.required(1).stream().map(c -> new StepReport.Receipt(c, revision, "fixture", "opening")).toList();
@@ -266,6 +268,120 @@ class OptimizeStageTest {
         return stage.apply(context, new Stage.Answer(data, "coordinator", false), null);
     }
 
+    private ObjectNode review(Stage.Context context) throws IOException {
+        var data = bound(context).put("body", LINKED.replace(BEFORE, AFTER)).put("before", AFTER)
+                .put("impact", "原论证已经覆盖共享路径的情况").put("assessment", "核对同刊短文后维持本稿估计");
+        var choice = JournalStage.firstChoice(context);
+        if (choice.low() < 0) {
+            exhausted(data.putNull("estimate")).put("assessment", "同刊短文不足以可靠估计本稿的录用概率");
+            ((ObjectNode) data.path("closure")).put("risks", "录用概率未知，编辑可能认为贡献过窄");
+        } else {
+            data.putObject("estimate").put("low", choice.low()).put("high", choice.high())
+                    .put("basis", choice.basis()).put("uncertainty", choice.uncertainty());
+            if (choice.low() < context.targetPercent()) exhausted(data);
+        }
+        return data;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"35-44", "21-39", "无法估计"})
+    void firstReviewCanCloseOnTheVerifiedCurrentEditionWithoutInventingAnEdit(String range) throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var survey = JournalStageTest.sample();
+        ((ObjectNode) survey.at("/routes/0")).put("本稿录用区间", range);
+        var context = start(survey, LINKED.replace(BEFORE, AFTER), true);
+        var book = context.notebook();
+        assertTrue(book.articleBuildVerified(context.id(), 1));
+        var data = review(context);
+        var evidence = stage.apply(context, new Stage.Answer(data, "review", true), null);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        assertEquals(context.revision(), evidence.revision());
+        assertEquals(1, book.store().open(context.id()).versions().size());
+        var ending = range.equals("35-44") ? Check.TARGET : Check.EXHAUSTED;
+        assertEquals(List.of(Check.REVISIONS, Check.BUILD, ending),
+                evidence.receipts().stream().map(StepReport.Receipt::check).toList());
+        assertEquals("editions/v001/build.json", evidence.receipts().get(1).location());
+        var report = JSON.readTree(book.store().readEvidence(context.id(), evidence.receipts().getFirst().location()).orElseThrow());
+        assertEquals(context.revision(), report.path("fromRevision").asText());
+        assertEquals(context.revision(), report.path("revision").asText());
+        assertEquals(AFTER, report.at("/comparison/before").asText());
+        assertEquals(AFTER, report.at("/comparison/after").asText());
+        assertEquals(data.path("estimate"), report.path("priorEstimate"));
+        assertEquals(data.path("estimate"), report.at("/comparison/estimate"));
+        var saved = book.saveRun(context.id(), finish(context, evidence));
+        assertEquals(4, saved.step());
+        assertTrue(OptimizeStage.searchReport(book, context.id(), saved.history().getLast()).orElseThrow().contains("同版复核"));
+    }
+
+    @Test void firstReviewStillRequiresAnArchivedBuild() throws Exception {
+        var context = start(JournalStageTest.sample(), LINKED.replace(BEFORE, AFTER), false);
+        var evidence = stage.apply(context, new Stage.Answer(review(context), "review", true), null);
+        assertTrue(evidence.receipts().isEmpty());
+        assertTrue(evidence.gaps().getFirst().contains("编译记录"));
+    }
+
+    @Test void aFirstReviewCannotInventAnImprovementOrLeaveWorkOpen() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var context = start(JournalStageTest.sample(), LINKED.replace(BEFORE, AFTER), true);
+        var data = review(context);
+        var target = data.deepCopy().put("stop", "target").putNull("closure");
+        var inflated = target.deepCopy();
+        ((ObjectNode) inflated.path("estimate")).put("low", 35);
+        var changedBasis = data.deepCopy();
+        ((ObjectNode) changedBasis.path("estimate")).put("basis", "另行改写核查依据");
+        var incomplete = data.deepCopy();
+        ((ObjectNode) incomplete.path("closure")).remove("risks");
+        for (var invalid : List.of(target, inflated, changedBasis, incomplete,
+                data.deepCopy().put("before", CLAIM), data.deepCopy().put("support", BEFORE),
+                data.deepCopy().put("weakness", "本稿证明仍需修补共享路径情形"),
+                data.deepCopy().put("impact", "原稿仍有证明缺口。"),
+                data.deepCopy().put("stop", "continue").putNull("closure"))) {
+            var blocked = stage.apply(context, new Stage.Answer(invalid, "review", true), null);
+            assertTrue(blocked.receipts().isEmpty());
+            assertFalse(blocked.gaps().isEmpty());
+        }
+        assertTrue(apply(context, data).receipts().isEmpty());
+        var pending = new Stage.Answer(data, "review", true, Instant.now(), Instant.now(), false, StepReport.Meaning.INCOMPLETE);
+        assertTrue(stage.apply(context, pending, null).receipts().isEmpty());
+        assertEquals(1, context.notebook().store().open(context.id()).versions().size());
+    }
+
+    @Test void retryAfterAnUnresolvedReviewDoesNotTreatItAsAnActualEdit() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var survey = JournalStageTest.sample();
+        ((ObjectNode) survey.at("/routes/0")).put("本稿录用区间", "35-44");
+        var context = start(survey, LINKED.replace(BEFORE, AFTER), true);
+        var evidence = stage.apply(context, new Stage.Answer(review(context), "review", true), null);
+        assertTrue(evidence.gaps().isEmpty());
+        var retry = finish(context, evidence, "核查尚未完成。");
+        assertEquals(3, retry.step());
+        var book = context.notebook();
+        var next = book.saveRun(context.id(), retry.dispatch(context.revision(), context.run().pending().rulesVersion()));
+        var again = new Stage.Context(book, HOME, profile, next, 1, 35, context.revision());
+        assertTrue(stage.context(again).contains("\"previous\":null"));
+        var done = stage.apply(again, new Stage.Answer(review(again), "retry", true), null);
+        assertEquals(4, finish(again, done).step());
+        assertEquals(1, book.store().open(context.id()).versions().size());
+    }
+
+    @Test void anOlderSelectionCannotCertifyTheCurrentUnchangedDraft() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var survey = JournalStageTest.sample();
+        ((ObjectNode) survey.at("/routes/0")).put("本稿录用区间", "35-44");
+        var context = start(survey, LINKED, false);
+        var book = context.notebook();
+        book.saveArticle(context.id(), 1, TITLE, LINKED.replace(BEFORE, AFTER));
+        var revision = Stage.revisionOf(book, context.id());
+        var retry = context.run().finish(context.run().pending().id(), revision, StepReport.unverified(revision, "请复核新稿"));
+        var next = book.saveRun(context.id(), retry.dispatch(revision, context.run().pending().rulesVersion()));
+        var current = new Stage.Context(book, HOME, profile, next, 2, 35, revision);
+        assertEquals(context.revision(), JournalStage.firstChoice(current).revision());
+        var data = review(current);
+        assertEquals(35, data.at("/estimate/low").intValue());
+        assertTrue(stage.apply(current, new Stage.Answer(data, "review", true), null).receipts().isEmpty());
+        assertEquals(2, book.store().open(context.id()).versions().size());
+    }
+
     @Test void explicitSkipAllowsOnlyMainlineClosureWithoutAnotherVerifiedSelection() throws Exception {
         var book = new Notebook(HOME, profile, profile.resolve("collection"));
         var id = book.start(book.topics().add(TITLE, "Is a path unique?").id(), "stable").id();
@@ -291,7 +407,7 @@ class OptimizeStageTest {
     }
 
     @Test void detachedCitationCannotBeSavedAsAnOptimizedEdition() throws Exception {
-        var context = start(JournalStageTest.sample(), LINKED);
+        var context = start(JournalStageTest.sample(), LINKED, false);
         var data = bound(context);
         for (String suffix : List.of(". [1]", ".\n[1]")) {
             var detached = LINKED.replace(BEFORE, AFTER).replace(" as in [1].", suffix);

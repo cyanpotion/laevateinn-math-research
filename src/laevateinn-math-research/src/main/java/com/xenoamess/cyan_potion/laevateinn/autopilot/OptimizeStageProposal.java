@@ -87,6 +87,18 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
         return new OptimizeStageProposal(new Notebook.Draft(title, body), comparison);
     }
 
+    // The caller has matched the whole article. read() already verified the after quote against it.
+    void verifyReview(Estimate currentEstimate, int target) throws IOException {
+        require(comparison.before().equals(comparison.after()), "未改稿时请在前后两处引用同一段现有论证。");
+        require(Objects.equals(currentEstimate, comparison.estimate()), "未改稿时只能沿用本版首投估计及其依据和不确定性。");
+        require(ending(target) != null, "本版尚无同刊达标或主线收束的充分依据，请继续优化。");
+        // With no edit the original weakness still applies, including clauses about the original text.
+        for (var note : List.of(comparison.weakness(), comparison.impact(), comparison.assessment())) {
+            require(!ACTIONABLE.matcher(normalized(note)).find(), "本稿仍有可执行的实质改进，请先修订论证。");
+        }
+        ReferenceStageInventory.checkStructure(draft.body());
+    }
+
     // Retrying the evaluation of a real, already archived change is allowed. Such a retry cannot
     // increase the estimated odds without a new manuscript or erase a known source of uncertainty.
     void verifyChange(Notebook.Draft original, Comparison replay) throws IOException {
