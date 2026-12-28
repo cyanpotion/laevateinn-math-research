@@ -124,9 +124,10 @@ final class ProofProgressJourneyTest {
         };
         var stages = Map.<Integer, Stage>of(4, new ProofStage(), 5, new ReviewStage());
         ResearchRun stopped;
+        var eventsShown = new java.util.concurrent.ConcurrentLinkedQueue<ResearchPilot.Progress>();
         String previous = System.setProperty(ROOT, System.getProperty("laevateinn.test.nativeLean"));
         try (var peer = new ResponsesJourney(home, profile, id, AuditJourneyTest.ORIGIN, sources, AuditJourneyTest.PREPRINT);
-             var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> {})) {
+             var pilot = new ResearchPilot(book, home, profile, 1, stages, eventsShown::add)) {
             stopped = pilot.start(ready, 35, revision, peer.channel(model)).toCompletableFuture().get(300, TimeUnit.SECONDS);
             peer.verifyRequests();
         } finally {
@@ -134,6 +135,11 @@ final class ProofProgressJourneyTest {
             else System.setProperty(ROOT, previous);
         }
         assertEquals(5, stopped.step(), stopped.gaps()::toString);
+        var tools = eventsShown.stream().filter(ResearchPilot.Progress::tool).toList();
+        assertTrue(tools.stream().allMatch(e -> e.step() == 4 && e.id().equals(id)));
+        assertTrue(tools.stream().anyMatch(e -> e.attempt() == 1 && e.activity().contains("清单草稿 2 项")));
+        assertTrue(tools.stream().anyMatch(e -> e.attempt() == 2 && e.activity().contains("Lean 试编中")));
+        assertFalse(eventsShown.stream().toList().getLast().tool());
         assertEquals(ResearchRun.Status.LIMIT, stopped.status(), stopped.gaps()::toString);
         assertTrue(stopped.skipped().isEmpty());
         assertEquals(3, calls.size());

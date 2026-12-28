@@ -49,6 +49,18 @@ public final class PaperWorkspace implements AutoCloseable {
     private boolean prepared;
     private boolean missingLean;
     private Page next;
+    private ProofActivity activity;
+
+    public void onProofActivity(java.util.function.Consumer<String> display) {
+        activity = new ProofActivity(display);
+    }
+
+    private void edited(Path target, String text) {
+        if (activity == null) return;
+        for (String name : List.of(CHALLENGE, SOLUTION, CLAIMS)) {
+            if (target.equals(root.resolve(name))) activity.edited(name, text);
+        }
+    }
 
     // A byte position only. Never leave a file handle open between tools or across a shell command.
     private record Page(Path path, RecoveryFiles.Entry entry, long offset, long position) {}
@@ -218,6 +230,7 @@ public final class PaperWorkspace implements AutoCloseable {
     // Do not race a sandbox child, even if the provider issues parallel calls.
     private synchronized String invoke(String name, JsonNode args) throws IOException, InterruptedException {
         check();
+        if (activity != null) activity.begin(name);
         boolean trial = name.equals(PATCH_AND_CHECK);
         boolean patched = false;
         String result;
@@ -238,6 +251,7 @@ public final class PaperWorkspace implements AutoCloseable {
                 patched = true;
                 check();
                 if (Thread.interrupted()) throw new InterruptedException();
+                if (activity != null) activity.trial();
                 result = command("lean lean/Solution.lean");
             }
         } catch (IOException | InvalidPathException denied) {
@@ -248,6 +262,7 @@ public final class PaperWorkspace implements AutoCloseable {
         }
         String response = shareable(result) ? result : WITHHELD;
         check();
+        if (activity != null) activity.returned();
         return patched ? "patched\n" + response : response;
     }
 
@@ -430,6 +445,7 @@ public final class PaperWorkspace implements AutoCloseable {
             edits.add(new Edit(target, original, text));
         }
         applyEdits(edits);
+        for (var edit : edits) edited(edit.target(), edit.text());
         return "patched";
     }
 
@@ -543,6 +559,7 @@ public final class PaperWorkspace implements AutoCloseable {
         String failure = proposalError(target, content);
         if (failure != null) return failure;
         write(target, content);
+        edited(target, content);
         return success;
     }
 

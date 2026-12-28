@@ -209,7 +209,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     if (source != notebook) return;
                     automationStatus.put(event.id(), "第 " + event.step() + " 步 · 第 " + event.group()
                             + " 组 · 第 " + event.attempt() + " 轮 · " + event.activity());
-                    refreshAutomatic(event.id(), false);
+                    if (event.tool()) {
+                        // Tool callbacks can arrive in bursts. Never reload Git or the manuscript per edit.
+                        if (paper != null && paper.id().equals(event.id())
+                                && (screen == Screen.DESK || screen == Screen.RESEARCH)) message = automationLine();
+                        revision++;
+                    } else refreshAutomatic(event.id(), false);
                 }));
     }
 

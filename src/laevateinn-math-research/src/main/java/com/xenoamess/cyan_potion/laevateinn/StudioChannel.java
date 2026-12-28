@@ -371,7 +371,13 @@ final class StudioChannel implements ResearchPilot.Channel {
     @Override public ResearchPilot.Response coordinate(UUID request, Message message, boolean search,
                                                        int step, String revision, boolean proofFiles)
             throws IOException, InterruptedException {
-        return coordinateInWorkspace(request, message, WebSearch.forRequirement(search), step, revision, proofFiles, null);
+        return coordinateInWorkspace(request, message, WebSearch.forRequirement(search), step, revision, proofFiles, null, null);
+    }
+
+    @Override public ResearchPilot.Response coordinateProof(UUID request, Message message, String revision,
+                                                            java.util.function.Consumer<String> activity)
+            throws IOException, InterruptedException {
+        return coordinateInWorkspace(request, message, WebSearch.DISABLED, 4, revision, true, null, activity);
     }
 
     @Override public ResearchPilot.Response coordinateReview(UUID request, Message message, boolean search,
@@ -380,12 +386,12 @@ final class StudioChannel implements ResearchPilot.Channel {
         if (step != 5 && step != 6 || firstStep > step)
             throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         var lookup = !search && routes.coordinatorCanSearch() ? WebSearch.OPTIONAL : WebSearch.forRequirement(search);
-        return coordinateInWorkspace(request, message, lookup, step, revision, false, review);
+        return coordinateInWorkspace(request, message, lookup, step, revision, false, review, null);
     }
 
     private ResearchPilot.Response coordinateInWorkspace(UUID request, Message message, WebSearch search,
                                                         int step, String revision, boolean proofFiles,
-                                                        ReviewMaterials review)
+                                                        ReviewMaterials review, java.util.function.Consumer<String> activity)
             throws IOException, InterruptedException {
         if (!valid() || proofFiles && step != 4)
             throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
@@ -466,6 +472,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                     throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
                 ResearchPilot.Response response;
                 try {
+                    if (activity != null) work.onProofActivity(activity);
                     var tools = work.tools(step >= 4 && step <= 6, proofFiles);
                     if (review != null) {
                         if (!revision.equals(review.revision()) || !canReadReview(review, step, request, false))

@@ -291,6 +291,10 @@ public final class ResearchPilot implements AutoCloseable {
                                     String revision, boolean proofFiles) throws IOException, InterruptedException {
             return sendObserved(request, message, search, false, step);
         }
+        default Response coordinateProof(UUID request, Message message, String revision, Consumer<String> activity)
+                throws IOException, InterruptedException {
+            return coordinate(request, message, false, 4, revision, true);
+        }
         /** Only a scoring review can receive a frozen proof. Citation checks and format fixes use sendObserved. */
         default Response reviewObserved(UUID request, Message message, int step, ReviewMaterials review)
                 throws IOException, InterruptedException {
@@ -308,7 +312,11 @@ public final class ResearchPilot implements AutoCloseable {
         @Override default void close() { }
     }
 
-    public record Progress(String id, int step, int group, int attempt, String activity) { }
+    public record Progress(String id, int step, int group, int attempt, String activity, boolean tool) {
+        public Progress(String id, int step, int group, int attempt, String activity) {
+            this(id, step, group, attempt, activity, false);
+        }
+    }
 
     private static final class Coordinator {
         final ResearchRun.Attempt attempt;
@@ -868,9 +876,14 @@ public final class ResearchPilot implements AutoCloseable {
             Response raw;
             grant.coordinator = coordinator;
             try {
-                raw = scorecard
-                        ? grant.channel.coordinateReview(request, principal, search, run.step(), ctx.revision(), reviewMaterials)
-                        : grant.channel.coordinate(request, principal, search, run.step(), ctx.revision(), proofFiles);
+                if (proofFiles) {
+                    raw = grant.channel.coordinateProof(request, principal, ctx.revision(), activity ->
+                            progress.accept(new Progress(ctx.id(), run.step(), run.group(), run.used() + 1, activity, true)));
+                } else if (scorecard) {
+                    raw = grant.channel.coordinateReview(request, principal, search, run.step(), ctx.revision(), reviewMaterials);
+                } else {
+                    raw = grant.channel.coordinate(request, principal, search, run.step(), ctx.revision(), false);
+                }
                 coordinator.answered = true;
                 if (proofFiles && raw.sources() == null) throw Unavailable.workspace(true);
             } catch (Unavailable failure) {
