@@ -322,6 +322,8 @@ public final class ZenodoClient implements AutoCloseable {
                 }
             }
         }
+        // The archive or confirmed selection may have changed while waiting for the list.
+        plan.unchangedPdf();
         return "已只读核对本站草稿列表的前 " + rows.size() + " 条。"
                 + (candidates.isEmpty() && inherited.isEmpty() ? "未找到可匹配项，仍可能已建稿。" : "")
                 + (candidates.isEmpty() ? "" : "候选草稿编号 " + candidates + "。")
