@@ -94,10 +94,15 @@ public final class ReviewScorer {
 
         /** Human-readable score report. It cannot stand in for a StepReport receipt. */
         public String summary() {
+            return summary(true);
+        }
+
+        /** The local review desk can place the comparison above the full score table. */
+        public String summary(boolean includeDifferences) {
             var lines = new StringJoiner("\n");
             scores.forEach(score -> lines.add(score.label + "  " + score.value()));
             missing.forEach(item -> lines.add("待补 · " + item));
-            differences.forEach(item -> lines.add("对照 · " + item));
+            if (includeDifferences) differences.forEach(item -> lines.add("对照 · " + item));
             lines.add(sameScores ? "两轮原分与精确综合分一致" : "尚未确认两轮同口径评分一致");
             return lines.add("仍需独立核验审稿记录、改进意见和改动补验。").toString();
         }

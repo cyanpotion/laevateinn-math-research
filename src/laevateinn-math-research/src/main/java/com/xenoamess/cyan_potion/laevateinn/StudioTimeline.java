@@ -70,6 +70,9 @@ final class StudioTimeline {
             var gaps = summary(run.gaps(), target);
             text.append("\n\n本步缺口与待核记录  ·  ").append(gaps.count()).append(" 项");
             appendGaps(text, gaps);
+            if (run.step() == 5 && gaps.checks().contains("缺少核验 · " + StepReport.Check.EQUAL_REVIEWS.description())) {
+                text.append("\n到「研究助手 → 审稿轮次」核对相邻两轮。原分和精确综合分都要逐项相同。");
+            }
         }
 
         int size = run.history().size();

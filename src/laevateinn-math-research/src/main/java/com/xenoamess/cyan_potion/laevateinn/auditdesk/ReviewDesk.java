@@ -97,7 +97,8 @@ public final class ReviewDesk {
         if (!currentRules) out.append("现行第 5 步规范有变或无法读取。请先核对规范并重新评审。\n");
         int first = 0;
         while (first < history.size() && history.get(first).edition() < edition) first++;
-        if (ReviewStageArchive.matches(notebook, paperId, last)) {
+        boolean archived = ReviewStageArchive.matches(notebook, paperId, last);
+        if (archived) {
             out.append("本轮自动审稿的评分表与意见可在本篇 research/reviews 目录核对。\n");
         }
         out.append("最近登记 · 第 ").append(last.edition()).append(" 版\n")
@@ -108,6 +109,7 @@ public final class ReviewDesk {
         var currentSheet = Sheet.read(last.comments());
         int missing = missingReasons(out, "末轮", currentSheet);
         boolean fresh = false;
+        boolean comparisonShown = false;
         if (history.size() >= 2) {
             var before = history.get(history.size() - 2);
             if (before.edition() != last.edition()
@@ -116,6 +118,18 @@ public final class ReviewDesk {
             }
             var priorSheet = Sheet.read(before.comments());
             missing += missingReasons(out, "上轮", priorSheet);
+            // Keep archived differences in this local report, never in the discussion excerpt.
+            comparisonShown = archived && reviewed && before.edition() == edition
+                    && revision.equals(before.result().input().revision())
+                    && !result.differences().isEmpty() && missing == 0
+                    && result.missing().isEmpty() && before.result().missing().isEmpty()
+                    && !currentSheet.unfinished() && !priorSheet.unfinished()
+                    && previousCopyMatches(notebook, paperId, before);
+            if (comparisonShown) {
+                out.append("同版审稿对照 · 第 ").append(history.size() - 1).append(" 轮 → 第 ")
+                        .append(history.size()).append(" 轮\n");
+                result.differences().forEach(item -> out.append("· ").append(item).append('\n'));
+            }
             if (pair && reviewed) {
                 fresh = freshReview(before, edition, priorSheet, currentSheet);
                 if (!fresh) out.append(recheckHint(before, edition)).append('\n');
@@ -139,7 +153,7 @@ public final class ReviewDesk {
         if (edition > 1) {
             out.append('\n').append(ReviewReassessment.report(notebook, paperId, edition, revision, archive)).append('\n');
         }
-        out.append("\n第 ").append(last.edition()).append(" 版评分\n").append(result.summary());
+        out.append("\n第 ").append(last.edition()).append(" 版评分\n").append(result.summary(!comparisonShown));
         if (history.size() > 1) {
             out.append("\n\n最近各轮综合分 · 依各轮登记时的量表显示，不能按舍入值判定同分");
             for (int i = history.size() - 1; i >= Math.max(0, history.size() - 10); i--) {
@@ -155,6 +169,15 @@ public final class ReviewDesk {
             }
         }
         return out.toString();
+    }
+
+    private static boolean previousCopyMatches(Notebook notebook, String paperId, Entry previous) {
+        try {
+            return ReviewStageArchive.matches(notebook, paperId, previous);
+        } catch (IOException unavailable) {
+            // Keep the latest score table readable if an older copy can no longer be verified.
+            return false;
+        }
     }
 
     /** Local discussion preview. No score, rubric label, review identifier or free text crosses this boundary. */

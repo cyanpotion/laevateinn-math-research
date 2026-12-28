@@ -16,6 +16,22 @@ class StudioTimelineTest {
     private static final String PRIVATE = "Bearer not-for-the-screen";
     private static final String OPTIMIZATION = "需核实同刊估计达标或主线已讲透且无可执行改进";
 
+    @Test
+    void pointsToTheLocalComparisonOnlyForAMissingVerifiedScoreMatch() {
+        var request = ResearchRun.start(PRIVATE, 5, 2).dispatch("v1", PRIVATE);
+        var equal = StepReport.Check.EQUAL_REVIEWS;
+        for (boolean missing : List.of(true, false)) {
+            var receipts = StepReport.required(5).stream().filter(check -> !missing || check != equal)
+                    .map(check -> new StepReport.Receipt(check, "v1", PRIVATE, PRIVATE)).toList();
+            var report = new StepReport("v1", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
+                    List.of("缺少核验 · " + equal.description(), PRIVATE), receipts);
+            var retry = request.finish(request.pending().id(), report);
+            String text = StudioTimeline.report(retry);
+            assertEquals(missing, text.contains("研究助手 → 审稿轮次"));
+            assertFalse(text.contains(PRIVATE));
+        }
+    }
+
     private static ResearchRun optimization(List<String> unresolved, int localCount) {
         var pending = ResearchRun.start(PRIVATE, 3, 1).dispatch("v1", PRIVATE);
         var receipts = StepReport.required(3).stream()

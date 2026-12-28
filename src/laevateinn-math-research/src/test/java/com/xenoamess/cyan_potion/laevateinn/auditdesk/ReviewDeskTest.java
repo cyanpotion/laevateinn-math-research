@@ -43,6 +43,50 @@ class ReviewDeskTest {
     }
 
     @Test
+    void sameEditionShowsArchivedChangesBeforeTheScoreTableOnlyInTheLocalReport() throws IOException {
+        var book = new Notebook(root, root);
+        String id = paper(book, "Finite trees");
+        String first = "auto-" + UUID.randomUUID();
+        String initial = clear(fill(ReviewDesk.template(book, id, 1, HOME, root), first));
+        var previous = ReviewStageArchive.save(book, id, 1, HOME, root, first, decided(initial, first, true));
+        assertTrue(previous.complete());
+        String second = "auto-" + UUID.randomUUID();
+        String next = clear(fill(ReviewDesk.template(book, id, 1, HOME, root), second))
+                .replace("本轮复核=", "本轮复核=重新核对附录 B 第四行")
+                .replace("基础·Lean 形式化质量=4", "基础·Lean 形式化质量=4.5");
+        var latest = ReviewStageArchive.save(book, id, 1, HOME, root, second, decided(next, second, true));
+        assertTrue(latest.complete());
+        assertFalse(latest.equal());
+
+        var history = new ReviewHistory(root, id);
+        var saved = history.snapshot();
+        var result = saved.entries().getLast().result();
+        String report = ReviewDesk.report(book, id, 1, HOME, root);
+        int start = report.indexOf("同版审稿对照 · 第 1 轮 → 第 2 轮");
+        int table = report.indexOf("第 1 版评分");
+        assertTrue(start >= 0 && table > start, report);
+        assertTrue(report.substring(start, table).contains("Lean 形式化质量  4 → 4.5"), report);
+        for (String change : result.differences()) {
+            assertTrue(report.substring(start, table).contains(change));
+            assertEquals(report.indexOf(change), report.lastIndexOf(change));
+            assertTrue(result.summary().contains("对照 · " + change));
+        }
+        assertFalse(ReviewDesk.excerpt(book, id, 1, HOME, root).contains("Lean 形式化质量"));
+        assertFalse(ReviewDesk.template(book, id, 1, HOME, root).contains("4.5"));
+        assertEquals(saved, history.snapshot());
+
+        book.store().saveEvidence(id, previous.location(), new byte[]{0});
+        assertFalse(ReviewDesk.report(book, id, 1, HOME, root).contains("同版审稿对照"));
+        book.saveDraft(id, "Finite trees", "Consider a finite tree with two leaves.");
+        String third = "auto-" + UUID.randomUUID();
+        String revised = clear(fill(ReviewDesk.template(book, id, 2, HOME, root), third));
+        assertTrue(ReviewStageArchive.save(book, id, 2, HOME, root, third, decided(revised, third, true)).complete());
+        String crossEdition = ReviewDesk.report(book, id, 2, HOME, root);
+        assertTrue(crossEdition.contains("历史数值对照") && crossEdition.contains("Lean 形式化质量  4.5 → 4"));
+        assertFalse(crossEdition.contains("同版审稿对照"));
+    }
+
+    @Test
     void automaticDecisionSurvivesReopeningBothCopiesAndResolvesAQuotedHistoricalDeferral() throws IOException {
         var book = new Notebook(root, root);
         String id = paper(book, "Finite trees");
