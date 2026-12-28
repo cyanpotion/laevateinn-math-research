@@ -240,7 +240,8 @@ final class ClaimDeskDraft {
         } else {
             out.append("# 将「启用候选」改为是才向本篇 lean 目录写入缺少的文件。保留否可只保存笔记。\n");
         }
-        out.append("# 「全文核定」独立决定，可在本次一并确认。两项都不会直接运行证明。\n")
+        out.append("# 清单可保留原顺序。请按声明名逐项核对英文结论与正文行号。\n")
+                .append("# 「全文核定」独立决定，可在本次一并确认。两项都不会直接运行证明。\n")
                 .append(ENABLE).append(enabled ? "是 " : "否 ").append(binding).append('\n');
         for (String name : INPUTS) {
             out.append("# 文件 ").append(name).append('\n');
@@ -260,11 +261,24 @@ final class ClaimDeskDraft {
     }
 
     void validate(String form, List<ClaimForm.Entry> entries) throws IOException {
-        if (!form.replace("\r\n", "\n").contains(preview(true))
-                || !entries.stream().map(ClaimForm.Entry::lean).toList()
-                .equals(rows.stream().map(ClaimForm.Entry::lean).toList())) {
-            throw new IOException("候选文件、预览或声明列表已变化，请重新打开后逐项核对。");
+        if (!form.replace("\r\n", "\n").contains(preview(true))) {
+            throw new IOException("候选文件或预览已变化，请重新打开后逐项核对。");
         }
+        if (!matchesClaims(entries)) throw new IOException("请按声明名与候选逐项对应，保留每项的英文结论和正文行号。");
+    }
+
+    // A player can retain manuscript order and local IDs. Match each target once to the
+    // proposed occurrence, even if assigning the wrong names would reproduce the Lean order.
+    private boolean matchesClaims(List<ClaimForm.Entry> entries) {
+        if (entries.size() != rows.size()) return false;
+        var remaining = new HashMap<String, ClaimForm.Entry>();
+        for (var row : rows) remaining.put(row.lean(), row);
+        for (var entry : entries) {
+            var row = remaining.remove(entry.lean());
+            if (row == null || !entry.statement().equals(row.statement())
+                    || !entry.lines().containsAll(row.lines())) return false;
+        }
+        return remaining.isEmpty();
     }
 
     private static boolean current(Notebook notebook, String id, int edition, String key) throws IOException {
