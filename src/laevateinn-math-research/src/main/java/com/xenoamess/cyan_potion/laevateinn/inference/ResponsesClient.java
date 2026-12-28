@@ -501,6 +501,7 @@ public final class ResponsesClient implements AutoCloseable {
             Set<String> requested = new HashSet<>();
             StringBuilder text = new StringBuilder();
             boolean searched = false;
+            var chatOpened = search == Search.CHAT ? new LinkedHashSet<String>() : null;
             if (grant == null) sources.clear();
             // Carry verified search metadata forward, never citations in a provisional tool turn.
             boolean collectCitations = search != Search.ON_DEMAND && (collectSources || opened != null) && (grant == null
@@ -567,7 +568,12 @@ public final class ResponsesClient implements AutoCloseable {
                             String type = action.path("type").textValue();
                             var destinations = opened == null ? sources : opened;
                             if ("open_page".equals(type) || "find_in_page".equals(type)) {
-                                publicPage(action.path("url").textValue()).ifPresent(destinations::add);
+                                String url = action.path("url").textValue();
+                                publicPage(url).ifPresent(page -> {
+                                    destinations.add(page);
+                                    // A stripped query may point to an entirely different document.
+                                    if (chatOpened != null && URI.create(url).getRawQuery() == null) chatOpened.add(page);
+                                });
                             } else if (opened != null && "search".equals(type)) {
                                 collectPages(sources, action.path("sources"), "url");
                             }
@@ -603,6 +609,9 @@ public final class ResponsesClient implements AutoCloseable {
                 Result result = new Result(answer, response.path("id").asText(""), round, in, out, reads,
                         List.copyOf(sources));
                 transport.finish(stream, answer, searched);
+                if (chatOpened != null && !chatOpened.isEmpty() && delta instanceof ResponseActivity listener) {
+                    listener.chatOpenedPages(List.copyOf(chatOpened));
+                }
                 return result;
             }
             if (round >= maxRequests) {

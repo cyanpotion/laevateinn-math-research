@@ -17,6 +17,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 
 import static com.xenoamess.cyan_potion.laevateinn.StudioChatArchive.decode;
 import static com.xenoamess.cyan_potion.laevateinn.StudioChatArchive.encode;
@@ -67,6 +68,26 @@ final class StudioChatArchiveTest {
         assertFalse(restored.toString().contains(PRIVATE));
         assertFalse(restored.toString().contains(PAGE));
         assertTrue(decode(encode(List.of())).isEmpty());
+    }
+
+    @Test void oldLinksStayUnconfirmedAndNewEvidenceStaysWithItsOriginalTurn() throws Exception {
+        var legacy = entry(null, TURN, FOUND);
+        var v1 = encode(List.of(legacy));
+        assertEquals(PREFIX, new String(v1, 0, PREFIX.length(), US_ASCII));
+        assertTrue(decode(v1).getFirst().sources().getFirst().opened().isEmpty());
+
+        var source = new Sources(List.of(PAGE, PAGE + "/other"), true, Set.of(PAGE));
+        var entries = List.of(legacy, entry(null, TURN, source));
+        var v2 = encode(entries);
+        assertEquals("chat-history-v2\t", new String(v2, 0, PREFIX.length(), US_ASCII));
+        assertEquals(entries, decode(v2));
+        assertArrayEquals(v2, encode(decode(v2)));
+        assertThrows(UnsupportedOperationException.class, source.opened()::clear);
+        var stray = entry(null, TURN, new Sources(List.of(PAGE), true, Set.of(PAGE + "/hidden")));
+        assertPrivate(assertThrows(IOException.class, () -> encode(List.of(stray))));
+        v2[v2.length - 1] = 2;
+        System.arraycopy(header(v2).replace("-v1", "-v2").getBytes(US_ASCII), 0, v2, 0, HEADER);
+        assertPrivate(assertThrows(IOException.class, () -> decode(v2)));
     }
 
     @Test void longMessagesAndMoreThanAnUnsignedShortOfTurnsRoundTripVerbatim() throws Exception {

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.inference;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -51,6 +52,9 @@ public interface ResponseActivity extends Consumer<String> {
 
     /** A local trace update. Neither an ID nor a sequence number authorizes a retry or proves completion. */
     default void receipt(Receipt value) { }
+
+    /** Confirmed page actions in a successful chat only. Never inferred from citations or progress. */
+    default void chatOpenedPages(List<String> pages) { }
 
     /** Text is provisional until COMPLETED, which requires a validated terminal result. */
     void activity(Phase phase);

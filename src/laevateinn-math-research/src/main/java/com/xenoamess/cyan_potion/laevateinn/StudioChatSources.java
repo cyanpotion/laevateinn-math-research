@@ -12,6 +12,7 @@ import java.awt.geom.RoundRectangle2D;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
+import java.util.Set;
 
 /** A local snapshot of one reply's sources. Painting and paging never contact the listed sites. */
 final class StudioChatSources {
@@ -28,6 +29,7 @@ final class StudioChatSources {
 
     private final Action copy, browse;
     private List<URI> links = List.of();
+    private Set<String> opened = Set.of();
     private int page;
     private boolean painted;
     private String notice = "";
@@ -46,13 +48,19 @@ final class StudioChatSources {
     boolean open() { return !links.isEmpty(); }
 
     void show(List<String> pages) {
+        show(pages, Set.of());
+    }
+
+    void show(List<String> pages, Set<String> confirmed) {
         close();
         links = pages.stream().flatMap(raw -> ResponsesClient.publicPage(raw).stream())
                 .distinct().map(URI::create).toList();
+        opened = Set.copyOf(confirmed);
     }
 
     void close() {
         links = List.of();
+        opened = Set.of();
         page = 0;
         painted = false;
         notice = "";
@@ -106,7 +114,7 @@ final class StudioChatSources {
     void paint(StudioCanvas c) {
         if (!open()) return;
         sheet(c);
-        c.text(notice.isEmpty() ? "链接可能只来自搜索结果。请核对原文。「打开网页」会使用系统浏览器。" : notice,
+        c.text(notice.isEmpty() ? "「已打开」仅指工具访问过网页。请核对原文。「打开网页」会使用系统浏览器。" : notice,
                 72, 163, 18, notice.isEmpty() ? MUTE : WARM);
         for (int i = page * ROWS; i < Math.min(links.size(), (page + 1) * ROWS); i++) row(c, i);
         c.g.setColor(RULE);
@@ -162,7 +170,12 @@ final class StudioChatSources {
         String path = link.getRawPath();
         // Keep the host separate from the path, including any non-default port and the actual suffix.
         StudioPool.excerpt(g, origin, 130, y + 34, 452, 20, 1, link.getScheme().equals("https") ? INK : WARM, true);
-        StudioPool.excerpt(g, path.isEmpty() ? "/" : path, 130, y + 63, 452, 17, 1, MUTE, true);
+        boolean visited = opened.contains(link.toASCIIString());
+        g.setColor(visited ? MINT : new Color(0xf5e9d1));
+        g.fillRoundRect(130, y + 44, 80, 26, 12, 12);
+        String label = visited ? "已打开" : "检索线索";
+        c.text(label, 170 - c.width(label, 16) / 2, y + 63, 16, visited ? INK : WARM);
+        StudioPool.excerpt(g, path.isEmpty() ? "/" : path, 220, y + 63, 362, 17, 1, MUTE, true);
         button(c, COPY + index, "复制链接", 594, y + 22, 103, false);
         button(c, OPEN + index, "打开网页", 707, y + 22, 103, true);
     }

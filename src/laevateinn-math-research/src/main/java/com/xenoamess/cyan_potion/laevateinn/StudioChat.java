@@ -292,7 +292,7 @@ final class StudioChat {
                 if (id.startsWith("chat_pick_")) select(index);
                 else if (id.startsWith("chat_example_")) replace(EXAMPLES.get(index));
                 else if (id.startsWith("chat_edit_")) replace(dialogue.turns().get(index).question());
-                else if (id.startsWith("chat_sources_")) sources.show(dialogue.sources(index));
+                else if (id.startsWith("chat_sources_")) sources.show(dialogue.sources(index), dialogue.openedPages(index));
                 else if (id.startsWith("chat_copy_")) copy(dialogue.turns().get(index).answer(), "已复制这条回复。");
                 else throw new IllegalArgumentException();
             }
@@ -429,6 +429,14 @@ final class StudioChat {
             @Override public void accept(String text) {
                 post.accept(() -> {
                     if (delta(expected, text)) refresh.run();
+                });
+            }
+
+            @Override public void chatOpenedPages(List<String> pages) {
+                var snapshot = List.copyOf(pages);
+                post.accept(() -> {
+                    if (acceptsPreview(expected) && approved != null && approved.autoSearch())
+                        dialogue.openedPages(expected, snapshot);
                 });
             }
 

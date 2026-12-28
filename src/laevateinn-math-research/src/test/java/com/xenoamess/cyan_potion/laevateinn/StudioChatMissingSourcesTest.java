@@ -93,6 +93,25 @@ final class StudioChatMissingSourcesTest {
         assertTrue(chat.dialogue.sources(2).isEmpty());
     }
 
+    @Test void anEarlierAttemptOrAnotherTurnsEvidenceCannotUpgradeTheSameLink() throws Exception {
+        var chat = room.chat;
+        var first = begin(true);
+        var preview = chat.preview(first, Runnable::run, () -> {});
+        preview.chatOpenedPages(List.of(PAGE));
+        preview.activity(Phase.RETRYING);
+        chat.complete(room, first, "Citation after retry", List.of(PAGE));
+        assertTrue(chat.dialogue.openedPages(0).isEmpty());
+        var second = begin(true);
+        preview.chatOpenedPages(List.of(PAGE));
+        chat.preview(second, Runnable::run, () -> {}).chatOpenedPages(List.of("https://another.example.test/"));
+        chat.complete(room, second, "Same citation", List.of(PAGE));
+        assertTrue(chat.dialogue.openedPages(1).isEmpty());
+        var third = begin(false);
+        chat.preview(third, Runnable::run, () -> {}).chatOpenedPages(List.of(PAGE));
+        chat.complete(room, third, "No search", List.of(PAGE));
+        assertTrue(chat.dialogue.openedPages(2).isEmpty());
+    }
+
     @Test void onlyPublicPagesGetButtonsAndNoticesStayWithTheirOriginalReply() throws Exception {
         var chat = room.chat;
         var dialogue = chat.dialogue;

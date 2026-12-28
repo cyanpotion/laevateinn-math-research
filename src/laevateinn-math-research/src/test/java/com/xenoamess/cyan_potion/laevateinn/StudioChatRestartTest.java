@@ -43,7 +43,9 @@ final class StudioChatRestartTest {
         try (var room = open()) {
             var dialogue = room.chat.dialogue;
             dialogue.choice(new Advisor.Choice("chosen", "high"));
-            assertTrue(dialogue.completed(room, dialogue.begin(room, "一个问题"), "一个回答", List.of(page)));
+            var ticket = dialogue.begin(room, "一个问题");
+            dialogue.openedPages(ticket, List.of(page));
+            assertTrue(dialogue.completed(room, ticket, "一个回答", List.of(page)));
             dialogue.toggleSearch();
             for (int i = 2; i <= 42; i++) turn(room, "再问" + i, "接着答" + i);
             first = dialogue.threads().getFirst();
@@ -71,6 +73,8 @@ final class StudioChatRestartTest {
             assertEquals(42, dialogue.context().size());
             assertEquals("接着答42", dialogue.turns().getLast().answer());
             assertEquals(List.of(page), dialogue.sources(0));
+            assertEquals(java.util.Set.of(page), dialogue.openedPages(0));
+            assertTrue(dialogue.openedPages(1).isEmpty());
             assertTrue(dialogue.searched(0));
             assertFalse(dialogue.autoSearch());
             assertEquals(new Advisor.Choice("chosen", "high"), dialogue.choice());

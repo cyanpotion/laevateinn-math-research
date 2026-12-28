@@ -118,7 +118,9 @@ final class StudioDialogueTest {
                             {"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","sources":[
                             {"type":"url","url":"https://example.test/graph?tracking=discard"},
                             {"type":"url","url":"https://example.test/graph"},
-                            {"type":"url","url":"http://localhost/private"}]}},""".replace("\n", "");
+                            {"type":"url","url":"http://localhost/private"}]}},
+                            {"type":"web_search_call","id":"ws_2","status":"completed","action":{
+                            "type":"open_page","url":"https://example.test/proof"}},""".replace("\n", "");
                     output.write(("data: {\"type\":\"response.web_search_call.completed\",\"item_id\":\"ws_1\"}\n\n"
                             + RESPONSE.replace("\"output\":[", "\"output\":[" + item)).getBytes(StandardCharsets.UTF_8));
                 } else output.write(RESPONSE.getBytes(StandardCharsets.UTF_8));
@@ -142,7 +144,8 @@ final class StudioDialogueTest {
         var first = awaitReply();
         assertEquals("web_search", first.at("/tools/0/type").textValue());
         assertFalse(room.chat.searching);
-        assertEquals(List.of("https://example.test/graph"), room.chat.dialogue.sources(0));
+        assertEquals(List.of("https://example.test/graph", "https://example.test/proof"), room.chat.dialogue.sources(0));
+        assertEquals(java.util.Set.of("https://example.test/proof"), room.chat.dialogue.openedPages(0));
         type("这条结论怎么推出来的？");
         click("chat_sources_0");
         assertTrue(room.chat.sources.open());
@@ -160,8 +163,10 @@ final class StudioDialogueTest {
         assertFalse(follow.has("tools"));
         assertFalse(follow.toString().contains("example.test"));
         assertEquals(3, follow.path("input").size());
-        assertEquals(1, room.chat.dialogue.sources(0).size());
+        assertEquals(2, room.chat.dialogue.sources(0).size());
+        assertEquals(java.util.Set.of("https://example.test/proof"), room.chat.dialogue.openedPages(0));
         assertTrue(room.chat.dialogue.sources(1).isEmpty());
+        assertTrue(room.chat.dialogue.openedPages(1).isEmpty());
     }
 
     @Test void oneCommittedPhraseReplacesAndRestoresTheSelectionInOneUndo() throws Exception {

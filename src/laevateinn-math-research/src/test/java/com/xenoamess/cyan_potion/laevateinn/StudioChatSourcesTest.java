@@ -8,6 +8,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -108,6 +109,22 @@ final class StudioChatSourcesTest {
         assertEquals(links.getFirst(), copied.getFirst().toASCIIString());
         sources.press("chat_sources_open_1");
         assertEquals(links.getLast(), opened.getFirst().toASCIIString());
+    }
+
+    @Test void pageLabelsFollowToolEvidenceOnlyEvenAfterThePlayerOpensTheLink() {
+        var links = List.of("https://example.test/citation", "https://example.test/opened");
+        sources.show(links, Set.of(links.getLast()));
+        paint(sources);
+        var hint = pixels(130, 228, 80, 26);
+        var verified = pixels(130, 326, 80, 26);
+        assertFalse(Arrays.equals(hint, verified));
+        sources.press("chat_sources_open_0");
+        paint(sources);
+        assertEquals(List.of(URI.create(links.getFirst())), opened);
+        assertArrayEquals(hint, pixels(130, 228, 80, 26));
+        sources.show(links);
+        paint(sources);
+        assertArrayEquals(hint, pixels(130, 326, 80, 26));
     }
 
     @Test void unavailableDesktopActionsShowFeedbackWithoutExposingNativeDiagnostics() {

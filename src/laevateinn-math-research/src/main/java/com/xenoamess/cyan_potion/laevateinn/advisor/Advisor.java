@@ -1385,6 +1385,8 @@ public final class Advisor implements AutoCloseable {
                     : guarded(request, round, listener::activity);
             private final Consumer<Receipt> receipts = listener == null ? ignored -> {}
                     : guarded(request, round, listener::receipt);
+            private final Consumer<List<String>> opened = listener == null ? ignored -> {}
+                    : guarded(request, round, listener::chatOpenedPages);
 
             @Override public UUID clientRequestId() {
                 return listener != null && currentRequest() == request ? listener.clientRequestId() : null;
@@ -1409,6 +1411,7 @@ public final class Advisor implements AutoCloseable {
             }
             @Override public boolean stageReply() { return listener != null && listener.stageReply(); }
             @Override public void receipt(Receipt value) { receipts.accept(value); }
+            @Override public void chatOpenedPages(List<String> pages) { opened.accept(pages); }
             @Override public void accept(String text) { textPreview.accept(text); }
             @Override public void activity(Phase phase) { phases.accept(phase); }
         };

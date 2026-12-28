@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 
+import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +17,7 @@ final class CodexWebEvidence {
         boolean raw;
         boolean completed;
         boolean invalid;
+        boolean uncertainLink;
         long finish;
         Call(long start) { this.start = start; }
     }
@@ -64,6 +66,12 @@ final class CodexWebEvidence {
             call.invalid = true;
             return;
         }
+        // A sanitized link may omit a query that selected the opened document.
+        if (normalized != null && (URI.create(page).getRawQuery() != null
+                || action.hasNonNull("error") || action.hasNonNull("incomplete_details")
+                || action.has("status") && !"completed".equals(action.path("status").textValue()))) {
+            call.uncertainLink = true;
+        }
         if (!"turn/completed".equals(method)) {
             call.action = type;
             call.page = normalized;
@@ -82,6 +90,11 @@ final class CodexWebEvidence {
 
     List<String> pages(long after, long answerStarted) {
         return successful(after, answerStarted).filter(c -> c.page != null)
+                .map(c -> c.page).distinct().toList();
+    }
+
+    List<String> chatOpenedPages(long after, long answerStarted) {
+        return successful(after, answerStarted).filter(c -> c.page != null && !c.uncertainLink)
                 .map(c -> c.page).distinct().toList();
     }
 }

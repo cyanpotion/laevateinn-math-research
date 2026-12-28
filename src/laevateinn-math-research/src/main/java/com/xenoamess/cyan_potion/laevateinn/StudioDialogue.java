@@ -17,6 +17,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.RandomAccess;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -63,11 +64,19 @@ final class StudioDialogue {
         @Override public String toString() { return "ThreadInfo[" + id + "]"; }
     }
 
-    record Sources(List<String> pages, boolean searched) {
+    record Sources(List<String> pages, boolean searched, Set<String> opened) {
+        Sources {
+            pages = List.copyOf(pages);
+            opened = Set.copyOf(opened);
+        }
+        Sources(List<String> pages, boolean searched) { this(pages, searched, Set.of()); }
         @Override public String toString() { return "Sources[redacted]"; }
     }
 
-    private static final class Pending { boolean searched; }
+    private static final class Pending {
+        boolean searched;
+        Set<String> opened = Set.of();
+    }
 
     // Completed turns never change. A snapshot exposes only the slots filled when it was
     // published, even if the game appends a reply while a worker reads an older snapshot.
@@ -364,6 +373,11 @@ final class StudioDialogue {
         return turnIndex < 0 || turnIndex >= sources.size() ? List.of() : sources.get(turnIndex).pages();
     }
 
+    Set<String> openedPages(int turnIndex) {
+        var sources = current.sourcesByTurn;
+        return turnIndex < 0 || turnIndex >= sources.size() ? Set.of() : sources.get(turnIndex).opened();
+    }
+
     boolean searched(int turnIndex) {
         var sources = current.sourcesByTurn;
         return turnIndex >= 0 && turnIndex < sources.size() && sources.get(turnIndex).searched();
@@ -384,7 +398,13 @@ final class StudioDialogue {
     boolean pending(Object ticket) { return ticket != null && ticket == pending; }
 
     void searchCompleted(Object ticket, boolean completed) {
-        if (pending(ticket)) pending.searched = completed;
+        if (!pending(ticket)) return;
+        pending.searched = completed;
+        if (!completed) pending.opened = Set.of();
+    }
+
+    void openedPages(Object ticket, List<String> pages) {
+        if (pending(ticket)) pending.opened = Set.copyOf(pages);
     }
 
     /** Call only with the final reply, never a streaming preview. */
@@ -399,12 +419,14 @@ final class StudioDialogue {
         boolean included = sentHistory;
         String sent = question;
         boolean searched = pending.searched || !sources.isEmpty();
+        // Keep only evidence attached to a visible URL in the same final response.
+        var opened = sources.stream().filter(pending.opened::contains).collect(java.util.stream.Collectors.toSet());
         cancel();
         if (answer == null || answer.isBlank()) return false;
         // A turn sent with history off shares only its own pair. Earlier turns may still
         // need consent when history is turned back on, however long ago they were sent.
         int known = current.lastLogin != null && current.lastLogin.matches(selected) ? current.knownSuffix : 0;
-        current.append(new Turn(sent, answer), new Sources(List.copyOf(sources), searched));
+        current.append(new Turn(sent, answer), new Sources(sources, searched, opened));
         current.lastLogin = login;
         current.knownSuffix = included ? current.context.size() : Math.min(known + 1, current.context.size());
         remember();

@@ -839,6 +839,10 @@ public final class ResearchAgent implements AutoCloseable {
         return new ResponseActivity() {
             @Override public void accept(String part) { text.accept(part); }
 
+            @Override public void chatOpenedPages(List<String> pages) {
+                if (chatCitations && previewAllowed(opened, round)) listener.chatOpenedPages(pages);
+            }
+
             @Override public void activity(Phase phase) {
                 try {
                     if (previewAllowed(opened, round)) listener.activity(phase);

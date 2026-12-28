@@ -30,8 +30,10 @@ class ResponsesChatSearchTest {
     private final List<UsageWindows> windows = new ArrayList<>();
     private final List<Phase> phases = new ArrayList<>();
     private final List<String> previews = new ArrayList<>();
+    private final List<List<String>> opened = new ArrayList<>();
     private final ResponseActivity listener = new ResponseActivity() {
         @Override public void activity(Phase phase) { phases.add(phase); }
+        @Override public void chatOpenedPages(List<String> pages) { opened.add(pages); }
         @Override public void accept(String value) { previews.add(value); }
     };
 
@@ -112,6 +114,7 @@ class ResponsesChatSearchTest {
                     {"type":"url","url":"https://example.test/signed?token=private"},
                     {"type":"url","url":"https://example.test/incomplete","status":"failed"}]}}""", MESSAGE);
         assertEquals(List.of("https://example.test/paper", "https://example.test/cited"), answer.searchSources());
+        assertTrue(opened.isEmpty(), "Neither a search hit nor a citation proves page access");
         assertEquals(List.of(Phase.CONNECTING, Phase.CONNECTED, Phase.ACCEPTED, Phase.SEARCHING,
                 Phase.SEARCHED, Phase.GENERATING, Phase.COMPLETED), phases);
         assertEquals(List.of("答案"), previews);
@@ -148,6 +151,7 @@ class ResponsesChatSearchTest {
                  "url":"https://example.test/final"}}""", MESSAGE);
         assertEquals("答案", answer.text());
         assertEquals(List.of("https://example.test/final", "https://example.test/cited"), answer.searchSources());
+        assertEquals(List.of(List.of("https://example.test/final")), opened);
         assertEquals(List.of("公开草稿", "答案"), previews);
         assertEquals(2, windows.size());
         int retry = phases.indexOf(Phase.RETRYING);
@@ -180,6 +184,22 @@ class ResponsesChatSearchTest {
                  "url":"https://host.local/private"}}""", """
                 {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"答案"}]}""");
         assertEquals(List.of("https://example.test/notes"), answer.searchSources());
+        assertEquals(List.of(answer.searchSources()), opened);
+    }
+
+    @Test void onlySuccessfulPreAnswerPageActionsForTheDisplayedAddressAreMarkedOpened() throws Exception {
+        var answer = ask("", """
+                {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[
+                 {"type":"url","url":"https://example.test/paper"}]}}""", """
+                {"type":"web_search_call","status":"completed","action":{"type":"find_in_page",
+                 "url":"https://example.test/paper#proof"}}""", """
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page",
+                 "url":"https://example.test/catalog?document=1"}}""", MESSAGE, """
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page",
+                 "url":"https://example.test/cited"}}""");
+        assertEquals(List.of("https://example.test/paper", "https://example.test/catalog",
+                "https://example.test/cited"), answer.searchSources());
+        assertEquals(List.of(List.of("https://example.test/paper")), opened);
     }
 
     @Test void noLocalToolCanReadDocumentsOrStartAContinuation() {
@@ -195,6 +215,7 @@ class ResponsesChatSearchTest {
                 {"type":"web_search_call","status":"completed","action":{"type":"search","status":"failed",
                  "sources":[{"type":"url","url":"https://example.test/failed"}]}}""", MESSAGE));
         assertEquals("web_search_unverified", failed.code());
+        assertTrue(opened.isEmpty());
         assertFalse(phases.contains(Phase.SEARCHED));
         assertFalse(phases.contains(Phase.COMPLETED));
     }

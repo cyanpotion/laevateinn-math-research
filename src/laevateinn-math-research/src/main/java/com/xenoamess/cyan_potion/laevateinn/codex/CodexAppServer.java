@@ -777,10 +777,13 @@ public final class CodexAppServer implements AutoCloseable {
                 }
                 Counts counts;
                 List<String> pages;
+                List<String> opened;
                 synchronized (this) {
                     long after = Math.max(steerBefore(active, frame.sequence()), lastRetry);
                     long boundary = Math.max(turnStarted, after);
                     pages = searches == null ? List.of() : searches.pages(boundary, answerStarted);
+                    opened = citations == null || pages.isEmpty() ? List.of()
+                            : searches.chatOpenedPages(boundary, answerStarted);
                     if (citations != null && answerId != null && finalMessage != null && !recover
                             && searches.searched(boundary, answerStarted)) {
                         var attributed = citations.pages(answerId, finalMessage, answerStarted);
@@ -819,8 +822,11 @@ public final class CodexAppServer implements AutoCloseable {
                     return failure.afterWork(accepted);
                 }
                 if (notification != null) return notification.afterWork(accepted);
-                return new Completion(status, finalMessage, FailureKind.NONE, 0, counts == null ? -1 : counts.input,
+                var result = new Completion(status, finalMessage, FailureKind.NONE, 0, counts == null ? -1 : counts.input,
                         counts == null ? -1 : counts.output, false, pages);
+                if (result.successful() && !interruptRequested && !opened.isEmpty()
+                        && onDelta instanceof ResponseActivity listener) listener.chatOpenedPages(opened);
+                return result;
             }
             if (!active.equals(params.path("turnId").textValue())) {
                 continue;

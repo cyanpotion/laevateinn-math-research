@@ -68,6 +68,7 @@ final class CodexWebSearchProbeTest {
             var expected = attempt.calls().length == 0 ? List.of(Phase.CONNECTED, Phase.ACCEPTED)
                     : List.of(Phase.CONNECTED, Phase.ACCEPTED, Phase.SEARCHING, Phase.SEARCHED);
             var phases = new ArrayList<Phase>();
+            var opened = new ArrayList<String>();
             var preview = new StringBuilder();
             var directory = root.resolve("chat-turn-" + i);
             CodexRoundProbeTest.runLocal(directory, accounts.accessToken(owner), true, exchange -> {
@@ -81,6 +82,7 @@ final class CodexWebSearchProbeTest {
                     agent.enableChatCitations();
                     var result = agent.executeChatTurn(message, Duration.ofSeconds(30), new ResponseActivity() {
                         @Override public void activity(Phase phase) { phases.add(phase); }
+                        @Override public void chatOpenedPages(List<String> pages) { opened.addAll(pages); }
                         @Override public void accept(String text) {
                             assertEquals(expected, phases);
                             preview.append(text);
@@ -90,6 +92,7 @@ final class CodexWebSearchProbeTest {
                     assertEquals(attempt.answer(), preview.toString());
                     var pages = attempt.calls().length == 0 ? List.<String>of() : List.of(OPENED);
                     assertEquals(new ResearchAgent.MeteredRound(attempt.answer(), 11, 7, pages), result);
+                    assertEquals(pages, opened);
                     history.add(new Turn(question, result.text()));
                 }
             });
@@ -130,6 +133,16 @@ final class CodexWebSearchProbeTest {
         assertTrue(research.successful());
         assertEquals(ANSWER, research.text());
         assertTrue(research.searchSources().isEmpty());
+    }
+
+    @Test void mixedChatEvidenceMarksOnlyConfirmedFinalAttemptPages(@TempDir Path root) throws Exception {
+        var opened = new ArrayList<String>();
+        var query = new Call("completed", Map.of("type", "open_page", "url", QUERY + "?id=5"));
+        var chat = run(root, true, List.of(new Attempt(false, "Previous", OPEN),
+                new Attempt(true, ANSWER, CITED, new Call("failed", OPEN.action()), FIND, query)), opened);
+        assertTrue(chat.successful());
+        assertEquals(List.of(FOUND, QUERY, CITED), chat.searchSources());
+        assertEquals(List.of(FOUND), opened);
     }
 
     @Test void chatNeedsBothSuccessfulSearchAndAnActualAnnotation(@TempDir Path root) throws Exception {
@@ -194,6 +207,14 @@ final class CodexWebSearchProbeTest {
 
     private static CodexAppServer.Completion run(Path root, boolean chatCitations, List<Attempt> attempts)
             throws Exception {
+        var opened = new ArrayList<String>();
+        var result = run(root, chatCitations, attempts, opened);
+        assertTrue(opened.isEmpty(), "Research, failed attempts and citations alone emit no chat page actions");
+        return result;
+    }
+
+    private static CodexAppServer.Completion run(Path root, boolean chatCitations, List<Attempt> attempts,
+                                                 List<String> opened) throws Exception {
         var requests = new ConcurrentLinkedQueue<JsonNode>();
         var completion = new AtomicReference<CodexAppServer.Completion>();
         var streams = new ArrayList<Stream>();
@@ -222,6 +243,7 @@ final class CodexWebSearchProbeTest {
             var phases = new ArrayList<Phase>();
             var previews = new ArrayList<String>();
             completion.set(server.awaitCompletion(Duration.ofSeconds(45), new ResponseActivity() {
+                @Override public void chatOpenedPages(List<String> pages) { opened.addAll(pages); }
                 @Override public void activity(Phase phase) {
                     phases.add(phase);
                     if (phase == Phase.RETRYING) {

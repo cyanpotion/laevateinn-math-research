@@ -17,6 +17,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -26,8 +27,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Local completed conversations in creation order. Login, consent and draft state have no wire fields. */
 final class StudioChatArchive {
-    private static final String PREFIX = "chat-history-v1\t";
-    private static final int HEADER = PREFIX.length() + 64 + 1;
+    private static final String V1 = "chat-history-v1\t", V2 = "chat-history-v2\t";
+    private static final int HEADER = V1.length() + 64 + 1;
     private static final String INVALID = "聊天历史格式或内容不完整，请核对本地记录。";
     private static final Pattern NAME = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._:/-]*");
     // Instant has a wider range than the local dates rendered by the history picker.
@@ -40,7 +41,7 @@ final class StudioChatArchive {
                  List<Turn> turns, List<Sources> sources) {
         Entry {
             turns = List.copyOf(turns);
-            sources = sources.stream().map(s -> new Sources(List.copyOf(s.pages()), s.searched())).toList();
+            sources = List.copyOf(sources);
         }
 
         @Override public String toString() { return "Entry[private chat]"; }
@@ -48,6 +49,9 @@ final class StudioChatArchive {
 
     static byte[] encode(List<Entry> entries) throws IOException {
         try {
+            // Preserve v1 byte-for-byte while there are no confirmed page actions to store.
+            boolean evidence = entries.stream().flatMap(entry -> entry.sources().stream())
+                    .anyMatch(s -> !s.opened().isEmpty());
             var bytes = new ByteArrayOutputStream();
             bytes.writeBytes(new byte[HEADER]);
             try (var out = new DataOutputStream(bytes)) {
@@ -72,12 +76,15 @@ final class StudioChatArchive {
                         Sources sources = entry.sources().get(i);
                         out.writeBoolean(sources.searched());
                         out.writeInt(sources.pages().size());
-                        for (String page : sources.pages()) text(out, page);
+                        for (String page : sources.pages()) {
+                            text(out, page);
+                            if (evidence) out.writeBoolean(sources.opened().contains(page));
+                        }
                     }
                 }
             }
             byte[] result = bytes.toByteArray();
-            System.arraycopy(header(result), 0, result, 0, HEADER);
+            System.arraycopy(header(result, evidence), 0, result, 0, HEADER);
             return result;
         } catch (IOException | RuntimeException invalid) {
             // Parser and encoder diagnostics must never include a message, model name or address.
@@ -87,7 +94,9 @@ final class StudioChatArchive {
 
     static List<Entry> decode(byte[] bytes) throws IOException {
         try {
-            if (bytes.length < HEADER || !Arrays.equals(bytes, 0, HEADER, header(bytes), 0, HEADER)) {
+            if (bytes.length < HEADER) throw new IOException(INVALID);
+            boolean evidence = Arrays.equals(bytes, 0, V2.length(), V2.getBytes(US_ASCII), 0, V2.length());
+            if (!Arrays.equals(bytes, 0, HEADER, header(bytes, evidence), 0, HEADER)) {
                 throw new IOException(INVALID);
             }
             var in = ByteBuffer.wrap(bytes, HEADER, bytes.length - HEADER);
@@ -104,8 +113,13 @@ final class StudioChatArchive {
                     turns.add(new Turn(text(in), text(in)));
                     boolean searched = flag(in);
                     var pages = new ArrayList<String>();
-                    for (int p = length(in); p > 0; p--) pages.add(text(in));
-                    sources.add(new Sources(pages, searched));
+                    var opened = new HashSet<String>();
+                    for (int p = length(in); p > 0; p--) {
+                        String page = text(in);
+                        pages.add(page);
+                        if (evidence && flag(in)) opened.add(page);
+                    }
+                    sources.add(new Sources(pages, searched, opened));
                 }
                 var entry = new Entry(started, updated, choice, history, search, turns, sources);
                 validate(entry);
@@ -129,6 +143,8 @@ final class StudioChatArchive {
         }
         for (Sources sources : entry.sources()) {
             if (!sources.searched() && !sources.pages().isEmpty()) throw new IOException(INVALID);
+            if (!sources.opened().isEmpty() && !new HashSet<>(sources.pages()).containsAll(sources.opened()))
+                throw new IOException(INVALID);
             for (String page : sources.pages()) {
                 if (ResponsesClient.publicPage(page).filter(page::equals).isEmpty()) throw new IOException(INVALID);
             }
@@ -173,11 +189,11 @@ final class StudioChatArchive {
         return UTF_8.newDecoder().decode(encoded).toString();
     }
 
-    private static byte[] header(byte[] bytes) {
+    private static byte[] header(byte[] bytes, boolean evidence) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             digest.update(bytes, HEADER, bytes.length - HEADER);
-            return (PREFIX + HexFormat.of().formatHex(digest.digest()) + "\n").getBytes(US_ASCII);
+            return ((evidence ? V2 : V1) + HexFormat.of().formatHex(digest.digest()) + "\n").getBytes(US_ASCII);
         } catch (NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
         }
