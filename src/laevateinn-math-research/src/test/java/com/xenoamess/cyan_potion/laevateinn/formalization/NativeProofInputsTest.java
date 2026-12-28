@@ -101,10 +101,32 @@ class NativeProofInputsTest {
         }
     }
 
+    @Test void fullLengthSolutionWithNestedInductionRoundTripsByteForByte() throws IOException {
+        String statement = "(a b : Nat) : a + b = a + b";
+        String proof = "symm\n".repeat(9990) + """
+                induction a with
+                | zero => rfl
+                | succ x ih =>
+                  induction b with
+                  | zero => rfl
+                  | succ y ih2 => rfl""";
+        var rows = JSON.createArrayNode();
+        rows.addObject().put("target", FIRST).put("statement", statement).put("proof", proof);
+        var draft = ProofDraft.assemble(List.of(FIRST), rows);
+        for (var file : draft.files().entrySet()) Files.write(root.resolve(file.getKey()), file.getValue());
+        var one = new Formalization.Inventory("r1", "session", "", Map.of(), true, List.of(),
+                List.of(claim(FIRST, statement)));
+        var frozen = NativeProofInputs.freeze(ProofSource.freeze(new ProofInputs(root), one));
+        assertArrayEquals(draft.files().get("lean/Solution.lean"), frozen.solution());
+        String text = new String(frozen.solution(), UTF_8);
+        assertEquals(10000, text.lines().count());
+        assertTrue(text.contains("    induction b with\n    | zero =>\n      rfl"));
+    }
+
     @Test void onlyOriginalDraftGrammarAndExactFormattingAreAllowed() throws IOException {
         for (String tactic : List.of("native_decide", "sorry", "admit", "run_tac pure ()", "macro t", "simp -- note",
                 "/- note -/ simp", "rfl\n  #check Nat", "exact h\n#print axioms Example.keep", "exact unknown",
-                "rw  [← h]", "rw [← h] ", "\trfl", "rfl\u200b", "rfl\n  ".repeat(33) + "rfl")) {
+                "rw  [← h]", "rw [← h] ", "\trfl", "rfl\u200b", "symm\n  ".repeat(33) + "sorry")) {
             reject(3, parts[3].replace("rw [← h]", tactic));
         }
         reject(3, parts[3].replace("\n", "\r\n"));

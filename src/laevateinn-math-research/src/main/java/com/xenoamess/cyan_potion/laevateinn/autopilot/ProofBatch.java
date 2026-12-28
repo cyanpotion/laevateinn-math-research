@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Validate a contiguous prefix of the inventory without changing either input. */
@@ -45,22 +44,30 @@ final class ProofBatch {
 
     private static final Pattern REFERENCE = Pattern.compile("(?<=[ (\\[,←])#([1-9][0-9]{0,2})(?=[ ,)\\]\\r\\n]|$)");
 
+    static final class TooLarge extends IOException {}
+
     // Resolve only whole tokens in an incoming tactic. Persist ordinary Lean, never a relative reference.
-    static String resolve(String proof, List<Row> rows, int position) throws IOException {
-        if (proof.indexOf('#') < 0) return proof;
-        if (proof.length() > 8192) throw new IOException();
+    static String resolve(String proof, List<Row> rows, int position, int remaining) throws IOException {
+        if (proof.indexOf('#') < 0) {
+            if (proof.length() > remaining) throw new TooLarge();
+            return proof;
+        }
         var matcher = REFERENCE.matcher(proof);
         var result = new StringBuilder();
+        int start = 0;
         while (matcher.find()) {
             int index = Integer.parseInt(matcher.group(1)) - 1;
             if (index >= position || index >= rows.size()) throw new IOException();
             String name = rows.get(index).target();
             if (name.indexOf('.') <= 0 || !Character.isUpperCase(name.charAt(0))) throw new IOException();
-            matcher.appendReplacement(result, Matcher.quoteReplacement(name));
-            if (result.length() > 8192) throw new IOException();
+            // A short #1 can expand to a 240-character name many times within one batch.
+            if (matcher.start() - start > remaining - result.length() - name.length()) throw new TooLarge();
+            result.append(proof, start, matcher.start()).append(name);
+            start = matcher.end();
         }
-        matcher.appendTail(result);
-        if (result.indexOf("#") >= 0 || result.length() > 8192) throw new IOException();
+        if (proof.length() - start > remaining - result.length()) throw new TooLarge();
+        result.append(proof, start, proof.length());
+        if (result.indexOf("#") >= 0) throw new IOException();
         return result.toString();
     }
 

@@ -94,18 +94,18 @@ class ProofDraftAdviceTest {
                 .contains("首项引用无效"));
     }
 
-    @Test void acceptsOnlyExactHistoricalAndCurrentDetailsOnExpandedLinesOneToThirtyTwo() {
+    @Test void acceptsOnlyExactHistoricalAndCurrentDetailsWithinTheProjectLineBudget() {
         var legacy = "proof 展开后第 1 行的策略或局部名称无效。请核对允许的策略和当前分支可用的名称。";
         var current = detail(ADD, "cases q77", 1);
         assertNotEquals(legacy, current);
         for (String template : List.of(legacy, "proof 展开后第 1 行" + GENERIC, current)) {
-            for (int i = 1; i <= 32; i++) {
+            for (int i : List.of(1, 32, 33, 512, 9999)) {
                 String text = template.replace("第 1 行", "第 " + i + " 行");
                 assertTrue(InvalidDeclaration.knownDetail(text));
                 String gap = "declarations " + REJECTED + text;
                 assertEquals(gap, ProofStage.nativeFailureAdvice(gap));
             }
-            for (String line : List.of("0", "01", "-1", "33", "Private", "１", "1\n")) {
+            for (String line : List.of("0", "01", "-1", "10000", "999999999999", "Private", "１", "1\n")) {
                 assertFalse(InvalidDeclaration.knownDetail(template.replace("第 1 行", "第 " + line + " 行")));
             }
             for (String extra : List.of(" Private", "\u200d", "\n", "。")) {
@@ -114,10 +114,13 @@ class ProofDraftAdviceTest {
         }
         assertFalse(InvalidDeclaration.knownDetail(null));
         assertEquals(current.replace("第 1 行", "第 32 行"), detail(ADD, "rfl\n".repeat(31) + "cases q77", 32));
-        String over = assertThrows(InvalidDeclaration.class, () -> assemble(ADD, "rfl\n".repeat(32) + "cases q77"))
-                .getMessage();
-        assertEquals(REJECTED + "proof 展开分支后最多 32 行。", over);
-        assertTrue(InvalidDeclaration.knownDetail(over.substring(REJECTED.length())));
+        assertEquals(current.replace("第 1 行", "第 9999 行"), detail(ADD, "rfl\n".repeat(9998) + "cases q77", 9999));
+        for (String historical : List.of("proof 展开分支后最多 32 行。", "statement 限 4096 字，proof 限 8192 字。")) {
+            assertTrue(InvalidDeclaration.knownDetail(historical));
+            var advice = ProofStage.nativeFailureAdvice("declarations " + REJECTED + historical);
+            assertTrue(advice.contains("旧版") && !advice.contains("32 行") && !advice.contains("8192"));
+            assertFalse(InvalidDeclaration.knownDetail(historical + " Private"));
+        }
     }
 
     @Test void boolExampleIsAcceptedWithoutAddingBranchSyntax() throws IOException {
@@ -143,21 +146,22 @@ class ProofDraftAdviceTest {
                 proof.replace("cons b", "cons h"),
                 proof.replace("nil => exact h", "nil => exact ih"),
                 proof.replace("nil => exact h", "nil => exact a"),
-                proof.replace("nil => exact h", "nil => intro c").replace("ih => exact h", "ih => exact c"),
-                "constructor\n".repeat(27) + proof)) {
+                proof.replace("nil => exact h", "nil => intro c").replace("ih => exact h", "ih => exact c"))) {
             assertThrows(InvalidDeclaration.class, () -> assemble(statement, bad), bad);
         }
-        assertTrue(detail(statement, proof + "\ninduction t with", 7).contains("不可嵌套"));
+        assertTrue(detail(statement, proof + "\ninduction t with", 7).contains("完整写出两支"));
         assertTrue(detail(statement, proof + "\nexact a", 7).contains("引用无效"));
     }
 
     @Test void olderReportsDoNotTellTheNextAttemptToPutInductionOnTheFirstLine() {
         String prefix = "declarations 第 3 项未通过检查。proof 展开后第 2 行";
-        String old = "的 induction 位置无效。归纳只能用一次，须从 proof 第一行开始。";
-        assertTrue(InvalidDeclaration.knownDetail("proof 展开后第 2 行" + old));
-        String advice = ProofStage.nativeFailureAdvice(prefix + old);
-        assertTrue(advice.startsWith(prefix) && advice.contains("允许先写其他获准策略"));
-        assertFalse(advice.contains("第一行"));
-        assertEquals("", ProofStage.nativeFailureAdvice(prefix + old + " Private"));
+        for (String old : List.of("的 induction 位置无效。归纳只能用一次，须从 proof 第一行开始。",
+                "的 induction 位置无效。归纳只可用一次，后面须完整写出两支，不可嵌套。")) {
+            assertTrue(InvalidDeclaration.knownDetail("proof 展开后第 2 行" + old));
+            String advice = ProofStage.nativeFailureAdvice(prefix + old);
+            assertTrue(advice.startsWith(prefix) && advice.contains("多次或嵌套归纳"));
+            assertFalse(advice.contains("第一行") || advice.contains("一次") || advice.contains("不可嵌套"));
+            assertEquals("", ProofStage.nativeFailureAdvice(prefix + old + " Private"));
+        }
     }
 }

@@ -22,13 +22,13 @@
 
 着色路径可以用 `List (Option Bool)` 表示，单步用 `Option.none`，双步用 `Option.some true` 或 `Option.some false` 区分颜色。可核对反转是否保持步数、长度及交替着色等性质。`List.filterMap id` 只保留有颜色的步，`List.replicate 2 b` 表示两个同色步。[反转样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraftReversalTest.java)还核对了一个容易漏掉的边界。若标记两侧反转后仍相同，且至少有一个双步，则离标记最近的两个双步必定同色，和交替条件冲突。没有双步时不能用这个结论。七项引理均已通过本机 Lean 和 Comparator，整篇稿件仍须逐项核定。
 
-要验证标记之前的双步着色，可将颜色依次写成 `w : List Bool`，用 `List.map Bool.not w` 逐位取反。受限格式接受 `List.nil` 和对显式布尔列表的一次归纳。写 `induction w with` 后分别给出 `| nil =>` 和 `| cons b t ih =>` 两支，表头、表尾和归纳假设只在第二支可用。反色模板只接受固定函数和一个列表变量。
+要验证标记之前的双步着色，可将颜色依次写成 `w : List Bool`，用 `List.map Bool.not w` 逐位取反。受限格式接受 `List.nil` 和对显式布尔列表的归纳。写 `induction w with` 后分别给出 `| nil =>` 和 `| cons b t ih =>` 两支，表头、表尾和归纳假设只在第二支可用。反色模板只接受固定函数和一个列表变量。
 
 [两项标记权样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativePointingProofTest.java)使用独立合成稿。反转红双步、标记、蓝双步时，权从 2 变为 1。对任意长度为 $j$ 的双步颜色前缀，每个位置在两种互补着色中恰好一次为红，故合权为 $2+j$，无需颜色交替。Windows 无窗口实测使用 Lean 4.37.1，核定样例后两项都通过了 Lean 和 Comparator，记录为未隔离。[整条路径的独立数学证明](../tools/marked_paths/README.md)另行复算。
 
 ### 先引入假设再归纳
 
-可对显式的 `Nat`、`List Nat`、`List Bool` 或 `List (Option Bool)` 参数归纳一次。可以直接归纳，也可先用 `intro h` 引入假设，或用 `constructor` 拆开目标并完成前面的目标。归纳时应只剩一个目标，两支写到证明末尾。前面引入的假设在两支中都可用，表头、表尾和归纳假设只在后一个分支可用。展开后的总行数仍限 32 行。
+可对显式的 `Nat`、`List Nat`、`List Bool` 或 `List (Option Bool)` 参数多次归纳，支持连续归纳和嵌套归纳。可以直接归纳，也可先用 `intro h` 引入假设，或用 `constructor` 拆开目标并完成前面的目标。按缩进划分各层分支。前面引入的假设在两支中都可用，表头、表尾和归纳假设只在后一个分支可用。单条证明没有独立的行数或字符上限。整份生成的 Solution.lean 仍须符合文件容量和总行数要求。
 
 [本机样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativePrefixedInductionTest.java)分别核对在两个词前加相同前缀、给不等式两边加相同自然数时能否保持大小关系。两条均通过 Lean 4.37.1 和 Comparator，错误地用原假设替代归纳推理时未通过。
 
@@ -264,7 +264,7 @@ theorem Example.identity (n : Nat) : n = n := by
 ## 本版支持到哪里
 
 - 两种方式都只支持不带外部依赖的核心 Lean 定理。Mathlib、额外模块、外部核、定义比较、自编构建脚本和插件都在当前范围之外。不得为了适配而删掉论文的必要条件或依赖。
-- **原生核对**每批最多 1,000 项。点分目标名的各段以英文字母开头，后接英文字母、数字或下划线。避开关键字，完整目标名不能与导出的内核原语或公理同名，例如 `Nat.add` 或 `propext`。声明只使用支持的参数、常量和运算符。每项最多 32 行受限策略，例如 `rfl`、`assumption` 或 `exact h`。不接受自行添加的导入、命令或注释。
+- **原生核对**每批最多 1,000 项。点分目标名的各段以英文字母开头，后接英文字母、数字或下划线。避开关键字，完整目标名不能与导出的内核原语或公理同名，例如 `Nat.add` 或 `propext`。声明只使用支持的参数、常量和运算符。旧格式的策略包括 `rfl`、`assumption` 或 `exact h`。不接受自行添加的导入、命令或注释。
 - **隔离重放**可用 `Init` 或 `Std`，允许简单的 `module`、`public section` 和公开声明。目标名还可包含单引号或以下划线开头。
 - 目标名总长不超过 240。每个目标只出现一次，声明头和 `:= by` 在同一行。两份文件中从 `theorem` 到 `:=` 之前的声明头去掉首尾空白后须完全相同，内部空格也计入摘要。独立声明的 `by sorry` 只留在 Challenge。Solution 中每条 `by` 后都要有证明策略，空行或注释不能填补缺口。续行应缩进，不接受占位、额外公理、元编程命令或原生归约替代证明。
 - Challenge 至多 100 KiB、1,000 行，Solution 至多 1 MiB、10,000 行。两份 JSON 各不超过 64 KiB。比较清单须完整覆盖登记目标。原生模式保留示例中的三种公理及顺序，隔离模式也允许使用其子集。当前自动入口绑定本版 `manuscript/main.tex`。另有独立 `.tex` 补充稿源时，不能把主文件的通过计为全文通过。

@@ -83,6 +83,24 @@ final class ProofCorrectionTest {
         assertFalse(prompt.contains(FIX) || prompt.contains("Path.noMark") || prompt.contains("Option.none"));
     }
 
+    @Test void bothCorrectionModesPreserveLongProofsAndRejectOverflowWithoutOverwriting() throws Exception {
+        var edit = open();
+        String proof = "symm\n".repeat(1700) + "rfl";
+        String form = edit.template(1).replace("rfl", proof);
+        edit.save(1, form);
+        var current = open();
+        assertEquals(form, current.template(1));
+        String revised = current.declarationTemplate(1).replace("rfl", "symm\nsymm\nrfl");
+        current.saveDeclaration(1, revised);
+        var saved = open();
+        assertEquals(revised, saved.declarationTemplate(1));
+        assertEquals(1702, saved.trialPreview(1).lines().filter("  symm"::equals).count());
+        assertThrows(ProofCorrection.InvalidEdit.class,
+                () -> saved.save(1, form.replace(proof, "symm\n".repeat(9998) + "rfl")));
+        assertEquals(revised, open().declarationTemplate(1));
+        assertEquals(edit.template(2), open().template(2));
+    }
+
     @Test void correctsAnIllTypedHeaderOnlyInDeclarationModeAndKeepsTheRestOfTheBatch() throws Exception {
         var initial = open();
         var second = initial.template(2);

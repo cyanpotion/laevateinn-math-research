@@ -34,6 +34,7 @@ public final class ProofStage implements Stage {
     private static final String BATCH_FORMAT = "分批提交时 claims 为空数组，只另填 proofBatch 的 key、start 和连续的 items。每项只写 statement 和 proof。未能写完起点时只可用 INCOMPLETE 和空 items。";
     private static final String NO_PROGRESS = "本轮未交出完整的单项证明，续写起点未变。请先补齐这一项，再继续后面的证明。";
     private static final String BATCH_REFERENCE = "分批证明引用有误。请用 #1 这样的清单序号引用有合规全名的前项，不可引用本项或后项。";
+    private static final String BATCH_SIZE = "展开清单序号后，声明与证明的总长度超出上限。请精简证明并保留全部结论。";
     private static final String BATCH_CHANGED = "清单或分批进度有变化，请按本轮清单码和起点继续，或重交完整清单和全部证明。";
     private static final String BATCH_BLOCKED = "本机分批草稿无法安全读写。请检查档案或改交完整清单和全部证明。";
     private static final String BATCH_INCOMPLETE = "末段未保存。请复核全文，从本轮起点重交末段。如需改前段，请重交完整清单和全部证明。";
@@ -50,7 +51,7 @@ public final class ProofStage implements Stage {
     private static final String FIELDS = "清单含非法栏位，请核对正文、前提和目标。";
     private static final String APPROVED = "本版已核定，请仅复核清单，不再提交证明草案。";
     private static final String UNFINISHED = "尚未明确完成全文形式化。请补齐漏项和证明并逐项核对，确实完成后再按指定原句报告。";
-    private static final List<String> CONTINUE = List.of(FORMAT, BATCH_FORMAT, BATCH_REFERENCE, BATCH_CHANGED,
+    private static final List<String> CONTINUE = List.of(FORMAT, BATCH_FORMAT, BATCH_REFERENCE, BATCH_SIZE, BATCH_CHANGED,
             BATCH_INCOMPLETE, NO_PROGRESS, EMPTY, MISSING, COUNT, INVALID, FIELDS, APPROVED, UNFINISHED);
     private static final Pattern BATCH_PROGRESS = Pattern.compile(
             "已暂存 ([1-9][0-9]{0,2}) 项声明，共 ([1-9][0-9]{0,2}|1000) 项。尚未验证，下轮从第 ([1-9][0-9]{0,2}|1000) 项继续。");
@@ -187,8 +188,8 @@ public final class ProofStage implements Stage {
                     : "这是末项，须复核全文后才能声明完成，仍有缺口时不得声称完成。";
             return "上轮没有完成起点证明。本轮只处理第 " + start + " 项，按清单位置核对原文与论证。"
                     + "换一种证明组织方式。若同一目标含多条性质，保留全部量词和条件，"
-                    + "可把共享同一归纳变量的性质合取后一次归纳，用 And.left、And.right 提取归纳假设。"
-                    + "与归纳变量无关的分量可先独立证明，或在基础分支证明、后继分支沿用。"
+                    + "共享同一归纳变量的性质可合取后一起归纳，用 And.left、And.right 提取归纳假设。"
+                    + "也可用 constructor 拆开合取，按子目标分别归纳，或在分支内缩进后嵌套归纳。"
                     + "成功时 proofBatch 的 items 只交这一项。" + completion
                     + "未闭合时仍交空 items，在 gaps 指出卡住的子目标与缺少的引理或不支持的语法。\n";
         }
@@ -258,7 +259,7 @@ public final class ProofStage implements Stage {
     public static String batchHint(String gap) {
         if (gap == null) return "";
         if (BATCH_INCOMPLETE.equals(gap) || BATCH_BLOCKED.equals(gap) || NO_PROGRESS.equals(gap)
-                || BATCH_CHANGED.equals(gap) || BATCH_REFERENCE.equals(gap)) return gap;
+                || BATCH_CHANGED.equals(gap) || BATCH_REFERENCE.equals(gap) || BATCH_SIZE.equals(gap)) return gap;
         var progress = BATCH_PROGRESS.matcher(gap);
         if (!progress.matches()) return "";
         int saved = Integer.parseInt(progress.group(1));
@@ -351,15 +352,24 @@ public final class ProofStage implements Stage {
             return Evidence.missing(c, meaning == StepReport.Meaning.INCOMPLETE ? NO_PROGRESS : BATCH_FORMAT);
         }
         if (part.get("items").size() > batch.rows.size() - batch.prefix.size()) return Evidence.missing(c, BATCH_FORMAT);
+        int remaining = ProofDraft.MAX_DRAFT_CHARS;
+        for (var row : batch.prefix) {
+            remaining -= row.get("statement").textValue().length() + row.get("proof").textValue().length();
+        }
         ArrayNode items = JSON.createArrayNode();
         for (var item : part.get("items")) {
             if (!item.isObject() || item.size() != 2 || !item.path("statement").isTextual()
                     || !item.path("proof").isTextual()) return Evidence.missing(c, BATCH_FORMAT);
             int position = batch.prefix.size() + items.size();
             try {
-                String proof = ProofBatch.resolve(item.get("proof").textValue(), batch.rows, position);
+                String statement = item.get("statement").textValue();
+                remaining -= statement.length();
+                String proof = ProofBatch.resolve(item.get("proof").textValue(), batch.rows, position, remaining);
+                remaining -= proof.length();
                 items.addObject().put("target", batch.rows.get(position).target())
-                        .put("statement", item.get("statement").textValue()).put("proof", proof);
+                        .put("statement", statement).put("proof", proof);
+            } catch (ProofBatch.TooLarge overBudget) {
+                return Evidence.missing(c, BATCH_SIZE);
             } catch (IOException badReference) {
                 return Evidence.missing(c, BATCH_REFERENCE);
             }

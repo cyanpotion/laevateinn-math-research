@@ -22,6 +22,40 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ProofDraftInductionTest {
+    // Each conjunction leaves a sibling goal. Each zero case introduces a nested induction on m.
+    private static final Declaration LONG = new Declaration("Trial.multiple",
+            "(n m : Nat) (w : List Bool) : " + "n + m = m + n ∧ ".repeat(45)
+                    + "m + n = n + m ∧ List.reverse (List.reverse w) = w", """
+            constructor
+            induction n with
+            | zero =>
+              induction m with
+              | zero => rfl
+              | succ k ih =>
+                rw [Nat.add_succ, Nat.succ_add]
+                rw [ih]
+            | succ k ih =>
+              rw [Nat.succ_add, Nat.add_succ]
+              rw [ih]
+            """.repeat(45) + """
+            constructor
+            induction m with
+            | zero =>
+              induction n with
+              | zero => rfl
+              | succ k ih =>
+                rw [Nat.add_succ, Nat.succ_add]
+                rw [ih]
+            | succ k ih =>
+              rw [Nat.succ_add, Nat.add_succ]
+              rw [ih]
+            induction w with
+            | nil => rfl
+            | cons b t ih =>
+              induction t with
+              | nil => rfl
+              | cons c u ih1 => rw [List.reverse_reverse]""");
+
     private static final List<Declaration> EXAMPLES = List.of(
             new Declaration("Trial.odd",
                     "(n : Nat) : (Nat.rec 0 (fun i s => s + (2 * i + 1)) n : Nat) = n * n", """
@@ -50,7 +84,7 @@ class ProofDraftInductionTest {
                     | succ k ih =>
                       rw [List.range_succ, List.map_append, List.sum_append, List.map_singleton, List.sum_singleton, ih]
                       rw [Nat.mul_succ, Nat.succ_mul k k, Nat.two_mul k]
-                      simp only [Nat.add_assoc]"""));
+                      simp only [Nat.add_assoc]"""), LONG);
     private static final List<String> TARGETS = EXAMPLES.stream().map(Declaration::target).toList();
 
     private static Formalization.Inventory examples(Path root) throws IOException {
@@ -69,6 +103,7 @@ class ProofDraftInductionTest {
                 The first n odd numbers sum to n squared (recursion and list versions).
                 For natural n, 2^n is at least one.
                 Twice the sum from zero to n exclusive, plus n, equals n squared.
+                A conjunction of 45 copies of addition commutativity, its converse, and list reversal twice.
                 """.getBytes(UTF_8);
         Files.write(Files.createDirectories(root.resolve("manuscript")).resolve("main.tex"), tex);
         Files.write(Files.createDirectories(root.resolve("research")).resolve("claims.json"), reg);
@@ -85,18 +120,20 @@ class ProofDraftInductionTest {
         String solution = Files.readString(root.resolve("lean/Solution.lean"));
         assertTrue(solution.contains("  induction n with\n  | zero =>\n    rfl\n  | succ k ih =>\n    rw"));
         assertFalse(solution.contains("sorry"));
+        assertTrue(LONG.proof().length() > 8192 && LONG.proof().lines().count() > 32);
+        assertTrue(solution.contains("    induction t with\n    | nil =>\n      rfl\n    | cons c u ih1 =>"));
         assertTrue(ProofDraft.instructions().contains(JSON.writeValueAsString(EXAMPLES.getFirst().proof())));
     }
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
-    void nativeKernelAndComparatorCheckAllFourTheorems(@TempDir Path root) throws Exception {
+    void nativeKernelAndComparatorCheckShortLongAndNestedProofs(@TempDir Path root) throws Exception {
         var inventory = examples(root);
         String previous = System.setProperty(NativeProofReplay.ROOT, System.getProperty("laevateinn.test.nativeLean"));
         try {
             var outcome = LocalProofVerifier.verify(root, inventory);
             assertTrue(outcome.result().passed(), outcome.result()::report);
-            assertEquals(Set.of("C1", "C2", "C3", "C4"), outcome.result().both());
+            assertEquals(Set.of("C1", "C2", "C3", "C4", "C5"), outcome.result().both());
             var replay = JSON.readValue(outcome.replayBytes(), Formalization.Replay.class);
             assertEquals(List.of(Formalization.Tool.LEAN, Formalization.Tool.COMPARATOR),
                     replay.runs().stream().map(Formalization.Run::tool).toList());
@@ -104,7 +141,7 @@ class ProofDraftInductionTest {
                 assertEquals(TARGETS, run.targets().stream().map(Formalization.Target::target).toList());
                 for (var target : run.targets()) {
                     // Lean's List.range_succ and List.sum_append use propext. No extra axiom is needed.
-                    boolean usesList = Set.of("Trial.gauss", "Trial.oddMap").contains(target.target());
+                    boolean usesList = Set.of("Trial.gauss", "Trial.oddMap", "Trial.multiple").contains(target.target());
                     assertEquals(usesList ? List.of("propext") : List.of(), target.axioms(), target.target());
                 }
             }
@@ -130,7 +167,7 @@ class ProofDraftInductionTest {
                 "| zero => exact ih\n| succ k ih => rfl", "| zero => exact k\n| succ k ih => rfl",
                 "| zero => intro h\n| succ k ih => exact h", "| zero => rfl\n| succ a ih => rfl",
                 "| zero => rfl\n| succ k ih => exact n", "| zero => rfl\n| succ k ih => induction k with",
-                "| zero => rfl\n| succ k ih => rfl\n" + "rfl\n".repeat(27) + "rfl")) {
+                "| zero => rfl\n| succ k ih => rfl\n" + "rfl\n".repeat(27) + "run_tac IO.println 1")) {
             invalid(statement, start + body);
         }
         for (String variable : List.of("m", "u", "n generalizing n", "n generalizing m", "n generalizing u",
@@ -139,6 +176,36 @@ class ProofDraftInductionTest {
         }
         invalid("(w : List Bool) (n : Nat) : w = w",
                 "induction w generalizing n with\n| nil => rfl\n| cons b t ih => rfl");
+    }
+
+    @Test void siblingGoalsRegainTheirOriginalScopeAndNestedBranchesRemainRestricted() throws Exception {
+        String statement = "(n m : Nat) : n = n ∧ m = m";
+        String first = "constructor\ninduction n with\n| zero => rfl\n| succ k ih => rfl\n";
+        String second = "induction m with\n| zero => rfl\n| succ k ih => rfl";
+        var target = "Trial.scopes";
+        var flat = new Declaration(target, statement, first + second);
+        var draft = ProofDraft.assemble(List.of(target), JSON.valueToTree(List.of(flat)));
+        assertTrue(draft.declarations().getFirst().proof().contains("  rfl\ninduction m with"));
+        invalid(statement, first + second.replace("| zero => rfl", "| zero => exact ih"));
+        invalid(statement, first + second.replace("induction m", "induction k"));
+        invalid(statement, first + second.replace("| zero => rfl", "| zero => exact k"));
+
+        String nested = """
+                induction n with
+                | zero =>
+                  induction m with
+                  | zero => rfl
+                  | succ j ih => rfl
+                | succ k ih => rfl""";
+        for (String line : List.of("exact ih", "exact j", "exact n", "exact m", "run_tac IO.println 1",
+                "exact (by sorry)", "set_option maxHeartbeats 0", "rfl\n#eval 1", "rfl\ntheorem other : True := by trivial"))
+            invalid(statement, nested.replace("| zero => rfl", "| zero => " + line));
+        invalid(statement, nested.replace("| succ k ih => rfl", "| succ k ih => exact j"));
+        invalid(statement, nested.replace("| succ j ih => rfl", "| succ j ih =>"));
+        invalid(statement, nested.replace("  | succ j ih => rfl\n", ""));
+        assertFalse(ProofDraft.instructions().contains("最多 32 行"));
+        assertFalse(ProofDraft.instructions().contains("单次归纳"));
+        assertTrue(ProofDraft.instructions().contains("多次或嵌套归纳"));
     }
 
     @Test void pascalOnlyAcceptsTheClosedRecurrenceWithScopedIndices() {

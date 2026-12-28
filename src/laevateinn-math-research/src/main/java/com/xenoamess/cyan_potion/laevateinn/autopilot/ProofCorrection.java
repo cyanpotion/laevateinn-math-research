@@ -138,7 +138,7 @@ public final class ProofCorrection {
     }
 
     private void replace(int number, String statement, String proof) throws IOException {
-        if (proof.isBlank() || proof.length() > 8192) throw new InvalidEdit("请填写证明，长度不超过 8192。");
+        if (proof.isBlank()) throw new InvalidEdit("请填写证明。");
         var replacement = snapshot.prefix().deepCopy();
         var item = (ObjectNode) replacement.get(number - 1);
         item.put("proof", proof);

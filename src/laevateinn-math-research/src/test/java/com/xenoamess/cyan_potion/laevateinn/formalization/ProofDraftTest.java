@@ -188,9 +188,8 @@ class ProofDraftTest {
                 ": " + "(".repeat(33) + "True" + ")".repeat(33), ": " + "True ∧ ".repeat(256) + "True")) {
             assertThrows(IOException.class, () -> ProofDraft.assemble(List.of(A), one(tooBig, "rfl")));
         }
-        for (String proof : List.of("rfl\n".repeat(32) + "rfl", " ".repeat(8192) + "rfl")) {
-            assertThrows(IOException.class, () -> ProofDraft.assemble(List.of(A), one(STATEMENT, proof)));
-        }
+        assertTooLarge(1, "T", STATEMENT, "rfl\n".repeat(9999) + "rfl");
+        assertTooLarge(1, "T", STATEMENT, " ".repeat(ProofDraft.MAX_DRAFT_CHARS) + "rfl");
         assertTooLarge(1001, "T", STATEMENT, "rfl");
         assertTooLarge(300, "T", STATEMENT, " ".repeat(8000) + "rfl"); // Excessive raw input
         assertTooLarge(500, "T".repeat(150), STATEMENT, "rfl"); // Comparator configuration

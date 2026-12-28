@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.formalization;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -22,7 +23,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * The same generated header is used for both modules. Only the comparator question has a placeholder.
  */
 public final class ProofDraft {
-    private static final int MAX_LINES = 32;
+    public static final int MAX_DRAFT_CHARS = 2 * 1024 * 1024;
+    private static final int SOLUTION_LINES = 10000;
+    private static final int SOLUTION_BYTES = 1024 * 1024;
+    private static final String TOO_LARGE = "本次候选超出本机重放输入上限。";
 
     public record Declaration(String target, String statement, String proof) {
         @Override public String toString() { return "Unverified declaration"; }
@@ -31,7 +35,8 @@ public final class ProofDraft {
     private enum Issue {
         FIELDS("只接受 target、statement、proof 三个字符串。"),
         TARGET("target 重复或与清单不符。"),
-        SIZE("statement 限 4096 字，proof 限 8192 字。"),
+        LEGACY_SIZE("statement 限 4096 字，proof 限 8192 字。"),
+        SIZE("statement 限 4096 字。"),
         LEGACY_STATEMENT("statement 的参数或命题超出支持的语法。请核对变量名、类型和运算。"),
         WRAPPER("statement 含注释或赋值。只写显式参数与冒号结论，证明另填 proof。"),
         TOKEN("statement 含不支持的字符或数字。请使用单行、普通空格和允许的记号，整数最多 18 位。"),
@@ -46,7 +51,7 @@ public final class ProofDraft {
         SUM("statement 的结论未通过检查。请核对求和或递推模板、下标和变量作用域。"),
         WORD("statement 的结论未通过检查。请核对内置数对投影的 Nat 参数、全称变量范围及步长比较式。"),
         EXPRESSION("statement 的结论超出支持的语法。请核对常量、运算符和变量作用域。"),
-        LINES("proof 展开分支后最多 32 行。"),
+        LEGACY_LINES("proof 展开分支后最多 32 行。"),
         LEGACY_INDUCTION("proof 归纳须指定显式 Nat 或 List Bool 参数，按类型分别写出两支并使用新变量名。"),
         LEGACY_OPTION_INDUCTION("proof 归纳须指定显式 Nat、List Bool 或 List (Option Bool) 参数，按类型分别写出两支并使用新变量名。"),
         INDUCTION("proof 归纳须指定显式 Nat、List Nat、List Bool 或 List (Option Bool) 参数，按类型分别写出两支并使用新变量名。");
@@ -66,7 +71,8 @@ public final class ProofDraft {
         BULLET("以分支圆点开头。请去掉圆点，按子目标顺序逐行写策略。"),
         INDUCTION_HEADER("的 induction 格式无效。首行可写 induction n with 或 induction w with，使用已声明的参数名。"),
         LEGACY_POSITION("的 induction 位置无效。归纳只能用一次，须从 proof 第一行开始。"),
-        INDUCTION_POSITION("的 induction 位置无效。归纳只可用一次，后面须完整写出两支，不可嵌套。"),
+        LEGACY_NESTING("的 induction 位置无效。归纳只可用一次，后面须完整写出两支，不可嵌套。"),
+        INDUCTION_POSITION("的 induction 位置无效。请在归纳后完整写出两支，分支策略要向内缩进。"),
         LEGACY_BRANCH("的分支标记位置或格式无效。归纳须从首行开始，列表用 | nil => 和 | cons b t ih =>，自然数用 | zero => 和 | succ k ih =>。"),
         BRANCH("的分支标记位置或格式无效。紧接归纳声明，列表用 | nil => 和 | cons b t ih =>，自然数用 | zero => 和 | succ k ih =>。"),
         CASE("使用了 case 标签。请去掉标签，按子目标顺序写策略。归纳时使用规定的竖线分支。"),
@@ -86,7 +92,7 @@ public final class ProofDraft {
 
     /** Only a bounded row, an optional normalized tactic line and fixed guidance may enter a later prompt. */
     public static final class InvalidDeclaration extends IOException {
-        private static final Set<String> DETAILS = details();
+        private static final Pattern LINE = Pattern.compile("proof 展开后第 ([1-9][0-9]*) 行");
         private final int row;
 
         /** One-based input position. Never infer this from localized text. */
@@ -102,24 +108,25 @@ public final class ProofDraft {
             this.row = row;
         }
 
-        private static Set<String> details() {
-            var details = new HashSet<String>();
-            for (var issue : Issue.values()) details.add(issue.message);
-            for (var issue : TacticIssue.values()) {
-                for (int line = 1; line <= MAX_LINES; line++) details.add(issue.detail(line));
-            }
-            return Set.copyOf(details);
-        }
-
         public static boolean knownDetail(String detail) {
-            return detail != null && DETAILS.contains(detail);
+            if (detail == null) return false;
+            for (var issue : Issue.values()) if (issue.message.equals(detail)) return true;
+            var line = LINE.matcher(detail);
+            if (!line.lookingAt() || line.group(1).length() > 5 || Integer.parseInt(line.group(1)) >= SOLUTION_LINES)
+                return false;
+            String message = detail.substring(line.end());
+            for (var issue : TacticIssue.values()) if (issue.message.equals(message)) return true;
+            return false;
         }
 
         /** Validate the historical wording before adapting obsolete grammar hints for a new attempt. */
         public static String currentDetail(String detail) {
             if (!knownDetail(detail)) return "";
-            return detail.replace(TacticIssue.LEGACY_POSITION.message,
-                            "的归纳位置未被旧版接受。本版允许先写其他获准策略，再用一次归纳结束证明。")
+            if (Issue.LEGACY_SIZE.message.equals(detail) || Issue.LEGACY_LINES.message.equals(detail))
+                return "旧版曾因长度拒收该项。本版请核对命题及整份候选的容量后重试。";
+            String induction = "的归纳位置未被旧版接受。本版允许先写其他获准策略，也可多次或嵌套归纳。";
+            return detail.replace(TacticIssue.LEGACY_POSITION.message, induction)
+                    .replace(TacticIssue.LEGACY_NESTING.message, induction)
                     .replace(TacticIssue.LEGACY_BRANCH.message, TacticIssue.BRANCH.message);
         }
     }
@@ -247,18 +254,19 @@ public final class ProofDraft {
                 二项式系数 C(n,k) 须完整写作 %s n k : Nat)，也可直接放入求和项。
                 只替换最后的行列下标，可用变量、0、(n + k) 或它们的一、二层 Nat.succ，如 (Nat.succ (n + k))。
                 禁止省略模板或改变递推式，不接受其他函数定义。
-                proof 是逐行策略字符串，不含 by、占位、注释、导入、代码围栏或额外命令。最多 32 行。
+                proof 是逐行策略字符串，不含 by、占位、注释、导入、代码围栏或额外命令。
                 可用 %s，或 intro h、exact h、apply h、rw [h, ← h2, Nat.succ_mul k k]、simp [h]、simp only [Nat.add_assoc]。
                 对 Bool 参数分情况可用 apply Or.elim (Bool.eq_false_or_eq_true b)。按引理的实际顺序逐支完成，
                 Lean 4.37.1 中先得到 b = true，再得到 b = false。两支各用不同的新名称引入等式，不写 cases、分支圆点或竖线。
                 例如 (b : Bool) : b = false ∨ b = true
                 "apply Or.elim (Bool.eq_false_or_eq_true b)\\nintro ht\\nright\\nexact ht\\nintro hf\\nleft\\nexact hf"
-                可对显式 Nat、List Nat、List Bool 或 List (Option Bool) 参数单次归纳。
-                induction 可以从首行开始，也可放在其他允许的策略之后。归纳前只留要归纳的一个目标。
-                归纳后只写两支，第二支写到 proof 末尾。不可嵌套或再做第二次归纳。自然数用 induction n with，按 | zero => 和 | succ k ih => 分两支。
+                可对显式 Nat、List Nat、List Bool 或 List (Option Bool) 参数多次或嵌套归纳。
+                induction 可放在其他允许的策略之后。分支标记与对应的 induction 对齐，分支内策略多缩进两格。
+                完成两支后退回原缩进可继续其他目标。自然数用 induction n with，按 | zero => 和 | succ k ih => 分两支。
                 若归纳假设须对另一显式 Nat 参数 k 的不同取值成立，可用 induction n generalizing k with。
                 列表用 induction w with，按 | nil => 和 | cons b t ih => 分两支，b 为表头，t 为表尾。
-                每支至少一行策略。仅第二支可用该支引入的变量和 ih。上面奇数和的递归写法等于 n * n 的示例
+                每支至少一行策略。仅第二支可用该支引入的变量和 ih。嵌套时用不同的归纳假设名，如 ih1。
+                上面奇数和的递归写法等于 n * n 的示例
                 "induction n with\\n| zero => rfl\\n| succ k ih =>\\n  rw [Nat.mul_succ, Nat.succ_mul k k, ← ih, Nat.add_assoc]\\n  rw [← Nat.add_assoc k k 1, ← Nat.two_mul k]"
                 证明可引用已绑定变量及 %s。也可按本版清单顺序引用前项已证结论，先列引理再列推论。
                 前项目标名须以大写字母开头且含点，写全名，如 exact Example.identity n、rw [Example.identity n]。
@@ -291,7 +299,8 @@ public final class ProofDraft {
         var parsed = new HashMap<String, Declaration>();
         boolean needsPrelude = false;
         int index = 0;
-        int characters = 0;
+        long characters = 0;
+        int remainingLines = SOLUTION_LINES - positions.size();
         for (JsonNode item : declarations) {
             index++;
             check(item != null && item.isObject() && item.size() == 3 && item.path("target").isTextual()
@@ -302,9 +311,9 @@ public final class ProofDraft {
             check(position != null && !parsed.containsKey(target), index, Issue.TARGET);
             String statement = item.get("statement").textValue();
             String proof = item.get("proof").textValue();
-            check(statement.length() <= 4096 && proof.length() <= 8192, index, Issue.SIZE);
-            characters += statement.length() + proof.length();
-            require(characters <= 2 * 1024 * 1024, "候选声明与策略总长度超出本版预览上限。");
+            check(statement.length() <= 4096, index, Issue.SIZE);
+            characters += (long) statement.length() + proof.length();
+            require(characters <= MAX_DRAFT_CHARS, "候选声明与策略总长度超出本版预览上限。");
             var locals = new HashSet<String>();
             var induction = new HashMap<String, Pattern>();
             statement = normalize(statement);
@@ -317,7 +326,9 @@ public final class ProofDraft {
             // Lean sees inventory order, even if the model supplied declarations out of order.
             Predicate<String> earlier = ref -> ref.indexOf('.') > 0 && Character.isUpperCase(ref.charAt(0))
                     && positions.getOrDefault(ref, Integer.MAX_VALUE) < position;
-            parsed.put(target, new Declaration(target, statement, proof(proof, locals, induction, index, earlier, wordStatement)));
+            String checked = proof(proof, locals, induction, index, earlier, wordStatement, remainingLines);
+            remainingLines -= (int) checked.lines().count();
+            parsed.put(target, new Declaration(target, statement, checked));
         }
         if (needsPrelude) {
             require(expectedTargets.stream().noneMatch(t -> t.equals("MathCoreV1") || t.startsWith("MathCoreV1.")),
@@ -767,59 +778,114 @@ public final class ProofDraft {
         return -1;
     }
 
-    // Rebuild branch layout deterministically. The two cases have disjoint local names.
+    private record ProofLine(String text, int indent) {}
+
+    // Record only the changes to each branch. Copying all introduced names at every nesting level
+    // could multiply the memory required for a long proof with many parameters.
+    private record Scope(Set<String> locals, Map<String, Pattern> variables, List<String> introduced) {
+        boolean introduce(String name) {
+            if (!locals.add(name)) return false;
+            introduced.add(name);
+            return true;
+        }
+
+        void rewind(int mark) {
+            while (introduced.size() > mark) {
+                String name = introduced.removeLast();
+                locals.remove(name);
+                variables.remove(name);
+            }
+        }
+    }
+
+    private record Induction(int indent, int mark, String variable, Pattern step, int marker, boolean second, boolean unfold) {}
+
+    // Only the validated headers and tactics are emitted. Indentation selects a branch, never raw Lean text.
     private static String proof(String input, Set<String> locals, Map<String, Pattern> induction, int row,
-                                Predicate<String> earlier, boolean wordStatement) throws IOException {
-        var lines = new ArrayList<String>();
-        for (String raw : input.replace("\r\n", "\n").split("\n", -1)) {
+                                Predicate<String> earlier, boolean wordStatement, int remainingLines) throws IOException {
+        var lines = new ArrayList<ProofLine>();
+        boolean flat = true;
+        for (String raw : input.replace("\r\n", "\n").split("\n", remainingLines + 1)) {
+            int indent = 0;
+            while (indent < raw.length() && raw.charAt(indent) == ' ') indent++;
+            if (!lines.isEmpty() && indent != lines.getFirst().indent()) flat = false;
             String line = normalize(raw);
             int cut = line.startsWith("| ") ? line.indexOf(" => ") : -1;
             if (cut >= 0) {
-                lines.add(line.substring(0, cut + 3));
+                lines.add(new ProofLine(line.substring(0, cut + 3), indent));
                 line = line.substring(cut + 4);
+                indent += 2;
             }
-            lines.add(line);
-            check(lines.size() <= MAX_LINES, row, Issue.LINES);
+            lines.add(new ProofLine(line, indent));
+            require(lines.size() <= remainingLines, TOO_LARGE);
         }
-        // Names introduced before induction are visible to both branches. Only an explicit
-        // parameter with a known type can be the induction variable.
-        int header = 0;
-        while (header < lines.size() && !lines.get(header).startsWith("induction ")) {
-            tactic(lines.get(header), locals, earlier, row, header + 1);
-            header++;
-        }
-        if (header < lines.size()) {
-            var start = INDUCTION.matcher(lines.get(header));
-            if (!start.matches()) throw new InvalidDeclaration(row, TacticIssue.INDUCTION_HEADER, header + 1);
-            if (header + 1 == lines.size()) throw new InvalidDeclaration(row, TacticIssue.INDUCTION_POSITION, header + 1);
-            var pattern = induction.get(start.group(1));
+
+        // Early forms allowed unindented branch bodies. A new induction starts the next sibling goal.
+        var scope = new Scope(locals, induction, new ArrayList<>());
+        var stack = new ArrayDeque<Induction>();
+        var out = new StringBuilder();
+        for (int i = 0; i < lines.size(); i++) {
+            var line = lines.get(i);
+            String text = line.text();
+            boolean header = text.startsWith("induction ");
+            while ((!flat || header) && !stack.isEmpty() && line.indent() <= stack.peek().indent() && stack.peek().second()) {
+                var frame = stack.pop();
+                check(i > frame.marker() + 1, row, Issue.INDUCTION);
+                scope.rewind(frame.mark());
+                locals.add(frame.variable());
+                induction.put(frame.variable(), frame.step());
+            }
+            if (!stack.isEmpty() && !stack.peek().second() && text.startsWith("|")) {
+                var frame = stack.pop();
+                var step = frame.step().matcher(text);
+                check(i > frame.marker() + 1 && line.indent() == frame.indent() && step.matches(), row, Issue.INDUCTION);
+                scope.rewind(frame.mark());
+                for (int j = 1; j <= step.groupCount(); j++) check(scope.introduce(step.group(j)), row, Issue.INDUCTION);
+                boolean unfold = frame.unfold();
+                if (frame.step() == SUCCESSOR) {
+                    induction.put(step.group(1), SUCCESSOR);
+                    if (wordStatement && step.group(2).equals("ih")) unfold = true;
+                } else {
+                    induction.put(step.group(2), CONS);
+                }
+                emit(out, stack.size(), text);
+                stack.push(new Induction(frame.indent(), frame.mark(), frame.variable(), frame.step(), i, true, unfold));
+                continue;
+            }
+            check(flat || stack.isEmpty() || line.indent() > stack.peek().indent(), row, Issue.INDUCTION);
+            boolean unfold = !stack.isEmpty() && stack.peek().unfold();
+            if (!header) {
+                if (!unfold || !text.equals(UNFOLD)) tactic(text, scope, earlier, row, i + 1);
+                emit(out, stack.size(), text);
+                continue;
+            }
+            var start = INDUCTION.matcher(text);
+            if (!start.matches()) throw new InvalidDeclaration(row, TacticIssue.INDUCTION_HEADER, i + 1);
+            if (i + 1 == lines.size()) throw new InvalidDeclaration(row, TacticIssue.INDUCTION_POSITION, i + 1);
+            String variable = start.group(1);
+            var step = induction.get(variable);
             String generalized = start.group(2);
             if (generalized != null) {
-                check(pattern == SUCCESSOR && induction.get(generalized) == SUCCESSOR
-                        && !generalized.equals(start.group(1)), row, Issue.INDUCTION);
+                check(step == SUCCESSOR && induction.get(generalized) == SUCCESSOR
+                        && !generalized.equals(variable), row, Issue.INDUCTION);
             }
-            check(pattern != null && lines.size() >= header + 5
-                    && lines.get(header + 1).equals(pattern == CONS ? "| nil =>" : "| zero =>"),
-                    row, Issue.INDUCTION);
-            int branch = header + 2;
-            while (branch < lines.size() && !lines.get(branch).startsWith("|")) branch++;
-            check(branch > header + 2 && branch + 1 < lines.size(), row, Issue.INDUCTION);
-            var step = pattern.matcher(lines.get(branch));
-            locals.remove(start.group(1));
-            var successor = new HashSet<>(locals);
-            check(step.matches(), row, Issue.INDUCTION);
-            for (int i = 1; i <= step.groupCount(); i++) check(successor.add(step.group(i)), row, Issue.INDUCTION);
-            for (int i = header + 2; i < lines.size(); i++) {
-                if (i == branch) continue;
-                boolean unfold = wordStatement && i > branch && pattern == SUCCESSOR
-                        && step.group(2).equals("ih") && lines.get(i).equals(UNFOLD);
-                if (!unfold) tactic(lines.get(i), i < branch ? locals : successor, earlier, row, i + 1);
-                lines.set(i, "  " + lines.get(i));
-            }
+            var base = lines.get(++i);
+            check(step != null && base.indent() == line.indent()
+                    && base.text().equals(step == CONS ? "| nil =>" : "| zero =>"), row, Issue.INDUCTION);
+            emit(out, stack.size(), text);
+            emit(out, stack.size(), base.text());
+            stack.push(new Induction(line.indent(), scope.introduced().size(), variable, step, i, false, unfold));
+            locals.remove(variable);
+            induction.remove(variable);
         }
-        String canonical = String.join("\n", lines);
-        check(canonical.length() <= 8192, row, Issue.SIZE);
-        return canonical;
+        for (var frame : stack) check(frame.second() && lines.size() > frame.marker() + 1, row, Issue.INDUCTION);
+        return out.toString();
+    }
+
+    private static void emit(StringBuilder out, int depth, String line) throws IOException {
+        if (!out.isEmpty()) out.append('\n');
+        require(out.length() + 2 * depth + line.length() <= SOLUTION_BYTES, TOO_LARGE);
+        out.repeat("  ", depth).append(line);
     }
 
     private static boolean reference(String ref, Set<String> locals, Predicate<String> earlier) {
@@ -827,9 +893,9 @@ public final class ProofDraft {
                 || ref.endsWith(".symm") && locals.contains(ref.substring(0, ref.length() - 5));
     }
 
-    private static void tactic(String line, Set<String> locals, Predicate<String> earlier, int row, int number)
+    private static void tactic(String line, Scope scope, Predicate<String> earlier, int row, int number)
             throws InvalidDeclaration {
-        var issue = tacticIssue(line, locals, earlier);
+        var issue = tacticIssue(line, scope, earlier);
         if (issue == null) return;
         if (issue == TacticIssue.UNSUPPORTED) issue = unsupported(line, number);
         throw new InvalidDeclaration(row, issue, number);
@@ -859,12 +925,13 @@ public final class ProofDraft {
     }
 
     // Validate once. Intro extends the local context for the following lines.
-    private static TacticIssue tacticIssue(String line, Set<String> locals, Predicate<String> earlier) {
+    private static TacticIssue tacticIssue(String line, Scope scope, Predicate<String> earlier) {
+        var locals = scope.locals();
         if (SIMPLE.contains(line) || line.equals("apply List.rec")) return null;
         if (line.startsWith("intro ")) {
             for (String name : line.substring(6).split(" ")) {
                 if (!LOCAL.matcher(name).matches()) return TacticIssue.INTRO_NAME;
-                if (!locals.add(name)) return TacticIssue.INTRO_DUPLICATE;
+                if (!scope.introduce(name)) return TacticIssue.INTRO_DUPLICATE;
             }
             return null;
         }
@@ -924,9 +991,9 @@ public final class ProofDraft {
         files.put("lean/Solution.lean", solution.toString().getBytes(UTF_8));
         files.put("lean/lake-manifest.json", MANIFEST.getBytes(UTF_8));
         files.put("lean/comparator.json", JSON.writeValueAsBytes(config));
-        require(lines <= 10000 && files.get("lean/Challenge.lean").length <= 100 * 1024
-                && files.get("lean/Solution.lean").length <= 1024 * 1024
-                && files.get("lean/comparator.json").length <= 65536, "本次候选超出本机重放输入上限。");
+        require(lines <= SOLUTION_LINES && files.get("lean/Challenge.lean").length <= 100 * 1024
+                && files.get("lean/Solution.lean").length <= SOLUTION_BYTES
+                && files.get("lean/comparator.json").length <= 65536, TOO_LARGE);
         return new ProofDraft(declarations, files);
     }
 }

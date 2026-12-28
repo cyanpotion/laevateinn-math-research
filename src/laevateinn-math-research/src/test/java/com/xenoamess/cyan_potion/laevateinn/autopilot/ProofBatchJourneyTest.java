@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft.Declaration;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -137,6 +138,7 @@ final class ProofBatchJourneyTest {
         var run = first.finish(first.pending().id(), report).dispatch(revision, policy);
         book.saveRun(id, run);
         var stage = new ProofStage((_, _) -> { throw new AssertionError("Candidate must remain inert"); });
+        String tactics = "symm\n".repeat(1700);
         for (int index = 1; index <= 2; index++) {
             var reopened = open();
             var context = new Stage.Context(reopened, GAME, profile, run, 1, 70, revision);
@@ -152,7 +154,7 @@ final class ProofBatchJourneyTest {
             data.putArray("claims");
             data.putObject("proofBatch").put("key", position.group(1)).put("start", index)
                     .putArray("items").addObject().put("statement", "(n : Nat) : n = n")
-                    .put("proof", index == 1 ? "rfl" : "exact #1 n");
+                    .put("proof", index == 1 ? "rfl" : tactics + "exact #1 n");
             var result = stage.apply(context, new Stage.Answer(data, "reply", false), null);
             assertEquals(index == 2, result.requiresPlayer(), result.gaps().toString());
             assertTrue(result.receipts().isEmpty());
@@ -160,7 +162,7 @@ final class ProofBatchJourneyTest {
             assertEquals(index == 2, reopened.store().readEvidence(id, CANDIDATE).isPresent());
         }
         byte[] candidate = book.store().readCommittedEvidence(id, CANDIDATE, 2 << 20).orElseThrow();
-        assertEquals("exact DraftClaim.c1_2 n", JSON.readTree(candidate).at("/declarations/1/proof").textValue());
+        assertEquals(tactics + "exact DraftClaim.c1_2 n", JSON.readTree(candidate).at("/declarations/1/proof").textValue());
         var form = ClaimDesk.template(open(), id, 1, GAME, profile);
         assertTrue(form.contains("启用候选=否") && form.contains("全文核定=否"));
         assertEquals(List.of("DraftClaim.c1_2", "DraftClaim.c1"), form.lines().filter(line -> line.startsWith("V1C"))
@@ -236,6 +238,28 @@ final class ProofBatchJourneyTest {
         return c;
     }
 
+    @Test void expansionCountsTheSavedPrefixAndAllNewRowsBeforeValidation() throws Exception {
+        var c = continuation(1);
+        var stage = new ProofStage((_, _) -> { throw new AssertionError(); });
+        var position = POSITION.matcher(stage.context(c));
+        assertTrue(position.find());
+        var data = JSON.createObjectNode();
+        data.putArray("claims");
+        var items = data.putObject("proofBatch").put("key", position.group(1)).put("start", 2).putArray("items");
+        // The two expanded rows fit exactly without the saved first declaration.
+        int budget = ProofDraft.MAX_DRAFT_CHARS - PROOFS.get(1).statement().length() - PROOFS.get(2).statement().length();
+        int pair = 2 * ("rw [" + PROOFS.getFirst().target() + "]\n").length();
+        String raw = "rw [#1]\n".repeat(budget / pair);
+        items.addObject().put("statement", PROOFS.get(1).statement()).put("proof", raw);
+        items.addObject().put("statement", PROOFS.get(2).statement()).put("proof", raw + " ".repeat(budget % pair));
+        var rejected = stage.apply(c, new Stage.Answer(data, "batch", false), null);
+        String gap = rejected.gaps().getFirst();
+        assertTrue(ProofStage.batchHint(gap).contains("总长度"), gap);
+        assertEquals("", ProofStage.batchHint(gap + "private"));
+        assertTrue(rejected.receipts().isEmpty());
+        assertTrue(stage.context(c).contains("start=2"));
+    }
+
     @ParameterizedTest
     @CsvSource({"1,false", "3,true"})
     void unfinishedDerivationResumesAtTheSamePosition(int saved, boolean last) throws Exception {
@@ -273,6 +297,7 @@ final class ProofBatchJourneyTest {
         String material = stage.context(resumed);
         assertTrue(material.contains("start=" + (saved + 1)) && material.contains(hint));
         assertTrue(material.contains("只处理第 " + (saved + 1) + " 项"));
+        assertTrue(material.contains("分别归纳") && material.contains("嵌套归纳"));
         assertTrue(material.contains("只交这一项") && material.contains("未闭合时仍交空 items"));
         assertEquals(last, material.contains("这是末项"));
         assertNotEquals(last, material.contains("本段仍标 INCOMPLETE"));
@@ -302,7 +327,7 @@ final class ProofBatchJourneyTest {
         for (int i = prior; i < end; i++) {
             boolean invalid = i == failedRow - 1;
             items.addObject().put("statement", invalid && badStatement ? ": private" : PROOFS.get(i).statement())
-                    .put("proof", invalid && !badStatement ? "private tactic" : PROOFS.get(i).proof());
+                    .put("proof", invalid && !badStatement ? "symm\n".repeat(1700) + "private tactic" : PROOFS.get(i).proof());
         }
         var now = java.time.Instant.now();
         var result = stage.apply(c, new Stage.Answer(data, "batch", false, now, now, false, StepReport.Meaning.INCOMPLETE), null);
@@ -319,6 +344,7 @@ final class ProofBatchJourneyTest {
         assertEquals(JSON.valueToTree(PROOFS.subList(0, failedRow - 1)), prefix);
         String material = stage.context(resumed);
         assertTrue(material.contains("start=" + failedRow) && material.contains("只为第 " + failedRow + " 项提交 proofBatch"));
+        if (!badStatement) assertTrue(material.contains("proof 展开后第 1701 行"));
         assertFalse(material.contains("整段未保存") || material.contains("private"));
         assertTrue(ClaimDesk.reviewed(reopened, id, 1, profile).isEmpty());
         assertTrue(reopened.store().readEvidence(id, CANDIDATE).isEmpty());

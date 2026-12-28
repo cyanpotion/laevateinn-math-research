@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk.Row;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -52,26 +53,43 @@ final class ProofBatchTest {
         return new Row("C1", List.of(1), "Claim", "None", "Proof", name);
     }
 
+    private static String resolve(String proof, List<Row> rows, int position) throws IOException {
+        return ProofBatch.resolve(proof, rows, position, ProofDraft.MAX_DRAFT_CHARS);
+    }
+
     @Test void numberedReferencesAreAbsoluteAndScopedToPriorQualifiedTargets() throws IOException {
         var items = List.of(claim(A), claim(B), claim(C));
         assertEquals("rw [← Example.first n, Example.second]\nexact Example.second (Example.first n)",
-                ProofBatch.resolve("rw [← #1 n, #2]\nexact #2 (#1 n)", items, 2));
+                resolve("rw [← #1 n, #2]\nexact #2 (#1 n)", items, 2));
         assertEquals("simp [Example.first, Example.second]",
-                ProofBatch.resolve("simp [#1, #2]", items, 2));
-        assertEquals("apply Example.first", ProofBatch.resolve("apply #1", items, 1));
-        assertEquals("exact h", ProofBatch.resolve("exact h", items, 0));
+                resolve("simp [#1, #2]", items, 2));
+        assertEquals("apply Example.first", resolve("apply #1", items, 1));
+        assertEquals("exact h", resolve("exact h", items, 0));
         var combined = rows(B, C);
-        row(combined, 0).put("proof", ProofBatch.resolve("exact #1 n", items, 1));
-        row(combined, 1).put("proof", ProofBatch.resolve("exact #2 n", items, 2));
+        row(combined, 0).put("proof", resolve("exact #1 n", items, 1));
+        row(combined, 1).put("proof", resolve("exact #2 n", items, 2));
         assertEquals("exact Example.second n", ProofBatch.append(TARGETS, rows(A), combined).at("/2/proof").textValue());
         for (String bad : List.of("#", "#0", "#01", "#2", "#3", "#999", "#1000", "#-1", "#1foo",
                 "##1", "#1.lemma", "A.#1", "x#1", "#1#1", "(#3)", "Example.first#1", "#1 #01")) {
-            assertThrows(IOException.class, () -> ProofBatch.resolve("exact " + bad, items, 1));
+            assertThrows(IOException.class, () -> resolve("exact " + bad, items, 1));
         }
         for (String bad : List.of("Single", "local", "lower.name"))
-            assertThrows(IOException.class, () -> ProofBatch.resolve("exact #1", List.of(claim(bad)), 1));
-        assertThrows(IOException.class, () -> ProofBatch.resolve("exact #1" + " ".repeat(8184), items, 1));
-        assertThrows(IOException.class, () -> ProofBatch.resolve("exact #1" + " ".repeat(8185), items, 1));
+            assertThrows(IOException.class, () -> resolve("exact #1", List.of(claim(bad)), 1));
+    }
+
+    @Test void longProofsUseTheRemainingDraftBudgetAfterExpandingReferences() throws IOException {
+        var items = List.of(claim(A), claim(B));
+        String tactics = "symm\n".repeat(1700);
+        String raw = tactics + "exact #1 n";
+        String expanded = tactics + "exact Example.first n";
+        var next = rows(B);
+        row(next, 0).put("proof", ProofBatch.resolve(raw, items, 1, expanded.length()));
+        assertEquals(expanded, ProofBatch.append(TARGETS, rows(A), next).at("/1/proof").textValue());
+        for (int remaining : List.of(raw.length(), expanded.length() - 1)) {
+            assertThrows(ProofBatch.TooLarge.class, () -> ProofBatch.resolve(raw, items, 1, remaining));
+            assertThrows(ProofBatch.TooLarge.class, () -> ProofBatch.resolve(expanded, items, 1, remaining));
+        }
+        assertThrows(IOException.class, () -> resolve(raw + " #2", items, 1));
     }
 
     @Test void requiresAnOrderedPrefixAndTheNextContiguousSlice() {
