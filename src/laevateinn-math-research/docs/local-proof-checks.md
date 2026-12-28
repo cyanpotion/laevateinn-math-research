@@ -26,6 +26,16 @@
 
 [两项标记权样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativePointingProofTest.java)使用独立合成稿。反转红双步、标记、蓝双步时，权从 2 变为 1。对任意长度为 $j$ 的双步颜色前缀，每个位置在两种互补着色中恰好一次为红，故合权为 $2+j$，无需颜色交替。Windows 无窗口实测使用 Lean 4.37.1，核定样例后两项都通过了 Lean 和 Comparator，记录为未隔离。[整条路径的独立数学证明](../tools/marked_paths/README.md)另行复算。
 
+### 无色步长与有序组成
+
+无色路径可用 `w : List Bool` 表示，`false` 是单步，`true` 是双步。将步长依次写为 1 和 2 得到有序组成。只对所有部件都为 1 或 2 的列表，反向转换才能恢复原列表。
+
+- 正向转换写作 `List.map Nat.succ (List.map Bool.toNat w)`。
+- 反向转换写作 `List.map (Nat.beq 2) a`，其中 `a : List Nat`。
+- 限定部件范围写作 `a ⊆ List.cons 1 (List.cons 2 List.nil)`。左侧也可以是加括号的正向转换。
+
+两种转换各自接一个已绑定的变量，也可以相互嵌套一次，内层加括号。受限语法不接受任意映射函数或一般子集运算。[独立小稿](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativeCompositionTest.java)用一条声明核对合法范围、双向还原和总步长，涵盖空词与任意长度。将双步权重误写为 3 时，本机核验会拒绝。
+
 ### 引用同一份清单里的引理
 
 按结论清单顺序先列引理，再列使用它的推论。给要复用的引理起一个以大写字母开头、含点的完整声明名，例如 `Marked.partition`。后面的证明可写 `rw [Marked.partition]`、`exact Marked.partition w` 或 `apply Marked.partition`。模型返回声明的先后顺序不会改变清单顺序。不能引用自身、后面的目标或其他稿件的声明。该语法只用于证明，不能把前项目标名写进题面代替数学前提。

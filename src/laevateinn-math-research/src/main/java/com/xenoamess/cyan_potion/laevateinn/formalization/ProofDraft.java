@@ -109,13 +109,22 @@ public final class ProofDraft {
     private static final Pattern CONS = Pattern.compile("\\| cons (" + LOCAL + ") (" + LOCAL + ") (ih[0-9]{0,2}) =>");
     private static final Pattern NUMBER = Pattern.compile("[0-9]{1,18}");
     private static final Pattern TOKEN = Pattern.compile(
-            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*+|[0-9]{1,18}(?![0-9])|=>|[_():+*/^%=<>≤≥≠∣→↔∧∨¬-]");
+            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*+|[0-9]{1,18}(?![0-9])|=>|[_():+*/^%=<>≤≥≠∣→↔∧∨¬⊆-]");
     private static final String PASCAL = "(Nat.rec (fun x : Nat => Nat.casesOn x 1 (fun _ => 0)) "
             + "(fun _ f x => Nat.casesOn x 1 (fun y => f y + f (Nat.succ y)))";
     private static final List<String> PASCAL_HEAD = List.copyOf(tokens(PASCAL));
     private static final String POSITIONS = "List.filter (fun %1$s : Nat => BEq.beq (List.getD %2$s %1$s Option.none) %3$s) "
             + "(List.range (List.length %2$s))";
     private static final List<String> POSITION_SLOTS = List.copyOf(tokens(POSITIONS.formatted("j", "p", "value")));
+    private static final String ENCODE = "List.map Nat.succ (List.map Bool.toNat %s)";
+    private static final String DECODE = "List.map (Nat.beq 2) %s";
+    private static final String PARTS = "%s ⊆ List.cons 1 (List.cons 2 List.nil)";
+    private static final List<CompositionTerm> COMPOSITIONS = List.of(
+            CompositionTerm.of(ENCODE.formatted("x")), CompositionTerm.of(DECODE.formatted("x")),
+            CompositionTerm.of(ENCODE.formatted("(" + DECODE.formatted("x") + ")")),
+            CompositionTerm.of(DECODE.formatted("(" + ENCODE.formatted("x") + ")")),
+            CompositionTerm.of(PARTS.formatted("x")),
+            CompositionTerm.of(PARTS.formatted("(" + ENCODE.formatted("x") + ")")));
     private static final Set<String> ARITHMETIC = Set.of("+", "-", "*", "/", "^", "%");
     private static final Set<String> BINARY = Set.of("+", "-", "*", "/", "^", "%", "=", "<", ">",
             "≤", "≥", "≠", "∣", "→", "↔", "∧", "∨");
@@ -133,6 +142,7 @@ public final class ProofDraft {
             "Nat.add_le_add_right", "Nat.succ_le_succ", "Nat.sub_zero", "Nat.sub_self", "Nat.add_sub_cancel",
             "List.range_zero", "List.range_succ", "List.sum_nil", "List.sum_append", "List.sum_singleton",
             "List.map_nil", "List.map_append", "List.map_singleton", "Nat.add_add_add_comm",
+            "List.map_id", "List.map_congr_left", "List.map_cons", "List.sum_cons", "List.subset_def", "List.cons_subset",
             "List.append_eq", "List.reverse_append", "List.reverse_cons", "List.append_assoc",
             "List.singleton_append", "List.reverse_reverse", "List.filterMap_reverse", "List.reverse_infix",
             "List.reverse_replicate", "List.count_reverse", "List.count_append", "List.length_reverse",
@@ -172,6 +182,9 @@ public final class ProofDraft {
                 对布尔列表 w 逐项取反可写 List.map Bool.not w，只接受这个固定函数后接一个变量。
                 例如 (w : List (Option Bool)) : List.length (List.filterMap id (List.reverse w)) = List.length (List.filterMap id w)
                 可用 rw [List.filterMap_reverse, List.length_reverse] 证明。
+                布尔词和有序组成可用 %s（false 变 1，true 变 2）和 %s（判断部件是否为 2）。
+                两式只接已绑定变量，或互套一次并给内式加括号。%s 要求每项都是 1 或 2，
+                左侧只用已绑定变量或括号内的正向映射。证明双射需验证范围和双向还原。若涉及权重，还需证明部件之和等于原词权重。
                 List.getD p i Option.none 按从 0 起的下标取值，默认值只能写 Option.none。列表用变量或括号内的列表，下标用变量或自然数。
                 List.take i w 取前 i 项，List.drop i w 去掉前 i 项。下标只用 0、1、i、(i + 1)、(List.length l) 或
                 (List.length l + 1)，i、l 须已绑定。列表用变量或括号内的列表。标记下标 i 的 false 可写
@@ -201,7 +214,8 @@ public final class ProofDraft {
                 证明可引用已绑定变量及 %s。也可按本版清单顺序引用前项已证结论，先列引理再列推论。
                 前项目标名须以大写字母开头且含点，写全名，如 exact Example.identity n、rw [Example.identity n]。
                 不可在 statement 中引用清单目标。无法忠实表达或证明时报告缺口，禁止弱化命题、增添假设或声称通过。
-                """.formatted(String.join(" ", CONSTANTS), POSITIONS.formatted("j", "p", "(Option.some true)"),
+                """.formatted(String.join(" ", CONSTANTS), ENCODE.formatted("w"), DECODE.formatted("a"), PARTS.formatted("a"),
+                POSITIONS.formatted("j", "p", "(Option.some true)"),
                 PASCAL, String.join(" ", SIMPLE), String.join(" ", LEMMAS));
     }
 
@@ -322,7 +336,11 @@ public final class ProofDraft {
         boolean operand = true;
         for (int i = 0; i < items.size(); i++) {
             String item = items.get(i);
-            if (pascalHead(items, i)) {
+            int composition = compositionEnd(items, i, locals, depth);
+            if (composition >= 0) {
+                i = composition;
+                operand = false;
+            } else if (pascalHead(items, i)) {
                 i = pascal(items, i, locals::contains, depth);
                 if (i < 0) return false;
                 operand = false;
@@ -389,6 +407,45 @@ public final class ProofDraft {
         if (last + 1 == items.size()) return true;
         String next = items.get(last + 1);
         return next.equals(")") || next.equals(":") || BINARY.contains(next);
+    }
+
+    // Each form has a single hole for an in-scope name. Keep ⊆ and the new map functions
+    // out of the general vocabulary, and count the skipped parentheses against the depth bound.
+    private record CompositionTerm(List<String> shape, int variable, int nesting) {
+        static CompositionTerm of(String text) {
+            var shape = List.copyOf(tokens(text));
+            int depth = 0, nesting = 0;
+            for (String token : shape) {
+                if (token.equals("(")) nesting = Math.max(nesting, ++depth);
+                if (token.equals(")")) depth--;
+            }
+            return new CompositionTerm(shape, shape.indexOf("x"), nesting);
+        }
+
+        boolean matches(List<String> items, int at, Set<String> locals, int depth) {
+            int end = at + shape.size();
+            if (depth + nesting > 32 || end > items.size() || !endOfTerm(items, end - 1)) return false;
+            if (!locals.contains(items.get(at + variable))) return false;
+            for (int i = 0; i < shape.size(); i++) {
+                if (i != variable && !shape.get(i).equals(items.get(at + i))) return false;
+            }
+            return true;
+        }
+    }
+
+    private static int compositionEnd(List<String> items, int at, Set<String> locals, int depth) {
+        if (at + 1 >= items.size()) return -1;
+        String first = items.get(at), next = items.get(at + 1);
+        if (!first.equals("List.map") && !next.equals("⊆") && !(first.equals("(") && next.equals("List.map"))) return -1;
+        if (at > 0) {
+            String previous = items.get(at - 1);
+            if (!previous.equals("(") && !previous.equals(":") && !previous.equals("¬")
+                    && !BINARY.contains(previous)) return -1;
+        }
+        for (var term : COMPOSITIONS) {
+            if (term.matches(items, at, locals, depth)) return at + term.shape.size() - 1;
+        }
+        return -1;
     }
 
     // Look ahead only. The expression walk still checks nesting, vocabulary and scope inside parentheses.
