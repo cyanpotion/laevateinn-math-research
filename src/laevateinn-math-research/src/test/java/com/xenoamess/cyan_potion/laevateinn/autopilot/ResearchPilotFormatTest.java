@@ -258,6 +258,16 @@ final class ResearchPilotFormatTest {
                 assertFalse(message.input().contains("DiscardedStudy"));
                 return new ResearchPilot.Response(BLOCKED, List.of());
             }
+
+            @Override public void remember(int step, UUID request, String current, String text, String evidence) {
+                assertEquals(5, step);
+                assertEquals(reservation.pending().calls().coordinator(), request);
+                assertEquals(revision, current);
+                assertEquals(BLOCKED, text);
+                assertTrue(evidence.contains("FinalStudy"));
+                assertFalse(evidence.contains("DiscardedStudy"));
+                retained.add(text);
+            }
         };
         var stage = new LocalStage() {
             @Override public Evidence apply(Context context, Answer main, Answer blind) throws IOException {
@@ -275,6 +285,7 @@ final class ResearchPilotFormatTest {
         assertEquals(1, result.total());
         assertEquals(1, applied.size());
         assertEquals(3, channel.requests.size());
+        assertEquals(List.of(BLOCKED), channel.retained);
     }
 
     @Test void cancellationWithUnknownDeliveryKeepsTheSingleOriginalReservation() throws Exception {

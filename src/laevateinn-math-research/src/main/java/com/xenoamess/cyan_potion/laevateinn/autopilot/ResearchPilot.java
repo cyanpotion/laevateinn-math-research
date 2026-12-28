@@ -840,7 +840,10 @@ public final class ResearchPilot implements AutoCloseable {
             }
             // A fresh verifier needs this edition and the final submission, never the writer's
             // transcript of obsolete evidence and earlier verdicts. Keep all history for the writer.
-            String currentInput = principal.input();
+            // Format-only corrections run without workspace paging. Supply the current
+            // assignment and rejected reply, not the writer's entire unpaged transcript.
+            var assignment = principal;
+            String currentInput = assignment.input();
             if (run.step() >= 4 && run.step() <= 6) {
                 principal = continueStage(principal, grant.channel.priorContext(run.step()), grant.channel.workspaces());
             }
@@ -886,7 +889,7 @@ public final class ResearchPilot implements AutoCloseable {
             Received response;
             try {
                 Response original = raw;
-                var fixed = FormatRepair.read(principal, original.text(),
+                var fixed = FormatRepair.read(assignment, original.text(),
                         text -> receive(stage, repaired(original, text), request, started, search, false, round, policies,
                                 Map.of()),
                         corrector(ctx, round, grant, policies, false));

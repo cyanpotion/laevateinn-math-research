@@ -57,7 +57,7 @@ final class ReferenceOpinionJourneyTest {
         var roles = new ArrayList<String>();
         String feedback = failure == Failure.PENDING ? "裁定待核 · C1" : "模型复核未通过。" + PROBLEM;
         var channel = new ResearchPilot.Channel() {
-            private String initial;
+            private String initial, comparisonToRepair;
 
             @Override public boolean valid() { return true; }
             @Override public boolean workspaces() { return true; }
@@ -83,6 +83,10 @@ final class ReferenceOpinionJourneyTest {
                 }
                 String reply = script.send(request, message, true, false, step);
                 if (pending.number() == 1) initial = reply;
+                else if (failure == Failure.SOURCE_SUPPORT) {
+                    comparisonToRepair = reply;
+                    reply = "bad-comparison-json";
+                }
                 else if (failure == Failure.PENDING) {
                     // Even an unequivocal positive summary cannot override an actual pending citation.
                     var comparison = new JsonMapper().readTree(reply);
@@ -95,8 +99,17 @@ final class ReferenceOpinionJourneyTest {
             @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
                                                                   boolean independent, int step) throws IOException {
                 assertEquals(6, step);
-                assertTrue(independent);
                 assertTrue(requests.add(request));
+                if (!independent) {
+                    assertEquals(Failure.SOURCE_SUPPORT, failure);
+                    assertFalse(search);
+                    assertTrue(message.input().contains(AuditJourneyTest.FIRST));
+                    assertTrue(message.input().contains("bad-comparison-json"));
+                    assertTrue(message.input().contains("以下为独立只读报告"));
+                    assertFalse(message.input().contains("PREVIOUS_REPLAY"));
+                    roles.add("repair");
+                    return new ResearchPilot.Response(comparisonToRepair, List.of());
+                }
                 var pending = book.run(id).orElseThrow().pending();
                 assertEquals(2, pending.number());
                 if (search) {
@@ -130,7 +143,7 @@ final class ReferenceOpinionJourneyTest {
             }
 
             @Override public String previousAttempts(int step) throws IOException {
-                return "PREVIOUS_REPLAY\n" + StageHistory.read(profile, id, step, "synthetic", "offline");
+                return "PREVIOUS_REPLAY\n" + "a".repeat(1_048_577) + StageHistory.read(profile, id, step, "synthetic", "offline");
             }
         };
         ResearchRun stopped;
@@ -138,7 +151,7 @@ final class ReferenceOpinionJourneyTest {
             stopped = pilot.start(run, 70, revision, channel).toCompletableFuture().get(180, TimeUnit.SECONDS);
         }
         assertEquals(failure == Failure.PENDING ? List.of("main", "blind", "main", "main")
-                : List.of("main", "blind", "main", "opinion", "main"), roles);
+                : List.of("main", "blind", "main", "repair", "opinion", "main"), roles);
         assertEquals(ResearchRun.Status.LIMIT, stopped.status());
         assertEquals(6, stopped.step());
         assertEquals(3, stopped.used());
