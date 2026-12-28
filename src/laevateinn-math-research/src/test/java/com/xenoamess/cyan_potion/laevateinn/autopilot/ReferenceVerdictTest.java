@@ -62,6 +62,32 @@ public final class ReferenceVerdictTest {
         assertThrows(StageReply.Invalid.class, () -> ProofVerdict.read(response, EVIDENCE));
     }
 
+    @Test void everyPassBasisReachesTheReviewerWithItsMetricAndRound() throws Exception {
+        String evidence = """
+                {"initial":{"rows":[{"id":"R1","checks":{"METADATA":{"result":"PASS","basis":"相符"}}}]},
+                 "blind":{"rows":[{"id":"C1","checks":{"MATHEMATICS":{"result":"PASS","basis":"限正数"}}}]},
+                 "comparison":{"rulings":[{"id":"R1","metric":"CORRECTIONS","result":"PASS","basis":"无勘误"}],
+                 "rechecks":[{"id":"I2-C2-MATHEMATICS","now":"C1","result":"PASS","basis":"上轮待核，本轮已补正数前提"}]}}
+                """;
+        String prompt = ReferenceVerdict.prompt("本版 C1 与原文均限于正数。", "已逐项复查。", "已核对全文。", evidence);
+        String instructions = prompt.substring(0, prompt.lastIndexOf('\n'));
+        for (String term : List.of("initial.rows", "blind.rows", "checks", "comparison.rulings", "comparison.rechecks",
+                "result=PASS", "basis", "上下文", "短依据也按内容判断", "不设固定字数", "区分上轮和本轮",
+                "自相矛盾", "本轮仍待核", "R/C 编号、指标", "原问题 id", "本版 now")) {
+            assertTrue(instructions.contains(term), term);
+        }
+        assertEquals(evidence, JSON.readTree(prompt.substring(instructions.length())).path("evidence").textValue());
+        assertTrue(ReferenceVerdict.read(pass(prompt), evidence).passed());
+
+        String pending = evidence.replace("上轮待核，本轮已补正数前提", "上轮声称已补，本轮仍待核");
+        String next = ReferenceVerdict.prompt("本版 C1 限于正数。", "已逐项复查。", "已核对全文。", pending);
+        String problem = "复查 I2-C2-MATHEMATICS 对应 C1 的 MATHEMATICS，依据仍待核却标为通过。";
+        var failed = ReferenceVerdict.read(reject(next, "outstandingIssues", "FAIL", problem), pending);
+        assertFalse(failed.passed());
+        assertTrue(failed.summary().contains(problem));
+        assertThrowsExactly(IOException.class, () -> ReferenceVerdict.read(pass(prompt), pending));
+    }
+
     @Test void aCompletedBlindAuditCanReportAnErrorThatStillBlocksFinalApproval() throws Exception {
         String prompt = ReferenceVerdict.prompt("文中声称对一切整数成立。", "已对照，待补全正数前提。",
                 "已查完所有条目。原作只讨论正整数，正文漏掉前提。", EVIDENCE);

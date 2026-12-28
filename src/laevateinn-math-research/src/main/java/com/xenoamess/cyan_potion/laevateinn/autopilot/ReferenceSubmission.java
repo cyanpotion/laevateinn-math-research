@@ -140,7 +140,7 @@ final class ReferenceSubmission {
     private static void decision(JsonNode item, String path) throws IOException {
         require(item.isObject(), path, "须为含 result 和 basis 的对象。");
         member(Verdict.class, item, "result", path);
-        require(field(item, "basis", path).length() >= 5, path + ".basis", "请逐项填写核验依据，至少 5 个字符。");
+        field(item, "basis", path);
     }
 
     private static <T extends Enum<T>> T member(Class<T> type, JsonNode row, String key, String path) throws IOException {

@@ -325,8 +325,8 @@ class ReferenceStageTest {
                 boolean comparing = calls == 3;
                 assertEquals(!independent && !comparing, message.instructions().contains("先用 revise 修稿"));
                 assertFalse(message.instructions().contains("本轮仅初核"));
-                if (independent) assertTrue(message.instructions().contains(BLIND));
-                if (comparing) assertTrue(message.instructions().contains(FINISHED));
+                if (independent) assertTrue(message.instructions().contains("用自己的话说明盲核覆盖范围"));
+                if (comparing) assertTrue(message.instructions().contains("用自己的话说明核验范围"));
                 assertEquals(comparing, message.input().contains(firstNote));
                 assertEquals(comparing, message.input().contains(secondNote));
                 assertFalse(message.instructions().contains(firstNote));
@@ -336,8 +336,10 @@ class ReferenceStageTest {
                 }
                 var reply = JSON.createObjectNode();
                 if (comparing) {
-                    reply.put("status", "COMPLETE").put("summary", "本轮对照结束。上轮自由文本。").put("quote", "本轮对照结束。");
-                    reply.set("data", compare());
+                    reply.put("status", "INCOMPLETE").put("summary", "正文引用仍待核。上轮自由文本。").put("quote", "正文引用仍待核。");
+                    var decision = compare();
+                    decision.withArray("pending").add("C1");
+                    reply.set("data", decision);
                 } else {
                     String note = independent ? BLIND : INITIAL;
                     reply.put("status", independent ? "COMPLETE" : "INCOMPLETE").put("summary", note).put("quote", note);
@@ -855,7 +857,7 @@ class ReferenceStageTest {
 
     @Test void repairHintsAllowOnlyLocalRowAndFieldDiagnostics() {
         var packet = JSON.createObjectNode().put("manifest", "current");
-        for (String gap : List.of("C1 核验依据不足。", "核验表缺少有效字段 claim。",
+        for (String gap : List.of("C1 缺少核验项目或适用范围不符。", "核验表缺少有效字段 basis。",
                 "修订稿第 12 行排版未通过，请核对该行的文字、公式定界符和命令后重新交稿。",
                 "修订稿 PDF 超过单卷页数上限，请精简稿件。")) {
             packet.put("gap", gap);
@@ -864,7 +866,7 @@ class ReferenceStageTest {
             var model = new StepReport("edition", INITIAL, Meaning.INCOMPLETE, INITIAL, List.of(gap), List.of());
             assertFalse(ReferenceStageIssues.followUp(packet, model).contains(gap));
         }
-        String secret = "C1 核验依据不足。PrivateSourceOnly";
+        String secret = "C1 缺少核验项目或适用范围不符。PrivateSourceOnly";
         var local = new StepReport("edition", INITIAL, Meaning.INCOMPLETE, INITIAL, List.of(secret), List.of(), 1);
         assertFalse(ReferenceStageIssues.followUp(packet.put("gap", secret), local).contains("PrivateSourceOnly"));
     }
@@ -918,28 +920,69 @@ class ReferenceStageTest {
                 .put("basis", "已按旧问题与本版原文逐项复查。");
     }
 
-    @Test void contradictoryPassRequiresAnotherAuditAndARealRecheckEvenAfterTwoCleanTables() throws Exception {
+    @Test void passRationalesReachIndependentReviewVerbatimWithoutDecidingTheirMeaningLocally() throws Exception {
+        var first = start();
+        register(first);
+        String history = "上一版仅见摘要，尚未核验原文。本版已读第一版第 1 页并核实此主张。";
+        String doubt = "参考文献已完全无误，但仍有关键引用未核。";
+        String dispute = "书目已核实，但正文引文待修复。";
+        String unresolved = "Original text was not checked.";
+        var initial = table();
+        ((ObjectNode) initial.at("/rows/0/checks/METADATA")).put("basis", "见扉页");
+        ((ObjectNode) initial.at("/rows/1/checks/ORIGINAL_TEXT")).put("basis", history);
+        var sealed = stage.apply(first, answer(initial, "first", 1, false), null);
+        assertTrue(sealed.receipts().stream().anyMatch(r -> r.check() == Check.INITIAL), sealed.gaps()::toString);
+        var second = pending(first.notebook(), first.profile(), finish(first, sealed));
+        assertTrue(ReferenceStageArchive.previous(second).issues().isEmpty());
+        var blind = table();
+        ((ObjectNode) blind.at("/rows/1/checks/ORIGINAL_TEXT")).put("basis", doubt);
+        finding(blind, 1, "MATHEMATICS", "FAIL");
+        ((ObjectNode) blind.path("faults")).withArray("SUBSTANTIVE_ERROR").add("C1");
+        var decision = compare();
+        decision.withArray("rulings").addObject().put("id", "C1").put("metric", "MATHEMATICS")
+                .put("quote", QUOTE).put("locator", "p.1").put("result", "PASS").put("basis", dispute);
+        recheck(decision, "I1-C1-SUBSTANTIVE_ERROR", "C1");
+        ((ObjectNode) decision.at("/rechecks/0")).put("basis", unresolved);
+        var evidence = stage.apply(second, answer(decision, "decision", 5, false), answer(blind, "blind", 3, true));
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps()::toString);
+        var packet = ReferenceStageArchive.pending(second, evidence.receipts());
+        assertEquals(Set.of("I1-C1-MATHEMATICS", "I1-C1-SUBSTANTIVE_ERROR"),
+                ReferenceStageIssues.stored(packet.path("issues")));
+        var material = JSON.readTree(ReferenceStage.materialForCheck(second, evidence.receipts()));
+        var expected = Map.of("/initial/rows/0/checks/METADATA", "见扉页",
+                "/initial/rows/1/checks/ORIGINAL_TEXT", history, "/blind/rows/1/checks/ORIGINAL_TEXT", doubt,
+                "/comparison/rulings/0", dispute, "/comparison/rechecks/0", unresolved);
+        expected.forEach((path, basis) -> {
+            assertEquals("PASS", material.at(path).path("result").textValue(), path);
+            assertEquals(basis, material.at(path).path("basis").textValue(), path);
+        });
+        // The independent verdict must assess whether the explanations support the declared results.
+        assertEquals(second.run(), second.notebook().run(second.id()).orElseThrow());
+        assertEquals(ResearchRun.Status.PENDING, second.run().status());
+    }
+
+    @Test void pendingInitialFindingRequiresARealRecheckEvenAfterTwoCleanTables() throws Exception {
         var first = start();
         register(first);
         var conflict = table();
-        ((ObjectNode) conflict.at("/rows/1/checks/ORIGINAL_TEXT")).put("basis", "仅见摘要，尚未核验原文。");
+        ((ObjectNode) conflict.at("/rows/1/checks/ORIGINAL_TEXT")).put("result", "PENDING").put("basis", "仅见摘要");
         var failed = stage.apply(first, answer(conflict, "first", 1, false), null);
         assertFalse(failed.requiresPlayer());
         assertEquals(List.of(Check.COMMIT), failed.receipts().stream().map(StepReport.Receipt::check).toList());
         var retry = pending(first.notebook(), first.profile(), finish(first, failed));
         assertFalse(stage.needsIndependent(retry));
         String problem = "I1-C1-ORIGINAL_TEXT";
-        assertTrue(stage.context(retry).contains("C1 核验依据与通过结论矛盾。"));
+        assertTrue(stage.context(retry).contains("初核表未封存"));
         assertTrue(stage.context(retry).contains(problem));
         assertFalse(stage.context(retry).contains("仅见摘要"));
         var sealed = stage.apply(retry, answer(table(), "clean", 3, false), null);
         var second = pending(first.notebook(), first.profile(), finish(retry, sealed));
         assertFalse(stage.material(second, true).contains(problem));
-        var contradictory = compare();
-        recheck(contradictory, problem, "C1");
-        ((ObjectNode) contradictory.at("/rechecks/0")).put("basis", "Original text was not checked.");
-        var notFixed = stage.apply(second, answer(contradictory, "decision", 7, false), answer(table(), "blind", 5, true));
-        assertEquals(List.of("C1 核验依据与通过结论矛盾。"), notFixed.gaps());
+        var incomplete = compare();
+        recheck(incomplete, problem, "C1");
+        ((ObjectNode) incomplete.at("/rechecks/0")).put("result", "PENDING").put("basis", "原文待查");
+        var notFixed = stage.apply(second, answer(incomplete, "decision", 7, false), answer(table(), "blind", 5, true));
+        assertTrue(notFixed.gaps().contains("问题 " + problem + " · 缺少本版复查证据"), notFixed.gaps()::toString);
         var third = pending(first.notebook(), first.profile(), finish(second, notFixed));
         var resealed = stage.apply(third, answer(table(), "again", 9, false), null);
         var last = pending(first.notebook(), first.profile(), finish(third, resealed));
@@ -950,18 +993,19 @@ class ReferenceStageTest {
         assertEquals(7, finish(last, checked).step());
     }
 
-    @Test void aBlindPassWithAnUncheckedCitationMustBeResolvedOnTheRevisedEdition() throws Exception {
+    @Test void aPendingBlindCitationAndAFailedRecheckMustBeResolvedOnTheRevisedEdition() throws Exception {
         var first = start();
         register(first);
         var sealed = stage.apply(first, answer(table(), "first", 1, false), null);
         var second = pending(first.notebook(), first.profile(), finish(first, sealed));
         var blind = table();
-        ((ObjectNode) blind.at("/rows/1/checks/ORIGINAL_TEXT")).put("basis", "参考文献已完全无误，但仍有关键引用未核。");
+        ((ObjectNode) blind.at("/rows/1/checks/ORIGINAL_TEXT")).put("result", "PENDING").put("basis", "引文待核");
         var conflict = stage.apply(second, answer(compare(), "compare", 5, false), answer(blind, "blind", 3, true));
         var retry = finish(second, conflict);
         assertEquals(6, retry.step());
         assertEquals(ResearchRun.Status.READY, retry.status());
-        assertEquals(List.of("C1 核验依据与通过结论矛盾。"), conflict.gaps());
+        assertTrue(conflict.gaps().contains("实质性引用原文 待核 [C1]"), conflict.gaps()::toString);
+        assertTrue(conflict.receipts().stream().noneMatch(r -> r.check() == Check.BLIND));
         var repair = pending(first.notebook(), first.profile(), retry);
         String problem = "I1-C1-ORIGINAL_TEXT";
         assertTrue(stage.context(repair).contains(problem));
@@ -983,13 +1027,13 @@ class ReferenceStageTest {
         recheck(decision, problem, "C1");
         recheck(decision, "I1-C1-EDIT", "C1");
         var basis = (ObjectNode) decision.at("/rechecks/0");
-        basis.put("basis", "书目已核实，但正文引文待修复。");
+        basis.put("result", "FAIL").put("basis", "引文有误");
         var open = stage.apply(next, answer(decision, "decision", 13, false), answer(full, "reader", 11, true));
-        assertEquals(List.of("C1 核验依据与通过结论矛盾。"), open.gaps());
+        assertTrue(open.gaps().contains("问题 " + problem + " · 仍未解决"), open.gaps()::toString);
         var again = pending(first.notebook(), first.profile(), finish(next, open));
         var resealed = stage.apply(again, answer(full, "again", 15, false), null);
         var last = pending(first.notebook(), first.profile(), finish(again, resealed));
-        basis.put("basis", "此前未核实的关键引用现已核实。");
+        basis.put("result", "PASS").put("basis", "本版引文与第一版原文一致。");
         var passed = stage.apply(last, answer(decision, "final", 19, false), answer(full, "fresh", 17, true));
         assertEquals(7, finish(last, passed).step(), passed.gaps()::toString);
     }

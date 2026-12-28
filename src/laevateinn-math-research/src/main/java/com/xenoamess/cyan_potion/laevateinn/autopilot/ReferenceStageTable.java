@@ -162,19 +162,16 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         require(checks.isObject() && checks.size() == metrics.size(), id + " 缺少核验项目或适用范围不符。");
         String locator = field(row, "locator");
         for (Metric metric : metrics) {
-            var verdict = verdict(id, checks.path(metric.name()));
+            var verdict = verdict(checks.path(metric.name()));
             findings.put(new Cell(metric, metric == Metric.DOI ? id + "#1" : id),
                     finding(verdict, locations.get(id), locator));
         }
     }
 
-    private static Verdict verdict(String id, JsonNode check) throws IOException {
-        String basis = field(check, "basis");
-        require(basis.length() >= 5, id + " 核验依据不足。");
-        var verdict = member(Verdict.class, field(check, "result"));
-        require(verdict != Verdict.PASS || !ReferenceBasis.contradictsPass(basis),
-                id + " 核验依据与通过结论矛盾。");
-        return verdict;
+    private static Verdict verdict(JsonNode check) throws IOException {
+        // ReferenceVerdict evaluates each rationale in the context of both tables and the paper.
+        field(check, "basis");
+        return member(Verdict.class, field(check, "result"));
     }
 
     private static Finding finding(Verdict verdict, String page, String locator) {
@@ -219,7 +216,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
 
     private Finding decide(Context c, ReferenceStageInventory index, JsonNode row, String id) throws IOException {
         require(locations.containsKey(id), "裁定缺少可核对的依据或条目。");
-        var verdict = verdict(id, row);
+        var verdict = verdict(row);
         int number = Integer.parseInt(id.substring(1));
         if (id.startsWith("C")) number = index.uses().get(number - 1).number();
         String page = source(c, index.origins().get(number - 1), row, id);

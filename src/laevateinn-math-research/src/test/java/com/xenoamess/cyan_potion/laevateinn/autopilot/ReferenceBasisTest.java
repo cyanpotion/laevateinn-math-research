@@ -1,10 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import java.io.IOException;
+import java.util.Set;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class ReferenceBasisTest {
     @ParameterizedTest
@@ -30,8 +33,8 @@ class ReferenceBasisTest {
             "The reference still needs revision.", "The citation must be corrected.", "These citations need to be verified.",
             "The previously unchecked citation is now verified, but another reference needs verification."
     })
-    void rejectsAnExplicitGapEvenBesideAResolution(String basis) {
-        assertTrue(ReferenceBasis.contradictsPass(basis), basis);
+    void forwardPossibleContradictionsForIndependentJudgment(String basis) throws IOException {
+        forward(basis);
     }
 
     @ParameterizedTest
@@ -54,7 +57,26 @@ class ReferenceBasisTest {
             "No reference needs revision.", "No citation needs to be fixed.",
             "The previously unverified citation has now been checked.", "Previously unchecked citations are now verified."
     })
-    void preservesConfirmedChecksAndAbsenceOfProblems(String basis) {
-        assertFalse(ReferenceBasis.contradictsPass(basis), basis);
+    void doNotTreatResolvedIssuesAsOpenByWordingAlone(String basis) throws IOException {
+        forward(basis);
+    }
+
+    // Keep both categories of the original regression corpus. Only a reviewer seeing the
+    // complete paper can assess the rationale, including which edition an issue refers to.
+    private static void forward(String basis) throws IOException {
+        var mapper = new JsonMapper();
+        var table = mapper.createObjectNode().put("mode", "audit");
+        table.putArray("rows").addObject().put("id", "C1").putObject("checks").putObject("ORIGINAL_TEXT")
+                .put("result", "PASS").put("basis", basis);
+        var packet = mapper.createObjectNode();
+        packet.putArray("issues");
+        ReferenceStageIssues.collect(packet, 1, Set.of("C1"), table);
+        assertFalse(ReferenceStageIssues.stored(packet.path("issues")).contains("I1-C1-ORIGINAL_TEXT"));
+        var material = mapper.createObjectNode();
+        material.set("initial", table);
+        String prompt = ReferenceVerdict.prompt("匿名正文", "协调答复", "独立答复", material.toString());
+        var input = mapper.readTree(prompt.substring(prompt.lastIndexOf('\n') + 1));
+        assertEquals(basis, mapper.readTree(input.path("evidence").asText())
+                .at("/initial/rows/0/checks/ORIGINAL_TEXT/basis").textValue());
     }
 }

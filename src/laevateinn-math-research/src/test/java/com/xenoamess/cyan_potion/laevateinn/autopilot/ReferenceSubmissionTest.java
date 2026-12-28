@@ -122,7 +122,7 @@ class ReferenceSubmissionTest {
         ReferenceSubmission.progress(edit);
     }
 
-    @Test void longRationalesKeepTheirFullTextAndAnyUnresolvedIssueAtTheEnd() throws IOException {
+    @Test void keepTheFullRationaleForReviewAndTrackDeclaredOpenIssues() throws IOException {
         var data = audit();
         var item = (ObjectNode) data.at("/rows/1/checks/MATHEMATICS");
         var basis = "依照公开原件比对。".repeat(400) + "尚未核实此主张。";
@@ -131,6 +131,10 @@ class ReferenceSubmissionTest {
         assertEquals(basis, ReferenceStageTable.field(item, "basis"));
         var packet = JSON.createObjectNode();
         packet.putArray("issues");
+        ReferenceStageIssues.collect(packet, 2, Set.of("C1"), data);
+        assertFalse(ReferenceStageIssues.stored(packet.path("issues")).contains("I2-C1-MATHEMATICS"));
+        item.put("basis", "待核").put("result", "PENDING");
+        ReferenceSubmission.progress(data);
         ReferenceStageIssues.collect(packet, 2, Set.of("C1"), data);
         assertTrue(ReferenceStageIssues.stored(packet.path("issues")).contains("I2-C1-MATHEMATICS"));
         item.put("basis", basis + "\nPrivateOnly");

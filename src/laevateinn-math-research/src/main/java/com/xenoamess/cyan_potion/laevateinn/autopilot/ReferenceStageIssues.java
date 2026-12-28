@@ -124,9 +124,7 @@ final class ReferenceStageIssues {
 
     private static boolean negative(JsonNode check) {
         String verdict = check.path("result").asText("").strip();
-        if (verdict.equals("FAIL") || verdict.equals("PENDING")) return true;
-        String basis = check.path("basis").asText("");
-        return verdict.equals("PASS") && ReferenceBasis.contradictsPass(basis);
+        return verdict.equals("FAIL") || verdict.equals("PENDING");
     }
 
     private static void add(Set<String> issues, int edition, Set<String> subjects, JsonNode list, String kind) {
