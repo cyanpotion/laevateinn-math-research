@@ -59,7 +59,8 @@ final class NativeProofInputs {
         require(source != null && source.inputs() != null && source.payload() != null, INVALID);
         try {
             byte[][] parts = unpack(source.payload());
-            var draft = recover(parts[3]);
+            // Re-render the full prefix from the recovered declarations before comparing any file.
+            var draft = recover(ProofPrelude.body(parts[3]));
             var files = draft.files();
             var expected = new NativeProofInputs(files, draft.declarations().stream()
                     .map(ProofDraft.Declaration::target).toList());

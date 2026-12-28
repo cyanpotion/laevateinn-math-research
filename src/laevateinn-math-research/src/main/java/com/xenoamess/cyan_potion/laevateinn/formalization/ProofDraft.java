@@ -121,7 +121,7 @@ public final class ProofDraft {
     private static final Pattern CONS = Pattern.compile("\\| cons (" + LOCAL + ") (" + LOCAL + ") (ih[0-9]{0,2}) =>");
     private static final Pattern NUMBER = Pattern.compile("[0-9]{1,18}");
     private static final Pattern TOKEN = Pattern.compile(
-            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*+|[0-9]{1,18}(?![0-9])|=>|[_():+*/^%=<>≤≥≠∣→↔∧∨¬⊆-]");
+            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*+|[0-9]{1,18}(?![0-9])|=>|[_():+*/^%=<>≤≥≠∣→↔∧∨¬⊆∀,-]");
     private static final String PASCAL = "(Nat.rec (fun x : Nat => Nat.casesOn x 1 (fun _ => 0)) "
             + "(fun _ f x => Nat.casesOn x 1 (fun y => f y + f (Nat.succ y)))";
     private static final List<String> PASCAL_HEAD = List.copyOf(tokens(PASCAL));
@@ -137,6 +137,7 @@ public final class ProofDraft {
             CompositionTerm.of(DECODE.formatted("(" + ENCODE.formatted("x") + ")")),
             CompositionTerm.of(PARTS.formatted("x")),
             CompositionTerm.of(PARTS.formatted("(" + ENCODE.formatted("x") + ")")));
+    private static final String UNFOLD = "simp only [MathCoreV1.words, MathCoreV1.fib] at ih ⊢";
     private static final Set<String> ARITHMETIC = Set.of("+", "-", "*", "/", "^", "%");
     private static final Set<String> BINARY = Set.of("+", "-", "*", "/", "^", "%", "=", "<", ">",
             "≤", "≥", "≠", "∣", "→", "↔", "∧", "∨");
@@ -192,6 +193,12 @@ public final class ProofDraft {
                 算术、= ≠ < ≤ > ≥ ∣ → ↔ ∧ ∨ ¬，常量限 %s。
                 另准许 List.replicate 2 后接变量或布尔值，次数只能写 2。List.filterMap 只接受 id 后接列表变量或括号内的列表。
                 对布尔列表 w 逐项取反可写 List.map Bool.not w，只接受这个固定函数后接一个变量。
+                内置定义只可在结论中使用 Prod.fst (MathCoreV1.words n)、Prod.snd (MathCoreV1.words n)，
+                或将 words 换成 fib。n 为显式 Nat 参数。words 依次列总步长 n−1 和 n 的布尔词，
+                初始为无词与仅有空词，下一层分别在前层前加 true 和本层前加 false 后拼接。fib 从 (0,1) 递推为 (b,a+b)。
+                允许一个 (∀ w : List Bool, 命题)。范围内可用 Bool.toNat (Nat.beq (List.count true w + List.length w) n)，
+                或将第一个比较量加一，写成 (Nat.succ (List.count true w + List.length w))。证明须核对词表无重无漏。
+                对列表全称目标可用 apply List.rec。含内置定义的自然数归纳后继支可单写 %s 以展开定义。
                 例如 (w : List (Option Bool)) : List.length (List.filterMap id (List.reverse w)) = List.length (List.filterMap id w)
                 可用 rw [List.filterMap_reverse, List.length_reverse] 证明。
                 布尔词和有序组成可用 %s（false 变 1，true 变 2）和 %s（判断部件是否为 2）。
@@ -228,7 +235,7 @@ public final class ProofDraft {
                 证明可引用已绑定变量及 %s。也可按本版清单顺序引用前项已证结论，先列引理再列推论。
                 前项目标名须以大写字母开头且含点，写全名，如 exact Example.identity n、rw [Example.identity n]。
                 不可在 statement 中引用清单目标。无法忠实表达或证明时报告缺口，禁止弱化命题、增添假设或声称通过。
-                """.formatted(String.join(" ", CONSTANTS), ENCODE.formatted("w"), DECODE.formatted("a"), PARTS.formatted("a"),
+                """.formatted(String.join(" ", CONSTANTS), UNFOLD, ENCODE.formatted("w"), DECODE.formatted("a"), PARTS.formatted("a"),
                 POSITIONS.formatted("j", "p", "(Option.some true)"),
                 PASCAL, String.join(" ", SIMPLE), String.join(" ", LEMMAS));
     }
@@ -254,6 +261,7 @@ public final class ProofDraft {
         require(declarations != null && declarations.isArray() && declarations.size() == positions.size(),
                 "请按本版全部目标逐项提供声明候选，每批限 1 至 1000 项。");
         var parsed = new HashMap<String, Declaration>();
+        boolean needsPrelude = false;
         int index = 0;
         int characters = 0;
         for (JsonNode item : declarations) {
@@ -272,13 +280,21 @@ public final class ProofDraft {
             var locals = new HashSet<String>();
             var induction = new HashMap<String, Pattern>();
             statement = normalize(statement);
-            check(statement(statement, locals, induction), index, Issue.STATEMENT);
+            var items = tokens(statement);
+            check(statement(items, locals, induction), index, Issue.STATEMENT);
+            boolean wordStatement = items.stream().anyMatch(token ->
+                    token.equals("MathCoreV1.words") || token.equals("MathCoreV1.fib"));
+            needsPrelude |= wordStatement;
             // Lean sees inventory order, even if the model supplied declarations out of order.
             Predicate<String> earlier = ref -> ref.indexOf('.') > 0 && Character.isUpperCase(ref.charAt(0))
                     && positions.getOrDefault(ref, Integer.MAX_VALUE) < position;
-            parsed.put(target, new Declaration(target, statement, proof(proof, locals, induction, index, earlier)));
+            parsed.put(target, new Declaration(target, statement, proof(proof, locals, induction, index, earlier, wordStatement)));
         }
-        return render(expectedTargets.stream().map(parsed::get).toList());
+        if (needsPrelude) {
+            require(expectedTargets.stream().noneMatch(t -> t.equals("MathCoreV1") || t.startsWith("MathCoreV1.")),
+                    "MathCoreV1 是内置定义的命名空间。请更换候选目标名。");
+        }
+        return render(expectedTargets.stream().map(parsed::get).toList(), needsPrelude);
     }
 
     private static void require(boolean condition, String message) throws IOException {
@@ -309,8 +325,7 @@ public final class ProofDraft {
         return result;
     }
 
-    private static boolean statement(String line, Set<String> locals, Map<String, Pattern> induction) {
-        var items = tokens(line);
+    private static boolean statement(List<String> items, Set<String> locals, Map<String, Pattern> induction) {
         int i = 0;
         while (i < items.size() && items.get(i).equals("(")) {
             i++;
@@ -341,17 +356,48 @@ public final class ProofDraft {
             i++;
         }
         return i < items.size() && items.get(i).equals(":")
-                && expression(items.subList(i + 1, items.size()), locals, ref -> false);
+                && expression(items.subList(i + 1, items.size()), locals, ref -> false, induction);
     }
 
     // Restrict the vocabulary and nesting, leaving elaboration and proof checking to the local verifier.
     private static boolean expression(List<String> items, Set<String> locals, Predicate<String> proofReference) {
+        return expression(items, locals, proofReference, null);
+    }
+
+    private static boolean expression(List<String> items, Set<String> locals, Predicate<String> proofReference,
+                                      Map<String, Pattern> binders) {
         int depth = 0;
+        String word = null;
+        int scope = -1;
         boolean operand = true;
         for (int i = 0; i < items.size(); i++) {
             String item = items.get(i);
             int composition = compositionEnd(items, i, locals, depth);
-            if (composition >= 0) {
+            if (item.equals("∀")) {
+                // A single, parenthesized word binder. It does not introduce a name in the tactics.
+                if (binders == null || word != null || i == 0 || !items.get(i - 1).equals("(")
+                        || i + 6 >= items.size() || !items.subList(i + 2, i + 6).equals(List.of(":", "List", "Bool", ",")))
+                    return false;
+                word = items.get(i + 1);
+                if (!LOCAL.matcher(word).matches() || locals.contains(word)) return false;
+                locals = new HashSet<>(locals);
+                locals.add(word);
+                scope = depth;
+                i += 5;
+            } else if (item.equals("Prod.fst") || item.equals("Prod.snd")) {
+                if (binders == null || depth >= 32 || !operand || i + 4 >= items.size()
+                        || !items.get(i + 1).equals("(") || !items.get(i + 4).equals(")")
+                        || !endOfTerm(items, i + 4) || binders.get(items.get(i + 3)) != SUCCESSOR) return false;
+                String function = items.get(i + 2);
+                if (!function.equals("MathCoreV1.words") && !function.equals("MathCoreV1.fib")) return false;
+                i += 4;
+                operand = false;
+            } else if (item.equals("Bool.toNat")) {
+                if (scope < 0 || !operand) return false;
+                i = weightIndicator(items, i, word, binders, depth);
+                if (i < 0) return false;
+                operand = false;
+            } else if (composition >= 0) {
                 i = composition;
                 operand = false;
             } else if (pascalHead(items, i)) {
@@ -362,6 +408,10 @@ public final class ProofDraft {
                 if (++depth > 32) return false;
                 operand = true;
             } else if (item.equals(")")) {
+                if (depth == scope) {
+                    locals.remove(word);
+                    scope = -1;
+                }
                 if (operand || --depth < 0) return false;
             } else if (item.equals("¬") || operand && item.equals("-")) {
                 if (!operand) return false;
@@ -415,6 +465,20 @@ public final class ProofDraft {
             }
         }
         return !operand && depth == 0;
+    }
+
+    // In a word-count statement the only tests needed are weight = n and weight + 1 = n.
+    private static int weightIndicator(List<String> items, int start, String word, Map<String, Pattern> binders, int depth) {
+        if (start + 4 >= items.size()) return -1;
+        boolean successor = items.get(start + 4).equals("Nat.succ");
+        if (depth + (successor ? 3 : 2) > 32) return -1;
+        String weight = "(List.count true " + word + " + List.length " + word + ")";
+        var shape = tokens("Bool.toNat (Nat.beq " + (successor ? "(Nat.succ " + weight + ")" : weight));
+        int index = start + shape.size();
+        if (index + 1 >= items.size() || !items.subList(start, index).equals(shape)
+                || binders.get(items.get(index)) != SUCCESSOR || !items.get(index + 1).equals(")")
+                || !endOfTerm(items, index + 1)) return -1;
+        return index + 1;
     }
 
     private static boolean endOfTerm(List<String> items, int last) {
@@ -611,7 +675,7 @@ public final class ProofDraft {
 
     // Rebuild branch layout deterministically. The two cases have disjoint local names.
     private static String proof(String input, Set<String> locals, Map<String, Pattern> induction, int row,
-                                Predicate<String> earlier) throws IOException {
+                                Predicate<String> earlier, boolean wordStatement) throws IOException {
         var lines = new ArrayList<String>();
         for (String raw : input.replace("\r\n", "\n").split("\n", -1)) {
             String line = normalize(raw);
@@ -643,7 +707,9 @@ public final class ProofDraft {
             for (int i = 1; i <= step.groupCount(); i++) check(successor.add(step.group(i)), row, Issue.INDUCTION);
             for (int i = 2; i < lines.size(); i++) {
                 if (i == branch) continue;
-                tactic(lines.get(i), i < branch ? locals : successor, earlier, row, i + 1);
+                boolean unfold = wordStatement && i > branch && pattern == SUCCESSOR
+                        && step.group(2).equals("ih") && lines.get(i).equals(UNFOLD);
+                if (!unfold) tactic(lines.get(i), i < branch ? locals : successor, earlier, row, i + 1);
                 lines.set(i, "  " + lines.get(i));
             }
         } else {
@@ -694,7 +760,7 @@ public final class ProofDraft {
 
     // Validate once. Intro extends the local context for the following lines.
     private static TacticIssue tacticIssue(String line, Set<String> locals, Predicate<String> earlier) {
-        if (SIMPLE.contains(line)) return null;
+        if (SIMPLE.contains(line) || line.equals("apply List.rec")) return null;
         if (line.startsWith("intro ")) {
             for (String name : line.substring(6).split(" ")) {
                 if (!LOCAL.matcher(name).matches()) return TacticIssue.INTRO_NAME;
@@ -732,15 +798,16 @@ public final class ProofDraft {
         return TacticIssue.UNSUPPORTED;
     }
 
-    private static ProofDraft render(List<Declaration> declarations) throws IOException {
+    private static ProofDraft render(List<Declaration> declarations, boolean needsPrelude) throws IOException {
         var config = JSON.createObjectNode().put("challenge_module", "Challenge").put("solution_module", "Solution");
         var names = config.putArray("theorem_names");
         config.putArray("definition_names");
         var axioms = config.putArray("permitted_axioms");
         Formalization.AXIOMS.stream().sorted().forEach(axioms::add);
-        var challenge = new StringBuilder();
-        var solution = new StringBuilder();
-        int lines = 0;
+        String prelude = needsPrelude ? ProofPrelude.TEXT : "";
+        var challenge = new StringBuilder(prelude);
+        var solution = new StringBuilder(prelude);
+        int lines = (int) prelude.lines().count();
         for (var declaration : declarations) {
             names.add(declaration.target());
             String head = "theorem " + declaration.target() + " " + declaration.statement() + " := by";

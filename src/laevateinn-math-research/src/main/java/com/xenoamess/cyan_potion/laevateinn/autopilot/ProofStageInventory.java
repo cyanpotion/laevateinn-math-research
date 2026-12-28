@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofPrelude;
 import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 
@@ -54,7 +55,8 @@ final class ProofStageInventory {
         var bytes = store.readEvidence(c.id(), "lean/Challenge.lean", 4 * 1024 * 1024).orElseThrow(IOException::new);
         if (bytes.length > 100 * 1024 || !review.challengeSha256().equals(hash(bytes))) throw new IOException();
         var headers = new LinkedHashMap<String, String>();
-        for (String line : UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().lines().toList()) {
+        byte[] body = ProofPrelude.body(bytes);
+        for (String line : UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString().lines().toList()) {
             line = line.strip();
             if (line.isEmpty() || line.startsWith("--")) continue;
             if (headers.isEmpty() && List.of("module", "import Init", "import Std", "public section",

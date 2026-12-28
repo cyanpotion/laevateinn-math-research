@@ -26,6 +26,14 @@
 
 [两项标记权样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativePointingProofTest.java)使用独立合成稿。反转红双步、标记、蓝双步时，权从 2 变为 1。对任意长度为 $j$ 的双步颜色前缀，每个位置在两种互补着色中恰好一次为红，故合权为 $2+j$，无需颜色交替。Windows 无窗口实测使用 Lean 4.37.1，核定样例后两项都通过了 Lean 和 Comparator，记录为未隔离。[整条路径的独立数学证明](../tools/marked_paths/README.md)另行复算。
 
+### 按总步长枚举与计数
+
+当命题需要按总步长列举布尔词时，游戏在题面和解答开头写入同一份[固定定义](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofPrelude.java)。`MathCoreV1.words n` 同时返回上一层和当前层。第 0 层的前一层没有词，第 0 层本身只含空词。每前进一步，上一层的词前加双步，当前层的词前加单步，两部分拼成新的一层。`MathCoreV1.fib n` 从数对 $(0,1)$ 开始，独立递推到 $(F_n,F_{n+1})$。
+
+[合成小稿](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativeWordCountTest.java)核对了两层长度，并对任意布尔词证明它在对应层中恰好出现一次、在不对应的层中出现零次。Windows 本机 Lean 4.37.1 和 Comparator 均通过。保留长度等式却把当前层换成上一层计算出现次数时，Lean 拒绝出具凭据。该样例不计入其他论文。
+
+只有命题实际使用内置定义才添加这段前缀。旧稿继续按原字节重建。前缀参与完整文件摘要和公理审计，不能借此添加自定义代码。改变一个字节、只保留一侧前缀、重复添加或给未使用定义的解答附加该前缀都不能通过原生重放。
+
 ### 无色步长与有序组成
 
 无色路径可用 `w : List Bool` 表示，`false` 是单步，`true` 是双步。将步长依次写为 1 和 2 得到有序组成。只对所有部件都为 1 或 2 的列表，反向转换才能恢复原列表。

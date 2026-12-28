@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Tool;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -78,8 +79,13 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
                 && deps.path("packagesDir").asText(".lake/packages").equals(".lake/packages")
                 && deps.path("lakeDir").asText(".lake").equals(".lake"),
                 "当前本机重放仅支持无外部依赖、使用默认目录的本篇 Lake 清单。");
-        checkDeclarations(challenge, statements, true);
-        checkDeclarations(solution, statements, false);
+        // Only declaration parsing skips the bundled definitions. Digests, audit and replay cover both full files.
+        byte[] challengeBody = ProofPrelude.body(challenge);
+        byte[] solutionBody = ProofPrelude.body(solution);
+        require(Arrays.equals(challenge, 0, challenge.length - challengeBody.length,
+                solution, 0, solution.length - solutionBody.length), UNSUPPORTED);
+        checkDeclarations(challengeBody, statements, true);
+        checkDeclarations(solutionBody, statements, false);
         var audit = new StringBuilder(new String(solution, UTF_8)).append('\n');
         for (var claim : inventory.claims()) audit.append("#print axioms ").append(claim.target()).append('\n');
         var bytes = new ByteArrayOutputStream();
