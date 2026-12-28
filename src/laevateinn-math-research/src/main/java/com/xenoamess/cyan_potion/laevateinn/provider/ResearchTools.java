@@ -5,10 +5,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 /** Per-delegation tool grant. The handler owns argument validation and the isolated workspace. */
@@ -17,7 +20,8 @@ public final class ResearchTools {
     private final List<Definition> definitions;
     private final Handler handler;
     private final boolean proofInventory;
-    private final Set<String> seen = new HashSet<>();
+    private final ReviewEvidence review;
+    private final Set<String> seen;
 
     public record Definition(String name, String description, JsonNode inputSchema) {
         public Definition {
@@ -42,11 +46,46 @@ public final class ResearchTools {
 
     /** The local coordinator alone decides whether this turn may carry a manuscript-wide proof list. */
     public ResearchTools(List<Definition> definitions, Handler handler, boolean proofInventory) {
+        this(definitions, handler, proofInventory, new HashSet<>());
+    }
+
+    private ResearchTools(List<Definition> definitions, Handler handler, boolean proofInventory, Set<String> seen) {
         this.definitions = List.copyOf(definitions);
         this.handler = Objects.requireNonNull(handler);
         this.proofInventory = proofInventory;
+        this.seen = seen;
+        this.review = null;
         if (this.definitions.isEmpty() || this.definitions.stream().map(Definition::name).distinct().count()
                 != this.definitions.size()) throw new IllegalArgumentException("Expected distinct research tools");
+    }
+
+    // The only grant admitted for an independent review has no caller-provided handler.
+    private ResearchTools(ReviewEvidence review) {
+        this.review = review;
+        definitions = List.of(review.definition());
+        handler = review::read;
+        proofInventory = false;
+        seen = new HashSet<>();
+    }
+
+    /** The caller has verified and screened all documents for this review and revision. */
+    public static ResearchTools reviewEvidence(Map<String, String> documents, BooleanSupplier active) {
+        return new ResearchTools(new ReviewEvidence(documents, active));
+    }
+
+    /** Grant provenance stays fixed when authorization expires. A name or schema cannot confer it. */
+    public boolean readOnlyReview() { return review != null; }
+
+    /** Recheck the independent grant before sending or resuming a request. */
+    public boolean reviewActive() { return review != null && review.active(); }
+
+    /** Attach approved evidence to the current coordinator grant, preserving its call-ID history. */
+    public ResearchTools withEvidence(Map<String, String> documents, BooleanSupplier active) {
+        var evidence = new ReviewEvidence(documents, active);
+        var tools = new ArrayList<>(definitions);
+        tools.add(evidence.definition());
+        return new ResearchTools(tools, (name, args) -> ReviewEvidence.NAME.equals(name)
+                ? evidence.read(name, args) : handler.invoke(name, args), proofInventory, seen);
     }
 
     public List<Definition> definitions() { return definitions; }
