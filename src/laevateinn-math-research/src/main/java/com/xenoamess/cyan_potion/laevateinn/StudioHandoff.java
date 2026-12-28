@@ -14,6 +14,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /** A new delegation after a usage stop or a player-checked rate limit. No browser session or Codex state crosses logins. */
 final class StudioHandoff {
@@ -45,6 +46,7 @@ final class StudioHandoff {
     }
 
     void opened(ResearchSession room) {
+        dismiss();
         bound = null;
         if (room.paper == null || room.run == null) return;
         try {
@@ -63,14 +65,22 @@ final class StudioHandoff {
         interruptedDiscussions.remove(s.paper.id());
     }
 
-    void clear() {
+    private void dismiss() {
+        if (preview != null) preview.panel().cancel();
         preview = null;
+    }
+
+    void clear() {
+        dismiss();
         interruptedDiscussions.clear();
         bound = null;
     }
 
     boolean showing() { return preview != null; }
     void paint(StudioCanvas canvas) { preview.panel().paint(canvas); }
+    void paint(StudioCanvas canvas, Consumer<Runnable> onGameThread) {
+        preview.panel().paint(canvas, onGameThread);
+    }
 
     private Profile original(ResearchSession s) {
         if (bound == null) return null;
@@ -146,17 +156,17 @@ final class StudioHandoff {
                 case "transfer_back" -> preview.panel().turn(-1);
                 case "transfer_next" -> preview.panel().turn(1);
                 case "transfer_cancel" -> {
-                    preview = null;
+                    dismiss();
                     s.message = "已保留原关联，未发送。";
                 }
                 case "transfer_confirm" -> confirm(s);
                 default -> throw new IllegalStateException();
             }
         } catch (Advisor.Notice | StudioConsent.Unavailable issue) {
-            preview = null;
+            dismiss();
             s.message = issue.getMessage();
         } catch (IOException | IllegalStateException changed) {
-            preview = null;
+            dismiss();
             s.message = "交接未启动。请核对原请求、账号、当前稿件与研究进度后重新预览。";
         }
     }
@@ -251,8 +261,9 @@ final class StudioHandoff {
 
     private void confirm(ResearchSession s) throws IOException {
         Preview approved = preview;
-        preview = null;
-        if (approved == null || !available(s) || s.accounts.saving()
+        if (approved == null || !approved.panel().presented()) return;
+        dismiss();
+        if (!available(s) || s.accounts.saving()
                 || !approved.run().equals(s.run) || !StudioAccountActions.sameProfile(approved.prior(), original(s))) throw new IOException();
         String id = s.run.id();
         if (approved.mode() != checkedMode(s, id)

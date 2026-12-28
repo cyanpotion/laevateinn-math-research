@@ -193,7 +193,7 @@ final class StudioCanvas {
             } else if (s.approval.showing()) {
                 s.approval.paint(this);
             } else if (s.handoff.showing()) {
-                s.handoff.paint(this);
+                s.handoff.paint(this, s::accountUpdate);
             } else if (s.accounts.alias.active()) {
                 s.accounts.alias.paint(this);
             } else if (s.accounts.login.active()) {

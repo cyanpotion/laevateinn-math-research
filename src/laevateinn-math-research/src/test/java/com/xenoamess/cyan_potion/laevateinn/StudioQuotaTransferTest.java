@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -131,6 +132,81 @@ class StudioQuotaTransferTest {
         assertNull(control("transfer_proof"));
         click("transfer_cancel");
         assertUnchanged();
+    }
+
+    private void openLongProof() throws Exception {
+        open(Action.INTERRUPT, 10, false, 4);
+        var source = new ProofScratch(profile, checkpoint.id(), Stage.revisionOf(room.notebook, checkpoint.id()),
+                original.toString(), "DIRECT");
+        source.save(new ProofScratch.Draft("-- Private proof line\n".repeat(10_000), "theorem last : True := by trivial"));
+        click("transfer_open");
+    }
+
+    @Test void largeProofCanBeRemovedOrCancelledDuringPaginationAndReopened() throws Exception {
+        openLongProof();
+        var confirm = nativeControl("transfer_confirm");
+        click("transfer_proof");
+        assertNull(control("transfer_confirm"));
+        assertNull(control("transfer_next"));
+        assertFalse(room.state().toString().contains("Private proof line"));
+        assertTrue(room.input("ui_click", confirm).path("ok").asBoolean());
+        click("transfer_proof");
+        assertNotNull(control("transfer_confirm"));
+        click("transfer_proof");
+        assertNull(control("transfer_confirm"));
+        assertTrue(room.input("ui_key", JSON.createObjectNode().put("key", "ESCAPE")).path("ok").asBoolean());
+        assertFalse(room.handoff.showing());
+        assertUnchanged();
+
+        click("transfer_open");
+        click("transfer_proof");
+        assertNull(control("transfer_confirm"));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (control("transfer_confirm") == null && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+            room.tick();
+        }
+        assertEquals(confirm, nativeControl("transfer_confirm"));
+        click("transfer_next");
+        assertNotNull(control("transfer_back"));
+        click("transfer_cancel");
+        assertUnchanged();
+    }
+
+    @Test void staleProofPagesCannotPublishIntoANewChoiceOrApproveBeforeItsFirstFrame() throws Exception {
+        openLongProof();
+        var canvas = new StudioCanvas();
+        var queue = new LinkedBlockingQueue<Runnable>();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            click("transfer_proof");
+            room.handoff.paint(canvas, queue::add);
+            var stale = queue.poll(20, TimeUnit.SECONDS);
+            assertNotNull(stale);
+            click("transfer_proof");
+            click("transfer_proof");
+            room.handoff.paint(canvas, queue::add);
+            var current = queue.poll(20, TimeUnit.SECONDS);
+            assertNotNull(current);
+            stale.run();
+            room.handoff.paint(canvas, queue::add);
+            assertNull(canvas.find("transfer_confirm"));
+            room.handoff.press(room, "transfer_confirm");
+            assertTrue(room.handoff.showing());
+            current.run();
+            room.handoff.press(room, "transfer_confirm");
+            assertTrue(room.handoff.showing());
+            assertUnchanged();
+            room.handoff.paint(canvas, queue::add);
+            assertNotNull(canvas.find("transfer_confirm"));
+            assertNotNull(canvas.find("transfer_next"));
+            assertNull(canvas.find("transfer_back"));
+            assertTrue(queue.isEmpty());
+            click("transfer_cancel");
+            assertUnchanged();
+        } finally {
+            canvas.g.dispose();
+        }
     }
 
     private JsonNode control(String id) {

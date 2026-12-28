@@ -8,6 +8,7 @@ import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 /** Fixed local preview. Paging never changes the consent controls or the accounts being compared. */
 final class StudioTransferPanel {
@@ -16,9 +17,9 @@ final class StudioTransferPanel {
     private static final int LEFT = 78, WIDTH = 766, TEXT_WIDTH = WIDTH - 32, TEXT = 18, ROWS = 10;
 
     private final String title, from, to, summary, content, withProof;
-    private boolean includeProof;
+    private final StudioPreviewLayout layout = new StudioPreviewLayout();
+    private boolean includeProof, presented;
     private final boolean uncertain;
-    private List<String> notes, rows;
     private int page, pages = 1;
 
     StudioTransferPanel(String title, String from, String to, String summary, String content, boolean uncertain) {
@@ -38,11 +39,18 @@ final class StudioTransferPanel {
 
     void toggleProof() {
         if (withProof == null) throw new IllegalStateException();
+        cancel();
         includeProof = !includeProof;
-        page = 0;
-        rows = null;
     }
 
+    void cancel() {
+        layout.cancel();
+        presented = false;
+        page = 0;
+        pages = 1;
+    }
+
+    boolean presented() { return presented; }
     boolean includesProof() { return includeProof; }
     String material() { return includeProof ? withProof : content; }
 
@@ -51,16 +59,15 @@ final class StudioTransferPanel {
     }
 
     void paint(StudioCanvas c) {
+        paint(c, null);
+    }
+
+    void paint(StudioCanvas c, Consumer<Runnable> onGameThread) {
         c.controls.clear();
-        if (rows == null) {
-            var metrics = c.metrics(TEXT);
-            var summaryRows = wrap(metrics, summary);
-            int pinned = Math.min(2, summaryRows.size());
-            notes = summaryRows.subList(0, pinned);
-            rows = new ArrayList<>(summaryRows.subList(pinned, summaryRows.size()));
-            rows.addAll(wrap(metrics, material()));
-            pages = Math.max(1, Math.ceilDiv(rows.size(), ROWS));
-        }
+        layout.prepare(c.metrics(TEXT), summary, material(), onGameThread);
+        var notes = layout.notes();
+        var rows = layout.rows();
+        pages = Math.max(1, Math.ceilDiv(rows.size(), ROWS));
         var g = c.g;
         g.setColor(new Color(18, 10, 6, 104));
         g.fillRoundRect(39, 100, 852, 652, 25, 25);
@@ -79,6 +86,10 @@ final class StudioTransferPanel {
         g.setColor(GOLD);
         g.fillRect(440, 199, 36, 2);
         g.fillPolygon(new int[]{473, 483, 473}, new int[]{194, 200, 206}, 3);
+        if (!layout.ready()) {
+            c.text(layout.failed() ? "无法完整显示材料，请取消后重试。" : "正在本机整理完整预览，尚未发送。按 Esc 可取消。",
+                    LEFT, 267, TEXT, layout.failed() ? ALERT : INK);
+        }
         for (int i = 0; i < notes.size(); i++) {
             c.text(notes.get(i), LEFT, (notes.size() == 1 ? 267 : 254) + i * 26, TEXT, MUTED);
         }
@@ -100,6 +111,7 @@ final class StudioTransferPanel {
             c.text(rows.get(start + i), LEFT + 16, 359 + i * 25, TEXT, INK);
         }
         footer(c);
+        presented = layout.ready();
     }
 
     private static void account(StudioCanvas c, int x, String label, String name, Color paper) {
@@ -121,11 +133,13 @@ final class StudioTransferPanel {
 
         c.button("transfer_cancel", "取消", LEFT, 664, 141, 46, false, true);
         if (page > 0) c.button("transfer_back", "上一页", 253, 664, 106, 46, false, true);
-        String position = (page + 1) + "  /  " + pages;
+        String position = layout.failed() ? "" : !layout.ready() ? "正在分页…" : (page + 1) + "  /  " + pages;
         int size = pages > 99999 ? 14 : 18;
         c.text(position, 440 - c.width(position, size) / 2, 694, size, MUTED);
         if (page + 1 < pages) c.button("transfer_next", "下一页", 521, 664, 106, 46, false, true);
-        c.button("transfer_confirm", uncertain ? "已核对，交接" : "确认交接", 663, 664, 181, 46, true, true);
+        String confirm = uncertain ? "已核对，交接" : "确认交接";
+        if (layout.ready()) c.button("transfer_confirm", confirm, 663, 664, 181, 46, true, true);
+        else c.disabledButton(confirm, 663, 664, 181, 46);
     }
 
     // The general canvas helper elides overflow. This preview must retain every paragraph and long token.
