@@ -669,6 +669,30 @@ class ReviewStageTest {
     }
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void oneMoreIndependentReviewAfterReopeningAtTheGroupLimitCompletesThePair() throws Exception {
+        var first = start(true, 1);
+        var initial = submit(first, review(first, SENTENCE), coordination(SECOND));
+        assertEquals(Set.of(Check.REVIEW, Check.NO_IMPROVEMENTS), checks(initial));
+        var limit = first.notebook().saveRun(first.id(), finish(first, initial));
+        assertEquals(ResearchRun.Status.LIMIT, limit.status());
+        assertFalse(limit.canContinueVerification());
+
+        var book = new Notebook(root, root);
+        var restored = book.run(first.id()).orElseThrow();
+        assertEquals(initial.receipts(), restored.history().getLast().report().receipts());
+        var second = reserve(book, restored.extend(1));
+        assertEquals(2, second.run().group());
+        assertEquals(first.revision(), second.revision());
+        var repeated = submit(second, review(second, SECOND), coordination(SENTENCE));
+        assertEquals(StepReport.required(5), checks(repeated));
+        var passed = book.saveRun(first.id(), finish(second, repeated));
+        assertEquals(6, passed.step());
+        assertEquals(2, passed.history().stream()
+                .filter(e -> e.step() == 5 && e.action() == ResearchRun.Action.DISPATCH).count());
+        assertTrue(ReviewStage.current(new Context(book, HOME, root, passed, first.edition(), 70, first.revision())));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     void keepsTheEditionForEvidenceChecksAndDoesNotDemandPerfectScoresOrNewResults() throws Exception {
         var c = start(true);
         var original = c.revision();
