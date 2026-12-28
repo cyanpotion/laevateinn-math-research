@@ -302,7 +302,64 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
             // end-of-group choices immediately, without forcing a fictitious recovery.
             return change(Action.BLOCK, count == limit ? Status.LIMIT : Status.BLOCKED, count, null, missing, report);
         }
-        return change(Action.RETRY, next(count), count, null, missing, report);
+        return change(Action.RETRY, next(count), count, null, missing, report).routeRevision();
+    }
+
+    /** Only a local post-save assessment can require a new proof. A model may quote the same text. */
+    public static final String REVISION_PROOF_GAP = "新版须返回第 4 步，重新核验全文证明并取得独立复核意见。";
+
+    public static boolean requiresRevisionProof(Event event) {
+        return event.action == Action.RETRY && (event.step == 5 || event.step == 6)
+                && event.attempt != null && event.attempt.step == event.step && event.attempt.group == event.group
+                && event.report != null && !event.attempt.revision.equals(event.report.revision())
+                && event.report.localGaps().contains(REVISION_PROOF_GAP);
+    }
+
+    private record Continuation(int step, int group, int used) {}
+
+    // Recover the editing step from its settled request, including a later decision at the limit.
+    // This also works after proof retries, pauses, transport recovery and notebook reloads.
+    private Continuation revisionContinuation() {
+        Event decision = null;
+        for (var event : history.reversed()) {
+            if (decision == null) {
+                if (event.action == Action.DERIVE) return null;
+                if (event.step == 4) continue;
+                if (event.action == Action.EXTEND || event.step == 5 && event.action == Action.SKIP) {
+                    decision = event;
+                    continue;
+                }
+            } else {
+                if (event.step != decision.step || event.group != decision.group) return null;
+                if (event.action == Action.PAUSE || event.action == Action.STOP
+                        || event.action == Action.RESUME || event.action == Action.INSTRUCT) continue;
+            }
+            if (!requiresRevisionProof(event)) return null;
+            if (decision == null) return new Continuation(event.step, event.group, event.attempt.number);
+            if (event.attempt.number != limit) return null;
+            // Extending the editing step grants its next group. Skipping review still requires proof.
+            return decision.action == Action.EXTEND ? new Continuation(event.step, event.group + 1, 0)
+                    : new Continuation(6, 1, 0);
+        }
+        return null;
+    }
+
+    private ResearchRun routeRevision() {
+        // An edit on the last authorized round waits for the player's decision on that step first.
+        if (phase != Status.READY || (step != 5 && step != 6)
+                || revisionContinuation() == null || skipped().contains(4)) return this;
+        int proofGroup = 1;
+        int spent = 0;
+        for (var event : history.reversed()) {
+            if (event.action == Action.DERIVE) break;
+            if (event.step == 4 && event.action == Action.PASS && event.attempt != null) {
+                proofGroup = event.group;
+                spent = event.attempt.number;
+                break;
+            }
+        }
+        return new ResearchRun(id, limit, 4, proofGroup, spent, next(spent), hold, null,
+                List.of(REVISION_PROOF_GAP), history);
     }
 
     private boolean hasPreviousReview(StepReport current) {
@@ -362,13 +419,13 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Explicit grant of one more group for the same step. */
     public ResearchRun extend() {
         require(Status.LIMIT);
-        return record(Action.EXTEND, Status.READY, hold, step, group + 1, 0, null, gaps, null, null);
+        return record(Action.EXTEND, Status.READY, hold, step, group + 1, 0, null, gaps, null, null).routeRevision();
     }
 
     /** Reason this step requires a pass even at the group limit, or empty for optional steps. */
     public String skipBlock() {
         return switch (step) {
-            case 4 -> "全文结论须逐项通过 Lean 和本机 Comparator 检查，才能进入第 5 步。";
+            case 4 -> "全文结论须逐项通过 Lean 和本机 Comparator 检查，并通过独立模型复核，才能继续研究。";
             case 6 -> "全篇参考文献及引用须通过初核和独立盲核，解决所有问题后才能进入第 7 步。";
             default -> "";
         };
@@ -378,7 +435,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     public ResearchRun skip() {
         require(Status.LIMIT);
         if (!skipBlock().isEmpty()) throw new IllegalStateException(skipBlock());
-        return advance(Action.SKIP, null);
+        return advance(Action.SKIP, null).routeRevision();
     }
 
     /** No extra model attempt. Keep a late pass as evidence without awarding shelf credit. */
@@ -452,6 +509,13 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         if (step == 0 || step == 7) {
             return record(action, step == 0 ? Status.POOL : Status.SHELVED, Hold.NONE, step, group,
                     report == null ? used : used + 1, null, report == null ? gaps : List.of(), report, null);
+        }
+        if (step == 4) {
+            var back = revisionContinuation();
+            if (back != null) {
+                return record(action, Status.READY, Hold.NONE, back.step, back.group, back.used, null,
+                        List.of(), report, null);
+            }
         }
         return record(action, Status.READY, Hold.NONE, step + 1, 1, 0, null, List.of(), report, null);
     }

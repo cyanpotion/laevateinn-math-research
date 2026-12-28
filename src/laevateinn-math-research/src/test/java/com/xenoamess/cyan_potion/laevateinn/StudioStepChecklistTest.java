@@ -15,19 +15,30 @@ class StudioStepChecklistTest {
     private static final String PRIVATE = "private-manuscript";
 
     private static StepReport complete(int step, String round) {
+        return complete(step, round, PRIVATE);
+    }
+
+    private static StepReport complete(int step, String round, String revision) {
         var receipts = StepReport.required(step).stream().map(check ->
-                new Receipt(check, PRIVATE, PRIVATE + check + round, "file-" + check + round)).toList();
+                new Receipt(check, revision, PRIVATE + check + round, "file-" + check + round)).toList();
         String done = switch (step) {
             case 4 -> "本版全文所有数学结论均已完成形式化证明。";
             case 6 -> "本版全篇参考文献及引用均已核验完成，无遗留问题。";
             default -> "已完成。";
         };
-        return new StepReport(PRIVATE, done, StepReport.Meaning.COMPLETE, done, List.of(), receipts);
+        return new StepReport(revision, done, StepReport.Meaning.COMPLETE, done, List.of(), receipts);
     }
 
     private static ResearchRun settle(ResearchRun run, StepReport report) {
-        var pending = run.dispatch(PRIVATE, PRIVATE);
+        var pending = run.dispatch(report.revision(), PRIVATE);
         return pending.finish(pending.pending().id(), report);
+    }
+
+    private static ResearchRun revise(ResearchRun run, boolean local) {
+        var pending = run.dispatch(PRIVATE, PRIVATE);
+        var edit = new StepReport(PRIVATE + "-new", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
+                List.of(PRIVATE, ResearchRun.REVISION_PROOF_GAP), List.of(), local ? 1 : 0);
+        return pending.finish(pending.pending().id(), edit.revision(), edit);
     }
 
     @Test void importedRunDoesNotGrantCreditAndAlwaysShowsCurrentMaterialRequirements() {
@@ -43,8 +54,58 @@ class StudioStepChecklistTest {
         assertTrue(report.contains("选题  ·  抽题批次另记"));
         assertTrue(report.contains("选刊  ·  无本目标验收记录"));
         assertTrue(report.contains("本机形式化  ·  当前步骤"));
+        assertTrue(report.contains("审计与修稿  ·  尚未进入"));
+        assertTrue(report.contains("核验参考文献  ·  尚未进入"));
+        assertEquals(2, report.lines().filter(line -> line.contains(Check.MODEL_OPINION.description())).count());
         assertFalse(report.contains("已验收"));
         assertFalse(report.contains(PRIVATE));
+    }
+
+    @Test void aReviewEditShowsWhereProofWillReturnEvenAfterARejectedProof() {
+        var review = ResearchRun.start(PRIVATE, 5);
+        var proof = revise(review, true);
+        var retry = settle(proof, StepReport.unverified(PRIVATE + "-new", PRIVATE));
+        for (var run : List.of(proof, retry.pause(), retry.dispatch(PRIVATE + "-new", PRIVATE))) {
+            var text = StudioStepChecklist.report(run);
+            assertTrue(text.contains("第 5 步修稿后补验新版"));
+            assertTrue(text.contains("审计与修稿  ·  已修稿，第 4 步后重新审阅新版"));
+            assertTrue(text.contains("核验参考文献  ·  尚未进入"));
+            assertFalse(text.contains(PRIVATE));
+        }
+        var back = settle(retry, complete(4, "proof", PRIVATE + "-new"));
+        var restored = StudioStepChecklist.report(back);
+        assertTrue(restored.contains("本机形式化  ·  当时已验收"));
+        assertTrue(restored.contains("审计与修稿  ·  当前步骤"));
+        assertFalse(restored.contains("补验新版"));
+    }
+
+    @Test void anAuditEditKeepsEarlierReviewCreditOnItsOriginalEdition() {
+        var first = settle(ResearchRun.start(PRIVATE, 5), complete(5, "first"));
+        var audit = settle(first, complete(5, "second"));
+        var proof = revise(audit, true);
+        var text = StudioStepChecklist.report(proof);
+        assertTrue(text.contains("第 6 步修稿后补验新版"));
+        assertTrue(text.contains("审计与修稿  ·  旧版已验收，新版待第 6 步补审"));
+        assertTrue(text.contains("核验参考文献  ·  已修稿，第 4 步后重新核验引用"));
+        assertFalse(text.contains(PRIVATE));
+        var back = settle(proof, complete(4, "proof", PRIVATE + "-new"));
+        assertTrue(StudioStepChecklist.report(back).contains("核验参考文献  ·  当前步骤"));
+    }
+
+    @Test void aRealEditAtTheLimitKeepsProofDueEvenWhenReviewIsSkipped() {
+        var review = ResearchRun.start(PRIVATE, 5, 1);
+        var capped = revise(review, true);
+        var waiting = StudioStepChecklist.report(capped);
+        assertTrue(waiting.contains("本机形式化  ·  新版待补验"));
+        assertTrue(waiting.contains("审计与修稿  ·  已达本组上限"));
+        var skipped = StudioStepChecklist.report(capped.skip());
+        assertTrue(skipped.contains("审计与修稿  ·  人工跳过，未核实"));
+        assertTrue(skipped.contains("核验参考文献  ·  新版证明通过后进入"));
+        assertFalse(skipped.contains("重新审阅新版"));
+        assertFalse(skipped.contains(PRIVATE));
+        var quoted = StudioStepChecklist.report(revise(review, false));
+        assertTrue(quoted.contains("本机形式化  ·  无本目标验收记录"));
+        assertFalse(quoted.contains("新版待补验"));
     }
 
     @Test void deferredShelfNeverCertifiesOldReferencesEvenAfterAnExplicitLessonSkip() {

@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -56,6 +57,145 @@ class ResearchRunTest {
         var loaded = mapper.readValue(mapper.writeValueAsBytes(run), ResearchRun.class);
         assertEquals(run, loaded);
         return loaded;
+    }
+
+    private static StepReport edited(String revision) {
+        return new StepReport(revision, "修订稿已保存。", Meaning.INCOMPLETE, "修订稿已保存。",
+                List.of(ResearchRun.REVISION_PROOF_GAP), List.of(), 1);
+    }
+
+    private static ResearchRun revise(ResearchRun ready, String from, String to) {
+        var pending = ready.dispatch(from, "rules");
+        return pending.finish(pending.pending().id(), to, edited(to));
+    }
+
+    private static StepReport proved(String revision) {
+        var checks = verified(4).stream().map(r -> new Receipt(r.check(), revision, r.source(), r.location())).toList();
+        return new StepReport(revision, PROVED, Meaning.COMPLETE, PROVED, List.of(), checks)
+                .withOpinion(4, UUID.randomUUID(), "a".repeat(64));
+    }
+
+    private static ResearchRun prove(ResearchRun ready, String revision) {
+        assertEquals(4, ready.step());
+        var pending = ready.dispatch(revision, "proof-rules");
+        return pending.finish(pending.pending().id(), proved(revision));
+    }
+
+    @Test
+    void aRevisedManuscriptReturnsToTheEditingStepWithItsSpentRoundsAfterReload() throws Exception {
+        for (int step : List.of(5, 6)) {
+            var ready = send(after(step, 10).extend(), UNVERIFIED);
+            var calls = ResearchRun.CallIds.random();
+            var reserved = ready.dispatch("v1", "rules", calls);
+            var receipt = new ResearchRun.InstructionReceipt(calls.coordinator(), true, List.of());
+            var proof = reload(reserved.finish(reserved.pending().id(), "v2", edited("v2"))
+                    .withInstructionReceipt(reserved.pending(), receipt));
+            var event = proof.history().getLast();
+            assertTrue(ResearchRun.requiresRevisionProof(event));
+            assertEquals(step, event.step());
+            assertEquals(receipt, event.instructionReceipt());
+            assertEquals(4, proof.step());
+            assertEquals(0, proof.used());
+            assertEquals(List.of(ResearchRun.REVISION_PROOF_GAP), proof.gaps());
+            assertEquals(12, proof.total());
+            assertSame(proof, proof.finish(reserved.pending().id(), "v2", edited("v2")));
+
+            var rejected = proof.dispatch("v2", "proof-rules");
+            var again = reload(rejected.recover().reject(rejected.pending().id(), "未受理").recover());
+            assertEquals(0, again.used());
+            var back = reload(prove(again, "v2"));
+            assertEquals(Status.READY, back.status());
+            assertEquals(step, back.step());
+            assertEquals(2, back.group());
+            assertEquals(2, back.used());
+            assertEquals(3, back.dispatch("v2", "rules").pending().number());
+            assertEquals(13, back.total());
+        }
+    }
+
+    @Test
+    void repeatedRevisionsCannotRenewEitherGroupWithoutAnExplicitExtension() throws Exception {
+        var reviewing = prove(ResearchRun.start("paper", 4, 2), "v1");
+        var proof = revise(reviewing, "v1", "v2");
+        assertEquals(1, proof.used());
+        var last = proof.dispatch("v2", "proof-rules");
+        var exhausted = last.finish(last.pending().id(), StepReport.unverified("v2", "还需修正量词。"));
+        assertEquals(Status.LIMIT, exhausted.status());
+        assertThrows(IllegalStateException.class, exhausted::skip);
+        var restored = prove(reload(exhausted.extend()), "v2");
+        assertEquals(5, restored.step());
+        assertEquals(1, restored.group());
+        assertEquals(1, restored.used());
+
+        var capped = reload(revise(restored, "v2", "v3"));
+        assertEquals(5, capped.step());
+        assertEquals(Status.LIMIT, capped.status());
+        assertThrows(IllegalStateException.class, () -> capped.dispatch("v3", "rules"));
+        var continued = reload(capped.stop().instruct("m", "核对全部假设").resume().extend());
+        assertEquals(4, continued.step());
+        assertEquals(2, continued.group());
+        assertEquals(1, continued.used());
+        var fresh = prove(continued, "v3");
+        assertEquals(5, fresh.step());
+        assertEquals(2, fresh.group());
+        assertEquals(0, fresh.used());
+
+        var atLimit = reload(revise(fresh, "v3", "v4"));
+        assertEquals(4, atLimit.step());
+        assertEquals(2, atLimit.group());
+        assertEquals(Status.LIMIT, atLimit.status());
+        assertEquals(3, atLimit.extend().group());
+        var back = prove(atLimit.extend(), "v4");
+        assertEquals(5, back.step());
+        assertEquals(2, back.group());
+        assertEquals(1, back.used());
+        assertEquals(8, back.total());
+    }
+
+    @Test
+    void aLateProofPassAndAnOptionalReviewSkipStillReturnToTheAudit() throws Exception {
+        var capped = revise(ResearchRun.start("paper", 5, 1), "v1", "v2");
+        var proof = reload(capped.skip());
+        assertEquals(4, proof.step());
+        assertEquals(Set.of(5), proof.skipped());
+        var audit = prove(proof, "v2");
+        assertEquals(6, audit.step());
+        assertEquals(1, audit.group());
+        var changed = revise(audit, "v2", "v3");
+        assertEquals(6, changed.step());
+        assertEquals(Status.LIMIT, changed.status());
+        assertThrows(IllegalStateException.class, changed::skip);
+        var spent = reload(changed.extend());
+        assertEquals(4, spent.step());
+        assertEquals(Status.LIMIT, spent.status());
+        var reserved = spent.extend().dispatch("v3", "proof-rules");
+        var held = reload(reserved.pause().finish(reserved.pending().id(), proved("v3")));
+        assertEquals(Status.PAUSED, held.status());
+        assertEquals(4, held.step());
+        var back = reload(held.resume());
+        assertEquals(6, back.step());
+        assertEquals(2, back.group());
+        assertEquals(0, back.used());
+        assertEquals(Set.of(5), back.skipped());
+        assertEquals(4, back.total());
+    }
+
+    @Test
+    void onlyALocallyConfirmedNewEditionCanRequestAnotherProof() throws Exception {
+        var pending = ResearchRun.start("paper", 6).dispatch("v1", "rules");
+        String id = pending.pending().id();
+        var quoted = new StepReport("v2", "已修订。", Meaning.INCOMPLETE, "已修订。",
+                List.of(ResearchRun.REVISION_PROOF_GAP, "仍需补审"), List.of(), 1);
+        for (var unchanged : List.of(pending.finish(id, "v2", quoted), pending.finish(id, edited("v1")),
+                pending.finish(id, "v3", edited("v2")),
+                pending.instruct("m", "改变假设").finish(id, "v2", edited("v2")))) {
+            assertEquals(6, reload(unchanged).step());
+            assertFalse(ResearchRun.requiresRevisionProof(unchanged.history().getLast()));
+        }
+        var legacy = LegacySkip.skip(send(ResearchRun.start("paper", 4, 1), UNVERIFIED));
+        var extended = reload(revise(legacy, "v1", "v2").extend());
+        assertEquals(5, extended.step());
+        assertEquals(Set.of(4), extended.skipped());
     }
 
     @Test

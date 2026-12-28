@@ -19,6 +19,7 @@ final class StudioStepChecklist {
         if (run == null) return "研究步骤清单\n没有可读取的研究记录，无法判断进度。";
         boolean derivative = false;
         boolean priorAudit = false;
+        int revisedAt = 0;
         var passed = new boolean[STEPS.length];
         var lastDecision = new ResearchRun.Event[STEPS.length];
         var skips = new ResearchRun.Event[STEPS.length];
@@ -39,11 +40,19 @@ final class StudioStepChecklist {
             }
             if (event.report() == null) continue;
             lastDecision[step] = event;
+            // Only the most recent local edit can identify which step is waiting for a new proof.
+            if (revisedAt == 0 && ResearchRun.requiresRevisionProof(event)
+                    && (run.step() == 4 || run.phase() == ResearchRun.Status.LIMIT && step == run.step()
+                    && event.group() == run.group() && event.attempt().number() == run.limit())) {
+                revisedAt = step;
+            }
             if (event.action() != ResearchRun.Action.PASS) continue;
             passed[step] = event.attempt() != null && event.attempt().step() == step && event.gaps().isEmpty()
                     && event.report().gaps(step).isEmpty();
         }
         var skipped = run.skipped();
+        if (skipped.contains(4) || run.phase() == ResearchRun.Status.COLLISION
+                || run.phase() == ResearchRun.Status.FAILED) revisedAt = 0;
         var out = new StringBuilder("研究步骤清单  ·  仅列本目标记录，验收只对应当时版本。");
         for (int step = 0; step < STEPS.length; step++) {
             out.append("\n第 ").append(step).append(" 步  ").append(STEPS[step]).append("  ·  ");
@@ -57,8 +66,18 @@ final class StudioStepChecklist {
                 out.append(current(run, passed[step], lastDecision[step]));
                 // Collision gaps can be a private supporting quote. Ordinary work is suspended or finished.
                 if (run.phase() == ResearchRun.Status.COLLISION || run.phase() == ResearchRun.Status.FAILED) continue;
+                if (step == 4 && revisedAt != 0) out.append("  ·  第 ").append(revisedAt).append(" 步修稿后补验新版");
             } else if (step == 0) {
                 out.append("抽题批次另记");
+            } else if (step == 4 && revisedAt != 0) {
+                out.append("新版待补验，处理本组上限后返回第 4 步");
+            } else if (step == 5 && revisedAt == 6) {
+                if (passed[5]) out.append("旧版已验收，");
+                out.append("新版待第 6 步补审");
+            } else if (step == revisedAt) {
+                out.append(step == 5 ? "已修稿，第 4 步后重新审阅新版" : "已修稿，第 4 步后重新核验引用");
+            } else if (step == 6 && revisedAt == 5 && skipped.contains(5)) {
+                out.append("新版证明通过后进入");
             } else if (step < run.step()) {
                 out.append(passed[step] ? "当时已验收" : "无本目标验收记录");
             } else if (run.step() == 0) {
@@ -70,6 +89,7 @@ final class StudioStepChecklist {
             for (Check check : EnumSet.copyOf(StepReport.required(step))) materials.add(check.description());
             if (step == 1 && derivative) materials.add(Check.DERIVATIVE.description());
             if (step == 3) materials.add(Check.TARGET.description() + "或" + Check.EXHAUSTED.description());
+            if (step == 4 || step == 6) materials.add(Check.MODEL_OPINION.description());
             if (step == 5) materials.add("同一规范下两次独立审稿");
             if (step == 6) materials.add("初核与盲核的会话和表格各自独立");
             out.append("\n  要求  ").append(materials);
