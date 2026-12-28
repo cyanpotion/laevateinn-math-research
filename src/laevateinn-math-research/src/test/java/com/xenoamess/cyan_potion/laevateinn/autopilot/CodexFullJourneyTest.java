@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.CodexJourney.Reply;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Request;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -88,7 +89,12 @@ final class CodexFullJourneyTest {
             opinions.observe(step, request.id(), request.message());
         }
         if (step < 4) return new Reply(author.send(request.id(), request.message(), request.search(), request.independent(), step));
-        if (step > 4) return new Reply(audit.send(request.id(), request.message(), request.search(), request.independent(), step));
+        if (step > 4) {
+            var mode = request.searchMode();
+            if (step == 5 && !request.independent()) assertEquals(WebSearch.OPTIONAL, mode);
+            return new Reply(audit.send(request.id(), request.message(), mode == WebSearch.REQUIRED,
+                    request.independent(), step));
+        }
         assertFalse(request.search());
         var text = proofRound.send(request.id(), request.message(), request.independent(), true, repairErrors);
         return new Reply(text, request.independent() ? null : FILES);

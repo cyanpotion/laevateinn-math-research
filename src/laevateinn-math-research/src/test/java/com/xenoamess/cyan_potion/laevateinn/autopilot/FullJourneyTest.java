@@ -183,6 +183,16 @@ final class FullJourneyTest {
                 throws IOException, InterruptedException {
             return channel.coordinate(request, message, search, step, revision, proofFiles);
         }
+        @Override public ResearchPilot.Response reviewObserved(UUID request, Message message, int step,
+                                                               ReviewMaterials review)
+                throws IOException, InterruptedException {
+            return channel.reviewObserved(request, message, step, review);
+        }
+        @Override public ResearchPilot.Response coordinateReview(UUID request, Message message, boolean search,
+                                                                 int step, String revision, ReviewMaterials review)
+                throws IOException, InterruptedException {
+            return channel.coordinateReview(request, message, search, step, revision, review);
+        }
 
         @Override public Optional<ResearchPilot.Preprints> preprints() {
             return Optional.of((origin, active) -> {

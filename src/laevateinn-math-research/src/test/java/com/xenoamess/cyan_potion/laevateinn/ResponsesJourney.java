@@ -15,6 +15,8 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -50,6 +52,7 @@ public final class ResponsesJourney implements AutoCloseable {
     private volatile AssertionError failure;
     private String answer;
     private boolean independent;
+    private boolean evidence;
 
     public static void selectDirect(Path profile) throws IOException {
         new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
@@ -140,6 +143,38 @@ public final class ResponsesJourney implements AutoCloseable {
                 result -> assertEquals(content, result));
     }
 
+    static boolean expectsEvidence(ResearchRun run, UUID request, String instructions) {
+        if (run.step() != 5 && !(run.step() == 6 && instructions.contains("仅补审"))) return false;
+        var calls = run.pending().calls();
+        if (!request.equals(calls.independent()) && !request.equals(calls.coordinator())) return false;
+        boolean current = !run.skipped().contains(4) && run.history().stream().anyMatch(e -> e.step() == 4
+                && e.action() == ResearchRun.Action.PASS && e.report().revision().equals(run.pending().revision()));
+        assertEquals(current, instructions.contains("research_tools.read_evidence"));
+        return current;
+    }
+
+    static Call readEvidence(String solution) {
+        assertNotNull(solution);
+        return new Call("read_evidence", Map.of("path", "Solution.lean", "offset", 0, "length", solution.length()),
+                result -> assertEquals(solution, result));
+    }
+
+    static void checkTools(JsonNode definitions, String schema, boolean independent, boolean evidence) {
+        var expected = new ArrayList<String>();
+        if (!independent) expected.addAll(List.of("apply_patch", "list_files", "read_file", "read_files",
+                "run_shell", "search_files", "write_file"));
+        if (evidence) expected.add("read_evidence");
+        assertEquals(expected.stream().sorted().toList(),
+                definitions.valueStream().map(tool -> tool.path("name").asText()).sorted().toList());
+        if (evidence) {
+            var reader = definitions.valueStream().filter(t -> "read_evidence".equals(t.path("name").asText()))
+                    .findFirst().orElseThrow();
+            assertEquals(List.of("Challenge.lean", "Solution.lean", "article.txt", "build.json", "claims.json",
+                            "execution.json", "pages.txt"),
+                    reader.path(schema).at("/properties/path/enum").valueStream().map(JsonNode::asText).sorted().toList());
+        }
+    }
+
     private synchronized ObjectNode next(UUID request, JsonNode body) throws Exception {
         var run = room.notebook.run(id).orElseThrow();
         int step = run.step();
@@ -172,15 +207,19 @@ public final class ResponsesJourney implements AutoCloseable {
                 calls.addAll(workspace(message.input(), step == 4 ? files : null, repairSource != null,
                         run.pending().number()));
             }
-            answer = script.send(request, message, search, independent, step);
+            evidence = expectsEvidence(run, request, message.instructions());
+            if (evidence) calls.add(readEvidence(files.solution()));
+            answer = script.send(request, message, search && (step != 5 || independent), independent, step);
         } else {
             var previous = input.get(input.size() - 1);
             assertEquals("function_call_output", previous.path("type").textValue());
             assertEquals("call_" + (number - 1), previous.path("call_id").textValue());
             calls.remove().check().accept(previous.path("output").textValue());
         }
-        assertEquals(!independent, tools.isPresent());
-        assertEquals(step <= 3 || step == 5 && independent || step == 6 && !referenceOpinion, search);
+        assertEquals(!independent || evidence, tools.isPresent());
+        tools.ifPresent(namespace -> checkTools(namespace.path("tools"), "parameters", independent, evidence));
+        assertEquals(step <= 3 || step == 5 || step == 6 && !referenceOpinion, search);
+        if (step == 5) assertEquals(independent, "required".equals(body.path("tool_choice").asText()));
         posts.add(new Post(request, step, independent));
         var response = JSON.createObjectNode().put("id", "resp_" + number).put("status", "completed");
         response.putObject("usage").put("input_tokens", number).put("output_tokens", 2).put("total_tokens", number + 2);
@@ -197,9 +236,10 @@ public final class ResponsesJourney implements AutoCloseable {
                     .put("id", "fc_" + number).put("call_id", "call_" + number).put("name", call.name())
                     .put("status", "completed").put("arguments", JSON.writeValueAsString(call.arguments()));
         } else {
-            if (search) {
+            if (search && (step != 5 || independent || run.pending().number() == 1)) {
                 String url = switch (step) {
                     case 2, 3 -> "https://synthetic.invalid/evidence";
+                    case 5 -> independent ? source : "https://synthetic.invalid/peer-review";
                     case 6 -> (repairSource == null ? source : repairSource) + "/history";
                     default -> source;
                 };
@@ -239,15 +279,20 @@ public final class ResponsesJourney implements AutoCloseable {
         assertEquals(new ProofScratch.Draft(files.challenge(), files.solution(), files.claims()), scratch.load().orElseThrow());
         boolean repair = repairSource != null;
         assertEquals(expectedTurns(repair), turns);
+        String searches = StageHistory.read(room.profile, id, 5, owner.toString(), "DIRECT");
+        assertTrue(searches.contains("已检索来源\nhttps://synthetic.invalid/peer-review"));
         assertEquals(repair ? List.of(false, false, false, false, false, false,
                         false, false, false, false, false, false, false, false, true)
                         : List.of(false, false, false, false, false, false, true), posts.stream()
                 .filter(post -> post.step() == 4).map(Post::independent).toList());
+        // Both readers request the verified solution in each review. The coordinator also reads request.txt.
+        assertEquals(List.of(true, true, false, false, false, true, true, false, false, false), posts.stream()
+                .filter(post -> post.step() == 5).map(Post::independent).toList());
         assertEquals(repair ? List.of(false, false, true, false, false, false, false, true, false, false, true)
                         : List.of(false, false, true, false, false, true), posts.stream()
                 .filter(post -> post.step() == 6).map(Post::independent).toList());
         // Repairs add four role calls, three coordinator reads and six proof operations.
-        assertEquals(repair ? 42 : 29, posts.size());
+        assertEquals(repair ? 46 : 33, posts.size());
         assertEquals(posts.size(), posts.stream().map(Post::request).distinct().count());
         var records = BudgetLog.load(room.profile).receipts();
         assertEquals(posts.size(), records.size());

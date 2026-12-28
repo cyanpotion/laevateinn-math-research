@@ -45,6 +45,7 @@ public final class CodexJourney {
     private final ChatGptAccounts accounts;
     private final String source;
     private final String repairSource;
+    private String solution;
 
     public static ResearchSession open(Path home, Path profile) throws IOException {
         return new ResearchSession(home, profile, false, SyntheticAdvisor.open(home, profile, 0));
@@ -72,17 +73,21 @@ public final class CodexJourney {
                 """.formatted(url);
     }
 
-    private List<Call> calls(Request request, int step, ProofSources files, int attempt) {
-        assertEquals(!request.independent(), request.tools() != null);
+    private List<Call> calls(Request request, int step, ProofSources files, int attempt, boolean evidence) {
+        assertEquals(!request.independent() || evidence, request.tools() != null);
+        if (request.tools() != null) assertEquals(request.independent(), request.tools().readOnlyReview());
         if (request.independent()) {
             assertNull(files);
-            return List.of();
+            return evidence ? List.of(ResponsesJourney.readEvidence(solution)) : List.of();
         }
         assertEquals(step == 4, files != null);
         if (files != null) {
             assertTrue(request.message().instructions().contains("research_tools.write_file"));
+            solution = files.solution();
         }
-        return ResponsesJourney.workspace(request.message().input(), files, repairSource != null, attempt);
+        var calls = ResponsesJourney.workspace(request.message().input(), files, repairSource != null, attempt);
+        if (evidence) calls.add(ResponsesJourney.readEvidence(solution));
+        return calls;
     }
 
     private ResearchAgent bind(SyntheticCodexCheck server, UUID id, boolean search, int step, String answer,
@@ -112,7 +117,8 @@ public final class CodexJourney {
                 id, room.notebook.rules(), "chosen", "high", search, ignored -> {});
     }
 
-    private static String checkWire(SyntheticCodexCheck server, String input, boolean search, List<Call> calls)
+    private static String checkWire(SyntheticCodexCheck server, String input, boolean search, boolean independent,
+                                    List<Call> calls)
             throws IOException {
         assertFalse(server.pipe.isAlive());
         var thread = server.pipe.sent(0);
@@ -128,8 +134,8 @@ public final class CodexJourney {
             assertEquals(1, tools.size());
             assertEquals("namespace", tools.at("/0/type").asText());
             assertEquals("research_tools", tools.at("/0/name").asText());
-            assertEquals(List.of("apply_patch", "list_files", "read_file", "read_files", "run_shell", "search_files", "write_file"),
-                    tools.at("/0/tools").valueStream().map(function -> function.path("name").asText()).sorted().toList());
+            boolean evidence = calls.stream().anyMatch(call -> call.name().equals("read_evidence"));
+            ResponsesJourney.checkTools(tools.at("/0/tools"), "inputSchema", independent, evidence);
         }
         for (int i = 0; i < calls.size(); i++) {
             var result = server.pipe.sent(2 + i);
@@ -165,7 +171,7 @@ public final class CodexJourney {
             room.tick();
         }
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
-        assertTrue(checkWire(server, draw.preview(), true, List.of()).contains("逐一实际打开"));
+        assertTrue(checkWire(server, draw.preview(), true, false, List.of()).contains("逐一实际打开"));
         for (String id : List.of("reveal_skip", "card_detail", "card_close", "start")) {
             assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
         }
@@ -187,7 +193,8 @@ public final class CodexJourney {
                         .anyMatch(line -> line.matches("executionSha256=[0-9a-f]{64}")));
             }
             var answer = script.answer(request, step);
-            var calls = calls(request, step, answer.files(), run.pending().number());
+            boolean evidence = ResponsesJourney.expectsEvidence(run, request.id(), request.message().instructions());
+            var calls = calls(request, step, answer.files(), run.pending().number(), evidence);
             turns.add(new Turn(server, request, step, calls));
             return bind(server, request.id(), request.search(), step, answer.text(), calls);
         }, room.network, true);
@@ -217,7 +224,7 @@ public final class CodexJourney {
             assertEquals("chosen", request.model());
             assertEquals("high", request.effort());
             assertEquals(request.message().instructions(),
-                    checkWire(turn.server(), request.message().input(), request.search(), turn.calls()));
+                    checkWire(turn.server(), request.message().input(), request.search(), request.independent(), turn.calls()));
             var expected = BudgetLog.request(owner, id, turn.step(), request.independent(), request.model(), request.id());
             var receipt = receipts.stream().filter(r -> r.request().equals(expected)).findFirst().orElseThrow();
             assertEquals(new ResearchBudget.Usage(ResearchBudget.Outcome.COMPLETED, 40, 12), receipt.usage());
