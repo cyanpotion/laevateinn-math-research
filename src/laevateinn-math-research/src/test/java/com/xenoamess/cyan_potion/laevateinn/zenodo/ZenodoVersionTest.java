@@ -100,9 +100,7 @@ public final class ZenodoVersionTest {
                 }
                 case "PUT /api/files/123/main.pdf", "PUT /api/files/124/main.pdf" -> {
                     assertEquals("application/pdf", request.headers().firstValue("Content-Type").orElseThrow());
-                    pdf = body(request);
-                    draft.putArray("files").addObject().put("filename", "main.pdf").put("filesize", pdf.length)
-                            .put("checksum", hash("MD5", pdf));
+                    storeMain(body(request));
                     if (uploadLost) throw new IOException("Upload acknowledgement lost");
                     yield new ZenodoApi.Reply(201, new byte[0]);
                 }
@@ -119,6 +117,12 @@ public final class ZenodoVersionTest {
                         ? new ZenodoApi.Reply(404, new byte[0]) : json(200, draft);
                 default -> throw new AssertionError(action);
             };
+        }
+
+        private void storeMain(byte[] bytes) {
+            pdf = bytes;
+            draft.putArray("files").addObject().put("filename", "main.pdf").put("filesize", pdf.length)
+                    .put("checksum", hash("MD5", pdf));
         }
 
         private String bucket() { return "https://sandbox.zenodo.org/api/files/" + id; }
@@ -198,6 +202,37 @@ public final class ZenodoVersionTest {
             assertEquals(1, server.requests.stream().filter("POST /api/deposit/depositions"::equals).count());
             assertEquals(1, server.requests.stream().filter("PUT /api/files/123/main.pdf"::equals).count());
             assertEquals(1, server.requests.stream().filter("PUT /api/files/124/main.pdf"::equals).count());
+        }
+    }
+
+    @ParameterizedTest @CsvSource({"DRAFT, false, main", "PUBLISHING, false, extra",
+            "PUBLISHING, true, extra", "PUBLISHING, true, main"})
+    void unexpectedAttachmentDuringCheckpointStopsTheNextWrite(Stage stage, boolean revision, String change,
+                                                              @TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        var replacement = PaperPdf.draft("Trees", "Concurrent edit");
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            Receipt prior = revision ? publish(client, plan(client, home, null)) : null;
+            var plan = plan(client, home, prior);
+            server.requests.clear();
+            var saved = new ArrayList<Receipt>();
+            var failure = assertThrows(IOException.class, () -> client.publish(plan,
+                    new Review(plan.sha256(), "work", "audit", true), Confirmation.PUBLIC_RELEASE, receipt -> {
+                        saved.add(receipt);
+                        if (receipt.stage() == stage) {
+                            if (change.equals("main")) server.storeMain(replacement);
+                            else server.draft.withArray("files").addObject().put("filename", "private-note.txt");
+                        }
+                    }));
+            assertEquals(stage, saved.getLast().stage());
+            assertFalse(failure.getMessage().contains("private-note"));
+            assertFalse(server.requests.stream().anyMatch(request -> request.endsWith("/actions/publish")));
+            if (change.equals("main")) assertArrayEquals(replacement, server.pdf);
+            if (stage == Stage.DRAFT) assertFalse(server.requests.stream().anyMatch(r -> r.startsWith("PUT ")));
+            int sent = server.requests.size();
+            assertThrows(IOException.class, () -> publish(client, plan));
+            assertTrue(server.requests.stream().skip(sent).allMatch(request -> request.startsWith("GET ")));
         }
     }
 
@@ -371,6 +406,29 @@ public final class ZenodoVersionTest {
             assertEquals(Stage.PENDING, client.verifyPublic(original, 123).stage());
             assertThrows(IOException.class, () -> client.inspectDraft(original, 123));
             assertEquals("GET " + changeAfter, server.requests.getLast());
+            assertTrue(server.requests.stream().allMatch(action -> action.startsWith("GET ")));
+        }
+    }
+
+    @Test void changedAttachmentListDuringRecoveryDownloadCannotBeConfirmed(@TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        server.uploadLost = true;
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            var original = plan(client, home, null);
+            assertThrows(IOException.class, () -> publish(client, original));
+        }
+        server.requests.clear();
+        try (var client = new ZenodoClient(Site.SANDBOX, "mock".toCharArray(), (request, limit) -> {
+            var reply = server.send(request, limit);
+            if (request.uri().getPath().endsWith("/main.pdf")) {
+                server.draft.withArray("files").addObject().put("filename", "private-note.txt");
+            }
+            return reply;
+        })) {
+            var original = client.prepare("paper", "v1", home.resolve("v1.pdf"), metadata("v1"));
+            var failure = assertThrows(IOException.class, () -> client.inspectDraft(original, 123));
+            assertFalse(failure.getMessage().contains("private-note"));
             assertTrue(server.requests.stream().allMatch(action -> action.startsWith("GET ")));
         }
     }

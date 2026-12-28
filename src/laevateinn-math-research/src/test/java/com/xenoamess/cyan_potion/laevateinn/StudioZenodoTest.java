@@ -589,8 +589,9 @@ final class StudioZenodoTest {
             var recovery = selection.preview();
             String result = recovery.execute(recovery.form() + "仅查询沙盒 " + sha.substring(0, 12));
             assertTrue(result.contains("已只读确认原草稿"), result);
-            assertEquals(List.of("POST /api/deposit/depositions", "PUT /api/files/123/main.pdf", "GET /api/records/123",
-                    "GET /api/deposit/depositions/123", "GET /api/files/123/main.pdf"), server.requests);
+            assertEquals(List.of("POST /api/deposit/depositions", "GET /api/deposit/depositions/123",
+                    "PUT /api/files/123/main.pdf", "GET /api/records/123", "GET /api/deposit/depositions/123",
+                    "GET /api/files/123/main.pdf", "GET /api/deposit/depositions/123"), server.requests);
         }
     }
 

@@ -344,6 +344,7 @@ public final class ZenodoClient implements AutoCloseable {
             if (!plan.sha256.equals(digest("SHA-256", pdf))) {
                 throw new IOException("原草稿附件与本版主 PDF 不符。");
             }
+            checkUnchangedDraft(plan, id, draft);
         }
         plan.unchangedPdf();
         if (count == 0) return "已只读确认原草稿的元数据，当前尚无附件。请在原站点处理。";
@@ -452,9 +453,9 @@ public final class ZenodoClient implements AutoCloseable {
         checkDraft(draft, plan, id, plan.previous == null ? 0 : 1);
         String file = api.filePath(draft);
         byte[] pdf = plan.unchangedPdf();
-        // Routing can block while another window edits either the local plan or the inherited draft.
+        // Even a newly created, empty draft may have been edited while saving its ID or routing the PUT.
         api.upload(file, pdf, () -> {
-            if (parent != null) checkInheritedDraft(plan, id, draft);
+            checkUnchangedDraft(plan, id, draft);
             plan.unchangedPdf();
         });
         checkpoint.accept(receipt(plan, Stage.UPLOADED, id));
@@ -465,9 +466,13 @@ public final class ZenodoClient implements AutoCloseable {
             if (!Arrays.equals(pdf, api.download(file, plan.size))) {
                 throw new IOException("远端 PDF 与预览文件不符。");
             }
-            checkFile(readDraft(plan, id, draft), plan);
+            var uploaded = readDraft(plan, id, draft, 1);
+            checkFile(uploaded, plan);
             plan.unchangedPdf();
             checkpoint.accept(receipt(plan, Stage.PUBLISHING, id));
+            // Saving the reservation can block. Re-read the approved snapshot before the POST.
+            // The service can still change between this GET and the write.
+            checkUnchangedDraft(plan, id, uploaded);
             plan.unchangedPdf();
         });
         Receipt pending = receipt(plan, Stage.PENDING, id);
@@ -479,9 +484,9 @@ public final class ZenodoClient implements AutoCloseable {
         return result;
     }
 
-    private JsonNode readDraft(Plan plan, long id, JsonNode expected) throws IOException {
-        var current = api.json("GET", DEPOSITS + "/" + id, null, 200);
-        checkDraftIdentity(current, plan, id, 1);
+    private JsonNode readDraft(Plan plan, long id, JsonNode expected, int files) throws IOException {
+        var current = api.json("GET", DEPOSITS + "/" + id, null, 200, plan::unchangedPdf);
+        checkDraftIdentity(current, plan, id, files);
         if (!api.filePath(expected).equals(api.filePath(current))
                 || !expected.path("owner").equals(current.path("owner"))
                 || (expected.hasNonNull("conceptrecid")
@@ -492,9 +497,10 @@ public final class ZenodoClient implements AutoCloseable {
         return current;
     }
 
-    private void checkInheritedDraft(Plan plan, long id, JsonNode draft) throws IOException {
-        if (!draft.path("files").equals(readDraft(plan, id, draft).path("files"))) {
-            throw new IOException("继承附件已变化，未覆盖任何附件。请在原站点核对。");
+    private void checkUnchangedDraft(Plan plan, long id, JsonNode draft) throws IOException {
+        var files = draft.path("files");
+        if (!files.equals(readDraft(plan, id, draft, files.size()).path("files"))) {
+            throw new IOException("草稿附件已变化，请在原站点核对。");
         }
     }
 
@@ -564,7 +570,7 @@ public final class ZenodoClient implements AutoCloseable {
         checkFile(parent, inherited.length, md5);
         checkFile(draft, inherited.length, md5);
         var updated = api.json("PUT", next, body, 200, () -> {
-            checkInheritedDraft(plan, id, draft);
+            checkUnchangedDraft(plan, id, draft);
             plan.unchangedPdf();
         });
         if (identifier(updated.path("id")) != id || identifier(updated.path("owner")) != owner

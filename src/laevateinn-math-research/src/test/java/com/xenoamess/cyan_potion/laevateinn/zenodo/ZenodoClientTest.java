@@ -97,9 +97,20 @@ class ZenodoClientTest {
     }
 
     @Test void routeBeforeEveryExchangeAndOnlyReserveActionsWhichCouldHaveBeenSent() throws IOException {
-        var steps = List.of("/api/deposit/depositions", "/api/files/abc/main.pdf",
-                "/api/deposit/depositions/123/actions/publish", "/api/files/abc/main.pdf", "/api/deposit/depositions/123",
-                "/api/records/123", "/api/records/123/files/main.pdf/content");
+        // Each write selects a route first and waits for any nested draft reads before sending.
+        record Step(String path, int sent, Stage stage) { }
+        String draft = "/api/deposit/depositions/123";
+        String file = "/api/files/abc/main.pdf";
+        var steps = List.of(
+                new Step("/api/deposit/depositions", 0, null),
+                new Step(file, 1, Stage.DRAFT),
+                new Step(draft, 1, Stage.DRAFT),
+                new Step(draft + "/actions/publish", 3, Stage.UPLOADED),
+                new Step(file, 3, Stage.UPLOADED),
+                new Step(draft, 4, Stage.UPLOADED),
+                new Step(draft, 5, Stage.PUBLISHING),
+                new Step("/api/records/123", 7, Stage.PENDING),
+                new Step("/api/records/123/files/main.pdf/content", 8, Stage.PENDING));
         for (int deny = 1; deny <= steps.size(); deny++) {
             var routes = new Routes();
             routes.deny = deny;
@@ -114,20 +125,18 @@ class ZenodoClientTest {
                 assertTrue(blocked.getMessage().contains("尚未发出"));
                 assertFalse(blocked.getMessage().contains("private"));
                 assertNull(blocked.getCause());
-                assertEquals(steps.subList(0, deny), routes.paths);
-                // The publish route is selected first, but its POST waits for both final reads.
-                int sent = deny == 4 || deny == 5 ? deny - 2 : deny - 1;
-                assertEquals(sent, server.requests.size());
-                if (deny == 1) {
+                assertEquals(steps.subList(0, deny).stream().map(Step::path).toList(), routes.paths);
+                var step = steps.get(deny - 1);
+                assertEquals(step.sent(), server.requests.size());
+                if (step.stage() == null) {
                     assertTrue(journal.history().isEmpty());
                     assertEquals(Stage.VERIFIED, journal.publish(client, plan, review(plan), PUBLIC_RELEASE).stage());
                     assertEquals(1, server.publications);
                 } else {
-                    assertEquals(deny == 2 ? Stage.DRAFT : deny <= 5 ? Stage.UPLOADED : Stage.PENDING,
-                            journal.history().getLast().receipt().stage());
-                    assertEquals(deny > 5 ? 1 : 0, server.publications);
+                    assertEquals(step.stage(), journal.history().getLast().receipt().stage());
+                    assertEquals(step.stage() == Stage.PENDING ? 1 : 0, server.publications);
                     assertThrows(IOException.class, () -> journal.publish(client, plan, review(plan), PUBLIC_RELEASE));
-                    assertEquals(sent, server.requests.size());
+                    assertEquals(step.sent(), server.requests.size());
                 }
             }
         }
@@ -271,7 +280,7 @@ class ZenodoClientTest {
                 draft -> ((ObjectNode) draft.path("metadata")).put("notes", "Unexpected addition"),
                 draft -> draft.put("owner", 8));
         for (Consumer<ObjectNode> mutation : mutations) {
-            remote.onRead = mutation;
+            remote.onUploadedRead = mutation;
             try (var client = remote.connect()) {
                 Plan plan = preview(client);
                 assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
@@ -417,7 +426,7 @@ class ZenodoClientTest {
                 file -> file.put("filesize", file.path("filesize").asLong() + 0.25));
         for (var change : changes) {
             var server = new MockApi();
-            server.onRead = draft -> change.accept((ObjectNode) draft.at("/files/0"));
+            server.onUploadedRead = draft -> change.accept((ObjectNode) draft.at("/files/0"));
             try (var client = server.connect()) {
                 var plan = preview(client);
                 var failure = assertThrows(IOException.class,
@@ -431,7 +440,7 @@ class ZenodoClientTest {
 
     @Test
     void reportsWhichPublicFieldChangedWithoutPrintingItsValue() throws IOException {
-        remote.onRead = draft -> {
+        remote.onUploadedRead = draft -> {
             var attachment = (ObjectNode) draft.at("/files/0");
             attachment.put("key", "main.pdf").put("size", attachment.path("filesize").asLong());
         };
@@ -715,7 +724,7 @@ class ZenodoClientTest {
         private boolean loseCreateReply;
         private boolean notIndexed;
         private boolean changedDownload;
-        private Consumer<ObjectNode> onRead = draft -> { };
+        private Consumer<ObjectNode> onUploadedRead = draft -> { };
         private Consumer<ObjectNode> onCreate = metadata -> { };
         private Consumer<ObjectNode> onPublic = metadata -> { };
         private Consumer<ObjectNode> onRecord = record -> { };
@@ -774,7 +783,7 @@ class ZenodoClientTest {
                     yield new ZenodoApi.Reply(200, download);
                 }
                 case "GET /api/deposit/depositions/123", "GET /api/deposit/depositions/124" -> {
-                    onRead.accept(draft);
+                    if (!draft.path("files").isEmpty()) onUploadedRead.accept(draft);
                     yield new ZenodoApi.Reply(200, JSON.writeValueAsBytes(draft));
                 }
                 case "POST /api/deposit/depositions/123/actions/publish",
