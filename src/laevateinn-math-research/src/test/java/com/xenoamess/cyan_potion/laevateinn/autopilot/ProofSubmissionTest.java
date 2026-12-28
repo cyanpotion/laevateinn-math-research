@@ -15,6 +15,7 @@ class ProofSubmissionTest {
     @Test void acceptsRecheckAndCompleteInventoryWithoutConsultingAManuscript() throws IOException {
         var data = inventory();
         accept(data, false);
+        reject(data, true, "COMPLETE", "非空 claims", "INCOMPLETE");
         data.withArray("claims").addObject().put("line", 999).put("statement", "Private excerpt.").put("target", "");
         accept(data, false);
         reject(data, true, "premises", "evidenceLine");

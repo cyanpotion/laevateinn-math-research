@@ -27,6 +27,10 @@ final class ProofSubmission {
             throw new IOException(sourceFiles ? SOURCE : SHAPE);
         JsonNode claims = data.get("claims");
         if (sourceFiles && data.size() != 1) throw new IOException(SOURCE);
+        // The pilot only validates complete deliveries here. Progress reports retain their workspace files.
+        if (sourceFiles && claims.isEmpty())
+            throw new IOException("源码模式下 COMPLETE 须提供全文非空 claims，与两份文件的声明逐项对应。"
+                    + "若尚有缺口，请改报 INCOMPLETE 并注明续写位置。");
         if (data.has("proofBatch")) {
             if (data.size() != 2 || !claims.isEmpty()) throw new IOException(SHAPE);
             batch(data.get("proofBatch"));

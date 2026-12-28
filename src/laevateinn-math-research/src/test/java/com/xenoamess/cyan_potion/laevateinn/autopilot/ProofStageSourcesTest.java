@@ -76,6 +76,25 @@ final class ProofStageSourcesTest {
                 .orElseThrow(), UTF_8));
     }
 
+    @Test void onlyUnfinishedWorkWithActualFilesMayDeferTheInventory() throws Exception {
+        var c = start();
+        var empty = JSON.createObjectNode();
+        empty.putArray("claims");
+        var progress = stage.applyAutomatic(c, reply(empty, FILES, StepReport.Meaning.INCOMPLETE), List.of());
+        assertFalse(progress.requiresPlayer());
+        assertTrue(progress.receipts().isEmpty());
+        assertTrue(progress.gaps().stream().anyMatch(g -> g.contains("尚未明确完成")));
+        assertTrue(ClaimDesk.pendingCandidates(c.notebook(), c.id(), c.edition(), home).isEmpty());
+        for (var answer : List.of(reply(empty, FILES, StepReport.Meaning.COMPLETE),
+                reply(empty, new ProofSources("", ""), StepReport.Meaning.INCOMPLETE))) {
+            var missing = stage.applyAutomatic(c, answer, List.of());
+            assertFalse(missing.requiresPlayer());
+            assertTrue(missing.receipts().isEmpty());
+            assertTrue(missing.gaps().getFirst().contains("非空 claims"));
+        }
+        assertTrue(ClaimDesk.automatic(c.notebook(), c.id(), c.edition(), home).isEmpty());
+    }
+
     @Test void largePendingSourceInventoryCanRetryAndMove() throws Exception {
         Path profile = home.resolve("profile");
         var c = start(profile);
@@ -150,6 +169,7 @@ final class ProofStageSourcesTest {
         assertTrue(format.contains("*** End Patch") && format.contains("patched"));
         assertTrue(format.contains("research_tools.run_shell") && format.contains("lean lean/Solution.lean"));
         assertTrue(format.contains("INCOMPLETE") && format.contains("gaps") && format.contains("续写位置"));
+        assertTrue(format.contains("{\"claims\":[]}") && format.contains("全文的非空 claims"));
         assertTrue(format.contains("全文全部结论") && format.contains("才标 COMPLETE"));
         assertFalse(format.contains("proofBatch") || format.contains("declarations") || format.contains("32 行"));
     }

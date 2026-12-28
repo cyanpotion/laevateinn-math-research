@@ -105,7 +105,11 @@ public final class ProofStage implements Stage {
 
     public static String sourceFormat() {
         return POSITIONS + CLAIM_FORMAT + """
-                最终答复的 data 仅含 claims 数组。源码保存在 lean/Challenge.lean 和 lean/Solution.lean，
+                源码模式的 data 仅含 claims 数组。未完成时将时间用于续写和试编，填 INCOMPLETE，
+                data 用 {"claims":[]}，不必逐轮重抄已写定理的清单。保留两份文件，在 gaps 中写明已完成的部分、
+                对应正文行号、具体缺口和下一处续写位置。历史里的上限、等待授权和省略计数不属于数学缺口。
+                报 COMPLETE 时必须一次提交本版全文的非空 claims，按两份源码中的声明顺序逐项对应。
+                源码保存在 lean/Challenge.lean 和 lean/Solution.lean，
                 不要将源码或策略放进答复 JSON。先用 research_tools.read_file(path, offset, length) 读取已有草稿，
                 对照 request.txt 中的本版原文和试编结果核实进度。遇到 [next offset=N] 时从 N 继续读。
                 缺文件时用 research_tools.write_file(path, content) 创建。此操作会整体覆盖，不要反复重写长稿。
@@ -479,7 +483,11 @@ public final class ProofStage implements Stage {
             if (coordinator.meaning() != StepReport.Meaning.COMPLETE) return Evidence.missing(c, UNFINISHED);
             return verifySubmission(c, priorChecks);
         }
-        if (rows.isEmpty()) return pending(c, rows, EMPTY);
+        if (rows.isEmpty()) {
+            boolean progress = sources != null && coordinator.meaning() == StepReport.Meaning.INCOMPLETE
+                    && (!sources.challenge().isBlank() || !sources.solution().isBlank());
+            return pending(c, rows, progress ? UNFINISHED : EMPTY);
+        }
         for (int i = 0; i < rows.size(); i++) {
             var row = rows.get(i);
             if (row.target().isBlank() || row.premises().isBlank() || row.evidence().isBlank())
