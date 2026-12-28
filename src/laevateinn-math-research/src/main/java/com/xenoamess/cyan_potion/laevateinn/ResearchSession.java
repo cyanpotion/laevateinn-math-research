@@ -2490,7 +2490,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 %s
                 %s
 
-                %s""".formatted(StudioResearch.PRINCIPLE, expected.step(), goal, expected.group(), expected.groupLimit(),
+                %s""".formatted(StudioResearch.authorizationHeading(expected.step()), expected.step(), goal, expected.group(), expected.groupLimit(),
                         expected.used(), expected.limit(), channel.description(),
                         usage.roomLine(), usage.paperLine(), StudioResearch.SOURCE_CONSENT, continuation, paper.title(), question, String.join("\n", notes), manuscript);
     }

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.awt.Color;
@@ -15,6 +16,13 @@ final class StudioResearch {
     private static final Color RULE = new Color(0xccb487), MUTED = new Color(0x57685f);
 
     private StudioResearch() { }
+
+    // Probe fixed local resources once per preview, never on each frame or once per queued paper.
+    static String authorizationHeading(int step) {
+        if (step >= 7 || TexCompiler.available()) return PRINCIPLE;
+        return PRINCIPLE + "\n本机尚未找到可用的 pdfLaTeX。请先检查排版工具、宏包、格式文件和字体映射。"
+                + "\n继续研究仍会消耗订阅用量，保存新稿或修订稿时可能暂停。";
+    }
 
     static void paint(StudioCanvas c, ResearchSession s) {
         boolean hasRun = s.paper != null && s.run != null;

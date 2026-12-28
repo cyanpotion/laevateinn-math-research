@@ -303,7 +303,7 @@ final class StudioQueue implements AutoCloseable {
                 工具结果会发送给模型。使用直连时，每次回传工具结果另计一次请求。
                 盲核不使用本机工具。不投稿或发布预印本。暂停递补只会停止尚未委托的论文。
                 已委托的论文可单独插话或暂停。退出后待开题项须重新授权。请逐篇核对题目，原样确认。"""
-                .formatted(StudioResearch.PRINCIPLE, list.size(), schedule.parallel(), schedule.attempts(), skipped, budgets.apply(null), lean,
+                .formatted(StudioResearch.authorizationHeading(1), list.size(), schedule.parallel(), schedule.attempts(), skipped, budgets.apply(null), lean,
                         StudioResearch.SOURCE_CONSENT)
                 + preview;
         long permission = ++ticket;
