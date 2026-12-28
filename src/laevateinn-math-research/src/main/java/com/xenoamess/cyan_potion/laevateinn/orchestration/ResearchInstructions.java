@@ -180,6 +180,15 @@ public final class ResearchInstructions {
         String mandate = instructions + "\n本轮规范原文\n" + snapshot.text();
         if (step == 1) mandate += OPENING_SCOPE;
         if (step == 2) mandate += JOURNAL_SCOPE;
+        if (step == 4) mandate += PROOF_SCOPE;
+        if (step > 0 && (!run.gaps().isEmpty() || !run.skipped().isEmpty())) {
+            mandate += """
+
+                    「本步待处理项」只列可分享的本机核验标签和引用编号。结合本轮获准材料、实际文件及随附历史逐项检查。
+                    历史中提到的省略条数不代表额外任务，也不要求玩家补授权。不要把条数抄进 gaps 或据此认定完成。
+                    只报告当前仍存在的具体问题。缺少必要证据时写清所缺材料、对应结论和已尝试的核查。
+                    """;
+        }
         if (step > 0 && !notes.text().isEmpty()) {
             mandate += "\n「玩家补充指令原始步骤号」与「玩家补充指令」按顺序逐条对应。"
                     + "跨步骤的长期要求在授权范围内仍有效。已完成的阶段性任务不重做，也不列为本步缺口。\n";
@@ -230,6 +239,16 @@ public final class ResearchInstructions {
             这些后续本机操作以及后面步骤的形式化、独立审稿和引用复核，不属于本轮写作的缺口。
             """;
 
+    private static final String PROOF_SCOPE = """
+
+            本轮形式化的分工
+            先解决数学与证明问题。可用工作区时自行试编、查看诊断并修正，核对两份文件、清单和本版全文逐项对应。
+            提交后，游戏使用本篇锁定工具链执行正式 Lean 重放、依赖与公理审计和本机 Palomar Comparator，
+            按编号交集核对同版结果，记录命令、版本及退出码，再安排独立模型复核。官方核验未执行，不发起官方预检或登记。
+            不必在工作区寻找或安装 Comparator。待游戏执行的检查和独立复核不列入 gaps，不得代报通过。
+            若此前核验已经报错，须根据实际诊断修正。逐项确认本轮应交材料覆盖全文且没有未决问题后再提交 COMPLETE。
+            """;
+
     private static final String JOURNAL_SCOPE = """
 
             本轮选刊的分工
@@ -247,7 +266,6 @@ public final class ResearchInstructions {
             仅影响其他路线或不妨碍本轮推荐的事项写入路线记录，不列为本轮缺口。影响推荐的疑点必须列入 gaps。
             游戏在本机核对项目同刊占用、预算和已付金额，优先核对玩家指定路线，在合格候选中自动确定首投期刊并登记计划。
             不索取本机私有记录。上述本机操作、编译、Git 留档、独立盲核和发送余量不属于本轮选刊缺口。
-            「本地另有」只提示未授权详情的数量，不推断其内容或完成状态，不把数量本身当成新缺口。
             """;
 
     private static boolean derivative(ResearchRun run) {
@@ -312,9 +330,8 @@ public final class ResearchInstructions {
                     主线已讲透且没有实质改进空间时果断停手，即使估计未知也可按此收束。列出排查方向、停止依据、剩余风险和未达标事实。
                     """.formatted(((Paper) material).targetPercent());
             case 4 -> """
-                    全文数学结论逐项做 Lean 和 Palomar Comparator 本机检查。核定正文、附录、补编、未编号命题及计算结果的完整清单。
-                    使用本篇锁定工具链重放、审计依赖与公理，逐项核对同版陈述与证明，按编号交集报告覆盖。缺项或空清单不得报全过。
-                    保留命令、版本及逐项结果。明确官方核验未执行，不发起官方预检或登记。
+                    对照本版正文、附录、补编逐项核对数学结论、假设、陈述与证明，包括未编号命题及计算结果。
+                    补齐清单和本轮要求的证明材料。缺项、空清单或只做了局部试编时不得报告全文完成。
                     """;
             case 5 -> """
                     按当前量表反复审稿、逐维评分、提出意见、修订并复审。先冻结，独立审阅提交后才可比较历史。改稿须重建并补验受影响的证明。

@@ -152,6 +152,33 @@ class ResearchInstructionsTest {
     }
 
     @Test
+    void proofRenewalDoesNotInventTasksFromOmittedFeedbackOrFutureChecks() throws Exception {
+        var pending = ResearchRun.start("p", 4, 1).dispatch("rev-1", "previous");
+        var details = java.util.stream.IntStream.rangeClosed(1, 9).mapToObj(i -> "仅在原报告中 " + i).toList();
+        var report = new StepReport("rev-1", "待补证", StepReport.Meaning.INCOMPLETE, "待补证",
+                details, List.of(), 1);
+        var exhausted = pending.finish(pending.pending().id(), report);
+        var ready = exhausted.extend(3);
+        var round = assembly.prepare(ready, PAPER).coordinator();
+        assertEquals(exhausted.gaps(), ready.gaps());
+        assertTrue(ready.gaps().containsAll(details));
+        assertFalse(round.input().contains("仅在原报告中"));
+        assertFalse(round.input().contains("项未核实记录"));
+        var work = new ObjectMapper().readTree(round.input()).path("本步待处理项");
+        assertEquals("主任务尚无明确完成结论及原句", work.get(0).textValue());
+        assertEquals(1 + StepReport.required(4).size(), work.size(), work::toString);
+        assertTrue(work.toString().contains("同版 Lean 和本机 Comparator"));
+        assertTrue(round.instructions().contains("本组第 1/3 次发送"));
+        assertTrue(round.instructions().indexOf("本轮形式化的分工") > round.instructions().indexOf("本轮规范原文"));
+        assertTrue(round.instructions().contains("游戏使用本篇锁定工具链执行正式 Lean 重放"));
+        assertTrue(round.instructions().contains("待游戏执行的检查和独立复核不列入 gaps"));
+        assertTrue(round.instructions().contains("须根据实际诊断修正"));
+        assertTrue(round.instructions().contains("省略条数不代表额外任务"));
+        assertFalse(assembly.prepare(ResearchRun.start("p", 3), PAPER).coordinator().instructions()
+                .contains("本轮形式化的分工"));
+    }
+
+    @Test
     void journalScopeDistinguishesPublicAdviceFromLocalChecksAndLaterSubmission() throws Exception {
         var pending = ResearchRun.start("p", 2, 1).dispatch("rev-1", "rules");
         var blocked = new StepReport("rev-1", "缺少合规目标", StepReport.Meaning.BLOCKED, "缺少合规目标",
@@ -164,8 +191,8 @@ class ResearchInstructionsTest {
         assertTrue(instructions.contains("投稿前的核验和披露"));
         assertTrue(instructions.contains("实际 AI 使用与明文冲突"));
         assertTrue(instructions.contains("没有可行目标或玩家指定路线有冲突"));
-        assertTrue(instructions.contains("本地另有") && instructions.contains("发送余量"));
-        assertTrue(round.input().contains("本地另有 1 项未核实记录"));
+        assertTrue(instructions.contains("发送余量"));
+        assertFalse(round.input().contains("项未核实记录"));
         assertFalse(round.input().contains("未授权的旧记录内容"));
         assertFalse(assembly.prepare(ResearchRun.start("p", 1), PAPER).coordinator().instructions()
                 .contains("本轮选刊的分工"));
@@ -537,7 +564,7 @@ class ResearchInstructionsTest {
             assertFalse(data.contains("私人备注"));
             assertFalse(data.contains("私密批注"));
             assertTrue(data.contains("C7 缺原文"));
-            assertTrue(data.contains("3 项未核实记录"));
+            assertFalse(data.contains("项未核实记录"));
             assertEquals(PAPER.frozen(), round.independent().orElseThrow().input());
         }
     }

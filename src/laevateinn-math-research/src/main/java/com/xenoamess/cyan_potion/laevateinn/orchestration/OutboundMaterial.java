@@ -97,8 +97,8 @@ public final class OutboundMaterial {
         for (String gap : gaps) {
             if (LABELS.contains(gap) || ITEM.matcher(gap).matches()) safe.add(gap);
         }
-        int omitted = gaps.size() - safe.size();
-        if (omitted > 0) safe.add("本地另有 " + omitted + " 项未核实记录，详情未授权，不得推断已完成");
+        // Authorized history can already contain these answers. Reporting a count
+        // of omitted details as a task made the next worker request them again.
         return safe;
     }
 

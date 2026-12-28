@@ -36,8 +36,7 @@ class OutboundReferenceClaimTest {
         String valid = "C9999" + MESSAGE;
         for (String invalid : List.of("R1" + MESSAGE, "C0" + MESSAGE, "C01" + MESSAGE, "C10000" + MESSAGE,
                 "Ｃ１" + MESSAGE, "C1 " + MESSAGE, valid + "附加信息", valid + "\n", "说明 " + valid)) {
-            assertEquals(List.of(valid, "本地另有 1 项未核实记录，详情未授权，不得推断已完成"),
-                    OutboundMaterial.gaps(List.of(invalid, valid)));
+            assertEquals(List.of(valid), OutboundMaterial.gaps(List.of(invalid, valid)));
         }
     }
 }
