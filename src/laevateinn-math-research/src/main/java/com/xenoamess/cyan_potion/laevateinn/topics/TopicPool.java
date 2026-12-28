@@ -77,7 +77,10 @@ public final class TopicPool {
         // Legacy draws used F for every withheld face. Only this exact, locally generated
         // issue identifies an unresolved overlap. Never infer a result from model prose.
         private Card recoverPending() {
-            return "F".equals(grade) && reason.lines().findFirst().orElse("").matches("T[1-9][0-9]{0,3} 与前作的重合情况待核")
+            if (!"F".equals(grade)) return this;
+            String issue = reason.lines().findFirst().orElse("");
+            int number = issueNumber(issue);
+            return number > 0 && issue.equals("T" + number + " 与前作的重合情况待核")
                     ? new Card(id, title, question, field, source, "待核", manual, trashed, paperId,
                     evidence, reason, condition, batchId) : this;
         }
@@ -562,9 +565,7 @@ public final class TopicPool {
             throw new IllegalArgumentException("缺少有效的检索截止日", e);
         }
         JsonNode candidates = result.path("candidates");
-        if (!candidates.isArray() || candidates.size() > 1000) {
-            throw new IllegalArgumentException("需要 candidates 数组，单次最多登记 1000 题");
-        }
+        if (!candidates.isArray()) throw new IllegalArgumentException("需要 candidates 数组");
         String id = reservation == null ? UUID.randomUUID().toString() : reservation.reserved().id();
         checkFolder();
         Path directory = Files.createDirectory(folder.resolve(id));
@@ -731,14 +732,17 @@ public final class TopicPool {
             }
             // Only compare eligible rows. A stale or excluded proposal cannot lower another row's grade.
             Proposal.orderDuplicates(eligible);
-            while (!eligible.isEmpty()) {
-                Proposal kept = eligible.getFirst();
+            var duplicates = new Proposal.Index(eligible);
+            for (int i = 0; i < eligible.size(); i++) {
+                var matches = duplicates.take(i, false);
+                if (matches.isEmpty()) continue;
+                Proposal kept = eligible.get(i);
                 var row = kept.row();
                 var assessment = kept.assessment();
                 String grade = assessment.grade();
                 Integer index = history.ids.get(row.previousId());
                 Card previous = index == null ? null : state.cards.get(index);
-                String conflict = kept.resolve(eligible, issues);
+                String conflict = kept.resolve(eligible, matches, issues);
                 boolean manual = previous != null && previous.manual();
                 String source = manual ? previous.source() : row.source();
                 String rationale = row.rationale(assessment, source, conflict);
@@ -825,14 +829,17 @@ public final class TopicPool {
         }
     }
 
-    private static int issueNumber(String issue) {
+    // Only canonical, positive ASCII positions can point into the original candidate array.
+    static int issueNumber(String issue) {
         int end = issue.indexOf(' ');
-        if (!issue.startsWith("T") || end < 2 || end > 5) return Integer.MAX_VALUE;
-        try {
-            return Integer.parseInt(issue, 1, end, 10);
-        } catch (NumberFormatException legacy) {
-            return Integer.MAX_VALUE;
+        if (end < 2 || issue.charAt(0) != 'T' || issue.charAt(1) == '0') return 0;
+        int number = 0;
+        for (int i = 1; i < end; i++) {
+            int digit = issue.charAt(i) - '0';
+            if (digit < 0 || digit > 9 || number > (Integer.MAX_VALUE - digit) / 10) return 0;
+            number = number * 10 + digit;
         }
+        return number;
     }
 
     private static String missingReviewData(TopicReview.Row row, String grade) {
@@ -875,39 +882,65 @@ public final class TopicPool {
         // A title can link two rows and a question can link the second to a third. Rank the
         // connected rows in their original slots, but only suppress direct duplicates in resolve().
         static void orderDuplicates(List<Proposal> rows) {
-            boolean[] grouped = new boolean[rows.size()];
+            var index = new Index(rows);
             for (int start = 0; start < rows.size(); start++) {
-                if (grouped[start]) continue;
-                grouped[start] = true;
-                var slots = new ArrayList<Integer>();
-                slots.add(start);
-                for (int i = 0; i < slots.size(); i++) {
-                    Proposal current = rows.get(slots.get(i));
-                    for (int j = start + 1; j < rows.size(); j++) {
-                        if (!grouped[j] && current.matches(rows.get(j))) {
-                            grouped[j] = true;
-                            slots.add(j);
-                        }
-                    }
-                }
-                if (slots.size() == 1) continue;
-                slots.sort(null);
+                var slots = index.take(start, true);
+                if (slots.size() < 2) continue;
                 var ranked = slots.stream().map(rows::get).sorted(CONSERVATIVE).toList();
                 for (int j = 0; j < slots.size(); j++) rows.set(slots.get(j), ranked.get(j));
             }
         }
 
-        boolean matches(Proposal other) {
-            return title.equals(other.title) || title.equals(other.question)
-                    || question.equals(other.question) || question.equals(other.title)
-                    || !row.previousId().isEmpty() && row.previousId().equals(other.row.previousId());
+        // Consume each key's bucket once per pass instead of scanning the whole batch per card.
+        private static final class Index {
+            private final Map<String, List<Integer>> wording = new HashMap<>();
+            private final Map<String, List<Integer>> originals = new HashMap<>();
+            private final List<Proposal> rows;
+            private final boolean[] taken;
+
+            Index(List<Proposal> rows) {
+                this.rows = rows;
+                taken = new boolean[rows.size()];
+                for (int i = 0; i < rows.size(); i++) {
+                    var p = rows.get(i);
+                    wording.computeIfAbsent(p.title, _ -> new ArrayList<>(1)).add(i);
+                    wording.computeIfAbsent(p.question, _ -> new ArrayList<>(1)).add(i);
+                    String id = p.row.previousId();
+                    if (!id.isEmpty()) originals.computeIfAbsent(id, _ -> new ArrayList<>(1)).add(i);
+                }
+            }
+
+            List<Integer> take(int start, boolean transitive) {
+                if (taken[start]) return List.of();
+                var slots = new ArrayList<Integer>();
+                slots.add(start);
+                taken[start] = true;
+                for (int i = 0; i < slots.size(); i++) {
+                    var p = rows.get(slots.get(i));
+                    append(slots, wording.remove(p.title));
+                    append(slots, wording.remove(p.question));
+                    append(slots, originals.remove(p.row.previousId()));
+                    if (!transitive) break;
+                }
+                if (slots.size() > 1) slots.sort(null);
+                return slots;
+            }
+
+            private void append(List<Integer> slots, List<Integer> bucket) {
+                if (bucket == null) return;
+                for (int i : bucket) {
+                    if (taken[i]) continue;
+                    taken[i] = true;
+                    slots.add(i);
+                }
+            }
         }
 
-        String resolve(List<Proposal> eligible, List<String> issues) {
+        String resolve(List<Proposal> eligible, List<Integer> matches, List<String> issues) {
             var notices = new ArrayList<String>();
-            eligible.removeIf(other -> {
-                if (this == other) return true;
-                if (!matches(other)) return false;
+            for (int slot : matches) {
+                Proposal other = eligible.get(slot);
+                if (this == other) continue;
                 String issue = other.row.key() + " 与本批 " + row.key() + " 重复";
                 if (!row.points().equals(other.row.points())) {
                     String note = "同轮初评 " + row.key() + "、" + other.row.key();
@@ -924,8 +957,7 @@ public final class TopicPool {
                     notices.add(note);
                 }
                 issues.add(issue);
-                return true;
-            });
+            }
             if (notices.isEmpty()) return "";
             String more = notices.size() > 1 ? "等 " + notices.size() + " 处分歧" : "";
             return notices.getFirst() + more + "。暂列 " + assessment.grade()
@@ -1006,8 +1038,7 @@ public final class TopicPool {
             var file = folder.resolve(id).resolve("research.json");
             JsonNode result = JSON.readTree(RecoveryFiles.read(file, 16 * 1024 * 1024));
             JsonNode candidates = result.path("candidates");
-            if (!candidates.isArray() || candidates.size() > 1000
-                    || candidates.size() != batch.path("registered").asInt(-1)
+            if (!candidates.isArray() || candidates.size() != batch.path("registered").asInt(-1)
                     || !batch.path("cutoff").equals(result.path("cutoff"))) return List.of();
             var issues = new ArrayList<String>();
             batch.path("issues").forEach(issue -> issues.add(issue.asText("")));

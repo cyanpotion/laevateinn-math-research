@@ -104,6 +104,36 @@ class TopicActualCountTest {
         assertEquals(1, calls.get());
     }
 
+    @Test void aLargeReplyKeepsEveryQualifiedCardAndReplaysLateIssuesWithoutAnotherSearch() throws IOException {
+        String reply = response(10_001, candidate(1), candidate(10_003).put("overlap", "uncertain"),
+                candidate(10_004).put("points", "invalid"));
+        var calls = new AtomicInteger();
+        var draw = new TopicDraw(pool(), UUID.randomUUID(), profile.resolve("shelf"), 10, "图论",
+                Map.of(), List::of, () -> true, request -> {
+                    assertEquals(1, calls.incrementAndGet());
+                    return reply;
+                });
+        var result = draw.run(draw.preview(), ignored -> {});
+        var batch = result.batch();
+        assertEquals(10_004, batch.registered(), result::message);
+        assertEquals(10, batch.target());
+        assertEquals(10_001, batch.cards().size());
+        for (int i = 0; i < batch.cards().size(); i++) assertEquals("Topic " + (i + 1), batch.cards().get(i).title());
+        assertEquals(List.of("T10002 与本批 T1 重复", "T10003 与前作的重合情况待核", "T10004 缺少八维原分"),
+                batch.issues());
+        assertEquals(List.of("F", "待核", "F"), batch.discards().stream().map(TopicPool.Card::grade).toList());
+        var directory = profile.resolve("topics").resolve(draw.requestId().toString());
+        assertEquals(reply, Files.readString(directory.resolve("research.json")));
+        assertEquals(batch.selectionSummary(), Files.readString(directory.resolve("selection.txt")));
+        for (String name : List.of("proposals.tsv", "candidates.tsv", "reviews.tsv")) {
+            assertEquals(10_004, Files.readString(directory.resolve(name)).lines().count());
+        }
+        var reopened = pool();
+        assertEquals(batch, reopened.latestReveal().orElseThrow());
+        assertEquals(batch.cards(), reopened.cards());
+        assertEquals(1, calls.get());
+    }
+
     @Test void lateCandidatesStillRequireEvidenceNoveltyAndValidScores() throws IOException {
         var pool = pool();
         pool.trash(pool.add("Topic 16", "已丢弃").id());

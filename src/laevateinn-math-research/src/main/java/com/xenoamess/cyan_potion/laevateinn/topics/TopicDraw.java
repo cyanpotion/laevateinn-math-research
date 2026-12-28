@@ -489,8 +489,7 @@ public final class TopicDraw {
     // Do not consult the live card list, today's scoring algorithm or a new field allocation.
     private static void checkRevealPart(Batch part) throws IOException {
         if (!UUID.fromString(part.id()).toString().equals(part.id()) || part.target() < 1 || part.target() > 100
-                || part.registered() > 1000
-                || part.registered() - part.cards().size() != part.issues().size()) throw new IOException();
+                || part.registered() != (long) part.cards().size() + part.issues().size()) throw new IOException();
         LocalDate.parse(part.cutoff());
         var weights = part.weights();
         var targets = part.targets();
@@ -515,11 +514,10 @@ public final class TopicDraw {
         }
         int prior = 0, discard = 0;
         for (String issue : part.issues()) {
-            int split = issue.indexOf(' ');
-            if (split < 2 || !issue.substring(0, split).matches("T[1-9][0-9]{0,3}")
-                    || issue.substring(split).isBlank()) throw new IOException();
-            int number = Integer.parseInt(issue, 1, split, 10);
-            if (number <= prior || number > part.registered()) throw new IOException();
+            int number = TopicPool.issueNumber(issue);
+            if (number <= prior || number > part.registered() || issue.substring(issue.indexOf(' ')).isBlank()) {
+                throw new IOException();
+            }
             prior = number;
             // Older reviews can have issues without faces. Each stored F must match one issue in order.
             if (discard < part.discards().size()) {
@@ -559,9 +557,9 @@ public final class TopicDraw {
         discards.addAll(part.discards());
         var issues = new ArrayList<>(previous.issues());
         for (String issue : part.issues()) {
-            int split = issue.indexOf(' ');
-            if (split < 2 || !issue.substring(0, split).matches("T[0-9]{1,4}")) throw new IOException("选题编号无效。");
-            issues.add("T" + (previous.registered() + Integer.parseInt(issue, 1, split, 10)) + issue.substring(split));
+            int number = TopicPool.issueNumber(issue);
+            if (number < 1 || number > part.registered()) throw new IOException("选题编号无效。");
+            issues.add("T" + (previous.registered() + number) + issue.substring(issue.indexOf(' ')));
         }
         return new Batch(previous.id(), previous.target(), previous.focus(), part.cutoff(),
                 previous.registered() + part.registered(), cards, issues, "", previous.weights(), previous.targets(),

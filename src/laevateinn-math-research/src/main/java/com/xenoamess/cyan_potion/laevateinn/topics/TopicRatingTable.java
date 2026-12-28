@@ -25,7 +25,7 @@ final class TopicRatingTable {
     private int index;
 
     private TopicRatingTable(Path file) throws IOException {
-        // A batch can contain 1,000 reviews, each with four free-text fields of up to 8,192 UTF-16 units.
+        // Bound the untrusted file and each field independently of the number of candidates.
         var bytes = RecoveryFiles.read(file.toAbsolutePath().normalize(), 128 * 1024 * 1024);
         text = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         if (text.startsWith("\ufeff")) index++;
@@ -53,7 +53,6 @@ final class TopicRatingTable {
                 row.put(field, value);
             }
             if (rows.put(row.get("编号"), row) != null) throw new IOException("选题表编号重复");
-            if (rows.size() > 1000) throw new IOException("单次最多登记 1000 题");
         }
         return rows;
     }

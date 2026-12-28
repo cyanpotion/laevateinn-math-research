@@ -71,6 +71,13 @@ class TopicRatingTest {
         assertThrows(IOException.class, () -> TopicRating.render(folder));
     }
 
+    @Test void aRepeatedIdAfterTheFirstThousandRowsStillInvalidatesTheWholeTable() throws IOException {
+        var rows = new StringBuilder();
+        for (int i = 1; i <= 1001; i++) rows.append('T').append(i).append("\t题\t来源\n");
+        tables(rows.append("T1001\t另一题\t来源").toString(), REVIEW);
+        assertEquals("选题表编号重复", assertThrows(IOException.class, () -> TopicRating.render(folder)).getMessage());
+    }
+
     @Test void invalidRowsCannotEnterTheReport() throws IOException {
         for (String review : List.of(REVIEW.replace("未入选", "优先审议"), REVIEW.replace("高", "不明"),
                 REVIEW.replace("证据", "—"), REVIEW.replaceFirst("4", "４"), REVIEW.replaceFirst("4", "6"),

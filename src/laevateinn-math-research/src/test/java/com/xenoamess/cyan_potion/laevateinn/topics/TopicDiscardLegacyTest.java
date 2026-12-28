@@ -88,6 +88,44 @@ final class TopicDiscardLegacyTest {
         }
     }
 
+    @Test void aFiveDigitPendingFaceSurvivesLegacyArchiveAndCheckpointRecovery() throws IOException {
+        var state = legacy();
+        var issues = record(state).put("registered", 10_000).putArray("issues");
+        String draw = UUID.randomUUID().toString();
+        state.putObject("draws").putObject("a".repeat(64)).put("id", draw)
+                .putArray("turns").addObject().put("rules", "b".repeat(64)).put("batch", id);
+        var reply = JSON.createObjectNode().put("cutoff", DATE);
+        var rows = reply.putArray("candidates");
+        for (int i = 1; i < 10_000; i++) {
+            issues.add("T" + i + " 缺少 title");
+            rows.addNull();
+        }
+        issues.add("T10000 与前作的重合情况待核");
+        rows.addObject().put("title", "Trees").put("question", "How many trees?");
+        save(state);
+        Files.writeString(Files.createDirectory(batch()).resolve("research.json"), reply.toString());
+        var result = reopen().latestReveal().orElseThrow();
+        assertEquals(draw, result.id());
+        assertEquals(10_000, result.registered());
+        assertEquals("T10000 与前作的重合情况待核", result.issues().getLast());
+        assertEquals(1, result.discards().size());
+        assertTrue(result.discards().getFirst().pendingReview());
+        assertEquals("Trees", result.discards().getFirst().title());
+        assertEquals(state.toPrettyString(), Files.readString(archive()));
+    }
+
+    @Test void issueNumbersStillRejectCorruptOrNoncanonicalPositions() throws IOException {
+        Files.createDirectories(batch());
+        Files.writeString(batch().resolve("research.json"), response().toString());
+        for (String bad : List.of("T0", "T1", "T3", "T02", "T+2", "T-2", "T２", "T2147483648", "T4294967298")) {
+            var state = legacy();
+            record(state).putArray("issues").add("T1 缺少 title").add(bad + " 冻结");
+            save(state);
+            assertThrows(IOException.class, reopen()::latestReveal, bad);
+            assertTrue(reopen().discards().isEmpty(), bad);
+        }
+    }
+
     private void noFace() throws IOException {
         byte[] before = Files.readAllBytes(archive());
         assertTrue(reopen().latestReveal().isEmpty());
