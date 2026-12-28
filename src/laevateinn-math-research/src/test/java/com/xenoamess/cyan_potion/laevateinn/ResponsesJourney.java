@@ -1,0 +1,234 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofSources;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget;
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Loopback Responses peer for one synthetic paper. All routing, tool calls and receipts use the desktop path. */
+public final class ResponsesJourney implements AutoCloseable {
+    private static final JsonMapper JSON = new JsonMapper();
+    private static final String MODEL = "gpt-6-astra";
+    private record Call(String name, Map<String, ?> arguments, Consumer<String> check) {}
+    private record Post(UUID request, int step, boolean independent) {}
+
+    private final HttpServer server;
+    private final ResearchSession room;
+    private final String id;
+    private final UUID owner;
+    private final String source;
+    private final ProofSources files;
+    private final List<Post> posts = new ArrayList<>();
+    private final List<Integer> turns = new ArrayList<>();
+    private final ArrayDeque<Call> calls = new ArrayDeque<>();
+    private volatile ResearchPilot.Channel script;
+    private volatile AssertionError failure;
+    private String answer;
+    private boolean independent;
+
+    public static void selectDirect(Path profile) throws IOException {
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
+    }
+
+    public ResponsesJourney(Path home, Path profile, String id, String source, ProofSources files) throws Exception {
+        this.id = id;
+        this.source = source;
+        this.files = files;
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/responses", this::respond);
+        var advisor = SyntheticAdvisor.remembered(home, profile, server.getAddress().getPort());
+        room = new ResearchSession(home, profile, false, advisor);
+        try {
+            server.start();
+            room.accounts.refresh.close();
+            assertEquals(Notebook.Harness.DIRECT, room.notebook.harness(id).orElseThrow());
+            assertTrue(advisor.followPriority());
+            var selected = advisor.profiles().stream().filter(p -> p.selected()).findFirst().orElseThrow();
+            owner = selected.id();
+            advisor.seedModels(selected, List.of(new Model(MODEL, "Test", List.of("xhigh"))));
+            advisor.select(MODEL, "xhigh");
+            StudioGoal.save(profile, id, "35");
+        } catch (Exception | Error error) {
+            close();
+            throw error;
+        }
+    }
+
+    public ResearchPilot.Channel channel(ResearchPilot.Channel script) throws IOException {
+        if (this.script != null) this.script.close();
+        this.script = script;
+        var stage = room.notebook.run(id).orElseThrow().step();
+        var channel = new StudioChannel(room, id, room.profile, 35, stage);
+        assertEquals(StudioExecution.Mode.DIRECT, channel.mode());
+        return channel;
+    }
+
+    private void read(String input) {
+        int length = Math.min(input.codePointCount(0, input.length()), 64);
+        int end = input.offsetByCodePoints(0, length);
+        String prefix = input.substring(0, end) + (end == input.length() ? "" : "\n[next offset=" + length + "]");
+        calls.add(new Call("read_file", Map.of("path", "request.txt", "offset", 0, "length", length),
+                result -> assertEquals(prefix, result)));
+    }
+
+    private void prepareProof() {
+        String version = System.getProperty("laevateinn.test.nativeVersion", "4.37.1");
+        calls.add(new Call("run_shell", Map.of("command", "lean --version"),
+                result -> assertTrue(result.startsWith("exit=0\nLean (version " + version + ","), result)));
+        calls.add(new Call("write_file", Map.of("path", "lean/Challenge.lean", "content", files.challenge()),
+                result -> assertEquals("saved", result)));
+        calls.add(new Call("write_file", Map.of("path", "lean/Solution.lean", "content", files.solution()),
+                result -> assertEquals("saved", result)));
+        calls.add(new Call("run_shell", Map.of("command", "lean lean/Solution.lean"),
+                result -> assertEquals("exit=0", result.strip())));
+    }
+
+    private synchronized ObjectNode next(UUID request, JsonNode body) throws Exception {
+        var run = room.notebook.run(id).orElseThrow();
+        int step = run.step();
+        int number = posts.size() + 1;
+        assertEquals(MODEL, body.path("model").asText());
+        assertEquals("xhigh", body.at("/reasoning/effort").asText());
+        var input = body.path("input");
+        boolean search = body.path("tools").valueStream().anyMatch(t -> "web_search".equals(t.path("type").asText()));
+        var tools = body.path("tools").valueStream().filter(t -> "namespace".equals(t.path("type").asText())
+                && "research_tools".equals(t.path("name").asText())).findFirst();
+        if (input.size() == 1) {
+            assertTrue(calls.isEmpty());
+            var reserved = run.pending().calls();
+            independent = reserved != null && request.equals(reserved.independent());
+            if (reserved != null && !independent) assertEquals(reserved.coordinator(), request);
+            turns.add(step);
+            var message = new Message(body.path("instructions").textValue(), input.at("/0/content").textValue());
+            if (!independent) {
+                read(message.input());
+                if (step == 4 && run.used() == 0) {
+                    assertTrue(message.instructions().contains("research_tools.write_file"));
+                    prepareProof();
+                }
+            }
+            answer = script.send(request, message, search, independent, step);
+        } else {
+            var previous = input.get(input.size() - 1);
+            assertEquals("function_call_output", previous.path("type").textValue());
+            assertEquals("call_" + (number - 1), previous.path("call_id").textValue());
+            calls.remove().check().accept(previous.path("output").textValue());
+        }
+        assertEquals(!independent, tools.isPresent());
+        assertEquals(independent || step <= 3 || step == 6, search);
+        posts.add(new Post(request, step, independent));
+        var response = JSON.createObjectNode().put("id", "resp_" + number).put("status", "completed");
+        response.putObject("usage").put("input_tokens", number).put("output_tokens", 2).put("total_tokens", number + 2);
+        var output = response.putArray("output");
+        if (!calls.isEmpty()) {
+            var call = calls.element();
+            var function = tools.orElseThrow().path("tools").valueStream()
+                    .filter(tool -> call.name().equals(tool.path("name").asText())).findFirst().orElseThrow();
+            assertTrue(function.path("strict").asBoolean());
+            function.at("/parameters/required").forEach(key -> assertTrue(call.arguments().containsKey(key.asText())));
+            output.addObject().put("type", "reasoning").put("id", "rs_" + number)
+                    .put("encrypted_content", "opaque_" + number).putArray("summary");
+            output.addObject().put("type", "function_call").put("namespace", "research_tools")
+                    .put("id", "fc_" + number).put("call_id", "call_" + number).put("name", call.name())
+                    .put("status", "completed").put("arguments", JSON.writeValueAsString(call.arguments()));
+        } else {
+            if (search) {
+                String url = switch (step) {
+                    case 2, 3 -> "https://synthetic.invalid/evidence";
+                    case 6 -> source + "/history";
+                    default -> source;
+                };
+                output.addObject().put("type", "web_search_call").put("status", "completed")
+                        .putObject("action").put("type", "search").putArray("sources").addObject()
+                        .put("type", "url").put("url", url);
+            }
+            output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
+                    .put("phase", "final_answer").putArray("content").addObject().put("type", "output_text").put("text", answer);
+        }
+        return response;
+    }
+
+    private void respond(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            ObjectNode response;
+            try {
+                var request = UUID.fromString(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"));
+                response = next(request, JSON.readTree(exchange.getRequestBody()));
+            } catch (Exception | AssertionError error) {
+                if (failure == null) failure = new AssertionError("Unexpected research POST " + (posts.size() + 1), error);
+                exchange.sendResponseHeaders(400, -1);
+                return;
+            }
+            var event = JSON.createObjectNode().put("type", "response.completed").put("sequence_number", 0);
+            event.set("response", response);
+            byte[] bytes = ("data: " + event + "\n\n").getBytes(UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+        }
+    }
+
+    public void verifyDraft() throws IOException {
+        if (failure != null) throw failure;
+        var book = room.notebook;
+        assertTrue(ClaimDesk.reviewed(book, id, 2, room.profile).isEmpty());
+        assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
+        assertTrue(book.store().readEvidence(id, "lean/Solution.lean").isEmpty());
+        var scratch = new ProofScratch(room.profile, id, Stage.revisionOf(book, id), owner.toString(), "DIRECT");
+        assertEquals(new ProofScratch.Draft(files.challenge(), files.solution()), scratch.load().orElseThrow());
+    }
+
+    public void verifyApproved() throws IOException {
+        var papers = room.notebook.store();
+        assertArrayEquals(files.challenge().getBytes(UTF_8), papers.readEvidence(id, "lean/Challenge.lean").orElseThrow());
+        assertArrayEquals(files.solution().getBytes(UTF_8), papers.readEvidence(id, "lean/Solution.lean").orElseThrow());
+    }
+
+    public synchronized void verifyTurns() throws IOException {
+        if (failure != null) throw failure;
+        assertEquals(List.of(1, 2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7), turns);
+        // Fourteen role calls, eleven coordinator reads and four additional proof tools.
+        assertEquals(29, posts.size());
+        assertEquals(posts.size(), posts.stream().map(Post::request).distinct().count());
+        var records = BudgetLog.load(room.profile).receipts();
+        assertEquals(posts.size(), records.size());
+        for (int i = 0; i < posts.size(); i++) {
+            var post = posts.get(i);
+            var receipt = records.get(i);
+            assertEquals(BudgetLog.request(owner, id, post.step(), post.independent(), MODEL, post.request()), receipt.request());
+            assertEquals(new ResearchBudget.Usage(ResearchBudget.Outcome.COMPLETED, i + 1, 2), receipt.usage());
+            assertEquals("resp_" + (i + 1), BudgetLog.response(room.profile, post.request()).orElseThrow().responseId());
+        }
+    }
+
+    @Override public void close() {
+        server.stop(0);
+        if (script != null) script.close();
+        room.close();
+    }
+}

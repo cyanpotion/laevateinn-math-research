@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.FullJourneyDraw;
 import com.xenoamess.cyan_potion.laevateinn.ResearchSession;
+import com.xenoamess.cyan_potion.laevateinn.ResponsesJourney;
 import com.xenoamess.cyan_potion.laevateinn.career.Career;
 import com.xenoamess.cyan_potion.laevateinn.career.Career.Achievement;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
@@ -53,8 +54,14 @@ final class FullJourneyTest {
     private static final String GENERAL = "Counts.total";
     private static final String ZERO = "Counts.zero";
     private static final String NATIVE_ROOT = "laevateinn.proof.nativeRoot";
+    private static final String FIRST_HEADER = "theorem " + GENERAL + " (m : Nat) : m + m = (1 + 1) * m := by";
+    private static final String ZERO_HEADER = "theorem " + ZERO + " : (0 : Nat) + 0 = 0 ∧ (1 + 1) * (0 : Nat) = 0 := by";
+    private static final ProofSources FILES = new ProofSources(
+            FIRST_HEADER + " sorry\n" + ZERO_HEADER + " sorry\n",
+            FIRST_HEADER + "\n  rw [Nat.add_mul, Nat.one_mul]\n" + ZERO_HEADER + "\n  constructor\n  rfl\n  rfl\n");
     private Article article;
     private boolean nativeProof;
+    private boolean direct;
     private String approvedForm;
     @TempDir Path home;
     private Path profile;
@@ -143,7 +150,7 @@ final class FullJourneyTest {
         return reply.toString();
     }
 
-    private static String declarations(List<String> lines) {
+    private String declarations(List<String> lines) {
         var data = JSON.createObjectNode();
         var claims = data.putArray("claims");
         for (String target : List.of(GENERAL, ZERO)) {
@@ -153,6 +160,7 @@ final class FullJourneyTest {
             claims.addObject().put("line", line + 1).put("statement", theorem).put("target", target)
                     .put("premises", "无").put("evidenceLine", line + 3);
         }
+        if (direct) return proofReply(data); // The actual Lean files arrive through workspace tools.
         var proofs = data.putArray("declarations");
         proofs.addObject().put("target", GENERAL).put("statement", "(m : Nat) : m + m = (1 + 1) * m")
                 .put("proof", "rw [Nat.add_mul, Nat.one_mul]");
@@ -222,6 +230,19 @@ final class FullJourneyTest {
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
     void fromSingleDrawThroughNativeProofToReopenedShelfWithoutSkippingAnyStage() throws Exception {
+        nativeJourney();
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void directResponsesFromSingleDrawThroughWorkspaceAndApprovalToReopenedShelf() throws Exception {
+        direct = true;
+        nativeJourney();
+    }
+
+    private void nativeJourney() throws Exception {
         assertTrue(TexCompiler.available(), "Requires local MiKTeX or TeX Live");
         Path tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
         assertTrue(tools.isAbsolute() && Files.isDirectory(tools.resolve("bin")));
@@ -265,6 +286,7 @@ final class FullJourneyTest {
         profile = home.resolve("profile");
         book = new Notebook(home, profile);
         Preference.LEAN.save(profile, version);
+        if (direct) ResponsesJourney.selectDirect(profile);
         id = FullJourneyDraw.start(home, profile, article.title(), article.question(), AuditJourneyTest.ORIGIN, count);
         var reviews = book.topics().batches();
         assertEquals(1, reviews.size());
@@ -310,18 +332,22 @@ final class FullJourneyTest {
         var stages = Map.<Integer, Stage>of(1, new OpeningStage(), 2, new JournalStage(), 3, new OptimizeStage(),
                 4, new ProofStage(), 5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
         ResearchRun finished;
-        try (var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> { })) {
+        try (var responses = direct ? new ResponsesJourney(home, profile, id, AuditJourneyTest.ORIGIN, FILES) : null;
+             var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> { })) {
             var first = new ThroughProof();
-            var result = send(pilot, first);
+            var result = send(pilot, direct ? responses.channel(first) : first);
+            if (direct) responses.verifyDraft();
             assertEquals(List.of(1, 2, 3, 3), first.author.steps);
             assertEquals(revised, book.draft(id, 2).orElseThrow().body());
             assertEquals(4, result.step(), result.gaps()::toString);
             assertEquals(10, result.limit());
             if (nativeProof) approve(pilot, result);
             else restoreLegacyProofSkip(pilot, result);
+            if (direct) responses.verifyApproved();
             AuditJourneyTest.registerSource(book, id, 2, home, profile);
             var continuation = new ThroughProof();
-            finished = send(pilot, continuation);
+            finished = send(pilot, direct ? responses.channel(continuation) : continuation);
+            if (direct) responses.verifyTurns();
             assertEquals(Status.SHELVED, finished.status(), () -> finished.step() + " " + finished.gaps());
             assertEquals(List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
                     "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), continuation.audit.calls);
@@ -335,6 +361,7 @@ final class FullJourneyTest {
                 .flatMap(e -> e.report().receipts().stream()).filter(r -> r.check() == Check.LOCAL_PROOFS).count());
         var reopened = new Notebook(home, profile);
         assertEquals(finished, reopened.run(id).orElseThrow());
+        if (direct) assertEquals(Notebook.Harness.DIRECT, reopened.harness(id).orElseThrow());
         assertEquals(Notebook.Kind.COMPLETED, reopened.kind(id));
         assertEquals(card, reopened.origin(id).orElseThrow());
         assertEquals(1, reopened.topics().batches().size());
