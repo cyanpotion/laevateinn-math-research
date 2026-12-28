@@ -260,6 +260,8 @@ Windows 614 项、Linux 488 项清单逐文件核过 SHA-256。与 `e188577c7` �
 
 旧读取器要求前后序号恰好相差 1。[Responses 事件说明](https://developers.openai.com/api/reference/resources/responses/streaming-events/)给出事件序号，[原版 Codex 0.180.0 的流读取器](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/sse/responses.rs#L161-L179)按事件类型处理，不把相邻编号作为完成条件。直连现在保留收到的原序号，允许向前跳。仍拒绝重复、倒退、已开始编号后缺号、响应标识冲突及缺少完成事件。成功还须核对正文、检索证据与传输结束。旧记录保持未确认，修复不会重新发送旧请求。
 
+`32799731c` 用有限偏序集的线性扩张作独立单抽。一次授权后，约 5 秒开始检索、43 秒进入正文生成、87 秒完成。记录末事件序号 558，核对到 2 条打开记录和 59 条检索来源。游戏登记 1 题，入池 0 题，待核 1 题，F 为 0。该题为 Sah 猜想 5.3，仍需逐条比对固定宽度情形的后作。第一次揭牌与新进程回放均为 1 张，离线重开未新增授权、请求或待结预留。使用实际订阅与本地游戏流程，未开启原生窗口。本次验证了请求和保存流程，未证明该题是新问题。
+
 [用 ChatGPT 登录的 HTTP 限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)要求 `store=false` 和流式接收，不支持后台模式。[后台响应的断流恢复](https://developers.openai.com/api/docs/guides/background)需要已保存的事件。此处的响应编号和序号只能核对收据，不能当作后台取回许可。原版 Codex 恢复本地线程与取回一个未保存的 HTTP 响应是不同操作。
 
 ## Windows 验收清单
