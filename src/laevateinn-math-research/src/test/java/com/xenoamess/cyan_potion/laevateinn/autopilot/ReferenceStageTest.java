@@ -12,6 +12,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Freeze;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
@@ -749,6 +750,24 @@ class ReferenceStageTest {
         assertEquals(Notebook.Kind.NOTES, book.kind(id));
     }
 
+    private static String journeyReply(String summary, ObjectNode data) {
+        boolean incomplete = INITIAL.equals(summary) || "revise".equals(data.path("mode").asText());
+        var reply = JSON.createObjectNode().put("status", incomplete ? "INCOMPLETE" : "COMPLETE")
+                .put("summary", summary).put("quote", summary);
+        reply.putArray("gaps");
+        reply.set("data", data);
+        return reply.toString();
+    }
+
+    private static String lessonReply(String input, String anchor) {
+        var binding = java.util.regex.Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(input);
+        assertTrue(binding.find());
+        return journeyReply("本轮经验整理已完成。", JSON.createObjectNode().put("binding", binding.group(1)).put("anchor", anchor)
+                .put("judgment", "起初以为所有树都含至少一条边。")
+                .put("discovery", "单顶点树没有边，必须区分顶点数量。")
+                .put("scope", "适用于允许单顶点的有限树。").put("nextCheck", "先核对单顶点的边界情形。"));
+    }
+
     @Test void automaticRevisionCarriesOnlyRegisteredPagesAndRepeatsBothAudits() throws Exception {
         AuditJourneyTest.copyRules(root, 6);
         var c = ready(true, BODY, 4);
@@ -804,23 +823,10 @@ class ReferenceStageTest {
                         data = compare();
                         recheck(data, "I1-C1-EDIT", "C1");
                     }
-                    case "7.1.main" -> {
-                        var binding = java.util.regex.Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(input);
-                        assertTrue(binding.find());
-                        summary = "本轮经验整理已完成。";
-                        data = JSON.createObjectNode().put("binding", binding.group(1)).put("anchor", "Each tree is connected")
-                                .put("judgment", "起初以为所有树都含至少一条边。")
-                                .put("discovery", "单顶点树没有边，必须区分顶点数量。")
-                                .put("scope", "适用于允许单顶点的有限树。").put("nextCheck", "先核对单顶点的边界情形。");
-                    }
+                    case "7.1.main" -> { return lessonReply(input, "Each tree is connected"); }
                     default -> throw new AssertionError(role);
                 }
-                boolean incomplete = INITIAL.equals(summary) || "revise".equals(data.path("mode").asText());
-                var reply = JSON.createObjectNode().put("status", incomplete ? "INCOMPLETE" : "COMPLETE")
-                        .put("summary", summary).put("quote", summary);
-                reply.putArray("gaps");
-                reply.set("data", data);
-                return reply.toString();
+                return journeyReply(summary, data);
             }
         };
         ResearchRun done;
@@ -846,6 +852,135 @@ class ReferenceStageTest {
         assertEquals(blind.toString(), audit.comparison().at("/blind/session").textValue());
         assertEquals(page, audit.seal().at("/sourcePages/C1").textValue());
         assertEquals(page, audit.comparison().at("/sourcePages/C1").textValue());
+    }
+
+    @Test void rejectedVerdictFollowsTheCoordinatorButNotTheNextBlindReaderAfterRepair() throws Exception {
+        AuditJourneyTest.copyRules(root, 6);
+        var c = ready(true, BODY, 5);
+        register(c);
+        String revised = BODY.replace("Every tree", "Each tree");
+        String oldInitial = "初稿初核确认了页码";
+        String oldBlind = "初稿盲核确认了页码";
+        String oldDecision = "初稿裁定接受两表";
+        String problem = "初稿引用的措辞未获原文支持";
+        String reason = "依据第一页重写引文附近的表述";
+        String issue = "I1-C1-EDIT";
+        String newInitial = "修订稿初核确认了页码";
+        String newBlind = "修订稿盲核确认了页码";
+        var calls = new ArrayList<String>();
+        var opinions = new ArrayList<UUID>();
+        var script = new ResearchPilot.Channel() {
+            private String staleApproval;
+            @Override public boolean valid() { return true; }
+            @Override public boolean workspaces() { return true; }
+            @Override public boolean carryRegisteredSources() { return true; }
+            @Override public void remember(int step, UUID request, String current, String text, String evidence)
+                    throws IOException {
+                StageHistory.append(c.profile(), c.id(), step, "synthetic", "offline", request.toString(),
+                        current, text, evidence);
+            }
+            @Override public StageHistory.Transcript priorContext(int step) throws IOException {
+                return StageHistory.indexed(c.profile(), c.id(), step, "synthetic", "offline");
+            }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                var pending = c.notebook().run(c.id()).orElseThrow().pending();
+                String role = step + "." + pending.number() + (!independent ? ".main" : search ? ".blind" : ".opinion");
+                calls.add(role);
+                String input = message.input();
+                boolean updated = pending.number() >= 4;
+                if (step == 6 && !search) {
+                    assertTrue(independent);
+                    opinions.add(request);
+                    var packet = JSON.readTree(input.substring(input.lastIndexOf('\n') + 1));
+                    String evidence = packet.required("evidence").asText();
+                    var material = JSON.readTree(evidence);
+                    assertEquals(updated ? revised : BODY, material.required("body").asText());
+                    assertTrue(material.required("initial").toString().contains(updated ? newInitial : oldInitial));
+                    assertTrue(material.required("blind").toString().contains(updated ? newBlind : oldBlind));
+                    assertTrue(packet.required("blindReply").asText().contains(updated ? newBlind : oldBlind));
+                    if (!updated) {
+                        staleApproval = ReferenceVerdictTest.pass(input);
+                        return ReferenceVerdictTest.reject(input, "sourceSupport", "FAIL", problem);
+                    }
+                    assertEquals(issue, material.at("/coverage/priorIssues/0").asText());
+                    assertEquals(issue, material.at("/comparison/rechecks/0/id").asText());
+                    assertTrue(packet.required("originalReply").asText().contains(issue));
+                    for (var old : List.of(oldInitial, oldBlind, oldDecision, problem)) assertFalse(evidence.contains(old));
+                    assertThrowsExactly(IOException.class, () -> ReferenceVerdict.read(staleApproval, evidence));
+                    return ReferenceVerdictTest.pass(input);
+                }
+                assertEquals(step == 6, search);
+                String current = input;
+                if (independent) {
+                    assertEquals(pending.calls().independent(), request);
+                    assertTrue(input.contains(updated ? "Each tree is connected [1]" : "Every tree is connected [1]"));
+                    String prompt = message.instructions() + input;
+                    if (updated) assertFalse(prompt.contains("Every tree is connected [1]"));
+                    for (var other : List.of(oldInitial, oldBlind, oldDecision, problem, reason, issue, newInitial)) {
+                        assertFalse(prompt.contains(other), other);
+                    }
+                } else if (step == 6 && pending.number() >= 2) {
+                    String history = priorContext(step).text();
+                    assertTrue(input.endsWith(history));
+                    current = input.substring(0, input.length() - history.length());
+                    if (pending.number() >= 3) {
+                        for (var old : List.of(oldInitial, oldBlind, oldDecision, problem)) assertTrue(history.contains(old), old);
+                    }
+                    if (updated) {
+                        assertTrue(history.contains(reason));
+                        assertTrue(current.contains(issue));
+                        assertTrue(current.contains("Each tree is connected [1]"));
+                    }
+                }
+                String summary;
+                ObjectNode data;
+                switch (role) {
+                    case "6.1.main", "6.2.blind", "6.4.main", "6.5.blind" -> {
+                        summary = independent ? BLIND : INITIAL;
+                        data = table();
+                        if (updated) ((ObjectNode) data.at("/rows/1")).put("claim", "Each tree is connected");
+                        ((ObjectNode) data.at("/rows/0/checks/CORRECTIONS")).put("basis",
+                                updated ? (independent ? newBlind : newInitial) : (independent ? oldBlind : oldInitial));
+                    }
+                    case "6.2.main", "6.5.main" -> {
+                        assertTrue(current.contains(updated ? newInitial : oldInitial));
+                        assertTrue(current.contains(updated ? newBlind : oldBlind));
+                        summary = updated ? FINISHED : FINISHED + oldDecision + "。";
+                        data = compare();
+                        if (updated) recheck(data, issue, "C1");
+                    }
+                    case "6.3.main" -> {
+                        summary = "已修订引用措辞，须重新核验。";
+                        data = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
+                                .put("body", revised).put("reason", reason);
+                        data.putArray("issues").add("C1");
+                        data.putArray("pending");
+                    }
+                    case "7.1.main" -> { return lessonReply(input, "Each tree is connected"); }
+                    default -> throw new AssertionError(role);
+                }
+                return journeyReply(summary, data);
+            }
+        };
+        ResearchRun result;
+        try (var pilot = new ResearchPilot(c.notebook(), root, c.profile(), 1,
+                Map.of(6, stage, 7, new LessonsStage()), ignored -> {})) {
+            result = pilot.start(c.run(), 70, c.revision(), script).toCompletableFuture().get(180, TimeUnit.SECONDS);
+        }
+        assertEquals(List.of("6.1.main", "6.2.blind", "6.2.main", "6.2.opinion", "6.3.main",
+                "6.4.main", "6.5.blind", "6.5.main", "6.5.opinion", "7.1.main"), calls);
+        assertEquals(ResearchRun.Status.SHELVED, result.status(), result.gaps()::toString);
+        var rounds = result.history().stream().filter(e -> e.step() == 6 && e.report() != null).toList();
+        assertEquals(List.of(Check.COMMIT), rounds.get(1).report().receipts().stream().map(StepReport.Receipt::check).toList());
+        assertNotEquals(opinions.getFirst(), opinions.getLast());
+        var opinion = rounds.getLast().report().receipts().getLast();
+        assertEquals(Check.MODEL_OPINION, opinion.check());
+        assertEquals(opinions.getLast().toString(), opinion.source());
+        var reopened = new Notebook(root, c.profile());
+        assertEquals(result, reopened.run(c.id()).orElseThrow());
+        var audit = ReferenceStage.verifiedPublication(reopened, c.id(), rounds.getLast());
+        assertEquals(rounds.get(3).attempt().id(), audit.comparison().path("initialAttempt").textValue());
     }
 
     private static final String ARXIV = "https://arxiv.org/abs/2401.12345v2";
@@ -891,22 +1026,10 @@ class ReferenceStageTest {
                         summary = FINISHED;
                         data = compare();
                     }
-                    case "7.1.main" -> {
-                        var binding = java.util.regex.Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(input);
-                        assertTrue(binding.find());
-                        summary = "本轮经验整理已完成。";
-                        data = JSON.createObjectNode().put("binding", binding.group(1)).put("anchor", QUOTE)
-                                .put("judgment", "起初以为所有树都含至少一条边。")
-                                .put("discovery", "单顶点树没有边，必须区分顶点数量。")
-                                .put("scope", "适用于允许单顶点的有限树。").put("nextCheck", "先核对单顶点的边界情形。");
-                    }
+                    case "7.1.main" -> { return lessonReply(input, QUOTE); }
                     default -> throw new AssertionError(role);
                 }
-                var reply = JSON.createObjectNode().put("status", INITIAL.equals(summary) ? "INCOMPLETE" : "COMPLETE")
-                        .put("summary", summary).put("quote", summary);
-                reply.putArray("gaps");
-                reply.set("data", data);
-                return reply.toString();
+                return journeyReply(summary, data);
             }
         };
         ResearchRun done;
