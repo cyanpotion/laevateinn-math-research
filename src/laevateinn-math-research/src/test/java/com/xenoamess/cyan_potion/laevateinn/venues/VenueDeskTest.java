@@ -69,6 +69,27 @@ class VenueDeskTest {
         return VenueDesk.save(book, ID, 1, HOME, profile, form);
     }
 
+    @Test void capacityGuidanceAppearsOnlyOnNewFormsAndPreservesLegacyValuesAndComments() throws IOException {
+        var book = start();
+        String fresh = template(book);
+        assertTrue(fresh.contains("# 「名额」只填同刊同时在审的稿件数上限"));
+        assertTrue(fresh.contains("不得用每位作者在滚动期内的投稿次数替代"));
+        assertTrue(fresh.contains("仅有滚动限额时，「名额」填「未知」"));
+        assertTrue(fresh.contains("「名额来源」写明适用对象、滚动周期和投稿次数上限"));
+        assertTrue(fresh.contains("拒稿后不得重投，在「冷却来源」写明禁令及适用条件，不得折算为冷却天数"));
+
+        String legacy = form(book).replace("名额=1", """
+                # 等待上限及冷却天数填非负整数，未知留空。适用填是、否或未知。
+                名额=3
+                名额来源=https://synthetic.invalid/limits | 每位作者每 6 个月最多投稿 3 次 | 2000-01-01 | 2099-10-01
+                """.stripTrailing()).replace("冷却天数=0", "冷却天数=14");
+        String saved = save(book, legacy);
+        assertTrue(saved.contains("期刊等待上限 3 篇"), saved);
+        assertTrue(saved.contains("冷却期  14 天"), saved);
+        String reopened = template(book);
+        assertEquals(legacy.split("\n", 2)[1], reopened.split("\n", 2)[1]);
+    }
+
     @Test void preferencesReservationsAndRealSubmissionLedgerShareOnePlan() throws IOException {
         var book = start();
         String empty = VenueDesk.report(book, ID, 1, HOME, profile);

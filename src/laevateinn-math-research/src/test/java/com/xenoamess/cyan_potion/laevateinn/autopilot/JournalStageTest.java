@@ -419,6 +419,24 @@ class JournalStageTest {
         assertTrue(prompt.contains("逐项必填以下来源，不得以单个笼统来源替代"));
     }
 
+    @Test void rollingSubmissionLimitsBelongInTheSourceWhenConcurrentCapacityIsUnknown() throws IOException {
+        String prompt = StageReply.instruction(stage.format(context, false));
+        assertTrue(prompt.contains("同刊同时在审的稿件数上限，不得用每位作者在滚动期内的投稿次数替代"));
+        assertTrue(prompt.contains("仅有滚动限额时，「名额」填「未知」"));
+        assertTrue(prompt.contains("「名额来源」写明适用对象、滚动周期和投稿次数上限"));
+        assertTrue(prompt.contains("拒稿后不得重投，在「冷却来源」写明禁令及适用条件，不得折算为冷却天数"));
+
+        var data = sample();
+        String finding = "每位署名作者每 6 个月最多投稿 3 次，同时在审上限未查明";
+        first(data).put("名额", "未知").put("名额来源", "https://synthetic.invalid/limits | " + finding
+                + " | " + LocalDate.now() + " | " + LocalDate.now().plusDays(7));
+        assertTrue(apply(data).gaps().isEmpty());
+        String form = template();
+        assertTrue(form.contains("名额=未知"));
+        assertTrue(form.contains(finding));
+        assertTrue(VenueDesk.report(book, id, 1, HOME, profile).contains("期刊等待上限未查明"));
+    }
+
     @Test void unknownFindingsNeedTheFieldSpecificValueBeforeAReservation() throws IOException {
         for (String field : List.of("本稿录用区间", "名额", "冷却适用", "费用", "AI研究")) {
             var data = sample();
