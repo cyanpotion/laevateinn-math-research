@@ -358,7 +358,7 @@ theorem Example.identity (n : Nat) : n = n := by
 
 ### 一轮核验的实际成本
 
-[原生核验命令](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeLeanCommands.java)包括工具版本检查、解答和题面编译、目标公理检查、两份导出、内核重放和 Comparator 比较。原生和 Windows 隔离路径一轮正式核验内只从源码编译一次 `Solution.lean`。游戏生成的 `Audit.lean` 用 `import Solution` 读取本轮的 `Solution.olean`，逐项目标查公理。导出器使用同一份模块。旧版先查公理、再另编一次解答的完整回执仍可读取。命令日志和执行顺序对不上就拒绝。使用 Linux 或 WSL 的独立 Lake 沙箱仍按原流程检查。
+[原生核验命令](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeLeanCommands.java)包括工具版本检查、解答和题面编译、目标公理检查、两份导出、内核重放和 Comparator 比较。原生和 Windows 隔离路径一轮正式核验内只从源码编译一次 `Solution.lean`。游戏生成的 `Audit.lean` 用 `import Solution` 读取本轮的 `Solution.olean`，逐项目标查公理。导出器使用同一份模块。Windows 隔离编译生成 `.olean.server` 和 `.olean.private` 时，游戏会把它们和同名 `.olean` 一起绑定到本轮编译摘要。公理检查和导出都使用这组文件，缺少一件或内容变化时拒绝移交。普通单文件模块继续沿用原摘要。旧版先查公理、再另编一次解答的完整回执仍可读取。命令日志和执行顺序对不上就拒绝。使用 Linux 或 WSL 的独立 Lake 沙箱仍按原流程检查。
 
 Windows 原生 Lean 4.37.1 下，自动提交源码时先在干净环境中查询 Lean 和 Lake 版本并编译 `Solution.lean`。解答有误时反馈退出码与已过滤的诊断，保留草稿。解答通过后，游戏在本次调用内保留编译模块。核对论文路径、解答字节、工具安装与命令，验证模块摘要后，正式核验从题面编译接着执行，九条命令中仅有一次解答编译。重复使用、解答变化或环境切换都会导致拒绝，详见[隔离重放测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/WindowsSourceReplayTest.java)。
 
