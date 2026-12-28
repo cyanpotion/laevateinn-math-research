@@ -6,7 +6,7 @@
 
 **工具回传长度。** [原版 0.180.0 的模型表](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/models-manager/models.json#L15-L18)对 Astra 使用 10,000 token。游戏曾把同一个数字写成字节。12 月 29 日用随包程序对本机模拟服务读取 11,820 字符 Lean 和另一个文件中的 Unicode 片段。修复前结果中间出现截断提示，改回原版单位后两段在一次调用中完整送到下一次请求。只验证该样本。一次读取过多片段时仍可能被原版裁剪，应按需缩小范围。
 
-**当前实现与对照基线的差别。** 下表的游戏配置取自 `c7593978e`。后续代码用 `research_tools` 注册 `list_files`、`search_files`、`read_file`、`read_files`、`write_file`、`apply_patch` 和 `run_shell`，由游戏管理副本和进程。它们不提供原版 `exec_command` 与 `write_stdin` 的交互式进程会话。Responses 直连通过函数调用提供相同的研究工具，回传结果的 POST 单独计入本机预算。这里的实现说明不代表已用真实订阅完成验证。
+**当前实现与对照基线的差别。** 下表的游戏配置取自 `c7593978e`。后续代码用 `research_tools` 注册 `list_files`、`search_files`、`read_file`、`read_files`、`write_file`、`apply_patch` 和 `run_shell`，由游戏管理副本和进程。第 4 步同时具备结论清单和试编条件时，另有 `apply_patch_and_check`。整批补丁成功后，它才会在隔离副本中试编 `lean/Solution.lean` 一次。若已返回 `patched`，即使试编失败也要从修改后的文件继续。试编结果不能代替正式验收。这些工具不提供原版 `exec_command` 与 `write_stdin` 的交互式进程会话。Responses 直连通过函数调用提供相同的研究工具，回传结果的 POST 单独计入本机预算。这里的实现说明不代表已用真实订阅完成验证。
 
 ## 这次核对了什么
 
