@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import java.awt.Color;
@@ -9,9 +11,14 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.font.TextAttribute;
 import java.awt.font.TextMeasurer;
+import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.text.AttributedString;
 import java.text.BreakIterator;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /** The open paper and its research journal share a desk, including for read-only editions. */
 final class StudioDesk {
@@ -95,7 +102,9 @@ final class StudioDesk {
                 c.button("timeline", "研究历程", 890, 428, 140, 45, false, false);
             }
         }
-        c.text("第 " + run.step() + " 步   " + STEPS[run.step()] + "   ·   " + label(status), 764, 501, 21, INK);
+        boolean active = editable && run.id().equals(s.paper.id()) && s.automating();
+        c.text("第 " + run.step() + " 步   " + STEPS[run.step()] + "   ·   " + deskStatus(run, active),
+                764, 501, 21, INK);
         c.text(StudioResearch.attempts(run) + "      本地指令 " + run.instructions().size() + " 条",
                 764, 537, 17, MUTED);
         if (!editable) {
@@ -107,11 +116,8 @@ final class StudioDesk {
             }
             return;
         }
-        if (s.automating()) {
-            if (status == ResearchRun.Status.READY || status == ResearchRun.Status.PENDING)
-                c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
-            c.button("note", "插入指令", 764, 578, 180, 52, true, true);
-            c.lines(s.automationLine(), 764, 671, 585, 18, 2, INK);
+        if (active) {
+            activeControls(c, run, s.automationLine());
             return;
         }
         if (status == ResearchRun.Status.READY) {
@@ -160,6 +166,101 @@ final class StudioDesk {
         c.text(s.formalArticle ? "正式稿每次改动都会重新编译并保存。" : "快速笔记只预览文字，正式排版会编译 TeX。", 764, 672, 17, MUTED);
         c.text(s.activePaperMode == StudioExecution.Mode.CODEX ? "Codex 只读讨论可插话，不检索、不改稿。"
                 : "论文讨论只读，不检索、不改稿。", 764, 703, 17, MUTED);
+    }
+
+    static void activeControls(StudioCanvas c, ResearchRun run, String activity) {
+        if (run.status() == ResearchRun.Status.READY || run.status() == ResearchRun.Status.PENDING)
+            c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
+        c.button("note", "插入指令", 764, 578, 180, 52, true, true);
+        String previous = proofProgress(run);
+        if (previous.isEmpty()) {
+            c.lines(activity, 764, 671, 585, 18, 2, INK);
+        } else {
+            c.lines(activity, 964, 598, 394, 17, 2, INK);
+            c.lines(previous, 764, 660, 594, 17, 3, MUTED);
+        }
+    }
+
+    static String deskStatus(ResearchRun run, boolean active) {
+        if (active && run.step() == 4) {
+            if (run.status() == ResearchRun.Status.PENDING) return "本轮进行中";
+            if (run.status() == ResearchRun.Status.READY) return "已委托，等待派发";
+        }
+        return label(run.status());
+    }
+
+    // Show references to manuscript locations only. The author and independent reviewer
+    // decide what was proved. A line mentioned in a note is not a completion marker.
+    private static final String POSITION = "(?:L[1-9][0-9]*+(?:[-–至]L?[1-9][0-9]*+)?"
+            + "|第 ?[1-9][0-9]*+(?:[-–至][1-9][0-9]*+)? ?[行项]"
+            + "|(?:引理|定理|命题|推论) ?[1-9][0-9]*+(?:\\.[0-9]++)*+)";
+    private static final Pattern PROOF_LOCATION = Pattern.compile("(?<![A-Za-z0-9_/\\\\-])" + POSITION
+            + "(?![A-Za-z0-9_/\\\\-]|\\.[0-9])");
+    private static final Pattern HIDDEN = Pattern.compile("[\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}\\p{Cc}&&[^\\n\\r\\t]]");
+    private static WeakReference<ResearchRun> lastProof = new WeakReference<>(null);
+    private static String lastProgress = "";
+
+    // A checkpoint is immutable. Reuse its display text between frames without retaining the journal.
+    static synchronized String proofProgress(ResearchRun run) {
+        if (run.step() != 4 || run.status() != ResearchRun.Status.PENDING
+                && run.status() != ResearchRun.Status.READY) return "";
+        if (!lastProof.refersTo(run)) {
+            lastProgress = previousProof(run);
+            lastProof = new WeakReference<>(run);
+        }
+        return lastProgress;
+    }
+
+    private static String previousProof(ResearchRun run) {
+        for (var event : run.history().reversed()) {
+            if (event.step() != 4) return "";
+            if (event.action() == ResearchRun.Action.DISPATCH || event.action() == ResearchRun.Action.EXTEND) continue;
+            var report = event.report();
+            if (event.action() != ResearchRun.Action.RETRY || report == null || event.attempt() == null
+                    || run.pending() != null && !report.revision().equals(run.pending().revision())) return "";
+            var local = report.localGaps();
+            if (report.receipts().isEmpty()) {
+                if (local.size() == 1) {
+                    String batch = ProofStage.batchHint(local.getFirst());
+                    if (!batch.isEmpty()) return batch.startsWith("上轮") ? batch : "上轮本机检查 · " + batch;
+                } else if (local.size() == 2) {
+                    var partial = ProofStage.partialBatchAdvice(local.getFirst(), local.getLast());
+                    if (!partial.isEmpty()) return partial.getFirst();
+                }
+            }
+            int notes = report.unresolved().size() - local.size();
+            if (notes > 0) {
+                String source = local.isEmpty() ? "上轮反馈 " : "上轮模型反馈 ";
+                return source + notes + " 条，尚未通过全文核验。" + proofNotes(report.unresolved().subList(0, notes));
+            }
+            for (String gap : local) {
+                String advice = ProofStage.nativeFailureAdvice(gap);
+                if (!advice.isEmpty()) return "上轮本机检查 · " + advice;
+            }
+            return "上轮未通过全文核验，待核记录 " + event.gaps().size() + " 条。";
+        }
+        return "";
+    }
+
+    private static String proofNotes(List<String> notes) {
+        var positions = new LinkedHashSet<String>();
+        int length = 0;
+        for (String note : notes) {
+            if (HIDDEN.matcher(note).find()) continue;
+            try {
+                OutboundMaterial.check(note, true);
+            } catch (IOException sensitive) {
+                continue;
+            }
+            var location = PROOF_LOCATION.matcher(note);
+            while (location.find()) {
+                if (positions.add(location.group())) length += location.group().length() + 1;
+                // The desk preview is two lines; the saved note stays intact.
+                if (length >= 64) break;
+            }
+            if (length >= 64) break;
+        }
+        return positions.isEmpty() ? "" : "\n提及位置  ·  " + String.join("、", positions);
     }
 
     // Use the same composite font to measure and draw fallback glyphs. Keep tall combining
