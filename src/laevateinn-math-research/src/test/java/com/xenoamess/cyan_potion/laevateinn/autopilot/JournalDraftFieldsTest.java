@@ -18,10 +18,58 @@ final class JournalDraftFieldsTest {
         return (ObjectNode) data.path("routes").get(2);
     }
 
-    private static void rejected(ObjectNode data) {
+    private static String rejected(ObjectNode data) {
         var failure = assertThrows(IOException.class, () -> JournalDraftFields.clean(data));
         assertNull(failure.getCause());
         assertFalse(failure.getMessage().contains("sensitive"));
+        return failure.getMessage();
+    }
+
+    @Test void aMissingOrMalformedColumnCanBeLocatedButAnUnknownKeyCannotBeEchoed() {
+        var data = JournalStageTest.sample();
+        last(data).remove("名额来源");
+        assertEquals("第 3 条的名额来源未通过字段检查。", rejected(data));
+        last(data).put("名额来源", "https://synthetic.invalid/sensitive | incomplete");
+        assertEquals("第 3 条的名额来源未通过字段检查。", rejected(data));
+        last(data).put("费用", 42);
+        assertEquals("第 3 条的费用未通过字段检查。", rejected(data));
+        data = JournalStageTest.sample();
+        last(data).remove("不确定性");
+        assertEquals("第 3 条的不确定性未通过字段检查。", rejected(data));
+        data = JournalStageTest.sample();
+        last(data).put("https://synthetic.invalid/sensitive", "sensitive");
+        assertFalse(JournalDraftFields.isDiagnostic(rejected(data)));
+        for (var key : List.of("期刊", "路线", "分区", "级别")) {
+            data = JournalStageTest.sample();
+            last(data).put(key, "sensitive/value");
+            assertEquals("第 3 条的" + key + "未通过字段检查。", rejected(data));
+        }
+    }
+
+    @Test void aRejectedSourceRetainsOnlyItsPositionAndFixedPrivacyClass() {
+        for (String[] example : List.of(
+                new String[]{"sensitive\n", "控制字符"},
+                new String[]{"sensitive@example.invalid", "身份或联系信息"},
+                new String[]{"C:\\Users\\sensitive", "私人路径"},
+                new String[]{"token=sensitive", "凭据标记"})) {
+            var data = withGuideFinding(example[0]);
+            String detail = rejected(data);
+            assertEquals("第 3 条的AI署名来源含" + example[1] + "。", detail);
+            assertTrue(JournalStage.isFieldWarning(detail));
+            assertTrue(JournalDraftFields.isDiagnostic(detail));
+        }
+    }
+
+    @Test void onlyTemplateLabelsAndBoundedRouteNumbersCanAppearInANotice() {
+        var row = last(JournalStageTest.sample()).put("别名", "Example").put("ISSN", "0012-3456");
+        for (var key : row.properties()) {
+            assertTrue(JournalDraftFields.isDiagnostic("第 12 条的" + key.getKey() + "未通过字段检查。"));
+        }
+        for (var detail : List.of("第 0 条的币种未通过字段检查。", "第 13 条的费用未通过字段检查。",
+                "第 01 条的名额含控制字符。", "第 2 条的未知列未通过字段检查。", "第 3 条的费用含sensitive。",
+                "第 1 条的理由含身份或联系信息。\n", "第 1 条的费用未通过字段检查。https://synthetic.invalid")) {
+            assertFalse(JournalDraftFields.isDiagnostic(detail));
+        }
     }
 
     @Test void onlyPublicPagesAndTheOriginalFindingsSurviveRepeatedCleaning() throws Exception {
@@ -156,14 +204,14 @@ final class JournalDraftFieldsTest {
     void malformedFieldsAreNeverCoercedToPlausibleDecisions(String field, String value) {
         var data = JournalStageTest.sample();
         last(data).put(field, value);
-        rejected(data);
+        assertEquals("第 3 条的" + field + "未通过字段检查。", rejected(data));
     }
 
     @Test void sourceDatesMustBeRealAndOrdered() {
         for (var day : List.of("2024-02-30", "2024-03-02", "sensitive", "2024-2-29")) {
             var data = JournalStageTest.sample();
             last(data).put("费用来源", "https://example.org/page" + FINDING.replace("2024-02-29", day));
-            rejected(data);
+            assertEquals("第 3 条的费用来源未通过字段检查。", rejected(data));
         }
     }
 }

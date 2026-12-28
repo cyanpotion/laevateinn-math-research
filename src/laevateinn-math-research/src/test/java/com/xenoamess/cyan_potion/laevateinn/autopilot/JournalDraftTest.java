@@ -184,10 +184,44 @@ public class JournalDraftTest {
         assertTrue(evidence.receipts().isEmpty());
         assertTrue(book.store().readEvidence(id, path(context)).isEmpty());
         var reason = "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。";
-        var notice = "选刊草案未通过字段或隐私检查，未保存。";
+        var notice = "选刊草案未通过字段或隐私检查，未保存。第 1 条的理由含私人路径。";
         assertEquals(List.of(reason + "\n" + notice), evidence.gaps());
         checkMissing(context, evidence, Meaning.BLOCKED, ResearchRun.Action.BLOCK, reason, notice);
         assertNoPlan();
+    }
+
+    @Test void anInvalidSourceOnRetryShowsTheColumnWithoutTheUrlOrTheRejectedFinding() throws Exception {
+        var context = reserve();
+        var data = sample();
+        ((ObjectNode) data.at("/routes/1")).put("费用来源",
+                "https://synthetic.invalid/private | private finding | bad date | 2025-10-01");
+        var evidence = stage.apply(context, answer(data, Meaning.INCOMPLETE, true), null);
+        String reason = "本轮选刊答复尚未完成，请继续逐刊核查。";
+        String notice = "选刊草案未通过字段或隐私检查，未保存。第 2 条的费用来源未通过字段检查。";
+        assertEquals(List.of(reason + "\n" + notice), evidence.gaps());
+        assertTrue(evidence.receipts().isEmpty());
+        assertTrue(book.store().readEvidence(id, path(context)).isEmpty());
+        checkMissing(context, evidence, Meaning.INCOMPLETE, ResearchRun.Action.RETRY, reason, notice);
+        assertNoPlan();
+    }
+
+    @Test void onlyAnExactLocalNoticeIsRecognizedIncludingOlderGenericRejections() throws Exception {
+        var pending = reserve().run();
+        String reason = "本轮选刊答复尚未完成，请继续逐刊核查。";
+        String old = "选刊草案未通过字段或隐私检查，未保存。";
+        String detail = "第 2 条的费用来源未通过字段检查。";
+        for (var notice : List.of(old, old + detail, old + detail + "private",
+                old + "第 2 条的private未通过字段检查。", old + "第 2 条的费用含私人路径。\nprivate")) {
+            String gap = reason + "\n" + notice;
+            for (int local : List.of(0, 1)) {
+                var report = new StepReport(revision, "仍需核查", Meaning.INCOMPLETE, "仍需核查",
+                        List.of(gap), List.of(), local);
+                var event = pending.finish(pending.pending().id(), report).history().getLast();
+                boolean trusted = local == 1 && (notice.equals(old) || notice.equals(old + detail));
+                assertEquals(trusted ? reason : gap, JournalDraft.reason(event, gap));
+                assertEquals(trusted ? notice : "", JournalDraft.notice(event, gap));
+            }
+        }
     }
 
     @Test void aFailedLocalSaveNeverAdoptsTheExistingFileOrChangesTheRetry() throws Exception {

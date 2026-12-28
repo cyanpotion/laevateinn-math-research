@@ -72,7 +72,8 @@ public record JournalDraft(String report) {
         } catch (IOException | IllegalArgumentException invalid) {
             // An indexed field warning already identifies the rejection without a second diagnosis.
             if (JournalStage.isFieldWarning(failure.gaps().getFirst())) return failure;
-            return explain(failure, REJECTED);
+            String detail = invalid.getMessage();
+            return explain(failure, JournalDraftFields.isDiagnostic(detail) ? REJECTED + detail : REJECTED);
         }
         byte[] bytes;
         var store = context.notebook().store();
@@ -116,17 +117,19 @@ public record JournalDraft(String report) {
         if (marker.find()) return gap.substring(0, marker.start());
         int split = gap.indexOf('\n');
         if (split <= 0) return gap;
-        return switch (gap.substring(split + 1)) {
-            case REJECTED, UNAVAILABLE -> gap.substring(0, split);
-            default -> gap;
-        };
+        String notice = gap.substring(split + 1);
+        if (notice.equals(REJECTED) || notice.equals(UNAVAILABLE)
+                || notice.startsWith(REJECTED) && JournalDraftFields.isDiagnostic(notice.substring(REJECTED.length()))) {
+            return gap.substring(0, split);
+        }
+        return gap;
     }
 
     /** Return only fixed local notices. The reason itself must pass the view's own allowlist. */
     public static String notice(ResearchRun.Event event, String gap) {
         String reason = reason(event, gap);
         if (reason.equals(gap) || MARK.matcher(gap).find()) return "";
-        return gap.endsWith(REJECTED) ? REJECTED : UNAVAILABLE;
+        return gap.substring(reason.length() + 1);
     }
 
     /** No filesystem work during painting. A derived problem starts its own candidate history. */
