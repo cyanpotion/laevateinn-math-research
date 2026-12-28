@@ -54,6 +54,8 @@ final class ResearchPilotLeanTrialTest {
         String revision = Stage.revisionOf(book, id);
         var requests = new ArrayList<UUID>();
         var feedback = new ArrayList<String>();
+        var opinions = new ArrayList<UUID>();
+        var history = new ArrayList<String>();
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
             @Override public boolean workspaces() { return true; }
@@ -62,13 +64,17 @@ final class ResearchPilotLeanTrialTest {
                 assertFalse(search);
                 assertTrue(independent);
                 assertEquals(4, step);
-                assertEquals(2, requests.size());
+                assertEquals(2 + opinions.size(), requests.size());
+                assertFalse(opinions.contains(request));
+                opinions.add(request);
+                if (opinions.size() == 1)
+                    return ProofVerdictTest.reject(message.input(), "coverage", "FAIL", "请重新核对全文覆盖。");
                 return ProofVerdictTest.pass(message.input());
             }
 
             @Override public String previousAttempts(int step) {
                 assertEquals(4, step);
-                return String.join("\n", feedback);
+                return String.join("\n", history);
             }
 
             @Override public ResearchPilot.Response coordinate(UUID request, Message message, boolean search, int step,
@@ -78,11 +84,15 @@ final class ResearchPilotLeanTrialTest {
                 assertEquals(4, step);
                 assertEquals(revision, current);
                 assertEquals(ResearchRun.Status.PENDING, book.run(id).orElseThrow().status());
-                assertTrue(book.store().readEvidence(id, CANDIDATE).isEmpty());
+                assertEquals(requests.size() < 2, book.store().readEvidence(id, CANDIDATE).isEmpty());
                 assertTrue(ClaimDesk.reviewed(book, id, 1, profile).isEmpty());
                 assertFalse(requests.contains(request));
                 requests.add(request);
-                assertTrue(requests.size() <= 2);
+                assertTrue(requests.size() <= 3);
+                if (requests.size() == 3) {
+                    assertEquals(2, feedback.size());
+                    assertTrue(message.input().contains("请重新核对全文覆盖。"));
+                }
                 if (requests.size() == 2) {
                     assertEquals(1, feedback.size());
                     var first = feedback.getFirst();
@@ -97,8 +107,10 @@ final class ResearchPilotLeanTrialTest {
             @Override public void remember(int step, UUID request, String current, String text, String evidence)
                     throws IOException {
                 assertEquals(4, step);
+                history.add(evidence);
                 if (!request.equals(requests.getLast())) {
-                    assertEquals(2, feedback.size());
+                    assertEquals(requests.size(), feedback.size());
+                    assertEquals(opinions.getLast(), request);
                     return;
                 }
                 assertEquals(revision, current);
@@ -118,12 +130,15 @@ final class ResearchPilotLeanTrialTest {
         try (var pilot = new ResearchPilot(book, GAME, profile, 1, Map.of(4, stage, 5, new ReviewStage()), _ -> { })) {
             stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(300, TimeUnit.SECONDS);
         }
-        assertEquals(2, requests.size());
-        assertEquals(2, feedback.size());
+        assertEquals(3, requests.size());
+        assertEquals(3, feedback.size());
+        assertEquals(2, opinions.size());
+        assertTrue(feedback.get(1).contains("Solution.lean 隔离试编 exit=0"));
+        assertFalse(feedback.get(2).contains("Solution.lean 隔离试编"));
         assertEquals(1, verified.size());
         assertEquals(5, stopped.step(), stopped.gaps()::toString);
         var reports = stopped.history().stream().filter(event -> event.step() == 4 && event.report() != null).toList();
-        assertEquals(List.of(ResearchRun.Action.RETRY, ResearchRun.Action.PASS),
+        assertEquals(List.of(ResearchRun.Action.RETRY, ResearchRun.Action.RETRY, ResearchRun.Action.PASS),
                 reports.stream().map(ResearchRun.Event::action).toList());
         assertTrue(reports.getFirst().report().receipts().isEmpty());
         assertTrue(reports.getLast().report().gaps(4).isEmpty());

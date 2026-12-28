@@ -308,6 +308,41 @@ class ProofStageTest {
         assertThrows(IOException.class, () -> stage.apply(c, proposal(PROPOSAL), null));
     }
 
+    @Test void onlyIdenticalResubmissionWithCurrentLocalReceiptsCanSkipTheTrial() throws Exception {
+        var c = start();
+        approve(c);
+        save(c, "lean/Solution.lean", SOLUTION);
+        save(c, "lean/lake-manifest.json", MANIFEST);
+        save(c, "lean/comparator.json", CONFIG);
+        var stage = new ProofStage(ProofStageTest::synthetic);
+        var prior = stage.apply(c, proposal("{\"claims\":[]}"), null).receipts();
+        assertEquals(2, prior.size());
+        var files = new ProofSources(CHALLENGE, SOLUTION, PROPOSAL);
+        var inputs = ProofStage.TrialInputs.of(submission(files, PROPOSAL));
+        var next = submission(files, PROPOSAL);
+        assertTrue(inputs.canSkipTrial(c, next, prior));
+        assertFalse(inputs.canSkipTrial(c, next, List.of()));
+        assertFalse(inputs.canSkipTrial(c, next, prior.reversed()));
+        assertFalse(inputs.canSkipTrial(c, proposal(PROPOSAL), prior));
+        assertFalse(inputs.canSkipTrial(c, submission(files, PROPOSAL.replace("identity", "changed")), prior));
+        for (var changed : List.of(new ProofSources(CHALLENGE + "\n", SOLUTION, PROPOSAL),
+                new ProofSources(CHALLENGE, SOLUTION.replace("rfl", "sorry"), PROPOSAL),
+                new ProofSources(CHALLENGE, SOLUTION, PROPOSAL + "\n"))) {
+            assertFalse(inputs.canSkipTrial(c, submission(changed, PROPOSAL), prior));
+        }
+        save(c, "lean/Solution.lean", CHALLENGE);
+        assertFalse(inputs.canSkipTrial(c, next, prior));
+        save(c, "lean/Solution.lean", SOLUTION);
+        assertTrue(inputs.canSkipTrial(c, next, prior));
+        c.notebook().saveDraft(c.id(), "Updated", BODY + " Another claim.");
+        assertFalse(inputs.canSkipTrial(c, next, prior));
+    }
+
+    private static Stage.Answer submission(ProofSources sources, String data) throws IOException {
+        return new Stage.Answer(JSON.readTree(data), UUID.randomUUID().toString(), false, Instant.now(), Instant.now(),
+                false, StepReport.Meaning.COMPLETE, List.of(), sources);
+    }
+
     @Test void replayRetainsEverySafeDiagnosisAndTargetInOrderAcrossReopening() throws Exception {
         var body = new ArrayList<String>();
         var challenge = new StringBuilder();

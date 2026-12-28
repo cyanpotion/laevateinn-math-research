@@ -442,12 +442,31 @@ public final class ProofStage implements Stage {
         });
     }
 
+    // Keep digests, not an extra copy of the proposal, during the next coordinator turn.
+    record TrialInputs(String challenge, String solution, String fileClaims, String submittedClaims) {
+        static TrialInputs of(Answer answer) throws IOException {
+            var files = answer.sources();
+            if (files == null) return null;
+            return new TrialInputs(hash(files.challenge().getBytes(UTF_8)), hash(files.solution().getBytes(UTF_8)),
+                    hash(files.claims().getBytes(UTF_8)), hash(JSON.writeValueAsBytes(answer.data())));
+        }
+
+        boolean canSkipTrial(Context c, Answer next, List<StepReport.Receipt> priorChecks) throws IOException {
+            return !priorChecks.isEmpty() && next.meaning() == StepReport.Meaning.COMPLETE
+                    && equals(of(next)) && matchingReplay(c, priorChecks).isPresent();
+        }
+    }
+
+    private static Optional<Formalization.Result> matchingReplay(Context c, List<StepReport.Receipt> priorChecks) {
+        return currentResult(c).filter(result -> result.receipts().equals(priorChecks));
+    }
+
     private Evidence verifySubmission(Context c, List<StepReport.Receipt> priorChecks, AutomaticLeanTrial.Prepared prepared)
             throws IOException, InterruptedException {
         // Only a retry after an independent objection can supply the previous local receipts.
         // Revalidate every byte against the same observed session. Never reuse the model's decision.
         if (!priorChecks.isEmpty()) {
-            var prior = currentResult(c).filter(result -> result.receipts().equals(priorChecks));
+            var prior = matchingReplay(c, priorChecks);
             if (prior.isPresent()) {
                 guard(c);
                 return new Evidence(c.revision(), prior.get().receipts(), List.of());

@@ -313,7 +313,7 @@ public final class ResearchPilot implements AutoCloseable {
         }
     }
 
-    private record ProofRetry(int instructions, List<StepReport.Receipt> receipts) {}
+    private record ProofRetry(int instructions, List<StepReport.Receipt> receipts, ProofStage.TrialInputs inputs) {}
 
     private final class Grant {
         final int target;
@@ -892,9 +892,14 @@ public final class ResearchPilot implements AutoCloseable {
                 }
             }
             var parsed = response.parsed();
+            var prior = retry != null && retry.instructions() == run.instructions().size()
+                    ? retry.receipts() : List.<StepReport.Receipt>of();
             AutomaticLeanTrial.Prepared prepared = null;
+            // Only skip the preliminary compile. Installation still rechecks all receipts, and
+            // a change after this check falls back to full replay before a fresh model opinion.
             if (!held && proofFiles && response.answer().meaning() == StepReport.Meaning.COMPLETE
-                    && !raw.sources().solution().isBlank()) {
+                    && !raw.sources().solution().isBlank()
+                    && !(retry != null && retry.inputs() != null && retry.inputs().canSkipTrial(ctx, response.answer(), prior))) {
                 update(ctx, "隔离试编解答并核对 Lean 退出码与诊断");
                 check(ctx, round, grant, policies);
                 prepared = AutomaticLeanTrial.prepare(ctx.profile(), ctx.notebook().store().open(ctx.id()).directory(),
@@ -914,8 +919,6 @@ public final class ResearchPilot implements AutoCloseable {
                     && !response.answer().coordinatorApproved()) {
                 evidence = Stage.Evidence.missing(ctx, "本版未替换。请核对论证和修订依据，继续优化。");
             } else if (stage instanceof ProofStage proof && second == null) {
-                var prior = retry != null && retry.instructions() == run.instructions().size()
-                        ? retry.receipts() : List.<StepReport.Receipt>of();
                 evidence = proof.applyAutomatic(ctx, response.answer(), prior, prepared);
             } else {
                 evidence = stage.apply(ctx, response.answer(), second == null ? null : second.answer());
@@ -984,7 +987,8 @@ public final class ResearchPilot implements AutoCloseable {
                         approval = opinionRequest;
                         opinionDigest = ProofStageInventory.hash(material.evidence().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     } else {
-                        if (proof) grant.proofRetry = new ProofRetry(run.instructions().size(), evidence.receipts());
+                        if (proof) grant.proofRetry = new ProofRetry(run.instructions().size(), evidence.receipts(),
+                                ProofStage.TrialInputs.of(response.answer()));
                         // Only the archival link belongs in the rejected report, never a passing receipt.
                         var commits = evidence.receipts().stream().filter(r -> r.check() == StepReport.Check.COMMIT).toList();
                         evidence = new Stage.Evidence(evidence.revision(), commits, List.of(decision.summary()));
