@@ -19,6 +19,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static com.xenoamess.cyan_potion.laevateinn.claims.ClaimStore.digest;
@@ -43,6 +44,8 @@ public final class ClaimDesk {
     private static final String GENERATION = "approval-v2:";
     private static final String EXCLUDED = "# 已核对误报行=";
     private static final int MAX_FORM = 4 * 1024 * 1024;
+    private static final int MAX_LOCATIONS = 4096;
+    private static final Pattern PROOF_LINE = Pattern.compile("正文第 ([1-9][0-9]{0,6}) 行");
     private static final String CANDIDATES = "claim-candidates";
     private static final String CANDIDATES_CHANGED = "论文库、稿件或待审候选已变化，请重新打开核对。";
     private static final String CHANGED = "工作稿与本版存档不符，请先核对英文正文并重新打开最新稿件。";
@@ -315,7 +318,7 @@ public final class ClaimDesk {
                 "仅供定位，请复核原文、前提和证据，重交完整清单和证明。");
     }
 
-    /** Skip the saved prefix while retaining the original one-based candidate numbers. */
+    /** Prioritize unfinished rows. Use spare space for recent saved rows' manuscript coordinates. */
     public static String pendingLocations(Notebook notebook, String id, int edition, Path profile, int offset)
             throws IOException {
         if (offset < 0) throw new IllegalArgumentException("已保存的候选数量不能为负数。");
@@ -326,34 +329,19 @@ public final class ClaimDesk {
     private static String locations(Optional<PendingRows> pending, Path profile, int offset, String guidance)
             throws IOException {
         if (pending.isEmpty()) return "";
-        var page = pending.get().page;
-        var rows = pending.get().rows;
-        var body = pending.get().body;
+        var data = pending.get();
+        var page = data.page;
+        var rows = data.rows;
         var out = new StringBuilder("本版待审候选共 ").append(rows.size())
                 .append(offset == 0 ? " 项，未核定，无证明草案。" : " 项，未核定，无完整证明草案。")
                 .append("按清单顺序列出正文行，方括号内为从 1 起的原文字符范围，箭头指向建议的证明起始行。")
                 .append(guidance).append('\n');
-        var proofLine = java.util.regex.Pattern.compile("正文第 ([1-9][0-9]{0,6}) 行");
         int index = offset;
         while (index < rows.size() && out.length() <= 3800) {
-            var row = rows.get(index++);
-            String line = body.get(row.line() - 1);
-            int start = line.indexOf(row.statement());
-            out.append(index).append(" L").append(row.line());
-            if (line.indexOf(row.statement(), start + 1) < 0) {
-                int first = line.codePointCount(0, start);
-                out.append('[').append(first + 1).append('-')
-                        .append(first + row.statement().codePointCount(0, row.statement().length())).append(']');
-            }
-            var proof = proofLine.matcher(row.evidence());
-            if (proof.matches()) {
-                int number = Integer.parseInt(proof.group(1));
-                if (number <= body.size() && !body.get(number - 1).isBlank()) out.append("→L").append(number);
-            }
-            out.append('\n');
+            appendLocation(out, data, index++);
         }
         if (index < rows.size()) out.append("还有 ").append(rows.size() - index).append(" 项未列出。\n");
-        var other = ClaimDeskFindings.read(profile, page.key, page.lines).unlistedLines(rows, body);
+        var other = ClaimDeskFindings.read(profile, page.key, page.lines).unlistedLines(rows, data.body);
         if (!other.isEmpty()) {
             out.append("此前候选中另有 ").append(other.size()).append(" 项未按原文列入本清单，可能是改写或误报，请核对。");
             for (int line : other) {
@@ -365,7 +353,34 @@ public final class ClaimDesk {
             }
             out.append('\n');
         }
+        for (int number = offset; number > 0 && number <= rows.size(); number--) {
+            int before = out.length();
+            if (number == offset) out.append("已暂存前项（未核定、未验证），# 后为清单序号。引用前请复核原文。\n");
+            appendLocation(out.append('#'), data, number - 1);
+            if (out.length() > MAX_LOCATIONS) {
+                out.setLength(before);
+                break;
+            }
+        }
         return out.toString();
+    }
+
+    private static void appendLocation(StringBuilder out, PendingRows data, int index) {
+        var row = data.rows.get(index);
+        String line = data.body.get(row.line() - 1);
+        int start = line.indexOf(row.statement());
+        out.append(index + 1).append(" L").append(row.line());
+        if (line.indexOf(row.statement(), start + 1) < 0) {
+            int first = line.codePointCount(0, start);
+            out.append('[').append(first + 1).append('-')
+                    .append(first + row.statement().codePointCount(0, row.statement().length())).append(']');
+        }
+        var proof = PROOF_LINE.matcher(row.evidence());
+        if (proof.matches()) {
+            int number = Integer.parseInt(proof.group(1));
+            if (number <= data.body.size() && !data.body.get(number - 1).isBlank()) out.append("→L").append(number);
+        }
+        out.append('\n');
     }
 
     /** Candidates are suggested only when no annotations exist for this edition. */

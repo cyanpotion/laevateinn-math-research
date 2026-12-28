@@ -47,17 +47,36 @@ final class ClaimDeskPendingTest {
         assertFalse(locations.contains("Proof of Theorem 2"));
     }
 
-    @Test void continuationSkipsSavedRowsWithoutRequestingTheCompleteListEvenAtZero() throws IOException {
+    @Test void continuationListsUnfinishedRowsBeforeSavedCoordinatesWithoutRequestingTheCompleteList() throws IOException {
         assertTrue(ClaimDesk.pendingLocations(book, id, 1, profile).contains("重交完整清单和证明"));
         var first = ClaimDesk.pendingLocations(book, id, 1, profile, 0);
         assertFalse(first.contains("重交完整清单"));
+        assertFalse(first.contains("已暂存前项"));
         assertTrue(first.contains("\n1 L1[10-24]→L3\n2 L2[12-26]\n"));
         var next = ClaimDesk.pendingLocations(book, id, 1, profile, 1);
         assertTrue(next.startsWith("本版待审候选共 2 项，未核定"));
         assertFalse(next.contains("重交完整清单"));
-        assertEquals(List.of("2 L2[12-26]"), next.lines().skip(1).toList());
-        assertFalse(next.contains("Proof of Theorem 2"));
+        assertEquals(List.of("2 L2[12-26]", "已暂存前项（未核定、未验证），# 后为清单序号。引用前请复核原文。",
+                "#1 L1[10-24]→L3"), next.lines().skip(1).toList());
+        assertFalse(next.contains(ROWS.getLast().premises()));
+        for (var row : ROWS) {
+            assertFalse(next.contains(row.id()) || next.contains(row.target()) || next.contains(row.statement())
+                    || next.contains(row.evidence()));
+        }
         assertThrows(IllegalArgumentException.class, () -> ClaimDesk.pendingLocations(book, id, 1, profile, -1));
+    }
+
+    @Test void savedRowsUseTheSameCharacterAndEvidenceRulesAsPendingRows() throws IOException {
+        book.saveDraft(id, "Identities", "𝑛 First. Second. Second.\n\nProof.\nLast.");
+        var rows = List.of(
+                new ClaimDesk.Row("A1", List.of(1), "First.", "Private", "正文第 3 行", "Private.first"),
+                new ClaimDesk.Row("A2", List.of(1), "Second.", "Private", "正文第 2 行", "Private.second"),
+                new ClaimDesk.Row("A3", List.of(4), "Last.", "Private", "Private proof", "Private.last"));
+        ClaimDesk.propose(book, id, 2, profile, rows);
+        String page = ClaimDesk.pendingLocations(new Notebook(home, profile), id, 2, profile, 2);
+        assertTrue(page.contains("\n3 L4[1-5]\n"));
+        assertTrue(page.endsWith("\n#2 L1\n#1 L1[3-8]→L3\n"));
+        assertFalse(page.contains("First") || page.contains("Second") || page.contains("Private"));
     }
 
     @Test void pagesResumeAtTheNextOriginalNumberAndKeepUnlistedFindingsSeparate() throws IOException {
@@ -70,8 +89,16 @@ final class ClaimDeskPendingTest {
             assertTrue(page.startsWith("本版待审候选共 700 项，未核定"));
             assertTrue(page.length() <= 4096);
             assertTrue(page.contains("此前候选中另有 1 项"));
-            assertTrue(page.endsWith(" L2\n"));
+            assertTrue(page.contains(" L2\n"));
             assertFalse(page.contains("Private") || page.contains("Example"));
+            var saved = page.lines().filter(line -> line.startsWith("#")).toList();
+            if (offset == 0) assertTrue(saved.isEmpty());
+            else {
+                assertFalse(saved.isEmpty());
+                assertTrue(page.indexOf(" L2\n") < page.indexOf("已暂存前项"));
+                for (int i = 0; i < saved.size(); i++) assertEquals("#" + (offset - i) + " L1[10-24]→L3", saved.get(i));
+                assertTrue(saved.size() <= offset);
+            }
             var locations = page.lines().filter(line -> Character.isDigit(line.charAt(0))).toList();
             assertFalse(locations.isEmpty());
             for (String location : locations) assertEquals(++offset + " L1[10-24]→L3", location);
@@ -80,6 +107,13 @@ final class ClaimDeskPendingTest {
             else assertFalse(page.contains("项未列出"));
         }
         assertEquals(rows.size(), offset);
+
+        ClaimDesk.propose(book, id, 1, profile, rows.subList(0, 400));
+        String full = ClaimDesk.pendingLocations(book, id, 1, profile, 1);
+        assertTrue(full.length() <= 4096 && full.contains("\n2 L1[10-24]→L3\n"));
+        assertTrue(full.contains("还有 ") && full.contains("此前候选中另有 301 项"));
+        assertTrue(full.endsWith("…其余行号已略。\n"));
+        assertFalse(full.contains("已暂存前项") || full.contains("#"));
     }
 
     @Test void revisionDoesNotInheritCandidatesEvenWhenBothExcerptsStillMatch() throws IOException {
