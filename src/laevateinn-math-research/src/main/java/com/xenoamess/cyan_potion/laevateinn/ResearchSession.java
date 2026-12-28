@@ -137,6 +137,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private Thread worker;
     private final ConcurrentLinkedQueue<Runnable> updates = new ConcurrentLinkedQueue<>();
     private volatile int task;
+    private int proofSaveTask;
     private volatile ResearchAgent running;
     private boolean canSteer, steering;
     final CodexRuntime codex;
@@ -892,7 +893,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     public boolean formOpen() { return form.showing() || zenodoCredentials.showing(); }
 
     private boolean modal() {
-        return executionOpen || drawVisible() || approval.showing() || handoff.showing() || picker.showing() || formOpen();
+        return executionOpen || drawVisible() || approval.showing() || handoff.showing() || picker.showing()
+                || formOpen() || savingCorrection();
     }
 
     public boolean textOpen() {
@@ -1124,7 +1126,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (local) picker.key(key);
             return;
         }
-        if (formOpen()) return;
+        if (formOpen() || savingCorrection()) return;
         if (approval.showing()) {
             if (!local) throw new IllegalStateException();
             switch (key) {
@@ -1302,6 +1304,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void press(String id, boolean local) throws IOException {
         var control = canvas.find(id);
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
+        if (savingCorrection() && !id.equals("cancel") && !id.equals("exit_game")) return;
         if (executionOpen || id.equals("execution_settings")) {
             if (!local || screen != Screen.SETTINGS || worker != null || drawing() || !StudioExecutionPage.handle(this, id)) {
                 throw new IllegalStateException();
@@ -1850,6 +1853,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (id.startsWith("rule_")) {
             if (!nativeMode) throw new IllegalStateException();
             StudioRuleLibrary.handle(this, home, id);
+            return;
+        }
+        if (id.equals(StudioProofCorrection.BUTTON)) {
+            StudioProofCorrection.open(this, home);
             return;
         }
         if (id.startsWith("edit_")) {
@@ -2804,6 +2811,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     @FunctionalInterface interface Job { Runnable execute() throws IOException, InterruptedException; }
+
+    // Keep the originating form's page until the save can either finish or return the player's text.
+    void saveCorrection(Job job) {
+        async("正在保存本机暂存证明…", job);
+        proofSaveTask = task;
+    }
+
+    private boolean savingCorrection() {
+        return worker != null && proofSaveTask == task;
+    }
 
     void async(String status, Job job) {
         if (worker != null) throw new IllegalStateException();
