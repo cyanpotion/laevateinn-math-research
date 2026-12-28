@@ -56,7 +56,8 @@ class ChatTurnsTest {
             }
         });
         server.start();
-        client = new ResponsesClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/"));
+        client = new ResponsesClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/"),
+                null, SmallBuffer.BUDGET);
     }
 
     @AfterEach void close() {
@@ -176,7 +177,7 @@ class ChatTurnsTest {
     }
 
     @Test void pairsAndTheirEscapedUtf8ShareTheExistingBudgetWithInstructionsAndCurrentInput() {
-        var large = new Turn("private", "草".repeat(ResponseBounds.TEXT_CHARS - 1));
+        var large = new Turn("private", "草".repeat(SmallBuffer.TEXT_CHARS - 1));
         for (var history : List.of(Collections.nCopies(3, large), Collections.nCopies(9, large),
                 Collections.nCopies(200_000, new Turn("q", "a")))) {
             var error = assertThrows(Failure.class, () -> ask(history, "current", false));

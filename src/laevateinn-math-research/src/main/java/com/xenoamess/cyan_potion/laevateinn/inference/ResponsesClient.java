@@ -39,6 +39,7 @@ public final class ResponsesClient implements AutoCloseable {
     private static final Comparator<String> NUMERIC_ORDER = Comparator.comparingInt(String::length)
             .thenComparing(Comparator.naturalOrder());
     private final ResponseTransport transport;
+    private final ResponseBounds.Capacity capacity;
 
     /** Connects exclusively to the public API. */
     public ResponsesClient() {
@@ -55,7 +56,12 @@ public final class ResponsesClient implements AutoCloseable {
     }
 
     ResponsesClient(URI base, ProxySelector proxy) {
+        this(base, proxy, ResponseBounds.Capacity.HEAP);
+    }
+
+    ResponsesClient(URI base, ProxySelector proxy, ResponseBounds.Capacity capacity) {
         transport = new ResponseTransport(base, proxy);
+        this.capacity = capacity;
     }
 
     /** A visible model. Unknown effort choices are empty and unknown token limits are zero. */
@@ -414,7 +420,7 @@ public final class ResponsesClient implements AutoCloseable {
         }
         Map<String, String> approved = Map.copyOf(documents);
         var stream = new ResponseTransport.Stream(delta, progress, grant != null && grant.proofInventory(),
-                opened != null);
+                opened != null, capacity);
         ObjectNode request = ResponseTransport.JSON.createObjectNode()
                 .put("model", slug).put("stream", true).put("store", false).put("instructions", instructions);
         request.putObject("reasoning").put("effort", effort);
@@ -495,7 +501,7 @@ public final class ResponsesClient implements AutoCloseable {
                     case "function_call" -> {
                         if (grant != null) {
                             if (toolCall != null) throw new Failure(Kind.TOOL, "parallel_calls");
-                            toolCall = validateTool(item, grant, calls, stream.reader);
+                            toolCall = validateTool(item, grant, calls, ResponseTransport.EVENTS);
                             continue;
                         }
                         Read read = validateRead(item, approved.keySet(), calls);

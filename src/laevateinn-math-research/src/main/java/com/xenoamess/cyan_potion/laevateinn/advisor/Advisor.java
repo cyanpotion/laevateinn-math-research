@@ -1626,6 +1626,13 @@ public final class Advisor implements AutoCloseable {
     }
 
     private static String diagnostic(Failure failure) {
+        if ("local".equals(failure.shape()) && "input_too_long".equals(failure.code())) {
+            return "本机发送缓冲区不足，未发送这份请求。";
+        }
+        if (("local".equals(failure.shape()) || "stream".equals(failure.shape()))
+                && "output_too_long".equals(failure.code())) {
+            return "本机接收缓冲区不足，未采用这份回复。";
+        }
         if (failure.shape().equals("local") && failure.code().equals("proxy_unavailable")) {
             return "未能选择网络路线，请在研究设置中测试网络代理。";
         }

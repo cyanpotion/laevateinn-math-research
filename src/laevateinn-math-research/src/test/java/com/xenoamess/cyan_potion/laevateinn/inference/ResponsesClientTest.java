@@ -77,7 +77,8 @@ class ResponsesClientTest {
             }
         });
         server.start();
-        client = new ResponsesClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/"));
+        client = new ResponsesClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/"),
+                null, SmallBuffer.BUDGET);
     }
 
     @AfterEach
@@ -774,9 +775,36 @@ class ResponsesClientTest {
         assertEquals(1, requests.size());
     }
 
+    @Test void aLocalWireBudgetFailureDoesNotRestartGeneration() {
+        client.close();
+        client = new ResponsesClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/"),
+                null, new ResponseBounds.Capacity(4096, 4096, 4096, 128));
+        replies.add(new Reply(200, ": keep-alive\n\n".repeat(30) + completed(MESSAGE)));
+        var failure = assertThrows(Failure.class, () -> ask(1));
+        assertEquals(Kind.INCOMPLETE, failure.kind());
+        assertEquals("output_too_long", failure.code());
+        assertEquals("local", failure.shape());
+        assertEquals(1, requests.size());
+    }
+
+    @Test void productionBuffersUseResearchHeapAllowanceForOrdinaryMessages() throws Exception {
+        var limits = ResponseBounds.Capacity.HEAP;
+        int allowance = com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools.REPLY_BUFFER;
+        assertEquals(allowance, limits.requestBytes());
+        assertEquals(allowance, limits.textChars());
+        assertEquals(allowance, limits.eventChars());
+        assertEquals(Runtime.getRuntime().maxMemory() / 4, limits.responseBytes());
+        client.close();
+        client = new ResponsesClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/"));
+        String large = "x".repeat(Math.min(SmallBuffer.TEXT_CHARS + 1, allowance / 2));
+        replies.add(new Reply(200, completed(MESSAGE.replace("已完成", large))));
+        assertTrue(large.equals(ask(1).text()));
+        assertEquals(1, requests.size());
+    }
+
     @Test
     void requestByteBudgetCountsEscapingAndStopsBeforeSending() {
-        String question = "private-body" + "\n".repeat(ResponseBounds.REQUEST_BYTES / 2);
+        String question = "private-body" + "\n".repeat(SmallBuffer.REQUEST_BYTES / 2);
         Failure failure = assertThrows(Failure.class, () -> client.respond(
                 TOKEN, "chosen", "low", "rules", question, false, Map.of(), 1, preview::add));
         assertEquals(Kind.INCOMPLETE, failure.kind());
@@ -789,7 +817,7 @@ class ResponsesClientTest {
     void continuationsIncludeDocumentBytesWithoutSendingTruncatedInput() {
         replies.add(new Reply(200, completed(CALL)));
         var failure = assertThrows(Failure.class, () -> client.respond(TOKEN, "chosen", "low", "rules", "question",
-                false, Map.of("lemma", "草".repeat(ResponseBounds.REQUEST_BYTES / 3)), 2, preview::add, reads::add));
+                false, Map.of("lemma", "草".repeat(SmallBuffer.REQUEST_BYTES / 3)), 2, preview::add, reads::add));
         assertEquals("input_too_long", failure.code());
         assertEquals(1, requests.size());
         assertEquals(List.of("lemma"), reads);
@@ -797,7 +825,7 @@ class ResponsesClientTest {
 
     @Test
     void longManuscriptsAreIntactAtTheBoundaryAndOverlongPartsAreRejected() throws Exception {
-        String longDraft = "A".repeat(ResponseBounds.TEXT_CHARS);
+        String longDraft = "A".repeat(SmallBuffer.TEXT_CHARS);
         replies.add(new Reply(200, completed(MESSAGE.replace("已完成", longDraft))));
         assertEquals(longDraft, ask(1).text());
         replies.add(new Reply(200, completed(MESSAGE.replace("已完成", longDraft) + "," + MESSAGE)));
@@ -809,7 +837,7 @@ class ResponsesClientTest {
 
     @Test
     void previewBudgetSurvivesToolContinuationsAndResetsForANewTurn() throws Exception {
-        replies.add(new Reply(200, DELTA.replace("预览", "p".repeat(ResponseBounds.TEXT_CHARS)) + completed(CALL)));
+        replies.add(new Reply(200, DELTA.replace("预览", "p".repeat(SmallBuffer.TEXT_CHARS)) + completed(CALL)));
         replies.add(new Reply(200, DELTA + completed(MESSAGE)));
         assertEquals("output_too_long", assertThrows(Failure.class, () -> ask(2)).code());
         assertEquals(1, preview.size());
@@ -820,7 +848,7 @@ class ResponsesClientTest {
 
     @Test
     void splitEventsAndUnterminatedLinesAreBoundedEvenWithoutACompletion() {
-        String piece = " ".repeat(ResponseBounds.EVENT_CHARS / 2);
+        String piece = " ".repeat(SmallBuffer.EVENT_CHARS / 2);
         for (String event : List.of("data:" + piece + "\ndata:" + piece + "\n\n", ":" + piece + piece)) {
             replies.add(new Reply(200, event));
             assertEquals("output_too_long", assertThrows(Failure.class, () -> ask(1)).code());

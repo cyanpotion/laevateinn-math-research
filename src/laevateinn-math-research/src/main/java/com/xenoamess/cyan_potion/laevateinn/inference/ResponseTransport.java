@@ -51,7 +51,7 @@ final class ResponseTransport implements AutoCloseable {
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private static final ObjectReader STANDARD = JSON.reader(), RESEARCH = ResearchTools.stageReader(JSON);
+    static final ObjectReader EVENTS = ResearchTools.stageReader(JSON);
     private final ProxySelector proxy;
     private final HttpClient shared;
     private final Set<HttpClient> active = ConcurrentHashMap.newKeySet();
@@ -187,7 +187,7 @@ final class ResponseTransport implements AutoCloseable {
                 }
                 checkActive();
                 stream.bounds.resetPreview();
-                stream.available = ResponseBounds.TEXT_CHARS;
+                stream.available = stream.bounds.textChars;
             }
         }
     }
@@ -257,10 +257,12 @@ final class ResponseTransport implements AutoCloseable {
         private boolean waiting = true;
         private boolean awaitingEof;
         private volatile boolean bytesSeen;
+        private long remainingBytes;
         private volatile String stallShape;
 
-        IdleBody(InputStream input, long start, Duration streamIdle) {
+        IdleBody(InputStream input, long start, Duration streamIdle, long remainingBytes) {
             super(input);
+            this.remainingBytes = remainingBytes;
             interval = streamIdle.toNanos();
             deadline = start + interval;
         }
@@ -299,22 +301,30 @@ final class ResponseTransport implements AutoCloseable {
 
         @Override public int read(byte[] bytes, int offset, int count) throws IOException {
             int n = super.read(bytes, offset, count);
-            if (n > 0) bytesSeen = true;
+            if (n > 0) receivedBytes(n);
             return n;
         }
 
         @Override public int read() throws IOException {
             int b = super.read();
-            if (b >= 0) bytesSeen = true;
+            if (b >= 0) receivedBytes(1);
             return b;
+        }
+
+        // A local buffer failure must not be classified as a broken connection and incur more requests.
+        private void receivedBytes(int count) throws Failure {
+            bytesSeen = true;
+            remainingBytes -= count;
+            if (remainingBytes < 0) throw new Failure(Kind.INCOMPLETE, "output_too_long");
         }
     }
 
     private JsonNode exchange(HttpClient client, HttpRequest request, Stream stream,
                               Consumer<UsageWindows> windows, Decoder decoder)
             throws IOException, InterruptedException {
-        long responseBytes = stream == null ? 64L << 20 : stream.bounds.responseBytes();
-        var handler = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofInputStream(), responseBytes);
+        long responseBytes = stream == null ? ResponseBounds.Capacity.HEAP.responseBytes() : stream.bounds.responseBytes;
+        var handler = HttpResponse.BodyHandlers.ofInputStream();
+        if (stream == null) handler = HttpResponse.BodyHandlers.limiting(handler, responseBytes);
         if (stream != null) {
             stream.sending();
             checkActive();
@@ -337,7 +347,7 @@ final class ResponseTransport implements AutoCloseable {
             default -> false;
         };
         IdleBody watched = stream != null
-                ? new IdleBody(response.body(), start, streamIdle) : null;
+                ? new IdleBody(response.body(), start, streamIdle, responseBytes) : null;
         Thread timer = null;
         if (watched != null) timer = Thread.startVirtualThread(watched::watch);
         else if ("GET".equals(request.method())) {
@@ -476,7 +486,6 @@ final class ResponseTransport implements AutoCloseable {
         }
 
         final ResponseBounds bounds;
-        final ObjectReader reader;
         private final boolean draw;
         private ResponseContinuation continuation;
         private boolean accepted;
@@ -490,21 +499,22 @@ final class ResponseTransport implements AutoCloseable {
         private final Set<String> withheldIds = new HashSet<>();
         private Preview displayed;
         private int outputIndex;
-        private int available = ResponseBounds.TEXT_CHARS;
+        private int available;
         private Phase search;
         private StreamEnd end;
 
         Stream(Consumer<String> delta, Consumer<Progress> progress) {
-            this(delta, progress, false, false);
+            this(delta, progress, false, false, ResponseBounds.Capacity.HEAP);
         }
 
-        Stream(Consumer<String> delta, Consumer<Progress> progress, boolean proofInventory, boolean draw) {
+        Stream(Consumer<String> delta, Consumer<Progress> progress, boolean proofInventory, boolean draw,
+               ResponseBounds.Capacity capacity) {
             this.draw = draw;
             this.progress = progress;
             listener = delta instanceof ResponseActivity observer ? observer : null;
             boolean research = proofInventory || listener != null && listener.stageReply();
-            bounds = new ResponseBounds(listener == null ? delta : ignored -> { }, research);
-            reader = research ? RESEARCH : STANDARD;
+            bounds = new ResponseBounds(listener == null ? delta : ignored -> { }, research, capacity);
+            available = bounds.textChars;
         }
 
         private UUID newRequest() throws IOException, InterruptedException {
@@ -682,7 +692,7 @@ final class ResponseTransport implements AutoCloseable {
                     stream.end = completed == null ? StreamEnd.DONE_ONLY : StreamEnd.COMPLETED_DONE;
                     continue;
                 }
-                JsonNode event = stream.reader.readTree(payload);
+                JsonNode event = EVENTS.readTree(payload);
                 // "message" is SSE's default envelope. It neither supplies a JSON
                 // event type nor conflicts with the specific type inside the envelope.
                 if ("message".equals(declared)) declared = "";

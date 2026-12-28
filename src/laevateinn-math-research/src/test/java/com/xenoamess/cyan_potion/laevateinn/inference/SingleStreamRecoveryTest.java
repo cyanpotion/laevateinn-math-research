@@ -98,7 +98,8 @@ class SingleStreamRecoveryTest {
             }
         });
         server.start();
-        return new ResponsesClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/"));
+        return new ResponsesClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/"),
+                null, SmallBuffer.BUDGET);
     }
 
     @AfterEach void close() {
@@ -225,7 +226,7 @@ class SingleStreamRecoveryTest {
     }
 
     @Test void oversizedSupplementarySnapshotCannotRejectAValidTerminalAnswer() throws Exception {
-        String oversized = PART_DONE.replace("one card", "A".repeat(ResponseBounds.TEXT_CHARS + 1));
+        String oversized = PART_DONE.replace("one card", "A".repeat(SmallBuffer.TEXT_CHARS + 1));
         assertEquals("one card", draw(START + SEARCH_EVENTS + oversized + terminal(SEARCH + "," + MESSAGE)).text());
         assertEquals(List.of("one card"), previews);
     }

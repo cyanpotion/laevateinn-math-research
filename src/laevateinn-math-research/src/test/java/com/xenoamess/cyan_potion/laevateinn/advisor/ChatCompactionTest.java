@@ -246,8 +246,8 @@ final class ChatCompactionTest {
             }
         });
         server.start();
-        try (var client = LoopbackResponses.open(server.getAddress().getPort())) {
-            String prompt = status == 0 ? "x".repeat(8 << 20) : "prompt";
+        try (var client = LoopbackResponses.constrained(server.getAddress().getPort())) {
+            String prompt = status == 0 ? "x".repeat(1024) : "prompt";
             var failure = assertThrows(Failure.class, () -> client.respondOnce("local", "model", "high",
                     "rules", List.of(), prompt, false, ignored -> { }, null));
             assertEquals(status, failure.status());

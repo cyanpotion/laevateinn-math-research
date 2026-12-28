@@ -355,34 +355,39 @@ class ResponsesResearchToolsTest {
     }
 
     @Test void oversizedToolOutputNeverReservesOrSendsAContinuation() throws Exception {
-        tools = grant((name, arguments) -> "x".repeat(ResponseBounds.REQUEST_BYTES));
+        client.close();
+        client = new ResponsesClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/"),
+                HttpClient.Builder.NO_PROXY, SmallBuffer.BUDGET);
+        tools = grant((name, arguments) -> "x".repeat(SmallBuffer.REQUEST_BYTES));
         replies.add(completed("resp_one", CALL));
         assertEquals("input_too_long", assertThrows(Failure.class, () -> ask(2)).code());
         assertFalse(actions.contains("reserve"));
         assertEquals(1, requests.size());
     }
 
-    @Test void aProofGrantCarriesAllRowsPastThePreviewAndEventLimits() throws Exception {
+    @Test void regularAndProofGrantsCarryTheSameLargeEventAndPreview() throws Exception {
         String item = "{\"line\":1,\"statement\":\"" + "a".repeat(425) + "\"}";
         String claims = "{\"claims\":[" + (item + ",").repeat(10_000) + "{\"line\":10001}]}";
-        assertTrue(claims.length() > ResponseBounds.EVENT_CHARS);
+        assertTrue(claims.length() > SmallBuffer.EVENT_CHARS);
         String encoded = JSON.writeValueAsString(claims);
         String large = "data: {\"type\":\"response.output_text.delta\",\"delta\":" + encoded + "}\n\n"
                 + completed("resp_full", ANSWER.replace("\"done\"", encoded));
         replies.add(large);
-        assertEquals("output_too_long", assertThrows(Failure.class, () -> ask(1)).code());
+        assertTrue(claims.equals(ask(1).text()));
+        assertTrue(claims.equals(previews.getFirst()));
 
         tools = new ResearchTools(tools.definitions(), (_, _) -> fail("unexpected call"), true);
         replies.add(large);
         var result = ask(1);
         assertEquals(claims.length(), result.text().length());
         assertTrue(claims.equals(result.text()));
-        assertTrue(previews.isEmpty());
+        assertEquals(2, previews.size());
+        assertTrue(claims.equals(previews.getLast()));
         assertEquals(2, requests.size());
     }
 
     @Test void proofContinuationsCarryTheWholeToolHistoryBeforeReservingTheNextPost() throws Exception {
-        tools = new ResearchTools(tools.definitions(), (_, _) -> "x".repeat(ResponseBounds.REQUEST_BYTES), true);
+        tools = new ResearchTools(tools.definitions(), (_, _) -> "x".repeat(SmallBuffer.REQUEST_BYTES), true);
         replies.add(completed("resp_call", REASON, CALL));
         replies.add(completed("resp_final", ANSWER));
         assertEquals("done", ask(2).text());
@@ -390,7 +395,7 @@ class ResponsesResearchToolsTest {
         requests.remove();
         var output = requests.remove().body().path("input").get(3);
         assertEquals("call_1", output.path("call_id").textValue());
-        assertEquals(ResponseBounds.REQUEST_BYTES, output.path("output").textValue().length());
+        assertEquals(SmallBuffer.REQUEST_BYTES, output.path("output").textValue().length());
     }
 
     @Test void theProofReaderStillRejectsDuplicateKeysAndTrailingJson() {

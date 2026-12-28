@@ -17,26 +17,30 @@ import java.util.function.Consumer;
 
 /** Local memory ceilings. These are not model context limits or subscription quotas. */
 final class ResponseBounds {
-    static final int REQUEST_BYTES = 8 << 20;
-    static final int EVENT_CHARS = 4 << 20;
-    static final int TEXT_CHARS = 1 << 20;
-    final int requestBytes, eventChars, textChars;
-    final boolean stageReply;
-    private final Consumer<String> preview;
-    private int available = TEXT_CHARS;
-
-    ResponseBounds(Consumer<String> preview, boolean stageReply) {
-        this.preview = preview;
-        this.stageReply = stageReply;
-        requestBytes = stageReply ? ResearchTools.REPLY_BUFFER : REQUEST_BYTES;
-        eventChars = stageReply ? ResearchTools.REPLY_BUFFER : EVENT_CHARS;
-        textChars = stageReply ? ResearchTools.REPLY_BUFFER : TEXT_CHARS;
+    // Match the working memory already reserved for research envelopes. A direct chat,
+    // draw or document question can contain the same manuscript and tool results.
+    record Capacity(int requestBytes, int eventChars, int textChars, long responseBytes) {
+        static final Capacity HEAP = new Capacity(ResearchTools.REPLY_BUFFER, ResearchTools.REPLY_BUFFER,
+                ResearchTools.REPLY_BUFFER, Runtime.getRuntime().maxMemory() / 4);
     }
 
-    void resetPreview() { available = TEXT_CHARS; }
+    final int requestBytes, eventChars, textChars;
+    final long responseBytes;
+    private final boolean stageReply;
+    private final Consumer<String> preview;
+    private int available;
 
-    // The wire stream includes repeated text in deltas, snapshots and the terminal frame.
-    long responseBytes() { return stageReply ? Runtime.getRuntime().maxMemory() / 4 : 64L << 20; }
+    ResponseBounds(Consumer<String> preview, boolean stageReply, Capacity capacity) {
+        this.preview = preview;
+        this.stageReply = stageReply;
+        requestBytes = capacity.requestBytes();
+        eventChars = capacity.eventChars();
+        textChars = capacity.textChars();
+        responseBytes = capacity.responseBytes();
+        resetPreview();
+    }
+
+    void resetPreview() { available = textChars; }
 
     // The desktop appends previews across all continuations of a turn. Never clip a single delta.
     void accept(String delta) throws Failure {
