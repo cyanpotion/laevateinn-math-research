@@ -130,11 +130,24 @@ class ProofStageInventoryOrderTest {
         assertFalse(material.execution().contains("PRIVATE_NOTE"));
         assertTrue(material.context().contains("Challenge.lean"));
         assertTrue(material.context().contains("Solution.lean"));
+        var peer = ProofStage.forPeerReview(c);
+        assertEquals(material, peer);
+        assertEquals(1, peer.edition());
+        assertEquals(2, peer.targets());
+        assertEquals(c.revision(), peer.revision());
+        assertEquals(Set.of("claims.json", "execution.json", "Solution.lean", "Challenge.lean"),
+                peer.documents().keySet());
+        assertEquals(mappings, peer.documents().get("claims.json"));
+        assertEquals(material.execution(), peer.documents().get("execution.json"));
+        assertTrue(peer.instructions().contains("research_tools.read_evidence"));
+        for (String text : peer.documents().values()) assertFalse(text.contains("PRIVATE_NOTE"));
 
         String changed = ClaimDesk.template(c.notebook(), c.id(), 1, GAME, c.profile())
                 .replace("# 全文核定=否", "# 全文核定=是").replace("C2｜2,3｜", "C2｜2｜");
         ClaimDesk.save(c.notebook(), c.id(), 1, GAME, c.profile(), changed);
         assertThrows(IOException.class, () -> ProofStage.materialForCheck(c));
+        assertNull(ProofStage.forPeerReview(c));
+        assertEquals(mappings, peer.documents().get("claims.json"));
     }
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
