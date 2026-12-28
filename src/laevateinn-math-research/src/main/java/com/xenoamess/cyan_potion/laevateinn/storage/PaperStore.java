@@ -51,9 +51,16 @@ public final class PaperStore {
     private static final String HISTORY = "research/legacy";
     static final String HISTORY_INDEX = HISTORY + "/history.json";
     private static final String WORKFLOW = "research/workflow/state.json";
-    private static final Pattern PROOF_EVIDENCE = Pattern.compile(
-            "research/(?:claims|proofs/(?:[0-9a-f]{64}|candidates/v[1-9][0-9]*))\\.json"
-                    + "|lean/(?:(?:Challenge|Solution)\\.lean|comparator\\.json)");
+    // Keep these as exact producer paths. Other evidence can include arbitrary attachments.
+    private static final Pattern DELIVERY = Pattern.compile(
+            "editions/v(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})/(?:main\\.(?:tex|pdf)|build\\.json)"
+                    + "|research/opening/attempt-[1-9][0-9]*-(?:partial|prior)\\.txt"
+                    + "|research/journal/(?:attempt-[1-9][0-9]*-draft\\.json|first-choice\\.json|search-sources\\.md)"
+                    + "|research/optimization/round-[1-9][0-9]*(?:\\.json|-sources\\.md)"
+                    + "|research/(?:claims|proofs/(?:[0-9a-f]{64}|candidates/v[1-9][0-9]*))\\.json"
+                    + "|lean/(?:(?:Challenge|Solution)\\.lean|comparator\\.json)"
+                    + "|research/reviews/auto-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.json"
+                    + "|references/audit-[0-9a-f]{64}\\.json");
     private static final List<String> BASELINE = List.of(".gitignore", METADATA, "manuscript", "editions", WORKFLOW, HISTORY);
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -642,6 +649,11 @@ public final class PaperStore {
         return Optional.of(path);
     }
 
+    /** Read the complete verified PDF of a numbered edition, subject to available memory. */
+    public byte[] readPdf(String id, int version) throws IOException {
+        return readPdf(id, version, Integer.MAX_VALUE - 8);
+    }
+
     /**
      * Read one numbered edition within the caller's byte budget. The returned bytes themselves are
      * verified against paper.json. Missing PDFs, the mutable working copy and changed files fail closed.
@@ -653,7 +665,7 @@ public final class PaperStore {
             throw new IOException("该版本未登记 PDF");
         }
         Path file = inside(root, edition.folder() + "/main.pdf");
-        return verified(readBounded(file, maxBytes), edition.pdfSha256);
+        return verified(RecoveryFiles.read(file, maxBytes), edition.pdfSha256);
     }
 
     /**
@@ -719,11 +731,15 @@ public final class PaperStore {
 
     private static String readVersion(Path root, Manifest manifest, int version, int maxBytes) throws IOException {
         Edition edition = registered(manifest, version);
-        return decode(verified(readBounded(edition.source(root), maxBytes), edition.sourceSha256));
+        return decode(verified(RecoveryFiles.read(edition.source(root), maxBytes), edition.sourceSha256));
     }
 
     private static String decode(byte[] bytes) throws IOException {
-        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException("本机内存不足，无法解码完整的论文文件。", unavailable);
+        }
     }
 
     private static byte[] verified(byte[] bytes, String expected) throws IOException {
@@ -907,11 +923,11 @@ public final class PaperStore {
         return readEvidence(open(id).directory, relativePath, maxBytes);
     }
 
-    // A register or a replay is one blob for the whole manuscript. Its length depends on all
-    // declarations and their dependencies, including when a pending save left the prior bytes
-    // at .local/evidence-prior. Use the original logical name for both sides of that check.
+    // A stage can deliver the complete manuscript or all findings in one blob. Use the
+    // original logical name even when a pending save put the old bytes at .local/evidence-prior.
     static int committedLimit(String relative) {
-        return PROOF_EVIDENCE.matcher(relative).matches() ? Integer.MAX_VALUE - 8 : 64 << 20;
+        return TEX.equals(relative) || PDF.equals(relative) || WORKFLOW.equals(relative)
+                || DELIVERY.matcher(relative).matches() ? Integer.MAX_VALUE - 8 : 64 << 20;
     }
 
     /** Check committed evidence using the storage budget for this kind of record. */
