@@ -145,7 +145,7 @@ final class StudioChannel implements ResearchPilot.Channel {
             if (firstStep <= 5) text.append("第 5 步独立审稿、");
             text.append("第 6 步引用核验及按需补审");
             text.append("\n不检索　").append(coordinator).append("　");
-            if (firstStep <= 4) text.append("第 4 步形式化、");
+            text.append(firstStep <= 4 ? "第 4 步形式化、" : "修稿后按需回到第 4 步形式化、");
             if (firstStep <= 5) text.append("第 5 步协调修稿、");
             text.append("第 7 步整理经验、验收后的独立复核与格式修正");
         }
@@ -158,14 +158,18 @@ final class StudioChannel implements ResearchPilot.Channel {
         text.append("\n协调研究可在临时副本读写文件、运行隔离 Shell，工具结果会发回模型。独立复核无本机工具。");
         if (firstStep <= 6)
             text.append("\n写稿和修稿时可编辑正文。本机会暂存草稿，供同一账号在本篇同版、同通道、同一步骤续写。");
-        if (firstStep <= 4) text.append("\n本机暂存 Lean 源码，允许同一账号在本篇同版、同通道的后续轮次读取和续写。");
+        if (models.choices().containsKey(4)) text.append("\n本机暂存 Lean 源码，允许同一账号在本篇同版、同通道的后续轮次读取和续写。");
         if (mode == StudioExecution.Mode.DIRECT)
             text.append("\n直连每次回传工具结果会另发请求，逐笔计入本机预算。\n").append(StudioBudget.DIRECT_RECONNECT);
         text.append(privateRules ? "\n研究规范　仅使用逐段核准的私人摘录" : "\n研究规范　内置公共规范");
-        for (int start = firstStep; start <= 7;) {
-            var choice = models.choice(start);
+        for (int start = 1; start <= 7;) {
+            var choice = models.choices().get(start);
+            if (choice == null) {
+                start++;
+                continue;
+            }
             int end = start;
-            while (end < 7 && choice.equals(models.choice(end + 1))) end++;
+            while (end < 7 && choice.equals(models.choices().get(end + 1))) end++;
             text.append('\n').append(steps(start, end)).append("　")
                     .append(choice.slug()).append(" · ").append(choice.effort());
             start = end + 1;

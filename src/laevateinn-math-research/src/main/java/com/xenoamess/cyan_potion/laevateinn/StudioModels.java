@@ -9,7 +9,6 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -87,7 +86,8 @@ final class StudioModels {
                 : edit.local();
         var nextGlobal = account ? next : edit.global();
         var nextLocal = account ? local : next;
-        for (int step = grant.firstStep(); step < STEPS.size(); step++) {
+        for (int step = 0; step < STEPS.size(); step++) {
+            if (!covers(grant.firstStep(), step)) continue;
             Choice before = local.getOrDefault(step, edit.global().get(step));
             Choice after = nextLocal.getOrDefault(step, nextGlobal.getOrDefault(step, nextDefault));
             if (!Objects.equals(before, after)
@@ -125,13 +125,20 @@ final class StudioModels {
         }
     }
 
-    /** A draw pins only step 0. A paper pins the remaining steps, regardless of which desk is visible. */
-    record Snapshot(Paper key, Account login, long grantRevision, int firstStep, List<Choice> choices) {
-        Snapshot { choices = List.copyOf(choices); }
+    // ResearchRun.routeRevision revisits proofs after edits in review or reference checking.
+    // It returns directly to the editing step, so step 6 never needs a step 5 model.
+    private static boolean covers(int firstStep, int step) {
+        if (firstStep == 0) return step == 0;
+        return step >= firstStep || step == 4 && (firstStep == 5 || firstStep == 6);
+    }
+
+    record Snapshot(Paper key, Account login, long grantRevision, int firstStep, Map<Integer, Choice> choices) {
+        Snapshot { choices = Map.copyOf(choices); }
 
         Choice choice(int step) {
-            if (step < firstStep || step - firstStep >= choices.size()) throw new IllegalArgumentException();
-            return choices.get(step - firstStep);
+            Choice choice = choices.get(step);
+            if (choice == null) throw new IllegalArgumentException();
+            return choice;
         }
 
         boolean valid(ResearchSession s) {
@@ -152,10 +159,9 @@ final class StudioModels {
             // A concurrent Codex usage stop can be acknowledged before the next model check.
             long revision = s.advisor.selectedGrantRevision();
             var settings = settings(s, paperId);
-            var choices = new ArrayList<Choice>();
-            int end = firstStep == 0 ? 1 : STEPS.size();
-            for (int step = firstStep; step < end; step++) {
-                choices.add(s.advisor.resolveChoice(settings.override(step)));
+            var choices = new HashMap<Integer, Choice>();
+            for (int step = 0; step < STEPS.size(); step++) {
+                if (covers(firstStep, step)) choices.put(step, s.advisor.resolveChoice(settings.override(step)));
             }
             if (revision != s.advisor.selectedGrantRevision()) throw new IOException(CHANGED);
             return new Snapshot(settings.key(), settings.login(), revision, firstStep, choices);

@@ -154,7 +154,8 @@ final class StudioReviewBudgetTest {
         for (int step = 1; step <= 7; step++) {
             var approved = preview.forResearch(step);
             assertTrue(approved.matches(preview));
-            assertEquals(step <= 4, approved.paperLine().contains("第 4 步"));
+            assertEquals(step <= 6, approved.paperLine().contains("第 4 步"));
+            assertEquals(step == 5 || step == 6, approved.paperLine().contains("修稿后按需回到"));
             assertEquals(step <= 6, approved.paperLine().contains("第 6 步先盲核再对照"));
             assertEquals(step <= 6, approved.paperLine().contains("独立只读模型复核"));
             assertTrue(approved.paperLine().contains("最多再修正 10 次"));

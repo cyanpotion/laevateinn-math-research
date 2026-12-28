@@ -60,8 +60,8 @@ class StudioRouteDescriptionTest {
         String text = preview(5, null);
         assertFalse(text.contains("Codex"), text);
         assertTrue(text.contains("公开检索　Responses　第 5 步独立审稿、第 6 步引用核验及按需补审"), text);
-        assertTrue(text.contains("不检索　Responses　第 5 步协调修稿、第 7 步整理经验"), text);
-        assertFalse(text.contains("第 4"), text);
+        assertTrue(text.contains("不检索　Responses　修稿后按需回到第 4 步形式化、第 5 步协调修稿、第 7 步整理经验"), text);
+        assertTrue(text.contains("第 4 至 7 步　fixture · high"), text);
         assertTrue(preview(7, null).startsWith("Responses 直连　第 7 步整理经验，不检索"));
     }
 
@@ -76,14 +76,16 @@ class StudioRouteDescriptionTest {
         for (var routes : List.of(new ResearchRoutes(List.of(codex)), new ResearchRoutes(List.of(codex, responses)))) {
             String text = preview(7, routes);
             assertTrue(text.startsWith(codex.label() + "　第 7 步整理经验，不检索"), text);
-            assertFalse(text.contains("Responses") || text.contains("无可用通道") || text.contains("第 6"), text);
+            assertFalse(text.contains("Responses") || text.contains("无可用通道") || text.contains("第 6") || text.contains("第 4"), text);
         }
     }
 
     @Test void unavailableSearchIsReportedOnlyForUnfinishedSearchSteps() throws IOException {
         String text = preview(6, new ResearchRoutes(List.of(codex)));
         assertTrue(text.contains("公开检索　无可用通道　第 6 步引用核验及按需补审"), text);
-        assertTrue(text.contains("不检索　" + codex.label() + "　第 7 步整理经验"), text);
+        assertTrue(text.contains("不检索　" + codex.label() + "　修稿后按需回到第 4 步形式化、第 7 步整理经验"), text);
+        assertTrue(text.contains("第 4 步　fixture · high"), text);
+        assertTrue(text.contains("第 6 至 7 步　fixture · high"), text);
         assertFalse(text.contains("第 5"), text);
     }
 }

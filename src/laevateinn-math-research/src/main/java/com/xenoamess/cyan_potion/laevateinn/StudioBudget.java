@@ -378,8 +378,8 @@ final class StudioBudget {
         // Single-paper approval and account handoff must only describe steps still in scope.
         Preview forResearch(int firstStep) {
             String costs = firstStep <= 4 ? RESEARCH_COST : firstStep == 7 ? CORRECTION_COST : """
-                    第 6 步先盲核再对照引用。通过本机验收后，
-                    另发 1 次独立只读模型复核请求。
+                    修稿后按需回到第 4 步核验证明。第 6 步先盲核再对照引用。
+                    各自通过本机验收后，另发 1 次独立只读模型复核请求。
                     """ + CORRECTION_COST;
             return new Preview(revision, room, paper, roomLine, paperLine + "\n" + costs);
         }
