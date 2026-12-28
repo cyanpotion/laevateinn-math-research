@@ -32,19 +32,27 @@ public final class ProofVerdictTest {
     }
 
     public static String reject(String prompt, String check, String status, String problem) {
-        assertTrue(CHECKS.contains(check));
+        return reject(prompt, CHECKS, check, status, problem);
+    }
+
+    static String reject(String prompt, List<String> fields, String check, String status, String problem) {
+        assertTrue(fields.contains(check));
         assertTrue("FAIL".equals(status) || "UNKNOWN".equals(status));
-        var result = positive(prompt).put("status", status).put("problem", problem);
+        var result = positive(prompt, fields).put("status", status).put("problem", problem);
         result.withObject("checks").put(check, status);
         return result.toString();
     }
 
     private static ObjectNode positive(String prompt) {
+        return positive(prompt, CHECKS);
+    }
+
+    static ObjectNode positive(String prompt, List<String> fields) {
         var hash = Pattern.compile("(?m)^executionSha256=([a-f0-9]{64})$").matcher(prompt);
-        assertTrue(hash.find(), "Missing execution digest in proof review prompt");
+        assertTrue(hash.find(), "Missing evidence digest in independent review prompt");
         var result = JSON.createObjectNode().put("executionSha256", hash.group(1)).put("status", "PASS").put("problem", "");
         var checks = result.putObject("checks");
-        for (String field : CHECKS) checks.put(field, "PASS");
+        for (String field : fields) checks.put(field, "PASS");
         return result;
     }
 
@@ -64,6 +72,7 @@ public final class ProofVerdictTest {
         assertEquals(EVIDENCE, data.path("execution").textValue());
         for (String field : CHECKS) assertTrue(prompt.contains(field), field);
         for (String instruction : List.of("不提供工具", "待查数据", "题面占位", "sorryAx", "isolated=false",
+                "允许不同句式", "语义冲突，semantics 填 FAIL", "只完成列表或部分证明，coverage 填 FAIL",
                 "skipped", "exitCode", "timedOut", "Comparator", "Lean")) assertTrue(prompt.contains(instruction));
         String response = pass(prompt);
         String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(EVIDENCE.getBytes(UTF_8)));
