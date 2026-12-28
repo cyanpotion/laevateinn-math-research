@@ -91,6 +91,24 @@ class JournalStageTest {
         return VenueDesk.save(book, id, 1, HOME, profile, form);
     }
 
+    @Test void allThreePublicLabelsSurviveValidationReservationAndReadbackAtFullLength() throws IOException {
+        var data = sample();
+        String journal = "Journal of " + "Discrete Mathematics ".repeat(16) + "and Applications";
+        String route = "数学研究".repeat(80) + "普通投稿";
+        String division = "数学大类".repeat(80) + "三区";
+        first(data).put("期刊", journal).put("路线", route).put("分区", division);
+        JournalSubmission.validate(data);
+        assertEquals(data, JournalDraftFields.clean(data));
+        var evidence = apply(data);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        var choice = JournalStage.firstChoice(context);
+        assertEquals(journal, choice.journal());
+        assertEquals(route, choice.route());
+        assertEquals(division, choice.division());
+        String report = edit(template());
+        assertTrue(report.contains(journal + "（" + route + "）"), report);
+    }
+
     @Test void largeSurveyCanBeReservedReopenedAndSavedManually() throws IOException {
         var data = sample();
         String reason = "论".repeat(700_000) + "尾段";

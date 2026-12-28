@@ -14,7 +14,7 @@
 
 | 路线字段 | 如何填写 |
 | --- | --- |
-| `期刊`、`路线`、`分区` | 正式刊名、简短路线名、简短分区标签，每项至多 128 字。网址、费用和说明另填。 |
+| `期刊`、`路线`、`分区` | 分别填正式刊名、路线名和分区标签。三项均可保留完整的公开名称，须写在单行内。网址、费用和说明另填。 |
 | `级别` | 冲刺、主投或备选。 |
 | `分区体系`、`学科`、`分区版本` | 写清评价体系、学科大类或小类及适用版本。历史分区不能替代另一年度的认定。 |
 | `匹配`、`理由` | 匹配填是或否。理由结合本稿贡献与近期同类成果，列入一区时说明例外理由。 |
@@ -132,6 +132,6 @@
 
 ## 与 23a94666a 基线的区别
 
-基线自动答复限 3 至 12 条，每个字段最多 1,024 个 Java 字符，手动表单最多 50 条。当前工作区移除了这三处上限，仍要求三档、逐项来源和单行字符串。三个短标签仍各限 128 字，[选刊表存储](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/venues/VenueStore.java)保留 UTF-8 及版本检查，已撤去 2 MiB 表单和 64 MiB 草案的存储上限。
+基线自动答复限 3 至 12 条，每个字段最多 1,024 个 Java 字符，手动表单最多 50 条。当前工作区已撤去这些上限，也取消了期刊、路线和分区的 128 字限制。仍须覆盖三档、逐项列出来源，并使用单行字符串。[公开标签检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/venues/VenueAutomation.java)仍会拦截网址、私人路径和身份信息。[选刊表存储](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/venues/VenueStore.java)保留 UTF-8 及版本检查，已撤去 2 MiB 表单和 64 MiB 草案的存储上限。
 
 新增的[格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/JournalSubmission.java)可以标明 `data.routes[1].费用` 这类位置。数组从 0 算起，此处对应第 2 条。检查只读提交材料，不能判断证据真假、当日有效性或首投是否可行。可对照[格式测试](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/JournalSubmissionTest.java)和[正式选刊测试](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/JournalStageTest.java)。

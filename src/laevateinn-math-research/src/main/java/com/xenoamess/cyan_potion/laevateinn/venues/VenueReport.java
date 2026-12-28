@@ -8,7 +8,7 @@ import static com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.*;
 
 /** Render planner decisions without exposing evidence, submission IDs or other manuscripts. */
 final class VenueReport {
-    private static final Pattern LABEL = Pattern.compile("[\\p{L}\\p{M}\\p{N} .,&'’()（）·，、_+–—-]{1,96}");
+    private static final Pattern LABEL = Pattern.compile("[\\p{L}\\p{M}\\p{N} .,&'’()（）·，、_+–—-]++");
     private static final Pattern DOMAIN = Pattern.compile("[\\p{L}\\d]\\.[a-zA-Z]{2,}");
 
     private VenueReport() {}

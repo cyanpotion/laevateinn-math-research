@@ -54,9 +54,16 @@ final class VenueAutomationLabelTest {
         assertNull(error.getCause());
     }
 
-    @Test void lengthAndSingleLineRestrictionsStillApply() {
-        for (String text : List.of("a".repeat(129), "路线\u2028说明", "S2O\t/\t2026")) {
-            assertThrows(IOException.class, () -> VenueAutomation.publicLabel(text));
+    @Test void largeLabelsKeepTheirSpellingAndValidateEverySeparatorAndDigitRun() throws IOException {
+        String digits = "7".repeat(50_000);
+        String alternatives = "订阅/".repeat(10_000) + "Hybrid / ".repeat(10_000) + "Journal";
+        for (String text : List.of("a".repeat(129), "《数学》".repeat(3_000), digits, alternatives)) {
+            assertEquals(text, VenueAutomation.publicLabel(text));
+        }
+        aLabelCannotCarryALocationIdentityOrCredential(digits + ".0.0.1");
+        for (String tail : List.of("/private", " https://example.org", " token:private",
+                " private＠example.org", " 路线\u2028说明", " S2O\t/\t2026", " / / 其他")) {
+            aLabelCannotCarryALocationIdentityOrCredential(alternatives + tail);
         }
     }
 }

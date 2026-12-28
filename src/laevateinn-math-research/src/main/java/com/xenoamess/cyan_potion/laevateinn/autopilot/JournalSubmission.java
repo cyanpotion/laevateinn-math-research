@@ -64,7 +64,7 @@ final class JournalSubmission {
             try {
                 VenueAutomation.publicLabel(value);
             } catch (IOException invalid) {
-                throw new IOException(prefix + "请填 128 字以内的公开短标签，网址、费用和说明另填对应字段。");
+                throw new IOException(prefix + "请填公开标签，网址、费用和说明另填对应字段。");
             }
         } else {
             String correction = correction(key, value);

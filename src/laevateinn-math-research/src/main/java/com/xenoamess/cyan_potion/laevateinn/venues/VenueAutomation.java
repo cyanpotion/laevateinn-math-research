@@ -17,10 +17,10 @@ import static com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.*;
 /** Use the desk's parser and planner without granting a model authority over player preferences. */
 public final class VenueAutomation {
     private static final Set<Use> ACTUAL = Set.of(Use.RESEARCH, Use.WRITING);
-    private static final Pattern LABEL = Pattern.compile("[\\p{L}\\p{M}\\p{N} .,&'’()·、_+–—:/《》〈〉-]{1,128}");
+    private static final Pattern LABEL = Pattern.compile("[\\p{L}\\p{M}\\p{N} .,&'’()·、_+–—:/《》〈〉-]++");
     private static final Pattern PRIVATE_LABEL = Pattern.compile(
             "(?i)[\\u034F\\u115F\\u1160\\uFE00-\\uFE0F\\x{E0100}-\\x{E01EF}]"
-            + "|[\\p{L}\\d]\\.[\\p{L}]{2,}|(?:[0-9]+\\.){3}[0-9]+|\\blocalhost\\b|^[a-z] *:|\\b[a-z]:\\S"
+            + "|[\\p{L}\\d]\\.[\\p{L}]{2,}|(?<![0-9])(?:[0-9]++\\.){3}[0-9]++|\\blocalhost\\b|^[a-z] *:|\\b[a-z]:\\S"
             + "|(?:https?|ftps?|ssh|smb|mailto|javascript|data|doi|auth|credential|account|账户|作者|署名|住址|电话) *:"
             + "|(?:^|[^a-z0-9])(?:private|users?|home|tmp|etc|root|profile|researches|本机|本地|私密) */");
     private static final String SHORT_PART = "(?:[A-Z]|[0-9]{1,4}|(?i:S2O|(?:non[- ]?)?oa|APC|JCR|CAS|Q[1-4]"
@@ -29,6 +29,8 @@ public final class VenueAutomation {
             "(?:[\\p{IsHan})》〉]|(?<![a-zA-Z0-9._])" + SHORT_PART + ")$");
     private static final Pattern AFTER_SLASH = Pattern.compile(
             "^(?:[\\p{IsHan}(《〈]|" + SHORT_PART + "(?![a-zA-Z0-9._]))");
+    private static final Pattern BEFORE_SPACED_SLASH = Pattern.compile("[\\p{L}\\p{N})》〉]$");
+    private static final Pattern AFTER_SPACED_SLASH = Pattern.compile("[\\p{L}\\p{N}(《〈]");
     private final Notebook notebook;
     private final VenueDesk.Rules rules;
     private final JournalPlanner planner;
@@ -80,8 +82,7 @@ public final class VenueAutomation {
 
     public static String publicLabel(String text) throws IOException {
         // Fold full-width punctuation for the privacy checks only. A saved target needs its exact spelling.
-        String label = text == null || text.codePointCount(0, text.length()) > 128
-                ? "" : Normalizer.normalize(text, Normalizer.Form.NFKC);
+        String label = text == null ? "" : Normalizer.normalize(text, Normalizer.Form.NFKC);
         if (!LABEL.matcher(label).matches() || !VenueSources.safe(text)
                 || label.codePoints().noneMatch(Character::isLetterOrDigit)
                 || PRIVATE_LABEL.matcher(label.strip()).find() || !publicSeparators(label)) {
@@ -93,13 +94,20 @@ public final class VenueAutomation {
     // Spaced alternatives can be full names. A compact slash needs two recognizable label parts,
     // such as a series letter, a volume number, a Chinese phrase or an access model.
     private static boolean publicSeparators(String label) {
-        for (int i = label.indexOf('/'); i >= 0; i = label.indexOf('/', i + 1)) {
-            String left = label.substring(0, i).stripTrailing();
-            String right = label.substring(i + 1).stripLeading();
-            if (left.isEmpty() || right.isEmpty()) return false;
-            if (label.charAt(i - 1) == ' ' && label.charAt(i + 1) == ' '
-                    && left.matches(".*[\\p{L}\\p{N})》〉]") && right.matches("[\\p{L}\\p{N}(《〈].*")) continue;
-            if (!BEFORE_SLASH.matcher(left).find() || !AFTER_SLASH.matcher(right).find()) return false;
+        // Limit each backward scan to the preceding part. Copying or rescanning the full prefix
+        // for every slash would make a long list of alternatives quadratic.
+        int start = 0;
+        for (int i = label.indexOf('/'); i >= 0; i = label.indexOf('/', start)) {
+            int end = i, next = i + 1;
+            while (end > start && label.charAt(end - 1) == ' ') end--;
+            while (next < label.length() && label.charAt(next) == ' ') next++;
+            if (end == start || next == label.length()) return false;
+            boolean spaced = end < i && next > i + 1
+                    && BEFORE_SPACED_SLASH.matcher(label).region(start, end).find()
+                    && AFTER_SPACED_SLASH.matcher(label).region(next, label.length()).lookingAt();
+            if (!spaced && (!BEFORE_SLASH.matcher(label).region(start, end).find()
+                    || !AFTER_SLASH.matcher(label).region(next, label.length()).lookingAt())) return false;
+            start = next;
         }
         return true;
     }

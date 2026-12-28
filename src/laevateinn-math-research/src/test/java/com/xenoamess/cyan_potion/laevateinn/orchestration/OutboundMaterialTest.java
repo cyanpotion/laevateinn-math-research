@@ -18,6 +18,18 @@ class OutboundMaterialTest {
             new RuleLoader(Path.of("math_research_public")));
 
     @Test
+    void aLongPublicWordDoesNotMaskAnEmailAddressAtItsEnd() throws IOException {
+        String word = "a".repeat(100_000);
+        for (boolean blind : List.of(true, false)) {
+            OutboundMaterial.check(word, blind);
+            for (String address : List.of(word + "@example.org", word + ".notes+tag＠example.org")) {
+                var error = assertThrows(IOException.class, () -> OutboundMaterial.check(address, blind));
+                assertFalse(error.getMessage().contains("example.org"));
+            }
+        }
+    }
+
+    @Test
     void aBlankTexAuthorDoesNotHideAnIdentifyingFirstParagraph() throws Exception {
         for (String line : List.of("Author: Ada Example", "Authors: Ada Example and Jules Fiction",
                 "**Author:** Ada Example", "作者：示例甲", "作者姓名 = 示例甲", "通讯作者：示例甲",

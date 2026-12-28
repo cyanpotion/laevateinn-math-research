@@ -67,7 +67,7 @@ class JournalSubmissionTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"期刊,PRIVATE/Journal,短标签", "路线,PRIVATE$100,短标签", "分区,PRIVATE%,短标签",
+    @CsvSource({"期刊,PRIVATE/Journal,公开标签", "路线,PRIVATE$100,公开标签", "分区,PRIVATE%,公开标签",
             "级别,PRIVATE,主投", "匹配,PRIVATE,是或否", "开放获取,未知,是或否",
             "AI披露,PRIVATE,要求", "AI写作,未查明,未知", "费用,-1,非负", "币种,USDT,三位",
             "冷却天数,1.2,非负整数", "名额,未查明,未知", "冷却适用,不清楚,未知",
