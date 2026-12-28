@@ -33,11 +33,21 @@ final class ReferenceSubmission {
         }
     }
 
-    static void validate(JsonNode data, boolean independent) throws IOException {
-        require(data != null && data.isObject(), "data", "须为核验资料对象。");
+    private static String mode(JsonNode data) {
         String mode = data.path("mode").textValue();
         // Table readers trim surrounding spaces. The revision dispatch uses an exact match.
-        if (ReferenceStageTable.validField(mode) && !"revise".equals(mode.strip())) mode = mode.strip();
+        if (!ReferenceStageTable.validField(mode)) return null;
+        String trimmed = mode.strip();
+        return "revise".equals(trimmed) ? mode : trimmed;
+    }
+
+    static boolean isAudit(JsonNode data) {
+        return "audit".equals(mode(data));
+    }
+
+    static void validate(JsonNode data, boolean independent) throws IOException {
+        require(data != null && data.isObject(), "data", "须为核验资料对象。");
+        String mode = mode(data);
         if (independent) require("audit".equals(mode), "data.mode", "独立只读盲核只能填写 audit。");
         switch (mode) {
             case "audit" -> audit(data);

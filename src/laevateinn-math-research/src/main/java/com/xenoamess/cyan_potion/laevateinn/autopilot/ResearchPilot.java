@@ -823,7 +823,7 @@ public final class ResearchPilot implements AutoCloseable {
             checkRules(round, grant, policies);
             if (!grant.active()) throw new IOException("委托失效。");
             if (!held && stage instanceof ReferenceStage && !policies.supplementary() && second == null
-                    && "audit".equals(response.answer().data().path("mode").textValue())) {
+                    && ReferenceSubmission.isAudit(response.answer().data())) {
                 var lookup = grant.channel.preprints();
                 if (lookup.isPresent()) {
                     check(ctx, round, grant, policies);

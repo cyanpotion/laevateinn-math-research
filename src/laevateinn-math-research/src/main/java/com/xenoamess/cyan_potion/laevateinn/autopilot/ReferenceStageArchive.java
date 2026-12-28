@@ -53,7 +53,7 @@ final class ReferenceStageArchive {
         var record = JSON.createObjectNode().put("session", value.requestId()).put("searched", value.searched())
                 .put("started", value.started().toString()).put("submitted", value.submitted().toString())
                 .put("blindReadOnly", value.blindReadOnly()).put("meaning", value.meaning().name());
-        if ("audit".equals(value.data().path("mode").textValue())) {
+        if (ReferenceSubmission.isAudit(value.data())) {
             compareCorrections(value, record.putObject("correctionSearch"));
         }
         return record.set("data", value.data().deepCopy());
