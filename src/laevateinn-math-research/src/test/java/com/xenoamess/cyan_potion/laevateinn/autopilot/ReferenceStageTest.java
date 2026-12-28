@@ -777,6 +777,50 @@ class ReferenceStageTest {
         assertEquals(7, finish(last, checked).step());
     }
 
+    @Test void aBlindPassWithAnUncheckedCitationMustBeResolvedOnTheRevisedEdition() throws Exception {
+        var first = start();
+        register(first);
+        var sealed = stage.apply(first, answer(table(), "first", 1, false), null);
+        var second = pending(first.notebook(), first.profile(), finish(first, sealed));
+        var blind = table();
+        ((ObjectNode) blind.at("/rows/1/checks/ORIGINAL_TEXT")).put("basis", "参考文献已完全无误，但仍有关键引用未核。");
+        var conflict = stage.apply(second, answer(compare(), "compare", 5, false), answer(blind, "blind", 3, true));
+        var retry = finish(second, conflict);
+        assertEquals(6, retry.step());
+        assertEquals(ResearchRun.Status.READY, retry.status());
+        assertEquals(List.of("C1 核验依据与通过结论矛盾。"), conflict.gaps());
+        var repair = pending(first.notebook(), first.profile(), retry);
+        String problem = "I1-C1-ORIGINAL_TEXT";
+        assertTrue(stage.context(repair).contains(problem));
+        var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
+                .put("body", BODY.replace("Every tree", "Each tree")).put("reason", "根据原文第一段澄清树的定义。");
+        edit.putArray("issues").add("C1");
+        edit.putArray("pending");
+        var revised = stage.apply(repair, answer(edit, "fix", 7, false), null);
+        var current = pending(first.notebook(), first.profile(), finish(repair, revised));
+        assertEquals(2, current.edition());
+        register(current, "S2", ORIGIN);
+        var full = table();
+        ((ObjectNode) full.at("/rows/1")).put("claim", "Each tree is connected");
+        var clean = stage.apply(current, answer(full, "initial", 9, false), null);
+        var next = pending(first.notebook(), first.profile(), finish(current, clean));
+        assertTrue(stage.context(next).contains(problem));
+        assertFalse(stage.material(next, true).contains(problem));
+        var decision = compare();
+        recheck(decision, problem, "C1");
+        recheck(decision, "I1-C1-EDIT", "C1");
+        var basis = (ObjectNode) decision.at("/rechecks/0");
+        basis.put("basis", "书目已核实，但正文引文待修复。");
+        var open = stage.apply(next, answer(decision, "decision", 13, false), answer(full, "reader", 11, true));
+        assertEquals(List.of("C1 核验依据与通过结论矛盾。"), open.gaps());
+        var again = pending(first.notebook(), first.profile(), finish(next, open));
+        var resealed = stage.apply(again, answer(full, "again", 15, false), null);
+        var last = pending(first.notebook(), first.profile(), finish(again, resealed));
+        basis.put("basis", "此前未核实的关键引用现已核实。");
+        var passed = stage.apply(last, answer(decision, "final", 19, false), answer(full, "fresh", 17, true));
+        assertEquals(7, finish(last, passed).step(), passed.gaps()::toString);
+    }
+
     @Test void unresolvedRulingsAreKeptEvenWhenTheComparisonWasIncomplete() throws IOException {
         var packet = JSON.createObjectNode();
         packet.putArray("issues");
