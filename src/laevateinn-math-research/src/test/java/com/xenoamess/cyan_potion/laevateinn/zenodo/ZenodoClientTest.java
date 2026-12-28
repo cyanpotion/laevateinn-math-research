@@ -142,6 +142,22 @@ class ZenodoClientTest {
         }
     }
 
+    @Test void invalidatedPreviewDuringRoutingCannotLeaveAnUnsentCreationForRecovery() throws IOException {
+        var routes = new Routes();
+        try (var client = new ZenodoClient(Site.SANDBOX, TOKEN.toCharArray(), routes, remote)) {
+            var plan = client.prepare("private-id", "v1", file, METADATA, null, () -> {
+                if (!routes.paths.isEmpty()) throw new IOException("Authorization changed");
+            });
+            var journal = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+            assertThrows(IOException.class, () -> journal.publish(client, plan, review(plan), PUBLIC_RELEASE));
+            assertEquals(List.of(ZenodoApi.DEPOSITS), routes.paths);
+            assertTrue(remote.requests.isEmpty());
+            assertTrue(journal.history().isEmpty());
+            var reopened = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+            assertEquals(PublicationJournal.Recovery.CONFIRM_NEW, reopened.recovery());
+        }
+    }
+
     @Test void disconnectAfterThePublishPostIsAmbiguousAndCanOnlyBeReadBack() throws IOException {
         var routes = new Routes();
         remote.losePublishReply = true;
@@ -510,6 +526,7 @@ class ZenodoClientTest {
                     assertDoesNotThrow(() -> Files.write(file, replacement));
                 }
             }));
+            assertEquals("PUT /api/files/abc/main.pdf", remote.requests.getLast());
             assertEquals(0, remote.publications);
         }
     }

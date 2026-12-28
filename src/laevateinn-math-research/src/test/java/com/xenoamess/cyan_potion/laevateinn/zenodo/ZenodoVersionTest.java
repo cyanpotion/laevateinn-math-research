@@ -282,6 +282,36 @@ public final class ZenodoVersionTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/deposit/depositions/123", "/api/deposit/depositions/124", "/api/files/124/main.pdf"})
+    void changedApprovalDuringRoutingStopsPrivateReadsOfTheInheritedVersion(String path, @TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        Receipt prior;
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            prior = publish(client, plan(client, home, null));
+        }
+        server.requests.clear();
+        var routes = new ProxySelector() {
+            boolean changed;
+            @Override public List<Proxy> select(URI destination) {
+                if (path.equals(destination.getPath())) changed = true;
+                return List.of(Proxy.NO_PROXY);
+            }
+            @Override public void connectFailed(URI uri, SocketAddress address, IOException error) { fail(); }
+        };
+        try (var client = new ZenodoClient(Site.SANDBOX, "mock".toCharArray(), routes, server::send)) {
+            var pdf = Files.write(home.resolve("v2.pdf"), PaperPdf.draft("Trees", "v2"));
+            var next = client.prepare("paper", "v2", pdf, metadata("v2"), prior, () -> {
+                if (routes.changed) throw new IOException("Form changed");
+            });
+            assertThrows(IOException.class, () -> publish(client, next));
+            assertTrue(routes.changed);
+            assertFalse(server.requests.contains("GET " + path), server.requests.toString());
+            assertTrue(server.requests.stream().noneMatch(r -> r.startsWith("PUT ") || r.endsWith("/publish")));
+        }
+    }
+
     @ParameterizedTest @CsvSource({
             "form, /api/deposit/depositions/124",
             "form, /api/files/124/main.pdf",

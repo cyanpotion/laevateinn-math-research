@@ -419,10 +419,10 @@ public final class ZenodoClient implements AutoCloseable {
         }
         plan.unchangedPdf();
         // A read-only parent lookup cannot have created a draft. Reserve only after it succeeds.
-        JsonNode parent = plan.previous == null ? null : versionParent(plan.previous);
+        JsonNode parent = plan.previous == null ? null : versionParent(plan);
         Recheck reserve = () -> {
-            // A restored parent journal or an edit during the lookup must not leave a phantom creation.
-            if (parent != null) plan.unchangedPdf();
+            // Routing and the optional parent lookup can outlive the preview. Check before reserving either POST.
+            plan.unchangedPdf();
             if (!reserveEdition(plan)) {
                 throw new IOException("本版已有发布操作，请核对原草稿或公开记录。");
             }
@@ -465,7 +465,7 @@ public final class ZenodoClient implements AutoCloseable {
         api.publish(path, () -> {
             // Check both the bytes and the attachment list after resolving the publish route.
             // Until both reads succeed there is no ambiguous publication to journal.
-            if (!Arrays.equals(pdf, api.download(file, plan.size))) {
+            if (!Arrays.equals(pdf, api.download(file, plan.size, plan::unchangedPdf))) {
                 throw new IOException("远端 PDF 与预览文件不符。");
             }
             var uploaded = readDraft(plan, id, draft, 1);
@@ -506,9 +506,10 @@ public final class ZenodoClient implements AutoCloseable {
         }
     }
 
-    private JsonNode versionParent(Receipt prior) throws IOException {
+    private JsonNode versionParent(Plan plan) throws IOException {
+        var prior = plan.previous;
         String path = DEPOSITS + "/" + prior.depositId();
-        var parent = api.json("GET", path, null, 200);
+        var parent = api.json("GET", path, null, 200, plan::unchangedPdf);
         String concept = checkIdentifiers(parent, prior.depositId());
         long owner = identifier(parent.path("owner"));
         long series = identifier(parent.path("conceptrecid"));
@@ -550,7 +551,7 @@ public final class ZenodoClient implements AutoCloseable {
         rememberDeposit(plan, id);
         checkpoint.accept(receipt(plan, Stage.DRAFT, id));
         String next = DEPOSITS + "/" + id;
-        var draft = api.json("GET", next, null, 200);
+        var draft = api.json("GET", next, null, 200, plan::unchangedPdf);
         checkDraftIdentity(draft, plan, id, 1);
         mainFile(draft);
         if (identifier(draft.path("owner")) != owner || identifier(draft.path("conceptrecid")) != series) {
@@ -565,7 +566,7 @@ public final class ZenodoClient implements AutoCloseable {
         }
         String file = api.filePath(draft);
         if (file.equals(api.filePath(parent))) throw new IOException("新版草稿仍指向旧版文件，未覆盖任何附件。");
-        byte[] inherited = api.download(file, 32 * 1024 * 1024);
+        byte[] inherited = api.download(file, 32 * 1024 * 1024, plan::unchangedPdf);
         if (!prior.sha256().equals(digest("SHA-256", inherited))) {
             throw new IOException("继承文件与上次公开记录不符，请核对草稿。");
         }
