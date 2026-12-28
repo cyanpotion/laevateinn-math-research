@@ -38,7 +38,7 @@ final class StudioProofRevision {
         if (index.isEmpty()) return help;
         work.restoreReferenceIndex(index);
         String folder = current == null ? "lean/" : "previous/lean/";
-        return help + "先用 research_tools.read_file 读取 previous/locations.tsv，按旧目标定位未核实的上版草稿。"
+        return help + "核对本版未决项后，按需用 research_tools.read_file 读取 previous/locations.tsv，按旧目标定位未核实的上版草稿。"
                 + "仅列两版都能唯一定位且逐字相同的结论行和证据起始行，跳过本版已用的目标名。"
                 + "old 开头的列指上版。清单序号和正文行号从 1 起。可用 research_tools.read_files 按对应的 offset 和 length 一起读取 "
                 + folder + "Challenge.lean 与 " + folder + "Solution.lean，偏移从 0 起，单位为 Unicode 码点。"
@@ -54,7 +54,7 @@ final class StudioProofRevision {
         } else {
             work.restoreReference(prior);
             location = "本版草稿仍在 lean/。上一版证明草稿另放在 previous/lean/，只供对照。"
-                    + "请先比较两版，保留本版进度，复用仍适用的证明。只收取 lean/ 下的交付文件。";
+                    + "比较两版时保留本版进度，复用仍适用的证明。只收取 lean/ 下的交付文件。";
         }
         return location + "旧版结论和行号可能已变化。对照本版全文检查新增、修改和删除的结论，"
                 + "核对声明、前提与论证位置，更新清单和证明并试编。上一版的通过记录不适用于本版。\n";

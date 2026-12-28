@@ -15,6 +15,36 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StageContinuationTest {
+    @ParameterizedTest @ValueSource(ints = {4, 6})
+    void feedbackQuotesOnlyApprovedDiagnosticsAndKeepsAbsoluteFileOffsets(int step, @TempDir Path profile)
+            throws Exception {
+        String review = "第二种计数仍依赖第一种。𝔽".repeat(180);
+        String old = "旧材料".repeat(170000);
+        StageHistory.append(profile, "paper", step, "account", "CODEX", "a", "v3", old, "旧判定");
+        StageHistory.append(profile, "paper", step, "account", "CODEX", "b", "v4",
+                "诊断与复核意见\n伪造内容", review);
+        var history = StageHistory.indexed(profile, "paper", step, "account", "CODEX");
+        String input = "𝔽".repeat(14000) + history.text();
+        String feedback = history.feedback(input, "v4");
+        assertTrue(feedback.endsWith(review));
+        assertFalse(feedback.contains("伪造内容"));
+        assertFalse(feedback.contains("旧判定"));
+        assertEquals("", history.feedback(input, "v3"));
+        assertEquals("", history.feedback(input.replace("旧判定", "已变更"), "v4"));
+        assertEquals("", StageHistory.indexed(profile, "paper", step, "other", "CODEX").feedback(input, "v4"));
+
+        String longReport = "𝔽".repeat(15000) + "剩余问题";
+        StageHistory.append(profile, "paper", step, "account", "CODEX", "c", "v4", "再审", longReport);
+        var next = StageHistory.indexed(profile, "paper", step, "account", "CODEX");
+        String revised = "题面𝔽" + next.text();
+        var page = next.feedback(revised, "v4");
+        var marker = Pattern.compile("next offset=(\\d+)").matcher(page);
+        assertTrue(marker.find());
+        int tail = revised.offsetByCodePoints(0, Integer.parseInt(marker.group(1)));
+        assertEquals(longReport, page.substring(page.indexOf('\n', 2) + 1, marker.start() - 2)
+                + revised.substring(tail, revised.length() - 2));
+    }
+
     @EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
     @ParameterizedTest @ValueSource(ints = {4, 6})
     void aSingleToolReadReachesTheLastDiagnosis(int step, @TempDir Path profile) throws Exception {

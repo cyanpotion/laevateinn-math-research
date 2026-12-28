@@ -102,11 +102,15 @@ public final class PaperWorkspace implements AutoCloseable {
 
     /** Match the first read_file page without scanning the rest of an authorized request. */
     public static String preview(String text) {
+        return preview(text, 0);
+    }
+
+    static String preview(String text, long fileOffset) {
         if (text.length() <= OUTPUT) return text;
         int end = 0;
         for (int i = 0; i < OUTPUT && end < text.length(); i++)
             end += Character.charCount(text.codePointAt(end));
-        return end == text.length() ? text : text.substring(0, end) + continuation(OUTPUT);
+        return end == text.length() ? text : text.substring(0, end) + continuation(fileOffset + OUTPUT);
     }
 
     private static String continuation(long offset) {

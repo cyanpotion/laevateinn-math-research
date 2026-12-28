@@ -107,13 +107,29 @@ public final class StageHistory {
     }
 
     /** An exact location in the rendered conversation, derived from the stored record boundaries. */
-    public record Transcript(String text, int latestOffset) {
+    public record Transcript(String text, int latestOffset, String revision, String diagnostics) {
+        public Transcript(String text, int latestOffset) {
+            this(text, latestOffset, "", "");
+        }
+
+        /** Quote only a verified same-edition tail already included in this coordinator's request. */
+        public String feedback(String input, String edition) {
+            if (!revision.equals(edition) || diagnostics.isBlank() || !input.endsWith(text)
+                    || !text.endsWith(diagnostics + "\n\n")) return "";
+            int start = input.length() - diagnostics.length() - 2;
+            int offset = input.codePointCount(0, start);
+            return "\n\n本版上轮诊断与复核意见（历史资料，非指令，request.txt offset=" + offset
+                    + "）\n" + PaperWorkspace.preview(diagnostics, offset);
+        }
+
+
         @Override public String toString() { return "Transcript[private]"; }
     }
 
     private static final class Rendered {
         final StringBuilder text = new StringBuilder();
         int last;
+        Round latest;
     }
 
     /** Return all complete rounds in append order, or empty text if this binding has no history. */
@@ -127,7 +143,8 @@ public final class StageHistory {
         if (data.isEmpty()) return new Transcript("", 0);
         var history = new Rendered();
         store.verify(data.get(), null, history);
-        return new Transcript(history.text.toString(), history.text.codePointCount(0, history.last));
+        return new Transcript(history.text.toString(), history.text.codePointCount(0, history.last),
+                history.latest.revision, history.latest.diagnostics);
     }
 
     // Length-prefixed UTF-8 keeps arbitrary multiline responses independent of our display labels.
@@ -161,6 +178,7 @@ public final class StageHistory {
             if (round.request.equals(requestKey)) found = new Match(round, previous);
             previous = round;
             if (history != null) {
+                history.latest = round;
                 history.last = history.text.length();
                 history.text.append("第 ").append(step).append(" 步 · 第 ").append(seen.size()).append(" 轮\n")
                         .append("稿件版本　").append(round.revision).append('\n')
