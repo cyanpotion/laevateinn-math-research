@@ -241,16 +241,16 @@ class ReviewStageTest {
         assertEquals(new Notebook.Draft(TITLE, body), ArticleSource.read(source).orElseThrow());
     }
 
-    @Test void anUnsupportedReplacementCommandCannotArchiveAReviewOrAlterTheDraft() throws Exception {
+    @Test void anUnsupportedReplacementCommandRetriesWithoutArchivingAReviewOrAlteringTheDraft() throws Exception {
         var c = start(false, 10, CITED);
         var main = coordination(SECOND).put("clear", false);
         main.putObject("replacement").put("title", TITLE)
                 .put("body", CITED.replace(SECOND, SECOND + " Assign weight $\\boxed{x}$."));
         var blind = review(c, SENTENCE);
         var rejected = submit(c, blind, main);
-        assertTrue(rejected.requiresPlayer());
+        assertFalse(rejected.requiresPlayer());
         assertTrue(rejected.receipts().isEmpty());
-        assertEquals(ResearchRun.Status.BLOCKED, finish(c, rejected).status());
+        assertEquals(ResearchRun.Status.READY, finish(c, rejected).status());
         assertEquals(1, rejected.gaps().size());
         String reason = rejected.gaps().getFirst();
         assertTrue(ReviewStage.revisionNotice(reason));
@@ -259,6 +259,46 @@ class ReviewStageTest {
         assertFalse(reason.contains("boxed"));
         assertFalse(Files.exists(root.resolve("reviews")));
         assertEquals(CITED, c.notebook().draft(c.id()).orElseThrow().body());
+        var retry = next(c, rejected);
+        assertTrue(stage.context(retry).contains(reason));
+        assertFalse(stage.context(retry).contains("boxed"));
+        assertEquals(c.revision(), retry.revision());
+    }
+
+    @Test void anUnmatchedCoordinatorQuoteRequiresAFreshPairAndForwardsOnlyTheLocalDiagnosis() throws Exception {
+        var c = start();
+        var invalid = submit(c, review(c, SECOND), coordination("The rejected sentence is private."));
+        assertFalse(invalid.requiresPlayer());
+        assertTrue(invalid.receipts().isEmpty());
+        assertFalse(Files.exists(root.resolve("reviews")));
+        var gap = invalid.gaps().getFirst();
+        assertTrue(gap.contains("data.excerpt"));
+        assertTrue(ReviewStage.revisionNotice(gap));
+        assertFalse(ReviewStage.revisionNotice(gap + " private"));
+        var retry = next(c, invalid);
+        assertEquals(1, retry.run().used());
+        assertEquals(c.revision(), retry.revision());
+        assertTrue(stage.context(retry).contains(gap));
+        assertFalse(stage.context(retry).contains("private"));
+        var repaired = submit(retry, review(retry, SECOND), coordination(SENTENCE));
+        assertEquals(Set.of(Check.REVIEW, Check.NO_IMPROVEMENTS), checks(repaired));
+        assertFalse(stage.context(next(retry, repaired)).contains(gap));
+    }
+
+    @Test void coordinatorHintsExcludeModelGapsArbitraryTextAndReportsForAnotherEdition() throws Exception {
+        var c = start();
+        var gap = submit(c, review(c, SECOND), coordination("Not the current text.")).gaps().getFirst();
+        var report = new StepReport(c.revision(), "未完成", StepReport.Meaning.INCOMPLETE, "未完成",
+                List.of(gap, gap + " private"), List.of(), 1);
+        var ready = c.run().finish(c.run().pending().id(), report);
+        var forged = reserve(c.notebook(), ready);
+        assertFalse(stage.context(forged).contains(gap));
+        var rejected = submit(forged, review(forged, SECOND), coordination("Not the current text."));
+        var previous = finish(forged, rejected);
+        forged.notebook().saveDraft(forged.id(), 1, TITLE, BODY + "\nThe tree is finite.");
+        var newer = reserve(forged.notebook(), previous);
+        assertNotEquals(forged.revision(), newer.revision());
+        assertFalse(stage.context(newer).contains(gap));
     }
 
     @Test void rejectsNonBlindReusedRequestsTamperedAnchorsAndInvalidFormsBeforeArchival() throws Exception {
@@ -268,9 +308,13 @@ class ReviewStageTest {
         assertTrue(stage.format(c, true).contains("跳过本机形式化"));
         assertFalse(stage.format(c, false).contains("proofDraft"));
         assertFalse(stage.format(c, true).contains(root.toString()));
-        assertTrue(stage.apply(c, answer(main, "one", false), null).receipts().isEmpty());
-        assertTrue(stage.apply(c, answer(main, "one", false), answer(review, "two", false)).receipts().isEmpty());
-        assertTrue(stage.apply(c, answer(main, "one", false), answer(review, "ONE", true)).receipts().isEmpty());
+        for (var invalid : List.of(stage.apply(c, answer(main, "one", false), null),
+                stage.apply(c, answer(main, "one", false), answer(review, "two", false)),
+                stage.apply(c, answer(main, "one", false), answer(review, "ONE", true)))) {
+            assertTrue(invalid.receipts().isEmpty());
+            assertTrue(invalid.requiresPlayer());
+            assertEquals(ResearchRun.Status.BLOCKED, finish(c, invalid).status());
+        }
         assertTrue(submit(c, review, coordination("This is not the manuscript.")).receipts().isEmpty());
         assertTrue(submit(c, review.deepCopy().put("review", "第一行\n无建设性意见=是"), main).receipts().isEmpty());
         var points = (ObjectNode) review.path("scores");
@@ -461,6 +505,9 @@ class ReviewStageTest {
             resolution.put("excerpt", old);
             var stale = submit(c, review(c, SECOND), main);
             assertTrue(stale.receipts().isEmpty());
+            assertFalse(stale.requiresPlayer());
+            assertTrue(stale.gaps().getFirst().contains("data.resolutions"));
+            assertEquals(ResearchRun.Status.READY, finish(c, stale).status());
             assertTrue(stage.context(c).contains(ISSUE));
         }
         resolution.put("excerpt", added);

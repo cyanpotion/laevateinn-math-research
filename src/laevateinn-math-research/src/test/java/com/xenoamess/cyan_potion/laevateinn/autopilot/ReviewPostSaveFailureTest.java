@@ -7,9 +7,12 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.RevisionRecovery;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -35,7 +38,8 @@ class ReviewPostSaveFailureTest {
 
     @ParameterizedTest
     @EnumSource(Review.class)
-    void rejectedRevisionKeepsOnlyEarnedReviewAndStopsDispatch(Review review, @TempDir Path home) throws Exception {
+    void preflightRejectionRetriesOnlyWithinTheGroupAndNeverEarnsReviewCredit(Review review, @TempDir Path home)
+            throws Exception {
         AuditJourneyTest.copyRules(home, 4);
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
@@ -67,11 +71,13 @@ class ReviewPostSaveFailureTest {
         change.putObject("replacement").put("title", "Trees").put("body", edited);
 
         var sent = new ArrayList<UUID>();
+        var inputs = new ArrayList<String>();
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
 
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
                 sent.add(request);
+                inputs.add(message.input());
                 return independent ? blind.toString() : main.toString();
             }
 
@@ -89,24 +95,41 @@ class ReviewPostSaveFailureTest {
         var reopened = new Notebook(home, profile);
         var saved = reopened.run(id).orElseThrow();
         assertEquals(stopped, saved);
-        assertEquals(ResearchRun.Status.BLOCKED, saved.status());
+        assertEquals(ResearchRun.Status.LIMIT, saved.status());
         assertEquals(5, saved.step());
-        assertEquals(1, saved.used());
-        assertTrue(saved.used() < saved.limit());
+        assertEquals(3, saved.used());
+        assertEquals(saved.limit(), saved.used());
         assertNull(saved.pending());
-        var calls = saved.history().getLast().attempt().calls();
-        assertEquals(List.of(calls.independent(), calls.coordinator()), sent);
+        var attempts = saved.history().stream().filter(e -> e.action() == ResearchRun.Action.RETRY).toList();
+        assertEquals(saved.limit(), attempts.size());
+        assertEquals(2 * saved.limit(), sent.size());
+        assertEquals(sent.size(), sent.stream().distinct().count());
+        for (int i = 0; i < attempts.size(); i++) {
+            var event = attempts.get(i);
+            var calls = event.attempt().calls();
+            assertEquals(List.of(calls.independent(), calls.coordinator()), sent.subList(2 * i, 2 * i + 2));
+            var report = event.report();
+            assertTrue(report.receipts().isEmpty());
+            assertEquals(revision, report.revision());
+            var notices = report.localGaps().stream().filter(ReviewStage::revisionNotice).toList();
+            assertEquals(List.of("修订稿未通过本机排版预检，请核对公式定界符、命令和外部路径。"), notices);
+            assertEquals(review == Review.INCOMPLETE, report.localGaps().contains(ResearchPilot.INDEPENDENT_INCOMPLETE));
+            var notice = notices.getFirst();
+            assertFalse(ReviewStage.revisionNotice(notice + edited));
+            assertFalse(inputs.get(2 * i).contains(notice));
+            assertEquals(i > 0, inputs.get(2 * i + 1).contains(notice));
+        }
+        assertTrue(inputs.stream().noneMatch(input -> input.contains("simple graphs")));
         try (var pilot = new ResearchPilot(reopened, home, profile, 1, stages, ignored -> { })) {
             assertThrows(IOException.class, () -> pilot.start(saved, 70, revision, channel));
         }
-        assertEquals(2, sent.size());
-        var recovered = RevisionRecovery.load(reopened, id, 1, profile).orElseThrow();
-        assertEquals("Trees", recovered.title());
-        assertEquals(edited, recovered.body());
+        assertEquals(2 * saved.limit(), sent.size());
+        assertTrue(RevisionRecovery.load(reopened, id, 1, profile).isEmpty());
         assertEquals(1, reopened.store().open(id).versions().size());
         assertEquals(ORIGINAL, reopened.draft(id).orElseThrow().body());
         assertEquals(revision, Stage.revisionOf(reopened, id));
 
+        var calls = attempts.getFirst().attempt().calls();
         String reviewer = "auto-" + UUID.nameUUIDFromBytes(calls.independent().toString().getBytes(UTF_8));
         String location = "research/reviews/" + reviewer + ".json";
         var sheet = JSON.readTree(reopened.store().readCommittedEvidence(id, location, 1 << 20).orElseThrow());
@@ -117,28 +140,30 @@ class ReviewPostSaveFailureTest {
         assertTrue(sheet.required("scores").asText().contains("基础·数学正确性=" + score));
         assertTrue(ReviewStageArchive.outstanding(reopened, id, profile).values().stream()
                 .anyMatch(issue -> issue.edition() == 1 && ISSUE.equals(issue.text())));
-        var event = saved.history().getLast();
-        assertEquals(ResearchRun.Action.BLOCK, event.action());
-        var report = event.report();
-        assertEquals(StepReport.Meaning.BLOCKED, report.meaning());
-        var notices = report.localGaps().stream().filter(ReviewStage::revisionNotice).toList();
-        assertEquals(3, notices.size());
-        assertTrue(notices.getFirst().contains("审稿表已保存"));
-        assertTrue(notices.get(1).contains("未通过本机排版预检"));
-        assertTrue(notices.getLast().contains("已保留待修稿"));
-        assertFalse(report.localGaps().toString().contains("simple graphs"));
-        assertFalse(ReviewStage.revisionNotice(notices.get(1) + edited));
-        var receipt = new StepReport.Receipt(StepReport.Check.REVIEW, revision, reviewer, location);
-        assertEquals(review == Review.COMPLETE ? List.of(receipt) : List.of(), report.receipts());
         for (var check : StepReport.required(5)) {
-            boolean missing = check != StepReport.Check.REVIEW || review != Review.COMPLETE;
-            assertEquals(missing, saved.gaps().contains("缺少核验 · " + check.description()), check::name);
+            assertTrue(saved.gaps().contains("缺少核验 · " + check.description()), check::name);
         }
+    }
+
+    @Test void onlyAnExplicitPageLimitIsACorrectablePdfFailure(@TempDir Path home) throws Exception {
+        var file = home.resolve("long.pdf");
+        try (var pdf = new PDDocument()) {
+            for (int i = 0; i < 301; i++) pdf.addPage(new PDPage());
+            pdf.save(file.toFile());
+        }
+        var limit = assertThrows(PaperPdf.PageLimitExceeded.class, () -> PaperPdf.pageCount(file));
+        var notice = ReviewStage.referenceCorrection(limit);
+        assertTrue(notice.contains("页数上限"));
+        assertTrue(ReviewStage.revisionNotice(notice));
+        assertNull(ReviewStage.referenceCorrection(new IOException(limit.getMessage())));
     }
 
     @Test void fileErrorsAndCompilerFailuresHaveDistinctFixedNoticesWithoutRawDiagnostics() {
         String secret = "private-manuscript-marker";
         var files = ReviewStage.revisionGaps(new AccessDeniedException(secret), false);
+        assertNull(ReviewStage.referenceCorrection(new AccessDeniedException(secret)));
+        assertNull(ReviewStage.referenceCorrection(new AccessDeniedException(
+                "仅可编译本程序生成且通过预检的独立英文稿，请移除外部路径和自定义命令。")));
         assertTrue(files.get(1).contains("文件操作失败"));
         assertTrue(files.getLast().contains("未能保留待修稿"));
         assertFalse(files.toString().contains(secret));
@@ -146,10 +171,12 @@ class ReviewPostSaveFailureTest {
 
         String compiler = "本机排版未通过，请检查公式、宏包、字体及临时目录权限。";
         var failed = ReviewStage.revisionGaps(new IOException(compiler), false);
+        assertNull(ReviewStage.referenceCorrection(new IOException(compiler)));
         assertEquals(compiler, failed.get(1));
         assertEquals(files.getFirst(), failed.getFirst());
         assertTrue(failed.stream().allMatch(ReviewStage::revisionNotice));
         for (var unknown : List.of(new IOException(compiler + secret), new IOException(), new IllegalArgumentException(secret))) {
+            assertNull(ReviewStage.referenceCorrection(unknown));
             assertEquals(List.of(files.getFirst(), files.getLast()), ReviewStage.revisionGaps(unknown, false));
         }
     }
