@@ -21,24 +21,27 @@ final class ResponseBounds {
     static final int EVENT_CHARS = 4 << 20;
     static final int TEXT_CHARS = 1 << 20;
     final int requestBytes, eventChars, textChars;
-    final boolean proofInventory;
+    final boolean stageReply;
     private final Consumer<String> preview;
     private int available = TEXT_CHARS;
 
-    ResponseBounds(Consumer<String> preview, boolean proofInventory) {
+    ResponseBounds(Consumer<String> preview, boolean stageReply) {
         this.preview = preview;
-        this.proofInventory = proofInventory;
-        requestBytes = proofInventory ? ResearchTools.PROOF_BUFFER : REQUEST_BYTES;
-        eventChars = proofInventory ? ResearchTools.PROOF_BUFFER : EVENT_CHARS;
-        textChars = proofInventory ? ResearchTools.PROOF_BUFFER : TEXT_CHARS;
+        this.stageReply = stageReply;
+        requestBytes = stageReply ? ResearchTools.REPLY_BUFFER : REQUEST_BYTES;
+        eventChars = stageReply ? ResearchTools.REPLY_BUFFER : EVENT_CHARS;
+        textChars = stageReply ? ResearchTools.REPLY_BUFFER : TEXT_CHARS;
     }
+
+    // The wire stream includes repeated text in deltas, snapshots and the terminal frame.
+    long responseBytes() { return stageReply ? Runtime.getRuntime().maxMemory() / 4 : 64L << 20; }
 
     // The desktop appends previews across all continuations of a turn. Never clip a single delta.
     void accept(String delta) throws Failure {
         if (delta.length() > available) {
-            // Proof inventories are consumed from the validated terminal frame. Stop previewing
+            // Research envelopes are consumed from the validated terminal frame. Stop previewing
             // when the display fills, without discarding the terminal reply or accepting a fragment.
-            if (!proofInventory) throw new Failure(Kind.INCOMPLETE, "output_too_long");
+            if (!stageReply) throw new Failure(Kind.INCOMPLETE, "output_too_long");
             available = 0;
             return;
         }

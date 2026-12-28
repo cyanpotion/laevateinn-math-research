@@ -22,6 +22,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
     // Bind each POST to its own budget entry. Stream fragments never enter the workflow.
     static final class Monitor implements ResponseActivity, AutoCloseable {
         private final Path profile;
+        private final boolean stageReply;
         private UUID id;
         private Receipt latest;
         private long attempted;
@@ -29,10 +30,16 @@ final class ResponsesResearchProvider implements ResearchProvider {
         private Unavailable blocked;
 
         Monitor(Path profile, UUID id) {
-            this.profile = profile;
-            this.id = id;
+            this(profile, id, false);
         }
 
+        Monitor(Path profile, UUID id, boolean stageReply) {
+            this.profile = profile;
+            this.id = id;
+            this.stageReply = stageReply;
+        }
+
+        @Override public boolean stageReply() { return stageReply; }
         @Override public UUID clientRequestId() { return id; }
         @Override public void activity(Phase phase) { }
         @Override public void accept(String preview) { }
@@ -144,7 +151,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 if (closed || worker != null) throw new Unavailable(Delivery.REJECTED);
                 worker = Thread.currentThread();
             }
-            var monitor = new Monitor(profile, request.id());
+            var monitor = new Monitor(profile, request.id(), request.stageReply());
             try (monitor) {
                 if (owner.equals(request.id()) || NIL.equals(request.id())) throw new Unavailable(Delivery.REJECTED);
                 var choice = new Advisor.Choice(request.model(), request.effort());

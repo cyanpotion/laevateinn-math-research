@@ -1,43 +1,57 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.core.exc.StreamConstraintsException;
+import com.fasterxml.jackson.core.io.JsonEOFException;
+import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** One untrusted proposal from either role. Only local stage checks can issue receipts. */
 public record StageReply(StepReport.Meaning meaning, String summary, String quote, List<String> gaps, JsonNode data) {
-    private static final int MAX_REPLY = 1 << 20, MAX_TOKENS = 65_536;
-    private static final int MAX_SUMMARY = 4096, MAX_QUOTE = 1024, MAX_GAPS = 48, MAX_GAP = 512;
-    private static final JsonMapper JSON = mapper(false), PROOF = mapper(true);
+    private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(32)
+                    .maxStringLength(Integer.MAX_VALUE).maxNameLength(Integer.MAX_VALUE).build())
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
+            .disable(StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION).build())
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
+    private static final List<String> FIELDS = List.of("status", "summary", "quote", "gaps", "data");
+    private static final Set<String> DATA_FIELDS = Set.of("body", "title", "replacement", "claims",
+            "declarations", "statement", "proof", "proofDraft", "proofBatch", "items", "issues", "data");
 
-    private static JsonMapper mapper(boolean proof) {
-        var constraints = StreamReadConstraints.builder().maxNestingDepth(32).maxNameLength(256).maxNumberLength(128);
-        if (proof) constraints.maxStringLength(Integer.MAX_VALUE);
-        else constraints.maxTokenCount(MAX_TOKENS).maxStringLength(MAX_REPLY);
-        return JsonMapper.builder(JsonFactory.builder().streamReadConstraints(constraints.build())
-                .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-                .disable(StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION).build())
-                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-                .build();
+    /** A correction that can be sent to the same role without exposing the rejected response. */
+    public static final class Invalid extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+
+        Invalid(String correction) { super(correction); }
     }
 
     private static final String CREDENTIAL = "(?:(?:access|refresh|id|auth|session|bearer)[ _-]?)?token"
             + "|api[ _-]?key|authorization|cookie|password|passwd|(?:client[ _-]?)?secret|private[ _-]?key"
             + "|密码|口令|令牌|密钥|私钥|凭据";
     private static final Pattern KEY = Pattern.compile("(?i)(?:^|[_. -])(?:" + CREDENTIAL + ")$");
+    private static final Pattern HIDDEN = Pattern.compile("[\\p{Cs}\\p{Cf}\\p{Cc}&&[^\\t\\r\\n]]");
+    private static final Pattern ESCAPE = Pattern.compile("\\\\(u[0-9a-fA-F]{4}|[\"\\\\/bfnrt])");
+    private static final Pattern NESTED_UNICODE = Pattern.compile("\\\\u[0-9a-fA-F]{4}");
     private static final Pattern UNSAFE = Pattern.compile(
-            "(?i)[\\p{Cs}\\p{Cf}\\p{Cc}&&[^\\t\\r\\n]]|(?:^|[^a-z0-9])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{6,}"
+            "(?i)(?:^|[^a-z0-9])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{6,}"
             + "|(?<![\\w-])eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
             + "|\\bbearer\\s+[a-z0-9_./+=-]{6,}|https?://[^\\s/?#@]+@"
             + "|(?<![a-z0-9])(?:" + CREDENTIAL + ")[\"']?\\s*[:=]");
@@ -51,131 +65,189 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
 
     @Override public String toString() { return "StageReply[meaning=" + meaning + ", gaps=" + gaps.size() + "]"; }
 
-    /** Parse exactly one envelope. Do not recover a fragment from a stream or combine answers from different roles. */
-    public static StageReply parse(String reply) throws IOException {
-        return parse(reply, 0, false);
+    /** Every research step and both roles use the same envelope. Local stage checks decide what data means. */
+    public static StageReply parse(String reply, int step, boolean independent) throws Invalid {
+        return parse(reply);
     }
 
-    /** Only the local dispatch can authorize a proof inventory or a revision with an attached draft. */
-    public static StageReply parse(String reply, int step, boolean independent) throws IOException {
-        boolean proof = !independent && (step == 4 || step == 5 || step == 6);
-        if (reply == null || !proof && reply.length() > MAX_REPLY || reply.isBlank()) {
-            throw new IOException("研究回复为空或超过长度上限。");
-        }
+    /** Parse one complete answer without recovering fragments or combining different replies. */
+    public static StageReply parse(String reply) throws Invalid {
+        if (reply == null || reply.isBlank()) throw new Invalid("回复为空，请提交一个完整的 JSON 对象。");
+        String body = unfence(reply);
         JsonNode root;
         try {
-            String body = unfence(reply);
-            if (proof && reply.length() > MAX_TOKENS) {
-                checkEnvelope(body, reply.length(), step);
-                root = PROOF.readTree(body);
-            } else root = JSON.readTree(body);
-        } catch (IOException | RuntimeException invalid) {
-            // Parser diagnostics can contain the manuscript and credential values.
-            throw new IOException("请返回单个完整的研究 JSON 对象，避免重复字段、额外文字或过深嵌套。");
+            root = JSON.readTree(body);
+        } catch (JsonProcessingException malformed) {
+            throw syntax(malformed);
+        } catch (RuntimeException invalid) {
+            throw new Invalid("JSON 无法解析，请检查字段类型和数值，重新提交完整对象。");
         }
-        if (root == null || !root.isObject() || root.size() != 5 || !root.path("data").isObject()
-                || !root.path("gaps").isArray() || root.path("gaps").size() > MAX_GAPS) {
-            throw new IOException("请检查研究回复的五个字段、缺口列表和阶段资料对象。");
+        if (root == null || !root.isObject()) {
+            throw new Invalid("JSON 顶层必须是一个对象，包含 status、summary、quote、gaps 和 data。");
         }
+        // Check every field, including any supplementary metadata that is not used in the report.
         check(root);
-        StepReport.Meaning meaning;
-        try {
-            meaning = StepReport.Meaning.valueOf(text(root.path("status"), 32));
-        } catch (IllegalArgumentException invalid) {
-            throw new IOException("研究回复须使用指定的状态名称。");
-        }
-        String summary = text(root.path("summary"), MAX_SUMMARY);
-        String quote = text(root.path("quote"), MAX_QUOTE);
-        if (summary.codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)
-                || !summary.contains(quote) || quote.codePoints().noneMatch(Character::isLetter)) {
-            throw new IOException("请用中文说明本轮实际结论，并从中逐字摘录支持状态的原句。");
-        }
-        var gaps = new ArrayList<String>();
-        for (var item : root.path("gaps")) gaps.add(text(item, MAX_GAP));
-        return new StageReply(meaning, summary, quote, gaps, root.path("data"));
-    }
-
-    // Count a proof list as an empty array. Keep the original bounds everywhere else, including
-    // the manuscript, outer whitespace and fences. The full tree still undergoes every safety check.
-    private static void checkEnvelope(String body, int length, int step) throws IOException {
-        int tokens = 0;
-        long chars = length;
-        try (var parser = PROOF.createParser(body)) {
-            while (parser.nextToken() != null) {
-                if (parser.currentToken() == JsonToken.START_ARRAY
-                        && proofList(step, parser.getParsingContext().pathAsPointer().toString())) {
-                    long start = parser.currentTokenLocation().getCharOffset();
-                    parser.skipChildren();
-                    chars -= parser.currentLocation().getCharOffset() - start - 2;
-                    tokens++;
+        var missing = FIELDS.stream().filter(field -> !root.has(field)).toList();
+        if (!missing.isEmpty()) throw new Invalid("顶层缺少 " + String.join("、", missing) + "，请补齐后重交。");
+        if (root.size() > FIELDS.size()) {
+            for (var field : root.properties()) {
+                String key = Normalizer.normalize(field.getKey(), Normalizer.Form.NFKC).strip().toLowerCase(Locale.ROOT);
+                if (FIELDS.contains(key) && !key.equals(field.getKey())) {
+                    throw new Invalid("顶层 " + key + " 有重复写法，请只保留一份明确的值。");
                 }
-                if (++tokens > MAX_TOKENS) throw new IOException();
             }
         }
-        if (chars > MAX_REPLY) throw new IOException();
+        StepReport.Meaning meaning;
+        try {
+            meaning = StepReport.Meaning.valueOf(text(root.get("status"), "status").strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException invalid) {
+            throw new Invalid("status 只能填 COMPLETE、INCOMPLETE、UNCLEAR、BLOCKED 或 COLLISION。");
+        }
+        String summary = text(root.get("summary"), "summary");
+        String quote = text(root.get("quote"), "quote");
+        if (summary.codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)) {
+            throw new Invalid("summary 缺少中文，请用中文说明本轮实际结论和未完成事项。");
+        }
+        if (!summary.contains(quote)) quote = quote.strip();
+        if (!summary.contains(quote)) {
+            throw new Invalid("quote 与 summary 不一致，请从 summary 逐字复制支持 status 的连续原句。");
+        }
+        if (quote.codePoints().noneMatch(Character::isLetter)) {
+            throw new Invalid("quote 缺少实质文字，请摘录支持 status 的原句。");
+        }
+        var gaps = new ArrayList<String>();
+        JsonNode unresolved = root.get("gaps");
+        if (unresolved.isTextual()) gaps.add(text(unresolved, "gaps"));
+        else if (unresolved.isArray()) {
+            for (var item : unresolved) gaps.add(text(item, "gaps 第 " + (gaps.size() + 1) + " 项"));
+        } else throw new Invalid("gaps 应填未解决事项的字符串数组，确无缺口才填 []。");
+        if (!root.get("data").isObject()) {
+            throw new Invalid("data 必须是本步要求的 JSON 对象，请直接填写对象，勿写成字符串或数组。");
+        }
+        return new StageReply(meaning, summary, quote, gaps, root.get("data"));
     }
 
-    private static boolean proofList(int step, String path) {
-        return step == 4
-                ? path.equals("/data/claims") || path.equals("/data/declarations") || path.equals("/data/proofBatch/items")
-                : path.equals("/data/proofDraft/data/claims") || path.equals("/data/proofDraft/data/declarations");
+    // Jackson messages may quote credentials, arbitrary field names or parts of the manuscript.
+    // Only the category and numeric location may leave the parser.
+    static Invalid syntax(JsonProcessingException error) {
+        var location = error.getLocation();
+        String where = location == null || location.getLineNr() < 1 ? "JSON "
+                : "JSON 第 " + location.getLineNr() + " 行第 " + location.getColumnNr() + " 列附近";
+        String message = String.valueOf(error.getOriginalMessage());
+        if (error instanceof JsonEOFException) return new Invalid(where + "内容未写完，请补齐引号和括号后重交完整对象。");
+        if (error instanceof StreamConstraintsException) {
+            return new Invalid(where + (message.startsWith("Document nesting depth")
+                    ? "嵌套过深，请减少对象和数组的嵌套层级。" : "数值表示超出解析范围，请检查数值及指数。"));
+        }
+        if (message.startsWith("Duplicate field")) return new Invalid(where + "字段名重复，同一对象内每个字段只能出现一次。");
+        if (message.startsWith("Trailing token")) return new Invalid(where + "有多余内容，请只返回一个 JSON 对象。");
+        if (message.startsWith("Unrecognized character escape") || message.startsWith("Illegal unquoted character")) {
+            return new Invalid(where + "字符串转义无效，请将反斜杠写成双反斜杠，换行写成 \\n。");
+        }
+        return new Invalid(where + "语法错误，请检查双引号、逗号、冒号和括号，并删除对象前后的说明。");
     }
 
-    private static String unfence(String reply) throws IOException {
+    private static String unfence(String reply) throws Invalid {
         String stripped = reply.strip();
-        if (!stripped.startsWith("```")) return reply;
+        if (stripped.startsWith("\ufeff")) stripped = stripped.substring(1).stripLeading();
+        if (!stripped.startsWith("```")) return stripped;
         int first = stripped.indexOf('\n'), last = stripped.lastIndexOf('\n');
-        if (first < 0 || last <= first || !stripped.substring(last + 1).strip().equals("```")) throw new IOException();
+        if (first < 0 || last <= first || !stripped.substring(last + 1).strip().equals("```")) {
+            throw new Invalid("JSON 代码围栏未正确闭合或末尾有多余内容，请只提交一个完整对象。");
+        }
         String label = stripped.substring(3, first).strip();
-        if (!label.isEmpty() && !label.equalsIgnoreCase("json")) throw new IOException();
+        if (!label.isEmpty() && !label.equalsIgnoreCase("json")) {
+            throw new Invalid("代码围栏的语言应为 json 或留空。");
+        }
         return stripped.substring(first + 1, last);
     }
 
-    private static String text(JsonNode node, int limit) throws IOException {
-        if (!node.isTextual() || node.textValue().length() > limit || node.textValue().isBlank()) {
-            throw new IOException("研究回复中的文字字段应为非空字符串，且不超过指定长度。");
-        }
+    private static String text(JsonNode node, String field) throws Invalid {
+        if (!node.isTextual()) throw new Invalid(field + " 必须是字符串。");
+        if (node.textValue().isBlank()) throw new Invalid(field + " 不能为空，请填写实际内容。");
         return node.textValue();
     }
 
-    // Inspect decoded keys and values, including escaped characters inside arrays and nested stage material.
-    private static void check(JsonNode node) throws IOException {
+    // Use known schema labels and one-based positions. Never interpolate a model-provided key.
+    private static void check(JsonNode node) throws Invalid {
+        int position = 0;
         if (node.isObject()) {
             for (var field : node.properties()) {
-                String name = checkedText(field.getKey());
-                if (KEY.matcher(name.strip()).find() || name.equalsIgnoreCase("receipts")
-                        || name.equalsIgnoreCase("receipt")) {
-                    throw new IOException("研究回复含有凭据或回执字段，请只提供本步材料。");
+                position++;
+                try {
+                    String name = checkedText(field.getKey()).strip();
+                    if (KEY.matcher(name).find()) throw new Invalid("含凭据字段，请移除登录或认证信息。");
+                    if (name.equalsIgnoreCase("receipts") || name.equalsIgnoreCase("receipt")) {
+                        throw new Invalid("含本机回执字段，请移除回执，只交本轮材料。");
+                    }
+                    check(field.getValue());
+                } catch (Invalid invalid) {
+                    String key = field.getKey();
+                    String label = FIELDS.contains(key) || DATA_FIELDS.contains(key) ? key : "第 " + position + " 个字段";
+                    throw new Invalid(label + " " + invalid.getMessage());
                 }
-                check(field.getValue());
             }
         } else if (node.isArray()) {
-            for (var item : node) check(item);
+            for (var item : node) {
+                position++;
+                try {
+                    check(item);
+                } catch (Invalid invalid) {
+                    throw new Invalid("第 " + position + " 项 " + invalid.getMessage());
+                }
+            }
         } else if (node.isTextual()) {
             checkedText(node.textValue());
         } else if (node.isFloatingPointNumber() && Math.abs((long) node.decimalValue().scale()) > 1024) {
-            throw new IOException("研究回复中的数值超出支持范围。");
+            throw new Invalid("数值指数或小数位数超出支持范围，请检查数值表示。");
         }
     }
 
-    private static String checkedText(String value) throws IOException {
+    static String checkedText(String value) throws Invalid {
         String normalized = Normalizer.normalize(value, Normalizer.Form.NFKC);
-        if (UNSAFE.matcher(normalized).find()) throw new IOException("研究回复疑似包含凭据或隐藏字符，未采用。");
+        if (HIDDEN.matcher(normalized).find()) throw new Invalid("含隐藏字符或无效控制字符，请移除后重交。");
+        if (UNSAFE.matcher(normalized).find()) throw new Invalid("疑似包含凭据，请移除登录或认证信息后重交。");
         return normalized;
+    }
+
+    /** A broken envelope may still contain escaped credentials. Inspect a decoded copy for replay only. */
+    static void checkForRepair(String previous) throws Invalid {
+        String raw = checkedText(previous);
+        // Inspect escapes even after a syntax error. A JSON parser would stop at the first broken field.
+        String decoded = ESCAPE.matcher(raw).replaceAll(match -> {
+            String escape = match.group(1);
+            return Matcher.quoteReplacement(switch (escape.charAt(0)) {
+                case 'u' -> Character.toString(Integer.parseInt(escape, 1, 5, 16));
+                case 'b' -> "\b";
+                case 'f' -> "\f";
+                case 'n' -> "\n";
+                case 'r' -> "\r";
+                case 't' -> "\t";
+                default -> escape;
+            });
+        });
+        if (NESTED_UNICODE.matcher(decoded).find()) throw new Invalid("含多层转义，请直接填写原文。");
+        checkedText(decoded);
+        try {
+            // An opening JSON quote can conceal a local path or author label from a line-anchored check.
+            OutboundMaterial.check(decoded.replace('"', '\n'), true);
+        } catch (IOException privateData) {
+            throw new Invalid("上轮内容未通过匿名材料检查。");
+        }
     }
 
     /** Append the caller's live step and role requirements without interpreting their text as a format string. */
     public static String instruction(String dataFormat) {
         return """
-                本轮只返回一个 JSON 对象，不加前言、围栏、注释或尾注。顶层恰有以下五个字段，字段不得重复。
+                本轮只返回一个 JSON 对象，不加前言、围栏、注释或尾注。顶层包含以下五个字段，字段不得重复。
                 status 只能是 COMPLETE（本步任务已完成）、INCOMPLETE（仍有工作）、UNCLEAR（无法判断）、
                 BLOCKED（受阻）或 COLLISION（与既有成果冲突）之一。只报告本轮实际情况。
-                summary 用中文说明实际结论、限制与未完成事项，最多 %d 字。
-                quote 从 summary 逐字复制支持该状态的连续原句，最多 %d 字。
-                gaps 是未解决事项的字符串数组，最多 %d 条，每条最多 %d 字。确无缺口才填 []。
+                summary 用中文说明实际结论、限制与未完成事项。
+                quote 从 summary 逐字复制支持该状态的连续原句。
+                gaps 是未解决事项的字符串数组。确无缺口才填 []。
                 data 是本步要求的 JSON 对象。不得虚构证据、提供本机回执或包含登录凭据。
                 未完成也须交回本轮结果，是否通过由本机独立核验。
                 本轮 data 的具体要求
-                """.formatted(MAX_SUMMARY, MAX_QUOTE, MAX_GAPS, MAX_GAP) + dataFormat;
+                """ + dataFormat;
     }
 }

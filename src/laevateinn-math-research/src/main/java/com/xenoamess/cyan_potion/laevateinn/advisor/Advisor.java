@@ -1219,6 +1219,7 @@ public final class Advisor implements AutoCloseable {
             @Override public UUID clientRequestId() {
                 return currentRequest() == request ? listener.clientRequestId() : null;
             }
+            @Override public boolean stageReply() { return listener.stageReply(); }
             @Override public void receipt(Receipt value) { receipts.accept(value); }
             @Override public void accept(String text) { textPreview.accept(text); }
             @Override public void activity(Phase phase) { phases.accept(phase); }

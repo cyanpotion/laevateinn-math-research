@@ -158,6 +158,19 @@ class CodexResearchProviderTest {
         assertEquals(0, bindings);
     }
 
+    @Test void aLargeIndependentReplyUsesTheStageReaderWithoutRequestingAnyTools() throws Exception {
+        int size = Math.min(20_000_001, ResearchTools.REPLY_BUFFER);
+        String text = "a".repeat(size - 1) + "z";
+        // The leading space routes the large notification past the synthetic pipe's own JSON parser.
+        server.events = completed(text).replace("\n{\"method\":\"item/completed\"", "\n {\"method\":\"item/completed\"");
+        var request = new Request(UUID.randomUUID(), new Message("role", "approved"), "chosen", "high",
+                false, true, null, true);
+        try (var session = provider.open(request)) {
+            assertTrue(text.equals(session.execute(control).text()));
+            assertFalse(server.pipe.sent(0).path("params").has("dynamicTools"));
+        }
+    }
+
     private static String completed(String answer) {
         String counts = """
                 {"inputTokens":4,"outputTokens":2,"cachedInputTokens":0,"reasoningOutputTokens":1,"totalTokens":6}""";

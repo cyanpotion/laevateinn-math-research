@@ -326,7 +326,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                     message = new Message(message.instructions() + "\n" + CODEX_SEARCH, message.input());
                 }
                 var input = new ResearchProvider.Request(request, message, choice.slug(), choice.effort(),
-                        search, independent, tools);
+                        search, independent, tools, step >= 1 && step <= 7);
                 reply = deliver(input, ticket);
             } catch (ResearchPilot.Unavailable failure) {
                 if (failure.delivery() == ResearchPilot.Delivery.UNKNOWN) issue = failure.issue();

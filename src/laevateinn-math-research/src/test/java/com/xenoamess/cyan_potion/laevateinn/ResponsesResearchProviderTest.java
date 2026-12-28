@@ -59,6 +59,7 @@ class ResponsesResearchProviderTest {
     private ResponsesResearchProvider provider;
     private volatile int status = 200;
     private volatile String answer = COMPLETE;
+    private volatile int heartbeats;
     private volatile CountDownLatch holdReply;
 
     @BeforeEach void start(@TempDir Path home) throws Exception {
@@ -77,7 +78,14 @@ class ResponsesResearchProviderTest {
                     Thread.currentThread().interrupt();
                 }
             }
-            reply(exchange, status, answer);
+            if (heartbeats == 0) reply(exchange, status, answer);
+            else try (exchange) {
+                byte[] beat = (":" + " ".repeat(65_534) + "\n").getBytes(UTF_8);
+                byte[] finalFrame = answer.getBytes(UTF_8);
+                exchange.sendResponseHeaders(status, (long) heartbeats * beat.length + finalFrame.length);
+                for (int i = 0; i < heartbeats; i++) exchange.getResponseBody().write(beat);
+                exchange.getResponseBody().write(finalFrame);
+            }
         });
         server.start();
         advisor = SyntheticAdvisor.open(home, home.resolve("profile"), server.getAddress().getPort());
@@ -102,6 +110,24 @@ class ResponsesResearchProviderTest {
 
     private Session open() {
         return open(UUID.randomUUID(), "Trees");
+    }
+
+    @Test void stageRepliesReachEitherRoleWithoutGrantingToolsOrClippingTheStream() throws Exception {
+        String text = "a".repeat((1 << 20) + 1) + "z";
+        answer = COMPLETE.replace("Answer", text);
+        // Cross the old 64 MiB total without building a 64 MiB fixture in memory.
+        if (Runtime.getRuntime().maxMemory() / 4 >= 66L << 20) heartbeats = 1024;
+        for (boolean blind : List.of(true, false)) {
+            var request = new Request(UUID.randomUUID(), new Message("Search", "Trees"), "gpt-6-astra", "high",
+                    true, blind, null, true);
+            try (var session = provider.open(request)) {
+                var result = session.execute(READY);
+                assertTrue(text.equals(result.text()));
+                assertFalse(posts.remove().body().contains("research_tools"));
+            }
+            heartbeats = 0;
+        }
+        assertEquals(2, calls.get());
     }
 
     private Session open(UUID id, String input) {

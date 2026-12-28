@@ -51,7 +51,7 @@ final class ResponseTransport implements AutoCloseable {
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private static final ObjectReader STANDARD = JSON.reader(), PROOF = ResearchTools.proofReader(JSON);
+    private static final ObjectReader STANDARD = JSON.reader(), RESEARCH = ResearchTools.stageReader(JSON);
     private final ProxySelector proxy;
     private final HttpClient shared;
     private final Set<HttpClient> active = ConcurrentHashMap.newKeySet();
@@ -253,7 +253,8 @@ final class ResponseTransport implements AutoCloseable {
     private JsonNode exchange(HttpClient client, HttpRequest request, Stream stream,
                               Consumer<UsageWindows> windows, Decoder decoder)
             throws IOException, InterruptedException {
-        var handler = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofInputStream(), 64L << 20);
+        long responseBytes = stream == null ? 64L << 20 : stream.bounds.responseBytes();
+        var handler = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofInputStream(), responseBytes);
         if (stream != null) {
             stream.sending();
             checkActive();
@@ -424,8 +425,9 @@ final class ResponseTransport implements AutoCloseable {
         Stream(Consumer<String> delta, Consumer<Progress> progress, boolean proofInventory) {
             this.progress = progress;
             listener = delta instanceof ResponseActivity observer ? observer : null;
-            bounds = new ResponseBounds(listener == null ? delta : ignored -> { }, proofInventory);
-            reader = proofInventory ? PROOF : STANDARD;
+            boolean research = proofInventory || listener != null && listener.stageReply();
+            bounds = new ResponseBounds(listener == null ? delta : ignored -> { }, research);
+            reader = research ? RESEARCH : STANDARD;
         }
 
         private UUID newRequest() throws IOException, InterruptedException {

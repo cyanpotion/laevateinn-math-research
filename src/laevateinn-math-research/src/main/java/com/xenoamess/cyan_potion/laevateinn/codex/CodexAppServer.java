@@ -73,6 +73,12 @@ public final class CodexAppServer implements AutoCloseable {
         chatCitations = true;
     }
 
+    /** Accept a full research envelope from either role without turning on any tool. */
+    public synchronized void enableStageReply() {
+        if (threadId != null || chatCitations) throw new IllegalStateException("Expected a new research round");
+        rpc.enableStageReply();
+    }
+
     /** Grant only these functions to a single new research round. No persistent, resumed or chat thread. */
     public synchronized void enableResearchTools(ResearchTools tools) {
         if (threadId != null || chatCitations || researchTools != null)

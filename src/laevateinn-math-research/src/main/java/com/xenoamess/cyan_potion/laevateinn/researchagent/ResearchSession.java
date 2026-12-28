@@ -33,6 +33,7 @@ interface ResearchSession extends AutoCloseable {
     /** Recheck the same local grant, without refreshing tokens or reusing a newer login. */
     boolean authorized();
     default void enableChatCitations() {}
+    default void enableStageReply() { }
     default void enableResearchTools(ResearchTools tools) throws IOException {
         throw new IOException("此连接不支持论文工作区工具。");
     }
@@ -107,6 +108,7 @@ interface ResearchSession extends AutoCloseable {
 
         @Override public void enableChatCitations() { server.enableChatCitations(); }
 
+        @Override public void enableStageReply() { server.enableStageReply(); }
         @Override public void enableResearchTools(ResearchTools tools) { server.enableResearchTools(tools); }
 
         @Override public void observeRateLimits(Consumer<JsonNode> observer) {

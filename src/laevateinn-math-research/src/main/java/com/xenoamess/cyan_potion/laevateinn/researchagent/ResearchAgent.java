@@ -110,6 +110,7 @@ public final class ResearchAgent implements AutoCloseable {
     private static final class RoundState {
         final long started;
         final ResearchTools tools;
+        final boolean stageReply;
         final CountDownLatch finished = new CountDownLatch(1);
         Thread watchdog;
         volatile boolean interruptedByDeadline;
@@ -121,8 +122,13 @@ public final class ResearchAgent implements AutoCloseable {
         boolean pauseWriteFailed;
 
         RoundState(long started, ResearchTools tools) {
+            this(started, tools, false);
+        }
+
+        RoundState(long started, ResearchTools tools, boolean stageReply) {
             this.started = started;
             this.tools = tools;
+            this.stageReply = stageReply;
         }
 
         // Join even on cancellation. A late timer must never interrupt the caller's next job.
@@ -374,7 +380,13 @@ public final class ResearchAgent implements AutoCloseable {
     /** Only the coordinator's explicitly approved round may install its own workspace tools. */
     public MeteredRound executeMeteredRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
                                             ResearchTools tools) throws IOException, InterruptedException {
-        var round = new RoundState(clock.nanoTime(), tools);
+        return executeMeteredRound(message, timeout, delta, tools, false);
+    }
+
+    /** An independent stage reply needs the full envelope even though the workspace is unavailable. */
+    public MeteredRound executeMeteredRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
+                                            ResearchTools tools, boolean stageReply) throws IOException, InterruptedException {
+        var round = new RoundState(clock.nanoTime(), tools, stageReply);
         try {
             return completeRound(message, timeout, delta, round);
         } catch (RoundFailure failure) {
@@ -591,6 +603,7 @@ public final class ResearchAgent implements AutoCloseable {
                 }));
             }
             if (chatCitations) opened.enableChatCitations();
+            if (round.stageReply) opened.enableStageReply();
             if (round.tools != null) opened.enableResearchTools(round.tools);
             if (instructions == null) opened.startThread(model);
             else opened.startRoundThread(model, instructions);

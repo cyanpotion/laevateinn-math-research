@@ -54,13 +54,13 @@ public final class ResearchTools {
     public boolean proofInventory() { return proofInventory; }
 
     // Leave heap for both wire encodings, streamed fragments, decoded nodes and detached copies.
-    public static final int PROOF_BUFFER = (int) Math.min(Integer.MAX_VALUE - 8L, Runtime.getRuntime().maxMemory() / 32);
+    public static final int REPLY_BUFFER = (int) Math.min(Integer.MAX_VALUE - 8L, Runtime.getRuntime().maxMemory() / 32);
 
-    /** The outer frame contains the entire proof envelope as one escaped JSON string. */
-    public static ObjectReader proofReader(ObjectMapper protocol) {
+    /** The outer frame contains the entire stage envelope as one escaped JSON string. */
+    public static ObjectReader stageReader(ObjectMapper protocol) {
         var reader = protocol.copy();
         var factory = reader.getFactory();
-        factory.setStreamReadConstraints(factory.streamReadConstraints().rebuild().maxStringLength(PROOF_BUFFER).build());
+        factory.setStreamReadConstraints(factory.streamReadConstraints().rebuild().maxStringLength(REPLY_BUFFER).build());
         return reader.reader();
     }
 

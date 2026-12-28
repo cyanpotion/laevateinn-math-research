@@ -35,6 +35,9 @@ public interface ResponseActivity extends Consumer<String> {
     /** Optional caller-generated ID for the first POST. The transport supplies a fresh UUID by default. */
     default UUID clientRequestId() { return null; }
 
+    /** A local request for a complete research envelope. Does not grant access to tools. */
+    default boolean stageReply() { return false; }
+
     /** A local trace update. Neither an ID nor a sequence number authorizes a retry or proves completion. */
     default void receipt(Receipt value) { }
 

@@ -30,7 +30,7 @@ final class CodexStdio implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private static final ObjectReader STANDARD = JSON.reader(), PROOF = ResearchTools.proofReader(JSON);
+    private static final ObjectReader STANDARD = JSON.reader(), RESEARCH = ResearchTools.stageReader(JSON);
     // Replies and notifications are consumed on separate threads. Retain their original wire order.
     record Frame(long sequence, JsonNode body) {
         @Override public String toString() { return "Codex frame " + sequence; }
@@ -62,6 +62,7 @@ final class CodexStdio implements AutoCloseable {
     private volatile boolean watchRateLimits;
     private volatile boolean chatCitations;
     private volatile CodexResearchTools researchTools;
+    private volatile ObjectReader reader = STANDARD;
     private int nextId;
 
     CodexStdio(Process process) {
@@ -77,7 +78,12 @@ final class CodexStdio implements AutoCloseable {
 
     void enableChatCitations() { chatCitations = true; }
 
-    void enableResearchTools(CodexResearchTools tools) { researchTools = tools; }
+    void enableStageReply() { reader = RESEARCH; }
+
+    void enableResearchTools(CodexResearchTools tools) {
+        if (tools.proofInventory()) enableStageReply();
+        researchTools = tools;
+    }
 
     private boolean rawEvent(JsonNode message) {
         var item = message.path("params").path("item");
@@ -108,8 +114,7 @@ final class CodexStdio implements AutoCloseable {
             String line;
             long sequence = 0;
             while ((line = input.readLine()) != null && disconnected == null) {
-                var tools = researchTools;
-                JsonNode message = (tools != null && tools.proofInventory() ? PROOF : STANDARD).readTree(line);
+                JsonNode message = reader.readTree(line);
                 if (!message.isObject() || (!message.has("id") && !message.path("method").isTextual())) {
                     reason = Reason.MALFORMED;
                     break;

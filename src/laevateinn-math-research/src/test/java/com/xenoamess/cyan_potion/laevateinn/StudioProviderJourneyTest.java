@@ -143,6 +143,7 @@ class StudioProviderJourneyTest {
             var job = pilot.start(run, 70, Stage.revisionOf(book, id), channel).toCompletableFuture();
             var blind = review.pending();
             assertTrue(blind.search() && blind.independent());
+            assertTrue(blind.stageReply());
             assertTrue(blind.message().input().contains(DRAFT));
             assertFalse(blind.message().input().contains(PRIVATE));
             assertEquals(Outcome.UNKNOWN, BudgetLog.load(profile).receipts().getFirst().usage().outcome());
@@ -153,6 +154,7 @@ class StudioProviderJourneyTest {
             var writer = main.pending();
             assertTrue(review.closed);
             assertFalse(writer.search() || writer.independent());
+            assertTrue(writer.stageReply());
             assertNotEquals(blind.id(), writer.id());
             assertTrue(writer.message().input().contains(PRIVATE));
             assertTrue(writer.message().input().contains("\"by\":\"reader\""));

@@ -70,7 +70,7 @@ final class CodexResearchToolsTest {
     }
 
     @Test void anApprovedProofInventoryCanExceedTheDefaultJacksonStringLength() throws Exception {
-        int length = Math.min(ResearchTools.PROOF_BUFFER, JSON.getFactory().streamReadConstraints().getMaxStringLength() + 1);
+        int length = Math.min(ResearchTools.REPLY_BUFFER, JSON.getFactory().streamReadConstraints().getMaxStringLength() + 1);
         String inventory = "a".repeat(length - 1) + "z";
         var normal = grant((_, _) -> fail("Unexpected execution"));
         var proof = new ResearchTools(normal.definitions(), (_, _) -> fail("Unexpected execution"), true);

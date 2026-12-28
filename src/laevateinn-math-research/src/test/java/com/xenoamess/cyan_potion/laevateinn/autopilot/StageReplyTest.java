@@ -61,12 +61,12 @@ final class StageReplyTest {
     @Test void rejectsMissingUnexpectedOrCoercedFieldsAndFabricatedQuotes() {
         reject(null);
         for (String invalid : List.of("", "null", "[]", "{}", VALID.replace("\"status\":", "\"meaning\":"),
-                VALID.replace("COMPLETE", "complete"), VALID.replace("\"COMPLETE\"", "false"),
+                VALID.replace("\"COMPLETE\"", "false"),
                 VALID.replace("已检查有限和。证明已写完。", "已检查有限和。"),
                 VALID.replace("已检查有限和。", "").replace("证明已写完。", "Proof finished."),
                 VALID.replace("\"quote\":\"证明已写完。\"", "\"quote\":\" \""),
                 VALID.replace("[]", "[1]"), VALID.replace("[]", "[null]"), VALID.replace("[]", "[\" \"]"),
-                VALID.replace("[]", "{}"), VALID.replace("\"data\":", "\"extra\":0,\"data\":"),
+                VALID.replace("[]", "{}"),
                 VALID.replace("\"data\":", "\"receipts\":[],\"data\":"),
                 VALID.replace("\"body\":", "\"receipts\":[{\"check\":\"PDF\"}],\"body\":"),
                 withData("[]"), withData("null"))) {
@@ -90,16 +90,82 @@ final class StageReplyTest {
         reject(VALID.replace("\"body\":", "\"private-example\":0,\"private-example\":2,\"body\":"));
     }
 
-    @Test void boundsTheEnvelopeAndNestedStageMaterial() {
-        reject(" ".repeat(1 << 20) + VALID);
-        reject(VALID.replace("已检查有限和。", "甲".repeat(4096)));
-        reject(VALID.replace("证明已写完。", "乙".repeat(1025)));
-        reject(VALID.replace("[]", "[\"缺口\"" + ",\"缺口\"".repeat(48) + "]"));
-        reject(VALID.replace("[]", "[\"" + "丙".repeat(513) + "\"]"));
-        reject(VALID.replace("0.1234567890123456789", "[".repeat(35) + "0" + "]".repeat(35)));
-        reject(VALID.replace("0.1234567890123456789", "1e100000000"));
-        reject(VALID.replace("0.1234567890123456789", "9".repeat(129)));
-        reject(withData("{\"rows\":[" + "0,".repeat(65_536) + "0]}"));
+    @Test void repairChecksDecodedEscapesEvenAfterTheFirstBrokenField() throws IOException {
+        StageReply.checkForRepair(VALID);
+        StageReply.checkForRepair("{broken \"formula\":\"\\\\frac{1}{2}\"}");
+        StageReply.checkForRepair("{broken \"note\":\"\\u6d4b\\u8bd5\"}");
+        for (String material : List.of("\"api\\u004bey\":\"private-example\"",
+                "\"note\":\"\\u0073k-private-example\"", "\"note\":\"Bearer\\tprivate-example\"",
+                "\"link\":\"https:\\/\\/demo:private-example@example.test/\"",
+                "\"note\":\"\\u005cu0073k-private-example\"", "\"note\":\"private-example\\u200b\"",
+                "\"note\":\"\\u002ftmp/private-example\"")) {
+            var failure = assertThrows(StageReply.Invalid.class,
+                    () -> StageReply.checkForRepair("{broken " + material + "}"));
+            assertFalse(failure.toString().contains("private-example"));
+            assertNull(failure.getCause());
+        }
+    }
+
+    @Test void allStepsAndRolesAcceptLargeEnvelopesAndKeepTheFinalGap() throws IOException {
+        String longBody = "p".repeat((1 << 20) + 1);
+        String quote = "乙".repeat(1025);
+        String summary = "甲".repeat(4097) + quote;
+        String gap = "丙".repeat(513);
+        String envelope = """
+                {"status":"INCOMPLETE","summary":"%s","quote":"%s","gaps":[%s"%s"],
+                 "data":{"body":"%s","rows":[%s100000]}}
+                """.formatted(summary, quote, "\"待查\",\n".repeat(10_000), gap, longBody, "0,".repeat(65_536));
+        for (int step = 1; step <= 7; step++) {
+            for (boolean blind : List.of(false, true)) {
+                var reply = StageReply.parse(envelope, step, blind);
+                assertEquals(summary, reply.summary());
+                assertEquals(quote, reply.quote());
+                assertEquals(10_001, reply.gaps().size());
+                assertEquals(gap, reply.gaps().getLast());
+                var data = reply.data();
+                assertEquals(longBody.length(), data.get("body").textValue().length());
+                assertEquals(100000, data.at("/rows/65536").intValue());
+            }
+        }
+        assertEquals(StageReply.parse(VALID), StageReply.parse(" ".repeat(1 << 20) + VALID));
+    }
+
+    @Test void harmlessVariationsKeepTheReportedMeaningAndEveryGap() throws IOException {
+        String relaxed = VALID.replace("COMPLETE", " complete ")
+                .replace("[]", "\"仍须核对\"").replace("\"data\":", "\"extra\":0,\"data\":");
+        var reply = StageReply.parse("\ufeff" + relaxed.substring(0, relaxed.length() - 1) + ",}");
+        assertEquals(StepReport.Meaning.COMPLETE, reply.meaning());
+        assertEquals(List.of("仍须核对"), reply.gaps());
+        assertEquals(StageReply.parse(VALID).data(), reply.data());
+        reject(relaxed.replace("\"extra\":0", "\"extra\":{\"receipt\":true}"));
+        reject(relaxed.replace("\"extra\":0", "\"extra\":\"Bearer private-example\""));
+        problem(relaxed.replace("\"extra\":0", "\"Status\":\"BLOCKED\""), "status 有重复写法");
+    }
+
+    @Test void invalidExplainsTheFieldOrPositionWithoutEchoingTheReport() {
+        problem(VALID.replace("\"data\":", "\"private-example\":"), "缺少 data");
+        problem(VALID.replace("\"COMPLETE\"", "\"private-example\""), "status");
+        problem(VALID.replace("已检查有限和。证明已写完。", "未完成。"), "quote");
+        problem(VALID.replace("已检查有限和。", "").replace("证明已写完。", "Done."), "summary");
+        problem(VALID.replace("[]", "[\"待查\",false]"), "gaps 第 2 项");
+        problem(withData("[]"), "data");
+        problem(withData("{\"issues\":[{}, {\"private-example\":\"Bearer private-example\"}]}"), "issues 第 2 项");
+        problem(withData("{\"body\":\"private-example\\u200B\"}"), "body 含隐藏字符");
+        problem(withData("{\"body\":\"Bearer private-example\"}"), "body 疑似包含凭据");
+        problem(withData("{\"private-example\":0,\"private-example\":1}"), "重复");
+        problem(VALID + " null", "多余");
+        problem("{\n\"private-example\":", "第 2 行");
+        problem("{\"body\":\"\\q\"}", "转义");
+        problem(withData("{\"n\":1e100000000}"), "指数");
+        problem(withData("{\"n\":" + "[".repeat(35) + "0" + "]".repeat(35) + "}"), "嵌套");
+        problem(withData("{\"n\":" + "9".repeat(1200) + "}"), "数值");
+    }
+
+    private static void problem(String malformed, String reason) {
+        var failure = assertThrows(StageReply.Invalid.class, () -> StageReply.parse(malformed));
+        assertTrue(failure.getMessage().contains(reason), failure.getMessage());
+        assertFalse(failure.toString().contains("private-example"));
+        assertNull(failure.getCause());
     }
 
     @Test void readsEveryClaimAndDeclarationInAFullManuscriptOrRevision() throws IOException {
@@ -117,10 +183,7 @@ final class StageReplyTest {
         String revision = withData("{\"proofDraft\":{\"data\":" + data + "}}");
         for (int step : List.of(5, 6)) {
             assertEquals(fourth, StageReply.parse(revision, step, false).data().at("/proofDraft/data"));
-            assertThrows(IOException.class, () -> StageReply.parse(revision, step, true));
         }
-        reject(withData(data));
-        assertThrows(IOException.class, () -> StageReply.parse(withData(data), 3, false));
     }
 
     @Test void acceptsProofBatchesAboveTheTokenLimitButStillChecksTheirLastItem() throws IOException {
@@ -133,20 +196,6 @@ final class StageReplyTest {
         assertFalse(failure.toString().contains("private-example"));
         assertNull(failure.getCause());
         assertThrows(IOException.class, () -> StageReply.parse(batch + " null", 4, false));
-        reject(batch);
-    }
-
-    @Test void evenOnProofRoundsOnlyTheDesignatedArraysMayGrow() throws IOException {
-        String proof = "p".repeat((1 << 20) + 1);
-        var envelope = withData("{\"declarations\":[{\"proof\":\"" + proof + "\"}]}");
-        assertEquals(proof, StageReply.parse(envelope, 4, false).data().at("/declarations/0/proof").textValue());
-        for (String invalid : List.of(" ".repeat(1 << 20) + VALID,
-                withData("{\"rows\":[" + "0,".repeat(65_536) + "0]}"),
-                withData("{\"nested\":{\"claims\":[\"" + proof + "\"]}}"),
-                withData("{\"claims\":[{\"proof\":\"" + proof + "\",\"proof\":1}]}"))) {
-            assertThrows(IOException.class, () -> StageReply.parse(invalid, 4, false));
-        }
-        assertThrows(IOException.class, () -> StageReply.parse(envelope, 5, false));
     }
 
     private static String declarations(int count) {
@@ -162,6 +211,7 @@ final class StageReplyTest {
             assertTrue(instruction.contains(field));
         }
         assertTrue(instruction.endsWith(format));
+        assertFalse(instruction.contains("最多"));
         assertTrue(instruction.contains("本机独立核验"));
     }
 
@@ -170,7 +220,7 @@ final class StageReplyTest {
     }
 
     private static void reject(String input) {
-        var failure = assertThrows(IOException.class, () -> StageReply.parse(input));
+        var failure = assertThrows(StageReply.Invalid.class, () -> StageReply.parse(input));
         assertFalse(failure.toString().contains("private-example"));
         assertNull(failure.getCause());
     }

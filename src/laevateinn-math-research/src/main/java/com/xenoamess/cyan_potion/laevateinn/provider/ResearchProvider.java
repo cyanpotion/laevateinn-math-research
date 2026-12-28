@@ -25,7 +25,12 @@ public interface ResearchProvider {
 
     /** A workspace grant belongs to one coordinator request. Independent reviewers see only their message. */
     record Request(UUID id, Message message, String model, String effort, boolean search, boolean independent,
-                   ResearchTools tools) {
+                   ResearchTools tools, boolean stageReply) {
+        public Request(UUID id, Message message, String model, String effort, boolean search, boolean independent,
+                       ResearchTools tools) {
+            this(id, message, model, effort, search, independent, tools, false);
+        }
+
         public Request(UUID id, Message message, String model, String effort, boolean search, boolean independent) {
             this(id, message, model, effort, search, independent, null);
         }
