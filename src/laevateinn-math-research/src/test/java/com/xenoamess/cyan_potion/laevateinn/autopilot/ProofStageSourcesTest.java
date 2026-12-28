@@ -167,6 +167,8 @@ final class ProofStageSourcesTest {
         assertTrue(format.contains("lean/Challenge.lean") && format.contains("lean/Solution.lean"));
         assertTrue(format.contains("request.txt") && format.contains("[next offset=N]"));
         assertTrue(format.contains("research_tools.apply_patch(patch)"));
+        assertTrue(format.contains("多个文件") && format.contains("*** Add File: lean/claims.json")
+                && format.contains("只写一次 *** End Patch"));
         assertTrue(format.contains("*** Begin Patch\n*** Update File: lean/Solution.lean\n@@\n"));
         assertTrue(format.contains("唯一定位") && format.contains("追加") && format.contains("*** End of File"));
         assertTrue(format.contains("*** End Patch") && format.contains("patched"));

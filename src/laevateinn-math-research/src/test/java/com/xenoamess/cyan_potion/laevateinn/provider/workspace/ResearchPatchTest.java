@@ -60,7 +60,34 @@ class ResearchPatchTest {
         assertThrows(IOException.class, () -> ResearchPatch.apply(update("@@\n-a\n+b"), "a\r\nb\n"));
     }
 
-    @Test void rejectsMalformedEnvelopesMultipleFilesAndDestructiveOperationsBeforeAnyRead() {
+    @Test void oneEnvelopeCanMixAddsUpdatesAndAppendsWithIndependentContext() throws Exception {
+        String batch = BEGIN + "*** Add File: note\n+*** Update File: text\n"
+                + UPDATE + "@@\n+tail\n*** End of File\n"
+                + "*** Update File: second\n@@\n-a\n+b\n@@\n-z\n+w\n" + END;
+        var files = ResearchPatch.parseAll(batch.replace("\n", "\r\n"));
+        assertEquals(List.of("note", "lean/Proof.lean", "second"),
+                files.stream().map(ResearchPatch.Patch::path).toList());
+        assertEquals("*** Update File: text\n", files.getFirst().apply(null));
+        assertEquals("head\r\ntail\r\n", files.get(1).apply("head\r\n"));
+        assertEquals("b\nw", files.getLast().apply("a\nz"));
+    }
+
+    @Test void aliasesAndFileDirectoryConflictsAreRejectedInEitherOrder() {
+        for (var names : List.of(List.of("a", "a"), List.of("lean/A.lean", "lean\\a.lean"),
+                List.of("α/é", "α/e\u0301"), List.of("lean", "Lean/A.lean"))) {
+            for (var pair : List.of(names, names.reversed())) {
+                String patch = BEGIN + "*** Add File: " + pair.getFirst() + "\n+first\n"
+                        + "*** Update File: " + pair.getLast() + "\n@@\n-a\n+b\n" + END;
+                assertThrows(IOException.class, () -> ResearchPatch.parseAll(patch));
+            }
+        }
+        for (String section : List.of("*** Delete File: note", "*** Move to: other", "*** Update File: bad",
+                "*** Add File: ../other\n+a", "*** Add File: bad\n@@\n+x", "*** Begin Patch")) {
+            assertThrows(IOException.class, () -> ResearchPatch.parseAll(update("@@\n-a\n+b\n" + section)));
+        }
+    }
+
+    @Test void singleFileHelpersRejectMalformedEnvelopesMultipleFilesAndDestructiveOperationsBeforeAnyRead() {
         String valid = update("@@\n-a\n+b");
         for (String patch : List.of("", valid.substring(BEGIN.length()), valid + "\nextra", valid + "\n" + valid,
                 BEGIN + "*** Delete File: secret\n" + END, BEGIN + "*** Add File: secret\n-no\n" + END,

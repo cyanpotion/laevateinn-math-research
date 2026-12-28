@@ -67,6 +67,11 @@ class PaperWorkspaceTest {
         return call("write_file", path(name).put("content", content));
     }
 
+    private String patch(String sections) throws Exception {
+        return call("apply_patch", JsonNodeFactory.instance.objectNode().put("patch",
+                "*** Begin Patch\n" + sections + "*** End Patch"));
+    }
+
     private String run(String command) throws IOException, InterruptedException {
         return call("run_shell", JsonNodeFactory.instance.objectNode().put("command", command));
     }
@@ -258,6 +263,119 @@ class PaperWorkspaceTest {
         assertThrows(IOException.class, () -> work.restore(new Draft("", "", "[]")));
     }
 
+    @Test void oneCallCanKeepBothModulesAndTheInventoryInSync() throws Exception {
+        try (var work = filesOnly()) {
+            grant = work.tools(true);
+            assertEquals("patched", patch("""
+                    *** Add File: lean/Challenge.lean
+                    +import Init
+                    *** Add File: lean/Solution.lean
+                    +import Init
+                    """));
+            grant = work.tools();
+            assertEquals("patched", patch("""
+                    *** Update File: lean/Challenge.lean
+                    @@
+                    +theorem demo (a : ℕ) : a = a := by sorry
+                    *** End of File
+                    *** Add File: lean/claims.json
+                    +[{"line":1}]
+                    *** Update File: lean/Solution.lean
+                    @@
+                     import Init
+                    +theorem demo (a : ℕ) : a = a := by rfl
+                    """));
+            assertEquals(new Draft("import Init\n" + CHALLENGE.replace("\r\n", "\n"),
+                    "import Init\n" + SOLUTION, "[{\"line\":1}]\n"), work.draft());
+            try (var files = Files.list(root)) {
+                assertEquals(2, files.count());
+            }
+        }
+    }
+
+    @Test void aRejectedFinalSectionLeavesAllEarlierFilesAndParentsUntouched() throws Exception {
+        Path outside = Files.writeString(temp.resolve("outside"), "old\n");
+        Files.createLink(root.resolve("linked"), outside);
+        String prefix = "*** Update File: original\n@@\n-old\n+new\n*** Add File: nested/entry\n+text\n";
+        try (var work = filesOnly()) {
+            Path original = Files.writeString(root.resolve("original"), "old\n");
+            Files.writeString(root.resolve("other"), "old\n");
+            for (String bad : List.of("*** Update File: other\n@@\n-missing\n+text\n",
+                    "*** Update File: linked\n@@\n-old\n+unsafe\n",
+                    "*** Add File: other\n+duplicate\n", "*** Add File: more/Tools/unsafe\n+x\n",
+                    "*** Add File: lean/claims.json\n+password=private-test\n",
+                    "*** Add File: lean/Challenge.lean\n+private-test\tbad\n",
+                    "*** Update File: Original\n@@\n-old\n+other\n")) {
+                String failure = patch(prefix + bad);
+                assertTrue(failure.contains("未应用") || failure.contains("未写入"));
+                assertFalse(failure.contains("private-test"));
+                assertEquals("old\n", Files.readString(original));
+                assertEquals("old\n", Files.readString(outside));
+                assertEquals(new Draft("", ""), work.draft());
+                try (var files = Files.list(root)) {
+                    assertEquals(4, files.count());
+                }
+            }
+        }
+    }
+
+    @Test void aLateChangeRollsBackEarlierEditsWithoutOverwritingTheChangedFile() throws Exception {
+        Path first = Files.writeString(root.resolve("first"), "old\r\n");
+        Path other = Files.writeString(root.resolve("other"), "old\n");
+        var replaced = new AtomicBoolean();
+        try (var work = PaperWorkspace.initialize(root, INPUT, "", () -> {
+            if (Files.exists(root.resolve("new/item")) && replaced.compareAndSet(false, true)) {
+                try { Files.writeString(other, "external edit\n"); }
+                catch (IOException failure) { throw new AssertionError(failure); }
+            }
+            return true;
+        }, command -> fail(), cleanups::incrementAndGet)) {
+            grant = work.tools();
+            String result = patch("*** Update File: first\n@@\n-old\n+new\n*** Add File: new/item\n+entry\n"
+                    + "*** Update File: other\n@@\n-old\n+new\n");
+            assertTrue(replaced.get());
+            assertTrue(result.contains("未应用"));
+            assertEquals("old\r\n", Files.readString(first));
+            assertEquals("external edit\n", read("other"));
+            assertTrue(Files.notExists(root.resolve("new")));
+            try (var files = Files.list(root)) {
+                assertEquals(3, files.count());
+            }
+        }
+    }
+
+    @Test void revocationAfterPublicationUndoesChangesEvenThoughTheToolsAreNoLongerUsable() throws Exception {
+        Path first = Files.writeString(root.resolve("first"), "old\n");
+        try (var work = PaperWorkspace.initialize(root, INPUT, "", () -> {
+            if (Files.exists(root.resolve("entry"))) valid.set(false);
+            return valid.get();
+        }, command -> fail(), cleanups::incrementAndGet)) {
+            grant = work.tools();
+            assertThrows(IOException.class, () -> patch("*** Update File: first\n@@\n-old\n+new\n"
+                    + "*** Add File: entry\n+text\n"));
+            assertFalse(valid.get());
+            assertEquals("old\n", Files.readString(first));
+            assertTrue(Files.notExists(root.resolve("entry")));
+            assertThrows(IOException.class, work::draft);
+        }
+    }
+
+    @Test void cancellationDuringPublicationRestoresOriginalsAndRemovesNewParents() throws Exception {
+        Path first = Files.writeString(root.resolve("first"), "old\n");
+        try (var work = PaperWorkspace.initialize(root, INPUT, "", () -> {
+            if (Files.exists(root.resolve("new/item"))) Thread.currentThread().interrupt();
+            return true;
+        }, command -> fail(), cleanups::incrementAndGet)) {
+            grant = work.tools();
+            assertThrows(InterruptedException.class, () -> patch("*** Update File: first\n@@\n-old\n+new\n"
+                    + "*** Add File: new/item\n+text\n*** Add File: next\n+more\n"));
+            assertEquals("old\n", read("first"));
+            assertTrue(Files.notExists(root.resolve("new")));
+            assertTrue(Files.notExists(root.resolve("next")));
+            assertEquals("old\n", Files.readString(first));
+        }
+    }
+
     @Test void unsafeProofWritesKeepThePreviousModulesAndPointToTheLineToFix() throws Exception {
         try (var work = filesOnly()) {
             String path = "lean\\Challenge.lean";
@@ -425,6 +543,9 @@ class PaperWorkspaceTest {
             try {
                 denied("lean/Challenge.lean");
                 denied("lean/new/file");
+                assertTrue(patch("*** Add File: entry\n+new\n*** Add File: lean/new/file\n+x\n")
+                        .contains("未应用"));
+                assertTrue(Files.notExists(root.resolve("entry")));
                 assertThrows(IOException.class, workspace::draft);
                 assertThrows(IOException.class, () -> workspace.restore(new Draft("", SOLUTION)));
                 assertEquals("untouched", Files.readString(original));

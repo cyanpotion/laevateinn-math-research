@@ -13,6 +13,8 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -23,7 +25,9 @@ import java.util.regex.Pattern;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+import static java.nio.file.StandardCopyOption.COPY_ATTRIBUTES;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
+import static java.nio.file.StandardOpenOption.CREATE_NEW;
 
 /** A disposable copy for one coordinator request. Even successful commands leave untrusted files. */
 public final class PaperWorkspace implements AutoCloseable {
@@ -38,6 +42,7 @@ public final class PaperWorkspace implements AutoCloseable {
     private final Shell shell;
     private final Cleanup cleanup;
     private boolean closed;
+    private boolean damaged;
     private boolean prepared;
     private boolean missingLean;
     private Page next;
@@ -155,8 +160,9 @@ public final class PaperWorkspace implements AutoCloseable {
                 define("list_files", "List regular files. Pass null or the next offset to page through results.", "offset"),
                 define("search_files", "Find lines containing a case-sensitive literal. Pass null or the next match "
                         + "offset to page through results.", "literal", "offset"),
-                define("apply_patch", "Apply one *** Begin Patch ... *** End Patch operation. Use *** Add File: "
-                        + "or *** Update File: with a relative path and unique @@ context. For a large file send only "
+                define("apply_patch", "Apply one or more file sections inside a single *** Begin Patch ... *** End Patch. "
+                        + "Use *** Add File: with +lines or *** Update File: with unique @@ context. "
+                        + "Use each relative path once. For a large file send only "
                         + "the changes. To append, put @@, +lines, then *** End of File on separate lines.", "patch"),
                 define("write_file", "Create or replace a UTF-8 file in the research copy. Creates parent folders.",
                         "path", "content"),
@@ -166,7 +172,7 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     private void check() throws IOException {
-        if (closed || !valid.getAsBoolean() || !identity.equals(RecoveryFiles.fileKey(root))) throw new IOException();
+        if (closed || damaged || !valid.getAsBoolean() || !identity.equals(RecoveryFiles.fileKey(root))) throw new IOException();
     }
 
     private static String field(JsonNode args, String name) throws IOException {
@@ -191,21 +197,14 @@ public final class PaperWorkspace implements AutoCloseable {
                         integer(args, "length", OUTPUT));
                 case "list_files" -> ResearchFiles.list(root, integer(args, "offset", 0));
                 case "search_files" -> ResearchFiles.search(root, field(args, "literal"), integer(args, "offset", 0));
-                case "apply_patch" -> {
-                    var patch = ResearchPatch.parse(field(args, "patch"));
-                    String path = patch.path();
-                    String old;
-                    try { old = read(path); }
-                    catch (NoSuchFileException absent) { old = null; }
-                    yield writeProposal(path, patch.apply(old), "patched");
-                }
+                case "apply_patch" -> patch(field(args, "patch"));
                 case "write_file" -> writeProposal(field(args, "path"), field(args, "content"), "saved");
                 case "run_shell" -> command(field(args, "command"));
                 default -> throw new IOException();
             };
         } catch (IOException | InvalidPathException denied) {
             result = name.equals("run_shell") ? "隔离命令无法运行。检查隔离环境和参数，不算编译成功。"
-                    : name.equals("apply_patch") ? "未应用补丁。请检查路径、单文件格式与唯一上下文。"
+                    : name.equals("apply_patch") ? "未应用补丁。请检查各文件的路径、补丁格式与唯一上下文。"
                     : "无法访问该路径。请使用当前副本内的普通文件和相对路径。";
         }
         check();
@@ -267,26 +266,41 @@ public final class PaperWorkspace implements AutoCloseable {
         return result.toString();
     }
 
-    private Path file(String name, boolean createParents) throws IOException {
+    private Path destination(String name) throws IOException {
         check();
-        var parts = name.replace('\\', '/').split("/", -1);
         Path path = root;
-        for (int i = 0; i < parts.length; i++) {
-            var part = parts[i];
+        for (String part : name.replace('\\', '/').split("/", -1)) {
             if (part.isBlank() || part.endsWith(" ") || part.endsWith(".") || part.contains(":")
                     || part.codePoints().anyMatch(Character::isISOControl) || DEVICE.matcher(part).matches()
                     || Set.of(".git", "tools", "packages").contains(part.toLowerCase(Locale.ROOT)))
                 throw new IOException();
             path = path.resolve(part);
             if (!path.startsWith(root)) throw new IOException();
-            boolean dir = i + 1 < parts.length;
+        }
+        return path;
+    }
+
+    private Path file(String name, boolean createParents) throws IOException {
+        return file(destination(name), createParents, null);
+    }
+
+    private Path file(Path target, boolean createParents, List<Cleanup> rollback) throws IOException {
+        Path path = root;
+        for (Path part : root.relativize(target)) {
+            path = path.resolve(part);
+            boolean dir = !path.equals(target);
             try {
                 if (RecoveryFiles.inspect(path).attributes().isDirectory() != dir) throw new IOException();
             } catch (NoSuchFileException missing) {
                 if (!createParents) throw missing;
                 if (dir) {
-                    Files.createDirectory(path);
-                    if (!RecoveryFiles.attributes(path).isDirectory()) throw new IOException();
+                    Path created = Files.createDirectory(path);
+                    var entry = RecoveryFiles.inspect(created);
+                    if (!entry.attributes().isDirectory()) throw new IOException();
+                    if (rollback != null) rollback.add(() -> {
+                        if (!entry.key().equals(RecoveryFiles.fileKey(created))) throw new IOException();
+                        Files.delete(created);
+                    });
                 }
             }
         }
@@ -295,7 +309,10 @@ public final class PaperWorkspace implements AutoCloseable {
 
     private String read(String name) throws IOException {
         Path path = file(name, false);
-        var entry = RecoveryFiles.inspect(path);
+        return read(path, RecoveryFiles.inspect(path));
+    }
+
+    private String read(Path path, RecoveryFiles.Entry entry) throws IOException {
         if (!entry.attributes().isRegularFile()) throw new IOException();
         // A shell can leave a huge sparse file. Decode incrementally and stop on binary or malformed input.
         try (var channel = Files.newByteChannel(path, NOFOLLOW_LINKS);
@@ -314,9 +331,143 @@ public final class PaperWorkspace implements AutoCloseable {
         }
     }
 
+    private record Edit(Path target, RecoveryFiles.Entry original, String text) {
+        @Override public String toString() { return "Workspace edit"; }
+    }
+
+    private static RecoveryFiles.Entry existing(Path target) throws IOException {
+        try { return RecoveryFiles.inspect(target); }
+        catch (NoSuchFileException absent) { return null; }
+    }
+
+    private String patch(String input) throws IOException {
+        var edits = new ArrayList<Edit>();
+        var identities = new HashSet<>();
+        // Resolve the entire request against the same starting tree, without creating even a parent directory.
+        for (var section : ResearchPatch.parseAll(input)) {
+            Path target = destination(section.path());
+            var original = existing(target);
+            if (section.add() != (original == null) || original != null && !identities.add(original.key()))
+                throw new IOException();
+            String text = section.apply(original == null ? null : read(target, original));
+            String failure = proposalError(target, text);
+            if (failure != null) return failure;
+            edits.add(new Edit(target, original, text));
+        }
+        check();
+        try (var batch = new PatchBatch()) {
+            for (var edit : edits) batch.prepare(edit);
+            for (var edit : batch.staged) batch.publish(edit);
+            batch.checkActive();
+            batch.rollback.clear();
+        }
+        return "patched";
+    }
+
+    private record Staged(Edit edit, Path replacement, RecoveryFiles.Entry fresh,
+                          Path backup, RecoveryFiles.Entry saved) {}
+
+    // invoke() excludes other tools and the shell. Prepare every replacement and backup before publishing.
+    // On cancellation, undo only files we still own, even if the grant has just expired.
+    private final class PatchBatch implements AutoCloseable {
+        private final Path directory;
+        private final Object key;
+        private final List<Path> temporary = new ArrayList<>();
+        private final List<Staged> staged = new ArrayList<>();
+        private final List<Cleanup> rollback = new ArrayList<>();
+
+        PatchBatch() throws IOException {
+            directory = Files.createTempDirectory(root, "patch-");
+            key = RecoveryFiles.fileKey(directory);
+        }
+
+        private void checkLocation() throws IOException {
+            if (!identity.equals(RecoveryFiles.fileKey(root)) || !key.equals(RecoveryFiles.fileKey(directory)))
+                throw new IOException();
+        }
+
+        void checkActive() throws IOException {
+            check();
+            if (Thread.currentThread().isInterrupted()) throw new IOException();
+            checkLocation();
+        }
+
+        void prepare(Edit edit) throws IOException {
+            checkActive();
+            file(edit.target, true, rollback);
+            Path replacement = directory.resolve(staged.size() + ".new");
+            temporary.add(replacement);
+            try (var writer = Files.newBufferedWriter(replacement, UTF_8, CREATE_NEW, NOFOLLOW_LINKS)) {
+                writer.write(edit.text);
+            }
+            Path backup = null;
+            RecoveryFiles.Entry saved = null;
+            if (edit.original != null) {
+                if (!unchanged(edit.original, RecoveryFiles.inspect(edit.target))) throw new IOException();
+                backup = directory.resolve(staged.size() + ".old");
+                temporary.add(backup);
+                Files.copy(edit.target, backup, NOFOLLOW_LINKS, COPY_ATTRIBUTES);
+                saved = RecoveryFiles.inspect(backup);
+            }
+            staged.add(new Staged(edit, replacement, RecoveryFiles.inspect(replacement), backup, saved));
+        }
+
+        void publish(Staged item) throws IOException {
+            checkActive();
+            var edit = item.edit;
+            var current = existing(edit.target);
+            if (!unchanged(item.fresh, RecoveryFiles.inspect(item.replacement))) throw new IOException();
+            if (edit.original == null) {
+                if (current != null) throw new IOException();
+                Files.move(item.replacement, edit.target);
+            } else {
+                if (current == null || !unchanged(edit.original, current)
+                        || !unchanged(item.saved, RecoveryFiles.inspect(item.backup))) throw new IOException();
+                Files.move(item.replacement, edit.target, REPLACE_EXISTING, ATOMIC_MOVE);
+            }
+            next = null;
+            rollback.add(() -> {
+                if (!unchanged(item.fresh, RecoveryFiles.inspect(edit.target))) throw new IOException();
+                if (item.backup == null) Files.delete(edit.target);
+                else {
+                    if (!unchanged(item.saved, RecoveryFiles.inspect(item.backup))) throw new IOException();
+                    Files.move(item.backup, edit.target, REPLACE_EXISTING, ATOMIC_MOVE);
+                }
+            });
+        }
+
+        @Override public void close() throws IOException {
+            boolean interrupted = Thread.interrupted();
+            try {
+                checkLocation();
+                IOException failure = null;
+                for (var undo : rollback.reversed()) {
+                    try { undo.remove(); }
+                    catch (IOException failed) { failure = failed; }
+                }
+                if (failure != null) throw failure;
+                for (var file : temporary) Files.deleteIfExists(file);
+                Files.delete(directory);
+            } catch (IOException failure) {
+                // A replaced tree or a failed rollback must never become the next recoverable draft.
+                damaged = true;
+                throw failure;
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     // Check the entire proposed module before replacing a recoverable draft. A tool can retry in this turn.
     private String writeProposal(String name, String content, String success) throws IOException {
         Path target = file(name, true);
+        String failure = proposalError(target, content);
+        if (failure != null) return failure;
+        write(target, content);
+        return success;
+    }
+
+    private String proposalError(Path target, String content) {
         if (target.equals(root.resolve(CHALLENGE)) || target.equals(root.resolve(SOLUTION))) {
             int line = ProofScratch.unsafeLine(content);
             if (line > 0) return "未写入。Lean 源码第 " + line + " 行含无法保存的字符。请用空格代替制表符，"
@@ -325,8 +476,7 @@ public final class PaperWorkspace implements AutoCloseable {
             try { ProofScratch.checkClaims(content); }
             catch (IOException unsafe) { return "未写入。请检查结论清单中的不可见字符和私人信息。"; }
         }
-        write(target, content);
-        return success;
+        return null;
     }
 
     private void write(String name, String content) throws IOException {

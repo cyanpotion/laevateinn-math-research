@@ -2,12 +2,15 @@ package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 
-/** Pure, single-file subset of apply_patch. PaperWorkspace checks the path on disk and commits once. */
+/** Parse add/update sections without touching disk. PaperWorkspace checks and commits the whole batch. */
 final class ResearchPatch {
     private static final String ADD = "*** Add File: ";
     private static final String UPDATE = "*** Update File: ";
@@ -27,7 +30,7 @@ final class ResearchPatch {
     }
 
     private static void require(boolean ok) throws IOException {
-        if (!ok) throw new IOException("请核对单文件补丁的格式和唯一匹配的原文。");
+        if (!ok) throw new IOException("请核对补丁格式、文件路径和唯一匹配的原文。");
     }
 
     private static void checkActive() throws InterruptedIOException {
@@ -45,12 +48,42 @@ final class ResearchPatch {
     }
 
     static Patch parse(String patch) throws IOException {
+        var files = parseAll(patch);
+        require(files.size() == 1);
+        return files.getFirst();
+    }
+
+    static List<Patch> parseAll(String patch) throws IOException {
         checkText(patch);
         patch = patch.replace("\r\n", "\n");
         require(patch.indexOf('\r') < 0);
         var lines = patch.lines().iterator();
         require(lines.hasNext() && lines.next().equals("*** Begin Patch") && lines.hasNext());
+        var files = new ArrayList<Patch>();
+        var paths = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         String header = lines.next();
+        do {
+            checkActive();
+            header = section(header, lines, files);
+            String path = files.getLast().path.replace('\\', '/');
+            require(paths.add(Normalizer.normalize(path, Normalizer.Form.NFC)));
+        } while (!header.equals(END));
+        require(!lines.hasNext());
+        // A destination cannot also be a parent directory, in either section order.
+        for (String path : paths) {
+            String prefix = path + "/";
+            String child = paths.ceiling(prefix);
+            require(child == null || !child.regionMatches(true, 0, prefix, 0, prefix.length()));
+        }
+        checkActive();
+        return List.copyOf(files);
+    }
+
+    private static boolean boundary(String line) {
+        return line.equals(END) || line.startsWith(ADD) || line.startsWith(UPDATE);
+    }
+
+    private static String section(String header, Iterator<String> lines, List<Patch> files) throws IOException {
         boolean add = header.startsWith(ADD);
         require(add || header.startsWith(UPDATE));
         String path = header.substring(add ? ADD.length() : UPDATE.length());
@@ -73,7 +106,7 @@ final class ResearchPatch {
             var before = new StringBuilder();
             var after = new StringBuilder();
             boolean added = false, dropsTail = false;
-            while (!line.equals(END) && (add || !line.startsWith("@@") && !line.equals(EOF))) {
+            while (!boundary(line) && (add || !line.startsWith("@@") && !line.equals(EOF))) {
                 checkActive();
                 require(!line.isEmpty() && lines.hasNext());
                 char prefix = line.charAt(0);
@@ -88,15 +121,14 @@ final class ResearchPatch {
             if (atEnd) {
                 require(lines.hasNext());
                 line = lines.next();
-                require(line.equals(END));
+                require(boundary(line));
             }
             var hunk = new Hunk(anchor, before.toString(), after.toString(), atEnd, dropsTail);
             require(add || !hunk.before.equals(hunk.after));
             hunks.add(hunk);
-        } while (!line.equals(END));
-        require(!lines.hasNext());
-        checkActive();
-        return new Patch(path, add, List.copyOf(hunks));
+        } while (!boundary(line));
+        files.add(new Patch(path, add, List.copyOf(hunks)));
+        return line;
     }
 
     static String apply(String patch, String old) throws IOException {

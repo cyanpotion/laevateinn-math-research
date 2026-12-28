@@ -118,14 +118,17 @@ public final class ProofStage implements Stage {
                 源码保存在 lean/Challenge.lean 和 lean/Solution.lean，
                 不要将源码或策略放进答复 JSON。先用 research_tools.read_file(path, offset, length) 读取已有草稿，
                 对照 request.txt 中的本版原文和试编结果核实进度。需跨页时可用 [next offset=N] 继续读。
-                缺文件时用 research_tools.write_file(path, content) 创建。此操作会整体覆盖，不要反复重写长稿。
-                续写用 research_tools.apply_patch(patch)，每次修改一个文件。补丁起始各行依次写
+                单独创建文件可用 research_tools.write_file(path, content)。此操作会整体覆盖，不要反复重写长稿。
+                续写用 research_tools.apply_patch(patch)。一次可同时新增或修改多个文件，建议一起更新题面、解答和清单。
+                每个相对路径只写一个文件段。修改已有文件时，补丁起始各行依次写
                 *** Begin Patch
                 *** Update File: lean/Solution.lean
                 @@
                 修改题面时路径换成 lean/Challenge.lean。局部修订时，上下文行、删除行、新增行分别以空格、-、+
                 开头，标记后保留原缩进，原文须能唯一定位。直接追加到文件末尾时，@@ 后只写以 + 开头的新增行，
-                再单独写一行 *** End of File。两种补丁最后都单独写一行 *** End Patch。未返回 patched 时重读核对。
+                再单独写一行 *** End of File。新文件段用 *** Add File: lean/claims.json 这样的行开头，直接写 + 行。
+                同一补丁内继续写下一个 *** Update File: 或 *** Add File: 文件段，全部结束后只写一次 *** End Patch。
+                整批通过才返回 patched，失败时重读核对各文件。
                 每推进一段就及时写入，保持两份文件的声明同步，不要等到最后集中输出。用 research_tools.run_shell(command)
                 运行 lean lean/Solution.lean 试编，查看退出码和诊断，保留已编译的部分，按报错位置修正后复试。
                 需要导入时使用 import Init 或 import Std。两份文件按 claims 顺序逐项写同名顶层 theorem，
