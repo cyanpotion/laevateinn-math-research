@@ -360,6 +360,10 @@ final class ResearchPilotFlowTest {
         var audit = rules.snapshot(6, RuleLoader.Role.COORDINATOR);
         notebook.saveRun(id, ResearchRun.start(id, 6).instruct("audit", STEER));
         String independentSheet = ReviewMalformedReplyTest.review(notebook, id, home, profile, true);
+        String corrected = completed("""
+                {"excerpt":"%s","impact":"已复核单顶点树的边数。","clear":true,"resolutions":[],"replacement":null}
+                """.formatted(BODY));
+        String misquoted = corrected.replace(BODY, "A singleton tree has one edge.");
         var channel = new LocalChannel() {
             @Override String review(int step, UUID request) {
                 // Retain the cross-role marker on a valid independent sheet.
@@ -378,15 +382,25 @@ final class ResearchPilotFlowTest {
                         proof.digest(), review.digest(), audit.digest())) {
                     assertFalse(prompt.contains(hidden));
                 }
+                if (message.input().endsWith(misquoted)) {
+                    assertEquals(6, step);
+                    assertFalse(independent || search);
+                    assertTrue(requests.add(request));
+                    assertTrue(message.instructions().contains("协调者的 data.excerpt 与本版不符"));
+                    return corrected;
+                }
                 return super.send(request, message, search, independent, step);
             }
 
-            @Override String answer(int step, Message message) { return BLOCKED; }
+            @Override String answer(int step, Message message) { return misquoted; }
         };
         try (var pilot = new ResearchPilot(notebook, home, profile, 1, Map.of(6, new ReferenceStage()), ignored -> { })) {
             var stopped = run(pilot, channel);
             assertEquals(List.of(6), channel.blind, stopped.gaps()::toString);
             assertEquals(List.of(6), channel.main, stopped.gaps()::toString);
+            assertEquals(3, channel.requests.size());
+            // Both corrected and original sheets omit private digests. Local validation reaches the build check.
+            assertTrue(stopped.gaps().contains(ReferenceStageInventory.UnavailableBuild.GUIDANCE), stopped.gaps()::toString);
             assertEquals(Status.BLOCKED, stopped.status());
         }
     }
