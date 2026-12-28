@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { createSmokeRun, setSmokeEnvironment, smokeTarget } from './laevateinn-smoke-paths.mjs';
+import { withEngineLog } from './laevateinn-engine-log.mjs';
 import { EngineMcpClient, root, waitForEngineReady } from './mcp-client.mjs';
 import { runtimeClassPath, spawnRuntimeJava } from './runtime-classpath.mjs';
 
@@ -45,39 +46,36 @@ async function launch(directory, tag, test, { home = resolve(directory, 'game'),
     '--headless', '--session', session, '--home', home, '--profile', profile],
     { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = new Promise(done => engine.once('close', done));
-  let client, clientClosed, log = '';
-  for (const stream of [engine.stdout, engine.stderr]) {
-    stream.setEncoding('utf8');
-    stream.on('data', chunk => { log = (log + chunk).slice(-120_000); });
-  }
-  try {
-    await once(engine, 'spawn');
-    client = new EngineMcpClient(session);
-    clientClosed = new Promise(done => client.process.once('close', done));
-    const { state } = await waitForEngineReady(client, engine, session, { timeoutMs: 45_000, retryMs: 180 });
-    assert.equal(state.runtime, 'headless');
-    assert.equal(state.screen, 'ROOM');
-    const commands = (await client.tool('engine_commands')).structuredContent.data;
-    for (const name of ['press', 'add_topic', 'instruct', 'save_draft', 'quit']) {
-      assert.ok(commands.some(command => command.name === name && command.inputSchema), name);
+  return withEngineLog(engine, resolve(directory, tag + '-engine.log'), 120_000, async () => {
+    let client, clientClosed;
+    try {
+      await once(engine, 'spawn');
+      client = new EngineMcpClient(session);
+      clientClosed = new Promise(done => client.process.once('close', done));
+      const { state } = await waitForEngineReady(client, engine, session, { timeoutMs: 45_000, retryMs: 180 });
+      assert.equal(state.runtime, 'headless');
+      assert.equal(state.screen, 'ROOM');
+      const commands = (await client.tool('engine_commands')).structuredContent.data;
+      for (const name of ['press', 'add_topic', 'instruct', 'save_draft', 'quit']) {
+        assert.ok(commands.some(command => command.name === name && command.inputSchema), name);
+      }
+      const ready = Date.now();
+      await test(client, state);
+      const events = (await client.tool('engine_events')).structuredContent.data;
+      await saveJson(resolve(directory, tag + '-events.json'), events);
+      assert.equal(events.filter(event => event.command === 'save_draft').length, saves);
+      assert.ok(events.every(event => event.result.ok && event.arguments.id !== 'folder'));
+      const finished = Date.now();
+      await client.command('quit');
+      assert.equal(await Promise.race([closed, delay(12_000, 'timeout', { ref: false })]), 0);
+      return { pid: engine.pid, ready, finished, elapsedMs: elapsed(start), events: events.length };
+    } finally {
+      client?.close();
+      if (engine.exitCode === null && engine.signalCode === null) engine.kill();
+      await Promise.all([closed, clientClosed]);
+      await rm(session, { force: true });
     }
-    const ready = Date.now();
-    await test(client, state);
-    const events = (await client.tool('engine_events')).structuredContent.data;
-    await saveJson(resolve(directory, tag + '-events.json'), events);
-    assert.equal(events.filter(event => event.command === 'save_draft').length, saves);
-    assert.ok(events.every(event => event.result.ok && event.arguments.id !== 'folder'));
-    const finished = Date.now();
-    await client.command('quit');
-    assert.equal(await Promise.race([closed, delay(12_000, 'timeout', { ref: false })]), 0);
-    return { pid: engine.pid, ready, finished, elapsedMs: elapsed(start), events: events.length };
-  } finally {
-    client?.close();
-    if (engine.exitCode === null && engine.signalCode === null) engine.kill();
-    await Promise.all([closed, clientClosed]);
-    await rm(session, { force: true });
-    await writeFile(resolve(directory, tag + '-engine.log'), log);
-  }
+  });
 }
 
 async function room({ name, directory }) {

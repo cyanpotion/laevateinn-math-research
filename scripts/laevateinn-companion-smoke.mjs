@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { createSmokeRun, smokeTarget } from './laevateinn-smoke-paths.mjs';
+import { withEngineLog } from './laevateinn-engine-log.mjs';
 import { EngineMcpClient, root, waitForEngineReady } from './mcp-client.mjs';
 import { runtimeClassPath, spawnRuntimeJava } from './runtime-classpath.mjs';
 import { sampleScreenshotColors } from './screenshot-pixels.mjs';
@@ -51,42 +52,39 @@ async function launch(tag, exercise, offset) {
   if (offset !== undefined) args.unshift('-Duser.timezone=GMT' + (offset > 0 ? '+' : '') + offset + ':00');
   const engine = spawnRuntimeJava(args, { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = new Promise(done => engine.once('close', done));
-  let client, clientClosed, log = '';
-  for (const stream of [engine.stdout, engine.stderr]) {
-    stream.setEncoding('utf8');
-    stream.on('data', chunk => { log = (log + chunk).slice(-120_000); });
-  }
-  try {
-    await once(engine, 'spawn');
-    client = new EngineMcpClient(session);
-    clientClosed = new Promise(done => client.process.once('close', done));
-    const { state } = await waitForEngineReady(client, engine, session, { timeoutMs: 45_000, retryMs: 180 });
-    const catalog = (await client.tool('engine_commands')).structuredContent.data;
-    for (const name of ['press', 'ui_click', 'ui_key', 'quit']) {
-      assert.ok(catalog.some(item => item.name === name && item.inputSchema), name);
+  return withEngineLog(engine, resolve(run, tag + '-engine.log'), 120_000, async () => {
+    let client, clientClosed;
+    try {
+      await once(engine, 'spawn');
+      client = new EngineMcpClient(session);
+      clientClosed = new Promise(done => client.process.once('close', done));
+      const { state } = await waitForEngineReady(client, engine, session, { timeoutMs: 45_000, retryMs: 180 });
+      const catalog = (await client.tool('engine_commands')).structuredContent.data;
+      for (const name of ['press', 'ui_click', 'ui_key', 'quit']) {
+        assert.ok(catalog.some(item => item.name === name && item.inputSchema), name);
+      }
+      const actions = [];
+      report.runs.push({ tag, actions, utcOffsetHours: offset, localDate: localDate(offset) });
+      await exercise(room(client, state, tag, actions), offset);
+      const history = await client.tool('engine_events');
+      const events = history.structuredContent.data;
+      await output(tag + '-events.json', events);
+      assert.equal(events.length, actions.length, 'MCP history missing actions');
+      events.forEach((event, i) => {
+        assert.equal(event.sequence, i + 1);
+        assert.equal(event.command, actions[i].command);
+        assert.deepEqual(event.arguments, actions[i].args);
+        assert.equal(event.result.ok, true);
+      });
+      await client.command('quit');
+      assert.equal(await Promise.race([closed, delay(12_000, 'timeout', { ref: false })]), 0);
+    } finally {
+      client?.close();
+      if (engine.exitCode === null && engine.signalCode === null) engine.kill();
+      await Promise.all([closed, clientClosed]);
+      await rm(session, { force: true });
     }
-    const actions = [];
-    report.runs.push({ tag, actions, utcOffsetHours: offset, localDate: localDate(offset) });
-    await exercise(room(client, state, tag, actions), offset);
-    const history = await client.tool('engine_events');
-    const events = history.structuredContent.data;
-    await output(tag + '-events.json', events);
-    assert.equal(events.length, actions.length, 'MCP history missing actions');
-    events.forEach((event, i) => {
-      assert.equal(event.sequence, i + 1);
-      assert.equal(event.command, actions[i].command);
-      assert.deepEqual(event.arguments, actions[i].args);
-      assert.equal(event.result.ok, true);
-    });
-    await client.command('quit');
-    assert.equal(await Promise.race([closed, delay(12_000, 'timeout', { ref: false })]), 0);
-  } finally {
-    client?.close();
-    if (engine.exitCode === null && engine.signalCode === null) engine.kill();
-    await Promise.all([closed, clientClosed]);
-    await rm(session, { force: true });
-    await writeFile(resolve(run, tag + '-engine.log'), log);
-  }
+  });
 }
 
 function room(client, state, tag, actions) {

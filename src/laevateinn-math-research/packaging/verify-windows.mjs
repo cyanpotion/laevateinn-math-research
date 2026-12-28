@@ -2,9 +2,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { withEngineLog } from '../../../scripts/laevateinn-engine-log.mjs';
 import { EngineMcpClient, waitForEngineReady } from '../../../scripts/mcp-client.mjs';
 import { sampleScreenshotColors } from '../../../scripts/screenshot-pixels.mjs';
 import { checkDependencyInventory, verifiedCodex, withVerifiedRelease } from './verify-inventory.mjs';
@@ -89,31 +90,27 @@ async function launch(tag, visit) {
     console.error(error);
     return null;
   });
-  let output = '';
-  for (const stream of [engine.stdout, engine.stderr]) {
-    stream.setEncoding('utf8');
-    stream.on('data', chunk => { output = (output + chunk).slice(-100_000); });
-  }
-  const client = new EngineMcpClient(session);
-  try {
-    const { state } = await waitForEngineReady(client, engine, session, { timeoutMs: 60000, retryMs: 180 });
-    cancellation.signal.throwIfAborted();
-    assert.equal(state.runtime, headless ? 'headless' : 'native');
-    assert.equal(state.screen, 'ROOM');
-    assert.equal(state.shellEnabled, false);
-    assert.equal(state.shortcuts.F3, 'library');
-    await visit(client, state);
-  } finally {
-    if (engine.exitCode === null) await client.command('quit').catch(() => {});
-    client.close();
-    const exit = await Promise.race([closed, delay(15000, null, { ref: false })]);
-    // The synchronous cmd → PowerShell → Java launcher must have closed, including its pipes.
-    if (Number.isInteger(exit?.[0]) && !exit[1]) running = false;
-    await writeFile(join(run, tag + '-engine.log'), output);
-    if (!exit || exit[0]) console.error(output.slice(-2000));
-    assert.equal(exit?.[0], 0, 'Packaged process did not exit cleanly');
-    assert.ok(!(await readdir(tmp)).some(name => name.startsWith('laevateinn-')), 'Unexpected runtime copies');
-  }
+  return withEngineLog(engine, join(run, tag + '-engine.log'), 100_000, async tail => {
+    const client = new EngineMcpClient(session);
+    try {
+      const { state } = await waitForEngineReady(client, engine, session, { timeoutMs: 60000, retryMs: 180 });
+      cancellation.signal.throwIfAborted();
+      assert.equal(state.runtime, headless ? 'headless' : 'native');
+      assert.equal(state.screen, 'ROOM');
+      assert.equal(state.shellEnabled, false);
+      assert.equal(state.shortcuts.F3, 'library');
+      await visit(client, state);
+    } finally {
+      if (engine.exitCode === null) await client.command('quit').catch(() => {});
+      client.close();
+      const exit = await Promise.race([closed, delay(15000, null, { ref: false })]);
+      // The synchronous cmd → PowerShell → Java launcher must have closed, including its pipes.
+      if (Number.isInteger(exit?.[0]) && !exit[1]) running = false;
+      if (!exit || exit[0]) console.error(tail().slice(-2000));
+      assert.equal(exit?.[0], 0, 'Packaged process did not exit cleanly');
+      assert.ok(!(await readdir(tmp)).some(name => name.startsWith('laevateinn-')), 'Unexpected runtime copies');
+    }
+  });
 }
 
 function checkResearchDesk(state) {

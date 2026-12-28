@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { createSmokeRun, smokeTarget } from './laevateinn-smoke-paths.mjs';
+import { withEngineLog } from './laevateinn-engine-log.mjs';
 import { EngineMcpClient, root, waitForEngineReady } from './mcp-client.mjs';
 import { runtimeClassPath, spawnRuntimeJava } from './runtime-classpath.mjs';
 import { sampleScreenshotColors } from './screenshot-pixels.mjs';
@@ -43,31 +44,28 @@ async function runEngine(tag) {
   if (headless) args.push('--headless');
   const engine = spawnRuntimeJava(args, { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = new Promise(done => engine.once('close', done));
-  let client, clientClosed, log = '';
-  for (const stream of [engine.stdout, engine.stderr]) {
-    stream.setEncoding('utf8');
-    stream.on('data', chunk => { log = (log + chunk).slice(-200_000); });
-  }
-  try {
-    await once(engine, 'spawn');
-    client = new EngineMcpClient(session);
-    clientClosed = new Promise(done => client.process.once('close', done));
-    const { tools, state } = await waitForEngineReady(client, engine, session, { timeoutMs: 45_000, retryMs: 180 });
-    const available = tools.tools.map(tool => tool.name);
-    for (const tool of ['engine_status', 'engine_commands', 'engine_command', 'engine_events', 'engine_screenshot']) {
-      assert.ok(available.includes(tool), 'Missing MCP tool ' + tool);
+  return withEngineLog(engine, resolve(artifacts, tag + '-engine.log'), 200_000, async () => {
+    let client, clientClosed;
+    try {
+      await once(engine, 'spawn');
+      client = new EngineMcpClient(session);
+      clientClosed = new Promise(done => client.process.once('close', done));
+      const { tools, state } = await waitForEngineReady(client, engine, session, { timeoutMs: 45_000, retryMs: 180 });
+      const available = tools.tools.map(tool => tool.name);
+      for (const tool of ['engine_status', 'engine_commands', 'engine_command', 'engine_events', 'engine_screenshot']) {
+        assert.ok(available.includes(tool), 'Missing MCP tool ' + tool);
+      }
+      await exercise(client, state, tag);
+      await client.command('quit');
+      const exit = await Promise.race([closed, delay(12_000, 'timeout', { ref: false })]);
+      assert.equal(exit, 0, 'Game must exit cleanly on quit');
+    } finally {
+      client?.close();
+      if (engine.exitCode === null && engine.signalCode === null) engine.kill();
+      await Promise.all([closed, clientClosed]);
+      await rm(session, { force: true });
     }
-    await exercise(client, state, tag);
-    await client.command('quit');
-    const exit = await Promise.race([closed, delay(12_000, 'timeout', { ref: false })]);
-    assert.equal(exit, 0, 'Game must exit cleanly on quit');
-  } finally {
-    client?.close();
-    if (engine.exitCode === null && engine.signalCode === null) engine.kill();
-    await Promise.all([closed, clientClosed]);
-    await rm(session, { force: true });
-    await writeFile(resolve(artifacts, tag + '-engine.log'), log);
-  }
+  });
 }
 
 async function exercise(client, state, tag) {
