@@ -42,6 +42,7 @@ class AdvisorChatSearchTest {
     private record Request(String authorization, JsonNode body) { }
     private final ConcurrentLinkedQueue<Request> requests = new ConcurrentLinkedQueue<>();
     private volatile boolean limit;
+    private volatile boolean interruptFirst;
     private HttpServer server;
     private Advisor advisor;
     private UUID owner;
@@ -65,6 +66,8 @@ class AdvisorChatSearchTest {
                     if (limit) {
                         status = 429;
                         reply = "{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}";
+                    } else if (interruptFirst && requests.size() == 1) {
+                        reply = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"公开草稿\"}\n\n";
                     } else {
                         reply = REPLY.formatted(body.path("input").size() > 1 ? SEARCH : "");
                     }
@@ -116,6 +119,25 @@ class AdvisorChatSearchTest {
         assertFalse(plain.has("tools"));
         assertFalse(plain.has("include"));
         assertTrue(requests.isEmpty());
+    }
+
+    @Test void reconnectKeepsTheApprovedConversationAndSearchWithTheOriginalAccount() throws Exception {
+        interruptFirst = true;
+        var result = advisor.chatWithSearch(owner, HISTORY, "请查证。", CHAT, ignored -> {});
+        assertEquals(new MeteredRound("终稿", 180, 23, List.of("https://math.example.test/tree")), result);
+        assertEquals(2, requests.size());
+        var first = requests.remove();
+        var resumed = requests.remove();
+        assertEquals("Bearer synthetic-" + owner, first.authorization());
+        assertEquals(first.authorization(), resumed.authorization());
+        for (String key : List.of("instructions", "tools", "model", "reasoning", "include"))
+            assertEquals(first.body().required(key), resumed.body().required(key));
+        var input = resumed.body().required("input");
+        assertEquals(5, input.size());
+        for (int i = 0; i < 3; i++) assertEquals(first.body().required("input").get(i), input.get(i));
+        assertEquals("assistant", input.at("/3/role").textValue());
+        assertEquals("公开草稿", input.at("/3/content").textValue());
+        assertEquals("user", input.at("/4/role").textValue());
     }
 
     @Test void subscriptionStopBlocksBothChatModesWithoutRetryingOrChangingAccounts() throws Exception {

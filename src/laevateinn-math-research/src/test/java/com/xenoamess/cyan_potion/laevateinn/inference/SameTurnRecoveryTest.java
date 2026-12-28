@@ -3,7 +3,6 @@ package com.xenoamess.cyan_potion.laevateinn.inference;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -12,6 +11,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Stream;
@@ -27,7 +27,7 @@ class SameTurnRecoveryTest {
     private static final String MESSAGE = """
             {"id":"msg_1","type":"message","status":"completed","role":"assistant","phase":"final_answer",
             "content":[{"type":"output_text","text":"report"}]}""".replace("\n", "");
-    private static final String STREAM = """
+    private static final String ITEMS = """
             data: {"type":"response.created","response":{"id":"resp_round","status":"in_progress"}}
 
             %s
@@ -35,6 +35,8 @@ class SameTurnRecoveryTest {
 
             data: {"type":"response.output_item.done","output_index":1,"item":%s}
 
+            """;
+    private static final String TERMINAL = """
             data: {"type":"response.completed","response":{"id":"resp_round","status":"completed","output":[%s]}}
 
             """;
@@ -43,12 +45,20 @@ class SameTurnRecoveryTest {
     private final List<Phase> phases = new ArrayList<>();
 
     private ResponsesClient.Result round(String signals, String terminal) throws IOException, InterruptedException {
-        byte[] data = STREAM.formatted(signals, SEARCH, MESSAGE, terminal).getBytes(UTF_8);
+        return round(List.of(ITEMS.formatted(signals, SEARCH, MESSAGE) + TERMINAL.formatted(terminal)));
+    }
+
+    private ResponsesClient.Result round(List<String> replies) throws IOException, InterruptedException {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
                 requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI());
                 exchange.getRequestBody().readAllBytes();
+                if (requests.size() > replies.size()) {
+                    exchange.sendResponseHeaders(400, -1);
+                    return;
+                }
+                byte[] data = replies.get(requests.size() - 1).getBytes(UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 exchange.sendResponseHeaders(200, data.length);
                 exchange.getResponseBody().write(data);
@@ -63,11 +73,30 @@ class SameTurnRecoveryTest {
                     }, ignored -> { });
         } finally {
             server.stop(0);
+            assertEquals(Collections.nCopies(replies.size(), "POST /v1/responses"), requests);
         }
     }
 
-    @AfterEach void noReplay() {
-        assertEquals(List.of("POST /v1/responses"), requests);
+    @Test void finishedItemsWithoutCompletionRequireANewConfirmedResponse() throws Exception {
+        String unfinished = ITEMS.formatted("", SEARCH, MESSAGE);
+        String recovered = (unfinished + TERMINAL.formatted("")).replace("resp_round", "resp_resumed")
+                .replace("/paper", "/verified").replace("report", "final report");
+        var result = round(List.of(unfinished, recovered));
+        assertEquals("resp_resumed", result.responseId());
+        assertEquals("final report", result.text());
+        assertEquals(List.of("https://example.test/verified"), result.searchSources());
+        assertEquals(1, Collections.frequency(phases, Phase.RETRYING));
+        assertEquals(1, Collections.frequency(phases, Phase.COMPLETED));
+        assertEquals(Phase.COMPLETED, phases.getLast());
+    }
+
+    @Test void aResumedTerminalCannotBorrowTheInterruptedRequestsSearch() {
+        String unfinished = ITEMS.formatted("", SEARCH, MESSAGE);
+        String answerOnly = TERMINAL.formatted(MESSAGE).replace("resp_round", "resp_next");
+        Failure error = assertThrows(Failure.class, () -> round(List.of(unfinished, answerOnly)));
+        assertEquals("web_search_unverified", error.code());
+        assertEquals(1, Collections.frequency(phases, Phase.RETRYING));
+        assertFalse(phases.contains(Phase.COMPLETED));
     }
 
     private static String signal(String state, String id, Integer index) {

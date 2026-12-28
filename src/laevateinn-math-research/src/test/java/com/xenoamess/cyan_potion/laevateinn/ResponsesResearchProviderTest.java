@@ -38,6 +38,12 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(20)
 class ResponsesResearchProviderTest {
     private static final Control READY = new Control(() -> true, () -> Duration.ofSeconds(10));
+    private static final String INTERRUPTED = """
+            data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_initial","status":"in_progress"}}
+
+            data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_initial","status":"in_progress"}}
+
+            """;
     private static final String TOOL = """
             data: {"type":"response.completed","sequence_number":0,"response":{"id":"resp_tool","status":"completed",
             "usage":{"input_tokens":11,"output_tokens":5},"output":[
@@ -53,6 +59,7 @@ class ResponsesResearchProviderTest {
     private final AtomicInteger calls = new AtomicInteger();
     private record Post(List<String> ids, String body) {}
     private final ConcurrentLinkedQueue<Post> posts = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<String> replies = new ConcurrentLinkedQueue<>();
     private HttpServer server;
     private Advisor advisor;
     private UUID owner;
@@ -78,7 +85,9 @@ class ResponsesResearchProviderTest {
                     Thread.currentThread().interrupt();
                 }
             }
-            if (heartbeats == 0) reply(exchange, status, answer);
+            String scripted = replies.poll();
+            if (scripted != null) reply(exchange, status, scripted);
+            else if (heartbeats == 0) reply(exchange, status, answer);
             else try (exchange) {
                 byte[] beat = (":" + " ".repeat(65_534) + "\n").getBytes(UTF_8);
                 byte[] finalFrame = answer.getBytes(UTF_8);
@@ -186,6 +195,172 @@ class ResponsesResearchProviderTest {
             assertFalse(post.body().contains(owner.toString()));
         }
         assertEquals(2, calls.get());
+    }
+
+    @Test void reconnectsAroundAToolFlushEachReceiptAndReuseItsResultOnce(@TempDir Path profile) throws Exception {
+        provider = new ResponsesResearchProvider(advisor, owner, profile);
+        var first = UUID.randomUUID();
+        var resumed = UUID.randomUUID();
+        var last = UUID.randomUUID();
+        var executions = new AtomicInteger();
+        var tickets = new Tickets() {
+            int reconnects;
+
+            @Override public int maxRequests() { return 4; }
+            @Override public UUID reconnect(boolean accepted) throws IOException {
+                assertTrue(accepted);
+                boolean beforeTool = reconnects++ == 0;
+                var receipt = BudgetLog.response(profile, beforeTool ? first : second).orElseThrow();
+                assertEquals(beforeTool ? "resp_initial" : "resp_after_tool", receipt.responseId());
+                assertEquals(beforeTool ? 1 : 2, receipt.sequenceNumber());
+                return beforeTool ? resumed : last;
+            }
+        };
+        replies.add(INTERRUPTED);
+        replies.add(TOOL);
+        replies.add(INTERRUPTED.replace("resp_initial", "resp_after_tool") + """
+                data: {"type":"response.output_text.delta","sequence_number":2,"delta":"PARTIAL_PROGRESS"}
+
+                """);
+        answer = COMPLETE.replace("\"response\":{", "\"sequence_number\":0,\"response\":{\"id\":\"resp_answer\",");
+        try (var session = withTools(first, true, (name, arguments) -> {
+            assertEquals(1, tickets.settled);
+            assertEquals("resp_tool", BudgetLog.response(profile, resumed).orElseThrow().responseId());
+            executions.incrementAndGet();
+            return "local-result";
+        })) {
+            var result = session.execute(tickets.control());
+            assertEquals(new Result("Answer", List.of("https://math.example.test/tree"), 3_000_000_000L, 7), result);
+        }
+        assertEquals(1, executions.get());
+        assertEquals(1, tickets.settled);
+        assertEquals(1, tickets.reserved);
+        assertEquals(2, tickets.reconnects);
+        assertEquals("resp_answer", BudgetLog.response(profile, last).orElseThrow().responseId());
+        assertEquals(4, calls.get());
+        for (var id : List.of(first, resumed, tickets.second, last)) {
+            var post = posts.remove();
+            assertEquals(List.of(id.toString()), post.ids());
+            boolean afterTool = id.equals(tickets.second) || id.equals(last);
+            assertEquals(afterTool, post.body().contains("local-result"));
+            assertEquals(afterTool, post.body().contains("opaque-fixture"));
+            assertEquals(id.equals(last), post.body().contains("PARTIAL_PROGRESS"));
+            assertEquals(post.body().indexOf("local-result"), post.body().lastIndexOf("local-result"));
+        }
+    }
+
+    @Test void aBlindReconnectReservesAFreshPostWithoutGrantingTools() throws Exception {
+        var first = UUID.randomUUID();
+        var tickets = new Tickets() {
+            @Override public UUID reconnect(boolean accepted) {
+                assertFalse(accepted);
+                return second;
+            }
+        };
+        replies.add(": keepalive\n\n");
+        var request = new Request(first, new Message("Review", "Trees"), "gpt-6-astra", "high", true, true, null, true);
+        try (var session = provider.open(request)) {
+            assertEquals("Answer", session.execute(tickets.control()).text());
+        }
+        assertEquals(0, tickets.settled);
+        assertEquals(0, tickets.reserved);
+        assertEquals(2, calls.get());
+        for (var id : List.of(first, tickets.second)) {
+            var post = posts.remove();
+            assertEquals(List.of(id.toString()), post.ids());
+            assertFalse(post.body().contains("research_tools"));
+        }
+    }
+
+    @Test void reconnectWithoutABudgetKeepsItsTraceAndStillRechecksTheGrant() throws Exception {
+        var id = UUID.randomUUID();
+        replies.add(INTERRUPTED);
+        try (var session = open(id, "Trees")) {
+            assertEquals("Answer", session.execute(READY).text());
+        }
+        assertTrace(id);
+        assertTrace(id);
+        for (boolean revoked : List.of(true, false)) {
+            int before = calls.get();
+            replies.add(INTERRUPTED);
+            var control = new Control(() -> !revoked || calls.get() == before,
+                    () -> calls.get() == before ? Duration.ofSeconds(10) : Duration.ZERO);
+            try (var session = open()) {
+                var stop = assertThrows(Unavailable.class, () -> session.execute(control));
+                assertEquals(Delivery.ACCEPTED, stop.delivery());
+                assertEquals(!revoked, stop.budgetLimited());
+            }
+            assertEquals(before + 1, calls.get());
+        }
+        assertEquals(4, calls.get());
+    }
+
+    @Test void reconnectCannotSendAfterTicketRefusalExpiryOrRevocation() {
+        var denied = Unavailable.budget(Delivery.ACCEPTED);
+        var refusing = new Tickets() {
+            @Override public UUID reconnect(boolean accepted) throws Unavailable { throw denied; }
+        };
+        replies.add(INTERRUPTED);
+        try (var session = open()) {
+            assertSame(denied, assertThrows(Unavailable.class, () -> session.execute(refusing.control())));
+        }
+        for (boolean revoked : List.of(true, false)) {
+            var tickets = new Tickets() {
+                @Override public UUID reconnect(boolean accepted) {
+                    reserved++;
+                    return second;
+                }
+            };
+            var control = new Control(() -> !revoked || tickets.reserved == 0,
+                    () -> tickets.reserved == 0 ? Duration.ofSeconds(10) : Duration.ZERO, tickets);
+            replies.add(INTERRUPTED);
+            try (var session = open()) {
+                var stop = assertThrows(Unavailable.class, () -> session.execute(control));
+                assertEquals(1, tickets.reserved);
+                assertEquals(Delivery.REJECTED, stop.delivery());
+                assertEquals(!revoked, stop.budgetLimited());
+            }
+        }
+        assertEquals(3, calls.get());
+    }
+
+    @Test void reconnectCannotReuseAnEarlierToolPostOrRegistration() {
+        var first = UUID.randomUUID();
+        for (var invalid : List.of(first, owner, new UUID(0, 0))) {
+            var tickets = new Tickets() {
+                @Override public UUID reconnect(boolean accepted) { return invalid; }
+            };
+            replies.add(TOOL);
+            replies.add(INTERRUPTED);
+            try (var session = withTools(first, true, (name, arguments) -> "local-result")) {
+                var stop = assertThrows(Unavailable.class, () -> session.execute(tickets.control()));
+                assertEquals(Delivery.REJECTED, stop.delivery());
+                assertEquals(1, tickets.settled);
+                assertEquals(1, tickets.reserved);
+            }
+        }
+        assertEquals(6, calls.get());
+    }
+
+    @Test void aFreshReconnectTicketCannotExtendTheOriginalDeadline() {
+        var release = new CountDownLatch(1);
+        var tickets = new Tickets() {
+            @Override public UUID reconnect(boolean accepted) {
+                holdReply = release;
+                reserved++;
+                return second;
+            }
+        };
+        var control = new Control(READY.valid(), () -> Duration.ofSeconds(tickets.reserved == 0 ? 2 : 15), tickets);
+        replies.add(INTERRUPTED);
+        try (var session = open()) {
+            var stop = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(2, calls.get());
+            assertEquals(Delivery.UNKNOWN, stop.delivery());
+            assertEquals(Unavailable.Issue.DEADLINE, stop.issue());
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test void toolGrantRequiresAnAuthorizedBudgetAndHonorsTheLastAvailablePost() {
@@ -321,6 +496,8 @@ class ResponsesResearchProviderTest {
 
                     data: {"type":"response.output_text.delta","delta":"PRIVATE_FRAGMENT"}
 
+                    data: [DONE]
+
                     """;
             var failure = assertThrows(Unavailable.class, () -> broken.execute(READY));
             assertEquals(Delivery.ACCEPTED, failure.delivery());
@@ -451,9 +628,17 @@ class ResponsesResearchProviderTest {
                 counts.replace("{", "{\"total_tokens\":8,"))) {
             assertWithheld(withheld.replace(counts, invalid), -1, -1);
         }
-        assertWithheld(COMPLETE.replace("response.completed", "response.created"), -1, -1);
-        assertWithheld(COMPLETE + COMPLETE, -1, -1);
-        assertEquals(11, calls.get());
+        assertWithheld(COMPLETE.replace("response.completed", "response.created") + "data: [DONE]\n\n", -1, -1);
+        assertEquals(10, calls.get());
+    }
+
+    @Test void theFirstVerifiedCompletionFixesTheResultAndUsageEvenIfTheProxyAppendsMoreData() throws Exception {
+        answer = COMPLETE + COMPLETE.replace("Answer", "PRIVATE").replace("3000000000", "17");
+        try (var session = open()) {
+            assertEquals(new Result("Answer", List.of("https://math.example.test/tree"), 3_000_000_000L, 7),
+                    session.execute(READY));
+        }
+        assertEquals(1, calls.get());
     }
 
     @Test void closingDuringAuthorizationCancelsOnlyThatSessionEvenIfTheCheckConsumesTheInterrupt() throws Exception {

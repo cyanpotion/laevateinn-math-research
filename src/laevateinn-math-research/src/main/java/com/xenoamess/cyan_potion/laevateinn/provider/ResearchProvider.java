@@ -55,9 +55,13 @@ public interface ResearchProvider {
         @Override public String toString() { return "Research result"; }
     }
 
-    /** One initial POST is already reserved. A tool result needs its own reservation before sending. */
+    /** Each POST after the initial reservation needs a separate grant before sending. */
     interface Posts {
         default int maxRequests() { return Integer.MAX_VALUE; }
+        /** Settle the interrupted POST, then reserve a new request for the same work. */
+        default UUID reconnect(boolean accepted) throws IOException, InterruptedException {
+            throw new IOException("本次请求未获准自动重连。");
+        }
         void beforeTool(long inputTokens, long outputTokens) throws IOException, InterruptedException;
         UUID next() throws IOException, InterruptedException;
     }

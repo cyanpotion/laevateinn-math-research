@@ -44,6 +44,7 @@ final class StudioReadingChannelTest {
     private ResearchSession room;
     private UUID owner;
     private volatile boolean stopAfterSend;
+    private volatile boolean interruptFirst;
     @TempDir Path home;
 
     @BeforeEach void open() throws Exception {
@@ -53,7 +54,10 @@ final class StudioReadingChannelTest {
                 posts.add(new Post(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"),
                         JSON.readTree(exchange.getRequestBody())));
                 if (stopAfterSend) SyntheticAccounts.open(room.profile).markUsageLimited(owner);
-                byte[] body = """
+                byte[] body = interruptFirst && posts.size() == 1 ? """
+                        data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_interrupted","status":"in_progress"}}
+
+                        """.getBytes(UTF_8) : """
                         data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":9,"output_tokens":4},"output":[
                         data: {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Raw answer"}]}]}}
 
@@ -168,6 +172,48 @@ final class StudioReadingChannelTest {
         assertEquals(owner, room.consent.binding(id));
     }
 
+    @Test void interruptedPassageReservesAnotherReadingTicketForTheSameTextOnly() throws Exception {
+        openBook(null);
+        interruptFirst = true;
+        var id = room.paper.id();
+        room.budget.save(id, room.budget.template(id).replace("本篇累计请求=不限", "本篇累计请求=2"));
+        try (var channel = StudioReadingChannel.preview(room)) {
+            assertTrue(channel.description().contains(StudioBudget.DIRECT_RECONNECT));
+            assertEquals("Raw answer", channel.send(FIRST));
+            assertThrows(StudioConsent.Unavailable.class, () -> channel.send(SECOND));
+        }
+        assertEquals(2, posts.size());
+        var first = posts.remove();
+        var second = posts.remove();
+        assertNotEquals(first.id(), second.id());
+        assertEquals(first.body(), second.body());
+        assertTrue(second.body().path("tools").isEmpty());
+        var rows = BudgetLog.load(room.profile).receipts();
+        assertEquals(2, rows.size());
+        var initial = UUID.fromString(first.id());
+        assertEquals(BudgetLog.request(owner, id, 0, false, "chosen", initial), rows.getFirst().request());
+        assertEquals(BudgetLog.request(owner, id, 0, false, "chosen", UUID.fromString(second.id())), rows.getLast().request());
+        assertEquals(new Usage(Outcome.FAILED, -1, -1), rows.getFirst().usage());
+        assertEquals(new Usage(Outcome.COMPLETED, 9, 4), rows.getLast().usage());
+        assertEquals("resp_interrupted", BudgetLog.response(room.profile, initial).orElseThrow().responseId());
+        assertNull(room.consent.binding(id));
+    }
+
+    @Test void interruptedPassageCannotReconnectWithoutANewBudgetSlot() throws Exception {
+        openBook(null);
+        interruptFirst = true;
+        room.budget.save(null, room.budget.template(null).replace("全室累计请求=不限", "全室累计请求=1"));
+        try (var channel = StudioReadingChannel.preview(room)) {
+            var stopped = assertThrows(StudioConsent.Unavailable.class, () -> channel.send(FIRST));
+            assertTrue(stopped.getMessage().contains("本段已受理"));
+            assertTrue(stopped.getMessage().contains("本机预算不足"));
+        }
+        assertEquals(1, posts.size());
+        var rows = BudgetLog.load(room.profile).receipts();
+        assertEquals(1, rows.size());
+        assertEquals(Outcome.FAILED, rows.getFirst().usage().outcome());
+    }
+
     @Test void codexNeverFallsBackAndChecksForAChangedBindingDuringStartup() throws Exception {
         openBook(Notebook.Harness.CODEX);
         assertThrows(StudioConsent.Unavailable.class, () -> StudioReadingChannel.preview(room));
@@ -186,6 +232,7 @@ final class StudioReadingChannelTest {
         }, room.network);
         try (var channel = new StudioReadingChannel(room, new ResearchRoutes(List.of(provider)))) {
             assertTrue(channel.description().contains("Codex"));
+            assertFalse(channel.description().contains(StudioBudget.DIRECT_RECONNECT));
             assertEquals("Codex answer", channel.send(FIRST));
             assertFalse(codex.pipe.isAlive());
             var thread = codex.pipe.sent(0).path("params");

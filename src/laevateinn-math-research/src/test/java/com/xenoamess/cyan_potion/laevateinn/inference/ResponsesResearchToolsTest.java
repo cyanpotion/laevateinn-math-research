@@ -290,14 +290,22 @@ class ResponsesResearchToolsTest {
         String proposed = "data: {\"type\":\"response.output_item.done\",\"item\":" + CALL + "}\n\n";
         for (var reply : List.of(proposed, proposed + completed("resp_missing", ANSWER),
                 proposed + completed("resp_conflict", CALL.replace("rfl", "decide")),
-                completed("resp_trailing", CALL) + "data: {",
                 completed("resp_missing_context", "{\"type\":\"reasoning\"}", CALL),
                 completed("resp_invalid", CALL, ANSWER.replace("assistant", "user")))) {
             replies.add(reply);
             assertThrows(Failure.class, () -> ask(2));
         }
+        // The first proposal ended before completion. Its recovery POST received HTTP 500.
         assertEquals(6, requests.size());
         assertFalse(actions.contains("lean_compile"));
+    }
+
+    @Test void trailingBytesAfterAConfirmedToolCallDoNotReplayIt() throws Exception {
+        replies.add(completed("resp_trailing", CALL) + "data: {");
+        replies.add(completed("resp_final", ANSWER));
+        assertEquals("done", ask(2).text());
+        assertEquals(2, requests.size());
+        assertEquals(1, actions.stream().filter("lean_compile"::equals).count());
     }
 
     @Test void noToolRunsWithoutAnAvailableContinuation() {

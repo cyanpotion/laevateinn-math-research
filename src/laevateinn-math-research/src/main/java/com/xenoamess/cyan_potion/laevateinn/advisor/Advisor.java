@@ -501,12 +501,15 @@ public final class Advisor implements AutoCloseable {
 
     private List<Model> fetchModels(UUID owner) throws IOException, InterruptedException {
         Request request;
+        Grant grant;
         synchronized (this) {
             request = checkActive();
+            grant = captureGrant();
             fetching = request;
             catalog = Catalog.EMPTY;
         }
-        List<Model> fresh = List.copyOf(service.apply(owner).models());
+        List<Model> fresh = List.copyOf(service.apply(owner).models(
+                () -> checkReconnect(request, grant, true, null)));
         synchronized (this) {
             checkActive();
             if (request != fetching || !Objects.equals(owner, selectedId) || !planEnabled() || usageLimited()) {
@@ -952,6 +955,7 @@ public final class Advisor implements AutoCloseable {
         private final ResearchTools tools;
         private final ToolBudget posts;
         private volatile boolean cancelled;
+        private boolean priorUnconfirmed;
         volatile Delivery delivery = Delivery.REJECTED;
         volatile Diagnostic diagnostic = Diagnostic.UNKNOWN;
         volatile boolean limited;
@@ -1009,8 +1013,13 @@ public final class Advisor implements AutoCloseable {
 
         @Override public void accept(ResponsesClient.Progress event) {
             // SENDING is the last callback before HttpClient.send, including after a token refresh.
-            if (event == ResponsesClient.Progress.SENDING) checkOpen();
-            delivery = event == ResponsesClient.Progress.SENDING ? Delivery.UNKNOWN : Delivery.ACCEPTED;
+            if (event == ResponsesClient.Progress.SENDING) {
+                checkOpen();
+                if (delivery == Delivery.UNKNOWN) priorUnconfirmed = true;
+                if (delivery == Delivery.REJECTED) delivery = Delivery.UNKNOWN;
+            } else {
+                delivery = Delivery.ACCEPTED;
+            }
         }
 
         @Override public void usage(long input, long output) {
@@ -1026,12 +1035,17 @@ public final class Advisor implements AutoCloseable {
             checkOpen();
         }
 
+        // A new budget ID means the preceding POST has been settled. Reconnecting
+        // does not extend this round's clock, even when the caller issues a fresh ID.
+        void resetReservation() {
+            delivery = Delivery.REJECTED;
+            priorUnconfirmed = false;
+            inputTokens = outputTokens = -1;
+        }
+
         @Override public UUID beginRequest() throws IOException, InterruptedException {
             checkOpen();
-            // The preceding POST was settled before the tool ran. Never attribute its
-            // acceptance or usage to a refused, cancelled or incomplete continuation.
-            delivery = Delivery.REJECTED;
-            inputTokens = outputTokens = -1;
+            resetReservation();
             var ticket = posts.next();
             deadline(ticket.remaining());
             checkOpen();
@@ -1043,8 +1057,8 @@ public final class Advisor implements AutoCloseable {
             limited = failure.kind() == ResponsesClient.Kind.USAGE_LIMIT;
             rateLimited = failure.kind() == ResponsesClient.Kind.RATE_LIMIT;
             budgetLimited = failure.kind() == ResponsesClient.Kind.BUDGET;
-            // A refusal or a usage stop after an accepted event cannot refund the attempt.
-            if (delivery != Delivery.UNKNOWN) return;
+            // A refusal cannot settle another POST that may already have reached the service.
+            if (delivery != Delivery.UNKNOWN || priorUnconfirmed) return;
             boolean refused = switch (failure.status()) {
                 case 400, 401, 402, 403, 404, 405, 413, 415, 422, 429 -> true;
                 case 200 -> switch (failure.kind()) {
@@ -1097,7 +1111,7 @@ public final class Advisor implements AutoCloseable {
     }
 
     /**
-     * One elapsed-time budget for authorization, dispatch and the entire response through clean EOF.
+     * One elapsed-time budget for authorization, dispatch and reconnects through verified completion.
      * The preview runs on this request's worker. Interrupting it closes the HTTP exchange on JDK 25.
      * Join before inspecting delivery so an accepted turn can never be refunded by a timeout race.
      */
@@ -1185,7 +1199,7 @@ public final class Advisor implements AutoCloseable {
             } else if (limited && !round.limited) {
                 text = "原账号已暂停请求，请在「管理用量」核对后恢复。";
             } else if (round.delivery == Delivery.ACCEPTED && !interruption.isEmpty()) {
-                text = interruption + "本轮已受理，未采用结果，未自动重发。";
+                text = interruption + "本轮已受理，未采用结果。请核对用量。";
             }
             round.limited = limited;
             throw new RoundFailure(round, text);
@@ -1229,27 +1243,37 @@ public final class Advisor implements AutoCloseable {
         void drawInterrupted(Diagnostic diagnostic);
     }
 
-    private record DrawGrant(ChatGptAuth.Account login, long revision) {}
+    private record Grant(ChatGptAuth.Account login, long revision) {}
 
-    private DrawGrant drawGrant() {
-        if (accounts == null) return new DrawGrant(service.apply(null).account().orElse(null), -1);
+    private Grant captureGrant() {
+        if (accounts == null) return new Grant(service.apply(null).account().orElse(null), -1);
         long revision = accounts.selectedGrantRevision();
-        return new DrawGrant(selectedProfile().filter(Profile::availableForNewTask)
+        return new Grant(selectedProfile().filter(Profile::availableForNewTask)
                 .flatMap(Profile::identity).orElse(null), revision);
     }
 
     // A reconnect is another dispatch. A turn must survive both the backoff and the caller's check
     // with its original login, even if the same registration has been selected or resumed again.
-    private void checkDrawReconnect(Request request, DrawGrant grant) throws IOException, InterruptedException {
-        if (grant == null || currentRequest() != request) throw new InterruptedException();
+    private void checkReconnect(Request request, Grant grant, boolean models, RoundState round)
+            throws IOException, InterruptedException {
+        if (round != null) round.checkOpen();
+        if (currentRequest() != request) throw new InterruptedException();
         // Consult other windows' stop markers without holding the Advisor lock across disk I/O.
         if (accounts != null) accounts.refreshUsagePause();
         synchronized (this) {
             if (checkActive() != request) throw new InterruptedException();
-            requirePlan(request.owner());
-            DrawGrant current = drawGrant();
+            if (models) {
+                // Activation fetches the catalog on the switching thread itself.
+                if (fetching != request || switching != null && switching != Thread.currentThread()
+                        || !Objects.equals(request.owner(), selectedId) || !planEnabled() || usageLimited())
+                    throw new Notice("账号状态或目录刷新请求已变化，未重新连接。");
+            } else {
+                requirePlan(request.owner());
+            }
+            Grant current = captureGrant();
             if (grant.login() == null || grant.login() != current.login() || grant.revision() != current.revision())
-                throw new Notice("本轮抽卡的账号或授权已变化，未重新连接。");
+                throw new Notice("本次请求的账号或授权已变化，未重新连接。");
+            if (round != null) round.checkOpen();
         }
     }
 
@@ -1265,16 +1289,16 @@ public final class Advisor implements AutoCloseable {
         Choice selected;
         Catalog snapshot;
         Request request;
-        DrawGrant grant;
+        Grant grant;
         synchronized (this) {
             request = checkActive();
             selected = resolveChoice(owner, override);
             snapshot = catalog;
-            grant = lookup == Lookup.DRAW ? drawGrant() : null;
+            grant = captureGrant();
         }
         Consumer<String> textPreview = guarded(request, round, delta);
         ResponseActivity listener = delta instanceof ResponseActivity activity ? activity : null;
-        Consumer<String> preview = listener == null && grant == null ? textPreview : new ResponseActivity() {
+        Consumer<String> preview = new ResponseActivity() {
             private final Consumer<Phase> phases = listener == null ? ignored -> {}
                     : guarded(request, round, listener::activity);
             private final Consumer<Receipt> receipts = listener == null ? ignored -> {}
@@ -1284,11 +1308,22 @@ public final class Advisor implements AutoCloseable {
                 return listener != null && currentRequest() == request ? listener.clientRequestId() : null;
             }
             @Override public void beforeDrawReconnect() throws IOException, InterruptedException {
-                checkDrawReconnect(request, grant);
+                if (lookup != Lookup.DRAW) throw new InterruptedException();
+                checkReconnect(request, grant, false, round);
                 if (listener != null) {
                     listener.beforeDrawReconnect();
-                    checkDrawReconnect(request, grant);
+                    checkReconnect(request, grant, false, round);
                 }
+            }
+            @Override public UUID beforeReconnect(UUID current, boolean accepted)
+                    throws IOException, InterruptedException {
+                checkReconnect(request, grant, false, round);
+                if (listener == null) return current;
+                UUID next = listener.beforeReconnect(current, accepted);
+                if (next == null) throw new Notice("未取得接续请求的编号，未重新连接。");
+                if (round != null && !next.equals(current)) round.resetReservation();
+                checkReconnect(request, grant, false, round);
+                return next;
             }
             @Override public boolean stageReply() { return listener != null && listener.stageReply(); }
             @Override public void receipt(Receipt value) { receipts.accept(value); }

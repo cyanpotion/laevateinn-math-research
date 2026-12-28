@@ -96,7 +96,8 @@ class StudioWorkspaceJourneyTest {
                         assertTrue(request.search());
                         assertEquals(BLIND, request.message());
                         assertNull(request.tools());
-                        assertNull(control.posts());
+                        assertNotNull(control.posts());
+                        assertThrows(IOException.class, () -> control.posts().beforeTool(1, 1));
                         return new Result("reviewed", LINKS, 13, 4);
                     }
                     assertNotNull(request.tools());

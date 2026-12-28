@@ -164,7 +164,17 @@ public final class ResponsesClient implements AutoCloseable {
     /** Observe optional Codex windows only for this catalog request. */
     public List<Model> models(String accessToken, Consumer<UsageWindows> windows)
             throws IOException, InterruptedException {
-        JsonNode catalog = transport.models(accessToken, windows).path("models");
+        return models(accessToken, windows, () -> { });
+    }
+
+    @FunctionalInterface
+    public interface ReconnectCheck {
+        void check() throws IOException, InterruptedException;
+    }
+
+    public List<Model> models(String accessToken, Consumer<UsageWindows> windows, ReconnectCheck reconnect)
+            throws IOException, InterruptedException {
+        JsonNode catalog = transport.models(accessToken, windows, java.time.Duration.ofSeconds(15), reconnect).path("models");
         if (!catalog.isArray()) {
             throw new Failure(Kind.MODEL, "missing_catalog");
         }
@@ -382,9 +392,8 @@ public final class ResponsesClient implements AutoCloseable {
             throw new IllegalArgumentException("Model, reasoning effort and prompt are required");
         }
         Map<String, String> approved = Map.copyOf(documents);
-        // Only a draw supplies the opened-page collector. Never replay a tool, chat or paper round.
         var stream = new ResponseTransport.Stream(delta, progress, grant != null && grant.proofInventory(),
-                opened == null ? null : new DrawContinuation());
+                opened != null);
         ObjectNode request = ResponseTransport.JSON.createObjectNode()
                 .put("model", slug).put("stream", true).put("store", false).put("instructions", instructions);
         request.putObject("reasoning").put("effort", effort);
@@ -436,7 +445,7 @@ public final class ResponsesClient implements AutoCloseable {
             JsonNode usage = response.path("usage");
             in = addTokens(in, usage.path("input_tokens"));
             out = addTokens(out, usage.path("output_tokens"));
-            // The transport has verified the completed frame and clean EOF. A later source or
+            // The transport has verified the terminal response event. A later source or
             // answer check can withhold the proposal without losing this request's service counts.
             if (progress instanceof RoundProgress observer) {
                 long sent = addTokens(0, usage.path("input_tokens"));

@@ -274,6 +274,9 @@ class ResponsesClientTest {
 
                 """));
         assertEquals(Kind.TEMPORARY, assertThrows(Failure.class, () -> ask(1)).kind());
+        replies.add(new Reply(503, "{\"error\":{\"code\":\"server_error\"}}"));
+        assertEquals(503, assertThrows(Failure.class, () -> ask(1)).status());
+        assertEquals(5, requests.size());
     }
 
     @Test
@@ -408,29 +411,59 @@ class ResponsesClientTest {
     }
 
     @Test
-    void truncatedAndIncompleteStreamsNeverProduceAnAnswer() {
-        for (String partial : List.of(DELTA, DELTA + "data: [DONE]\n\n", DELTA + "data: bad JSON\n\n")) {
+    void explicitEndAndMalformedOrIncompleteStreamsCannotStartARecovery() {
+        for (String partial : List.of(DELTA + "data: [DONE]\n\n", DELTA + "data: bad JSON\n\n")) {
             replies.add(new Reply(200, partial));
             assertEquals(Kind.INTERRUPTED, assertThrows(Failure.class, () -> ask(2)).kind());
         }
         replies.add(new Reply(200, DELTA + "data: {\"type\":\"response.incomplete\"}\n\n"));
         assertEquals(Kind.INCOMPLETE, assertThrows(Failure.class, () -> ask(2)).kind());
+        assertEquals(3, requests.size());
+        assertTrue(reads.isEmpty());
+    }
+
+    @Test
+    void aLostToolProposalCannotReadAndRecoveryAfterAReadDoesNotExecuteItAgain() throws Exception {
+        String proposed = "data: {\"type\":\"response.output_item.done\",\"item\":"
+                + CALL.replace("\n", "").replace("call_1", "call_abandoned") + "}\n\n";
+        replies.add(new Reply(200, DELTA + proposed));
+        replies.add(new Reply(200, completed(CALL)));
+        replies.add(new Reply(200, DELTA.replace("预览", "读后草稿")));
+        replies.add(new Reply(200, completed(MESSAGE)));
+        var result = ask(2);
+        assertEquals("已完成", result.text());
+        assertEquals(List.of("lemma"), reads);
+        assertEquals(4, requests.size());
+        var initial = requests.remove().body().required("input");
+        var retry = requests.remove().body().required("input");
+        assertEquals(initial.get(0), retry.get(0));
+        assertEquals(3, retry.size());
+        assertEquals("预览", retry.at("/1/content").textValue());
+        assertFalse(retry.toString().contains("call_abandoned"));
+        assertFalse(retry.toString().contains("approved text"));
+        var continuation = requests.remove().body().required("input");
+        assertEquals(3, continuation.size());
+        assertEquals("call_1", continuation.at("/1/call_id").textValue());
+        assertEquals("function_call_output", continuation.at("/2/type").textValue());
+        assertEquals("approved text", continuation.at("/2/output").textValue());
+        var resumed = requests.remove().body().required("input");
+        for (int i = 0; i < continuation.size(); i++) assertEquals(continuation.get(i), resumed.get(i));
+        assertEquals(5, resumed.size());
+        assertEquals("读后草稿", resumed.at("/3/content").textValue());
+        assertFalse(resumed.toString().contains("call_abandoned"));
     }
 
     @Test
     void aBomCannotHideAdmissionWhenTheStreamEndsBeforeCompletion() throws Exception {
         replies.add(new Reply(200, "\uFEFFdata: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}\n\n"));
-        var progress = new ArrayList<Progress>();
-        Failure failure = assertThrows(Failure.class, () -> client.respondRound(TOKEN, "chosen", "high", "rules",
-                "question", false, preview::add, progress::add));
-        assertEquals(Kind.INTERRUPTED, failure.kind());
-        assertEquals("missing_completion", failure.code());
-        assertEquals(List.of(Progress.SENDING, Progress.ACCEPTED), progress);
-        assertEquals(1, requests.size());
-
         replies.add(new Reply(200, "\uFEFF" + completed(MESSAGE)));
-        assertEquals("已完成", ask(1).text());
+        var progress = new ArrayList<Progress>();
+        var result = client.respondRound(TOKEN, "chosen", "high", "rules", "question", false,
+                preview::add, progress::add);
+        assertEquals("已完成", result.text());
+        assertEquals(List.of(Progress.SENDING, Progress.ACCEPTED, Progress.SENDING, Progress.ACCEPTED), progress);
         assertEquals(2, requests.size());
+        assertEquals(requests.remove().body(), requests.remove().body());
     }
 
     @Test
@@ -446,15 +479,32 @@ class ResponsesClientTest {
 
     @Test
     void aMissingFrameBoundaryCannotEraseFailureOrAuthorizeARead() {
-        for (String stream : List.of(completed(CALL) + "event: response.failed\ndata: [DONE]\n\n",
+        for (String stream : List.of("event: response.failed\ndata: [DONE]\n\n" + completed(CALL),
                 "event: response.failed\nevent: response.completed\n" + completed(CALL),
-                completed(CALL) + "data")) {
+                "event: response.failed\n" + completed(CALL))) {
             replies.add(new Reply(200, stream));
             Failure failure = assertThrows(Failure.class, () -> ask(2));
             assertEquals(Kind.INTERRUPTED, failure.kind());
             assertTrue(reads.isEmpty());
             assertEquals(1, requests.size());
             requests.clear();
+        }
+    }
+
+    @Test
+    void completedToolTurnDoesNotConsumeTheHttpTailOrExecuteAnExtraCall() throws Exception {
+        for (String tail : List.of("event: response.failed\ndata: [DONE]\n\n", "data",
+                completed(CALL.replace("call_1", "call_tail")))) {
+            replies.add(new Reply(200, completed(CALL) + tail));
+            replies.add(new Reply(200, completed(MESSAGE)));
+            assertEquals("已完成", ask(2).text());
+            assertEquals(List.of("lemma"), reads);
+            assertEquals(2, requests.size());
+            requests.remove();
+            var continued = requests.remove().body().required("input");
+            assertEquals("call_1", continued.at("/2/call_id").textValue());
+            assertFalse(continued.toString().contains("call_tail"));
+            reads.clear();
         }
     }
 
@@ -765,6 +815,11 @@ class ResponsesClientTest {
         replies.add(new Reply(200, completed(MESSAGE.replace("output_text", "refusal"))));
         assertEquals(Kind.RESTRICTED, assertThrows(Failure.class, () -> ask(2)).kind());
         replies.add(new Reply(200, completed(MESSAGE).replace("response.completed", "response.output_item.done")));
-        assertEquals(Kind.INTERRUPTED, assertThrows(Failure.class, () -> ask(2)).kind());
+        replies.add(new Reply(200, "data: [DONE]\n\n"));
+        var interrupted = assertThrows(Failure.class, () -> ask(2));
+        assertEquals(Kind.INTERRUPTED, interrupted.kind());
+        assertEquals("missing_completion", interrupted.code());
+        assertEquals(4, requests.size());
+        assertTrue(reads.isEmpty());
     }
 }

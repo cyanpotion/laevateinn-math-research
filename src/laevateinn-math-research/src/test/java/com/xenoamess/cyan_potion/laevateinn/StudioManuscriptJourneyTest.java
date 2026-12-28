@@ -101,7 +101,8 @@ class StudioManuscriptJourneyTest {
                     if (request.independent()) {
                         assertEquals(REVIEW, request.message());
                         assertNull(request.tools());
-                        assertNull(control.posts());
+                        assertNotNull(control.posts());
+                        assertThrows(IOException.class, () -> control.posts().beforeTool(1, 1));
                         return new Result("review", LINKS, 13, 7);
                     }
                     assertEquals(step == 1 || step == 3 || step == 5 || step == 6,

@@ -25,7 +25,9 @@ final class StudioBudget {
     private static final String DAMAGED = "研究预算无法安全读写，已停发新的自动研究和伴读请求。请核对本机档案后重启。";
     private static final String BUSY = "另一窗口正在使用本档案的研究预算。请在原窗口操作。";
     private static final String INVALID = "请保留预算字段和最后一行，填写非负整数或「不限」。";
-    private static final String SHARED = "自动研究与中文伴读共用预算。伴读每段翻译请求计一次，离线重读和手动修订不计次。";
+    private static final String SHARED = "自动研究与中文伴读共用预算。伴读按段发起请求，离线重读和手动修订不计次。";
+    static final String DIRECT_RECONNECT = "直连请求中断后最多自动接续 5 次，每次接续单独计入本机请求预算，可能额外消耗订阅用量。";
+    private static final String RECONNECT_COST = DIRECT_RECONNECT + "\n原版 Codex 在同一轮内重连，本机预算仍只计 1 次。";
     private static final String CORRECTION_COST = """
             交付格式有误时，原角色每份最多再修正 10 次。
             每次追加请求都有独立请求号，计入本机请求预算。
@@ -157,7 +159,7 @@ final class StudioBudget {
                 throw new IOException(DAMAGED);
             }
             active.add(entry.requestId());
-            return new Ticket(permit, entry);
+            return new Ticket(permit, entry, search);
         } catch (Denied denied) {
             String scope = Scope.ROOM.equals(denied.scope()) ? "全室" : "本篇";
             String reason = switch (denied.reason()) {
@@ -189,11 +191,13 @@ final class StudioBudget {
     final class Ticket implements AutoCloseable {
         private final Permit permit;
         private final Request entry;
+        private final boolean search;
         private boolean finished;
 
-        private Ticket(Permit permit, Request entry) {
+        private Ticket(Permit permit, Request entry, boolean search) {
             this.permit = permit;
             this.entry = entry;
+            this.search = search;
         }
 
         Duration remaining() { return permit.remaining(); }
@@ -208,7 +212,12 @@ final class StudioBudget {
 
         Ticket continuation(UUID next) throws IOException {
             if (!"coordinator".equals(entry.role())) throw new IOException("独立核对不能调用研究工具。");
-            return begin(entry.owner().registration(), entry.paper(), entry.step(), false, entry.model(), next);
+            return reconnect(next);
+        }
+
+        Ticket reconnect(UUID next) throws IOException {
+            return begin(entry.owner().registration(), entry.paper(), entry.step(),
+                    "independent".equals(entry.role()), search, entry.model(), next);
         }
 
         void finish(Outcome outcome) { finish(new Usage(outcome, -1, -1)); }
@@ -265,7 +274,8 @@ final class StudioBudget {
                 # 修改额度或重启保留已用量。活跃时间按请求起止计算，并行重叠部分只计一次。
                 # 订阅余额请在账号页面核对。
                 # %s
-                """.formatted(SHARED, scope, (RESEARCH_COST + "\n" + REVIEW_LIMIT).replace("\n", "\n# "))
+                """.formatted(SHARED, scope,
+                        (RECONNECT_COST + "\n" + RESEARCH_COST + "\n" + REVIEW_LIMIT).replace("\n", "\n# "))
                 + fields("全室", log.room())
                 + (paper == null ? "" : fields("本篇", paperLimit(paper)))
                 + stamp(paper);
@@ -400,7 +410,7 @@ final class StudioBudget {
         var out = new StringBuilder("研究预算 · 本机累计记录\n");
         append(out, null);
         if (paper != null) append(out, paper);
-        out.append(RESEARCH_COST).append('\n').append(SHARED).append('\n').append("""
+        out.append(RESEARCH_COST).append('\n').append(SHARED).append('\n').append(RECONNECT_COST).append('\n').append("""
                 全室和本篇限额同时生效。失败、未受理和结果未知的请求也占额度。
                 活跃时间只合并本机测得的请求区间。中断后只计到最后保存时刻。
                 不含抽题、手动讨论、编译和本地证明。不能从请求次数推算订阅余额。

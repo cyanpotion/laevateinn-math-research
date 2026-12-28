@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
  * Receives visible text and payload-free activity updates on the requesting thread.
  * After the headers, a stream stops after 150 seconds without bytes or 10 minutes
  * without a recognized response event. Keepalives only extend the byte deadline.
- * Draws can reconnect within the active turn. Other callers require a clean end.
+ * Transport interruptions can reconnect within the active turn. Explicit rejections stop it.
  */
 public interface ResponseActivity extends Consumer<String> {
     enum Phase {
@@ -38,6 +38,12 @@ public interface ResponseActivity extends Consumer<String> {
 
     /** Called on the worker after backoff, before another HTTP attempt for an active draw. */
     default void beforeDrawReconnect() throws IOException, InterruptedException { }
+
+    /** Confirm this continuation. A metered provider may reserve a different transport ticket. */
+    default UUID beforeReconnect(UUID current, boolean accepted) throws IOException, InterruptedException {
+        beforeDrawReconnect();
+        return current;
+    }
 
     /** A local request for a complete research envelope. Does not grant access to tools. */
     default boolean stageReply() { return false; }

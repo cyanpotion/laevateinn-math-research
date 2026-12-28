@@ -17,11 +17,15 @@ import java.net.URI;
 import java.net.http.HttpTimeoutException;
 import java.nio.channels.AsynchronousCloseException;
 import java.nio.channels.ClosedChannelException;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -102,16 +106,20 @@ class ResponseReadFailureTest {
         var observer = new ResponsesClient.RoundProgress() {
             @Override public void accept(Progress event) { progress.add(event); }
             @Override public void usage(long input, long output) { fail("unexpected usage"); }
+            @Override public UUID beginRequest() { return fail("reconnect is not a tool continuation"); }
         };
-        try (var client = new ResponsesClient(base)) {
-            var request = new FutureTask<>(() -> client.respondRound(
-                    "fixture", "fixture", "high", "rules", "private", true, ignored -> { }, observer));
+        try (var transport = new ResponseTransport(base, null, Duration.ofSeconds(5),
+                Duration.ofSeconds(5), Duration.ZERO)) {
+            var stream = new ResponseTransport.Stream(ignored -> { }, observer);
+            var request = new FutureTask<>(() -> transport.respond(
+                    "fixture", ResponseTransport.JSON.createObjectNode(), stream, null));
             Thread caller = Thread.startVirtualThread(request);
             assertTrue(received.await(3, TimeUnit.SECONDS));
             if (cancelled) caller.interrupt();
             var error = assertThrows(ExecutionException.class, () -> request.get(3, TimeUnit.SECONDS));
-            assertEquals(1, requests.get());
-            assertEquals(List.of(Progress.SENDING), progress);
+            int attempts = cancelled ? 1 : 6;
+            assertEquals(attempts, requests.get());
+            assertEquals(Collections.nCopies(attempts, Progress.SENDING), progress);
             if (cancelled) {
                 assertInstanceOf(InterruptedException.class, error.getCause());
                 return;
@@ -133,38 +141,43 @@ class ResponseReadFailureTest {
     }
 
     @Test void truncatedHttpBodyPreservesTheAcceptedTurnAndOriginalRecoveryCode() throws Exception {
-        var accepted = new CountDownLatch(1);
+        var accepted = new Semaphore(0);
         var progress = new ArrayList<Progress>();
+        var requests = new AtomicInteger();
         var stream = new ResponseTransport.Stream(ignored -> { }, event -> {
             progress.add(event);
-            if (event == Progress.ACCEPTED) accepted.countDown();
+            if (event == Progress.ACCEPTED) accepted.release();
         });
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/responses", exchange -> {
             try (exchange) {
+                int attempt = requests.incrementAndGet();
                 exchange.getRequestBody().readAllBytes();
                 var bytes = "data: {\"type\":\"response.created\",\"response\":{}}\n\n".getBytes(UTF_8);
                 exchange.getResponseHeaders().set("Connection", "close");
-                exchange.getResponseHeaders().set("x-request-id", "fixture");
+                exchange.getResponseHeaders().set("x-request-id", "req_" + attempt);
                 exchange.sendResponseHeaders(200, bytes.length + 1);
                 exchange.getResponseBody().write(bytes);
                 exchange.getResponseBody().flush();
-                accepted.await(3, TimeUnit.SECONDS);
+                accepted.tryAcquire(3, TimeUnit.SECONDS);
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
             }
         });
         server.start();
         var base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-        try (var transport = new ResponseTransport(base)) {
+        try (var transport = new ResponseTransport(base, null, Duration.ofSeconds(5),
+                Duration.ofSeconds(5), Duration.ZERO)) {
             var failure = assertThrows(Failure.class, () -> transport.respond(
                     "fixture", ResponseTransport.JSON.createObjectNode(), stream, null));
-            assertEquals(List.of(Progress.SENDING, Progress.ACCEPTED), progress);
+            assertEquals(6, requests.get());
+            assertEquals(Collections.nCopies(6, List.of(Progress.SENDING, Progress.ACCEPTED))
+                    .stream().flatMap(List::stream).toList(), progress);
             assertEquals(ResponsesClient.Kind.INTERRUPTED, failure.kind());
             assertEquals("body_interrupted", failure.code());
             assertEquals("stream_read_eof", failure.shape());
             assertEquals(200, failure.status());
-            assertEquals("fixture", failure.requestId());
+            assertEquals("req_6", failure.requestId());
             assertNull(failure.getCause());
             assertEquals(0, failure.getSuppressed().length);
         } finally {

@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -37,6 +36,11 @@ class ResponsesChatSearchTest {
     };
 
     private ResponsesClient.Result ask(String events, String... items) throws IOException, InterruptedException {
+        return ask(List.of(), events, items);
+    }
+
+    private ResponsesClient.Result ask(List<String> interrupted, String events, String... items)
+            throws IOException, InterruptedException {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/responses", exchange -> {
             try (exchange) {
@@ -47,7 +51,8 @@ class ResponsesChatSearchTest {
                 String terminal = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
                         + "\"usage\":{\"input_tokens\":41,\"output_tokens\":8},\"output\":["
                         + String.join(",", items).replace("\n", "") + "]}}\n\n";
-                byte[] body = (events + terminal).getBytes(UTF_8);
+                int attempt = requests.size() - 1;
+                byte[] body = (attempt < interrupted.size() ? interrupted.get(attempt) : events + terminal).getBytes(UTF_8);
                 exchange.sendResponseHeaders(200, body.length);
                 exchange.getResponseBody().write(body);
             }
@@ -59,11 +64,8 @@ class ResponsesChatSearchTest {
                     List.of(new ChatTurns.Turn("前问", "前答")), "追问", listener, windows::add);
         } finally {
             server.stop(0);
+            assertEquals(interrupted.size() + 1, requests.size());
         }
-    }
-
-    @AfterEach void noContinuationOrRetry() {
-        assertEquals(1, requests.size());
     }
 
     @Test void chatCanAnswerWithoutSearchingAndKeepsOnlyExplicitHistory() throws Exception {
@@ -126,6 +128,46 @@ class ResponsesChatSearchTest {
         assertTrue(answer.searchSources().isEmpty());
         assertEquals("答案", answer.text());
         assertTrue(phases.contains(Phase.SEARCHED));
+    }
+
+    @Test void onlyPublicHintsFollowAReconnectAndOnlyTheFinalSearchSuppliesSources() throws Exception {
+        var lost = """
+                data: {"type":"response.output_item.done","output_index":0,
+                data: "item":{"type":"web_search_call","id":"ws_1","status":"completed",
+                data: "action":{"type":"search","query":"private","sources":[
+                data: {"type":"url","url":"https://example.test/first?topic=private"},
+                data: {"type":"url","url":"http://localhost/private"}]}}}
+
+                data: {"type":"response.reasoning_text.delta","delta":"private reasoning"}
+
+                data: {"type":"response.output_text.delta","output_index":1,"delta":"公开草稿"}
+
+                """;
+        var answer = ask(List.of(lost), "", """
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page",
+                 "url":"https://example.test/final"}}""", MESSAGE);
+        assertEquals("答案", answer.text());
+        assertEquals(List.of("https://example.test/final", "https://example.test/cited"), answer.searchSources());
+        assertEquals(List.of("公开草稿", "答案"), previews);
+        assertEquals(2, windows.size());
+        int retry = phases.indexOf(Phase.RETRYING);
+        assertTrue(phases.indexOf(Phase.GENERATING) >= 0 && retry > phases.indexOf(Phase.GENERATING));
+        assertEquals(Phase.CONNECTING, phases.get(retry + 1));
+        assertEquals(Phase.COMPLETED, phases.getLast());
+
+        var original = requests.remove();
+        var next = requests.element();
+        assertEquals(original.required("tools"), next.required("tools"));
+        assertEquals(original.required("include"), next.required("include"));
+        var input = next.required("input");
+        assertEquals(5, input.size());
+        for (int i = 0; i < 3; i++) assertEquals(original.path("input").get(i), input.get(i));
+        assertEquals("assistant", input.at("/3/role").textValue());
+        assertTrue(input.at("/3/content").asText().contains("公开草稿"));
+        assertTrue(input.at("/3/content").asText().contains("https://example.test/first"));
+        assertEquals("user", input.at("/4/role").textValue());
+        assertFalse(next.toString().contains("private"));
+        assertFalse(next.toString().contains("localhost"));
     }
 
     @Test void openedPagesAreVisibleEvenWithoutSearchSnippetsOrInlineCitations() throws Exception {

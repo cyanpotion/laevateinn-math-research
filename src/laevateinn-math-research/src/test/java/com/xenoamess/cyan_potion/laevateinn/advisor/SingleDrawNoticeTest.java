@@ -35,7 +35,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
-@Timeout(10)
+@Timeout(20)
 class SingleDrawNoticeTest {
     private static final String ACCEPTED = """
             data: {"type":"response.created","response":{"id":"fixture"}}
@@ -58,7 +58,8 @@ class SingleDrawNoticeTest {
     }
 
     private record Offline(Reply reply) implements AdvisorService {
-        @Override public Optional<Account> account() { return Optional.of(new Account("fixture", true)); }
+        private static final Account LOGIN = new Account("fixture", true);
+        @Override public Optional<Account> account() { return Optional.of(LOGIN); }
         @Override public void login() { }
         @Override public boolean logout() { return true; }
         @Override public void close() { }
@@ -163,9 +164,11 @@ class SingleDrawNoticeTest {
         try (var client = LoopbackResponses.open(server.getAddress().getPort())) {
             check(delta -> client.respondWithSearch("fixture", "gpt-6.3-astra", "high", "rules", "one card",
                     delta).text(), expected, text);
-            assertEquals(1, posts.get());
+            int attempts = expected == MISSING_COMPLETION || expected == TRUNCATED_BODY ? 6 : 1;
+            assertEquals(attempts, posts.get());
+            assertEquals(attempts - 1, phases.stream().filter(phase -> phase == Phase.RETRYING).count());
             assertTrue(phases.contains(Phase.ACCEPTED));
-            assertEquals(2, phases.stream().filter(phase -> phase == Phase.HEARTBEAT).count());
+            assertEquals(2L * attempts, phases.stream().filter(phase -> phase == Phase.HEARTBEAT).count());
         } finally {
             server.stop(0);
         }

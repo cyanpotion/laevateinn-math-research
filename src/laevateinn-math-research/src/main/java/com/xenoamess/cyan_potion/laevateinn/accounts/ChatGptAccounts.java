@@ -381,6 +381,25 @@ public final class ChatGptAccounts {
         return token(id, expected);
     }
 
+    @FunctionalInterface
+    public interface MeterCheck {
+        void check() throws IOException, InterruptedException;
+    }
+
+    /** Revalidate an information-only GET without selecting the registration or refreshing its token. */
+    public synchronized MeterCheck meterCheck(UUID id, Account expected) throws IOException {
+        if (expected == null) throw new IOException("请先登录并授权此账号。");
+        Slot slot = slot(id);
+        var request = new Request(store.entry(id), slot, slot.revision, expected);
+        validate(request);
+        return () -> {
+            checkStatus(request);
+            synchronized (this) {
+                if (slot.revision != request.revision()) throw new IOException("账号状态已变更，无法查询用量。");
+            }
+        };
+    }
+
     private record Request(AccountStore.Entry entry, Slot slot, long revision, Account meter) {}
 
     private String token(UUID owner, Account meter) throws IOException, InterruptedException {

@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -179,10 +180,14 @@ class AdvisorDeadlineTest {
         assertEquals("片段", fragments.element());
     }
 
-    @Test void completedFrameWithoutEofIsStillSubjectToTheDeadline() throws Exception {
+    @Test void verifiedCompletionDoesNotWaitForTheConnectionToClose() throws Exception {
         prefix = END;
-        assertExpired(Delivery.ACCEPTED);
-        assertTrue(fragments.isEmpty());
+        assertEquals(new Advisor.MeteredRound("结果", 13, 5), send(Duration.ofSeconds(4)));
+        assertEquals(1, sent.get());
+        assertEquals(1, finished.getCount());
+        resume.countDown();
+        assertTrue(finished.await(3, TimeUnit.SECONDS));
+        assertFalse(fragments.contains("迟到"));
     }
 
     @Test void previewThatConsumesAnInterruptCannotResumeTheStalledRead() {
@@ -227,6 +232,6 @@ class AdvisorDeadlineTest {
         assertTrue(reader.get().join(Duration.ofSeconds(1)));
         assertEquals("结果", send(Duration.ofSeconds(5)).text());
         assertEquals(2, sent.get());
-        assertEquals(1, fragments.size());
+        assertEquals(List.of("片段", "结果"), List.copyOf(fragments));
     }
 }

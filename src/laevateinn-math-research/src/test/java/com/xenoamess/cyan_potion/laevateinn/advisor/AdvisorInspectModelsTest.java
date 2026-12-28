@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Consumer;
 
@@ -25,6 +26,61 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(15)
 class AdvisorInspectModelsTest {
     private final ConcurrentLinkedQueue<String> calls = new ConcurrentLinkedQueue<>();
+
+    private void interruptBody(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            calls.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
+                    + exchange.getRequestHeaders().getFirst("Authorization"));
+            exchange.getResponseHeaders().set("Connection", "close");
+            exchange.sendResponseHeaders(200, 100);
+            exchange.getResponseBody().write("{\"models\":[".getBytes(UTF_8));
+            exchange.getResponseBody().flush();
+        }
+    }
+
+    @Test void interruptedActivationRechecksItsOwnOriginalLogin(@TempDir Path home) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            if (calls.isEmpty()) interruptBody(exchange);
+            else catalog(exchange);
+        });
+        server.start();
+        try (var advisor = SyntheticAdvisor.open(home, home.resolve("profile"), server.getAddress().getPort())) {
+            UUID id = advisor.addAccount("A");
+            advisor.login(id);
+            advisor.selectAccount(id);
+            assertEquals("checked", advisor.listModels().getFirst().slug());
+            var get = "GET /v1/models Bearer synthetic-" + id;
+            assertEquals(List.of(get, get), List.copyOf(calls));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test void resumedNonSelectedGrantCannotReconnectAnOldInspection(@TempDir Path home) throws Exception {
+        var accounts = SyntheticAccounts.open(home);
+        var active = accounts.add("A");
+        var other = accounts.add("B");
+        accounts.login(active);
+        accounts.select(active);
+        var original = accounts.login(other);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            accounts.markUsageLimited(other);
+            accounts.resumeAfterUsageCheck(other);
+            interruptBody(exchange);
+        });
+        server.start();
+        try (var client = LoopbackResponses.open(server.getAddress().getPort())) {
+            var service = new AdvisorService.Registered(accounts, other, client);
+            assertThrows(IOException.class, () -> service.inspectModels(original));
+            assertTrue(accounts.profiles().getFirst().selected());
+            assertTrue(accounts.profiles().getLast().availableForNewTask());
+            assertEquals(List.of("GET /v1/models Bearer synthetic-" + other), List.copyOf(calls));
+        } finally {
+            server.stop(0);
+        }
+    }
 
     private void catalog(HttpExchange exchange) throws IOException {
         try (exchange) {

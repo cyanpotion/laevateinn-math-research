@@ -62,6 +62,7 @@ class SingleStreamRecoveryTest {
     private static final String MESSAGE_EVENTS = MESSAGE_ADDED + DELTA + MESSAGE_DONE;
     private static final String ITEMS = START + SEARCH_EVENTS + MESSAGE_EVENTS;
     private static final String EMPTY = terminal("");
+    private static final String DONE = "data: [DONE]\n\n";
 
     private static String item(int index, String state, String value) {
         return "data: {\"type\":\"response.output_item." + state + "\",\"output_index\":" + index
@@ -170,7 +171,7 @@ class SingleStreamRecoveryTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("snapshots")
     void publicTextIsVisibleBeforeTheTerminalButCannotCompleteTheRequest(String label, String snapshot) {
-        Failure error = assertThrows(Failure.class, () -> draw(START + SEARCH_EVENTS + MESSAGE_ADDED + snapshot));
+        Failure error = assertThrows(Failure.class, () -> draw(START + SEARCH_EVENTS + MESSAGE_ADDED + snapshot + DONE));
         assertEquals("missing_completion", error.code());
         assertEquals(List.of("one card"), previews, label);
         assertTrue(phases.contains(Phase.GENERATING));
@@ -274,12 +275,11 @@ class SingleStreamRecoveryTest {
                         "{\"id\":\"x_1\",\"type\":\"custom_tool_call\",\"status\":\"completed\"}") + EMPTY),
                 arguments("different response id", ITEMS + EMPTY.replace("resp_1", "resp_2")),
                 arguments("missing terminal id", ITEMS + EMPTY.replace("\"id\":\"resp_1\",", "")),
-                arguments("no terminal", ITEMS),
-                arguments("DONE without terminal", ITEMS + "data: [DONE]\n\n"),
+                arguments("DONE without terminal", ITEMS + DONE),
                 arguments("missing output array", ITEMS + EMPTY.replace(",\"output\":[]", "")),
                 arguments("terminal omits the search", ITEMS + terminal(MESSAGE)),
                 arguments("terminal omits the message", ITEMS + terminal(SEARCH)),
-                arguments("late failure", ITEMS + EMPTY + "data: {\"type\":\"response.failed\"}\n\n")
+                arguments("failure before terminal", ITEMS + "data: {\"type\":\"response.failed\"}\n\n" + EMPTY)
         );
     }
 
@@ -288,6 +288,13 @@ class SingleStreamRecoveryTest {
     void incompleteOrConflictingEvidenceNeverProducesAnAnswer(String label, String events) {
         assertThrows(Failure.class, () -> draw(events), label);
         assertFalse(phases.contains(Phase.COMPLETED));
+    }
+
+    @Test void aValidatedRecoveredAnswerSurvivesEventsBeyondItsTerminalFrame() throws Exception {
+        var result = draw(ITEMS + EMPTY + "data: {\"type\":\"response.failed\"}\n\n");
+        assertEquals("one card", result.text());
+        assertEquals(List.of("one card"), previews);
+        assertEquals(Phase.COMPLETED, phases.getLast());
     }
 
     @Test void emptyTerminalCannotAuthorizeADocumentReadOrContinuation() throws Exception {

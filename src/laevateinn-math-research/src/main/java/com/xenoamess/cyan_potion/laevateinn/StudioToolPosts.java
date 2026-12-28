@@ -11,22 +11,29 @@ import java.time.Duration;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
-/** One direct tool exchange. The workflow owns one turn, the budget owns each POST. */
+/** One workflow turn. Only the direct transport may reserve additional POSTs. */
 final class StudioToolPosts implements ResearchProvider.Posts, AutoCloseable {
     private enum State { POST, TOOL, CLOSED }
     private final BooleanSupplier valid;
+    private final boolean tools;
     private StudioBudget.Ticket ticket;
     private State state = State.POST;
-    private boolean accepted;
+    private Delivery previous = Delivery.REJECTED;
+    private int reconnects;
 
-    StudioToolPosts(StudioBudget.Ticket first, BooleanSupplier valid) {
+    StudioToolPosts(StudioBudget.Ticket first, BooleanSupplier valid, boolean tools) {
         this.ticket = first;
         this.valid = valid;
+        this.tools = tools;
     }
 
-    ResearchProvider.Control control() {
-        return new ResearchProvider.Control(valid, this::remaining, this);
+    ResearchProvider.Control control(StudioExecution.Mode mode) {
+        return mode == StudioExecution.Mode.DIRECT
+                ? new ResearchProvider.Control(valid, this::remaining, this)
+                : new ResearchProvider.Control(valid, ticket::remaining);
     }
+
+    synchronized int reconnects() { return reconnects; }
 
     private synchronized Duration remaining() {
         return state == State.POST ? ticket.remaining() : Duration.ZERO;
@@ -39,10 +46,10 @@ final class StudioToolPosts implements ResearchProvider.Posts, AutoCloseable {
 
     @Override public synchronized void beforeTool(long inputTokens, long outputTokens)
             throws Unavailable, InterruptedException {
-        if (state != State.POST) throw new Unavailable(Delivery.REJECTED);
+        if (!tools || state != State.POST) throw new Unavailable(Delivery.REJECTED);
         // The response is complete even if authorization changed in the meantime.
         ticket.finish(new Usage(Outcome.COMPLETED, inputTokens, outputTokens));
-        accepted = true;
+        previous = Delivery.ACCEPTED;
         state = State.CLOSED;
         checkGrant();
         try {
@@ -55,14 +62,30 @@ final class StudioToolPosts implements ResearchProvider.Posts, AutoCloseable {
 
     @Override public synchronized UUID next() throws Unavailable, InterruptedException {
         if (state != State.TOOL) throw new Unavailable(Delivery.REJECTED);
-        // A failed continuation cannot be retried by calling this callback again.
+        return reserve();
+    }
+
+    @Override public synchronized UUID reconnect(boolean accepted) throws Unavailable, InterruptedException {
+        if (state != State.POST) throw new Unavailable(Delivery.REJECTED);
+        ticket.finish(accepted ? Outcome.FAILED : Outcome.UNKNOWN);
+        previous = accepted ? Delivery.ACCEPTED : Delivery.UNKNOWN;
+        UUID request = reserve();
+        reconnects++;
+        return request;
+    }
+
+    private UUID reserve() throws Unavailable, InterruptedException {
+        // A failed admission cannot be retried by calling either callback again.
+        boolean tool = state == State.TOOL;
         state = State.CLOSED;
         checkGrant();
         UUID request = UUID.randomUUID();
         try {
-            ticket = ticket.continuation(request);
+            ticket = tool ? ticket.continuation(request) : ticket.reconnect(request);
         } catch (IOException denied) {
-            throw Unavailable.budget(Delivery.ACCEPTED);
+            // An unresolved POST must still block replay, even when no new slot is available.
+            if (previous == Delivery.UNKNOWN) throw new Unavailable(Delivery.UNKNOWN);
+            throw Unavailable.budget(previous);
         }
         state = State.POST;
         return request;
@@ -85,7 +108,8 @@ final class StudioToolPosts implements ResearchProvider.Posts, AutoCloseable {
             ticket.finish(new Usage(outcome, failure.inputTokens(), failure.outputTokens()));
         }
         state = State.CLOSED;
-        if (!accepted || failure.delivery() != Delivery.REJECTED) return failure;
+        if (failure.delivery() != Delivery.REJECTED || previous == Delivery.REJECTED) return failure;
+        if (previous == Delivery.UNKNOWN) return Unavailable.unconfirmed(failure.issue());
         if (failure.budgetLimited()) return Unavailable.budget(Delivery.ACCEPTED);
         if (failure.rateLimited()) return Unavailable.rateLimited(Delivery.ACCEPTED);
         return Unavailable.accepted(failure.issue());

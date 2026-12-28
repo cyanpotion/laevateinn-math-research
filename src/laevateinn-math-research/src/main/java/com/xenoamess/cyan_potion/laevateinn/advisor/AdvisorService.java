@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ReconnectCheck;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
@@ -21,6 +22,11 @@ interface AdvisorService extends AutoCloseable {
     default void login(ChatGptAuth.Browser browser) throws IOException, InterruptedException { login(); }
     boolean logout();
     List<Model> models() throws IOException, InterruptedException;
+
+    /** Only network adapters can reconnect. An in-memory catalog has no extra dispatch. */
+    default List<Model> models(ReconnectCheck reconnect) throws IOException, InterruptedException {
+        return models();
+    }
 
     /** Inspect only the login captured for this catalog and usage check. */
     default List<Model> inspectModels(ChatGptAuth.Account expected) throws IOException, InterruptedException {
@@ -81,7 +87,14 @@ interface AdvisorService extends AutoCloseable {
         }
 
         @Override public List<Model> models() throws IOException, InterruptedException {
-            return responses.models(auth.accessToken());
+            var expected = account().orElse(null);
+            return models(() -> {
+                if (expected == null || account().orElse(null) != expected) throw new IOException("账号登录状态已变更。");
+            });
+        }
+
+        @Override public List<Model> models(ReconnectCheck reconnect) throws IOException, InterruptedException {
+            return responses.models(auth.accessToken(), null, reconnect);
         }
 
         @Override public String reply(String slug, String effort, String instructions, String input,
@@ -146,14 +159,20 @@ interface AdvisorService extends AutoCloseable {
         }
 
         @Override public List<Model> models() throws IOException, InterruptedException {
+            var check = accounts.meterCheck(owner, account().orElse(null));
+            return models(check::check);
+        }
+
+        @Override public List<Model> models(ReconnectCheck reconnect) throws IOException, InterruptedException {
             var observer = meter();
-            return responses.models(accounts.accessToken(owner), observer);
+            return responses.models(accounts.accessToken(owner), observer, reconnect);
         }
 
         @Override public List<Model> inspectModels(ChatGptAuth.Account expected)
                 throws IOException, InterruptedException {
+            var check = accounts.meterCheck(owner, expected);
             var catalog = responses.models(accounts.meterToken(owner, expected),
-                    windows -> accounts.observeWindows(owner, expected, windows));
+                    windows -> accounts.observeWindows(owner, expected, windows), check::check);
             if (account().orElse(null) != expected) {
                 throw new IOException("账号登录状态已变更，本次模型目录未采用。");
             }

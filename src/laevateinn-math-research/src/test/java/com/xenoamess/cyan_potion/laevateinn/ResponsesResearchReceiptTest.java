@@ -70,9 +70,9 @@ final class ResponsesResearchReceiptTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
-    void oneRoundKeepsItsLastVerifiedPositionWithoutChangingSettlement(boolean complete, boolean blocked,
-                                                                      @TempDir Path home) throws Exception {
+    @CsvSource({"1,true,false", "1,true,true", "2,true,false", "2,true,true", "6,false,false", "6,false,true"})
+    void oneRoundKeepsItsLastVerifiedPositionWithoutChangingSettlement(int attempts, boolean complete,
+                                                                      boolean blocked, @TempDir Path home) throws Exception {
         Path profile = Files.createDirectory(home.resolve("profile"));
         Path records = profile.resolve("research-session-receipts");
         if (blocked) Files.writeString(records, "unrelated");
@@ -84,7 +84,8 @@ final class ResponsesResearchReceiptTest {
                 posts.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
                         + exchange.getRequestHeaders().getFirst("X-Client-Request-Id"));
                 exchange.getRequestBody().readAllBytes();
-                byte[] bytes = (START + (complete ? END : "data: {\"type\":\"response.completed\"")).getBytes(UTF_8);
+                String tail = complete && posts.size() == attempts ? END : "data: {\"type\":\"response.completed\"";
+                byte[] bytes = (START + tail).replace("resp_research", "resp_research_" + posts.size()).getBytes(UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 exchange.getResponseHeaders().set("x-request-id", "req_PRIVATE_HEADER");
                 exchange.sendResponseHeaders(200, bytes.length);
@@ -117,20 +118,24 @@ final class ResponsesResearchReceiptTest {
         } finally {
             server.stop(0);
         }
-        assertEquals(List.of("POST /v1/responses " + request), posts);
+        assertEquals(attempts, posts.size());
+        assertEquals(attempts, posts.stream().distinct().count());
+        assertEquals("POST /v1/responses " + request, posts.getFirst());
         var ledger = BudgetLog.load(profile);
-        assertEquals(1, ledger.receipts().size());
-        var settled = ledger.receipts().getFirst();
-        assertEquals(request.toString(), settled.request().requestId());
-        assertEquals(complete ? Outcome.COMPLETED : Outcome.FAILED, settled.usage().outcome());
-        assertEquals(complete ? 10 : -1, settled.usage().inputTokens());
-        assertEquals(complete ? 2 : -1, settled.usage().outputTokens());
-        if (blocked) {
-            assertEquals("unrelated", Files.readString(records));
-        } else {
-            var value = BudgetLog.response(profile, request).orElseThrow();
-            assertEquals(new Receipt(request, "", "resp_research", complete ? 3 : 2), value);
-            String row = Files.readString(records.resolve(request.toString()));
+        assertEquals(attempts, ledger.receipts().size());
+        if (blocked) assertEquals("unrelated", Files.readString(records));
+        for (int i = 0; i < attempts; i++) {
+            var settled = ledger.receipts().get(i);
+            var id = UUID.fromString(settled.request().requestId());
+            assertEquals("POST /v1/responses " + id, posts.get(i));
+            boolean answered = complete && i == attempts - 1;
+            assertEquals(answered ? Outcome.COMPLETED : Outcome.FAILED, settled.usage().outcome());
+            assertEquals(answered ? 10 : -1, settled.usage().inputTokens());
+            assertEquals(answered ? 2 : -1, settled.usage().outputTokens());
+            if (blocked) continue;
+            var value = BudgetLog.response(profile, id).orElseThrow();
+            assertEquals(new Receipt(id, "", "resp_research_" + (i + 1), answered ? 3 : 2), value);
+            String row = Files.readString(records.resolve(id.toString()));
             assertFalse(row.contains("PRIVATE"));
             assertFalse(row.contains("synthetic-"));
             assertFalse(row.contains("example.test"));

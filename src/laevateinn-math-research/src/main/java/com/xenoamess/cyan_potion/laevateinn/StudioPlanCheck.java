@@ -100,7 +100,7 @@ final class StudioPlanCheck {
                 String message = failure.usageLimited() ? "已达到用量上限。请在「管理用量」核对原账号。"
                         : failure.rateLimited() ? "Codex 请求受限。请先等待或核对用量，当前无法确认余额。"
                         : failure.delivery() == ResearchAgent.Delivery.UNKNOWN
-                        ? "无法确认请求是否已送达。请先核对用量，游戏未自动重发。"
+                        ? "无法确认请求是否已送达。请先核对用量，再决定是否重新测试。"
                         : "未收到完整的 Codex 回复。请核对模型、账号授权和网络。";
                 return () -> finish("测试未完成", message);
             } catch (Advisor.Notice notice) {

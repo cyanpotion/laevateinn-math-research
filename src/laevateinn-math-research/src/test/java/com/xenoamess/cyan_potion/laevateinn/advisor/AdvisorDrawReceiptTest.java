@@ -136,18 +136,15 @@ class AdvisorDrawReceiptTest {
         assertTrue(phases.contains(Phase.COMPLETED));
     }
 
-    @Test void ordinarySearchWithoutDrawMetadataDoesNotReplayAMissingCompletion() {
-        assertThrows(Advisor.Notice.class, () -> draw(200, CREATED));
-        assertEquals(new Receipt(id, "req_one", "resp_one", 0), receipts.getLast());
-        assertTrue(phases.contains(Phase.ACCEPTED));
-        assertFalse(phases.contains(Phase.COMPLETED));
-        assertTrue(preview.isEmpty());
-    }
-
-    @Test void ordinarySearchDoesNotReplayADisconnectedPost() {
-        assertThrows(Advisor.Notice.class, () -> draw(0, ""));
-        assertEquals(new Receipt(id, "", "", -1), receipts.getLast());
-        assertFalse(phases.contains(Phase.RETRYING));
+    @ParameterizedTest
+    @ValueSource(ints = {0, 200})
+    void ordinarySearchAlsoReconnectsWithTheSameClientId(int status) throws Exception {
+        assertEquals("one answer", draw(status, CREATED, listener, 2));
+        if (status == 0) assertEquals(new Receipt(id, "", "", -1), receipts.getFirst());
+        else assertTrue(receipts.contains(new Receipt(id, "req_one", "resp_one", 0)));
+        assertTrue(phases.contains(Phase.RETRYING));
+        assertTrue(phases.contains(Phase.COMPLETED));
+        assertEquals("one answer", preview.toString());
     }
 
     @Test void listenerCanStopADrawBeforeTheSecondPost() {

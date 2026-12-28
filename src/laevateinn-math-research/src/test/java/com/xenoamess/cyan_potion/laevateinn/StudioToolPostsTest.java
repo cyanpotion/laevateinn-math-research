@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -34,7 +35,104 @@ final class StudioToolPostsTest {
     };
 
     private StudioToolPosts start(StudioBudget budget) throws IOException {
-        return new StudioToolPosts(budget.begin(owner, "paper", 4, false, "model", initial), () -> valid);
+        return new StudioToolPosts(budget.begin(owner, "paper", 4, false, "model", initial), () -> valid, true);
+    }
+
+    @Test void reconnectsAndToolResultsShareOneLedgerButNeverATicket() throws Exception {
+        var budget = new StudioBudget(profile, clock);
+        budget.save("paper", budget.template("paper").replace("全室同时请求=不限", "全室同时请求=1")
+                .replace("本篇活跃分钟=不限", "本篇活跃分钟=5"));
+        try (var posts = start(budget)) {
+            var control = posts.control(StudioExecution.Mode.DIRECT);
+            minute = 1;
+            var second = control.posts().reconnect(true);
+            assertEquals(Duration.ofMinutes(4), control.check());
+            minute = 2;
+            posts.beforeTool(12, 4);
+            assertThrows(Unavailable.class, () -> posts.reconnect(false));
+            minute = 12;
+            var third = posts.next();
+            minute = 13;
+            var fourth = posts.reconnect(false);
+            assertEquals(Duration.ofMinutes(2), control.check());
+            assertEquals(2, posts.reconnects());
+            assertTrue(budget.summary(null).contains("同时 1/1"));
+            minute = 14;
+            posts.finish(new Usage(Outcome.COMPLETED, 5, 3));
+            assertThrows(Unavailable.class, () -> posts.reconnect(true));
+            var rows = BudgetLog.load(profile).receipts();
+            var ids = List.of(initial, second, third, fourth);
+            assertEquals(4, ids.stream().distinct().count());
+            assertEquals(ids.stream().map(id -> BudgetLog.request(owner, "paper", 4, false, "model", id)).toList(),
+                    rows.stream().map(r -> r.request()).toList());
+            assertEquals(List.of(new Usage(Outcome.FAILED, -1, -1), new Usage(Outcome.COMPLETED, 12, 4),
+                            new Usage(Outcome.UNKNOWN, -1, -1), new Usage(Outcome.COMPLETED, 5, 3)),
+                    rows.stream().map(r -> r.usage()).toList());
+        }
+        var reopened = new StudioBudget(profile, clock);
+        assertTrue(reopened.summary("paper").contains("活跃 240 秒"));
+        assertTrue(reopened.summary(null).contains("同时 0/1"));
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void revocationAfterAnInterruptionCannotRefundOrRepeatThePost(boolean accepted) throws Exception {
+        try (var posts = start(new StudioBudget(profile, clock))) {
+            valid = false;
+            var stopped = assertThrows(Unavailable.class, () -> posts.reconnect(accepted));
+            valid = true;
+            assertThrows(Unavailable.class, () -> posts.reconnect(accepted));
+            assertEquals(0, posts.reconnects());
+            assertEquals(accepted ? Delivery.ACCEPTED : Delivery.UNKNOWN, posts.failed(stopped).delivery());
+        }
+        var receipts = BudgetLog.load(profile).receipts();
+        assertEquals(1, receipts.size());
+        assertEquals(accepted ? Outcome.FAILED : Outcome.UNKNOWN, receipts.getFirst().usage().outcome());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void rejectedRetryHasItsOwnOutcomeAndCannotRefundTheInterruptedPost(boolean accepted) throws Exception {
+        try (var posts = start(new StudioBudget(profile, clock))) {
+            posts.reconnect(accepted);
+            var stopped = posts.failed(new Unavailable(Delivery.REJECTED));
+            assertEquals(accepted ? Delivery.ACCEPTED : Delivery.UNKNOWN, stopped.delivery());
+        }
+        assertEquals(List.of(accepted ? Outcome.FAILED : Outcome.UNKNOWN, Outcome.REJECTED),
+                BudgetLog.load(profile).receipts().stream().map(r -> r.usage().outcome()).toList());
+    }
+
+    @Test void codexDoesNotReceiveAPostOrToolReservationCallback() throws Exception {
+        try (var posts = start(new StudioBudget(profile, clock))) {
+            var control = posts.control(StudioExecution.Mode.CODEX);
+            assertNull(control.posts());
+            assertTrue(control.check().isPositive());
+            posts.finish(new Usage(Outcome.COMPLETED, 1, 2));
+        }
+        assertEquals(1, BudgetLog.load(profile).receipts().size());
+    }
+
+    @Test void approvingToolResultsAloneCannotAuthorizeAReconnect() {
+        var toolsOnly = new ResearchProvider.Posts() {
+            @Override public void beforeTool(long inputTokens, long outputTokens) { fail(); }
+            @Override public UUID next() { return fail(); }
+        };
+        assertThrows(IOException.class, () -> toolsOnly.reconnect(true));
+        assertThrows(IOException.class, () -> toolsOnly.reconnect(false));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"全室累计请求", "本篇累计请求", "全室活跃分钟", "本篇活跃分钟"})
+    void insufficientBudgetNeverTurnsUnconfirmedDeliveryIntoARefund(String field) throws Exception {
+        var room = new StudioBudget(profile, clock);
+        room.save("paper", room.template("paper").replace(field + "=不限", field + "=1"));
+        try (var posts = start(room)) {
+            minute = 1;
+            var denied = assertThrows(Unavailable.class, () -> posts.reconnect(false));
+            assertEquals(Delivery.UNKNOWN, posts.failed(denied).delivery());
+            assertEquals(0, posts.reconnects());
+        }
+        var rows = BudgetLog.load(profile).receipts();
+        assertEquals(1, rows.size());
+        assertEquals(Outcome.UNKNOWN, rows.getFirst().usage().outcome());
+        assertTrue(room.summary(null).contains("同时 0/"));
     }
 
     @Test void threePostsHaveSeparateDurableReceiptsAndExcludeLocalToolTime() throws Exception {
@@ -42,7 +140,7 @@ final class StudioToolPostsTest {
         room.save("paper", room.template("paper").replace("全室同时请求=不限", "全室同时请求=1")
                 .replace("本篇活跃分钟=不限", "本篇活跃分钟=6"));
         try (var posts = start(room)) {
-            var control = posts.control();
+            var control = posts.control(StudioExecution.Mode.DIRECT);
             assertSame(posts, control.posts());
             assertThrows(Unavailable.class, posts::next);
             minute = 1;

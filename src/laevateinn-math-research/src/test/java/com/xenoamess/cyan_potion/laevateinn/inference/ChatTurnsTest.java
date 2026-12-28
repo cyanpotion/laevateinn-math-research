@@ -29,6 +29,7 @@ class ChatTurnsTest {
     private static final String SEARCH = """
             {"type":"web_search_call","status":"completed","action":{"type":"search","query":"demo"}}""";
     private final Queue<JsonNode> requests = new ConcurrentLinkedQueue<>();
+    private final Queue<String> clientIds = new ConcurrentLinkedQueue<>();
     private final Queue<String> replies = new ConcurrentLinkedQueue<>();
     private final List<String> previews = new ArrayList<>();
     private final List<UsageWindows> meters = new ArrayList<>();
@@ -39,6 +40,7 @@ class ChatTurnsTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/responses", exchange -> {
             try (exchange) {
+                clientIds.add(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"));
                 requests.add(ResponseTransport.JSON.readTree(exchange.getRequestBody().readAllBytes()));
                 var response = replies.poll();
                 if (response == null) {
@@ -110,18 +112,36 @@ class ChatTurnsTest {
 
     @Test void aFailedPreviewAndEarlierTurnsCannotFollowTheNextCallOrAnAccountChange() throws Exception {
         replies.add(DELTA);
+        replies.add("data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\"}}}\n\n");
         assertThrows(Failure.class, () -> ask(List.of(new Turn("private", "previous")), "incomplete", false));
+        assertEquals(2, requests.size());
+        var firstId = clientIds.remove();
+        assertEquals(firstId, clientIds.remove());
+        var original = requests.remove().required("input");
+        var resumed = requests.remove().required("input");
+        assertEquals(3, original.size());
+        for (int i = 0; i < original.size(); i++) assertEquals(original.get(i), resumed.get(i));
+        assertEquals(5, resumed.size());
+        assertEquals("assistant", resumed.at("/3/role").textValue());
+        assertEquals("预览", resumed.at("/3/content").textValue());
+        assertEquals("user", resumed.at("/4/role").textValue());
+        assertTrue(resumed.at("/4/content").asText().contains("同一轮"));
+
         replies.add(completed(MESSAGE));
         ask(List.of(), "new", false);
         replies.add(completed(MESSAGE));
         client.respondOnce("other-oauth", "selected", "xhigh", "system rules", "new", false, previews::add, null);
-        assertEquals(3, requests.size());
-        requests.remove();
+        assertEquals(2, requests.size());
+        var nextId = clientIds.remove();
+        assertNotEquals(firstId, nextId);
+        var otherId = clientIds.remove();
+        assertNotEquals(firstId, otherId);
+        assertNotEquals(nextId, otherId);
         var plain = requests.remove();
         assertEquals(plain, requests.remove());
         assertEquals(1, plain.path("input").size());
         assertEquals("new", plain.at("/input/0/content").asText());
-        assertEquals(2, meters.size());
+        assertEquals(3, meters.size());
     }
 
     @Test void searchMustStillCompleteInTheCurrentResponse() throws Exception {

@@ -1,7 +1,9 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.UUID;
@@ -104,12 +106,39 @@ final class StudioReviewBudgetTest {
         assertEquals("independent", receipts.getFirst().request().role());
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void independentReconnectKeepsTheOriginalSearchAndRoleRestrictions(boolean search) throws Exception {
+        var budget = configured(2, 2);
+        UUID first = UUID.randomUUID();
+        var ticket = budget.begin(owner, "one", 6, true, search, "test-model", first);
+        try (var posts = new StudioToolPosts(ticket, () -> true, false)) {
+            assertThrows(IOException.class, () -> posts.beforeTool(3, 2));
+            if (search) {
+                var denied = assertThrows(Unavailable.class, () -> posts.reconnect(true));
+                assertTrue(denied.budgetLimited());
+                assertEquals(0, posts.reconnects());
+            } else {
+                UUID second = posts.reconnect(true);
+                assertNotEquals(first, second);
+                assertThrows(IOException.class, () -> posts.beforeTool(3, 2));
+                posts.finish(new Usage(Outcome.COMPLETED, 3, 2));
+                assertEquals(BudgetLog.request(owner, "one", 6, true, "test-model", second),
+                        BudgetLog.load(profile).receipts().getLast().request());
+            }
+        }
+        var receipts = BudgetLog.load(profile).receipts();
+        assertEquals(search ? 1 : 2, receipts.size());
+        assertEquals(Outcome.FAILED, receipts.getFirst().usage().outcome());
+    }
+
     @Test void settingsAndUsageExplainSeparateRequestsAndPreserveEditableFields() throws Exception {
         var budget = configured(12, 10);
         for (String paper : new String[]{null, "one"}) {
             var form = budget.template(paper);
             for (String text : new String[]{form.replace("# ", ""), budget.report(paper)}) {
                 assertTrue(text.contains(StudioBudget.RESEARCH_COST));
+                assertTrue(text.contains(StudioBudget.DIRECT_RECONNECT));
+                assertTrue(text.contains("原版 Codex 在同一轮内重连，本机预算仍只计 1 次"));
                 assertTrue(text.contains("至少剩 2 次请求"));
                 assertTrue(text.contains("最终复核和格式修正各按 1 次"));
             }

@@ -57,6 +57,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private StudioBudget.Preview budgetPreview;
     private volatile boolean receivedOpening;
     private volatile ResearchPilot.Unavailable.Issue issue = ResearchPilot.Unavailable.Issue.UNKNOWN;
+    private volatile int reconnects;
     private volatile boolean closed;
     private record Live(UUID request, ResearchRoutes.Opened opened) { }
     private volatile Live active;
@@ -123,7 +124,8 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     String unconfirmedNotice() {
         String cause = issue.label();
-        return (cause.isEmpty() ? "" : cause + "，") + "请求状态不明，未自动重发，请核对。";
+        String attempts = reconnects == 0 ? "未自动重发" : "本轮自动接续另计 " + reconnects + " 次请求";
+        return (cause.isEmpty() ? "" : cause + "，") + "请求状态不明，" + attempts + "，请核对。";
     }
 
     boolean limited() {
@@ -155,7 +157,7 @@ final class StudioChannel implements ResearchPilot.Channel {
             text.append("\n写稿和修稿时可编辑正文。本机会暂存草稿，供同一账号在本篇同版、同通道、同一步骤续写。");
         if (firstStep <= 4) text.append("\n本机暂存 Lean 源码，允许同一账号在本篇同版、同通道的后续轮次读取和续写。");
         if (mode == StudioExecution.Mode.DIRECT)
-            text.append("\n直连每次回传工具结果会另发请求，逐笔计入本机预算。");
+            text.append("\n直连每次回传工具结果会另发请求，逐笔计入本机预算。\n").append(StudioBudget.DIRECT_RECONNECT);
         text.append(privateRules ? "\n研究规范　仅使用逐段核准的私人摘录" : "\n研究规范　内置公共规范");
         for (int start = firstStep; start <= 7;) {
             var choice = models.choice(start);
@@ -375,23 +377,20 @@ final class StudioChannel implements ResearchPilot.Channel {
             throw ResearchPilot.Unavailable.budget();
         }
         ResearchPilot.Response reply;
-        try (ticket) {
+        try (var posts = new StudioToolPosts(ticket, this::valid, tools != null)) {
             try {
                 if (search && mode == StudioExecution.Mode.CODEX) {
                     message = new Message(message.instructions() + "\n" + CODEX_SEARCH, message.input());
                 }
                 var input = new ResearchProvider.Request(request, message, choice.slug(), choice.effort(),
                         search, independent, tools, step >= 1 && step <= 7);
-                reply = deliver(input, ticket);
-            } catch (ResearchPilot.Unavailable failure) {
+                reply = deliver(input, posts);
+            } catch (ResearchPilot.Unavailable unavailable) {
+                var failure = posts.failed(unavailable);
                 if (failure.delivery() == ResearchPilot.Delivery.UNKNOWN) issue = failure.issue();
-                var outcome = switch (failure.delivery()) {
-                    case UNKNOWN -> Outcome.UNKNOWN;
-                    case ACCEPTED -> failure.inputTokens() >= 0 ? Outcome.COMPLETED : Outcome.FAILED;
-                    case REJECTED -> Outcome.REJECTED;
-                };
-                ticket.finish(new Usage(outcome, failure.inputTokens(), failure.outputTokens()));
                 throw failure;
+            } finally {
+                reconnects = posts.reconnects();
             }
         }
         // Actual usage has already been recorded. A revoked grant cannot submit the answer.
@@ -400,11 +399,9 @@ final class StudioChannel implements ResearchPilot.Channel {
         return reply;
     }
 
-    private ResearchPilot.Response deliver(ResearchProvider.Request request, StudioBudget.Ticket ticket)
+    private ResearchPilot.Response deliver(ResearchProvider.Request request, StudioToolPosts posts)
             throws IOException, InterruptedException {
-        var posts = mode == StudioExecution.Mode.DIRECT && request.tools() != null
-                ? new StudioToolPosts(ticket, this::valid) : null;
-        var control = posts == null ? new ResearchProvider.Control(this::valid, ticket::remaining) : posts.control();
+        var control = posts.control(mode);
         control.check();
         try (var opened = routes.open(request)) {
             synchronized (this) {
@@ -414,15 +411,11 @@ final class StudioChannel implements ResearchPilot.Channel {
             try {
                 var result = opened.session().execute(control);
                 boolean missing = request.search() && result.searchSources().stream().noneMatch(source -> !source.isBlank());
-                var usage = new Usage(missing ? Outcome.FAILED : Outcome.COMPLETED, result.inputTokens(), result.outputTokens());
-                if (posts == null) ticket.finish(usage);
-                else posts.finish(usage);
+                posts.finish(new Usage(missing ? Outcome.FAILED : Outcome.COMPLETED,
+                        result.inputTokens(), result.outputTokens()));
                 if (missing) throw ResearchPilot.Unavailable.accepted(ResearchPilot.Unavailable.Issue.NO_SOURCE);
                 return new ResearchPilot.Response(result.text(), result.searchSources());
-            } catch (ResearchPilot.Unavailable failure) {
-                throw posts == null ? failure : posts.failed(failure);
             } finally {
-                if (posts != null) posts.close();
                 synchronized (this) { active = null; }
             }
         }

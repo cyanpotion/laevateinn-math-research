@@ -9,7 +9,9 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Diagnostic;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.RoundFailure;
 import com.xenoamess.cyan_potion.laevateinn.inference.LoopbackResponses;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +23,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
@@ -56,7 +59,7 @@ class AdvisorRoundTest {
             """;
     private static final Message COORDINATOR = new Message("规范原文\n主任务", "仅协调者可见的合成资料");
     private record Reply(int status, String body) { }
-    private record Request(String auth, JsonNode body) { }
+    private record Request(String auth, String clientId, JsonNode body) { }
 
     private final Queue<Reply> replies = new ConcurrentLinkedQueue<>();
     private final Queue<Request> requests = new ConcurrentLinkedQueue<>();
@@ -76,6 +79,7 @@ class AdvisorRoundTest {
                     reply = new Reply(200, catalog);
                 } else {
                     requests.add(new Request(exchange.getRequestHeaders().getFirst("Authorization"),
+                            exchange.getRequestHeaders().getFirst("X-Client-Request-Id"),
                             JSON.readTree(exchange.getRequestBody())));
                     reply = replies.poll();
                     if (reply == null) reply = new Reply(500, "{}");
@@ -351,28 +355,97 @@ class AdvisorRoundTest {
         assertEquals(7, requests.size());
     }
 
-    @Test void uncertainDeliveryNeverReplaysAndAConfirmedStreamCountsEvenWithoutFinalText() {
+    @Test void refusalOfAReconnectCannotRefundAnEarlierAttemptOnTheSameTicket() {
         replies.add(new Reply(502, "{\"error\":{\"message\":\"PRIVATE\"}}"));
-        replies.add(new Reply(200, ": keep-alive\n\n"));
-        replies.add(new Reply(200, "data: {\"type\":\"response.output_text.unrecognized\"}\n\n"));
-        replies.add(new Reply(200, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"a\"}}\n\n"));
-        replies.add(new Reply(200, PREVIEW));
         var gateway = failure(false);
         assertEquals(Delivery.UNKNOWN, gateway.delivery());
         assertEquals(Diagnostic.SERVICE, gateway.diagnostic());
-        for (var expected : List.of(Delivery.UNKNOWN, Delivery.UNKNOWN, Delivery.ACCEPTED, Delivery.ACCEPTED)) {
-            var missing = failure(false);
-            assertEquals(expected, missing.delivery());
-            assertEquals(Diagnostic.MISSING_COMPLETION, missing.diagnostic());
-            assertTrue(missing.getMessage().contains("未收到成功完成事件"));
-            assertTrue(missing.getMessage().contains(expected == Delivery.UNKNOWN
-                    ? "受理状态不明，请先核对，不能直接重发" : "已受理，未采用结果，未自动重发"));
-            assertFalse(missing.getMessage().contains("预览"));
-            assertEquals(-1, missing.inputTokens());
-            assertEquals(-1, missing.outputTokens());
+        assertEquals(1, requests.size());
+        requests.remove();
+        for (String start : List.of(": keep-alive\n\n", "data: {\"type\":\"response.output_text.unrecognized\"}\n\n",
+                "data: {\"type\":\"response.created\",\"response\":{\"id\":\"a\"}}\n\n", PREVIEW)) {
+            replies.add(new Reply(200, start));
+            replies.add(new Reply(429, "{\"error\":{\"code\":\"rate_limit_exceeded\"}}"));
+            var refused = failure(false);
+            boolean accepted = start.contains("response.created") || start.equals(PREVIEW);
+            assertEquals(accepted ? Delivery.ACCEPTED : Delivery.UNKNOWN, refused.delivery());
+            assertTrue(refused.rateLimited());
+            assertFalse(refused.getMessage().contains("预览"));
+            assertEquals(-1, refused.inputTokens());
+            assertEquals(-1, refused.outputTokens());
+            assertEquals(2, requests.size());
+            assertEquals(requests.remove().clientId(), requests.remove().clientId());
         }
         assertEquals(List.of("预览"), previews);
-        assertEquals(5, requests.size());
+    }
+
+    @Test void replacementTicketStartsUnsentEvenIfTheEarlierProofAttemptWasAccepted() {
+        UUID first = UUID.randomUUID(), next = UUID.randomUUID();
+        var proof = new ResponseActivity() {
+            @Override public void accept(String text) {}
+            @Override public void activity(Phase phase) {}
+            @Override public boolean stageReply() { return true; }
+            @Override public UUID clientRequestId() { return first; }
+            @Override public UUID beforeReconnect(UUID current, boolean accepted) {
+                assertEquals(first, current);
+                assertTrue(accepted);
+                return next;
+            }
+        };
+        replies.add(new Reply(200, PREVIEW));
+        replies.add(new Reply(429, "{\"error\":{\"code\":\"rate_limit_exceeded\"}}"));
+        var refused = assertThrows(RoundFailure.class,
+                () -> advisor.executeRound(owner, COORDINATOR, false, proof));
+        assertEquals(Delivery.REJECTED, refused.delivery());
+        assertTrue(refused.rateLimited());
+        assertEquals(-1, refused.inputTokens());
+        assertEquals(-1, refused.outputTokens());
+        assertEquals(List.of(first.toString(), next.toString()), requests.stream().map(Request::clientId).toList());
+    }
+
+    @Test void reconnectAfterAToolReusesItsOutputWithoutRunningOrChargingItAgain() throws Exception {
+        UUID first = UUID.randomUUID(), tool = UUID.randomUUID();
+        var actions = new ArrayList<String>();
+        var schema = JSON.readTree("""
+                {"type":"object","additionalProperties":false,"required":["proof"],"properties":{"proof":{"type":"string"}}}
+                """);
+        var tools = new ResearchTools(List.of(new ResearchTools.Definition("check", "Check", schema)), (name, args) -> {
+            actions.add(name);
+            return "verified fixture";
+        });
+        var tickets = new Advisor.ToolBudget() {
+            @Override public int maxRequests() { return 2; }
+            @Override public void beforeTool(long in, long out) { actions.add("settle " + in + "/" + out); }
+            @Override public Advisor.Reservation next() {
+                actions.add("reserve");
+                return new Advisor.Reservation(tool, Duration.ofSeconds(5));
+            }
+        };
+        var listener = new ResponseActivity() {
+            @Override public void accept(String text) {}
+            @Override public void activity(Phase phase) {}
+            @Override public UUID clientRequestId() { return first; }
+            @Override public UUID beforeReconnect(UUID current, boolean accepted) {
+                assertEquals(tool, current);
+                assertTrue(accepted);
+                actions.add("reconnect");
+                return current;
+            }
+        };
+        replies.add(completed("""
+                {"type":"function_call","namespace":"research_tools","name":"check","id":"fc_1",
+                 "call_id":"call_1","status":"completed","arguments":"{\\"proof\\":\\"rfl\\"}"}
+                """, "{\"input_tokens\":11,\"output_tokens\":3}"));
+        replies.add(new Reply(200, PREVIEW));
+        replies.add(completed(MESSAGE, "{\"input_tokens\":22,\"output_tokens\":7}"));
+        var done = advisor.executeMeteredRound(owner, COORDINATOR, false, listener, PIN,
+                Duration.ofSeconds(5), tools, tickets);
+        assertEquals(List.of("settle 11/3", "check", "reserve", "reconnect"), actions);
+        assertEquals(List.of(first.toString(), tool.toString(), tool.toString()),
+                requests.stream().map(Request::clientId).toList());
+        assertEquals(new Advisor.MeteredRound("{\"result\":1}", 22, 7), done);
+        requests.remove();
+        for (var sent : requests) assertEquals("verified fixture", sent.body().at("/input/2/output").textValue());
     }
 
     @Test void cancellingFromTheFirstPreviewCannotReturnACompleteAnswerOrRefundTheTurn() {
@@ -387,6 +460,31 @@ class AdvisorRoundTest {
         }
         assertTrue(cancelled);
         assertEquals(Delivery.ACCEPTED, failure.delivery());
+        assertEquals(1, requests.size());
+    }
+
+    @Test void replacementReservationCannotExtendTheDeadlineOrReviveACancelledWorker() {
+        var listener = new ResponseActivity() {
+            boolean interrupted;
+            @Override public void accept(String text) {}
+            @Override public void activity(Phase phase) {}
+            @Override public UUID beforeReconnect(UUID current, boolean accepted) {
+                assertTrue(accepted);
+                try {
+                    Thread.sleep(Duration.ofSeconds(10));
+                    fail("The round's original deadline was lost");
+                } catch (InterruptedException consumed) {
+                    interrupted = true;
+                }
+                return UUID.randomUUID();
+            }
+        };
+        replies.add(new Reply(200, PREVIEW));
+        var expired = assertThrows(RoundFailure.class, () -> advisor.executeMeteredRound(
+                owner, COORDINATOR, false, listener, PIN, Duration.ofSeconds(2)));
+        assertTrue(listener.interrupted);
+        assertEquals(Diagnostic.DEADLINE, expired.diagnostic());
+        assertEquals(Delivery.REJECTED, expired.delivery());
         assertEquals(1, requests.size());
     }
 
@@ -407,7 +505,7 @@ class AdvisorRoundTest {
         assertEquals(Delivery.ACCEPTED, repeated.delivery());
         assertEquals(Diagnostic.SEQUENCE_REPEATED, repeated.diagnostic());
         assertTrue(repeated.getMessage().contains("事件序号重复"));
-        assertTrue(repeated.getMessage().contains("已受理，未采用结果，未自动重发"));
+        assertTrue(repeated.getMessage().contains("已受理，未采用结果"));
         assertTrue(previews.isEmpty());
         assertEquals(2, requests.size());
     }

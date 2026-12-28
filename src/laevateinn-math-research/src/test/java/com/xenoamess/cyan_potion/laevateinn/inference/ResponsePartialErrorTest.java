@@ -111,6 +111,14 @@ class ResponsePartialErrorTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {500, 502, 503, 504})
+    void explicitServerErrorDoesNotTriggerTransportRecovery(int status) throws Exception {
+        var failure = post(status, "{\"error\":{\"code\":\"server_error\"}}", End.COMPLETE);
+        assertEquals(Kind.TEMPORARY, failure.kind());
+        assertEquals("server_error", failure.code());
+    }
+
+    @ParameterizedTest
     @ValueSource(ints = {202, 307, 408, 500, 503})
     void ambiguousStatusDoesNotBecomeARejection(int status) throws Exception {
         var failure = post(status, LIMIT, End.DISCONNECT);

@@ -261,7 +261,7 @@ final class StudioReading {
         }
         check(s, selected);
         var channel = StudioReadingChannel.preview(s);
-        String title = "第 " + visit.edition + " 版 · " + pending.size() + " 段，每段一次请求 · " + channel.description();
+        String title = "第 " + visit.edition + " 版 · " + pending.size() + " 段，按段发起请求 · " + channel.description();
         String notice = "请确认有权发送以下文字。仅请求中文翻译及讲解，不发送手改译文、批注或 PDF。"
                 + "请核对排版、公式及可能的署名。中途停止会保留已保存的段落。\n"
                 + (excluded == 0 ? "" : "已排除 " + excluded + " 段可能含私人信息的文字。\n")

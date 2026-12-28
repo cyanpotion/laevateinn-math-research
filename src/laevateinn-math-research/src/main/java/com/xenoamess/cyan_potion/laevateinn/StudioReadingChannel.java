@@ -74,7 +74,7 @@ final class StudioReadingChannel implements AutoCloseable {
         description = "账号第 " + StudioAccounts.chatPosition(room.advisor.profiles()) + " 位" + name
                 + " · " + routes.description() + " " + path + " · 不检索\n模型 " + model.slug() + " · 推理强度 "
                 + model.effort() + "\n每段单独请求，计入全室和本篇预算，可能消耗 ChatGPT 方案用量。"
-                + (mode == StudioExecution.Mode.CODEX ? "Codex 可能在单轮内重试。" : "")
+                + (mode == StudioExecution.Mode.CODEX ? "Codex 可能在单轮内重试。" : "\n" + StudioBudget.DIRECT_RECONNECT)
                 + "\n" + summaries.apply(null) + "\n" + summaries.apply(id);
         if (!valid()) throw new StudioConsent.Unavailable(CHANGED);
     }
@@ -139,21 +139,20 @@ final class StudioReadingChannel implements AutoCloseable {
         } catch (IOException denied) {
             throw new StudioConsent.Unavailable(denied.getMessage());
         }
-        try (ticket) {
+        try (var posts = new StudioToolPosts(ticket, this::valid, false)) {
             try {
-                var result = session.execute(new ResearchProvider.Control(this::valid, ticket::remaining));
-                ticket.finish(new Usage(Outcome.COMPLETED, result.inputTokens(), result.outputTokens()));
+                var result = session.execute(posts.control(mode));
+                posts.finish(new Usage(Outcome.COMPLETED, result.inputTokens(), result.outputTokens()));
                 return result.text();
-            } catch (Unavailable failure) {
-                var outcome = switch (failure.delivery()) {
-                    case UNKNOWN -> Outcome.UNKNOWN;
-                    case ACCEPTED -> failure.inputTokens() >= 0 ? Outcome.COMPLETED : Outcome.FAILED;
-                    case REJECTED -> Outcome.REJECTED;
-                };
-                ticket.finish(new Usage(outcome, failure.inputTokens(), failure.outputTokens()));
+            } catch (Unavailable unavailable) {
+                var failure = posts.failed(unavailable);
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                throw new StudioConsent.Unavailable(switch (failure.delivery()) {
-                    case UNKNOWN -> "本段是否送达尚不确定，未自动重发。请先核对账号用量。";
+                String attempts = posts.reconnects() == 0 ? "" : "本段自动接续另计 " + posts.reconnects() + " 次请求。";
+                String reason = mode == StudioExecution.Mode.DIRECT && failure.budgetLimited()
+                        ? "本机预算不足或记录不可用，已停止伴读。" : "";
+                throw new StudioConsent.Unavailable(attempts + reason + switch (failure.delivery()) {
+                    case UNKNOWN -> attempts.isEmpty() ? "本段是否送达尚不确定，未自动重发。请先核对账号用量。"
+                            : "本段是否送达尚不确定，请先核对账号用量。";
                     case ACCEPTED -> "本段已受理，未取得可用回复。请核对账号用量。";
                     case REJECTED -> "本段请求未受理，请核对账号、通道和预算后重新预览。";
                 });

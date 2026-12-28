@@ -47,6 +47,7 @@ class ResponseActivityTest {
             data: [DONE]
 
             """;
+    private static final String TERMINAL = COMPLETED.substring(0, COMPLETED.indexOf("data: [DONE]"));
 
     private final AtomicInteger requests = new AtomicInteger();
     private final CountDownLatch release = new CountDownLatch(1);
@@ -60,6 +61,7 @@ class ResponseActivityTest {
         @Override public void activity(Phase phase) {
             assertSame(caller, Thread.currentThread());
             phases.add(phase);
+            if (phase == RETRYING) release.countDown();
         }
 
         @Override public void accept(String value) {
@@ -76,6 +78,7 @@ class ResponseActivityTest {
 
     private URI open(Reply reply) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Thread::startVirtualThread);
         server.createContext("/v1/responses", exchange -> {
             requests.incrementAndGet();
             try (exchange) {
@@ -152,7 +155,7 @@ class ResponseActivityTest {
     }
 
     @Test void aPreviewFromDoneDoesNotAuthorizeAnUnfinishedResponse() {
-        assertEquals("missing_completion", assertThrows(Failure.class, () -> send(TEXT_DONE)).code());
+        assertEquals("missing_completion", assertThrows(Failure.class, () -> send(TEXT_DONE + "data: [DONE]\n\n")).code());
         assertEquals(List.of("公开"), previews);
         assertFalse(phases.contains(Phase.COMPLETED));
         assertEquals(1, requests.get());
@@ -163,6 +166,7 @@ class ResponseActivityTest {
         assertThrows(Failure.class, () -> send(invalid));
         assertTrue(previews.isEmpty());
         assertFalse(phases.contains(Phase.COMPLETED));
+        assertEquals(1, requests.get());
     }
 
     @Test void cancellingFromAFallbackPreviewPreventsCompletion() throws Exception {
@@ -175,6 +179,7 @@ class ResponseActivityTest {
                     "fixture", "chosen", "high", "rules", "question", stop));
             assertTrue(phases.contains(GENERATING));
             assertFalse(phases.contains(Phase.COMPLETED));
+            assertEquals(1, requests.get());
         }
     }
 
@@ -183,9 +188,12 @@ class ResponseActivityTest {
     }
 
     private void post(URI base, Duration silence, Duration noProgress, Consumer<String> consumer) throws Exception {
-        try (var transport = new ResponseTransport(base, null, silence, noProgress)) {
+        try (var transport = new ResponseTransport(base, null, silence, noProgress, Duration.ZERO)) {
             var stream = new ResponseTransport.Stream(consumer, ignored -> { });
-            transport.respond("fixture", ResponseTransport.JSON.createObjectNode(), stream, null);
+            var request = ResponseTransport.JSON.createObjectNode();
+            request.putArray("input").addObject().put("role", "user").put("content", "question");
+            var response = transport.respond("fixture", request, stream, null);
+            assertEquals("r1", response.path("id").textValue());
         }
     }
 
@@ -193,6 +201,10 @@ class ResponseActivityTest {
     @ValueSource(booleans = {false, true})
     void keepalivesAloneCannotHoldAnUnconfirmedOrAdmittedRequestOpen(boolean admitted) throws Exception {
         var base = open(body -> {
+            if (requests.get() > 1) {
+                body.write(TERMINAL.getBytes(UTF_8));
+                return;
+            }
             if (admitted) body.write(CREATED.getBytes(UTF_8));
             for (int i = 0; i < 25; i++) {
                 body.write(": keepalive\n\ndata: {\"type\":\"ping\"}\n\n".getBytes(UTF_8));
@@ -200,31 +212,28 @@ class ResponseActivityTest {
                 if (release.await(80, TimeUnit.MILLISECONDS)) break;
             }
         });
-        Failure error = assertThrows(Failure.class, () ->
-                post(base, Duration.ofMillis(500), Duration.ofMillis(900), listener));
-        assertEquals("stream_stalled", error.code());
-        assertEquals(STALLED, phases.getLast());
-        assertEquals(admitted, phases.contains(ACCEPTED));
-        assertTrue(phases.contains(HEARTBEAT));
+        post(base, Duration.ofMillis(500), Duration.ofMillis(900), listener);
+        assertTrue(phases.contains(STALLED));
+        var firstAttempt = phases.subList(0, phases.indexOf(STALLED));
+        assertEquals(admitted, firstAttempt.contains(ACCEPTED));
+        assertTrue(firstAttempt.contains(HEARTBEAT));
+        assertEquals(List.of(STALLED, RETRYING, CONNECTING, CONNECTED, ACCEPTED),
+                phases.subList(phases.indexOf(STALLED), phases.size()));
         assertTrue(previews.isEmpty());
-        assertEquals(1, requests.get());
+        assertEquals(2, requests.get());
     }
 
-    @Test void keepalivesAfterTheTerminalFrameCannotReplaceCleanEof() throws Exception {
+    @Test void keepalivesAfterTheTerminalFrameAreNotConsumed() throws Exception {
         var base = open(body -> {
-            body.write(COMPLETED.getBytes(UTF_8));
+            body.write(TERMINAL.getBytes(UTF_8));
             for (int i = 0; i < 20; i++) {
                 body.write(": keepalive\n\n".getBytes(UTF_8));
                 body.flush();
                 if (release.await(80, TimeUnit.MILLISECONDS)) break;
             }
         });
-        Failure error = assertThrows(Failure.class, () ->
-                post(base, Duration.ofMillis(500), Duration.ofSeconds(4), listener));
-        assertEquals("stream_stalled", error.code());
-        assertEquals(STALLED, phases.getLast());
-        assertTrue(phases.contains(HEARTBEAT));
-        assertFalse(phases.contains(Phase.COMPLETED));
+        post(base, Duration.ofMillis(500), Duration.ofSeconds(4), listener);
+        assertEquals(List.of(CONNECTING, CONNECTED, ACCEPTED), phases);
         assertTrue(previews.isEmpty());
         assertEquals(1, requests.get());
     }
@@ -254,19 +263,17 @@ class ResponseActivityTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void silenceAfterHeadersOrBeforeCleanEofStopsOnlyThisRequest(boolean completed) throws Exception {
+    void silenceAfterHeadersRetriesOnlyBeforeACompleteFrame(boolean completed) throws Exception {
         var base = open(body -> {
-            if (completed) body.write(COMPLETED.getBytes(UTF_8));
+            if (completed || requests.get() > 1) body.write(TERMINAL.getBytes(UTF_8));
             body.flush();
             release.await(8, TimeUnit.SECONDS);
         });
-        var error = assertThrows(Failure.class, () -> post(base, Duration.ofMillis(450), listener));
-        assertEquals(ResponsesClient.Kind.INTERRUPTED, error.kind());
-        assertEquals("stream_stalled", error.code());
-        assertEquals(completed ? List.of(CONNECTING, CONNECTED, ACCEPTED, STALLED)
-                : List.of(CONNECTING, CONNECTED, STALLED), phases);
+        post(base, Duration.ofMillis(450), listener);
+        assertEquals(completed ? List.of(CONNECTING, CONNECTED, ACCEPTED)
+                : List.of(CONNECTING, CONNECTED, STALLED, RETRYING, CONNECTING, CONNECTED, ACCEPTED), phases);
         assertTrue(previews.isEmpty());
-        assertEquals(1, requests.get());
+        assertEquals(completed ? 1 : 2, requests.get());
     }
 
     @Test void aSlowFirstLineRefreshesTheTimerBeforeAnySseEventOrOutput() throws Exception {
@@ -284,13 +291,17 @@ class ResponseActivityTest {
         assertTrue(previews.isEmpty());
     }
 
-    @Test void ordinaryPreviewConsumersKeepTheirExistingWaitPolicy() throws Exception {
+    @Test void ordinaryPreviewConsumersRecoverFromStallsToo() throws Exception {
         var base = open(body -> {
             body.flush();
-            Thread.sleep(400);
-            body.write(COMPLETED.getBytes(UTF_8));
+            if (requests.get() == 1) {
+                release.await(8, TimeUnit.SECONDS);
+                return;
+            }
+            body.write(TERMINAL.getBytes(UTF_8));
         });
-        post(base, Duration.ofMillis(100), previews::add);
+        post(base, Duration.ofMillis(450), previews::add);
         assertTrue(previews.isEmpty());
+        assertEquals(2, requests.get());
     }
 }

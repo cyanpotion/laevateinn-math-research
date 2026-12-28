@@ -69,15 +69,21 @@
 
 **每批抽卡只启动一轮。** 原版在当前轮内部重试时，游戏仍等待同一线程、同一轮的结果。收到终止状态、取消或超时后，游戏不再发第二个 `turn/start`，也不另开一批。
 
-## 直连抽卡如何接续
+## 直连如何接续
 
-[Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java)和 Codex 一样，把传输故障的恢复限制在当前活动轮内。直连由游戏发起重连。玩家只授权一批，账号、模型、选题方向、配比、目标张数 `count` 和本批请求编号保持不变。
+**所有 Responses 直连生成请求都可在当前轮内自动接续。** 包括聊天、抽卡、测试连接、论文讨论、自动研究、独立复核和中文伴读。每次生成请求在首次发送之外最多接续 5 次。回传工具结果会发起下一次生成请求，单独计算接续上限。每次额外发送都可能消耗方案额度。
 
-1. **传输中断。** [接续判定](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/DrawContinuation.java)识别响应头或正文传输中断、等待进展超时，以及缺少完成信号等情况。只有本轮仍在运行，才按 250、500、1,000、2,000、4,000 毫秒的顺序等待。每次等待后[重新核对账号和权限](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)，通过才再次发送 `POST /v1/responses`。首次之外最多接续 5 次，额外请求可能消耗额度。取消、权限变化、明确拒绝或回复格式冲突时停止接续。
-2. **传回已有进度。** 若已收到可用的公开文字或已完成检索的公开来源，游戏把这些内容作为临时上下文随原材料发送，请模型从已有进度继续，交回一份完整 JSON。这些文字和网址只供继续核查，不能代替最后一次响应中的检索证据。若没有可用内容，沿用原材料重连。不会按已经显示的候选数扣减目标张数。
-3. **确认完整答复。** [流式传输](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransport.java)收到并核验完整的 [`response.completed` 事件](https://developers.openai.com/api/docs/guides/streaming-responses)后即可结束等待，HTTP 尾部迟到不会单独导致失败。仅有部分文字或 `response.output_text.done` 不能确认整份答复完成。游戏只把最后一份经核验的完整答复交给本机审核，不拼接不同尝试的候选清单。
+1. **判断能否继续。** [传输层](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransport.java)在接收响应头或正文时断线、等待响应进展超时，或流结束时缺少完成事件，才会考虑重连。依次等待 250、500、1,000、2,000、4,000 毫秒，每次等待后[复核本轮授权](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)。玩家取消、授权失效、服务明确报错（包括 HTTP 429 和 5xx）、事件格式冲突或只收到 `[DONE]` 时停止接续。答复没通过本机验收也不会触发网络重连。
+2. **传回已有进度。** [接续请求](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseContinuation.java)保留原任务和已回传的工具结果。若有可用的公开草稿或已完成检索的公开网址，游戏将它们作为临时线索追加到 `input`，请模型按原要求交回完整答复。没有可用进度时沿用原输入。模型可能改写草稿，最终检索证据仍须在恢复后的响应中核验。
+3. **核对完成事件。** 收到并核验完整的 [`response.completed` 事件](https://developers.openai.com/api/docs/guides/streaming-responses)后，游戏结束本次读取，不等 HTTP 连接关闭，也不再处理尾部事件。单独的 `response.output_text.done` 或工具提议不能确认整份答复完成。只有完整响应中的工具调用通过授权和参数检查后才能在本机执行。回传结果途中断线时，游戏复用已有结果，不因重连再次执行该操作。
 
-[ChatGPT 方案的 HTTP 通道](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)要求 `stream=true`、`store=false`，上下文通过 `input` 传递，不支持 `background` 和 `previous_response_id`。接续会产生新的 HTTP 请求，无法按事件序号续读原响应。退出游戏后不会在后台重发。各次服务端编号见[抽卡回执与恢复条件](access-inventory.md#抽卡请求与恢复边界)。
+[ChatGPT 方案的 HTTP 通道](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)使用 `stream=true`、`store=false`。每次接续都会发起新的 `POST /v1/responses`，无法按事件序号续读原响应。默认沿用客户端请求编号，纳入[本机预算](#本机预算和中断记录)的自动研究和中文伴读每次另取编号。退出游戏后不会在后台重发。
+
+**刷新模型目录**使用 `GET /v1/models`，不发起推理。手动刷新与后台轮询遇到传输中断时也可接续，首次之外最多 5 次。等待和重新请求共用原来的 15 秒时限。
+
+### 直连抽卡如何接续
+
+玩家只授权一批，账号、模型、选题方向、配比、目标张数 `count` 和本批请求编号保持不变。模型须重新交回完整的候选清单。游戏只审核最后一份经核验的完整答复，不拼接不同尝试的候选，也不按已显示的候选数扣减目标张数。各次服务端编号见[抽卡回执与恢复条件](access-inventory.md#抽卡请求与恢复边界)。
 
 ## 研究请求如何使用代理
 
@@ -129,7 +135,9 @@
 
 [BudgetLog](../src/main/java/com/xenoamess/cyan_potion/laevateinn/budget/BudgetLog.java)把限额和请求记录保存到玩家档案 `research-budget/requests.bin`。调用前先记为结果未知，结束时再写入结果。已登记的未受理、失败或未知请求仍占累计预算。中途退出只计到最后一次保存的时间，重启不清空用量。记录不可安全读写或其他窗口持有写锁时，停止新的派发。
 
-自动研究和中文伴读走直连时，[直连适配器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java)把预算记录的随机请求编号作为首个 POST 的 `X-Client-Request-Id`。主请求、独立复核和每段翻译各有自己的编号。每次直连回传工具结果的 POST 由 [StudioToolPosts](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioToolPosts.java)重新核对授权和预算，另取请求编号并单独记账。一次协调轮可能用掉多次请求，工具续传不增加步骤轮次。该编号供排查请求使用，不能据此找回响应或授权重发。旧版直连记录的本机编号可能与发送时的编号不同，升级后保留原记录。原版 Codex 通道内部的 HTTP 请求由随包客户端管理。
+自动研究和中文伴读走直连时，[直连适配器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java)把预算记录的随机请求编号写入对应 POST 的 `X-Client-Request-Id`。主请求、独立复核、每段翻译、回传工具结果和断线后接续的每次发送，都要先核对授权和预算，分别取号、单独记账。工具回传和断线接续不另占步骤轮次。编号仅供排查，不能据此找回响应或授权重发。旧版记录保留原编号。原版 Codex 的内部重试由随包客户端管理，不另占本机请求次数。
+
+**重连前先结算上一笔。** [StudioToolPosts](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioToolPosts.java)把已确认受理后断流的请求记为失败，无法确认受理的记为结果未知。后一次发送成功不会改写前一笔。若本机预算不允许再次派发，游戏停止接续。
 
 | 自动研究中断位置 | 工作流如何记录 |
 | --- | --- |
@@ -143,11 +151,11 @@
 
 在「更多功能 → 研究状态 → 研究预算」设限。先从书架打开论文，即可设置本篇额度，**导入 PDF 也可单独设限**。同一论文编号的各版本共用额度。没打开论文时只能改全室限额。「用量记录」按全室或当前论文列出最近 20 次请求，翻译标为「中文伴读」。离线重读、手动修订、预览和确认前取消都不计次。
 
-**一次确认，逐段派发。** [伴读通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioReadingChannel.java)按预览顺序逐段申请预算，不提前占完整批次的额度。例如预览有 5 段，全室只剩 2 次，即使本篇不限，也最多再发 2 段。重译本段再计一次。原版 Codex 的[单轮内部重试](#原版-codex-如何重试)仍可能额外消耗方案用量。
+**一次确认，逐段派发。** [伴读通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioReadingChannel.java)按预览顺序逐段申请预算，不提前占完整批次的额度。每段首次发送、直连断线后的每次接续和主动重译分别计次。例如全室只剩 2 次，首段直连中断后又发 1 次才成功，就没有余量发送第二段。原版 Codex 的[单轮内部重试](#原版-codex-如何重试)仍可能额外消耗方案用量。
 
 **授权只覆盖本次预览。** [伴读程序](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioReading.java)在确认后复核 PDF 摘要，只发送预览时准备的原文。每段发送前和保存前都会检查阅读位置及 PDF、`paper.json` 的文件标识、大小和修改时间。论文、账号授权及关联、模型、推理强度、通道、代理或预算设置变化时，原预览可能失效。若收到回复后复查授权失败，本段不采用，已登记的用量保留。
 
-**中断后先核对。** 翻译期间点「取消」或按 `Esc`，游戏会尝试中断当前请求并停止后续发送，已保存的段落保留。送达不明时游戏不会自动重发，请先核对账号用量。继续时重新预览「翻译全文」，检查尚未保存的段落，避免重复消耗。
+**中断后先核对。** 翻译期间点「取消」或按 `Esc`，游戏会尝试中断当前请求并停止后续发送，已保存的段落保留。本轮结束后若送达不明，游戏不会自动重发，请先核对账号用量。继续时重新预览「翻译全文」，检查尚未保存的段落，避免重复消耗。
 
 **收到回复不保证译注已保存。** [本机提取](../src/main/java/com/xenoamess/cyan_potion/laevateinn/sources/ReadingPassages.java)最多处理 2,000 段，每段原文最多 1,600 个 UTF-16 代码单元。[译文与讲解](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioTranslation.java)必须同时返回，分别最多 8,000 和 4,000 个代码单元。回复格式错误、本版译注记录超过 16 MiB 或同一段已在其他窗口更新时，保存会停止。请以伴读页的已保存段数为准，并回原页核对公式、量词和引文。
 

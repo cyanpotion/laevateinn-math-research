@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.inference;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -55,6 +57,8 @@ class StreamIntegrityTest {
     private HttpServer server;
     private ResponsesClient client;
     private volatile String stream;
+    private volatile String nextStream;
+    private volatile JsonNode lastInput;
     private final AtomicInteger posts = new AtomicInteger();
     private final CountDownLatch endStream = new CountDownLatch(1);
     private volatile boolean holdOpen;
@@ -66,9 +70,13 @@ class StreamIntegrityTest {
         server.createContext("/v1/responses", exchange -> {
             try (exchange) {
                 posts.incrementAndGet();
-                exchange.getRequestBody().readAllBytes();
+                lastInput = ResponseTransport.JSON.readTree(exchange.getRequestBody().readAllBytes()).required("input");
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 byte[] data = stream.getBytes(StandardCharsets.UTF_8);
+                if (nextStream != null) {
+                    stream = nextStream;
+                    nextStream = null;
+                }
                 if (truncated) {
                     exchange.getResponseHeaders().set("Connection", "close");
                 }
@@ -109,10 +117,8 @@ class StreamIntegrityTest {
     }
 
     @Test
-    void aSuccessfulSearchDoesNotMaskLateFailureOrTransportLoss() {
-        for (String tail : new String[]{"", DONE, LIMITED, COMPLETED + LIMITED,
-                COMPLETED + "data: {\"type\":\"response.failed\"",
-                COMPLETED + COMPLETED, "data: {\"type\":\"response.cancelled\"}\n\n" + COMPLETED,
+    void aSuccessfulSearchDoesNotMaskFailureBeforeCompletion() {
+        for (String tail : new String[]{DONE, LIMITED, "data: {\"type\":\"response.cancelled\"}\n\n" + COMPLETED,
                 "data: {\"type\":\"response.error\"}\n\n" + COMPLETED,
                 "event: response.failed\n\n" + COMPLETED,
                 "data: {\"type\":\"response.web_search_call.failed\"}\n\n" + COMPLETED,
@@ -122,13 +128,26 @@ class StreamIntegrityTest {
                         + "\"status\":\"failed\"}}\n\n" + COMPLETED,
                 "event: response.failed\n" + COMPLETED}) {
             stream = SEARCHED + PREVIEW + tail;
+            int before = posts.get();
             var preview = new StringBuilder();
             Failure error = assertThrows(Failure.class, () -> send(preview::append));
+            assertEquals(before + 1, posts.get());
             assertEquals(DRAFT, preview.toString());
             assertFalse(error.toString().contains(DRAFT));
             if (tail.endsWith(LIMITED)) {
                 assertEquals(Kind.USAGE_LIMIT, error.kind());
             }
+        }
+    }
+
+    @Test void theFirstValidatedCompletionEndsTheStream() throws Exception {
+        for (String tail : new String[]{LIMITED, "data: {\"type\":\"response.failed\"", COMPLETED}) {
+            stream = SEARCHED + PREVIEW + COMPLETED + tail;
+            int before = posts.get();
+            var preview = new StringBuilder();
+            assertEquals(DRAFT, send(preview::append).text());
+            assertEquals(DRAFT, preview.toString());
+            assertEquals(before + 1, posts.get());
         }
     }
 
@@ -156,7 +175,8 @@ class StreamIntegrityTest {
         assertEquals("missing_completion", assertThrows(Failure.class, () -> send(ignored -> { })).code());
 
         stream = numbered(SEARCHED, 0) + numbered(PREVIEW, 7) + numbered(COMPLETED, 11) + LIMITED;
-        assertEquals(Kind.USAGE_LIMIT, assertThrows(Failure.class, () -> send(ignored -> { })).kind());
+        assertEquals(DRAFT, send(ignored -> { }).text());
+        assertEquals(3, posts.get());
     }
 
     @ParameterizedTest
@@ -176,6 +196,7 @@ class StreamIntegrityTest {
         assertEquals(Kind.INTERRUPTED, failure.kind());
         assertEquals("sequence_gap", failure.code());
         assertEquals(expected, failure.protocolIssue());
+        assertEquals(1, posts.get());
     }
 
     @Test void serviceFailureCodesAndReasonsCannotImpersonateLocalChecks() {
@@ -194,20 +215,11 @@ class StreamIntegrityTest {
     }
 
     @Test
-    void networkDropAfterTheCompletedFrameStillFails() {
+    void networkDropAfterTheCompletedFrameDoesNotStartAnotherRequest() throws Exception {
         stream = SEARCHED + PREVIEW + COMPLETED;
         truncated = true;
-        assertThrows(IOException.class, () -> send(ignored -> { }));
-    }
-
-    private ResponseActivity closeAfterComment() {
-        return new ResponseActivity() {
-            @Override public void accept(String value) { }
-            @Override public void activity(Phase phase) {
-                if (holdOpen && phase == Phase.HEARTBEAT) endStream.countDown();
-                assertNotEquals(Phase.COMPLETED, phase);
-            }
-        };
+        assertEquals(DRAFT, send(ignored -> { }).text());
+        assertEquals(1, posts.get());
     }
 
     @ParameterizedTest
@@ -215,29 +227,45 @@ class StreamIntegrityTest {
             "COMPLETED_DONE,stream_read_reset_after_completed_done", "DONE_ONLY,stream_read_reset_after_done_only"})
     void readFailureNamesOnlyTheWholeFramesSeenBeforeDisconnect(ResponseTransport.StreamEnd end, String reset) {
         assertEquals(reset, end.readShape(new IOException("private", new SocketException("Connection reset"))));
-        String tail = switch (end) {
-            case OPEN -> COMPLETED.stripTrailing() + "\n"; // No empty SSE line yet.
-            case COMPLETED -> COMPLETED;
-            case COMPLETED_DONE -> COMPLETED + DONE;
-            case DONE_ONLY -> DONE;
+    }
+
+    // Hold the socket until the reader has consumed the last supplied line.
+    private ResponseActivity closeAfterComment() {
+        return new ResponseActivity() {
+            @Override public void accept(String text) { }
+            @Override public void activity(Phase phase) {
+                if (phase == Phase.HEARTBEAT) endStream.countDown();
+            }
         };
-        // Do not let HTTP truncate before the parser has consumed the last supplied line.
-        stream = PREVIEW + tail + ": checkpoint\n";
+    }
+
+    @Test void aDisconnectAfterDoneAloneCannotAuthorizeRecovery() {
+        stream = PREVIEW + DONE + ": checkpoint\n";
         truncated = holdOpen = true;
         var failure = assertThrows(Failure.class, () -> send(closeAfterComment()));
         assertEquals(0, endStream.getCount());
         assertEquals(Kind.INTERRUPTED, failure.kind());
         assertEquals(200, failure.status());
         assertEquals("body_interrupted", failure.code());
-        assertEquals(reset.replace("reset", "eof"), failure.shape());
+        assertEquals("stream_read_eof_after_done_only", failure.shape());
         assertNull(failure.getCause());
         assertEquals(1, posts.get());
     }
 
+    @Test void aMissingFrameSeparatorRequiresAConfirmedRetry() throws Exception {
+        stream = PREVIEW + COMPLETED.stripTrailing() + "\n: checkpoint\n";
+        nextStream = COMPLETED.replace("r1", "r2").replace(TEXT, "recovered");
+        truncated = holdOpen = true;
+        var answer = send(closeAfterComment());
+        assertEquals(0, endStream.getCount());
+        assertEquals("recovered", answer.text());
+        assertEquals("r2", answer.responseId());
+        assertEquals(2, posts.get());
+    }
+
     @ParameterizedTest
-    @CsvSource({"false,stream_read_eof", "true,stream_read_eof_after_completed"})
-    void aToolContinuationHasItsOwnTerminalStateAndNeverExecutesAnUnconfirmedCall(boolean terminal,
-                                                                                 String shape) throws Exception {
+    @ValueSource(booleans = {false, true})
+    void aToolContinuationHasItsOwnTerminalStateAndNeverExecutesAnUnconfirmedCall(boolean terminal) throws Exception {
         String call = """
                 data: {"type":"response.completed","response":{"id":"resp_1","status":"completed",
                 data: "usage":{"input_tokens":7,"output_tokens":3},"output":[
@@ -245,40 +273,61 @@ class StreamIntegrityTest {
                 data: "arguments":"{}","status":"completed"}]}}
 
                 """;
+        String nextCall = call.replace("resp_1", "resp_2").replace("call_1", "call_2");
+        String announced = """
+                data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fn_2",
+                data: "namespace":"research_tools","name":"check","call_id":"call_2","arguments":"{}","status":"completed"}}
+
+                """;
+        String answer = """
+                data: {"type":"response.completed","response":{"id":"resp_3","status":"completed",
+                data: "usage":{"input_tokens":8,"output_tokens":4},"output":[
+                data: {"type":"message","role":"assistant","status":"completed","phase":"final_answer",
+                data: "content":[{"type":"output_text","text":"verified"}]}]}}
+
+                """;
         stream = call + DONE;
+        var executions = new AtomicInteger();
         var schema = ResponseTransport.JSON.createObjectNode().put("type", "object");
         var tools = new ResearchTools(List.of(new ResearchTools.Definition("check", "Check a proof", schema)),
                 (name, arguments) -> {
-                    assertEquals(1, posts.get());
-                    stream = (terminal ? call.replace("resp_1", "resp_2").replace("call_1", "call_2") : PREVIEW)
-                            + ": checkpoint\n";
-                    truncated = holdOpen = true;
-                    return "first result";
+                    int count = executions.incrementAndGet();
+                    assertEquals(count, posts.get());
+                    if (count == 1) {
+                        stream = terminal ? nextCall : announced;
+                        nextStream = answer;
+                        truncated = true;
+                    }
+                    return "result " + count;
                 });
         var progress = new ResponsesClient.RoundProgress() {
             int metered;
             @Override public void accept(ResponsesClient.Progress value) { }
             @Override public void usage(long input, long output) { metered++; }
         };
-        var failure = assertThrows(Failure.class, () -> client.respondWithTools(
-                "fixture", "chosen", "high", "rules", "question", tools, 3, closeAfterComment(), progress, null));
-        assertEquals(0, endStream.getCount());
-        assertEquals("body_interrupted", failure.code());
-        assertEquals(shape, failure.shape());
-        assertEquals(1, progress.metered);
-        assertEquals(2, posts.get());
+        var result = client.respondWithTools(
+                "fixture", "chosen", "high", "rules", "question", tools, 3, ignored -> { }, progress, null);
+        assertEquals("verified", result.text());
+        assertEquals(terminal ? 2 : 1, executions.get());
+        assertEquals(terminal ? 3 : 2, progress.metered);
+        assertEquals(3, posts.get());
+        var outputs = lastInput.valueStream().filter(item -> "function_call_output".equals(item.path("type").asText()))
+                .map(item -> item.path("call_id").asText() + "=" + item.path("output").asText()).toList();
+        assertEquals(terminal ? List.of("call_1=result 1", "call_2=result 2") : List.of("call_1=result 1"), outputs);
     }
 
     @Test
     void closingFromPreviewInvalidatesAlreadyBufferedCompletion() {
         stream = PREVIEW + COMPLETED;
         assertThrows(IOException.class, () -> send(ignored -> client.close()));
+        assertEquals(1, posts.get());
     }
 
     @Test
     void interruptDuringPreviewInvalidatesAlreadyBufferedCompletion() {
         stream = PREVIEW + COMPLETED;
         assertThrows(InterruptedException.class, () -> send(ignored -> Thread.currentThread().interrupt()));
+        assertEquals(1, posts.get());
     }
 
     @Test

@@ -36,6 +36,7 @@ class AdvisorDrawReconnectTest {
     private Action afterBackoff = () -> {};
     private Action onReconnect = () -> {};
     private ResponseActivity previous;
+    private final UUID requestId = UUID.randomUUID();
     private int callbacks, resends;
 
     private final class Trace implements ResponseActivity, DrawSources {
@@ -63,10 +64,11 @@ class AdvisorDrawReconnectTest {
                                       boolean search, Consumer<String> delta) throws IOException, InterruptedException {
             assertEquals(owner, id);
             assertEquals("synthetic-" + owner, accounts.accessToken(owner));
-            if (previous != null) assertThrows(InterruptedException.class, previous::beforeDrawReconnect);
+            if (previous != null)
+                assertThrows(InterruptedException.class, () -> previous.beforeReconnect(requestId, true));
             previous = assertInstanceOf(ResponseActivity.class, delta);
             afterBackoff.run();
-            previous.beforeDrawReconnect();
+            assertEquals(requestId, previous.beforeReconnect(requestId, true));
             resends++;
             return "answer";
         }
@@ -101,9 +103,23 @@ class AdvisorDrawReconnectTest {
         assertEquals(2, resends);
     }
 
-    @Test void anOrdinarySearchCannotUseTheDrawHook() {
-        assertThrows(InterruptedException.class, () -> advisor.chat(owner, "chat", new Trace()));
-        assertEquals(0, callbacks);
+    @Test void chatUsesTheGeneralHookAndStillRejectsTheLegacyDrawEntry() throws Exception {
+        afterBackoff = () -> assertThrows(InterruptedException.class, previous::beforeDrawReconnect);
+        assertEquals("answer", advisor.chat(owner, "chat", new Trace()));
+        assertEquals(1, callbacks);
+        assertEquals(1, resends);
+    }
+
+    @Test void plainChatConsumerCannotReconnectAcrossAChangeOfLogin() {
+        afterBackoff = () -> accounts.login(owner);
+        assertThrows(Advisor.Notice.class, () -> advisor.chat(owner, "chat", ignored -> {}));
+        assertEquals(0, resends);
+    }
+
+    @Test void chatCannotReconnectIfTheCallbackPausesItsAccount() {
+        onReconnect = () -> accounts.markUsageLimited(owner);
+        assertThrows(Advisor.Notice.class, () -> advisor.chat(owner, "chat", new Trace()));
+        assertEquals(1, callbacks);
         assertEquals(0, resends);
     }
 

@@ -72,6 +72,8 @@ class StudioProviderJourneyTest {
         private final CountDownLatch finish = new CountDownLatch(1);
         private List<String> sources = SOURCES;
         private Delivery failure;
+        private boolean reconnect;
+        private UUID retry;
         private volatile boolean closed;
 
         Local(String name, Capability... capabilities) {
@@ -88,6 +90,12 @@ class StudioProviderJourneyTest {
                 @Override public Result execute(Control control) throws IOException, InterruptedException {
                     control.check();
                     calls.add(request);
+                    if (reconnect) {
+                        assertNull(request.tools());
+                        assertThrows(IOException.class, () -> control.posts().beforeTool(1, 1));
+                        retry = control.posts().reconnect(false);
+                        control.check();
+                    }
                     if (failure == Delivery.UNKNOWN) {
                         throw ResearchPilot.Unavailable.unconfirmed(ResearchPilot.Unavailable.Issue.DISCONNECTED);
                     }
@@ -232,5 +240,27 @@ class StudioProviderJourneyTest {
                 case UNKNOWN -> Outcome.UNKNOWN;
             }, log.getFirst().usage().outcome());
         }
+    }
+
+    @Test void anUnconfirmedRetryOfAToolFreeRequestNeverReportsThatItWasSentOnlyOnce() throws Exception {
+        var direct = new Local("primary", WEB_SEARCH);
+        direct.reconnect = true;
+        direct.failure = Delivery.UNKNOWN;
+        var initial = UUID.randomUUID();
+        var message = new Message("Find prior work.", "Trees");
+        try (var channel = new StudioChannel(room, "trees", profile, 70, 5, new ResearchRoutes(List.of(direct)))) {
+            assertTrue(channel.description().contains(StudioBudget.DIRECT_RECONNECT));
+            var failure = assertThrows(ResearchPilot.Unavailable.class,
+                    () -> channel.sendObserved(initial, message, true, true, 5));
+            assertEquals(Delivery.UNKNOWN, failure.delivery());
+            assertTrue(channel.unconfirmedNotice().contains("自动接续另计 1 次请求"));
+            assertFalse(channel.unconfirmedNotice().contains("未自动重发"));
+        }
+        assertNotEquals(initial, direct.retry);
+        var rows = BudgetLog.load(profile).receipts();
+        assertEquals(2, rows.size());
+        assertEquals(BudgetLog.request(owner, "trees", 5, true, MODEL, initial), rows.getFirst().request());
+        assertEquals(BudgetLog.request(owner, "trees", 5, true, MODEL, direct.retry), rows.getLast().request());
+        assertTrue(rows.stream().allMatch(r -> r.usage().outcome() == Outcome.UNKNOWN));
     }
 }

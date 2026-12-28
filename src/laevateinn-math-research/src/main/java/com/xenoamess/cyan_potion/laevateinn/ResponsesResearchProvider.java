@@ -23,6 +23,8 @@ final class ResponsesResearchProvider implements ResearchProvider {
     static final class Monitor implements ResponseActivity, AutoCloseable {
         private final Path profile;
         private final boolean stageReply;
+        private final Control control;
+        private final Set<UUID> used = new HashSet<>();
         private UUID id;
         private Receipt latest;
         private long attempted;
@@ -30,13 +32,17 @@ final class ResponsesResearchProvider implements ResearchProvider {
         private Unavailable blocked;
 
         Monitor(Path profile, UUID id) {
-            this(profile, id, false);
+            this(profile, id, false, NIL, null);
         }
 
-        Monitor(Path profile, UUID id, boolean stageReply) {
+        private Monitor(Path profile, UUID id, boolean stageReply, UUID owner, Control control) {
             this.profile = profile;
             this.id = id;
             this.stageReply = stageReply;
+            this.control = control;
+            used.add(owner);
+            used.add(NIL);
+            used.add(id);
         }
 
         @Override public boolean stageReply() { return stageReply; }
@@ -44,14 +50,41 @@ final class ResponsesResearchProvider implements ResearchProvider {
         @Override public void activity(Phase phase) { }
         @Override public void accept(String preview) { }
 
-        Advisor.ToolBudget continuations(UUID owner, Control control) throws Unavailable {
+        private void switchRequest(UUID next) throws Unavailable {
+            if (next == null || !used.add(next)) throw new Unavailable(Delivery.REJECTED);
+            id = next;
+            latest = null;
+            attempted = 0;
+            dirty = false;
+        }
+
+        @Override public UUID beforeReconnect(UUID current, boolean accepted)
+                throws IOException, InterruptedException {
+            close();
+            try {
+                if (control == null || !id.equals(current)) throw new Unavailable(Delivery.REJECTED);
+                control.check();
+            } catch (Unavailable stop) {
+                // The interrupted POST is still open until its budget owner takes it back.
+                blocked = accepted && stop.budgetLimited() ? Unavailable.budget(Delivery.ACCEPTED)
+                        : new Unavailable(accepted ? Delivery.ACCEPTED : Delivery.UNKNOWN);
+                throw blocked;
+            }
+            if (control.posts() == null) return current;
+            try {
+                switchRequest(control.posts().reconnect(accepted));
+                control.check();
+                return id;
+            } catch (Unavailable stop) {
+                blocked = stop;
+                throw stop;
+            }
+        }
+
+        Advisor.ToolBudget continuations() throws Unavailable {
             if (control.posts() == null) throw new Unavailable(Delivery.REJECTED);
             int maximum = control.posts().maxRequests();
             if (maximum <= 0) throw Unavailable.budget();
-            var used = new HashSet<UUID>();
-            used.add(owner);
-            used.add(NIL);
-            used.add(id);
             return new Advisor.ToolBudget() {
                 @Override public int maxRequests() { return maximum; }
 
@@ -69,13 +102,8 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 @Override public Advisor.Reservation next() throws IOException, InterruptedException {
                     try {
                         if (!control.valid().getAsBoolean()) throw new Unavailable(Delivery.REJECTED);
-                        UUID next = control.posts().next();
-                        if (next == null || !used.add(next)) throw new Unavailable(Delivery.REJECTED);
-                        id = next;
-                        latest = null;
-                        attempted = 0;
-                        dirty = false;
-                        return new Advisor.Reservation(next, control.check());
+                        switchRequest(control.posts().next());
+                        return new Advisor.Reservation(id, control.check());
                     } catch (Unavailable stop) {
                         blocked = stop;
                         throw stop;
@@ -151,7 +179,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 if (closed || worker != null) throw new Unavailable(Delivery.REJECTED);
                 worker = Thread.currentThread();
             }
-            var monitor = new Monitor(profile, request.id(), request.stageReply());
+            var monitor = new Monitor(profile, request.id(), request.stageReply(), owner, control);
             try (monitor) {
                 if (owner.equals(request.id()) || NIL.equals(request.id())) throw new Unavailable(Delivery.REJECTED);
                 var choice = new Advisor.Choice(request.model(), request.effort());
@@ -159,7 +187,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 synchronized (this) {
                     if (closed) throw new Unavailable(Delivery.REJECTED);
                 }
-                var posts = request.tools() == null ? null : monitor.continuations(owner, control);
+                var posts = request.tools() == null ? null : monitor.continuations();
                 var round = advisor.executeMeteredRound(owner, request.message(), request.search(),
                         monitor, choice, remaining, request.tools(), posts);
                 return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
