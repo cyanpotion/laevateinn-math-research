@@ -27,10 +27,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Only the model is scripted. Codex must relay the real isolated Lean diagnostic before it can get a repair. */
+/** Only the model is scripted. The native server calls real tools in disposable Windows workspaces. */
 @EnabledOnOs(OS.WINDOWS)
 @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
-@EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
 class CodexShellJourneyTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -41,10 +40,11 @@ class CodexShellJourneyTest {
     private volatile AssertionError failure;
 
     @Test @Timeout(120)
+    @EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
     void repairsTheSameFileAfterReceivingTheCompilerError(@TempDir Path root) throws Exception {
         Path parent = Files.createDirectory(root.resolve("workspaces"));
         try (var paper = PaperWorkspace.open(parent, "Prove n = n.", "leanprover/lean4:v4.37.1", () -> true)) {
-            CodexRoundProbeTest.runLocal(root.resolve("server"), this::respond, server -> {
+            CodexRoundProbeTest.runLocal(root.resolve("server"), exchange -> respond(exchange, this::next), server -> {
                 server.enableResearchTools(paper.tools());
                 server.startRoundThread("gpt-6-astra", "Use only the isolated proof workspace.");
                 server.startTurn("Prove n = n for natural numbers and check it with Lean.", "high");
@@ -60,6 +60,102 @@ class CodexShellJourneyTest {
         }
     }
 
+    @Test @Timeout(120)
+    void coordinatorKeepsHistoryButRebindsFilesAndShellToTheNewCopy(@TempDir Path root) throws Exception {
+        Path parent = Files.createDirectory(root.resolve("workspaces"));
+        try (var first = PaperWorkspace.open(parent, "First material", "", () -> true)) {
+            Path original;
+            try (var files = Files.list(parent)) {
+                var copies = files.toList();
+                assertEquals(1, copies.size());
+                original = copies.getFirst();
+            }
+            // This value never appears in a prompt, a scripted answer or a successful tool result.
+            Path marker = Files.writeString(original.resolve("only-first.txt"), "file-only-marker");
+            Script script = (n, request) -> workspaceTurn(n, request, original.getFileName().toString());
+            CodexRoundProbeTest.runLocal(root.resolve("server"), exchange -> respond(exchange, script), server -> {
+                var grant = first.tools();
+                server.enableResearchTools(grant);
+                server.startCoordinatorThread("gpt-5.4", 128_000, 0);
+                server.startCoordinatorTurn("Use the first copy.", "Write a note.", "high", grant);
+                var result = server.awaitCompletion(Duration.ofSeconds(45), _ -> {});
+                if (failure != null) throw failure;
+                assertTrue(result.successful());
+                assertEquals("first-complete", result.text());
+                assertEquals("first note", Files.readString(original.resolve("note.txt")));
+                assertEquals("file-only-marker", Files.readString(original.resolve("probe.txt")));
+
+                // Keep the original alive. A missing file after cleanup would not prove isolation.
+                try (var second = PaperWorkspace.open(parent, "Second material", "", () -> true)) {
+                    server.startCoordinatorTurn("Use the new copy.", "Check and replace the note.", "high", second.tools());
+                    var followUp = server.awaitCompletion(Duration.ofSeconds(45), _ -> {});
+                    if (failure != null) throw failure;
+                    assertTrue(followUp.successful());
+                    assertEquals("second-complete", followUp.text());
+                }
+                assertEquals("first note", Files.readString(original.resolve("note.txt")));
+                assertEquals("file-only-marker", Files.readString(marker));
+            });
+        }
+        assertEquals(9, requests.get());
+        try (var files = Files.list(parent)) {
+            assertTrue(files.findAny().isEmpty());
+        }
+    }
+
+    private static ObjectNode workspaceTurn(int n, JsonNode request, String sibling) throws IOException {
+        if (n == 1) return call(n, "write_file", Map.of("path", "note.txt", "content", "first note"));
+        if (n == 4) {
+            // The first reply belongs to this thread. Judge access using only the new call's output.
+            assertTrue(request.path("input").valueStream().anyMatch(item ->
+                    "assistant".equals(item.path("role").textValue())
+                            && "first-complete".equals(item.at("/content/0/text").textValue())));
+            return call(n, "read_file", Map.of("path", "note.txt"));
+        }
+        String output = lastOutput(n, request);
+        return switch (n) {
+            case 2 -> {
+                assertEquals("saved", output);
+                yield call(n, "run_shell", Map.of("command", "type only-first.txt >probe.txt && type note.txt"));
+            }
+            case 3 -> {
+                assertEquals("exit=0\nfirst note", output);
+                yield answer(n, "first-complete");
+            }
+            case 5 -> {
+                assertTrue(output.contains("无法访问"));
+                assertFalse(output.contains("first note"));
+                yield call(n, "run_shell", Map.of("command", "type ..\\" + sibling + "\\only-first.txt"));
+            }
+            case 6 -> {
+                assertTrue(output.lines().findFirst().orElseThrow().matches("exit=[1-9][0-9]*"));
+                assertFalse(output.contains("file-only-marker"));
+                yield call(n, "write_file", Map.of("path", "note.txt", "content", "second note"));
+            }
+            case 7 -> {
+                assertEquals("saved", output);
+                yield call(n, "run_shell", Map.of("command", "type note.txt"));
+            }
+            case 8 -> {
+                assertEquals("exit=0\nsecond note", output);
+                yield call(n, "read_file", Map.of("path", "request.txt"));
+            }
+            case 9 -> {
+                assertEquals("Second material", output);
+                yield answer(n, "second-complete");
+            }
+            default -> fail("Unexpected coordinator request");
+        };
+    }
+
+    private static String lastOutput(int n, JsonNode request) {
+        var outputs = request.path("input").valueStream()
+                .filter(item -> "function_call_output".equals(item.path("type").asText()))
+                .filter(item -> ("call_" + (n - 1)).equals(item.path("call_id").asText())).toList();
+        assertEquals(1, outputs.size());
+        return outputs.getFirst().path("output").asText();
+    }
+
     private ObjectNode next(int n, JsonNode request) throws IOException {
         var functions = new HashSet<String>();
         for (var tool : request.path("tools")) {
@@ -70,11 +166,7 @@ class CodexShellJourneyTest {
         }
         assertTrue(functions.containsAll(Set.of("run_shell", "write_file", "read_file")));
         if (n == 1) return call(n, "run_shell", Map.of("command", "lean --version"));
-        var outputs = request.path("input").valueStream()
-                .filter(item -> "function_call_output".equals(item.path("type").asText()))
-                .filter(item -> ("call_" + (n - 1)).equals(item.path("call_id").asText())).toList();
-        assertEquals(1, outputs.size());
-        String output = outputs.getFirst().path("output").asText();
+        String output = lastOutput(n, request);
         return switch (n) {
             case 2 -> {
                 assertTrue(output.startsWith("exit=0\n"));
@@ -98,7 +190,7 @@ class CodexShellJourneyTest {
             }
             case 7 -> {
                 assertEquals(FIXED, output);
-                yield answer("fixed");
+                yield answer(n, "fixed");
             }
             default -> fail("Unexpected model request");
         };
@@ -110,23 +202,28 @@ class CodexShellJourneyTest {
                 .put("arguments", JSON.writeValueAsString(args)).put("status", "completed");
     }
 
-    private static ObjectNode answer(String text) {
-        var item = JSON.createObjectNode().put("type", "message").put("id", "msg_fixture")
+    private static ObjectNode answer(int n, String text) {
+        var item = JSON.createObjectNode().put("type", "message").put("id", "msg_" + n)
                 .put("role", "assistant").put("phase", "final_answer");
         item.putArray("content").addObject().put("type", "output_text").put("text", text);
         return item;
     }
 
-    private void respond(HttpExchange exchange) throws IOException {
+    @FunctionalInterface
+    private interface Script {
+        ObjectNode next(int n, JsonNode request) throws IOException;
+    }
+
+    private void respond(HttpExchange exchange, Script script) throws IOException {
         try (exchange) {
             int n = requests.incrementAndGet();
             ObjectNode done;
             try {
-                done = next(n, JSON.readTree(exchange.getRequestBody()));
+                done = script.next(n, JSON.readTree(exchange.getRequestBody()));
             } catch (AssertionError | Exception error) {
                 // End the native turn cleanly and propagate the assertion on the JUnit thread.
                 failure = new AssertionError("Unexpected tool exchange " + n, error);
-                done = answer("failed");
+                done = answer(n, "failed");
             }
             var added = done.deepCopy();
             if (added.has("arguments")) added.put("arguments", "").put("status", "in_progress");
