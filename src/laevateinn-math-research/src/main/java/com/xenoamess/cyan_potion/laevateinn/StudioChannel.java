@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofSources;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.RevisionProof;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
@@ -54,6 +55,10 @@ final class StudioChannel implements ResearchPilot.Channel {
         @Override public String toString() { return "Unverified proof preview"; }
     }
     private volatile PriorProof priorProof;
+    private record RevisionPreview(String revision, Optional<ProofScratch.Draft> reference) {
+        @Override public String toString() { return "Private revision preview"; }
+    }
+    private volatile RevisionPreview previewedRevision;
     private StudioBudget.Preview budgetPreview;
     private volatile boolean receivedOpening;
     private volatile ResearchPilot.Unavailable.Issue issue = ResearchPilot.Unavailable.Issue.UNKNOWN;
@@ -126,6 +131,7 @@ final class StudioChannel implements ResearchPilot.Channel {
      * in this delegation, including on account handoff. A preview never writes a draft. */
     String previewPriorProof(Path home, String revision) throws IOException {
         priorProof = null;
+        previewedRevision = null;
         var transfer = includedProof;
         if (transfer != null) {
             var draft = transfer.checked(revision, scratch(revision));
@@ -135,15 +141,36 @@ final class StudioChannel implements ResearchPilot.Channel {
                     + (draft.solution().isEmpty() ? "" : "lean/Solution.lean\n" + draft.solution() + "\n")
                     + (draft.claims().isEmpty() ? "" : "lean/claims.json\n" + draft.claims() + "\n");
         }
-        if (firstStep != 4 || scratch(revision).load().isPresent()) return "";
-        var files = ProofStage.priorSources(room.notebook, home, profile, id, revision);
-        if (files.isEmpty()) return "";
+        if (firstStep != 4) return "";
+        boolean started = scratch(revision).load().isPresent();
+        var files = started ? Optional.<ProofSources>empty()
+                : ProofStage.priorSources(room.notebook, home, profile, id, revision);
+        if (files.isEmpty()) {
+            var reference = revisionDraft(revision);
+            previewedRevision = new RevisionPreview(revision, reference);
+            return reference.map(draft -> StudioProofRevision.preview(draft, started)).orElse("");
+        }
         var draft = files.get();
         OutboundMaterial.check(draft.challenge(), true);
         OutboundMaterial.check(draft.solution(), true);
         priorProof = new PriorProof(home, revision, draft);
         return "\n本版上次分批保存的部分证明将放入本轮工作区，供模型读取、试编和续写。尚未验证。\n"
                 + "lean/Challenge.lean\n" + draft.challenge() + "\nlean/Solution.lean\n" + draft.solution() + "\n";
+    }
+
+    private Optional<ProofScratch.Draft> revisionDraft(String revision) throws IOException {
+        var old = RevisionProof.previous(room.notebook, id, revision, profile, owner.id().toString(), mode.name());
+        return old.isEmpty() ? Optional.empty() : scratch(old.get()).load();
+    }
+
+    private String restoreRevision(PaperWorkspace work, String revision, ProofScratch.Draft current)
+            throws IOException {
+        var reference = revisionDraft(revision);
+        var shown = previewedRevision;
+        // A later edition created during this delegation is covered by the revision consent.
+        if (shown != null && shown.revision().equals(revision) && !shown.reference().equals(reference))
+            throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+        return reference.isEmpty() ? "" : StudioProofRevision.restore(work, reference.get(), current);
     }
 
     private ProofScratch scratch(String revision) throws IOException {
@@ -198,7 +225,8 @@ final class StudioChannel implements ResearchPilot.Channel {
         text.append("\n协调研究可在临时副本读写文件、运行隔离 Shell，工具结果会发回模型。独立复核无本机工具。");
         if (firstStep <= 6)
             text.append("\n写稿和修稿时可编辑正文。本机会暂存草稿，供同一账号在本篇同版、同通道、同一步骤续写。");
-        if (models.choices().containsKey(4)) text.append("\n本机暂存 Lean 源码和结论清单，允许同一账号在本篇同版、同通道的后续轮次读取和续写。");
+        if (models.choices().containsKey(4)) text.append("\n本机暂存 Lean 源码和结论清单，允许同一账号在本篇同版、同通道的后续轮次读取和续写。")
+                .append("\n审稿或引用修订后，同一账号和通道可参考本篇上一版的证明草稿。新稿须重新核验和独立复核。");
         if (mode == StudioExecution.Mode.DIRECT)
             text.append("\n直连每次回传工具结果会另发请求，逐笔计入本机预算。\n").append(StudioBudget.DIRECT_RECONNECT);
         text.append(privateRules ? "\n研究规范　仅使用逐段核准的私人摘录" : "\n研究规范　内置公共规范");
@@ -355,6 +383,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                                 + "核对已有题面、解答和结论清单，试编后继续补全。不得假定草稿已经通过。\n";
                     } else if ((previous = store.load().orElse(null)) != null) {
                         work.restore(previous);
+                        help += restoreRevision(work, revision, previous);
                         help += "已恢复上轮未核定草稿。按上轮进度定位并核对相关声明后续写。\n";
                         if (!previous.claims().isBlank())
                             help += "已有结论清单草稿 lean/claims.json，续写前请核对内容与声明顺序。\n";
@@ -367,6 +396,8 @@ final class StudioChannel implements ResearchPilot.Channel {
                             work.restore(new ProofScratch.Draft(approved.files().challenge(), approved.files().solution()));
                             help += "已从旧版分批进度恢复部分题面和解答。先读取两份文件并试编，修正错误，"
                                     + "对照全文补齐其余结论。旧稿未验证，不得只提交已有部分。\n";
+                        } else {
+                            help += restoreRevision(work, revision, null);
                         }
                     }
                     help += lock.isEmpty() ? "本篇尚未锁定 Lean 工具链。\n"
@@ -385,7 +416,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                             """.formatted(message.input().codePointCount(0, message.input().length()));
                 }
                 var instructions = new Message(message.instructions() + "\n" + help, input);
-                if (manuscript != null && !revision.equals(Stage.revisionOf(room.notebook, id)))
+                if ((manuscript != null || store != null) && !revision.equals(Stage.revisionOf(room.notebook, id)))
                     throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
                 sending = true;
                 ResearchPilot.Response response;

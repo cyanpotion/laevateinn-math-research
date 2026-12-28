@@ -16,6 +16,11 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.M
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.PaperWorkspace;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -175,6 +180,77 @@ class StudioWorkspaceJourneyTest {
         }).sources());
     }
 
+    @Test void revisionDuringOneDelegationAndNewApprovalsKeepTheSameProofLineage() throws Exception {
+        var book = room.notebook;
+        var previous = new ProofScratch(profile, id, revision, owner.toString(), "DIRECT");
+        var source = new ProofScratch.Draft(STATEMENT, PROOF, "[{}]");
+        previous.save(source);
+        var opinion = UUID.randomUUID();
+        StageHistory.append(profile, id, 4, owner.toString(), "DIRECT", opinion.toString(),
+                revision, "opinion", "notes");
+        var run = ResearchRun.start(id, 4, book.run(id).orElseThrow().limit()).dispatch(revision, "rules");
+        var checks = StepReport.required(4).stream()
+                .map(check -> new StepReport.Receipt(check, revision, "local", check.name())).toList();
+        var report = new StepReport(revision, "done", StepReport.Meaning.COMPLETE, "done", List.of(), checks)
+                .withOpinion(4, opinion, "a".repeat(64));
+        var review = run.finish(run.pending().id(), report).dispatch(revision, "rules");
+        var nextProof = PROOF + "-- version two";
+        var routes = new ResearchRoutes(List.of(new Local(tools -> {
+            assertEquals(PROOF, read(tools, SOLUTION));
+            assertEquals("saved", write(tools, SOLUTION, nextProof));
+        })));
+        try (var channel = new StudioChannel(room, id, profile, 70, 5, routes)) {
+            assertTrue(channel.description().contains("上一版的证明草稿"));
+            book.saveDraft(id, 1, "Trees", PAPER.input() + "\nA line changed during review.");
+            revision = Stage.revisionOf(book, id);
+            var change = new StepReport(revision, "edit", StepReport.Meaning.INCOMPLETE, "edit",
+                    List.of(ResearchRun.REVISION_PROOF_GAP), List.of(), 1);
+            var ready = review.finish(review.pending().id(), revision, change);
+            book.saveRun(id, ready.dispatch(revision, "rules"));
+            var revised = channel.coordinate(UUID.randomUUID(), PAPER, false, 4, revision, true);
+            assertEquals(nextProof, revised.sources().solution());
+            assertEquals(source, previous.load().orElseThrow());
+        }
+        try (var renewed = channel(tools -> {
+            assertEquals(nextProof, read(tools, SOLUTION));
+            assertEquals(PROOF, read(tools, "previous/" + SOLUTION));
+        })) {
+            assertTrue(renewed.previewPriorProof(home, revision).contains("previous/" + SOLUTION));
+            var revised = renewed.coordinate(UUID.randomUUID(), PAPER, false, 4, revision, true);
+            assertEquals(nextProof, revised.sources().solution());
+            previous.save(new ProofScratch.Draft(STATEMENT, PROOF + "-- changed"));
+            assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class,
+                    () -> renewed.coordinate(UUID.randomUUID(), PAPER, false, 4, revision, true)).delivery());
+        }
+        assertEquals(4, book.run(id).orElseThrow().step());
+        assertTrue(book.store().readEvidence(id, SOLUTION).isEmpty());
+    }
+
+    @Test void revisedPaperUsesAnEditableCopyOnlyWhenNoCurrentDraftExists() throws Exception {
+        var prior = new ProofScratch.Draft(STATEMENT, PROOF, "[{}]");
+        var preview = StudioProofRevision.preview(prior, false);
+        assertTrue(preview.contains("lean/Solution.lean\n" + PROOF));
+        assertTrue(preview.contains("重新核验和独立复核"));
+        assertFalse(preview.contains("previous/"));
+        try (var work = PaperWorkspace.open(home, PAPER.input(), "", () -> true)) {
+            var help = StudioProofRevision.restore(work, prior, null);
+            assertTrue(help.contains("旧版结论和行号可能已变化"));
+            assertEquals(prior, work.draft());
+            assertEquals("saved", write(work.tools(), SOLUTION, PROOF + "-- revised"));
+            assertEquals(PROOF + "-- revised", work.draft().solution());
+            assertEquals(PROOF, prior.solution());
+        }
+        var current = new ProofScratch.Draft("", "-- working copy");
+        assertTrue(StudioProofRevision.preview(prior, true).contains("previous/lean/claims.json\n[{}]"));
+        try (var work = PaperWorkspace.open(home, PAPER.input(), "", () -> true)) {
+            work.restore(current);
+            assertTrue(StudioProofRevision.restore(work, prior, current).contains("previous/lean/"));
+            assertEquals(PROOF, read(work.tools(), "previous/" + SOLUTION));
+            assertEquals("-- working copy", read(work.tools(), SOLUTION));
+            assertEquals(current, work.draft());
+        }
+    }
+
     @Test void staleEditionAndWrongStepStopBeforeDispatchAndNewEditionStartsEmpty() throws Exception {
         proof(tools -> write(tools, CHALLENGE, STATEMENT));
         var before = BudgetLog.load(profile);
@@ -192,7 +268,9 @@ class StudioWorkspaceJourneyTest {
         try (var channel = channel(tools -> {
             assertEquals(updated.input(), read(tools, "request.txt"));
             assertTrue(read(tools, CHALLENGE).contains("无法访问"));
+            assertTrue(read(tools, "previous/" + CHALLENGE).contains("无法访问"));
         })) {
+            assertTrue(channel.description().contains("同一账号和通道可参考本篇上一版"));
             var fresh = channel.coordinate(UUID.randomUUID(), updated, false, 4, current, true);
             assertEquals(new ProofSources("", ""), fresh.sources());
         }
