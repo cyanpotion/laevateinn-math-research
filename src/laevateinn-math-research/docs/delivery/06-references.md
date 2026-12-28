@@ -124,6 +124,8 @@
 
 ## 本机怎样验收
 
+**原文从哪里来？** 已授权的自动研究收到有效初核答复后，会在核对来源前[尝试获取 arXiv 公开原文](../sources-desktop.md#第-6-步怎样自动获取公开原文)。只处理冻结稿书目中未登记且无冲突的条目。`origin` 仍照录书目链接，不能换成下载地址。游戏核对 PDF 首页的编号和版本戳，未指定版本时登记实际版本。核实的 PDF 保存在本机，全部页参与短引定位。仍须提交检索记录，完成独立盲核、对照和独立复核。
+
 1. **核定范围。** 游戏按本版正文和正式 PDF 逐页比对引用的数量、顺序、页序，关联构建记录。两份表须覆盖同一份清单，各处用途一致，摘录的正文主张须有重叠。
 2. **核对证据。** 自动修稿时，书目和原件都没变的资料可[沿用上版登记范围](../sources-desktop.md#自动修稿后还要重新登记吗)。游戏在本机用登记的同版来源 PDF 逐页查找。短公式可以用作定位，不能截断单词或小数，也不能跨页拼接。多个登记页出现同一片段时，即使填了页序，仍须补入能区分页面的相邻原文。遵守本轮规范及来源的引用要求。定位成功后还要核实原文是否支持主张。检索结果中的勘误网址只供对照。模型填 `PASS` 却在依据中写明未核实，也要重新查证。
 3. **核对独立性和结果。** 初核封存后才可开始独立盲核，盲核提交后才能对照。两表和对照必须有各自实际检索和提交记录。七项指标按各自适用范围全数通过，零分母须有不适用依据。三类错误均为零，分歧和旧问题逐项解决，无待核、漏引或缺失证据。协调者的最终结论须明确覆盖本版全部书目和引用且无遗留问题。
@@ -171,6 +173,6 @@
 
 五位及以上编号需要改变相邻书目的分行时，新稿使用第 4 版排版模板。已存档的稿件按各自的原模板重建，不会仅因模板升级而改写。
 
-工作区新增的[格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceSubmission.java)可指出字段位置和填写要求。协调者填 `INCOMPLETE` 时，只检查已交初核表或修订稿的格式。仅汇报待核项、漏引或空表时，仍须判断是否缺少本机资料。是否调用取决于[本轮交付流程](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)和所用版本。工作区改动尚不能说明当前客户端已启用该功能。
+自动获取 [arXiv 公开原文](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/sources/PublicPreprint.java)也是基线之后新增的功能。工作区新增的[格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceSubmission.java)可指出字段位置和填写要求。协调者填 `INCOMPLETE` 时，只检查已交初核表或修订稿的格式。仅汇报待核项、漏引或空表时，仍须判断是否缺少本机资料。是否调用取决于[本轮交付流程](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)和所用版本。工作区改动尚不能说明当前客户端已启用该功能。
 
 实际验收可查[分轮流程](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStage.java)、[冻结稿索引](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStageInventory.java)、[核验表和对照](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStageTable.java)、[漏引追踪](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceOmissions.java)、[原文匹配](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/sources/SourceDesk.java)、[七项指标和三类错误](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/references/ReferenceAudit.java)及[本机存档](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStageArchive.java)。

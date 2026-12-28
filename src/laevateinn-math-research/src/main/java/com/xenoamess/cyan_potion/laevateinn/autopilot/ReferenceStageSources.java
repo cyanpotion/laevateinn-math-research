@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk.Availability;
 
@@ -9,9 +10,11 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.StringJoiner;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
-/** Local explanations for failed verification. Never include a registry key, URL, quote or file path. */
+/** Source acquisition and local diagnostics. Progress and gaps expose only bibliography numbers. */
 final class ReferenceStageSources {
     private static final String NUMBER = ReferenceStageInventory.NUMBER;
     private static final Pattern IDS = Pattern.compile("R" + NUMBER + "(?:、R" + NUMBER + ")*+");
@@ -22,6 +25,44 @@ final class ReferenceStageSources {
             + Pattern.quote(OUTSIDE));
 
     private ReferenceStageSources() { }
+
+    // Only the compiled bibliography chooses destinations. Ignore every URL in the model response.
+    static void obtain(Context c, ResearchPilot.Preprints lookup, BooleanSupplier active, Consumer<String> progress)
+            throws InterruptedException {
+        BooleanSupplier current = () -> {
+            try {
+                return active.getAsBoolean() && c.notebook().run(c.id()).filter(c.run()::equals).isPresent();
+            } catch (IOException | SecurityException changed) {
+                return false;
+            }
+        };
+        try {
+            var index = ReferenceStageInventory.read(c);
+            for (int i = 0; i < index.origins().size(); i++) {
+                String origin = index.origins().get(i);
+                if (!PublicPreprint.supports(origin)) continue;
+                if (!current.getAsBoolean()) return;
+                if (!SourceDesk.canRegisterPublic(c.notebook(), c.id(), c.edition(), c.profile(), origin)) continue;
+                String id = index.works().get(i).id();
+                progress.accept("正在从 arXiv 获取 " + id + " 的公开原文");
+                c.ensureCurrent();
+                var result = lookup.fetch(origin, current);
+                if (result.isEmpty()) continue;
+                var file = result.get();
+                c.ensureCurrent();
+                if (!current.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
+                if (SourceDesk.registerPublic(c.notebook(), c.id(), c.edition(), c.profile(),
+                        origin, file.version(), file.pdf())) {
+                    progress.accept("已登记 " + id + " 的公开原文，继续核对引用");
+                }
+            }
+        } catch (InterruptedException cancelled) {
+            if (Thread.currentThread().isInterrupted() || current.getAsBoolean()) throw cancelled;
+        } catch (IOException | SecurityException unavailable) {
+            // No retry or switch of host. A missing registration follows the regular audit path.
+            progress.accept("未能自动取得全部公开原文，继续核对已有资料");
+        }
+    }
 
     // Printed page numbers, ranges and prose are not evidence of a physical PDF page.
     static int physicalPage(String locator) {

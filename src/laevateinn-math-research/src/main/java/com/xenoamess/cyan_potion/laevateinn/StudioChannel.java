@@ -20,9 +20,11 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.M
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Pin a player's delegation to the approved registration, live login, model and manuscript. */
@@ -43,6 +45,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private final int target;
     private final ResearchRoutes routes;
     private final NetworkProxy network;
+    private final String approvedRoute;
     private final RuleLoader rules;
     private final String selectionRevision;
     private final boolean privateRules;
@@ -77,6 +80,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         owner = advisor.profiles().stream().filter(Profile::selected).findFirst().orElseThrow(IOException::new);
         routes = approved == null ? StudioProviders.research(room, owner.id(), profile, id, mode) : approved;
         network = room.network;
+        approvedRoute = network.setting();
         rules = room.notebook.rules();
         selectionRevision = rules.selectionRevision();
         privateRules = rules.isPrivate();
@@ -210,6 +214,20 @@ final class StudioChannel implements ResearchPilot.Channel {
     @Override public boolean workspaces() { return true; }
 
     @Override public boolean carryRegisteredSources() { return true; }
+
+    @Override public Optional<ResearchPilot.Preprints> preprints() {
+        if (firstStep > 6) return Optional.empty();
+        return Optional.of((origin, active) -> {
+            try {
+                return PublicPreprint.fetch(origin, network,
+                        () -> approvedRoute.equals(network.setting()) && active.getAsBoolean());
+            } catch (InterruptedException stopped) {
+                // A changed route cancels this optional lookup, not the already received coordinator reply.
+                if (Thread.currentThread().isInterrupted() || approvedRoute.equals(network.setting())) throw stopped;
+                throw new IOException("已停止通过原网络获取资料。");
+            }
+        });
+    }
 
     private record Manuscript(ManuscriptScratch scratch, String published, String initial) {
         String restore(PaperWorkspace work) throws IOException {

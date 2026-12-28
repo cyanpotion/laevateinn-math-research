@@ -11,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.scheduler.ResearchScheduler;
 import com.xenoamess.cyan_potion.laevateinn.scheduler.ResearchScheduler.Result;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -22,10 +23,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
@@ -231,6 +234,11 @@ public final class ResearchPilot implements AutoCloseable {
         @Override public String toString() { return "Research response[pages=" + searchSources.size() + "]"; }
     }
 
+    @FunctionalInterface
+    public interface Preprints {
+        Optional<PublicPreprint> fetch(String origin, BooleanSupplier active) throws IOException, InterruptedException;
+    }
+
     public interface Channel extends AutoCloseable {
         boolean valid();
         /** A requested search requires completed tool evidence. Missing evidence after acceptance is an interruption. */
@@ -247,6 +255,8 @@ public final class ResearchPilot implements AutoCloseable {
         default boolean workspaces() { return false; }
         /** The delegation explicitly covers local reuse of unchanged, previously registered source pages. */
         default boolean carryRegisteredSources() { return false; }
+        /** Separate opt-in for anonymous public PDF retrieval. A local carry never implies network access. */
+        default Optional<Preprints> preprints() { return Optional.empty(); }
         default Response coordinate(UUID request, Message message, boolean search, int step,
                                     String revision, boolean proofFiles) throws IOException, InterruptedException {
             return sendObserved(request, message, search, false, step);
@@ -764,6 +774,18 @@ public final class ResearchPilot implements AutoCloseable {
             if (!held) update(ctx, "核对结果并保存本篇证据");
             checkRules(round, grant, policies);
             if (!grant.active()) throw new IOException("委托失效。");
+            if (!held && stage instanceof ReferenceStage && !policies.supplementary() && second == null
+                    && "audit".equals(response.answer().data().path("mode").textValue())) {
+                var lookup = grant.channel.preprints();
+                if (lookup.isPresent()) {
+                    check(ctx, round, grant, policies);
+                    ReferenceStageSources.obtain(ctx, lookup.get(), grant::active, activity -> update(ctx, activity));
+                    // A pause while downloading still holds the paid reply without adopting it.
+                    held = ctx.heldReplyOnly();
+                    checkRules(round, grant, policies);
+                    if (!grant.active()) throw new IOException("委托失效。");
+                }
+            }
             var parsed = response.parsed();
             AutomaticLeanTrial.Result trial = null;
             if (!held && proofFiles && response.answer().meaning() == StepReport.Meaning.COMPLETE

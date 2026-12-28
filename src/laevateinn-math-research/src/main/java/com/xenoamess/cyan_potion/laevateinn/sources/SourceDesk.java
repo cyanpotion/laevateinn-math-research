@@ -11,8 +11,10 @@ import org.apache.pdfbox.Loader;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.AccessDeniedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -33,9 +35,10 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static java.nio.file.StandardOpenOption.CREATE;
+import static java.nio.file.StandardOpenOption.CREATE_NEW;
 import static java.nio.file.StandardOpenOption.WRITE;
 
-/** Private pointers to player-selected PDFs. No copy, upload, citation verdict or directory discovery. */
+/** Profile-local pointers to player-selected PDFs and authorized public copies. No uploads or citation verdicts. */
 public final class SourceDesk {
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -46,7 +49,8 @@ public final class SourceDesk {
     private static final List<String> KEYS = List.of("操作", "编号", "题名", "来源", "版本", "用途", "页码", "PDF", "确认码", "关键词");
     private static final Pattern PAGES = Pattern.compile("([1-9][0-9]{0,2})(?:-([1-9][0-9]{0,2}))?");
     private static final Pattern DOI = Pattern.compile("(?i)(?:doi:\\s*|https?://(?:dx\\.)?doi\\.org/)?(10\\.\\d{4,9}/\\S+)");
-    private static final Pattern REFERENCE = Pattern.compile("^\\[[1-9][0-9]{0,3}]\\h+(.+)\\h+(https://\\S+)$");
+    private static final Pattern REFERENCE = Pattern.compile("^\\[[1-9][0-9]*+\\]\\h+(.+)\\h+(https://\\S+)$");
+    private static final Pattern CACHE_NAME = Pattern.compile("public-[0-9a-f]{64}\\.pdf");
     private static final int LIMIT = 1024 * 1024;
     private static final int PDF_LIMIT = 32 * 1024 * 1024;
 
@@ -54,6 +58,12 @@ public final class SourceDesk {
 
     private record Source(String title, String origin, String version, String purpose, String pages, String path,
                           int count, String sha256, String identity) {
+        // Managed copies persist just a generated basename. A restored index cannot fall back to
+        // another profile. Player-selected paths are absolute and retain their original semantics.
+        Path file(Path registry) throws IOException {
+            return CACHE_NAME.matcher(path).matches() ? registry.resolveSibling(path) : local(path);
+        }
+
         boolean sameDocument(Source other) {
             return version.equals(other.version) && path.equals(other.path)
                     && identity.equals(other.identity) && sha256.equals(other.sha256);
@@ -73,7 +83,7 @@ public final class SourceDesk {
             Source source = item.getValue();
             text.append(item.getKey()).append(" · 登记时 PDF 第 ").append(source.pages).append(" 页，共 ")
                     .append(source.count).append(" 页 · 登记摘要 ").append(source.sha256, 0, 12)
-                    .append("\n").append(status(source).detail).append("\n");
+                    .append("\n").append(status(file, source).detail).append("\n");
         }
         return text.append("点「登记资料」查看题名、出处和版本。文件一致只表示字节相同。").toString();
     }
@@ -84,13 +94,14 @@ public final class SourceDesk {
      */
     public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
-        var sources = read(index(notebook, paperId, edition, profile));
+        Path file = index(notebook, paperId, edition, profile);
+        var sources = read(file);
         if (sources.isEmpty()) return "";
         StringBuilder text = new StringBuilder("第 ").append(edition).append(" 版的前作资料登记共 ")
                 .append(sources.size()).append(" 条。只有登记页码与文件比对状态，未提供原文，不能据此认定引用成立。");
         int shown = 0;
         for (Source source : sources.values()) {
-            Status current = status(source);
+            Status current = status(file, source);
             String pages = current == Status.SAME
                     ? "登记时 PDF 第 " + source.pages + " 页，共 " + source.count + " 页 · " : "";
             String row = "\n第 " + (shown + 1) + " 条 · " + pages + current.summary;
@@ -232,10 +243,10 @@ public final class SourceDesk {
         checkCancelled();
         SourcePages.Search search;
         try {
-            byte[] bytes = verifiedBytes(selected);
+            byte[] bytes = verifiedBytes(file, selected);
             if (bytes == null) return new Lookup(Availability.STALE);
             search = SourcePages.inspect(bytes, pages, quote);
-            if (!selected.identity.equals(identity(local(selected.path)))) return new Lookup(Availability.STALE);
+            if (!selected.identity.equals(identity(selected.file(file)))) return new Lookup(Availability.STALE);
         } catch (AccessDeniedException | SecurityException denied) {
             checkCancelled();
             return new Lookup(Availability.UNAUTHORIZED);
@@ -262,6 +273,138 @@ public final class SourceDesk {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("已取消资料定位。");
     }
 
+    private record PublicSlot(Path file, Object profileKey, String scope, String title, Map<String, Source> items) {
+        String id() { return "P" + scope.substring(0, 15); }
+        Path cache() { return file.resolveSibling("public-" + scope + ".pdf"); }
+    }
+
+    private static String publicScope(String paperId, String key) {
+        return hash((paperId + "\n" + key).getBytes(UTF_8));
+    }
+
+    private static Optional<String> registeredIdentity(String origin) {
+        // Preserve the editor's DOI spellings as well as locally recognized arXiv aliases.
+        String normalized = originKey(origin);
+        return PublicPreprint.identity(normalized == null ? origin : normalized);
+    }
+
+    private static Path removal(Path file, String scope) {
+        return file.resolveSibling("removed-" + scope);
+    }
+
+    private static Path knownEmpty(Path file) {
+        return file.resolveSibling(file.getFileName() + ".cleared");
+    }
+
+    /** Read-only preflight before a separately authorized public fetch. Never opens a registered PDF. */
+    public static synchronized boolean canRegisterPublic(Notebook notebook, String paperId, int edition, Path profile,
+                                                         String origin) throws IOException {
+        return publicSlot(notebook, paperId, edition, profile, origin, null) != null;
+    }
+
+    // Never infer permission from a missing carry. Previously restricted, stale or ambiguous pointers
+    // can all be absent on the next edition. Check only this paper's exact scoped indices.
+    private static PublicSlot publicSlot(Notebook notebook, String paperId, int edition, Path profile,
+                                         String origin, String digest) throws IOException {
+        checkCancelled();
+        String key = originKey(origin);
+        if (key == null || !PublicPreprint.supports(origin) || profile == null || edition < 1
+                || !profile.isAbsolute() || !profile.equals(profile.normalize())
+                || profile.startsWith(notebook.collection()) || notebook.collection().startsWith(profile.resolve("sources"))
+                || notebook.kind(paperId) != Notebook.Kind.NOTES
+                || notebook.store().open(paperId).versions().size() != edition) return null;
+        Object owner = RecoveryFiles.fileKey(profile);
+        Path file = latest(notebook, paperId, edition, profile);
+        String identity = PublicPreprint.identity(origin).orElseThrow(IOException::new);
+        String scope = publicScope(paperId, identity);
+        var rows = referenceRows(notebook, paperId, edition);
+        String title = rows.get(key);
+        if (title == null || title.isBlank() || rows.keySet().stream().anyMatch(other -> !other.equals(key)
+                && PublicPreprint.identity(other).filter(identity::equals).isPresent())
+                || !notebook.store().readVersion(paperId, edition).equals(notebook.store().readDraft(paperId))) return null;
+        var slot = new PublicSlot(file, owner, scope, title, read(file));
+        if (!Files.notExists(removal(file, scope), NOFOLLOW_LINKS) || !Files.notExists(slot.cache(), NOFOLLOW_LINKS)
+                || slot.items.keySet().stream().anyMatch(slot.id()::equalsIgnoreCase)) return null;
+        if (Files.notExists(file.getParent(), NOFOLLOW_LINKS)) return slot;
+        for (int number = edition; number >= 1; number--) {
+            checkCancelled();
+            Path archive = number == edition ? file : index(notebook, paperId, number, profile);
+            if (Files.notExists(archive, NOFOLLOW_LINKS)) continue;
+            var sources = number == edition ? slot.items : read(archive);
+            // An empty legacy index has lost the origin of the last confirmed removal. A known
+            // removal blocks only that work, so other public references can still be attached.
+            if (sources.isEmpty()) {
+                if (Files.notExists(knownEmpty(archive), NOFOLLOW_LINKS)) return null;
+                RecoveryFiles.read(knownEmpty(archive), 0);
+            }
+            for (var source : sources.values()) {
+                if (registeredIdentity(source.origin).filter(identity::equals).isPresent()
+                        || source.sha256.equals(digest)) return null;
+            }
+        }
+        return slot;
+    }
+
+    /**
+     * Attach an already fetched public edition to one unambiguous reference. A prior registration,
+     * removal or local conflict is never permission to replace a file or extend a page range.
+     */
+    public static synchronized boolean registerPublic(Notebook notebook, String paperId, int edition, Path profile,
+                                                       String origin, String version, byte[] pdf) throws IOException {
+        checkCancelled();
+        if (pdf == null || pdf.length == 0 || pdf.length > PDF_LIMIT || version == null
+                || version.isBlank() || origin == null || !PublicPreprint.supports(origin)) return false;
+        PublicPreprint verified;
+        try {
+            verified = PublicPreprint.verify(origin, pdf);
+        } catch (InterruptedIOException cancelled) {
+            throw cancelled;
+        } catch (IOException | IllegalArgumentException invalid) {
+            checkCancelled();
+            return false;
+        }
+        if (!version.equals(verified.version())) return false;
+        byte[] bytes = verified.pdf();
+        String digest = hash(bytes);
+        var slot = publicSlot(notebook, paperId, edition, profile, origin, digest);
+        if (slot == null) return false;
+        return locked(slot.file, () -> {
+            if (!slot.profileKey.equals(RecoveryFiles.fileKey(profile)) || !slot.items.equals(read(slot.file))
+                    || !Files.notExists(removal(slot.file, slot.scope), NOFOLLOW_LINKS)) return false;
+            Path cache = slot.cache();
+            Object created = null;
+            try {
+                checkCancelled();
+                try (var channel = FileChannel.open(cache, CREATE_NEW, WRITE, NOFOLLOW_LINKS)) {
+                    created = RecoveryFiles.fileKey(cache);
+                    var buffer = ByteBuffer.wrap(bytes);
+                    while (buffer.hasRemaining()) channel.write(buffer);
+                    channel.force(true);
+                } catch (FileAlreadyExistsException conflict) {
+                    return false;
+                }
+                String stamp = identity(cache);
+                int count = verified.pages();
+                var source = new Source(slot.title, origin, version, "公开原文", count == 1 ? "1" : "1-" + count,
+                        cache.getFileName().toString(), count, digest, stamp);
+                if (!validPages(source) || !slot.file.equals(latest(notebook, paperId, edition, profile))
+                        || !notebook.store().readVersion(paperId, edition).equals(notebook.store().readDraft(paperId))
+                        || notebook.kind(paperId) != Notebook.Kind.NOTES
+                        || !slot.profileKey.equals(RecoveryFiles.fileKey(profile))
+                        || !created.equals(RecoveryFiles.fileKey(cache))
+                        || !RecoveryFiles.matches(cache, bytes) || !stamp.equals(identity(cache))) return false;
+                var changed = new TreeMap<>(slot.items);
+                changed.put(slot.id(), source);
+                checkCancelled();
+                publish(slot.file, slot.items, changed, false);
+                created = null;
+                return true;
+            } finally {
+                if (created != null && created.equals(RecoveryFiles.fileKey(cache))) Files.delete(cache);
+            }
+        });
+    }
+
     private static String originKey(String value) {
         if (value == null || value.length() > 180 || value.contains("?") || value.contains("#")
                 || value.contains("@") || value.contains("\\")) return null;
@@ -286,7 +429,7 @@ public final class SourceDesk {
                 # 编号如 S1。来源填公开标识或出处。页码按 PDF 页序，如 5 或 5-8。
                 # PDF 填本机绝对路径。更新时只填编号和改动字段，按提示填确认码。
                 # 来源、版本或 PDF 内容变动后，请按原件重新填写页码。页码相同也要填写。
-                # 移除时只填操作和编号，再按提示确认。不会删除 PDF。
+                # 移除时只填操作和编号，再按提示确认。不会删除 PDF。本篇后续版本也不会自动重新获取已移除的公开原件。
                 # 操作改为「查找」，只填关键词，可查本版题名、出处、版本和用途。
                 # 操作改为「定位」，填编号和关键词，只查已登记页的文字层，不保存查询。
                 操作=登记
@@ -333,7 +476,7 @@ public final class SourceDesk {
         String id = fields.get("编号");
         var items = read(file);
         if (fields.get("操作").equals("查找") || fields.get("操作").equals("定位")) {
-            return lookup(items, fields);
+            return lookup(file, items, fields);
         }
         if (fields.get("操作").equals("沿用")) {
             return reuse(notebook, paperId, edition, profile, file, items, fields);
@@ -341,7 +484,7 @@ public final class SourceDesk {
         Source old = items.get(id);
         boolean remove = "移除".equals(fields.get("操作"));
         if (remove && old == null) return "当前版本没有这个编号，未移除资料。";
-        Source next = remove ? null : inspect(fields, old);
+        Source next = remove ? null : inspect(file, fields, old);
         if (!remove && old != null && !fields.containsKey("页码") && (!old.sha256.equals(next.sha256)
                 || !old.origin.equals(next.origin) || !old.version.equals(next.version))) {
             return "来源、版本或 PDF 内容已变。请按原件重新填写页码（共 " + next.count + " 页）。原登记仍保留。";
@@ -373,7 +516,10 @@ public final class SourceDesk {
         if (remove) changed.remove(id);
         else changed.put(id, next);
         if (!file.equals(latest(notebook, paperId, edition, profile))) throw new IOException("稿件已变化，请重新打开。");
-        write(file, items, changed);
+        // Keep the player's choice even when removing the last pointer or rebinding its ID.
+        var removed = old != null && (remove || !old.origin.equals(next.origin))
+                ? registeredIdentity(old.origin) : Optional.<String>empty();
+        write(file, items, changed, null, removed.map(key -> removal(file, publicScope(paperId, key))));
         return remove ? "已移除 " + id + " 的登记。没有删除或读取 PDF。"
                 : "已登记 " + id + " · " + reason + "\n第 " + next.pages + " 页，共 " + next.count
                 + " 页\nSHA-256 " + next.sha256 + "\n原件留在本机。" + related(items, id, next);
@@ -416,7 +562,7 @@ public final class SourceDesk {
             Source first = group.values().iterator().next();
             if (!group.values().stream().allMatch(first::sameDocument)) continue;
             try {
-                if (verifiedBytes(first) != null) carried.putAll(group);
+                if (verifiedBytes(previous, first) != null) carried.putAll(group);
             } catch (IOException | InvalidPathException | SecurityException unavailable) {
                 checkCancelled();
             }
@@ -455,7 +601,7 @@ public final class SourceDesk {
             return "本版同一来源已经登记了不同的文件或版本，请先核对资料档案。";
         }
         try {
-            if (verifiedBytes(source) == null) return "上版原件或内容已变，请核对本版原件和页码后重新登记。";
+            if (verifiedBytes(previous, source) == null) return "上版原件或内容已变，请核对本版原件和页码后重新登记。";
         } catch (IOException | SecurityException unavailable) {
             checkCancelled();
             return "上版原件无法核对，请检查读取权限并在本版重新登记。";
@@ -523,7 +669,7 @@ public final class SourceDesk {
                 + (conflictingDoi.isEmpty() ? "" : "\n本版 " + conflictingDoi + " 的 DOI 相同，登记摘要不同。请核对前作版本和页码。");
     }
 
-    private static String lookup(Map<String, Source> items, Map<String, String> fields) {
+    private static String lookup(Path file, Map<String, Source> items, Map<String, String> fields) {
         String term = SourcePages.fold(fields.getOrDefault("关键词", ""));
         if (term.isEmpty() || !List.of("操作", "编号", "关键词").containsAll(fields.keySet()))
             return "未开始查找。请填写关键词，登记和移除字段留空。";
@@ -531,7 +677,7 @@ public final class SourceDesk {
         if (id != null && !items.containsKey(id)) return "本版没有该编号，请先核对资料档案。";
         if (fields.get("操作").equals("定位")) {
             if (id == null) return "请指定一份已登记资料的编号和关键词。";
-            return locate(id, items.get(id), term);
+            return locate(file, id, items.get(id), term);
         }
         StringBuilder rows = new StringBuilder();
         int matches = 0;
@@ -543,16 +689,16 @@ public final class SourceDesk {
                     .noneMatch(value -> SourcePages.fold(value).contains(term))) continue;
             if (++matches <= 16) {
                 rows.append('\n').append(entry.getKey()).append(" · 第 ").append(source.pages)
-                        .append(" 页 · ").append(status(source).detail);
+                        .append(" 页 · ").append(status(file, source).detail);
             }
         }
         return "本版登记资料匹配 " + matches + " 条。" + (matches > 16 ? "仅列前 16 条，请缩小范围。" : "")
                 + rows + "\n在「登记资料」按编号查看版本，选「定位」查原文页码。";
     }
 
-    private static String locate(String id, Source source, String term) {
+    private static String locate(Path file, String id, Source source, String term) {
         try {
-            byte[] bytes = verifiedBytes(source);
+            byte[] bytes = verifiedBytes(file, source);
             if (bytes == null) return "文件内容或记录已变。请重新核对并登记后定位。";
             var pages = PAGES.matcher(source.pages);
             if (!pages.matches()) throw new IOException();
@@ -566,8 +712,8 @@ public final class SourceDesk {
         }
     }
 
-    private static byte[] verifiedBytes(Source source) throws IOException {
-        Path path = local(source.path);
+    private static byte[] verifiedBytes(Path registry, Source source) throws IOException {
+        Path path = source.file(registry);
         if (!source.identity.equals(identity(path))) return null;
         byte[] bytes = RecoveryFiles.read(path, PDF_LIMIT);
         return source.identity.equals(identity(path)) && source.sha256.equals(hash(bytes)) ? bytes : null;
@@ -601,7 +747,7 @@ public final class SourceDesk {
         return fields;
     }
 
-    private static Source inspect(Map<String, String> fields, Source old) throws IOException {
+    private static Source inspect(Path registry, Map<String, String> fields, Source old) throws IOException {
         String title = fields.getOrDefault("题名", old == null ? "" : old.title);
         String origin = fields.getOrDefault("来源", old == null ? "" : old.origin);
         String version = fields.getOrDefault("版本", old == null ? "" : old.version);
@@ -617,12 +763,14 @@ public final class SourceDesk {
         if (!PAGES.matcher(pages).matches()) throw new IOException("页码请用正整数或连续范围，如 5-8。");
         Source selected;
         try {
-            Path pdf = local(path);
+            boolean useRegistered = old != null && !fields.containsKey("PDF");
+            Path pdf = useRegistered ? old.file(registry) : local(path);
             String stamp = identity(pdf);
             byte[] content = RecoveryFiles.read(pdf, PDF_LIMIT);
             PaperPdf.validate(content);
             try (var document = Loader.loadPDF(content)) {
-                selected = new Source(title, origin, version, purpose, pages, pdf.toString(), document.getNumberOfPages(),
+                selected = new Source(title, origin, version, purpose, pages, useRegistered ? old.path : pdf.toString(),
+                        document.getNumberOfPages(),
                         hash(content), stamp);
             }
             if (!stamp.equals(identity(pdf))) throw new IOException();
@@ -656,9 +804,9 @@ public final class SourceDesk {
         }
     }
 
-    private static Status status(Source source) {
+    private static Status status(Path registry, Source source) {
         try {
-            Path pdf = local(source.path);
+            Path pdf = source.file(registry);
             String before = identity(pdf);
             byte[] bytes = RecoveryFiles.read(pdf, PDF_LIMIT);
             if (!before.equals(identity(pdf))) return Status.UNSTABLE;
@@ -722,11 +870,7 @@ public final class SourceDesk {
             if (!Files.isDirectory(dir, NOFOLLOW_LINKS) || !dir.equals(dir.toRealPath())) throw new IOException();
             if (Files.notExists(file, NOFOLLOW_LINKS)) return Map.of();
             if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || !file.equals(file.toRealPath())) throw new IOException();
-            byte[] bytes;
-            try (var in = Files.newInputStream(file, NOFOLLOW_LINKS)) {
-                bytes = in.readNBytes(LIMIT + 1);
-            }
-            if (bytes.length > LIMIT) throw new IOException();
+            byte[] bytes = RecoveryFiles.read(file, LIMIT);
             Archive saved = JSON.readValue(bytes, Archive.class);
             if (!saved.scope.equals(file.getFileName().toString())
                     || !saved.checksum.equals(hash(JSON.writeValueAsBytes(saved.items)))) throw new IOException();
@@ -752,35 +896,70 @@ public final class SourceDesk {
 
     private static boolean write(Path file, Map<String, Source> prior, Map<String, Source> items,
                                  CreationCheck createOnly) throws IOException {
+        return write(file, prior, items, createOnly, Optional.empty());
+    }
+
+    private static boolean write(Path file, Map<String, Source> prior, Map<String, Source> items,
+                                 CreationCheck createOnly, Optional<Path> removed) throws IOException {
+        return locked(file, () -> {
+            if (createOnly != null) {
+                if (!Files.notExists(file, NOFOLLOW_LINKS) || !createOnly.current()) return false;
+                checkCancelled();
+            }
+            if (removed.isPresent()) {
+                if (!read(file).equals(prior)) throw new IOException();
+                // Persist the denial before dropping the old pointer. It contains no PDF or path.
+                mark(removed.get());
+                if (items.isEmpty()) mark(knownEmpty(file));
+            }
+            publish(file, prior, items, createOnly != null);
+            return true;
+        });
+    }
+
+    private static void mark(Path file) throws IOException {
+        try {
+            Files.createFile(file);
+        } catch (FileAlreadyExistsException exists) {
+            RecoveryFiles.read(file, 0);
+        }
+    }
+
+    private static boolean locked(Path file, CreationCheck action) throws IOException {
         Path dir = file.getParent();
         try {
-            String checksum = hash(JSON.writeValueAsBytes(items));
-            byte[] bytes = JSON.writeValueAsBytes(new Archive(file.getFileName().toString(), checksum, items));
-            if (bytes.length > LIMIT) throw new IOException();
-            if (!dir.getParent().toRealPath().equals(dir.getParent())) throw new IOException();
-            Files.createDirectories(dir);
-            if (!Files.isDirectory(dir, NOFOLLOW_LINKS) || !dir.toRealPath().equals(dir)) throw new IOException();
+            Object profile = RecoveryFiles.fileKey(dir.getParent());
+            if (Files.notExists(dir, NOFOLLOW_LINKS)) Files.createDirectory(dir);
+            Object folder = RecoveryFiles.fileKey(dir);
             try (var channel = FileChannel.open(dir.resolve("index.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
                  var lock = channel.tryLock()) {
-                if (lock == null) throw new IOException();
-                if (createOnly != null) {
-                    if (!Files.notExists(file, NOFOLLOW_LINKS) || !createOnly.current()) return false;
-                    checkCancelled();
-                } else if (!read(file).equals(prior)) throw new IOException();
-                Path temp = Files.createTempFile(dir, "source-", ".tmp");
-                try {
-                    Files.write(temp, bytes, WRITE, NOFOLLOW_LINKS);
-                    if (createOnly != null) Files.move(temp, file);
-                    else Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING);
-                    return true;
-                } finally {
-                    Files.deleteIfExists(temp);
-                }
+                if (lock == null || !profile.equals(RecoveryFiles.fileKey(dir.getParent()))
+                        || !folder.equals(RecoveryFiles.fileKey(dir))) throw new IOException();
+                RecoveryFiles.fileKey(dir.resolve("index.lock"));
+                return action.current();
             }
         } catch (InterruptedIOException cancelled) {
             throw cancelled;
         } catch (IOException | RuntimeException conflict) {
             throw new IOException("未保存资料，请重新打开并核对本机档案和目录权限。");
+        }
+    }
+
+    private static void publish(Path file, Map<String, Source> prior, Map<String, Source> items,
+                                boolean createOnly) throws IOException {
+        String checksum = hash(JSON.writeValueAsBytes(items));
+        byte[] bytes = JSON.writeValueAsBytes(new Archive(file.getFileName().toString(), checksum, items));
+        if (bytes.length > LIMIT) throw new IOException();
+        Path temp = Files.createTempFile(file.getParent(), "source-", ".tmp");
+        try {
+            Files.write(temp, bytes, WRITE, NOFOLLOW_LINKS);
+            if (createOnly || prior.isEmpty() && Files.notExists(file, NOFOLLOW_LINKS)) Files.move(temp, file);
+            else {
+                if (!read(file).equals(prior)) throw new IOException();
+                Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
         }
     }
 }

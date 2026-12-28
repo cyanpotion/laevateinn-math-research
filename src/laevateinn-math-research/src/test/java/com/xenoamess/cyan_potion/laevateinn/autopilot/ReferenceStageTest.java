@@ -14,6 +14,8 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Freeze;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
+import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprintTest;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
@@ -32,6 +34,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -813,6 +816,107 @@ class ReferenceStageTest {
         assertEquals(blind.toString(), audit.comparison().at("/blind/session").textValue());
         assertEquals(page, audit.seal().at("/sourcePages/C1").textValue());
         assertEquals(page, audit.comparison().at("/sourcePages/C1").textValue());
+    }
+
+    private static final String ARXIV = "https://arxiv.org/abs/2401.12345v2";
+
+    @Test void delegatedInitialAuditObtainsPublicOriginalWithoutWaivingEitherReview() throws Exception {
+        AuditJourneyTest.copyRules(root, 6);
+        var c = ready(true, BODY.replace(ORIGIN, ARXIV), 2);
+        var calls = new ArrayList<String>();
+        var script = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public Optional<ResearchPilot.Preprints> preprints() {
+                return Optional.of((origin, active) -> {
+                    assertEquals(ARXIV, origin);
+                    assertTrue(active.getAsBoolean());
+                    calls.add("download");
+                    return Optional.of(PublicPreprint.verify(origin,
+                            PublicPreprintTest.stamped("2401.12345v2", QUOTE + ". CacheOnly.")));
+                });
+            }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                String input = message.input();
+                assertFalse(input.contains("CacheOnly"));
+                assertFalse(input.contains("public-") && input.contains(".pdf"));
+                if (step == 6 && !search) {
+                    assertTrue(independent);
+                    calls.add("opinion");
+                    return ReferenceVerdictTest.pass(input);
+                }
+                var pending = c.notebook().run(c.id()).orElseThrow().pending();
+                String role = step + "." + pending.number() + (independent ? ".blind" : ".main");
+                calls.add(role);
+                String summary;
+                ObjectNode data;
+                switch (role) {
+                    case "6.1.main", "6.2.blind" -> {
+                        summary = independent ? BLIND : INITIAL;
+                        data = table();
+                        ((ObjectNode) data.at("/rows/0")).put("origin", ARXIV)
+                                .put("corrections", "https://arxiv.org/abs/2501.12345");
+                    }
+                    case "6.2.main" -> {
+                        summary = FINISHED;
+                        data = compare();
+                    }
+                    case "7.1.main" -> {
+                        var binding = java.util.regex.Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(input);
+                        assertTrue(binding.find());
+                        summary = "本轮经验整理已完成。";
+                        data = JSON.createObjectNode().put("binding", binding.group(1)).put("anchor", QUOTE)
+                                .put("judgment", "起初以为所有树都含至少一条边。")
+                                .put("discovery", "单顶点树没有边，必须区分顶点数量。")
+                                .put("scope", "适用于允许单顶点的有限树。").put("nextCheck", "先核对单顶点的边界情形。");
+                    }
+                    default -> throw new AssertionError(role);
+                }
+                var reply = JSON.createObjectNode().put("status", INITIAL.equals(summary) ? "INCOMPLETE" : "COMPLETE")
+                        .put("summary", summary).put("quote", summary);
+                reply.putArray("gaps");
+                reply.set("data", data);
+                return reply.toString();
+            }
+        };
+        ResearchRun done;
+        try (var pilot = new ResearchPilot(c.notebook(), root, c.profile(), 1,
+                Map.of(6, stage, 7, new LessonsStage()), ignored -> {})) {
+            done = pilot.start(c.run(), 70, c.revision(), script).toCompletableFuture().get(180, TimeUnit.SECONDS);
+        }
+        assertEquals(List.of("6.1.main", "download", "6.2.blind", "6.2.main", "opinion", "7.1.main"),
+                calls, done.gaps()::toString);
+        assertEquals(ResearchRun.Status.SHELVED, done.status());
+        var reopened = new Notebook(root, c.profile());
+        var page = SourceDesk.matchQuote(reopened, c.id(), 1, c.profile(), ARXIV, QUOTE, 1).orElseThrow();
+        var event = done.history().stream().filter(e -> e.step() == 6 && e.action() == ResearchRun.Action.PASS)
+                .findFirst().orElseThrow();
+        var audit = ReferenceStage.verifiedPublication(reopened, c.id(), event);
+        assertEquals(page, audit.seal().at("/sourcePages/C1").textValue());
+        assertEquals(page, audit.comparison().at("/sourcePages/C1").textValue());
+    }
+
+    @Test void failedLookupDoesNotRetryAndAPausedAuditCannotAdoptAnArrivingOriginal() throws Exception {
+        var ready = ready(true, BODY.replace(ORIGIN, ARXIV));
+        var c = pending(ready.notebook(), ready.profile(), ready.run());
+        var fetched = new ArrayList<String>();
+        var events = new ArrayList<String>();
+        ReferenceStageSources.obtain(c, (origin, active) -> {
+            fetched.add(origin);
+            throw new IOException("PrivateFailureDetail");
+        }, () -> true, events::add);
+        assertEquals(List.of(ARXIV), fetched);
+        assertTrue(events.stream().noneMatch(s -> s.contains("PrivateFailureDetail") || s.contains(ARXIV)));
+        assertEquals(SourceDesk.Availability.MISSING, SourceDesk.probe(c.notebook(), c.id(), 1, c.profile(), ARXIV));
+        ReferenceStageSources.obtain(c, (origin, active) -> {
+            fetched.add(origin);
+            c.notebook().saveRun(c.id(), c.run().pause());
+            assertFalse(active.getAsBoolean());
+            return Optional.of(PublicPreprint.verify(origin, PublicPreprintTest.stamped("2401.12345v2", QUOTE)));
+        }, () -> true, events::add);
+        assertEquals(List.of(ARXIV, ARXIV), fetched);
+        assertTrue(c.heldReplyOnly());
+        assertEquals(SourceDesk.Availability.MISSING, SourceDesk.probe(c.notebook(), c.id(), 1, c.profile(), ARXIV));
     }
 
     @Test void missingRegistrationStopsAutomaticRequestsEvenIfAuditOmitsItsRows() throws Exception {
