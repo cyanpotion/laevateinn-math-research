@@ -161,7 +161,7 @@ class SinglePaperSteeringJourneyTest {
             var original = read(first, owner);
             String developer = original.at("/input/0/content/0/text").textValue();
             String user = original.at("/input/1/content/0/text").textValue();
-            checkRequest(home, original, developer, user);
+            checkPaperRequest(home, original, developer, user);
             assertTrue(developer.contains("SYNTHETIC_PROOF_POLICY"));
             assertTrue(user.contains(DRAFT) && user.contains(QUESTION) && user.contains(INITIAL));
             assertFalse(original.toString().contains(NOTE));
@@ -187,7 +187,7 @@ class SinglePaperSteeringJourneyTest {
             JsonNode previous;
             try (var next = requests.poll(15, TimeUnit.SECONDS)) {
                 var wire = read(next, owner);
-                checkRequest(home, wire, developer, user, NOTE);
+                checkPaperRequest(home, wire, developer, user, NOTE);
                 assertEquals(original.path("prompt_cache_key"), wire.path("prompt_cache_key"));
                 assertFalse(wire.toString().contains("OLD_PREVIEW"));
                 previous = wire.path("input");

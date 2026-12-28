@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -136,6 +137,15 @@ public class CodexRoundProbeTest {
 
     private static void checkSelectedRequest(Path root, JsonNode request, String model, String effort,
                                              boolean webSearch, String... inputs) {
+        checkSelectedRequest(root, request, model, effort, webSearch, false, inputs);
+    }
+
+    public static void checkPaperRequest(Path root, JsonNode request, String... inputs) {
+        checkSelectedRequest(root, request, "gpt-5.4", "high", false, true, inputs);
+    }
+
+    private static void checkSelectedRequest(Path root, JsonNode request, String model, String effort,
+                                             boolean webSearch, boolean workspace, String... inputs) {
         assertEquals(model, request.path("model").textValue());
         assertEquals(effort, request.at("/reasoning/effort").textValue());
         assertTrue(request.path("stream").booleanValue());
@@ -151,7 +161,17 @@ public class CodexRoundProbeTest {
         assertFalse(request.toString().contains(root.getFileName().toString()));
         assertFalse(request.toString().contains("unused-loopback-probe"));
         int searchTools = 0;
+        int workspaces = 0;
         for (var tool : request.path("tools")) {
+            if ("research_tools".equals(tool.path("name").textValue())) {
+                assertEquals("namespace", tool.path("type").textValue());
+                var names = tool.path("tools").valueStream().map(t -> t.path("name").textValue()).toList();
+                var expected = Set.of("read_file", "list_files", "search_files", "apply_patch", "write_file", "run_shell");
+                assertEquals(expected.size(), names.size());
+                assertEquals(expected, Set.copyOf(names));
+                workspaces++;
+                continue;
+            }
             if ("web_search".equals(tool.path("type").textValue())) {
                 assertTrue(tool.path("external_web_access").booleanValue());
                 searchTools++;
@@ -162,6 +182,7 @@ public class CodexRoundProbeTest {
             assertEquals(1, tool.path("tools").size());
             assertEquals("request_user_input", tool.at("/tools/0/name").textValue());
         }
+        assertEquals(workspace ? 1 : 0, workspaces);
         assertEquals(webSearch ? 1 : 0, searchTools);
     }
 
