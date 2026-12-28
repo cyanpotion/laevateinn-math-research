@@ -252,6 +252,51 @@ class ProofBatchStoreTest {
         assertArrayEquals(bytes, Files.readAllBytes(file));
     }
 
+    @Test void declarationRepairChangesOnlyTheSelectedRowAndInvalidatesBothKindsOfOldEditor() throws IOException {
+        prepareRepair(2);
+        var archive = snapshot(c.notebook().collection());
+        var before = load(c, RULES, ROWS);
+        var edited = edit(2, 0, "statement", "(k : Nat) : k = k");
+        ((ObjectNode) edited.get(0)).put("proof", "exact Eq.refl k");
+        assertThrows(IOException.class, () -> repair(c, RULES, ROWS, before, edited));
+        repairDeclaration(c, RULES, ROWS, before, 1, edited);
+        var after = load(c, RULES, ROWS);
+        assertEquals(before.key(), after.key());
+        assertEquals(before.draft(), after.draft());
+        assertEquals(edited, after.prefix());
+        assertEquals(prefix(2), before.prefix());
+        assertEquals(before.prefix().get(1), after.prefix().get(1));
+        var other = edit(2, 1, "proof", "rfl");
+        assertThrows(IOException.class, () -> repair(c, RULES, ROWS, before, other));
+        assertThrows(IOException.class, () -> repairDeclaration(c, RULES, ROWS, before, 2, other));
+        assertThrows(IOException.class, () -> save(c, RULES, ROWS, before.prefix()));
+        assertEquals(after, load(c, RULES, ROWS));
+        assertEquals(archive, snapshot(c.notebook().collection()));
+    }
+
+    @Test void declarationRepairRejectsCrossRowEditsInvalidScopeAndUnsafeSyntaxWithoutWriting() throws IOException {
+        prepareRepair(2);
+        var before = load(c, RULES, ROWS);
+        var file = file(RULES);
+        var bytes = Files.readAllBytes(file);
+        var changed = edit(2, 0, "statement", "(m : Nat) : m = m");
+        var both = changed.deepCopy();
+        ((ObjectNode) both.get(1)).put("proof", "rfl");
+        for (int number : List.of(-1, 0, 2, 3))
+            assertThrows(IOException.class, () -> repairDeclaration(c, RULES, ROWS, before, number, changed));
+        for (var invalid : List.of(prefix(0), prefix(1), prefix(3), both,
+                edit(2, 1, "statement", ": True"), edit(2, 1, "proof", "rfl"),
+                edit(2, 0, "target", "Other.claim"), edit(2, 0, "statement", ": Private.secret"),
+                edit(2, 0, "proof", "exact Example.second n"), edit(2, 0, "extra", "Private"))) {
+            var problem = assertThrows(IOException.class,
+                    () -> repairDeclaration(c, RULES, ROWS, before, 1, invalid));
+            assertFalse(problem.getMessage().contains("Private"));
+            assertArrayEquals(bytes, Files.readAllBytes(file));
+        }
+        assertThrows(IOException.class, () -> repairDeclaration(c, "other", ROWS, before, 1, changed));
+        assertArrayEquals(bytes, Files.readAllBytes(file));
+    }
+
     @Test void repairCannotRestoreAnOldPrefixOrReplaceMissingOrDamagedRecords() throws IOException {
         prepareRepair(1);
         var before = load(c, RULES, ROWS);

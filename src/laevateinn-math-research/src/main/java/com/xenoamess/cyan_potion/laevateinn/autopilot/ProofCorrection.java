@@ -12,8 +12,9 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 
-/** One optimistic edit of a proof in a local, unapproved prefix. Never an approval or an inference input. */
+/** One optimistic edit in a local, unapproved prefix. Never an approval or an inference input. */
 public final class ProofCorrection {
+    private static final String BY = " := by";
     private final Stage.Context context;
     private final String policy;
     private final List<ClaimDesk.Row> rows;
@@ -64,16 +65,24 @@ public final class ProofCorrection {
 
     public int size() { return snapshot.prefix().size(); }
 
-    private String header(int number) throws IOException {
+    private String heading(int number, boolean declaration) throws IOException {
         if (number < 1 || number > size()) throw new InvalidEdit("请选择已暂存的序号。");
         var item = snapshot.prefix().get(number - 1);
         return "-- 第 " + number + " 项 · 正文第 " + rows.get(number - 1).lines().getFirst()
-                + " 行 · 只修改 by 下一行起的证明\n"
-                + "theorem " + item.get("target").textValue() + " " + item.get("statement").textValue() + " := by\n";
+                + " 行 · " + (declaration ? "仅修改命题和证明，保留声明名和 := by。" : "只修改 by 下一行起的证明")
+                + "\ntheorem " + item.get("target").textValue() + " ";
+    }
+
+    private String header(int number, boolean declaration) throws IOException {
+        return heading(number, declaration) + snapshot.prefix().get(number - 1).get("statement").textValue() + BY + "\n";
     }
 
     public String template(int number) throws IOException {
-        return header(number) + snapshot.prefix().get(number - 1).get("proof").textValue();
+        return header(number, false) + snapshot.prefix().get(number - 1).get("proof").textValue();
+    }
+
+    public String declarationTemplate(int number) throws IOException {
+        return header(number, true) + snapshot.prefix().get(number - 1).get("proof").textValue();
     }
 
     // Rebuild exactly the prefix the player selected. A declaration may depend on any earlier one.
@@ -109,12 +118,31 @@ public final class ProofCorrection {
     }
 
     public void save(int number, String form) throws IOException {
-        String header = header(number);
+        String header = header(number, false);
         if (form == null || !form.startsWith(header)) throw new InvalidEdit("请保留前两行，只修改证明。");
-        String proof = form.substring(header.length());
+        replace(number, null, form.substring(header.length()));
+    }
+
+    /** Separate opt-in for an ill-typed statement. Only the named row can change. */
+    public void saveDeclaration(int number, String form) throws IOException {
+        String start = heading(number, true);
+        if (form == null || !form.startsWith(start)) throw new InvalidEdit("请保留首行、theorem 和声明名。");
+        int newline = form.indexOf('\n', start.length());
+        int end = newline - BY.length();
+        if (end <= start.length() || !form.startsWith(BY, end))
+            throw new InvalidEdit("请在第二行填写单行命题，保留行尾的 := by。");
+        String statement = form.substring(start.length(), end);
+        if (statement.isBlank() || statement.length() > 4096)
+            throw new InvalidEdit("请填写命题，长度不超过 4096。");
+        replace(number, statement, form.substring(newline + 1));
+    }
+
+    private void replace(int number, String statement, String proof) throws IOException {
         if (proof.isBlank() || proof.length() > 8192) throw new InvalidEdit("请填写证明，长度不超过 8192。");
         var replacement = snapshot.prefix().deepCopy();
-        ((ObjectNode) replacement.get(number - 1)).put("proof", proof);
+        var item = (ObjectNode) replacement.get(number - 1);
+        item.put("proof", proof);
+        if (statement != null) item.put("statement", statement);
         try {
             ProofDraft.assemble(snapshot.draft().subList(0, size()).stream().map(ClaimDesk.Row::target).toList(),
                     replacement);
@@ -126,7 +154,8 @@ public final class ProofCorrection {
         context.ensureCurrent();
         if (!policy.equals(policy(context)) || !rows.equals(ClaimDesk.pendingCandidates(context.notebook(),
                 context.id(), context.edition(), context.profile()))) throw new IOException("清单或规范已变化。");
-        ProofBatchStore.repair(context, policy, rows, snapshot, replacement);
+        if (statement == null) ProofBatchStore.repair(context, policy, rows, snapshot, replacement);
+        else ProofBatchStore.repairDeclaration(context, policy, rows, snapshot, number, replacement);
     }
 
     @Override public String toString() { return "ProofCorrection"; }

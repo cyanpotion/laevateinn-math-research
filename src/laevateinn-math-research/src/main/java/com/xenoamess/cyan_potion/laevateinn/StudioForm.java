@@ -20,6 +20,7 @@ final class StudioForm implements ResearchSession.Prompt {
     private StudioChatInput dragging;
     private Consumer<String> submit;
     private Consumer<PdfFilePicker.Reply> pdfPicker;
+    private DeclarationChoice declaration;
     private int pendingPick, articleLine;
     private String heading, instructions, original, hint;
     private List<String> notes;
@@ -66,6 +67,16 @@ final class StudioForm implements ResearchSession.Prompt {
         if (jumping != active) nextScope();
         jumping = active;
         hint = "";
+    }
+
+    /** Shared only by retries of one local declaration-number prompt. */
+    static final class DeclarationChoice {
+        private boolean enabled;
+        boolean enabled() { return enabled; }
+    }
+
+    void declarationChoice(DeclarationChoice choice) {
+        if (showing() && !oversized && pdfPicker == null && articleLine == 0) declaration = choice;
     }
 
     /** Only the local PDF import form opts in, independently of its caption. */
@@ -117,6 +128,7 @@ final class StudioForm implements ResearchSession.Prompt {
         submit = null;
         articleLine = 0;
         pdfPicker = null;
+        declaration = null;
         pendingPick = 0;
         dragging = null;
         body.replace("");
@@ -250,6 +262,7 @@ final class StudioForm implements ResearchSession.Prompt {
                 dragging.clickInComposer(x, y);
             }
             case "form_choose_pdf" -> choosePdf();
+            case "form_declaration" -> { if (declaration != null) declaration.enabled = !declaration.enabled; }
             case "form_article_error" -> { if (articleLine > 0) articleError(submit, articleLine); }
             case "form_jump" -> startJump();
             case "form_go" -> jump();
@@ -305,14 +318,15 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     private void header(StudioCanvas c, int top) {
-        int inset = pdfPicker == null && articleLine == 0 ? 0 : 146;
+        int inset = pdfPicker == null && articleLine == 0 && declaration == null ? 0 : 146;
         c.title(heading, LEFT, top + 54, inset > 0 && pages() > 1 ? 24 : 32, INK);
         if (articleLine > 0) {
             c.button("form_article_error", "定位错误", 710, top + 21, 134, 40, false, true);
         } else if (pdfPicker != null) {
             if (pendingPick == 0) c.button("form_choose_pdf", "选择文件", 710, top + 21, 134, 40, false, true);
             else c.disabledButton("选择中…", 710, top + 21, 134, 40);
-        }
+        } else if (declaration != null)
+            checkbox(c, "form_declaration", "修改声明", 710, top + 21, 134, declaration.enabled);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, top + 69, LEFT + WIDTH, top + 69);
         if (pages() > 1) {
@@ -369,11 +383,15 @@ final class StudioForm implements ResearchSession.Prompt {
             else c.disabledButton("重做", 430, y, 90, 38);
             c.button("form_jump", "跳行 Ctrl+G", 532, y, 140, 38, false, true);
         }
-        c.area("form_skip", 684, y, 160, 38, true);
-        c.g.setColor(skip ? GOLD : MUTED);
-        c.g.drawRoundRect(692, y + 10, 17, 17, 4, 4);
-        if (skip) c.g.fillRoundRect(695, y + 13, 12, 12, 3, 3);
-        c.text("行号跳过首行", 719, y + 26, 18, skip ? GOLD : MUTED);
+        checkbox(c, "form_skip", "行号跳过首行", 684, y, 160, skip);
+    }
+
+    private static void checkbox(StudioCanvas c, String id, String label, int x, int y, int width, boolean checked) {
+        c.area(id, x, y, width, 38, true);
+        c.g.setColor(checked ? GOLD : MUTED);
+        c.g.drawRoundRect(x + 8, y + 10, 17, 17, 4, 4);
+        if (checked) c.g.fillRoundRect(x + 11, y + 13, 12, 12, 3, 3);
+        c.text(label, x + 35, y + 26, 18, checked ? GOLD : MUTED);
     }
 
     private void footer(StudioCanvas c, int y) {

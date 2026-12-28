@@ -103,6 +103,18 @@ final class ProofBatchStore {
     /** A local edit may replace proofs only in the exact partial batch the player inspected. */
     static void repair(Stage.Context c, String rules, List<ClaimDesk.Row> rows, Snapshot expected,
                        ArrayNode replacement) throws IOException {
+        replace(c, rules, rows, expected, replacement, 0);
+    }
+
+    /** A declaration edit is restricted to one explicitly selected, one-based row. */
+    static void repairDeclaration(Stage.Context c, String rules, List<ClaimDesk.Row> rows, Snapshot expected,
+                                  int number, ArrayNode replacement) throws IOException {
+        if (number < 1) throw new IOException(CHANGED);
+        replace(c, rules, rows, expected, replacement, number);
+    }
+
+    private static void replace(Stage.Context c, String rules, List<ClaimDesk.Row> rows, Snapshot expected,
+                                ArrayNode replacement, int declaration) throws IOException {
         if (c.run().step() != 4 || c.run().pending() != null || c.edition() < 1
                 || expected == null || expected.prefix() == null || replacement == null) throw new IOException(CHANGED);
         var binding = bind(c, rules, rows);
@@ -110,12 +122,15 @@ final class ProofBatchStore {
             throw new IOException(CHANGED);
         var before = expected.prefix().deepCopy();
         var checked = binding.validate(replacement.deepCopy());
-        if (before.isEmpty() || before.size() != checked.size()) throw new IOException(CHANGED);
+        if (before.isEmpty() || before.size() != checked.size() || declaration > before.size())
+            throw new IOException(CHANGED);
         for (int i = 0; i < checked.size(); i++) {
             var saved = before.get(i);
             var edited = checked.get(i);
-            if (!saved.path("target").equals(edited.path("target"))
-                    || !saved.path("statement").equals(edited.path("statement"))) throw new IOException(CHANGED);
+            if (!saved.path("target").equals(edited.path("target"))) throw new IOException(CHANGED);
+            if (declaration == 0) {
+                if (!saved.path("statement").equals(edited.path("statement"))) throw new IOException(CHANGED);
+            } else if (i + 1 != declaration && !saved.equals(edited)) throw new IOException(CHANGED);
         }
         byte[] bytes = encode(binding, checked);
         // Notebook checks can acquire paper locks. Never nest them inside the profile update.

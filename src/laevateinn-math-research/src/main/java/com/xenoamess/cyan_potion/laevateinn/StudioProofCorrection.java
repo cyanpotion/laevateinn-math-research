@@ -19,6 +19,7 @@ final class StudioProofCorrection {
     private final Paper paper;
     private final int edition;
     private final boolean trial;
+    private final StudioForm.DeclarationChoice declaration = new StudioForm.DeclarationChoice();
 
     private StudioProofCorrection(ResearchSession room, boolean trial) {
         this.room = room;
@@ -64,10 +65,11 @@ final class StudioProofCorrection {
     }
 
     private void choose(ProofCorrection draft, String initial, String warning) {
-        if (!selected() || !available(room)) return;
+        if (!selected() || !available(room) || room.form.showing()) return;
         String range = "（1 至 " + draft.size() + "）";
         String title = trial ? "试编暂存  ·  " + warning + "从首项开始，试编前几项" + range + "？确认后仅预览。"
-                : "校对暂存  ·  " + warning + "请输入声明序号" + range + "，确认后查看证明。";
+                : "校对暂存  ·  " + warning + "请输入声明序号" + range + "。默认只校对证明。"
+                        + "需要修改命题时，请勾选「修改声明」。";
         room.edit(title, initial, input -> {
             int number;
             try {
@@ -81,6 +83,7 @@ final class StudioProofCorrection {
             }
             load(draft, number);
         });
+        if (!trial) room.form.declarationChoice(declaration);
     }
 
     private void load(ProofCorrection draft, int number) {
@@ -96,7 +99,7 @@ final class StudioProofCorrection {
                         return () -> notice("无法完整显示试编预览，未运行。请减少项数后重试。");
                     return () -> confirmTrial(draft, number, preview);
                 }
-                String text = draft.template(number);
+                String text = declaration.enabled() ? draft.declarationTemplate(number) : draft.template(number);
                 return () -> edit(draft, number, text, "");
             } catch (IOException | RuntimeException failure) {
                 return () -> notice(trial ? RETRY : REOPEN);
@@ -141,14 +144,23 @@ final class StudioProofCorrection {
             copyOnly(text);
             return;
         }
-        room.edit("校对第 " + number + " 项  ·  " + warning
-                + "从第三行起修改证明。确认后仅在本机暂存，不验证、不外发。", text, input -> {
+        boolean modify = declaration.enabled();
+        String title = modify ? "修正第 " + number + " 项声明  ·  " + warning
+                + "可修改第二行的命题和第三行起的证明。请保留声明名和 := by。\n"
+                + "请复查命题与原文结论是否等价，核对后续证明的依赖。仅本机暂存，不核定、不外发。"
+                : "校对第 " + number + " 项  ·  " + warning
+                        + "从第三行起修改证明。确认后仅在本机暂存，不验证、不外发。";
+        room.edit(title, text, input -> {
             if (!selected() || !available(room)) {
                 copyOnly(input);
                 return;
             }
             room.saveCorrection(() -> {
                 try {
+                    if (modify) {
+                        draft.saveDeclaration(number, input);
+                        return () -> notice("第 " + number + " 项声明已暂存，未核定、未外发。请复查等价性和后续依赖。");
+                    }
                     draft.save(number, input);
                     return () -> notice("第 " + number + " 项暂存证明已保存在本机，尚未验证，未外发。");
                 } catch (ProofCorrection.InvalidEdit invalid) {

@@ -62,6 +62,11 @@ final class StudioProofCorrectionTest {
         click(room, "form_confirm");
     }
 
+    private static boolean offersDeclarationEdit(ResearchSession room) {
+        return room.state().path("controls").valueStream()
+                .anyMatch(c -> "form_declaration".equals(c.path("id").asText()));
+    }
+
     private void assistants(ResearchSession room) {
         room.nativeEditor();
         room.editor = (title, text, confirm) -> {
@@ -153,6 +158,75 @@ final class StudioProofCorrectionTest {
             assertEquals(valid, saved.template(2));
             assertEquals(before, room.notebook.run(id));
             assertTrue(ClaimDesk.reviewed(room.notebook, id, 1, profile).isEmpty());
+        }
+    }
+
+    @Test void optingInFixesAnIllTypedStatementAndPreservesTheFollowingProof() throws Exception {
+        Path profile = home.resolve("profile");
+        String id = seed(profile);
+        var initial = batch(profile, id);
+        String wrong = "(w : Nat) : List.length (List.reverse w) = List.length w";
+        initial.saveDeclaration(1, initial.declarationTemplate(1).replace("(n : Nat) : n = n", wrong));
+        try (var room = new ResearchSession(home, profile, false)) {
+            assistants(room);
+            var before = room.notebook.run(id);
+            var old = ProofCorrection.open(room.notebook, id, 1, home, profile);
+            click(room, BUTTON);
+            assertTrue(forms.remove().title().contains("默认只校对证明"));
+            byte[] masked = room.screenshot();
+            click(room, "form_declaration");
+            submit(room, "3");
+            assertTrue(forms.remove().title().contains("序号无效"));
+            submit(room, "1");
+            var form = forms.remove();
+            assertEquals(old.declarationTemplate(1), form.text());
+            assertTrue(form.title().contains("等价") && form.title().contains("依赖") && form.title().contains("不核定"));
+            assertFalse(offersDeclarationEdit(room));
+            assertArrayEquals(masked, room.screenshot());
+            assertFalse(room.state().toString().contains("List.reverse"));
+
+            String renamed = form.text().replace("Example.first", "Example.other");
+            submit(room, renamed);
+            var retry = forms.remove();
+            assertEquals(renamed, retry.text());
+            assertTrue(retry.title().contains("声明名"));
+            String fixed = form.text().replace("w : Nat", "w : List Bool").replace("rfl", "rw [List.length_reverse]");
+            submit(room, fixed);
+            assertFalse(room.formOpen());
+            assertTrue(room.message.contains("未核定") && room.message.contains("未外发"), room.message);
+            assertFalse(room.hasHelper());
+            var saved = ProofCorrection.open(room.notebook, id, 1, home, profile);
+            assertEquals(fixed, saved.declarationTemplate(1));
+            assertEquals(old.template(2), saved.template(2));
+            assertFalse(saved.trialPreview(2).contains(wrong));
+            assertEquals(before, room.notebook.run(id));
+            assertTrue(ClaimDesk.reviewed(room.notebook, id, 1, profile).isEmpty());
+        }
+    }
+
+    @Test void aCancelledChoiceCannotFollowThePlayerIntoAnotherForm() throws Exception {
+        Path profile = home.resolve("profile");
+        String id = seed(profile);
+        var original = batch(profile, id);
+        try (var room = new ResearchSession(home, profile, false)) {
+            assistants(room);
+            click(room, BUTTON);
+            forms.remove();
+            click(room, "form_declaration");
+            click(room, "form_cancel");
+            click(room, StudioProofCorrection.TRIAL);
+            forms.remove();
+            assertFalse(offersDeclarationEdit(room));
+            click(room, "form_cancel");
+            for (int toggles : List.of(0, 2)) {
+                click(room, BUTTON);
+                forms.remove();
+                for (int i = 0; i < toggles; i++) click(room, "form_declaration");
+                click(room, "form_confirm");
+                assertEquals(original.template(2), forms.remove().text());
+                assertFalse(offersDeclarationEdit(room));
+                click(room, "form_cancel");
+            }
         }
     }
 

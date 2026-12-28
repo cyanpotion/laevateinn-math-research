@@ -7,7 +7,10 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -20,6 +23,8 @@ final class ProofCorrectionTest {
     private static final Path GAME = Path.of(".");
     private static final String BAD = "rw [h, List.count_append]\nsimp";
     private static final String FIX = "simp [h]";
+    private static final String WRONG_TYPE = "(w : Nat) : List.length (List.reverse w) = List.length w";
+    private static final String FIXED_TYPE = WRONG_TYPE.replace("w : Nat", "w : List Bool");
     @TempDir Path profile;
     private Notebook book;
     private Stage.Context c;
@@ -78,6 +83,90 @@ final class ProofCorrectionTest {
         assertFalse(prompt.contains(FIX) || prompt.contains("Path.noMark") || prompt.contains("Option.none"));
     }
 
+    @Test void correctsAnIllTypedHeaderOnlyInDeclarationModeAndKeepsTheRestOfTheBatch() throws Exception {
+        var initial = open();
+        var second = initial.template(2);
+        // Vocabulary validation admits a Nat where reverse requires a list. Editing tactics cannot fix the type.
+        initial.saveDeclaration(1, initial.declarationTemplate(1).replace(": (1 : Nat) = 1", WRONG_TYPE));
+        var edit = open();
+        assertTrue(edit.trialPreview(2).contains(WRONG_TYPE));
+        assertThrows(ProofCorrection.InvalidEdit.class, () -> edit.save(1, edit.template(1).replace(WRONG_TYPE, FIXED_TYPE)));
+        var form = edit.declarationTemplate(1).replace(WRONG_TYPE, FIXED_TYPE).replace("rfl", "rw [List.length_reverse]");
+        edit.saveDeclaration(1, form);
+        assertThrows(IOException.class, () -> edit.trialPreview(2));
+        var current = open();
+        assertEquals(2, current.size());
+        assertEquals(form, current.declarationTemplate(1));
+        assertEquals(second, current.template(2));
+        var source = current.trialPreview(2);
+        assertTrue(source.contains("theorem Path.first " + FIXED_TYPE + " := by\n  rw [List.length_reverse]"));
+        assertFalse(source.contains(WRONG_TYPE));
+        assertEquals(c.run(), reopen().run(c.id()).orElseThrow());
+        assertTrue(ClaimDesk.reviewed(book, c.id(), 1, profile).isEmpty());
+        assertTrue(book.store().readEvidence(c.id(), "research/proofs/candidates/v1.json").isEmpty());
+        assertTrue(book.store().readEvidence(c.id(), "lean/Solution.lean").isEmpty());
+        var prompt = new ProofStage().context(c);
+        assertTrue(prompt.contains("start=3"));
+        assertFalse(prompt.contains(FIXED_TYPE) || prompt.contains("List.length_reverse") || prompt.contains("Path.first"));
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void leanAcceptsTheSameProofOnlyAfterCorrectingTheParameterType() throws Exception {
+        String key = "laevateinn.proof.nativeRoot";
+        String prior = System.setProperty(key, System.getProperty("laevateinn.test.nativeLean"));
+        try {
+            var initial = open();
+            String wrong = initial.declarationTemplate(1).replace(": (1 : Nat) = 1", WRONG_TYPE)
+                    .replace("rfl", "rw [List.length_reverse]");
+            initial.saveDeclaration(1, wrong);
+            var edit = open();
+            String result = edit.trial(1);
+            assertTrue(result.contains("第 1 项") && result.contains("命题行"), result);
+            edit.saveDeclaration(1, wrong.replace(WRONG_TYPE, FIXED_TYPE));
+            assertTrue(open().trial(1).contains("试编通过"));
+            assertEquals(c.run(), reopen().run(c.id()).orElseThrow());
+            assertTrue(ClaimDesk.reviewed(book, c.id(), 1, profile).isEmpty());
+        } finally {
+            if (prior == null) System.clearProperty(key);
+            else System.setProperty(key, prior);
+        }
+    }
+
+    @Test void declarationModeLocksTheLocationTargetAndByDelimiterAndRejectsMalformedInput() throws Exception {
+        var edit = open();
+        assertThrows(ProofCorrection.InvalidEdit.class, () -> edit.declarationTemplate(0));
+        assertThrows(ProofCorrection.InvalidEdit.class, () -> edit.saveDeclaration(3, ""));
+        assertThrows(ProofCorrection.InvalidEdit.class, () -> edit.saveDeclaration(1, null));
+        var form = edit.declarationTemplate(1);
+        assertThrows(ProofCorrection.InvalidEdit.class, () -> edit.save(1, form));
+        for (var invalid : List.of(edit.template(1), edit.declarationTemplate(2),
+                form.replace("正文第 1 行", "正文第 2 行"), form.replace("theorem ", "lemma "),
+                form.replace("Path.first", "Path.firstMore"), form.replace(" := by\n", " :=\n"),
+                form.replace(" := by\n", " := by rfl\n"), form.replace(": (1 : Nat) = 1", ""),
+                form.replace(": (1 : Nat) = 1", ": secret"), form.replace(" = 1", "\n = 1"),
+                form.replace(" = 1", " ".repeat(4096) + "= 1"), form.replace("rfl", " "),
+                form.replace("rfl", "secret".repeat(1400)), form.replace("rfl", "exact secret"),
+                form + "\ntheorem Path.more : True := by\n  trivial")) {
+            var problem = assertThrows(ProofCorrection.InvalidEdit.class, () -> edit.saveDeclaration(1, invalid));
+            assertFalse(problem.getMessage().contains("secret"));
+        }
+        assertEquals(form, open().declarationTemplate(1));
+        assertEquals(edit.template(2), open().template(2));
+    }
+
+    @Test void staleDeclarationEditCannotUndoAProofEditOnAnotherRow() throws Exception {
+        var edit = open();
+        var other = open();
+        other.save(2, other.template(2).replace(BAD, FIX));
+        assertThrows(IOException.class, () -> edit.saveDeclaration(1,
+                edit.declarationTemplate(1).replace(": (1 : Nat) = 1", "(n : Nat) : n = n")));
+        var current = open();
+        assertEquals(edit.template(1), current.template(1));
+        assertEquals(other.template(2).replace(BAD, FIX), current.template(2));
+    }
+
     @Test void refusesChangedHeadersOrUnsafeProofWithoutEchoingTheText() throws Exception {
         var edit = open();
         assertThrows(ProofCorrection.InvalidEdit.class, () -> edit.template(0));
@@ -99,6 +188,7 @@ final class ProofCorrectionTest {
             book.saveRun(c.id(), run);
             assertThrows(ProofCorrection.Unavailable.class, this::open);
             assertThrows(IOException.class, () -> edit.save(2, change));
+            assertThrows(IOException.class, () -> edit.saveDeclaration(2, edit.declarationTemplate(2).replace(BAD, FIX)));
         }
     }
 
@@ -107,5 +197,6 @@ final class ProofCorrectionTest {
         book.saveDraft(c.id(), "Paths", "Changed text.");
         assertThrows(IOException.class, this::open);
         assertThrows(IOException.class, () -> edit.save(2, edit.template(2).replace(BAD, FIX)));
+        assertThrows(IOException.class, () -> edit.saveDeclaration(2, edit.declarationTemplate(2).replace(BAD, FIX)));
     }
 }
