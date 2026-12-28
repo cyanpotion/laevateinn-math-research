@@ -178,11 +178,22 @@ final class StudioChat {
     }
 
     void type(ResearchSession s, String committed) {
-        if (history || sources.open() || sync(s)) return;
+        if (!editingDraft()) return;
+        input.type(committed);
+        localEdit(s);
+    }
+
+    private boolean editingDraft() {
+        return !history && !sources.open() && thread == dialogue.current();
+    }
+
+    private void localEdit(ResearchSession s) {
         cancelDrag();
         transcript.deselect();
-        input.type(committed);
         edited();
+        // A catalog refresh may cancel the reply and restore its question into an empty draft.
+        // Keep the local edit first, while it still belongs to the same conversation.
+        sync(s);
     }
 
     private void edited() {
@@ -193,13 +204,19 @@ final class StudioChat {
 
     void key(ResearchSession s, int key, int mods) {
         if (key == GLFW_KEY_ESCAPE) { escape(s); return; }
+        int modifiers = mods & (GLFW_MOD_CONTROL | GLFW_MOD_SHIFT | GLFW_MOD_ALT | GLFW_MOD_SUPER);
+        boolean copyReply = key == GLFW_KEY_C && modifiers == GLFW_MOD_CONTROL && transcript.hasSelection();
+        boolean scrollReply = key == GLFW_KEY_PAGE_UP || key == GLFW_KEY_PAGE_DOWN;
+        if (editingDraft() && !copyReply && !scrollReply && input.key(key, mods)) {
+            localEdit(s);
+            return;
+        }
         if (sync(s)) return;
         if (sources.open()) {
             if (key == GLFW_KEY_UP || key == GLFW_KEY_PAGE_UP) sources.scroll(1);
             if (key == GLFW_KEY_DOWN || key == GLFW_KEY_PAGE_DOWN) sources.scroll(-1);
             return;
         }
-        int modifiers = mods & (GLFW_MOD_CONTROL | GLFW_MOD_SHIFT | GLFW_MOD_ALT | GLFW_MOD_SUPER);
         if (history) {
             if (modifiers != 0) return;
             if (historyKeys.move(dialogue, key)) confirm = false;
@@ -210,15 +227,12 @@ final class StudioChat {
             return;
         }
         cancelDrag();
-        if (key == GLFW_KEY_C && modifiers == GLFW_MOD_CONTROL && transcript.hasSelection()) {
+        if (copyReply) {
             copy(transcript.selectedText(), "已复制所选回复。");
             return;
         }
-        if (key == GLFW_KEY_PAGE_UP || key == GLFW_KEY_PAGE_DOWN) {
+        if (scrollReply) {
             scroll(key == GLFW_KEY_PAGE_UP ? 5 : -5);
-        } else if (input.key(key, mods)) {
-            transcript.deselect();
-            edited();
         } else if ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)
                 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER | GLFW_MOD_SHIFT)) == 0) send(s);
     }

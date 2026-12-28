@@ -9,6 +9,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
@@ -23,6 +25,7 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER;
+import static org.lwjgl.glfw.GLFW.GLFW_MOD_SHIFT;
 
 /** Exercise the rendered desktop controls without a native window, using synthetic logins and loopback SSE. */
 @Timeout(45)
@@ -32,16 +35,25 @@ final class StudioChatPreferencesTest {
     private record Request(String authorization, JsonNode body) {}
     private final List<Request> calls = new CopyOnWriteArrayList<>();
     private volatile CompletableFuture<Void> finish = CompletableFuture.completedFuture(null);
+    private volatile UUID limited;
     private HttpServer server;
     private ResearchSession room;
     private UUID owner, other;
 
     @BeforeEach void open(@TempDir Path home) throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Thread::startVirtualThread);
         server.createContext("/v1/", exchange -> {
             try (exchange) {
                 String reply;
                 if (exchange.getRequestURI().getPath().endsWith("/models")) {
+                    if (("Bearer synthetic-" + limited).equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                        exchange.sendResponseHeaders(429, 0);
+                        exchange.getResponseBody().write("""
+                                {"error":{"code":"subscription_sharing_usage_limit_exceeded"}}
+                                """.getBytes(UTF_8));
+                        return;
+                    }
                     exchange.sendResponseHeaders(200, 0);
                     reply = """
                             {"models":[{"slug":"gpt-6-astra","display_name":"Astra","visibility":"list",
@@ -185,6 +197,52 @@ final class StudioChatPreferencesTest {
         await(() -> !room.chat.busy());
         send("用新模型继续");
         check(2, owner, ALTERNATE, "正等待答复", "答复1", "用新模型继续");
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"输入法提交整句", "\n"})
+    void catalogPauseBetweenFramesKeepsLocalEditsAfterChangingEditions(String edit) throws Exception {
+        var store = room.notebook.store();
+        store.create("paper-a", "测试稿");
+        store.saveDraft("paper-a", "初稿", null);
+        store.saveDraft("paper-a", "修订稿", null);
+        send("原问题");
+        int thread = room.chatInputScope();
+        finish = new CompletableFuture<>();
+        room.chatText("中断的问题");
+        click("chat_send");
+        try {
+            await(() -> !room.chat.partial.isEmpty() || !room.chat.busy());
+            assertEquals("预览", room.chat.partial.toString());
+            choose(1, 1);
+            click("chat_close");
+            click("library");
+            click("book_0");
+            assertEquals(2, room.state().required("edition").asInt());
+            click("older");
+            click("chat");
+            assertEquals(1, room.state().required("edition").asInt());
+            room.chatText("新草稿");
+            limited = owner;
+            room.accounts.refresh.tick(room, System.nanoTime() + 2 * StudioAccountRefresh.PERIOD);
+            // The worker has paused the login, but no frame has yet reconciled the pending reply.
+            while (!room.advisor.usageLimited()) Thread.sleep(5);
+            if ("\n".equals(edit)) room.chatKey(GLFW_KEY_ENTER, GLFW_MOD_SHIFT);
+            else room.chatText(edit);
+            assertEquals("新草稿" + edit, room.chat.input.text());
+            assertFalse(room.chat.busy());
+        } finally {
+            finish.complete(null);
+        }
+        awaitAccount(other);
+        await(() -> room.progress.isEmpty());
+        assertEquals(thread, room.chatInputScope());
+        assertEquals(ALTERNATE, room.chat.dialogue.choice());
+        assertEquals(1, room.chat.dialogue.turns().size());
+        assertEquals("新草稿" + edit, room.chat.dialogue.draft());
+        click("chat_send");
+        click("approval_cancel");
+        assertEquals("新草稿" + edit, room.chat.input.text());
+        check(2, owner, DEFAULT, "原问题", "答复1", "中断的问题");
     }
 
     private void switchAccount() throws InterruptedException {
