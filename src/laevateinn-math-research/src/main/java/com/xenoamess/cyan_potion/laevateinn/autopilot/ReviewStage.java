@@ -65,9 +65,12 @@ public final class ReviewStage implements Stage {
 
     private static final String SOURCE_INVALID = "修订稿未通过排版格式检查，本轮审稿表未保存。请核对题名、篇幅、公式分组及未支持的命令。";
     private static final String REVISION_FAILED = "审稿表已保存，修订稿未能编译或归档，原稿未变。本轮已暂停，不会自动重发。";
+    private static final String PREFLIGHT_REJECTION = "仅可编译本程序生成且通过预检的独立英文稿，请移除外部路径和自定义命令。";
     private static final String PREFLIGHT_FAILED = "修订稿未通过本机排版预检，请核对公式定界符、命令和外部路径。";
     private static final String TYPESETTING_FAILED = "本机排版未通过，请检查公式、宏包、字体及临时目录权限。";
     private static final String PAGE_LIMIT = "修订稿 PDF 超过单卷页数上限，请精简稿件。";
+    private static final String LINE_DEFECT = " 行排版未通过，请核对该行的文字、公式定界符和命令后重新交稿。";
+    private static final Pattern EDITOR_LINE = Pattern.compile("修订稿第 [1-9][0-9]{0,6}" + Pattern.quote(LINE_DEFECT));
     private static final String FILE_FAILED = "本机文件操作失败，请核对本篇存档、可用空间和读写权限。";
     private static final String DRAFT_AVAILABLE = "本机已保留待修稿。打开本篇正式稿编辑器，选择「载入待修稿」核对后再编译。";
     private static final String DRAFT_LOST = "本机未能保留待修稿，请在审稿桌查看已保存的意见。";
@@ -88,13 +91,31 @@ public final class ReviewStage implements Stage {
             case PaperPdf.PageLimitExceeded ignored -> PAGE_LIMIT;
             case FileSystemException ignored -> FILE_FAILED;
             case IOException io -> switch (io.getMessage()) {
-                case "仅可编译本程序生成且通过预检的独立英文稿，请移除外部路径和自定义命令。" -> PREFLIGHT_FAILED;
+                case PREFLIGHT_REJECTION -> PREFLIGHT_FAILED;
                 case TYPESETTING_FAILED -> TYPESETTING_FAILED;
                 case null, default -> null;
             };
             default -> null;
         };
         return detail == null ? List.of(REVISION_FAILED, recovery) : List.of(REVISION_FAILED, detail, recovery);
+    }
+
+    /** Retry only defects attributable to the proposal. An unclassified TeX or I/O failure still needs attention. */
+    static String referenceCorrection(Exception failure) {
+        return switch (failure) {
+            case ArticleSource.LineError line -> "修订稿第 " + line.editorLine() + LINE_DEFECT;
+            case PaperPdf.PageLimitExceeded ignored -> PAGE_LIMIT;
+            case IOException io when PREFLIGHT_REJECTION.equals(io.getMessage()) -> PREFLIGHT_FAILED;
+            default -> null;
+        };
+    }
+
+    static boolean referenceCorrectionNotice(String gap) {
+        return PAGE_LIMIT.equals(gap) || PREFLIGHT_FAILED.equals(gap) || EDITOR_LINE.matcher(gap).matches();
+    }
+
+    private static Evidence sheetGap(Context c, String gap) {
+        return c.run().step() == 6 ? Evidence.missing(c, gap) : Evidence.awaiting(c, gap);
     }
 
     @Override public String material(Context c, boolean independent) throws IOException {
@@ -190,9 +211,12 @@ public final class ReviewStage implements Stage {
                 || run.pending().instructionCount() != run.instructions().size()) {
             return Evidence.missing(c, "请先冻结最新稿并预留本轮独立审稿。");
         }
-        if (!valid(main) || !valid(blind) || !blind.blindReadOnly() || main.blindReadOnly()
+        if (!identified(main) || !identified(blind) || !blind.blindReadOnly() || main.blindReadOnly()
                 || blind.submitted().isAfter(main.started()) || source(main).equals(source(blind))) {
             return Evidence.awaiting(c, "缺少先行交表的独立只读审稿或单独的协调者请求。");
+        }
+        if (!reviewConclusion(main) || !reviewConclusion(blind)) {
+            return sheetGap(c, "补齐本版审稿表和复核依据，未查清或有待修项时明确填 INCOMPLETE。");
         }
         if (step == 6 && (run.skipped().contains(5) || !boundToReviewRules(c, main, blind))) {
             return Evidence.awaiting(c, "请分别按本轮第 5 步规范重新派发独立审稿与协调修订。");
@@ -201,8 +225,11 @@ public final class ReviewStage implements Stage {
         var draft = c.notebook().draft(c.id(), c.edition());
         if (draft.isEmpty()) return Evidence.missing(c, "请先核对可编辑的英文稿件。");
         var basis = ReviewBasis.read(c).orElse(null);
-        if (basis != null && (!blind.searched() || !basis.receiptId().equals(blind.data().path("basis").textValue()))) {
-            return Evidence.awaiting(c, "独立评审未返回本版核对码或检索记录，请重新核查本版外部文献。");
+        if (basis != null && !blind.searched()) {
+            return Evidence.awaiting(c, "独立评审缺少检索记录，请重新核查本版外部文献。");
+        }
+        if (basis != null && !basis.receiptId().equals(blind.data().path("basis").textValue())) {
+            return sheetGap(c, "独立评审未返回本版核对码，请按最新稿及证据基准重填 basis。");
         }
         String reviewer = source(blind);
         String template = ReviewDesk.template(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
@@ -220,12 +247,14 @@ public final class ReviewStage implements Stage {
                     ReviewStageArchive.outstanding(c.notebook(), c.id(), c.profile()));
             OutboundMaterial.check(form, true);
             check(c);
-            if (step == 6) require(boundToReviewRules(c, main, blind));
+            if (step == 6 && !boundToReviewRules(c, main, blind)) {
+                return Evidence.awaiting(c, "审稿期间规范有变，请重新派审本版。");
+            }
             round = ReviewStageArchive.save(c.notebook(), c.id(), c.edition(), c.home(), c.profile(), reviewer, form);
         } catch (ReferenceStageInventory.Missing incomplete) {
-            return Evidence.awaiting(c, incomplete.getMessage());
+            return sheetGap(c, incomplete.getMessage());
         } catch (IllegalArgumentException invalid) {
-            return Evidence.awaiting(c, "请核对量表各项原分与依据、冻结稿原句、待修编号及修订稿格式。");
+            return sheetGap(c, "请核对量表各项原分与依据、冻结稿原句、待修编号及修订稿格式。");
         }
         check(c);
         if (step == 6 && !boundToReviewRules(c, main, blind)) {
@@ -240,6 +269,11 @@ public final class ReviewStage implements Stage {
                 if ((step == 6 && !boundToReviewRules(c, main, blind))
                         || !ReviewStageArchive.stillSaved(c.notebook(), c.id(), c.edition(), c.home(), c.profile(),
                                 reviewer, form)) throw failed;
+                if (step == 6) {
+                    String correction = referenceCorrection(failed);
+                    // The rejected replacement cannot contribute a review receipt to the new pair.
+                    if (correction != null) return Evidence.missing(c, correction);
+                }
                 boolean recovered;
                 try {
                     RevisionRecovery.save(c.notebook(), c.id(), c.edition(), c.profile(), replacement);
@@ -422,11 +456,14 @@ public final class ReviewStage implements Stage {
         return new Evidence(revised.revision(), List.of(), gaps, true);
     }
 
-    private static boolean valid(Answer answer) {
+    private static boolean identified(Answer answer) {
         return answer != null && answer.data() != null && answer.data().isObject()
                 && answer.requestId() != null && answer.requestId().matches("[a-zA-Z0-9_.-]{1,128}")
-                && answer.started() != null && answer.submitted() != null && !answer.submitted().isBefore(answer.started())
-                && (answer.meaning() == StepReport.Meaning.COMPLETE || answer.meaning() == StepReport.Meaning.INCOMPLETE);
+                && answer.started() != null && answer.submitted() != null && !answer.submitted().isBefore(answer.started());
+    }
+
+    private static boolean reviewConclusion(Answer answer) {
+        return answer.meaning() == StepReport.Meaning.COMPLETE || answer.meaning() == StepReport.Meaning.INCOMPLETE;
     }
 
     private static String source(Answer answer) {
@@ -458,7 +495,7 @@ public final class ReviewStage implements Stage {
 
     /** Do not spend a coordinator request on an independent sheet we already know cannot be recorded. */
     static void checkIndependent(Context c, Answer blind) throws IOException {
-        require(valid(blind) && blind.blindReadOnly());
+        require(identified(blind) && reviewConclusion(blind) && blind.blindReadOnly());
         if (c.run().step() == 6) require(rulesVersion(c, 5).equals(blind.data().path("reviewRules").textValue()));
         var basis = ReviewBasis.read(c).orElse(null);
         if (basis != null) require(blind.searched() && basis.receiptId().equals(blind.data().path("basis").textValue()));

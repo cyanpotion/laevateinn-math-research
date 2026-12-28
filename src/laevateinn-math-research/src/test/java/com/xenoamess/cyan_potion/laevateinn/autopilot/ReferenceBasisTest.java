@@ -17,6 +17,9 @@ class ReferenceBasisTest {
             "参考文献已完全无误，但仍有关键引用未核。", "此前未核的引文已核实，另有一项未核。",
             "书目已核实，但正文引文待修复。", "该条引用仍未修正。", "并非所有引用都已核实。", "引文并非完全无误。",
             "关键引用仍需修复。", "核查已完成，仍有未核的实质性引用。", "关键引用未核，书目已核实。",
+            "本版书目仍有误。", "关键引用还需更正。", "引用仍然需要核实。", "参考文献必须修正。",
+            "原文待复查。", "已修复书目错误，但另有引用错误。", "勘误未彻底修正。", "该条引文存在错误。",
+            "已经更正书目错误，实质性引文依然不正确。", "引用错误未全部修复。", "并非已修复引用错误。",
             "此前未核实的关键引用现已查阅。", "不能确认所有引用均已经核实。", "仍有引文未全部核验。",
             "声明与原文不符。", "待核项为 0 之后才能确认。", "The full text was not available.",
             "Not yet verified against the source.", "The original source is unavailable.", "Only the abstract was read.",
@@ -24,6 +27,7 @@ class ReferenceBasisTest {
             "The source does not support this claim.", "ＭＩＳＳＩＮＧ  citations in the introduction.",
             "Not all references have been verified.", "A key citation still needs correction.",
             "The citation is incorrect.", "The reference is not correct.",
+            "The reference still needs revision.", "The citation must be corrected.", "These citations need to be verified.",
             "The previously unchecked citation is now verified, but another reference needs verification."
     })
     void rejectsAnExplicitGapEvenBesideAResolution(String basis) {
@@ -40,10 +44,14 @@ class ReferenceBasisTest {
             "无未核的引用，也没有待修复的引文。", "此前未核实的关键引用现已核实。", "原稿待修复的引用已全部修复。",
             "之前未核的关键引用，本轮已逐项核对无误。", "未查到勘误，已核实本次引文。", "未发现引文仍需修复。",
             "未发现与原文不一致的引述。", "待核项为 0。", "没有缺少引用的主张。", "本文不仅查到摘要，还读过全文。",
+            "没有发现引用错误。", "未发现参考文献有误。", "本稿书目错误已经全部更正。", "已修复所有引文错误。",
+            "按原文逐项对照，引用错误为零。", "已完成核验，未发现关键引用需要修正。",
+            "待复查项已清零。", "没有待复查的引文。", "旧稿待复查项本轮已逐项复查无误。",
             "No retractions or errata were found.", "The original source has not been retracted.",
             "No evidence of missing citations.", "No pending verification.", "The abstract only mentions finite trees.",
             "No missing citations and no pending checks.", "No evidence of a correction was found.",
             "No citation needs correction.", "No references remain unverified.", "No evidence that any citation is incorrect.",
+            "No reference needs revision.", "No citation needs to be fixed.",
             "The previously unverified citation has now been checked.", "Previously unchecked citations are now verified."
     })
     void preservesConfirmedChecksAndAbsenceOfProblems(String basis) {

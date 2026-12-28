@@ -762,7 +762,9 @@ class ReferenceStageTest {
 
     @Test void repairHintsAllowOnlyLocalRowAndFieldDiagnostics() {
         var packet = JSON.createObjectNode().put("manifest", "current");
-        for (String gap : List.of("C1 核验依据不足。", "核验表缺少有效字段 claim。")) {
+        for (String gap : List.of("C1 核验依据不足。", "核验表缺少有效字段 claim。",
+                "修订稿第 12 行排版未通过，请核对该行的文字、公式定界符和命令后重新交稿。",
+                "修订稿 PDF 超过单卷页数上限，请精简稿件。")) {
             packet.put("gap", gap);
             var local = new StepReport("edition", INITIAL, Meaning.INCOMPLETE, INITIAL, List.of(gap), List.of(), 1);
             assertTrue(ReferenceStageIssues.followUp(packet, local).contains(gap));
@@ -1101,6 +1103,37 @@ class ReferenceStageTest {
         var retry = pending(c.notebook(), c.profile(), run);
         assertFalse(stage.needsIndependent(retry));
         assertTrue(stage.context(retry).contains("修订稿未采纳"));
+    }
+
+    @Test void rejectedTypesettingPreflightKeepsTheCorrectionAndNeverPublishesTheReplacement() throws Exception {
+        var ready = ready(false);
+        var c = pending(ready.notebook(), ready.profile(), ready.run());
+        var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
+                .put("body", BODY.replace(QUOTE, "See ../example/table.tex for a related calculation. " + QUOTE))
+                .put("reason", "已对照原文第一段，补充术语说明和推导。");
+        edit.putArray("issues").add("C1");
+        edit.putArray("omissions").add(2);
+        var failed = stage.apply(c, answer(edit, "preflight", 10, false), null);
+        assertFalse(failed.requiresPlayer(), failed.gaps()::toString);
+        assertTrue(failed.gaps().getFirst().contains("排版预检"));
+        assertEquals(c.revision(), c.currentRevision());
+        var run = finish(c, failed);
+        assertEquals(ResearchRun.Status.READY, run.status());
+        var saved = ReferenceStageArchive.committed(c.notebook(), c.id(), run.history().getLast());
+        assertFalse(saved.at("/coordinator/data").has("body"));
+        var retry = pending(c.notebook(), c.profile(), run);
+        assertTrue(stage.context(retry).contains(ReferenceOmissions.OPEN));
+        assertTrue(stage.context(retry).contains("I1-L2-OMISSION1"));
+        assertTrue(stage.context(retry).contains("I1-C1-EDIT"));
+        assertTrue(stage.context(retry).contains(failed.gaps().getFirst()));
+        assertFalse(stage.context(retry).contains("table.tex"));
+    }
+
+    @Test void unclassifiedBuildAndStorageErrorsStillRequireLocalAttention() throws Exception {
+        assertNull(ReviewStage.referenceCorrection(new IOException("本机排版未通过，请检查公式、宏包、字体及临时目录权限。")));
+        assertNull(ReviewStage.referenceCorrection(new java.nio.file.AccessDeniedException("private-directory")));
+        var invalid = assertThrows(ArticleSource.LineError.class, () -> ArticleSource.write("Trees", "Set $\\boxed{x}$."));
+        assertTrue(ReviewStage.referenceCorrection(invalid).contains("第 " + invalid.editorLine() + " 行"));
     }
 
     @Test void changesAreCompiledButDoNotReuseEarlierChecks() throws Exception {

@@ -10,24 +10,29 @@ final class ReferenceBasis {
     private static final Pattern FORMAT = Pattern.compile("[*_~\\p{Cf}]");
     private static final Pattern SPACES = Pattern.compile("\\h++");
     private static final Pattern HAN_SPACE = Pattern.compile("(?<=\\p{IsHan}) (?=\\p{IsHan})");
-    private static final String VERIFY = "(?:核实|核验|核对|核查|查明|查证|复核|验证)";
+    private static final String VERIFY = "(?:核实|核验|核对|核查|查明|查证|复核|复查|验证)";
     private static final String CHECK = "(?:" + VERIFY + "|查阅)";
     private static final String SOURCE = "(?:一手来源|一手文献|原始文献|原文|全文)";
     private static final String UNSUPPORTED = "(?:缺[少失](?:引用|引文)|(?:引用|引文)缺失|(?:证据|依据)不足"
             + "|与原文不(?:一致|符)|原文(?:不|未)支持|" + SOURCE + "缺失)";
     private static final String CITATION = "(?:关键|实质性)?(?:引用|引文|书目|参考文献)";
     private static final String ITEM = "(?:事项|项|问题|" + CITATION + ")";
-    private static final String UNCHECKED = "(?:待核(?:实|验|对|查)?|待复核|未" + CHECK + "|未核)";
-    private static final String REPAIR = "(?:待|未|仍需|尚需)(?:修复|修正|更正)";
-    private static final String GAP = "(?:漏引|错引|" + UNSUPPORTED + "|" + UNCHECKED + "|" + REPAIR + ")"
+    private static final String UNCHECKED = "(?:待核(?:实|验|对|查)?|待复[核查]|未" + CHECK + "|未核)";
+    private static final String FIX = "(?:修复|修正|更正|改正|补正|补引)";
+    private static final String REPAIR = "(?:待|未|仍需|尚需|还需)(?:完全|全部|彻底)?" + FIX;
+    private static final String CITATION_ERROR = CITATION + "(?:仍然?|尚|还|依然)?(?:有误|存在错误|错误|不正确|不准确"
+            + "|(?:需要?|必须|有待)(?:" + FIX + "|" + VERIFY + "))";
+    private static final String GAP = "(?:漏引|错引|" + CITATION_ERROR + "|" + UNSUPPORTED + "|" + UNCHECKED + "|" + REPAIR + ")"
             + "的?" + ITEM + "?";
     private static final String CITATION_EN = "(?:citations?|references?)";
-    private static final String ISSUE_EN = CITATION_EN + " (?:(?:still )?(?:needs?|requires?) (?:verification|correction)"
+    private static final String ISSUE_EN = CITATION_EN + " (?:(?:still )?(?:needs?|requires?) (?:verification|correction|revision)"
+            + "|(?:still )?(?:must|needs? to) be (?:corrected|verified|fixed)"
             + "|(?:is|are|remains?) (?:still )?(?:incorrect|not correct|unverified|unchecked|uncorrected))";
     // Remove only the resolved observation so that another finding in the same sentence still counts.
     private static final Pattern CLEARED = Pattern.compile(
             "(?:无|没有(?:发现)?|不存在|未发现|未见|未查到|已排除)(?:任何|一处)?(?:" + CITATION + ")?" + GAP
-            + "|" + GAP + "(?:已(?:全部)?(?:补齐|修复|解决|清零)| ?(?:为|:|=) ?[0零])(?=$|\\p{P})"
+            + "|" + GAP + "(?:已经?(?:全部)?(?:补齐|" + FIX + "|解决|清零)| ?(?:为|:|=) ?[0零])(?=$|\\p{P})"
+            + "|(?<!并非|不是|尚未)已经?(?:全部)?" + FIX + "(?:所有|全部)?" + CITATION + "错误"
             // A completed check closes a pending check, never a confirmed error.
             + "|" + UNCHECKED + "(?:的?" + ITEM + ")?(?:,?(?:现|本轮|目前|均))?已(?:全部|逐项)?"
             + VERIFY + "(?:无误|完成|通过)?(?=$|\\p{P})"
@@ -39,7 +44,7 @@ final class ReferenceBasis {
 
     private static final Pattern OPEN = Pattern.compile(
             "(?:未能?|没(?:有)?|无法|不能|仍需|尚需|有待|待)(?:完全|全部|逐项|直接|独立|完成)?" + CHECK
-            + "|待核|未核(?=$|\\p{P}|的|项|" + CITATION + ")|" + REPAIR
+            + "|待核|未核(?=$|\\p{P}|的|项|" + CITATION + ")|" + REPAIR + "|" + CITATION_ERROR
             + "|(?:并非|并不|不是|不能确认|无法确认)(?:所有|全部)?(?:" + CITATION + ")?"
             + "(?:均|都|完全|全部)?(?:无误|已经?" + CHECK + ")"
             + "|(?:核验|复核|核查|核对)(?:未完成|未通过|失败)"

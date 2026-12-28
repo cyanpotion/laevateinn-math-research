@@ -35,7 +35,7 @@ final class ReferenceStageIssues {
         String gap = packet.path("gap").asText("");
         if (!gap.isEmpty() && report.localGaps().contains(gap)) {
             if (ROW_GAP.matcher(gap).matches() || FIELD_GAP.matcher(gap).matches()
-                    || ReferenceOmissions.guidance(gap)) return prompt + gap;
+                    || ReferenceOmissions.guidance(gap) || ReviewStage.referenceCorrectionNotice(gap)) return prompt + gap;
             if ("revise".equals(packet.at("/coordinator/data/mode").asText())) {
                 return prompt + "修订稿未采纳，请核对待修编号、影响说明、完整英文正文、公式和书目格式。";
             }

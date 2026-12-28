@@ -703,6 +703,39 @@ class ReviewStageTest {
         assertEquals(6, c.run().step());
     }
 
+    @Test void supplementarySheetErrorsCanBeRepairedWithoutReusingAnInvalidReview() throws Exception {
+        var book = new Notebook(root, root);
+        String id = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable").id();
+        book.saveDraft(id, 0, TITLE, CITED);
+        var c = reserve(book, ResearchRun.start(id, 6));
+        String rules = RuleLoader.selected(HOME, root).scoringSnapshot(5, RuleLoader.Role.COORDINATOR).digest();
+        var blind = review(c, SENTENCE).put("reviewRules", rules);
+        var main = coordination(SECOND).put("reviewRules", rules);
+        var denied = answer(main, "blocked", false);
+        var blocked = new Answer(main, denied.requestId(), true, denied.started(), denied.submitted(), false,
+                StepReport.Meaning.BLOCKED);
+        var reader = answer(blind, "reader", true);
+        var incomplete = ReviewStage.recheck(c, blocked, reader);
+        assertFalse(incomplete.requiresPlayer());
+        assertTrue(incomplete.receipts().isEmpty());
+        assertEquals(ResearchRun.Status.READY, finish(c, incomplete).status());
+        c = next(c, incomplete);
+        main.put("excerpt", "An unrelated excerpt.");
+        var invalid = ReviewStage.recheck(c, answer(main, "format", false), answer(blind, "reader2", true));
+        assertFalse(invalid.requiresPlayer());
+        assertTrue(invalid.receipts().isEmpty());
+        c = next(c, invalid);
+        main.put("excerpt", SECOND).put("clear", false).putObject("replacement").put("title", TITLE)
+                .put("body", CITED.replace(SENTENCE, "Take $\\boxed{x}$ as a parameter. " + SENTENCE));
+        var badEdit = ReviewStage.recheck(c, answer(main, "edit", false), answer(blind, "reader3", true));
+        assertFalse(badEdit.requiresPlayer());
+        assertTrue(badEdit.gaps().getFirst().contains("排版格式检查"));
+        assertTrue(badEdit.receipts().isEmpty());
+        assertEquals(c.revision(), c.currentRevision());
+        assertEquals(ResearchRun.Status.READY, finish(c, badEdit).status());
+        assertTrue(ReviewStage.recheck(c, answer(main, "missing", false), null).requiresPlayer());
+    }
+
     private Evidence supplementary(Context c, String anchor) throws Exception {
         var loader = new RuleLoader(HOME.resolve("math_research_public"));
         int number = c.run().history().size();

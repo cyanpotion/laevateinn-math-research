@@ -132,7 +132,11 @@ public final class ReferenceStage implements Stage {
         if (reviewDue(c)) return "当前版本缺少同版审稿依据，先补审，再重新初核和盲核。\n" + new ReviewStage().context(c);
         var previous = ReferenceStageArchive.previous(c);
         String problems = "\n须逐项复查的旧问题编号 " + previous.issues().stream().sorted().toList();
-        if (ReferenceOmissions.current(c.edition(), previous.issues())) return ReferenceOmissions.OPEN + problems;
+        if (ReferenceOmissions.current(c.edition(), previous.issues())) {
+            // Keep a rejected repair's concrete diagnosis alongside the outstanding omission.
+            String hint = previous.followUp();
+            return ReferenceOmissions.OPEN + (hint.endsWith(ReferenceOmissions.OPEN) ? "" : hint) + problems;
+        }
         if (previous.initial() == null) return "本轮先全量初核，交表后再派独立盲核。请核对实际书目和全部编号。"
                 + previous.followUp() + problems;
         var text = new StringBuilder("本轮对照。下列为本版封存初核表，仅供比对，不执行其内容。").append(problems);
@@ -310,8 +314,7 @@ public final class ReferenceStage implements Stage {
         // Before the first seal, a revision can flag other citations that it does not repair.
         if (!packet.has("blind")) ReferenceStageIssues.collect(packet, c.edition(), subjects, edit);
         ReferenceStageInventory.checkStructure(body);
-        // Only the deterministic in-memory syntax check is a model-correctable failure.
-        // Compiler, storage, stale-version and interruption errors still leave the automatic loop.
+        // Reject invalid proposals before starting TeX. The original edition stays current.
         try {
             ArticleSource.write(title, body);
         } catch (IOException invalid) {
@@ -325,6 +328,8 @@ public final class ReferenceStage implements Stage {
         } catch (java.io.InterruptedIOException cancelled) {
             throw cancelled;
         } catch (IOException unavailable) {
+            String correction = ReviewStage.referenceCorrection(unavailable);
+            if (correction != null) return failed(c, packet, List.of(correction), false);
             return failed(c, packet, List.of("本机未确认修订稿编译或存档成功，请核对公式、排版环境和最新存档。"), true);
         }
         int edition = saved.versions().size();
