@@ -540,18 +540,46 @@ public final class SourceDesk {
         var prior = read(previous);
         if (prior.isEmpty()) return 0;
         Object directory = RecoveryFiles.fileKey(file.getParent());
-        var oldRows = referenceRows(notebook, paperId, edition - 1);
-        var newRows = referenceRows(notebook, paperId, edition);
+        var oldUrls = new HashMap<String, String>();
+        var newUrls = new HashMap<String, String>();
+        var oldRows = referenceRows(notebook, paperId, edition - 1, oldUrls);
+        var newRows = referenceRows(notebook, paperId, edition, newUrls);
+        var publicIds = new HashMap<String, String>();
+        var digests = new HashMap<String, String>();
+        prior.forEach((id, source) -> {
+            registeredIdentity(source.origin).ifPresent(work -> publicIds.merge(work, id, (a, b) -> ""));
+            digests.merge(source.sha256, id, (a, b) -> "");
+        });
         var groups = new HashMap<String, Map<String, Source>>();
+        var corrected = new java.util.ArrayList<PublicSlot>();
+        var carried = new TreeMap<String, Source>();
         for (var entry : prior.entrySet()) {
-            String key = originKey(entry.getValue().origin);
+            checkCancelled();
+            var source = entry.getValue();
+            String key = originKey(source.origin);
             if (key == null) continue;
             String row = oldRows.get(key);
-            if (row != null && !row.isEmpty() && row.equals(newRows.get(key))) {
-                groups.computeIfAbsent(key, ignored -> new HashMap<>()).put(entry.getKey(), entry.getValue());
+            String next = newRows.get(key);
+            if (row == null || row.isEmpty() || next == null || next.isEmpty()) continue;
+            if (row.equals(next)) {
+                groups.computeIfAbsent(key, ignored -> new HashMap<>()).put(entry.getKey(), source);
+                continue;
+            }
+            // A corrected description need not invalidate the exact version already obtained here.
+            // A second registration, duplicate reference or alternate URL makes this ambiguous.
+            String work = registeredIdentity(source.origin).orElse(null);
+            if (work == null || !entry.getKey().equals(publicIds.get(work))
+                    || !entry.getKey().equals(digests.get(source.sha256))
+                    || !source.origin.equals(oldUrls.get(work)) || !source.origin.equals(newUrls.get(work))
+                    || !source.title.equals(row) || !source.purpose.equals("公开原文")) continue;
+            var slot = new PublicSlot(file, RecoveryFiles.fileKey(file.getParent().getParent()),
+                    publicScope(paperId, work), next, prior);
+            if (entry.getKey().equals(slot.id()) && verifiedPublicCopy(slot, source)) {
+                corrected.add(slot);
+                carried.put(slot.id(), new Source(next, source.origin, source.version, source.purpose,
+                        source.pages, source.path, source.count, source.sha256, source.identity));
             }
         }
-        var carried = new TreeMap<String, Source>();
         for (var group : groups.values()) {
             checkCancelled();
             // Check ambiguity before probing the original. A missing conflicting file must
@@ -566,14 +594,37 @@ public final class SourceDesk {
         }
         checkCancelled();
         if (carried.isEmpty()) return 0;
-        boolean created = write(file, Map.of(), carried, () ->
-                directory.equals(RecoveryFiles.fileKey(file.getParent()))
-                        && notebook.kind(paperId) == Notebook.Kind.NOTES
-                        && file.equals(latest(notebook, paperId, edition, profile))
-                        && previous.equals(index(notebook, paperId, edition - 1, profile))
-                        && notebook.store().readVersion(paperId, edition).equals(notebook.store().readDraft(paperId))
-                        && prior.equals(read(previous)));
+        boolean created = write(file, Map.of(), carried, () -> {
+            for (var slot : corrected) {
+                if (!slot.profileKey.equals(RecoveryFiles.fileKey(file.getParent().getParent()))
+                        || !Files.notExists(removal(file, slot.scope), NOFOLLOW_LINKS)
+                        || !prior.get(slot.id()).identity.equals(identity(slot.cache()))) return false;
+            }
+            return directory.equals(RecoveryFiles.fileKey(file.getParent()))
+                    && notebook.kind(paperId) == Notebook.Kind.NOTES
+                    && file.equals(latest(notebook, paperId, edition, profile))
+                    && previous.equals(index(notebook, paperId, edition - 1, profile))
+                    && notebook.store().readVersion(paperId, edition).equals(notebook.store().readDraft(paperId))
+                    && prior.equals(read(previous));
+        });
         return created ? carried.size() : 0;
+    }
+
+    private static boolean verifiedPublicCopy(PublicSlot slot, Source source) throws IOException {
+        // Only a managed basename can point to our cached copy. A player's absolute path never can.
+        // Rechecking the version stamp needs page one, even when the player narrowed the range.
+        if (!source.path.equals(slot.cache().getFileName().toString()) || range(source.pages).first != 1
+                || !(source.origin.endsWith("/" + source.version) || source.origin.endsWith("/" + source.version + ".pdf"))
+                || !Files.notExists(removal(slot.file, slot.scope), NOFOLLOW_LINKS)) return false;
+        try {
+            byte[] bytes = verifiedBytes(slot.file, source);
+            if (bytes == null) return false;
+            var pdf = PublicPreprint.verify(source.origin, bytes);
+            return pdf.version().equals(source.version) && pdf.pages() == source.count;
+        } catch (IOException | SecurityException unavailable) {
+            checkCancelled();
+            return false;
+        }
     }
 
     // The manual editor still requires an explicit confirmation for each selected pointer.
@@ -627,6 +678,11 @@ public final class SourceDesk {
     // The same public link may lead to another revision. Match the bibliographic description too,
     // allowing a renumbered entry but never substituting a mention in the body for a reference.
     private static Map<String, String> referenceRows(Notebook notebook, String paperId, int edition) throws IOException {
+        return referenceRows(notebook, paperId, edition, null);
+    }
+
+    private static Map<String, String> referenceRows(Notebook notebook, String paperId, int edition,
+                                                     Map<String, String> publicUrls) throws IOException {
         var draft = notebook.draft(paperId, edition);
         if (draft.isEmpty()) return Map.of();
         boolean references = false;
@@ -640,6 +696,8 @@ public final class SourceDesk {
                 var match = REFERENCE.matcher(text);
                 if (!match.matches()) return Map.of();
                 String key = originKey(match.group(2));
+                if (publicUrls != null) registeredIdentity(match.group(2))
+                        .ifPresent(work -> publicUrls.merge(work, match.group(2), (a, b) -> ""));
                 // A duplicate public origin stays ambiguous even if its descriptions match.
                 if (key != null) rows.merge(key, SourcePages.normalize(match.group(1)), (a, b) -> "");
             }

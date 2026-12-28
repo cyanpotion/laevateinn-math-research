@@ -11,6 +11,8 @@ import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -32,6 +34,8 @@ class PublicSourceTest {
     private static final String SECOND = "A tree has no cycles.";
     private static final String ROW = "Example. Trees. 2024. " + ORIGIN;
     private static final String BODY = "See [1].\n# References\n[1] " + ROW;
+    private static final String PINNED = BODY.replace(ORIGIN, ALIAS);
+    private static final String CORRECTED = PINNED.replace("Example.", "Another.");
     @TempDir Path home;
     private Path profile;
     private Notebook book;
@@ -192,14 +196,18 @@ class PublicSourceTest {
         assertEquals(Availability.MISSING, SourceDesk.probe(book, paper, 2, profile, ALIAS));
     }
 
+    private void updateManaged(String fields) throws IOException {
+        String id = SourceDesk.template(book, paper, 1, home, profile).lines()
+                .filter(line -> line.contains(VERSION)).findFirst().orElseThrow().split(" ")[1];
+        String edit = "操作=登记\n编号=" + id + "\n" + fields;
+        String code = save(edit).lines().filter(line -> line.startsWith("确认码=")).findFirst().orElseThrow();
+        assertTrue(save(edit + "\n" + code).contains("已登记"));
+    }
+
     @Test void narrowingTheManagedCopyByHandSurvivesCarryAndRestart() throws IOException {
         book.saveDraft(paper, "Original", BODY);
         assertTrue(attach(1, ORIGIN));
-        String id = SourceDesk.template(book, paper, 1, home, profile).lines()
-                .filter(line -> line.contains(VERSION)).findFirst().orElseThrow().split(" ")[1];
-        String edit = "操作=登记\n编号=" + id + "\n页码=1";
-        String code = save(edit).lines().filter(line -> line.startsWith("确认码=")).findFirst().orElseThrow();
-        assertTrue(save(edit + "\n" + code).contains("已登记"));
+        updateManaged("页码=1");
         book.saveDraft(paper, "Revised", BODY);
         assertEquals(1, SourceDesk.carryUnchanged(book, paper, 2, profile));
         book = new Notebook(home, profile);
@@ -208,6 +216,101 @@ class PublicSourceTest {
         assertThrows(SourceDesk.UnregisteredPage.class,
                 () -> SourceDesk.matchQuote(book, paper, 2, profile, ORIGIN, SECOND, 2));
         assertArrayEquals(pdf, Files.readAllBytes(cache()));
+    }
+
+    @Test void correctedAuthorKeepsOnlyTheAuthorizedPagesOfTheSamePinnedCopy() throws IOException {
+        book.saveDraft(paper, "Original", PINNED);
+        assertTrue(attach(1, ALIAS));
+        updateManaged("页码=1");
+        String original = SourceDesk.matchQuote(book, paper, 1, profile, ALIAS, FIRST).orElseThrow();
+        book.saveDraft(paper, "Corrected", CORRECTED);
+        assertEquals(1, SourceDesk.carryUnchanged(book, paper, 2, profile));
+        book = new Notebook(home, profile);
+        assertTrue(SourceDesk.template(book, paper, 2, home, profile).contains("Another."));
+        assertEquals(original, SourceDesk.matchQuote(book, paper, 2, profile, ALIAS, FIRST).orElseThrow());
+        assertThrows(SourceDesk.UnregisteredPage.class,
+                () -> SourceDesk.matchQuote(book, paper, 2, profile, ALIAS, SECOND, 2));
+        assertFalse(eligible(2, ALIAS));
+        assertArrayEquals(pdf, Files.readAllBytes(cache()));
+    }
+
+    private void assertNoCarry(String corrected, String origin) throws IOException {
+        book.saveDraft(paper, "Corrected", corrected);
+        book = new Notebook(home, profile);
+        assertEquals(0, SourceDesk.carryUnchanged(book, paper, 2, profile));
+        assertEquals(Availability.MISSING, SourceDesk.probe(book, paper, 2, profile, origin));
+        assertFalse(eligible(2, origin));
+    }
+
+    @Test void correctingAnUnversionedReferenceCannotPinItToAnEarlierDownload() throws IOException {
+        book.saveDraft(paper, "Original", BODY);
+        assertTrue(attach(1, ORIGIN));
+        assertNoCarry(CORRECTED.replace(ALIAS, ORIGIN), ORIGIN);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {ORIGIN + "v2", "https://ARXIV.ORG/pdf/2401.12345v2.pdf",
+            "https://arxiv.org/pdf/2401.12345v3.pdf", ALIAS + "\n[2] Other. " + ORIGIN})
+    void correctionsMustKeepOneIdenticalUrlAndVersion(String replacement) throws IOException {
+        book.saveDraft(paper, "Original", PINNED);
+        assertTrue(attach(1, ALIAS));
+        assertNoCarry(CORRECTED.replace(ALIAS, replacement), replacement.lines().findFirst().orElseThrow());
+    }
+
+    @Test void correctedDescriptionDoesNotCarryAManuallySelectedPdfEvenWithTheSameBytesAndUrl() throws IOException {
+        book.saveDraft(paper, "Original", PINNED);
+        assertTrue(attach(1, ALIAS));
+        updateManaged("PDF=" + cache());
+        assertNoCarry(CORRECTED, ALIAS);
+    }
+
+    @Test void correctingAnAuthorCannotResolveTwoRegistrationsOfTheSameBytes() throws IOException {
+        book.saveDraft(paper, "Original", PINNED);
+        assertTrue(attach(1, ALIAS));
+        manual("S1", "https://example.org/other", pdf);
+        assertNoCarry(CORRECTED, ALIAS);
+    }
+
+    @Test void confirmingNewFileBytesDoesNotVerifyTheirVersionStamp() throws IOException {
+        book.saveDraft(paper, "Original", PINNED);
+        assertTrue(attach(1, ALIAS));
+        Files.write(cache(), PublicPreprintTest.stamped("2401.12345v3", FIRST));
+        updateManaged("页码=1");
+        assertEquals(Availability.READY, SourceDesk.probe(book, paper, 1, profile, ALIAS));
+        assertNoCarry(CORRECTED, ALIAS);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"页码=2", "版本=2401.12345v3\n页码=1", "题名=Manual"})
+    void correctedDescriptionCannotOverrideThePlayersMetadataOrReadAnExcludedStamp(String edit) throws IOException {
+        book.saveDraft(paper, "Original", PINNED);
+        assertTrue(attach(1, ALIAS));
+        updateManaged(edit);
+        assertNoCarry(CORRECTED, ALIAS);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void conflictingAndRemovedAliasesBothPreventCarryingACorrection(boolean remove) throws IOException {
+        book.saveDraft(paper, "Original", PINNED);
+        assertTrue(attach(1, ALIAS));
+        manual("S1", ORIGIN, PublicPreprintTest.stamped(VERSION, SECOND));
+        if (remove) removeFirst();
+        assertNoCarry(CORRECTED, ALIAS);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void correctedDescriptionNeedsBothTheOriginalIdentityAndDigest(boolean replace) throws IOException {
+        book.saveDraft(paper, "Original", PINNED);
+        assertTrue(attach(1, ALIAS));
+        Path saved = cache();
+        var modified = Files.getLastModifiedTime(saved);
+        if (replace) Files.move(saved, home.resolve("original.pdf"));
+        else pdf[pdf.length - 1] ^= 1;
+        Files.write(saved, pdf);
+        Files.setLastModifiedTime(saved, modified);
+        assertNoCarry(CORRECTED, ALIAS);
     }
 
     @Test void confirmedRemovalBlocksThisWorkAcrossAliasesEditionsAndRestartWithoutDeletingOtherEntries() throws IOException {

@@ -43,6 +43,14 @@ final class CitationReentryJourneyTest {
     @TempDir Path home;
 
     @Test void authorCorrectionBeforeTheFirstAuditSplitsBothReviewsAndAuditsAcrossGroups() throws Exception {
+        correctAuthor(false);
+    }
+
+    @Test void authorCorrectionAfterAutomaticAcquisitionReusesTheSameVersionWithoutAnotherDownload() throws Exception {
+        correctAuthor(true);
+    }
+
+    private void correctAuthor(boolean afterInitial) throws Exception {
         String previous = System.setProperty(NATIVE_ROOT, System.getProperty("laevateinn.test.nativeLean"));
         try {
             AuditJourneyTest.copyRules(home, 4);
@@ -60,6 +68,8 @@ final class CitationReentryJourneyTest {
             var ordinary = new AuditJourneyTest.Script(book, id, 1, home, profile);
             var sources = new FullJourneyTest.OfflineSources(ordinary);
             var channel = new ResearchPilot.Channel() {
+                private String originalLocator;
+
                 @Override public boolean valid() { return true; }
                 @Override public boolean continueVerification() { return true; }
                 @Override public boolean carryRegisteredSources() { return true; }
@@ -81,9 +91,21 @@ final class CitationReentryJourneyTest {
                         return FullJourneyTest.countingProof(book.draft(id, turn).orElseThrow().body());
                     }
                     if (step != 6) return ordinary.send(request, message, search, independent, step);
-                    return switch ((run.group() - 1) * 2 + turn) {
-                        case 1 -> {
+                    int round = (run.group() - 1) * 2 + turn - (afterInitial ? 1 : 0);
+                    return switch (round) {
+                        case 0 -> {
+                            assertTrue(search);
                             assertFalse(independent);
+                            assertTrue(SourceDesk.canRegisterPublic(book, id, 1, profile, PREPRINT));
+                            yield reply(false, "原稿初核完成，仍需盲核。", AuditJourneyTest.audit("首次核对原稿书目", PREPRINT));
+                        }
+                        case 1 -> {
+                            assertTrue(search);
+                            if (afterInitial) {
+                                originalLocator = SourceDesk.matchQuote(book, id, 1, profile, PREPRINT, QUOTE).orElseThrow();
+                                if (independent) yield reply(true, "原稿独立盲核已完成。",
+                                        AuditJourneyTest.audit("另一会话核对原稿书目", PREPRINT));
+                            } else assertFalse(independent);
                             var edit = JSON.createObjectNode().put("mode", "revise").put("title", article.title())
                                     .put("body", corrected).put("reason", "按首页更正书目作者，正文和原文网址不变。");
                             edit.putArray("issues").add("R1");
@@ -93,7 +115,7 @@ final class CitationReentryJourneyTest {
                         case 2, 3 -> {
                             assertTrue(message.instructions().contains("仅补审"));
                             assertEquals(independent, search);
-                            String excerpt = run.group() == 1 ? AuditJourneyTest.FIRST : AuditJourneyTest.ZERO;
+                            String excerpt = round == 2 ? AuditJourneyTest.FIRST : AuditJourneyTest.ZERO;
                             var data = independent ? AuditJourneyTest.review(book, id, 2, home, profile, excerpt, true)
                                     : AuditJourneyTest.respond(excerpt, true);
                             if (independent) {
@@ -108,7 +130,9 @@ final class CitationReentryJourneyTest {
                             assertTrue(search);
                             assertFalse(independent);
                             assertFalse(message.instructions().contains("仅补审"));
-                            assertTrue(SourceDesk.canRegisterPublic(book, id, 2, profile, PREPRINT));
+                            assertEquals(!afterInitial, SourceDesk.canRegisterPublic(book, id, 2, profile, PREPRINT));
+                            if (afterInitial) assertEquals(originalLocator,
+                                    SourceDesk.matchQuote(book, id, 2, profile, PREPRINT, QUOTE).orElseThrow());
                             yield reply(false, "初核完成，仍需盲核。", AuditJourneyTest.audit("依首页初核修正的作者", PREPRINT));
                         }
                         case 5 -> comparison(message.input(), independent, search);
@@ -122,9 +146,9 @@ final class CitationReentryJourneyTest {
                 done = pilot.start(ready, 70, Stage.revisionOf(book, id), channel)
                         .toCompletableFuture().get(360, TimeUnit.SECONDS);
             }
-            assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
             sources.verify();
-            verifyReopened(new Notebook(home, profile), profile, done);
+            assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
+            verifyReopened(new Notebook(home, profile), profile, done, afterInitial);
         } finally {
             if (previous == null) System.clearProperty(NATIVE_ROOT);
             else System.setProperty(NATIVE_ROOT, previous);
@@ -147,28 +171,31 @@ final class CitationReentryJourneyTest {
         return reply(true, "本版全篇参考文献及引用均已核验完成，无遗留问题。", data);
     }
 
-    private void verifyReopened(Notebook book, Path profile, ResearchRun done) throws IOException {
+    private void verifyReopened(Notebook book, Path profile, ResearchRun done, boolean afterInitial) throws IOException {
         String id = done.id();
         assertEquals(done, book.run(id).orElseThrow());
         assertTrue(done.skipped().isEmpty());
         var rounds = done.history().stream().filter(e -> e.report() != null).toList();
-        assertEquals(List.of(4, 5, 5, 6, 4, 6, 6, 6, 6, 7), rounds.stream().map(ResearchRun.Event::step).toList());
-        var edit = rounds.get(3);
+        assertEquals(afterInitial ? List.of(4, 5, 5, 6, 6, 4, 6, 6, 6, 6, 7) : List.of(4, 5, 5, 6, 4, 6, 6, 6, 6, 7),
+                rounds.stream().map(ResearchRun.Event::step).toList());
+        var audit = rounds.stream().filter(e -> e.step() == 6).skip(afterInitial ? 1 : 0).toList();
+        var edit = audit.getFirst();
         assertTrue(ResearchRun.requiresRevisionProof(edit));
-        assertEquals(1, rounds.get(4).group());
-        assertEquals(2, rounds.get(4).attempt().number());
-        for (var proof : List.of(rounds.get(0), rounds.get(4))) {
+        var proofs = rounds.stream().filter(e -> e.step() == 4).toList();
+        assertEquals(1, proofs.getLast().group());
+        assertEquals(2, proofs.getLast().attempt().number());
+        for (var proof : proofs) {
             assertEquals(Action.PASS, proof.action());
             var checks = proof.report().receipts().stream().map(StepReport.Receipt::check).toList();
             assertTrue(checks.containsAll(List.of(Check.LOCAL_PROOFS, Check.MODEL_OPINION)));
         }
-        var audit = rounds.stream().filter(e -> e.step() == 6).toList();
-        assertEquals(List.of(1, 1, 2, 2, 3), audit.stream().map(ResearchRun.Event::group).toList());
+        assertEquals(afterInitial ? List.of(1, 2, 2, 3, 3) : List.of(1, 1, 2, 2, 3),
+                audit.stream().map(ResearchRun.Event::group).toList());
         assertFalse(audit.get(1).report().gaps(5).isEmpty());
         assertTrue(audit.get(2).report().gaps(5).isEmpty());
         var revision = Stage.revisionOf(book, id);
         assertEquals(revision, edit.report().revision());
-        assertEquals(revision, rounds.get(4).report().revision());
+        assertEquals(revision, proofs.getLast().report().revision());
         var context = new Stage.Context(book, home, profile, done, 2, 70, revision);
         assertTrue(ProofStage.current(context));
         assertTrue(ReviewStage.current(context));
