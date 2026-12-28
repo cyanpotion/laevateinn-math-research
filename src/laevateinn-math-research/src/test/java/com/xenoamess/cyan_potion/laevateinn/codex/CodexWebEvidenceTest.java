@@ -54,6 +54,31 @@ final class CodexWebEvidenceTest {
         observe(RAW, raw(id, url));
     }
 
+    @Test void aggregateDiagnosticsContainOnlyCountsAndCannotPromoteAMissingSource() {
+        page("private-id", FIRST);
+        long boundary = sequence;
+        page("internal", "turn0search0");
+        page("filtered", "http://localhost/private");
+        observe(START, start("failed"));
+        observe(RAW, raw("failed", SECOND).put("status", "failed"));
+        observe(START, start("changed"));
+        observe(UI, ui("changed", FIRST));
+        observe(RAW, raw("changed", SECOND));
+        observe(START, start("query"));
+        var query = raw("query", SECOND);
+        query.withObject("/action").put("type", "search").put("query", "private query");
+        observe(RAW, query);
+        observe(UI, query);
+        observe(START, start("waiting"));
+        page("verified", SECOND);
+        String counts = " started=8 queries=1 pageActions=6 noUrl=1 filtered=1 badStatus=1 conflict=1"
+                + " unpaired=1 outside=1 verified=1";
+        assertEquals("searchEvidence attempt=finished" + counts, evidence.counts(false, boundary, sequence + 1));
+        assertEquals("searchEvidence attempt=retry" + counts, evidence.counts(true, boundary, sequence + 1));
+        assertEquals(List.of(SECOND), evidence.pages(boundary, sequence + 1));
+        assertEquals(List.of(FIRST, SECOND), evidence.pages(0, sequence + 1));
+    }
+
     @Test void eitherOrderMatchesOnThePublicPageAndPreservesFirstSeenOrder() {
         observe(START, start("one"));
         observe(START, start("two"));

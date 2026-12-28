@@ -10,13 +10,16 @@ import java.util.Map;
 
 /** One attempt only. Codex 0.180.0 reports even failed page opens as completed UI items. */
 final class CodexWebEvidence {
+    private enum Fault { NO_URL, FILTERED, BAD_STATUS, CONFLICT }
+
     private static final class Call {
         final long start;
         String page;
         String action;
         boolean raw;
         boolean completed;
-        boolean invalid;
+        Fault fault;
+        boolean pageAction;
         boolean uncertainLink;
         long finish;
         Call(long start) { this.start = start; }
@@ -29,20 +32,25 @@ final class CodexWebEvidence {
         if (id == null || id.isBlank()) return;
         if ("item/started".equals(method)) {
             var previous = calls.putIfAbsent(id, new Call(sequence));
-            if (previous != null) previous.invalid = true;
+            if (previous != null && previous.fault == null) previous.fault = Fault.CONFLICT;
             return;
         }
         var call = calls.get(id);
-        if (call == null || call.invalid) return;
+        if (call == null || call.fault != null) return;
         JsonNode action = item.path("action");
         String type = action.path("type").textValue();
         String page = action.path("url").textValue();
+        if (type != null && switch (type) {
+            case "open_page", "openPage", "find_in_page", "findInPage" -> true;
+            default -> false;
+        }) call.pageAction = true;
         if (item.hasNonNull("error") || item.hasNonNull("incomplete_details")
                 || item.hasNonNull("status") && !"completed".equals(item.path("status").textValue())) {
-            call.invalid = true;
+            call.fault = Fault.BAD_STATUS;
+            return;
         } else if ("rawResponseItem/completed".equals(method)) {
             if (call.raw || !"completed".equals(item.path("status").textValue())) {
-                call.invalid = true;
+                call.fault = call.raw ? Fault.CONFLICT : Fault.BAD_STATUS;
                 return;
             }
             call.raw = true;
@@ -53,7 +61,10 @@ final class CodexWebEvidence {
                 case null, default -> null;
             };
         } else if ("item/completed".equals(method)) {
-            if (call.completed) call.invalid = true;
+            if (call.completed) {
+                call.fault = Fault.CONFLICT;
+                return;
+            }
             call.completed = true;
         }
         // The native server can emit the UI completion before the raw status or vice versa.
@@ -61,9 +72,13 @@ final class CodexWebEvidence {
         // Queries can support a chat citation. They never prove a page was opened.
         boolean query = "search".equals(type);
         String normalized = query ? null : ResponsesClient.publicPage(page).orElse(null);
-        if (!query && (normalized == null || !("openPage".equals(type) || "findInPage".equals(type)))
+        if (!query && normalized == null) {
+            call.fault = page == null || !page.contains("://") ? Fault.NO_URL : Fault.FILTERED;
+            return;
+        }
+        if (!query && !("openPage".equals(type) || "findInPage".equals(type))
                 || call.action != null && (!call.action.equals(type) || !java.util.Objects.equals(call.page, normalized))) {
-            call.invalid = true;
+            call.fault = Fault.CONFLICT;
             return;
         }
         // A sanitized link may omit a query that selected the opened document.
@@ -80,8 +95,39 @@ final class CodexWebEvidence {
     }
 
     private java.util.stream.Stream<Call> successful(long after, long answerStarted) {
-        return calls.values().stream().filter(c -> !c.invalid && c.raw && c.completed
+        return calls.values().stream().filter(c -> c.fault == null && c.raw && c.completed
                 && c.start > after && c.finish > c.start && c.finish < answerStarted);
+    }
+
+    // An opt-in local diagnostic. Never log a payload, address, query, identifier or model text.
+    String counts(boolean retry, long after, long answerStarted) {
+        int queries = 0, actions = 0, missing = 0, filtered = 0, status = 0, conflict = 0;
+        int unpaired = 0, outside = 0, verified = 0;
+        for (var call : calls.values()) {
+            if (call.pageAction) actions++;
+            if (call.fault != null) {
+                switch (call.fault) {
+                    case NO_URL -> missing++;
+                    case FILTERED -> filtered++;
+                    case BAD_STATUS -> status++;
+                    case CONFLICT -> conflict++;
+                }
+            } else if (!call.raw || !call.completed) unpaired++;
+            else if (call.start <= after || call.finish <= call.start || call.finish >= answerStarted) outside++;
+            else if (call.page == null) queries++;
+            else verified++;
+        }
+        return "searchEvidence attempt=" + (retry ? "retry" : "finished") + " started=" + calls.size()
+                + " queries=" + queries + " pageActions=" + actions + " noUrl=" + missing + " filtered=" + filtered
+                + " badStatus=" + status + " conflict=" + conflict + " unpaired=" + unpaired
+                + " outside=" + outside + " verified=" + verified;
+    }
+
+    void diagnose(boolean retry, long after, long answerStarted) {
+        if (Boolean.getBoolean("laevateinn.codex.searchDiagnostics")) {
+            System.getLogger(CodexWebEvidence.class.getName()).log(System.Logger.Level.INFO,
+                    counts(retry, after, answerStarted));
+        }
     }
 
     boolean searched(long after, long answerStarted) {

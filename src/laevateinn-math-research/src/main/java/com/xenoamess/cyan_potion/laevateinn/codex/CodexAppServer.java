@@ -781,6 +781,7 @@ public final class CodexAppServer implements AutoCloseable {
                 synchronized (this) {
                     long after = Math.max(steerBefore(active, frame.sequence()), lastRetry);
                     long boundary = Math.max(turnStarted, after);
+                    if (searches != null) searches.diagnose(false, boundary, answerStarted);
                     pages = searches == null ? List.of() : searches.pages(boundary, answerStarted);
                     opened = citations == null || pages.isEmpty() ? List.of()
                             : searches.chatOpenedPages(boundary, answerStarted);
@@ -858,7 +859,10 @@ public final class CodexAppServer implements AutoCloseable {
                     pendingSearches.clear();
                     // Native retries can reuse both IDs. Require a new page and answer even
                     // when the interrupted attempt already emitted both item completions.
-                    if (searches != null) searches = new CodexWebEvidence();
+                    if (searches != null) {
+                        searches.diagnose(true, Math.max(turnStarted, lastSteer), frame.sequence());
+                        searches = new CodexWebEvidence();
+                    }
                     if (citations != null) citations = new CodexChatCitations();
                     answerId = null;
                     finalMessage = null;
