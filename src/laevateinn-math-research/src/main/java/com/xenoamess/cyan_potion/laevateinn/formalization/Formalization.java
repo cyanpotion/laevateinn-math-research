@@ -290,7 +290,8 @@ public final class Formalization {
             case LEAN -> executable.equals("lean") || executable.equals("lake") && (subcommand.equals("check") || envLean)
                     || executable.equals("leanchecker") && run.command.subList(1, run.command.size())
                     .equals(List.of("--silent", "--from-export", "Solution.ndjson"));
-            case COMPARATOR -> executable.equals("comparator")
+            case COMPARATOR -> run.isolated() && run.platform().equals("Windows") && NativeLeanCommands.library(run.command())
+                    || executable.equals("comparator")
                     || executable.equals("lake") && subcommand.equals("comparator");
         };
         require(matches && !run.command.contains("--help") && !run.command.contains("--version"),

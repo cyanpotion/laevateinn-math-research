@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsLakeComparator;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Inventory;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Run;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Tool;
@@ -62,15 +63,29 @@ final class NativeProofReplay {
 
     List<Run> replay(Path paper, ProofSource source, Inventory inventory, List<String> issues)
             throws IOException, InterruptedException {
-        NativeProofInputs inputs = NativeProofInputs.freeze(source);
+        NativeProofInputs inputs;
+        try {
+            inputs = NativeProofInputs.freeze(source);
+        } catch (LocalProofVerifier.Diagnostic failedReconstruction) {
+            if (!WINDOWS) throw failedReconstruction;
+            inputs = null;
+        }
         String lock = source.inputs().toolchain();
         Path root = locate(paper, lock);
         var before = NativeToolEvidence.capture(root);
         tools = before.digests();
-        var plan = NativeLeanCommands.plan(root, inputs.targets(), inputs.axioms());
-        var attempt = NativeLeanProcess.run(root, inputs, commands);
+        var names = inventory.claims().stream().map(Formalization.Claim::target).toList();
+        boolean isolated = inputs == null || WINDOWS && names.stream().mapToLong(n -> n.length() + 3L).sum() + 1024
+                + root.toString().length() >= 32767;
+        if (isolated) require(lock.equals("leanprover/lean4:v4.37.1"),
+                "当前 Windows 隔离核验需要所选工具链为 Lean 4.37.1。");
+        var plan = isolated ? NativeLeanCommands.isolatedPlan(names, Formalization.AXIOMS)
+                : NativeLeanCommands.plan(root, inputs.targets(), inputs.axioms());
+        var attempt = isolated ? new WindowsProofReplay(root, commands).run(source, names, plan)
+                : NativeLeanProcess.run(root, inputs, commands);
         require(before.equals(NativeToolEvidence.capture(root)), "重放期间工具链发生变化，请重新核对后运行。");
-        var runs = evaluate(source, inventory, inputs, plan, attempt);
+        var runs = isolated ? evaluate(source, inventory, names, plan, attempt, true)
+                : evaluate(source, inventory, inputs, plan, attempt);
         if (!attempt.comparisonFailure().isEmpty()) issues.add(attempt.comparisonFailure());
         return runs;
     }
@@ -114,13 +129,19 @@ final class NativeProofReplay {
     static List<Run> evaluate(ProofSource source, Inventory inventory, NativeProofInputs inputs,
                               List<NativeLeanCommands.Invocation> plan, NativeLeanProcess.Attempt attempt)
             throws IOException {
+        return evaluate(source, inventory, inputs.targets(), plan, attempt, false);
+    }
+
+    private static List<Run> evaluate(ProofSource source, Inventory inventory, List<String> names,
+                                      List<NativeLeanCommands.Invocation> plan, NativeLeanProcess.Attempt attempt,
+                                      boolean isolated) throws IOException {
         var observations = attempt.completed();
         boolean leanOnly = !attempt.comparisonFailure().isEmpty();
         require(plan.size() == 9 && observations.size() == (leanOnly ? 8 : 9)
                 && observations.stream().allMatch(Observation::ok), "本机重放步骤未全部成功。");
         var versions = LocalProofVerifier.versions(observations.get(0), observations.get(1), source.inputs().toolchain());
         var targets = LocalProofVerifier.audited(inventory, observations.get(2));
-        require(inputs.targets().equals(targets.stream().map(Formalization.Target::target).toList()),
+        require(names.equals(targets.stream().map(Formalization.Target::target).toList()),
                 "公理审计与目标清单不一致。");
         StringBuilder trace = new StringBuilder(leanOnly ? NativeComparatorReport.LEAN_ONLY : "");
         for (int i = 0; i < observations.size(); i++) {
@@ -137,10 +158,11 @@ final class NativeProofReplay {
         var platform = WINDOWS ? "Windows" : "Linux";
         var log = trace.toString();
         var lean = new Run(Tool.LEAN, source.forTool(Tool.LEAN), versions.lean(), versions.lake(),
-                platform, platform, true, false, true, localCommand(plan.get(7)), log, 0, false, targets);
+                platform, platform, true, isolated, true, localCommand(plan.get(7)), log, 0, false, targets);
         if (leanOnly) return List.of(lean);
-        NativeComparatorReport.verify(observations.getLast().output().getBytes(UTF_8), inputs.targets(), inputs.axioms());
+        if (isolated) WindowsLakeComparator.verify(observations.getLast().output(), names, Formalization.AXIOMS);
+        else NativeComparatorReport.verify(observations.getLast().output().getBytes(UTF_8), names, Formalization.AXIOMS);
         return List.of(lean, new Run(Tool.COMPARATOR, source.forTool(Tool.COMPARATOR), versions.lake(), versions.lake(),
-                platform, platform, true, false, true, localCommand(plan.get(8)), log, 0, false, targets));
+                platform, platform, true, isolated, true, localCommand(plan.get(8)), log, 0, false, targets));
     }
 }

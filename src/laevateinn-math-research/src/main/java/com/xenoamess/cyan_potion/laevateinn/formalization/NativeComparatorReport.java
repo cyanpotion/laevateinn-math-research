@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsLakeComparator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Inventory;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Run;
@@ -31,11 +32,14 @@ final class NativeComparatorReport {
         var log = run.output();
         boolean leanOnly = log.startsWith(LEAN_ONLY);
         var command = run.command();
-        if (!leanOnly && !command.contains("--from-export") && !command.contains("--challenge-from-export")
+        if (!leanOnly && !NativeLeanCommands.library(command) && !command.contains("--from-export") && !command.contains("--challenge-from-export")
                 && !command.contains("--solution-from-export")) return List.of();
 
         var targets = inventory.claims().stream().map(Formalization.Claim::target).toList();
-        var plan = NativeLeanCommands.recordedPlan(command.getFirst().endsWith(".exe"), targets, axioms);
+        boolean library = run.isolated() && "Windows".equals(run.platform());
+        if (library) require(run.tool() != Tool.LEAN || "4.37.1".equals(run.toolVersion()));
+        var plan = library ? NativeLeanCommands.isolatedPlan(targets, axioms)
+                : NativeLeanCommands.recordedPlan(command.getFirst().endsWith(".exe"), targets, axioms);
         require(command.equals(plan.get(run.tool() == Tool.LEAN ? 7 : 8).argv()));
 
         if (leanOnly) {
@@ -60,7 +64,8 @@ final class NativeComparatorReport {
         require(LocalProofVerifier.audited(inventory, observations[2]).equals(run.targets()));
         // The extra marker prevents pairing a standalone result with any other run's comparison.
         if (leanOnly) return List.of(observations[5].output(), observations[6].output(), LEAN_ONLY);
-        verify(observations[8].output().getBytes(UTF_8), targets, axioms);
+        if (library) WindowsLakeComparator.verify(observations[8].output(), targets, axioms);
+        else verify(observations[8].output().getBytes(UTF_8), targets, axioms);
         return List.of(observations[5].output(), observations[6].output());
     }
 
@@ -70,7 +75,7 @@ final class NativeComparatorReport {
      * @see <a href="https://github.com/leanprover/lean4/blob/v4.38.0-rc2/src/lake/Lake/CLI/Check.lean#L928-L1042">CompareReport 0.2.0</a>
      */
     static boolean verify(byte[] json, List<String> targets, Set<String> axioms) throws IOException {
-        require(json != null && json.length > 0 && json.length <= 512 * 1024);
+        require(json != null && json.length > 0);
         require(targets != null && !targets.isEmpty() && axioms != null);
         var seen = new HashSet<String>();
         for (String target : targets) {

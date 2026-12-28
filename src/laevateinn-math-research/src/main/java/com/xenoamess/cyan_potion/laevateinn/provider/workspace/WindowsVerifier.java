@@ -58,8 +58,14 @@ public final class WindowsVerifier {
                     require(module.length > 0 && key.equals(RecoveryFiles.fileKey(work)));
                 }
                 if (Thread.interrupted()) throw new InterruptedException();
-                return new Result(result.exitCode(), result.output(), result.timedOut(), result.truncated(), module,
-                        result.stderr());
+                // Only the two -o invocations expand their source argument to an absolute path.
+                String out = result.output(), err = result.stderr();
+                if (!artifact.isEmpty()) {
+                    String name = command.getLast(), absolute = work.resolve(name).toString();
+                    out = out.replace(absolute, name).replace(absolute.replace('\\', '/'), name);
+                    err = err.replace(absolute, name).replace(absolute.replace('\\', '/'), name);
+                }
+                return new Result(result.exitCode(), out, result.timedOut(), result.truncated(), module, err);
             }
         } catch (IOException | IllegalArgumentException | NullPointerException | SecurityException invalid) {
             if (Thread.interrupted()) throw new InterruptedException();

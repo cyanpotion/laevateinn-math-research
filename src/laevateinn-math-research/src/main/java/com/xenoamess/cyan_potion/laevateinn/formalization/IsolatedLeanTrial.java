@@ -1,25 +1,17 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
-import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.PaperWorkspace;
-import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Disposable single-file compilation. No child output, files or exit codes are proof evidence. */
 public final class IsolatedLeanTrial {
-    private static final int MAX_BYTES = 1024 * 1024;
-    private static final String LEAN = File.separatorChar == '\\' ? "tools\\bin\\lean.exe" : "./tools/bin/lean";
-    private static final Pattern VERSION = Pattern.compile("exit=0\nLean \\(version 4\\.37\\.1, [^\\r\\n]+\\)\\R?");
-    private static final String UNAVAILABLE = "未能完成隔离试编。请核对本篇版本锁、Lean 4.37.1 工具链和研究隔离环境。";
+    static final String UNAVAILABLE = "未能完成隔离试编。请核对本篇版本锁、Lean 4.37.1 工具链和研究隔离环境。";
     private static final String SCOPE = "\n退出码不能证明结论成立。仅试编 Solution.lean，未审计公理、未运行 Comparator，不产生核定或通过记录。";
 
     private IsolatedLeanTrial() {}
@@ -27,34 +19,31 @@ public final class IsolatedLeanTrial {
     /** The paper supplies only its version lock. No earlier workspace, imports or command strings are reused. */
     public static String compile(Path paper, String solution) throws InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
-        if (solution == null || solution.length() > MAX_BYTES || solution.isBlank() || solution.indexOf('\0') >= 0
-                || !UTF_8.newEncoder().canEncode(solution) || solution.getBytes(UTF_8).length > MAX_BYTES)
-            return "未试编。请提供非空、有效且不超过 1 MiB 的 UTF-8 源码。";
+        if (!validSource(solution)) return "未试编。请提供非空、有效的 UTF-8 源码。";
+        String report = run(paper, solution);
+        return report == null ? UNAVAILABLE : describe(solution, report) + SCOPE;
+    }
+
+    static boolean validSource(String solution) {
+        return solution != null && !solution.isBlank() && solution.indexOf('\0') < 0
+                && UTF_8.newEncoder().canEncode(solution);
+    }
+
+    // Local-only host framing followed by untrusted compiler output. Never forward this value directly.
+    static String run(Path paper, String solution) throws InterruptedException {
         try {
             Path parent = Path.of(System.getProperty("java.io.tmpdir", ""));
             if (paper == null || !parent.isAbsolute() || parent.toRealPath().startsWith(paper.toRealPath()))
-                return UNAVAILABLE;
+                return null;
             String lock = LeanToolchains.readLock(paper).orElseThrow(IOException::new);
-            if (!"v4.37.1".equals(LeanToolchains.choose(lock).version())) return UNAVAILABLE;
-            String report;
-            try (var work = PaperWorkspace.open(parent, "", lock, () -> true)) {
-                work.restore(new ProofScratch.Draft("", solution));
-                var tools = work.tools();
-                if (!VERSION.matcher(run(tools, "version", LEAN + " --version")).matches()) return UNAVAILABLE;
-                // Arbitrary Lean can modify its own copy. Never run another command or import a file after this.
-                report = run(tools, "trial", LEAN + " --root=lean --json lean/Solution.lean");
-            }
+            if (!"v4.37.1".equals(LeanToolchains.choose(lock).version())) return null;
+            String report = PaperWorkspace.trialSolution(parent, lock, solution, Formalization.readBudget());
             if (Thread.interrupted()) throw new InterruptedException();
-            if (LeanToolchains.readLock(paper).filter(lock::equals).isEmpty()) return UNAVAILABLE;
-            return describe(solution, report) + SCOPE;
+            return LeanToolchains.readLock(paper).filter(lock::equals).isPresent() ? report : null;
         } catch (IOException | IllegalArgumentException | SecurityException invalid) {
             if (Thread.interrupted()) throw new InterruptedException();
-            return UNAVAILABLE;
+            return null;
         }
-    }
-
-    private static String run(ResearchTools tools, String id, String command) throws IOException, InterruptedException {
-        return tools.call(id, "run_shell", JsonNodeFactory.instance.objectNode().put("command", command));
     }
 
     // Only the first line is framed by PaperWorkspace. A program can print arbitrary JSON or exit early.

@@ -105,9 +105,11 @@ final class NativeLeanCommandsTest {
         var commands = plan(home, compact, AXIOMS);
         assertTrue(commands.get(5).argv().containsAll(compact));
         assertTrue(commands.get(6).argv().containsAll(compact));
-        var longNames = IntStream.range(0, 1000).mapToObj(i -> "n".repeat(26) + i).toList();
-        assertThrows(IOException.class, () -> plan(home, longNames, AXIOMS));
-        assertThrows(IOException.class, () -> plan(home,
-                IntStream.range(0, 1001).mapToObj(i -> "X" + i).toList(), AXIOMS));
+        var large = IntStream.range(0, 20_001).mapToObj(i -> "n".repeat(26) + i).toList();
+        assertTrue(plan(home, large, AXIOMS).get(5).argv().contains(large.getLast()));
+        var isolated = NativeLeanCommands.isolatedPlan(large, AXIOMS);
+        assertEquals(4, isolated.get(5).argv().size());
+        assertEquals(4, isolated.get(6).argv().size());
+        assertTrue(NativeLeanCommands.library(isolated.getLast().argv()));
     }
 }

@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsLeanExporter;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsLakeComparator;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.FileSystems;
@@ -80,21 +82,31 @@ final class NativeLeanCommands {
                 new Invocation("compare", List.of(lake, "comparator", "--json",
                         "--challenge-from-export", "Challenge.ndjson", "--solution-from-export", "Solution.ndjson",
                         "--inadvisably-no-sandbox"), ""));
-        for (var step : steps) {
-            // Reserve a separator and two quotes for every argument, plus the UTF-16 terminator.
-            long units = 1;
-            for (var arg : step.argv()) units += arg.length() + 3L;
-            require(units <= 30_000, "原生核验命令过长，请缩短定理名称或工具链目录。");
-        }
         return steps;
+    }
+
+    // The DLL entry points take symbol/target files, so even very large manifests need no argv expansion.
+    static List<Invocation> isolatedPlan(List<String> targets, Set<String> axioms) throws IOException {
+        symbols(targets, axioms);
+        var plan = new ArrayList<>(steps(Path.of(""), true, List.of()));
+        for (String name : List.of("Challenge", "Solution")) {
+            plan.set(name.equals("Challenge") ? 5 : 6, new Invocation("export" + name,
+                    WindowsLeanExporter.command(name), name + ".ndjson"));
+        }
+        plan.set(8, new Invocation("compare", WindowsLakeComparator.command(), ""));
+        return List.copyOf(plan);
+    }
+
+    static boolean library(List<String> command) {
+        return WindowsLakeComparator.command().equals(command);
     }
 
     static boolean reservedTarget(String target) {
         return PRIMITIVES.contains(target) || Formalization.AXIOMS.contains(target);
     }
 
-    private static List<String> symbols(List<String> targets, Set<String> axioms) throws IOException {
-        require(targets != null && !targets.isEmpty() && targets.size() <= 1000 && axioms != null, INVALID);
+    static List<String> symbols(List<String> targets, Set<String> axioms) throws IOException {
+        require(targets != null && !targets.isEmpty() && axioms != null, INVALID);
         var seen = new HashSet<String>();
         var symbols = new ArrayList<>(PRIMITIVES);
         for (String target : targets) {

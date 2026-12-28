@@ -1,0 +1,141 @@
+package com.xenoamess.cyan_potion.laevateinn.formalization;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
+import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha256;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Real isolated replay of a reviewed source that the restricted native renderer cannot reproduce. */
+@EnabledOnOs(OS.WINDOWS)
+@EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
+@EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
+@Timeout(value = 8, unit = TimeUnit.MINUTES)
+class WindowsSourceReplayTest {
+    private static final String HEADER = """
+            theorem Trial.trim
+                (n : Nat) :
+                (0 + n) + 0 = n""";
+    private static final String PROOF = """
+              have h : 0 + n = n := Nat.zero_add n
+              calc
+                (0 + n) + 0 = 0 + n := Nat.add_zero _
+                _ = n := h
+            """;
+    private static final List<String> COMMANDS = List.of("leanVersion", "lakeVersion", "audit",
+            "challenge", "solution", "exportChallenge", "exportSolution", "replay", "compare");
+    @TempDir Path root;
+
+    Formalization.Inventory reviewed(boolean correct) throws IOException {
+        LeanToolchains.lock(root, System.getProperty("laevateinn.test.nativeVersion", "4.37.1"));
+        var challenge = (HEADER + " := by sorry\n").getBytes(UTF_8);
+        String proof = correct ? PROOF : PROOF.replace("Nat.zero_add n", "True.intro");
+        var solution = (HEADER + " := by\n" + proof).getBytes(UTF_8);
+        Files.write(root.resolve("lean/Challenge.lean"), challenge);
+        Files.write(root.resolve("lean/Solution.lean"), solution);
+        Files.writeString(root.resolve("lean/lake-manifest.json"), """
+                {"version":"1.2.0","name":"LocalReplay","lakeDir":".lake","packagesDir":".lake/packages","packages":[],"fixedToolchain":false}
+                """);
+        Files.writeString(root.resolve("lean/comparator.json"), """
+                {"challenge_module":"Challenge","solution_module":"Solution","theorem_names":["Trial.trim"],
+                 "definition_names":[],"permitted_axioms":["Classical.choice","Quot.sound","propext"]}
+                """);
+        var text = "Adding zero on both sides of a natural number leaves it unchanged.".getBytes(UTF_8);
+        var claims = JSON.writeValueAsBytes(Map.of("claims", List.of(Map.of("id", "A", "target", "Trial.trim"))));
+        Files.write(Files.createDirectories(root.resolve("manuscript")).resolve("main.tex"), text);
+        Files.write(Files.createDirectories(root.resolve("research")).resolve("claims.json"), claims);
+        String digest = sha256(HEADER.getBytes(UTF_8));
+        assertEquals(Map.of("Trial.trim", digest), LocalProofVerifier.reviewHeaders(challenge, solution));
+        var inventory = new Formalization.Inventory("edition", "session", sha256(claims),
+                Map.of("main.tex", sha256(text)), true, List.of(),
+                List.of(new Formalization.Claim("A", "Trial.trim", digest, true)));
+        var initial = Formalization.verify(root, "edition", "session", JSON.writeValueAsBytes(inventory), null);
+        assertTrue(initial.inventoryVerified(), initial::report);
+        assertFalse(initial.passed());
+        var source = ProofSource.freeze(new ProofInputs(root), inventory);
+        assertEquals(sha256(solution), source.inputs().solutionSha256());
+        assertThrows(IOException.class, () -> NativeProofInputs.freeze(source));
+        return inventory;
+    }
+
+    private LocalProofVerifier.Outcome verify(boolean correct) throws Exception {
+        var inventory = reviewed(correct);
+        String previous = System.setProperty(NativeProofReplay.ROOT, System.getProperty("laevateinn.test.nativeLean"));
+        try {
+            return LocalProofVerifier.verify(root, inventory);
+        } finally {
+            if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
+            else System.setProperty(NativeProofReplay.ROOT, previous);
+        }
+    }
+
+    private static void checkAudit(LocalProofVerifier.Outcome outcome, int count) throws IOException {
+        var log = JSON.readTree(outcome.replayBytes()).path("nativeAudit");
+        assertEquals(1, log.path("reviewedDeclarations").intValue(), outcome.result()::report);
+        assertFalse(log.toString().contains("Trial.trim"));
+        assertEquals(4, log.path("toolSha256").size());
+        var steps = log.path("commands");
+        assertEquals(count, steps.size(), outcome.result()::report);
+        for (int index = 0; index < count; index++) {
+            JsonNode step = steps.get(index);
+            assertEquals(COMMANDS.get(index), step.required("name").textValue());
+            assertFalse(step.required("timedOut").booleanValue());
+            assertTrue(step.required("exitCode").isIntegralNumber());
+            if (count == 3 && index == 2) assertNotEquals(0, step.get("exitCode").intValue());
+            else assertEquals(0, step.get("exitCode").intValue());
+        }
+        assertEquals(count == COMMANDS.size(), log.required("failure").textValue().isEmpty());
+    }
+
+    @Test void wrappedStatementAndLocalCalculationEarnBothIsolatedChecks() throws Exception {
+        var outcome = verify(true);
+        var result = outcome.result();
+        assertTrue(result.passed(), result::report);
+        assertEquals(Formalization.Isolation.YES, result.isolation());
+        assertEquals(Set.of("A"), result.both());
+        assertEquals(List.of(StepReport.Check.INVENTORY, StepReport.Check.LOCAL_PROOFS),
+                result.receipts().stream().map(StepReport.Receipt::check).toList());
+        var replay = JSON.readValue(outcome.replayBytes(), Formalization.Replay.class);
+        assertEquals(List.of(Formalization.Tool.LEAN, Formalization.Tool.COMPARATOR),
+                replay.runs().stream().map(Formalization.Run::tool).toList());
+        assertTrue(replay.runs().stream().allMatch(Formalization.Run::isolated));
+        checkAudit(outcome, 9);
+        assertTrue(ProofExecution.evidence(outcome.inventoryBytes(), outcome.replayBytes()).contains("Trial.trim"));
+        var saved = Formalization.verify(root, "edition", "session", outcome.inventoryBytes(), outcome.replayBytes());
+        assertTrue(saved.passed(), saved::report);
+        assertEquals(result.receipts(), saved.receipts());
+        assertEquals(Formalization.Isolation.YES, saved.isolation());
+    }
+
+    @Test void wrongLocalEvidenceStopsAtAuditWithoutAProofReceipt() throws Exception {
+        var outcome = verify(false);
+        var result = outcome.result();
+        assertTrue(result.inventoryVerified(), result::report);
+        assertFalse(result.passed());
+        assertTrue(result.lean().isEmpty() && result.comparator().isEmpty() && result.both().isEmpty());
+        assertEquals(List.of(StepReport.Check.INVENTORY),
+                result.receipts().stream().map(StepReport.Receipt::check).toList());
+        assertTrue(JSON.readValue(outcome.replayBytes(), Formalization.Replay.class).runs().isEmpty());
+        checkAudit(outcome, 3);
+    }
+}

@@ -50,9 +50,10 @@ class IsolatedLeanTrialTest {
 
     @Test void invalidSourceAndUnresolvedOrUnsupportedLocksStopBeforeOpeningAWorkspace(@TempDir Path paper)
             throws Exception {
-        for (String text : List.of("", "  ", "\0", "\ud800", "a".repeat(1024 * 1024 + 1), "字".repeat(350000))) {
+        for (String text : List.of("", "  ", "\0", "\ud800")) {
             assertTrue(IsolatedLeanTrial.compile(paper, text).contains("UTF-8"));
         }
+        assertTrue(IsolatedLeanTrial.compile(paper, "字".repeat(350000)).contains("版本锁"));
         assertTrue(IsolatedLeanTrial.compile(paper, SOURCE).contains("版本锁"));
         LeanToolchains.lock(paper, "4.29.0");
         assertTrue(IsolatedLeanTrial.compile(paper, SOURCE).contains("版本锁"));
