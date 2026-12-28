@@ -56,11 +56,14 @@ async function verify(inventory) {
   assert.deepEqual(jvmArgs.filter(arg => /^-Djava\.net\.useSystemProxies(?:=|$)/.test(arg)), [systemProxies]);
   assert.ok(jvmArgs.indexOf(systemProxies) < jvmArgs.indexOf('-cp'), 'Expected system proxies in the packaged JVM options');
   const binary = await verifiedCodex(game);
+  // Windows environment lookups ignore case. A spread copy can have only SYSTEMROOT.
+  const systemRoot = process.env.SystemRoot;
+  assert.ok(systemRoot, 'The Windows environment must provide SystemRoot.');
   running = true;
   let line;
   try {
     line = execFileSync(binary, ['--version'], {
-      env: { SystemRoot: env.SystemRoot, PATH: join(env.SystemRoot, 'System32'),
+      env: { SystemRoot: systemRoot, PATH: join(systemRoot, 'System32'),
         TEMP: tmp, TMP: tmp, TMPDIR: tmp, CODEX_HOME: user, USERPROFILE: user, HOME: user },
       // A cold start from a fresh copy can be much slower than a second launch.
       cwd: run, encoding: 'utf8', timeout: 90000, windowsHide: true,
