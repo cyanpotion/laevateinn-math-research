@@ -53,22 +53,23 @@
 
 ## 完成结论究竟由谁判断
 
-以下是对 `dbf2c0279` 这版的复测。**“模型自评完成”“程序认得这句话”“有本版回执”“另一个模型复核通过”是四件事。** 中文句式检查曾被称为“语义检查”，这个说法不准确。它没有调用语言模型。
+[公开框架对照和分步整改计划](../model-review-plan.md)记录了旧版的误判、还没迁移的步骤和验收方法。
 
-| 顺序 | 执行者 | 判断内容 | 失败后会怎样 |
+**从 `ef642f6a7` 开始，自动研究第 4 步和第 6 步正式引用对照由独立模型读原答与证据、判断语义。** 不再强制完成句式。直连与 Codex 共用[收件与调度](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)。
+
+| 顺序 | 判断者 | 查什么 | 没通过时 |
 | --- | --- | --- | --- |
-| 1 | 交稿的模型 | 自评本轮是否完成，交 `status`、`summary`、`quote`、`gaps` 和 `data` | 声明未完成时保留实际进度 |
-| 2 | 程序 | JSON 能否解析、栏目类型、原句是否逐字出现在摘要、业务字段是否齐备 | 识别为格式错误时进入同角色的格式修正 |
-| 3 | 程序 | [收件时](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java#L546-L567)对独立角色及第 2、4、6 步声称完成的答复做文字检查。第 4、6 步还要求摘要和摘句能被[预设句式](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/CompletionStatement.java#L86-L114)识别 | 不合句式直接将本轮判断降为 `INCOMPLETE`。这条路径未抛出格式异常，可能消耗一次完整的研究轮次 |
-| 4 | 本机工具与程序 | 依据稿件、原文、命令状态、输出和归档检查本版产物 | 有实际错误时继续修订，缺人工核定或环境时提示处理 |
-| 5 | 第 4 步的独立复核模型 | [派发复核](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java#L756-L794)要求前面仍为完成、无缺口且有本地回执。结合原答复、上下文、两份 Lean 文件和执行证据判断九项内容 | 不通过则留在第 4 步。若先前已被文字规则挡住，根本不会发出这次复核 |
-| 6 | 程序 | [结算时](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java#L265-L292)再核结论及同版回执。第 1、2、3、5、7 步也有[矛盾词和分步规则](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java#L197-L220) | 按具体缺口决定继续、等待或通过 |
+| 1 | 交稿模型 | 报告实际进度，交 `status`、`summary`、`quote`、`gaps` 和 `data` | 进展和明确的缺口带回本节点 |
+| 2 | 程序 | 格式、字段类型和逐字摘句。`COMPLETE` 只是申请验收，非空 `gaps` 会阻止通过 | 格式问题反馈给原角色，最多另修十次 |
+| 3 | 本机工具与程序 | 检查同版正文、核定的证明或核验表、原始文件、实际运行和回执 | 有错误继续修订。待玩家核定的候选还不能发通过凭据 |
+| 4 | 独立复核模型 | [第 4 步](04-proof.md#独立复核如何交付)读完整答复、证明和真实执行证据。[第 6 步](06-references.md#独立复核如何交付)读盲核与协调原答、匿名正文及三张表，检查结论和实际依据是否一致 | 否决或存疑时将具体理由带回协调者。盲核仍然独立 |
+| 5 | 程序 | 检查复核前后材料一致，核对分项结果与总判定，并将独立请求号、证据摘要、本版结论和各项本机回执关联保存 | 缺证据、旧版本、等待期间材料变更或授权失效不能通过 |
 
-第 6 步的初核者、独立盲核者和裁决分歧的协调者会用模型读文献。程序[要求盲核和对照均明确完成](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStage.java#L266-L282)，再验证两张表和实际证据。没有第三个模型专门读两句总结并裁定含义。两条研究通道共用这些代码。
+第 6 步的独立复核在初核、盲核和对照之后，只有本机验收通过才发出。它增加一次计入研究预算的只读请求。仅剩最后一次额度时可以发出该请求。旧版记录不补发模型回执。第 6 步因修稿触发的补审沿用第 5 步逻辑，仍在后续整改范围。
 
 ### 复现两次误拒
 
-从同一游戏 JAR 直接调用 `StepReport.positiveConclusion(step)`。每组保持 `status=COMPLETE`、`gaps=[]`、`quote` 为第一句，只有 `summary` 末尾不同。该试验单独检查文字，不签发回执，也不调用模型。
+从 `dbf2c0279` 游戏 JAR 直接调用 `StepReport.positiveConclusion(step)`。每组保持 `status=COMPLETE`、`gaps=[]`、`quote` 为第一句，只有 `summary` 末尾不同。该试验单独检查文字，不签发回执，也不调用模型。
 
 | 步骤 | 摘要第一句 | 只写第一句 | 末尾加上的一句 | 加上以后 |
 | --- | --- | --- | --- | --- |
@@ -81,10 +82,10 @@
 
 ## 哪些结论可能误判
 
-1. [StepReport](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java) 用原句、分步关键词和正则表达式找肯定结论、否定、条件句和互相矛盾的内容。换一种措辞可能被误拒，同样也可能漏掉委婉的保留意见。通过这道检查仅说明文字符合规则。
+1. [StepReport](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java) 对第 1、2、3、5、7 步及未带模型复核回执的旧记录仍用原句、分步关键词和正则表达式找肯定结论、否定、条件句和互相矛盾的内容。换一种措辞可能被误拒，同样也可能漏掉委婉的保留意见。通过这道检查仅说明文字符合规则。
 2. 每步的执行代码读取稿件、文件、核验表或本机工具输出，按版本产生回执。[ResearchRun](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/ResearchRun.java) 还会检查指令、版次、缺口及跨轮条件。上一版的证明不能直接证明新版，审稿人的主观概率也没有录用保证。
 3. 第 4 步另请模型对照论文、答复、证明和实际执行证据复核。题面里的占位与解答里的 `sorry` 分开处理。解答混入占位时，即使退出码为 0 也不得通过。即便形式证明正确，题面仍可能弱化或遗漏论文结论，全文覆盖需要人工核定。
-4. 第 6 步另开独立盲核，再逐项对照初核。它依赖模型读到的来源和提交的证据。表格齐全仍可能出现两位核验者同时误读原文的情况。程序不能单独判定数学引用是否成立。
+4. 第 6 步另开独立盲核，逐项对照初核后还要只读复核。它依赖模型读到的来源和提交的证据。表格齐全仍可能出现两位核验者同时误读原文的情况。程序不能单独判定数学引用是否成立。
 5. 第 4、6 步的[续做历史](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/StageHistory.java)按论文、步骤、账号和通道隔离。后续协调者可以回看前轮答复和诊断，独立盲核不读先前结论。换号不会把旧账号的本机私有记录自动交给新账号。
 
 ## 这份说明覆盖哪个版本

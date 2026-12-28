@@ -186,9 +186,9 @@ flowchart LR
 
 **第 1 至 7 步同时核对回复和产物。** [StageReply](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/StageReply.java)要求每个角色返回一个完整对象，含 `status`、中文结论 `summary`、从结论逐字摘出的支持原句 `quote`、待办 `gaps` 和本步资料 `data`。状态可为 `COMPLETE`、`INCOMPLETE`、`UNCLEAR`、`BLOCKED` 或 `COLLISION`。流式片段、普通聊天、讨论共识、单个审稿人的消息或博士鼓励都不能代替主任务结果。
 
-[StepReport](../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java)要求明确完成、原句有效、无未决事项、必要回执唯一且版本一致。即使模型声称完成，条件句、否定、待修意见、沿用旧表等明显矛盾也会拦下。独立复核同样要交回有效结论。当前只覆盖一部分说法，不能完整理解所有自然语言、证明数学正确性或保证没有漏引。
+[StepReport](../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java)核对完成状态、原句存在、待办为空、回执唯一及版本一致。自动研究第 4 步和第 6 步正式对照还须取得独立模型的通过意见。程序核对材料、版本、请求标识及分项判定，不按中文句式推测其含义。
 
-第 4、6 步的[完成判定](../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/CompletionStatement.java)分别检查中文结论及原句。两处都须明确说明本版全文所做的工作。第 4 步须说明全部数学结论的形式化证明已完成。第 6 步的独立报告须确认已完成全量盲核，协调者还须说明本版全部参考文献和引用已核验、没有遗留问题。只写“已完成”、仅列工具结果或截取“无遗留问题”均不够。当前只识别部分明确的中文表述，遇到无法判断的句式会保留缺口。
+第 4 步复核者对照原答、全文、证明和工具实际输出，判断每个数学结论是否按原意证完。第 6 步复核者对照原答、全文、初核、盲核、裁决和修复依据，确认没有遗留问题。否决或存疑时继续原节点，将具体理由带给协调者。第 6 步这次复核额外计一次请求。第 1、2、3、5、7 步及第 6 步中的补审仍有文字规则，旧存档不追认模型意见。参见[各步整改和验收计划](model-review-plan.md)。
 
 **记录来源。** 模型列出的待办和本机追加的核验缺口分开标记。「研究历程」与「处理研究」只从本轮可识别的本机诊断生成操作提示。未受理、中断或预算暂停另看本次请求新增的记录。旧存档缺少来源标记时，保留当时的判定，不从旧待办猜测原因。
 
