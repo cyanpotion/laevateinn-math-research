@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -17,6 +18,61 @@ final class StudioDeskProofProgressTest {
         var report = new StepReport("v1", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
                 List.of(gaps), List.of(), local);
         return sent.finish(sent.pending().id(), report);
+    }
+
+    private static ResearchRun edit(ResearchRun ready, String revision, int local) {
+        var sent = ready.dispatch("v1", "rules", ResearchRun.CallIds.random());
+        var report = new StepReport(revision, PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
+                List.of("L123、定理 7.8。" + PRIVATE, ResearchRun.REVISION_PROOF_GAP), List.of(), local);
+        return sent.finish(sent.pending().id(), revision, report);
+    }
+
+    @Test void reviewAndCitationEditsExplainTheFirstProofOnTheNewEditionOnly() {
+        for (int step : List.of(5, 6)) {
+            String reason = step == 5 ? "第 5 步审稿时修改了正文" : "第 6 步核验引用时修订了稿件";
+            var ready = edit(ResearchRun.start("test", step), "v2", 1);
+            assertEquals(4, ready.step());
+            assertEquals(reason + "，新版待补证。", StudioDesk.proofProgress(ready));
+            var pending = ready.dispatch("v2", "rules");
+            assertEquals(reason + "，正在为新版补证。", StudioDesk.proofProgress(pending));
+            assertEquals("", StudioDesk.proofProgress(ready.dispatch("v1", "rules")));
+            assertEquals("", StudioDesk.proofProgress(ready.dispatch("v3", "rules")));
+            assertEquals("", StudioDesk.proofProgress(pending.pause()));
+            assertEquals("", StudioDesk.proofProgress(pending.recover()));
+            var report = new StepReport("v2", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
+                    List.of("待核 L42。"), List.of());
+            var retry = pending.finish(pending.pending().id(), report);
+            assertEquals("上轮反馈 1 条，尚未通过全文核验。\n提及位置  ·  L42", StudioDesk.proofProgress(retry));
+        }
+    }
+
+    @Test void bothGroupRenewalsAndSkippingTheReviewKeepTheOldPassOnItsOwnVersion() {
+        var sent = ResearchRun.start("test", 4, 1).dispatch("v1", "rules");
+        var checks = StepReport.required(4).stream()
+                .map(check -> new StepReport.Receipt(check, "v1", "local", check.name())).toList();
+        String done = "本版全文所有数学结论均已完成形式化证明。";
+        var pass = new StepReport("v1", done, StepReport.Meaning.COMPLETE, done, List.of(), checks)
+                .withOpinion(4, UUID.randomUUID(), "a".repeat(64));
+        var review = sent.finish(sent.pending().id(), pass);
+        var limit = edit(review, "v2", 1);
+        assertEquals("", StudioDesk.proofProgress(limit));
+        for (var ready : List.of(limit.continueVerification(), limit.skip().extend())) {
+            assertEquals(2, ready.group());
+            var proof = ready.stop().resume().instruct("id", PRIVATE).dispatch("v2", "rules");
+            assertEquals("第 5 步审稿时修改了正文，正在为新版补证。", StudioDesk.proofProgress(proof));
+        }
+    }
+
+    @Test void neitherAQuotedMarkerNorAnUnchangedEditionCanAnnounceARevision() {
+        for (int step : List.of(5, 6)) {
+            var ready = ResearchRun.start("test", step);
+            for (var invalid : List.of(edit(ready, "v1", 1), edit(ready, "v2", 0))) {
+                assertEquals(step, invalid.step());
+                assertEquals("", StudioDesk.proofProgress(invalid));
+            }
+        }
+        var retry = retry(ResearchRun.start("test", 4), 0, ResearchRun.REVISION_PROOF_GAP);
+        assertEquals("上轮反馈 1 条，尚未通过全文核验。", StudioDesk.proofProgress(retry));
     }
 
     @Test void liveGrantAndReservationAreDifferentFromQueueingPauseOrRecovery() {

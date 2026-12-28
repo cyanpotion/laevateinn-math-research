@@ -212,12 +212,24 @@ final class StudioDesk {
     }
 
     private static String previousProof(ResearchRun run) {
+        boolean revised = run.gaps().equals(List.of(ResearchRun.REVISION_PROOF_GAP));
         for (var event : run.history().reversed()) {
-            if (event.step() != 4) return "";
-            if (event.action() == ResearchRun.Action.DISPATCH || event.action() == ResearchRun.Action.EXTEND) continue;
+            // Both the editing group and the proof group can be renewed before the first new proof.
+            boolean intervening = switch (event.action()) {
+                case DISPATCH -> event.step() == 4;
+                case EXTEND -> event.step() == 4 || revised;
+                case SKIP, PAUSE, STOP, RESUME, INSTRUCT -> revised;
+                default -> false;
+            };
+            if (intervening) continue;
             var report = event.report();
             if (event.action() != ResearchRun.Action.RETRY || report == null || event.attempt() == null
                     || run.pending() != null && !report.revision().equals(run.pending().revision())) return "";
+            if (event.step() != 4) {
+                if (!revised || !ResearchRun.requiresRevisionProof(event)) return "";
+                String reason = event.step() == 5 ? "第 5 步审稿时修改了正文" : "第 6 步核验引用时修订了稿件";
+                return reason + (run.pending() == null ? "，新版待补证。" : "，正在为新版补证。");
+            }
             var local = report.localGaps();
             if (report.receipts().isEmpty()) {
                 if (local.size() == 1) {
