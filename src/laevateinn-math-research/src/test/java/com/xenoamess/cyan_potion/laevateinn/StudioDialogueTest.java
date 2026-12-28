@@ -230,6 +230,38 @@ final class StudioDialogueTest {
         assertEquals(2, room.state().path("chatTurns").intValue());
     }
 
+    @Test void theFortyFirstMessageReplaysTheFirstLongProofInFullOnTheWire() throws Exception {
+        click("chat");
+        click("chat_search");
+        String proof = "## Abstract\n\\documentclass{article}\n\\begin{document}\n"
+                + "\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix} and f\u2061(x) = A\u2062x.\n"
+                + "π ≈ 3.1415926535897932. Consider $f:\\mathbb{R}\\mapsto\\mathbb{R}$.\n"
+                + "By induction, \\(𝑛 + 1 > 𝑛\\) for each natural number 𝑛.\n".repeat(300)
+                + "\\end{document}";
+        var dialogue = room.chat.dialogue;
+        assertTrue(dialogue.completed(room, dialogue.begin(room, "Show the base case."), proof,
+                List.of("https://example.test/only-in-the-view")));
+        for (int i = 2; i <= 40; i++) {
+            room.chatText("Follow-up " + i);
+            room.chatKey(GLFW_KEY_ENTER, 0);
+            assertEquals(2 * i - 1, awaitReply().path("input").size());
+        }
+        String question = "解释第一轮证明。𝑛 ∈ ℕ ".repeat(400);
+        room.chatText(question);
+        assertEquals(question, room.chat.input.text());
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        var request = awaitReply();
+        assertEquals(81, request.path("input").size());
+        assertEquals("Show the base case.", request.at("/input/0/content").textValue());
+        assertEquals("assistant", request.at("/input/1/role").textValue());
+        assertEquals(proof, request.at("/input/1/content").textValue());
+        assertEquals("Follow-up 40", request.at("/input/78/content").textValue());
+        assertEquals(question, request.at("/input/80/content").textValue());
+        assertFalse(request.toString().contains("example.test"));
+        assertEquals(41, room.state().path("chatContext").intValue());
+        assertEquals(41, room.state().path("chatTurns").intValue());
+    }
+
     @Test void historyToggleAndDraftStayWithTheThreadAndDeletionRequiresTwoClicks() throws Exception {
         click("chat");
         type("one");

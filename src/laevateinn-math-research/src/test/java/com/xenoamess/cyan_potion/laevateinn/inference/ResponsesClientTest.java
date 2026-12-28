@@ -155,6 +155,26 @@ class ResponsesClientTest {
     }
 
     @Test
+    void visibleModelsRetainTheirOwnPositiveIntegralTokenLimits() throws Exception {
+        replies.add(new Reply(200, """
+                {"models":[
+                  {"slug":"primary","display_name":"A","visibility":"list",
+                   "context_window":200000,"max_context_window":400000,"auto_compact_token_limit":180000},
+                  {"slug":"fallback","display_name":"B","visibility":"list","max_context_window":3000000000},
+                  {"slug":"unknown","display_name":"C","visibility":"list",
+                   "context_window":"5000","max_context_window":200.5,"auto_compact_token_limit":9223372036854775808},
+                  {"slug":"negative","display_name":"D","visibility":"list",
+                   "context_window":-1,"max_context_window":64000,"auto_compact_token_limit":-2},
+                  {"slug":"hidden","display_name":"E","visibility":"hide","context_window":1000}
+                ]}
+                """));
+        assertEquals(List.of(new Model("primary", "A", List.of(), 200000, 180000),
+                new Model("fallback", "B", List.of(), 3000000000L, 0),
+                new Model("unknown", "C", List.of()),
+                new Model("negative", "D", List.of(), 64000, 0)), client.models(TOKEN));
+    }
+
+    @Test
     void repeatedCatalogEntriesDoNotTrapThePlayerOnTheFirstModelOrEffort() throws Exception {
         String first = """
                 {"slug":"gpt-7-astra","display_name":"Astra","visibility":"list",
@@ -662,16 +682,42 @@ class ResponsesClientTest {
     }
 
     @Test
-    void capAppliesToDistinctCleanPagesWithoutTruncatingAnAddress() throws Exception {
+    void manyDistinctPagesAndLateCitationsRetainTheirOrderWithoutTruncatingAnAddress() throws Exception {
         String base = "https://math.example.test/";
         String longest = base + "a".repeat(2048 - base.length());
         var pages = new ArrayList<>(List.of(longest + "b", longest, longest + "?query=duplicate"));
         for (int i = 0; i < 140; i++) pages.add(base + i);
-        replies.add(new Reply(200, completed(search(pages.toArray(String[]::new)) + "," + MESSAGE)));
+        pages.add("https://localhost/private");
+        replies.add(new Reply(200, completed(search(pages.toArray(String[]::new)) + ","
+                + cited("final_answer", base + "citation"))));
         var sources = round().searchSources();
-        assertEquals(128, sources.size());
+        assertEquals(142, sources.size());
         assertEquals(longest, sources.getFirst());
-        assertEquals(base + "126", sources.getLast());
+        assertEquals(base + "139", sources.get(140));
+        assertEquals(base + "citation", sources.getLast());
+    }
+
+    @Test void drawAndChatKeepAllCompletedPublicPageOpens() throws Exception {
+        var output = new ArrayList<String>();
+        var pages = new ArrayList<String>();
+        for (int i = 0; i < 150; i++) {
+            String page = "https://example.test/open/" + i;
+            pages.add(page);
+            output.add("""
+                    {"type":"web_search_call","status":"completed","action":{"type":"%s","url":"%s"}}
+                    """.formatted(i % 2 == 0 ? "open_page" : "find_in_page", page));
+        }
+        output.add(output.getLast());
+        output.add(output.getFirst().replace("example.test", "localhost"));
+        output.add(MESSAGE);
+        var reply = new Reply(200, completed(String.join(",", output)));
+        replies.add(reply);
+        replies.add(reply);
+        var drawn = client.respondDraw(TOKEN, "chosen", "high", "", "draw", preview::add, null);
+        assertEquals(pages, drawn.opened());
+        assertTrue(drawn.references().isEmpty());
+        var chat = client.respondChat(TOKEN, "chosen", "high", "", List.of(), "chat", preview::add, null);
+        assertEquals(pages, chat.searchSources());
     }
 
     @Test

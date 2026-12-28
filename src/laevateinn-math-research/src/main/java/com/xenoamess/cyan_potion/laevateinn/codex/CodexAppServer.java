@@ -155,21 +155,36 @@ public final class CodexAppServer implements AutoCloseable {
 
     /** Start a thread for the explicitly selected model and return its persistent ID. */
     public String startThread(String model) throws IOException {
-        return thread(null, model, null);
+        return thread(null, model, null, Map.of());
     }
 
     /** One isolated role with its own instructions. The model must never inherit another role's thread. */
     public String startRoundThread(String model, String instructions) throws IOException {
         if (instructions == null || instructions.isBlank()) throw new IllegalArgumentException("Empty instructions");
-        return thread(null, model, instructions);
+        return thread(null, model, instructions, Map.of());
+    }
+
+    /** Our isolated tool catalog omits model limits. Restore them for Codex's native compaction policy. */
+    public synchronized String startChatThread(String model, String instructions, long contextWindow,
+                                                long autoCompactTokenLimit) throws IOException {
+        if (instructions == null || instructions.isBlank()) throw new IllegalArgumentException("Empty instructions");
+        if (researchTools != null) throw new IllegalStateException("Chat cannot use research tools");
+        // Codex 0.180.0 models-manager/src/model_info.rs uses 272,000 for an unknown model.
+        // Codex computes percentages in signed 64-bit arithmetic and derives the threshold when omitted.
+        var limits = new HashMap<String, Long>();
+        limits.put("model_context_window", contextWindow > 0 && contextWindow <= Long.MAX_VALUE / 100
+                ? contextWindow : 272_000L);
+        if (autoCompactTokenLimit > 0) limits.put("model_auto_compact_token_limit", autoCompactTokenLimit);
+        return thread(null, model, instructions, limits);
     }
 
     /** Resume only an application-owned thread previously saved under this registration. */
     public String resumeThread(String id, String model) throws IOException {
-        return thread(Objects.requireNonNull(id), model, null);
+        return thread(Objects.requireNonNull(id), model, null, Map.of());
     }
 
-    private synchronized String thread(String resumeId, String model, String instructions) throws IOException {
+    private synchronized String thread(String resumeId, String model, String instructions, Map<String, Long> limits)
+            throws IOException {
         if (threadId != null) {
             throw new IllegalStateException("A conversation is already open");
         }
@@ -197,7 +212,7 @@ public final class CodexAppServer implements AutoCloseable {
             try (var catalog = instructions != null && home != null ? CodexModelCatalog.create(home, model) : null) {
                 if (instructions != null) {
                     // Avoid a second developer message. The native sandbox remains enforced and checked.
-                    var config = new HashMap<String, Object>();
+                    var config = new HashMap<String, Object>(limits);
                     config.put("include_permissions_instructions", false);
                     if (catalog != null) config.put("model_catalog_json", catalog.path().toString());
                     params.put("config", config);
@@ -251,8 +266,11 @@ public final class CodexAppServer implements AutoCloseable {
      * Callers must also verify the original grant and deadline, and retain the single event consumer.
      */
     public boolean canAwait(PendingTurn expected) {
-        return expected != null && expected == turn && !interruptRequested && rpc.connected();
+        return expected != null && expected == turn && connected();
     }
+
+    /** Local liveness only. Never start or resume a replacement process as a side effect. */
+    public boolean connected() { return !interruptRequested && rpc.connected(); }
 
     /** Send text with an explicit reasoning effort. The return value identifies the pending turn. */
     public synchronized String startTurn(String text, String effort) throws IOException {
@@ -613,6 +631,8 @@ public final class CodexAppServer implements AutoCloseable {
         long answerStarted = 0;
         long lastRetry = 0;
         long lastTool = 0;
+        boolean compacting = false;
+        long compacted = 0;
         boolean phased = false;
         boolean accepted = false;
         Completion notification = null;
@@ -691,9 +711,10 @@ public final class CodexAppServer implements AutoCloseable {
                             && searches.searched(boundary, answerStarted)) {
                         var attributed = citations.pages(answerId, finalMessage, answerStarted);
                         pages = java.util.stream.Stream.concat(pages.stream(), attributed.stream())
-                                .distinct().limit(128).toList();
+                                .distinct().toList();
                     }
-                    Counts snapshot = usage.snapshot(after);
+                    long receiptAfter = answerStarted > compacted ? Math.max(after, compacted) : after;
+                    Counts snapshot = compacting ? null : usage.snapshot(receiptAfter);
                     counts = snapshot == null || tokenBaseline == null ? null : snapshot.minus(tokenBaseline);
                     tokenBaseline = snapshot;
                     this.turn = null;
@@ -748,7 +769,9 @@ public final class CodexAppServer implements AutoCloseable {
                 }
                 accepted = true;
             } else if ("thread/tokenUsage/updated".equals(method)) {
-                usage.update(params.path("tokenUsage"), frame.sequence());
+                // During compaction 0.180.0 re-emits the prior receipt and an estimate with no
+                // input/output breakdown. The next model receipt includes the summary in its total.
+                if (!compacting) usage.update(params.path("tokenUsage"), frame.sequence());
             } else if ("error".equals(method)) {
                 if (params.path("willRetry").booleanValue()) {
                     lastRetry = frame.sequence();
@@ -776,13 +799,18 @@ public final class CodexAppServer implements AutoCloseable {
                 }
             } else if ("item/started".equals(method) || "item/completed".equals(method)) {
                 JsonNode item = params.path("item");
+                if ("contextCompaction".equals(item.path("type").textValue())) {
+                    compacting = "item/started".equals(method);
+                    if (!compacting) compacted = frame.sequence();
+                    continue;
+                }
                 if (searches != null && "webSearch".equals(item.path("type").textValue())) {
                     searches.observe(item, method, frame.sequence());
                     String id = item.path("id").textValue();
                     if (onDelta instanceof ResponseActivity && "item/started".equals(method)
                             && frame.sequence() > Math.max(turnStarted, Math.max(lastRetry, lastSteer))
                             && id != null && !id.isBlank() && id.length() <= 256
-                            && pendingSearches.size() < 512 && pendingSearches.putIfAbsent(id, frame.sequence()) == null) {
+                            && pendingSearches.putIfAbsent(id, frame.sequence()) == null) {
                         signal(onDelta, Phase.SEARCHING);
                     }
                     accepted = true;

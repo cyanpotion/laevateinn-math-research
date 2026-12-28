@@ -57,7 +57,7 @@ final class CodexChatCitationsTest {
         }
     }
 
-    @Test void everyPartMustBeValidEvenAfterTheCitationLimit() {
+    @Test void everyPartMustBeValidEvenAfterManyCitations() {
         for (var extra : List.of(
                 JsonNodeFactory.instance.objectNode().put("type", "refusal").put("text", ""),
                 JsonNodeFactory.instance.objectNode().put("type", "output_text").put("text", 0),
@@ -112,25 +112,25 @@ final class CodexChatCitationsTest {
         return item;
     }
 
-    @Test void capsPagesAndMessageIdsWithoutEvictingOrRevivingEarlierIds() {
+    @Test void keepsLateCitationsAndMessagesWithoutEvictingOrRevivingEarlierIds() {
         citations.observe(manyPages(), 2);
         for (int i = 1; i <= 512; i++) citations.observe(message("m" + i), 2 + i);
         var pages = citations.pages("a", "answer", 1);
-        assertEquals(128, pages.size());
-        assertEquals(FIRST + "/127", pages.getLast());
-        assertTrue(citations.pages("m512", "answer", 1).isEmpty());
+        assertEquals(131, pages.size());
+        assertEquals(FIRST + "/130", pages.getLast());
+        assertEquals(List.of(FIRST), citations.pages("m512", "answer", 1));
         citations.observe(message("a"), 600);
         assertTrue(citations.pages("a", "answer", 1).isEmpty());
     }
 
-    @Test void oversizedCandidatesAreRejectedWholeAndCannotDisplaceEarlierMessages() {
+    @Test void longMessagesStillNeedAnExactMatchAndCannotDisplaceEarlierCitations() {
         citations.observe(message("first"), 2);
         var item = message("large");
         String suffix = "x".repeat(4 << 20);
         item.withArray("/content").addObject().put("type", "output_text").put("text", suffix);
         citations.observe(item, 3);
         assertTrue(citations.pages("large", "answer", 1).isEmpty());
-        assertTrue(citations.pages("large", "answer" + suffix, 1).isEmpty());
+        assertEquals(List.of(FIRST), citations.pages("large", "answer" + suffix, 1));
         assertEquals(List.of(FIRST), citations.pages("first", "answer", 1));
     }
 }

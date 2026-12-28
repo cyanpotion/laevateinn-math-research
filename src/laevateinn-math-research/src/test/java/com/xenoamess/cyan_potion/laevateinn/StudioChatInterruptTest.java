@@ -38,11 +38,17 @@ import static org.lwjgl.glfw.GLFW.*;
 /** Headless rendering with the desktop's click, text and key entry points and local HTTP/SSE. */
 @Timeout(60)
 class StudioChatInterruptTest {
-    private enum Ending { EOF, DISCONNECT, FAILED, STOP }
+    private enum Ending {
+        EOF, DISCONNECT, FAILED, STOP;
+
+        boolean recoverable() { return this == EOF || this == DISCONNECT; }
+        String preview() { return recoverable() ? PROGRESS : PARTIAL; }
+    }
 
     private static final String FIRST = "私下讨论一个例子";
     private static final String QUESTION = "这次先问一个引理";
     private static final String NEXT = "下一问从头考虑";
+    private static final String PROGRESS = "正在推导引理的第一步";
     private static final String PARTIAL = "只在预览中 partial@example.test";
     private static final String FINAL = "完整答复";
     private static final String FAILURE = "private-service-diagnostic";
@@ -50,16 +56,17 @@ class StudioChatInterruptTest {
 
     @TempDir Path home;
     private final List<JsonNode> calls = new CopyOnWriteArrayList<>();
+    private final List<String> requestIds = new CopyOnWriteArrayList<>();
     private final CountDownLatch release = new CountDownLatch(1);
     private HttpServer server;
     private ResearchSession room;
     private AutomationBridge bridge;
 
     private void open(Ending ending) throws Exception {
-        open(ending, 2);
+        open(2, ending);
     }
 
-    private void open(Ending ending, int interruptedCall) throws Exception {
+    private void open(int interruptedCall, Ending... endings) throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/", exchange -> {
             try (exchange) {
@@ -71,13 +78,15 @@ class StudioChatInterruptTest {
                     exchange.getResponseBody().write(body);
                     return;
                 }
+                requestIds.add(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"));
                 calls.add(JSON.readTree(exchange.getRequestBody()));
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 // A short fixed-length body breaks HTTP itself. EOF ends HTTP cleanly but omits
                 // response.completed. Both must leave the assistant's preview out of history.
-                boolean interrupted = calls.size() == interruptedCall;
-                exchange.sendResponseHeaders(200, interrupted && ending == Ending.DISCONNECT ? 4096 : 0);
-                if (interrupted) interrupt(exchange, ending);
+                int index = calls.size() - interruptedCall;
+                Ending ending = index >= 0 && index < endings.length ? endings[index] : null;
+                exchange.sendResponseHeaders(200, ending == Ending.DISCONNECT ? 4096 : 0);
+                if (ending != null) interrupt(exchange, ending);
                 else complete(exchange, FINAL);
             }
         });
@@ -95,7 +104,8 @@ class StudioChatInterruptTest {
 
     private void interrupt(HttpExchange exchange, Ending ending) throws IOException {
         var body = exchange.getResponseBody();
-        body.write(("data: {\"type\":\"response.output_text.delta\",\"delta\":\"" + PARTIAL + "\"}\n\n").getBytes(UTF_8));
+        body.write(("data: {\"type\":\"response.output_text.delta\",\"delta\":\"" + ending.preview() + "\"}\n\n")
+                .getBytes(UTF_8));
         body.flush();
         try {
             if (!release.await(20, TimeUnit.SECONDS)) throw new IOException("Missing test signal");
@@ -156,7 +166,7 @@ class StudioChatInterruptTest {
 
     private void assertPrivate(JsonNode data) {
         String json = data.toString();
-        for (String hidden : List.of(FIRST, QUESTION, NEXT, PARTIAL, "partial@example.test", FINAL, FAILURE, LATE)) {
+        for (String hidden : List.of(FIRST, QUESTION, NEXT, PROGRESS, PARTIAL, "partial@example.test", FINAL, FAILURE, LATE)) {
             assertFalse(json.contains(hidden), "Chat content escaped to automation");
         }
     }
@@ -177,18 +187,73 @@ class StudioChatInterruptTest {
         }
     }
 
-    @Test void unfinishedStream() throws Exception { verifyInterruptedReply(Ending.EOF); }
-    @Test void truncatedResponse() throws Exception { verifyInterruptedReply(Ending.DISCONNECT); }
+    private void assertContinuation(int original) {
+        var id = requestIds.get(original);
+        assertNotNull(id);
+        assertEquals(id, requestIds.get(original + 1));
+        var before = calls.get(original).path("input");
+        var after = calls.get(original + 1).path("input");
+        assertEquals(QUESTION, before.get(before.size() - 1).path("content").asText());
+        assertEquals(before.size() + 2, after.size());
+        for (int i = 0; i < before.size(); i++) assertEquals(before.get(i), after.get(i));
+        assertEquals("assistant", after.get(before.size()).path("role").asText());
+        assertEquals(PROGRESS, after.get(before.size()).path("content").asText());
+        assertEquals("user", after.get(before.size() + 1).path("role").asText());
+        assertFalse(after.get(before.size() + 1).path("content").asText().isBlank());
+        assertFalse(after.toString().contains(NEXT));
+    }
+
+    @ParameterizedTest @EnumSource(value = Ending.class, names = {"EOF", "DISCONNECT"})
+    void connectionLossResumesTheSameTurnAndPreservesTheNextDraft(Ending ending) throws Exception {
+        open(ending);
+        type(FIRST);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> !room.chat.busy());
+        type(QUESTION);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> room.chat.partial.toString().equals(PROGRESS));
+        type(NEXT);
+        assertEquals(List.of(new Turn(FIRST, FINAL)), room.chat.dialogue.context());
+        assertPrivate(room.state());
+        release.countDown();
+        await(() -> !room.chat.busy());
+
+        assertEquals(3, calls.size());
+        assertContinuation(1);
+        assertTrue(room.progress.isEmpty());
+        assertTrue(room.chat.partial.isEmpty());
+        assertTrue(room.chat.question.isEmpty());
+        assertEquals(NEXT, room.chat.input.text());
+        assertEquals(NEXT, room.chat.dialogue.draft());
+        var completed = List.of(new Turn(FIRST, FINAL), new Turn(QUESTION, FINAL));
+        assertEquals(completed, room.chat.dialogue.turns());
+        assertEquals(completed, room.chat.dialogue.context());
+        assertPrivate(room.state());
+        verifyEvents(1);
+
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> !room.chat.busy());
+        assertEquals(4, calls.size());
+        assertNotEquals(requestIds.get(2), requestIds.get(3));
+        assertEquals(List.of(FIRST, FINAL, QUESTION, FINAL, NEXT), calls.getLast().path("input")
+                .valueStream().map(row -> row.path("content").asText()).toList());
+        assertFalse(calls.getLast().toString().contains(PROGRESS));
+        assertEquals(3, room.chat.dialogue.turns().size());
+        assertPrivate(room.state());
+    }
+
     @Test void serverFailure() throws Exception { verifyInterruptedReply(Ending.FAILED); }
     @Test void explicitStop() throws Exception { verifyInterruptedReply(Ending.STOP); }
 
     @ParameterizedTest @EnumSource(Ending.class)
     void interruptedFirstQuestionSurvivesWhitespaceAndAConversationSwitch(Ending ending) throws Exception {
-        open(ending, 1);
+        // If the connection is lost, fail the resumed request explicitly. A service
+        // failure or a player stop must not trigger another transport attempt.
+        open(1, ending, Ending.FAILED);
         int first = room.chatInputScope();
         type(QUESTION);
         room.chatKey(GLFW_KEY_ENTER, 0);
-        await(() -> room.chat.partial.toString().equals(PARTIAL));
+        await(() -> room.chat.partial.toString().equals(ending.preview()));
         type(" \u3000");
         room.chatKey(GLFW_KEY_ENTER, GLFW_MOD_SHIFT);
         assertEquals(" \u3000\n", room.chat.input.text());
@@ -196,6 +261,12 @@ class StudioChatInterruptTest {
         release.countDown();
         await(() -> !room.chat.busy());
 
+        assertEquals(ending.recoverable() ? 2 : 1, calls.size());
+        if (ending.recoverable()) assertContinuation(0);
+        assertTrue(room.progress.isEmpty());
+        assertEquals(PARTIAL, room.chat.partial.toString());
+        assertFalse(room.chat.hint.contains(FAILURE));
+        assertTrue(room.chat.dialogue.turns().isEmpty());
         assertEquals(QUESTION, room.chat.input.text());
         assertEquals(QUESTION, room.chat.dialogue.draft());
         click("chat_new");
@@ -206,11 +277,11 @@ class StudioChatInterruptTest {
         assertTrue(room.chat.dialogue.turns().isEmpty());
         assertTrue(room.chat.dialogue.context().isEmpty());
         assertPrivate(room.state());
-        assertEquals(1, calls.size());
+        assertEquals(ending.recoverable() ? 2 : 1, calls.size());
     }
 
     @Test void stopKeepsNextDraftAndOffersRetryWhenOnlyANewlineRemains() throws Exception {
-        open(Ending.STOP, 1);
+        open(1, Ending.STOP);
         type(QUESTION);
         room.chatKey(GLFW_KEY_ENTER, 0);
         await(() -> room.chat.partial.toString().equals(PARTIAL));

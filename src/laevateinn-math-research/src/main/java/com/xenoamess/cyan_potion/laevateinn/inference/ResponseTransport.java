@@ -46,6 +46,8 @@ import java.util.function.Consumer;
 
 /** HTTP and SSE framing. Failures retain routing diagnostics without keeping payloads. */
 final class ResponseTransport implements AutoCloseable {
+    static final Duration MODELS_REFRESH_TIMEOUT = Duration.ofSeconds(5);
+    static final Duration STREAM_IDLE_TIMEOUT = Duration.ofMillis(300_000);
     private static final int MAX_OUTPUT_ITEMS = 4096;
     private static final int MAX_ERROR_BYTES = 64 * 1024;
     static final ObjectMapper JSON = new ObjectMapper()
@@ -56,8 +58,7 @@ final class ResponseTransport implements AutoCloseable {
     private final HttpClient shared;
     private final Set<HttpClient> active = ConcurrentHashMap.newKeySet();
     private final URI base;
-    private final Duration silence;
-    private final Duration noProgress, backoff;
+    private final Duration streamIdle, backoff;
     private volatile boolean closed;
 
     ResponseTransport(URI base) {
@@ -65,23 +66,18 @@ final class ResponseTransport implements AutoCloseable {
     }
 
     ResponseTransport(URI base, ProxySelector proxy) {
-        this(base, proxy, Duration.ofSeconds(150));
+        this(base, proxy, STREAM_IDLE_TIMEOUT);
     }
 
-    ResponseTransport(URI base, ProxySelector proxy, Duration silence) {
-        this(base, proxy, silence, Duration.ofMinutes(10));
+    ResponseTransport(URI base, ProxySelector proxy, Duration streamIdle) {
+        this(base, proxy, streamIdle, Duration.ofMillis(250));
     }
 
-    ResponseTransport(URI base, ProxySelector proxy, Duration silence, Duration noProgress) {
-        this(base, proxy, silence, noProgress, Duration.ofMillis(250));
-    }
-
-    ResponseTransport(URI base, ProxySelector proxy, Duration silence, Duration noProgress, Duration backoff) {
+    ResponseTransport(URI base, ProxySelector proxy, Duration streamIdle, Duration backoff) {
         this.backoff = backoff;
         this.base = base;
         this.proxy = proxy;
-        this.silence = silence;
-        this.noProgress = noProgress;
+        this.streamIdle = streamIdle;
         shared = proxy == null ? builder().build() : null;
     }
 
@@ -114,7 +110,7 @@ final class ResponseTransport implements AutoCloseable {
     }
 
     JsonNode models(String token, Consumer<UsageWindows> windows) throws IOException, InterruptedException {
-        return models(token, windows, Duration.ofSeconds(15));
+        return models(token, windows, MODELS_REFRESH_TIMEOUT);
     }
 
     JsonNode models(String token, Consumer<UsageWindows> windows, Duration timeout)
@@ -155,7 +151,9 @@ final class ResponseTransport implements AutoCloseable {
 
     JsonNode respond(String token, JsonNode body, Stream stream,
                      Consumer<UsageWindows> windows) throws IOException, InterruptedException {
-        var builder = request(token, "responses").timeout(Duration.ofMinutes(10))
+        // ofInputStream returns at the headers. Locally include that wait in the first
+        // event's allowance so a peer that never sends headers cannot hang a turn.
+        var builder = request(token, "responses").timeout(streamIdle)
                 .header("Accept", "text/event-stream")
                 .header("Content-Type", "application/json");
         // Do not reserve a continuation if the tool result cannot fit in the request.
@@ -253,44 +251,48 @@ final class ResponseTransport implements AutoCloseable {
         });
     }
 
-    // Bytes can keep a connection alive without the service making any progress.
+    // Codex times each poll for the next SSE event. Neither a partial line nor
+    // a comment is an event. Decoding and delivering an event is local work.
     private static final class IdleBody extends FilterInputStream {
         private final long interval;
-        private final long progressInterval;
-        private volatile long byteDeadline;
-        private volatile long progressDeadline;
-        private volatile boolean awaitingEof;
+        private long deadline;
+        private boolean waiting = true;
+        private boolean awaitingEof;
+        private volatile boolean bytesSeen;
         private volatile String stallShape;
 
-        IdleBody(InputStream input, Duration silence, Duration noProgress) {
+        IdleBody(InputStream input, long start, Duration streamIdle) {
             super(input);
-            interval = silence.toNanos();
-            progressInterval = noProgress.toNanos();
-            long now = System.nanoTime();
-            byteDeadline = now + interval;
-            progressDeadline = now + progressInterval;
+            interval = streamIdle.toNanos();
+            deadline = start + interval;
         }
 
-        void progress(boolean terminal) {
-            // Nothing except a clean EOF can confirm a terminal frame. Trailing
-            // comments must never keep a completed candidate open indefinitely.
-            awaitingEof = terminal;
-            progressDeadline = System.nanoTime() + (terminal ? Math.min(interval, progressInterval) : progressInterval);
+        synchronized void awaitEvent(boolean done) {
+            if (waiting) return;
+            waiting = true;
+            awaitingEof = done;
+            bytesSeen = false;
+            deadline = System.nanoTime() + interval;
+        }
+
+        synchronized void received() {
+            waiting = false;
+        }
+
+        private synchronized long remaining() {
+            // When paused, even an immediate new wait gets a full interval.
+            if (!waiting) return interval;
+            long left = deadline - System.nanoTime();
+            if (left <= 0) {
+                stallShape = awaitingEof ? "stream_eof_timeout"
+                        : bytesSeen ? "stream_progress_timeout" : "stream_silence_timeout";
+            }
+            return left;
         }
 
         void watch() {
             try {
-                while (true) {
-                    long now = System.nanoTime();
-                    long bytes = byteDeadline - now;
-                    long progress = progressDeadline - now;
-                    if (bytes <= 0 || progress <= 0) {
-                        stallShape = awaitingEof ? "stream_eof_timeout"
-                                : bytes <= progress ? "stream_silence_timeout" : "stream_progress_timeout";
-                        break;
-                    }
-                    TimeUnit.NANOSECONDS.sleep(Math.min(bytes, progress));
-                }
+                for (long left; (left = remaining()) > 0; ) TimeUnit.NANOSECONDS.sleep(left);
                 close();
             } catch (InterruptedException | IOException ignored) {
                 // Only close this request. The caller reports the timeout on its own thread.
@@ -299,13 +301,13 @@ final class ResponseTransport implements AutoCloseable {
 
         @Override public int read(byte[] bytes, int offset, int count) throws IOException {
             int n = super.read(bytes, offset, count);
-            if (n > 0) byteDeadline = System.nanoTime() + interval;
+            if (n > 0) bytesSeen = true;
             return n;
         }
 
         @Override public int read() throws IOException {
             int b = super.read();
-            if (b >= 0) byteDeadline = System.nanoTime() + interval;
+            if (b >= 0) bytesSeen = true;
             return b;
         }
     }
@@ -337,7 +339,7 @@ final class ResponseTransport implements AutoCloseable {
             default -> false;
         };
         IdleBody watched = stream != null
-                ? new IdleBody(response.body(), silence, noProgress) : null;
+                ? new IdleBody(response.body(), start, streamIdle) : null;
         Thread timer = null;
         if (watched != null) timer = Thread.startVirtualThread(watched::watch);
         else if ("GET".equals(request.method())) {
@@ -634,7 +636,10 @@ final class ResponseTransport implements AutoCloseable {
         boolean firstLine = true;
         long sequence = -1;
         String responseId = null;
-        for (String line; (line = lines.readLine()) != null; ) {
+        while (true) {
+            if (body instanceof IdleBody watched) watched.awaitEvent(done);
+            String line = lines.readLine();
+            if (line == null) break;
             checkActive();
             // SSE permits one leading UTF-8 BOM, even on an admission or error frame.
             if (firstLine && line.startsWith("\uFEFF")) line = line.substring(1);
@@ -654,6 +659,7 @@ final class ResponseTransport implements AutoCloseable {
                 }
                 data.append(line, 5, line.length()).append('\n');
             } else if (line.isEmpty()) {
+                if (!data.isEmpty() && body instanceof IdleBody watched) watched.received();
                 String declared = eventType;
                 eventType = "";
                 // Only an explicitly empty transport heartbeat is a no-op. Never
@@ -679,7 +685,6 @@ final class ResponseTransport implements AutoCloseable {
                     }
                     done = true;
                     stream.end = completed == null ? StreamEnd.DONE_ONLY : StreamEnd.COMPLETED_DONE;
-                    if (completed == null && body instanceof IdleBody watched) watched.progress(true);
                     continue;
                 }
                 JsonNode event = stream.reader.readTree(payload);
@@ -802,11 +807,6 @@ final class ResponseTransport implements AutoCloseable {
                 // As in Codex, a validated terminal SSE frame finishes the response. Do not wait
                 // for an unrelated HTTP close or lose the answer if the proxy drops the tail.
                 if (completed != null) break;
-                // Repeated searches and private deltas can be real work despite
-                // showing only a generic heartbeat in the UI. Never expose their data.
-                if (body instanceof IdleBody watched && (recognized || privateProgress(type, event))) {
-                    watched.progress(completed != null);
-                }
             }
         }
         if (completed == null || !data.isEmpty() || !eventType.isEmpty()) {
@@ -899,18 +899,6 @@ final class ResponseTransport implements AutoCloseable {
             if (!searches.isEmpty()) return;
             ((com.fasterxml.jackson.databind.node.ObjectNode) completed).set("output", recovered);
         }
-    }
-
-    private static boolean privateProgress(String type, JsonNode event) {
-        return switch (type) {
-            case "response.reasoning_text.delta", "response.reasoning_summary_text.delta",
-                    "response.function_call_arguments.delta" -> event.path("delta").isTextual()
-                    && !event.path("delta").textValue().isEmpty();
-            case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done" ->
-                    event.path("part").isObject();
-            case "response.function_call_arguments.done" -> event.path("arguments").isTextual();
-            default -> false;
-        };
     }
 
     private static boolean acknowledged(String type, JsonNode event) {

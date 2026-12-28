@@ -11,12 +11,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -43,6 +46,8 @@ class AdvisorChatSearchTest {
     private final ConcurrentLinkedQueue<Request> requests = new ConcurrentLinkedQueue<>();
     private volatile boolean limit;
     private volatile boolean interruptFirst;
+    private volatile int summaryPost;
+    private int approvals;
     private HttpServer server;
     private Advisor advisor;
     private UUID owner;
@@ -56,7 +61,8 @@ class AdvisorChatSearchTest {
                 if (exchange.getRequestURI().getPath().endsWith("/models")) {
                     reply = """
                             {"models":[{"slug":"gpt-6-astra","display_name":"Astra","visibility":"list"},
-                            {"slug":"discussion","display_name":"Chat","visibility":"list","supported_reasoning_levels":["medium"]}]}
+                            {"slug":"discussion","display_name":"Chat","visibility":"list","supported_reasoning_levels":["medium"],
+                             "context_window":64000,"auto_compact_token_limit":1200}]}
                             """;
                 } else {
                     var body = JSON.readTree(exchange.getRequestBody());
@@ -68,6 +74,11 @@ class AdvisorChatSearchTest {
                         reply = "{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}";
                     } else if (interruptFirst && requests.size() == 1) {
                         reply = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"公开草稿\"}\n\n";
+                    } else if (requests.size() < summaryPost) {
+                        status = 400;
+                        reply = "{\"error\":{\"code\":\"context_length_exceeded\"}}";
+                    } else if (requests.size() == summaryPost) {
+                        reply = REPLY.formatted("").replace("预览", "摘要片段").replace("终稿", "临时摘要");
                     } else {
                         reply = REPLY.formatted(body.path("input").size() > 1 ? SEARCH : "");
                     }
@@ -119,6 +130,53 @@ class AdvisorChatSearchTest {
         assertFalse(plain.has("tools"));
         assertFalse(plain.has("include"));
         assertTrue(requests.isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void compactBeforeSendingOrAfterAnExplicitContextRejection(int summaryIndex) throws Exception {
+        summaryPost = summaryIndex;
+        var history = List.of(new Turn("旧问题", "a".repeat(summaryIndex == 1 ? 6000 : 1000)));
+        var previews = new ArrayList<String>();
+        var answer = advisor.chat(owner, history, "新问题", CHAT, true, previews::add,
+                "临时摘要"::equals, () -> approvals++);
+        assertEquals(new MeteredRound("终稿", 180, 23, List.of("https://math.example.test/tree")), answer);
+        assertEquals(List.of("预览"), previews);
+        assertEquals(summaryIndex + 1, approvals);
+        assertEquals(approvals, requests.size());
+        for (var request : requests) {
+            assertEquals("Bearer synthetic-" + owner, request.authorization());
+            assertEquals(CHAT.slug(), request.body().path("model").textValue());
+            assertEquals(CHAT.effort(), request.body().at("/reasoning/effort").textValue());
+        }
+        if (summaryIndex == 2) assertEquals("新问题", requests.remove().body().at("/input/2/content").textValue());
+        var summary = requests.remove().body();
+        assertFalse(summary.has("tools"));
+        assertFalse(summary.has("include"));
+        assertFalse(summary.toString().contains("新问题"));
+        assertEquals("旧问题", summary.at("/input/0/content").textValue());
+        assertEquals(history.getFirst().answer(), summary.at("/input/1/content").textValue());
+        var last = requests.remove().body();
+        assertEquals(Advisor.CHAT_SEARCH, last.path("instructions").textValue());
+        assertEquals("web_search", last.at("/tools/0/type").textValue());
+        assertEquals("临时摘要", last.at("/input/1/content").textValue());
+        assertEquals("新问题", last.at("/input/2/content").textValue());
+        assertFalse(last.toString().contains("旧问题"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void unsafeSummaryOrWithdrawnApprovalStopsTheNextSend(boolean unsafe) {
+        summaryPost = 1;
+        var history = List.of(new Turn("旧问题", "a".repeat(6000)));
+        var notice = assertThrows(Advisor.Notice.class, () -> advisor.chat(owner, history, "新问题", CHAT,
+                false, text -> fail("summary in preview"), text -> !unsafe, () -> {
+                    if (++approvals > 1) throw new CancellationException();
+                }));
+        assertFalse(notice.getMessage().contains("临时摘要"));
+        assertEquals(unsafe ? 1 : 2, approvals);
+        assertEquals(1, requests.size());
+        assertFalse(requests.element().body().has("tools"));
     }
 
     @Test void reconnectKeepsTheApprovedConversationAndSearchWithTheOriginalAccount() throws Exception {

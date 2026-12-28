@@ -6,7 +6,6 @@ import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 
 import java.io.IOException;
-import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -18,7 +17,7 @@ final class StudioAdvice {
     static String directDiscussion(Advisor advisor, UUID owner, ResearchPrompt prompt, String content,
                                    Consumer<String> delta) throws IOException, InterruptedException {
         var request = new Message(prompt.instructions(), content);
-        var answer = advisor.executeMeteredRound(owner, request, false, delta, null, Duration.ofMinutes(30));
+        var answer = advisor.executeMeteredRound(owner, request, false, delta, null, ResearchAgent.UNTIL_COMPLETION);
         return checked(prompt, answer.text(), answer.searchSources());
     }
 
@@ -26,7 +25,7 @@ final class StudioAdvice {
                            Consumer<String> delta) throws IOException, InterruptedException {
         String instructions = prompt.instructions() + (search
                 ? "\n检索后须用 open_page 或 find_in_page 实际核对引用页面，再给出答复。" : "");
-        var answer = agent.executeMeteredRound(new Message(instructions, content), Duration.ofMinutes(30), delta);
+        var answer = agent.executeMeteredRound(new Message(instructions, content), ResearchAgent.UNTIL_COMPLETION, delta);
         if (search && answer.searchSources().isEmpty()) {
             throw new StudioConsent.Unavailable("没有收到本轮网页核验记录，回复仅供预览。");
         }

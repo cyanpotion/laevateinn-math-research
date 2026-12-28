@@ -73,6 +73,12 @@ final class StudioDialoguePriorityTest {
                 if (preview) {
                     exchange.getResponseBody().flush();
                     previewEnd.orTimeout(20, TimeUnit.SECONDS).join();
+                    // A connection loss would resume this same request. A terminal failure
+                    // leaves the draft and partial reply for a player-initiated retry.
+                    exchange.getResponseBody().write("""
+                            data: {"type":"response.failed","response":{"error":{"code":"server_error"}}}
+
+                            """.getBytes(UTF_8));
                 }
             }
         });

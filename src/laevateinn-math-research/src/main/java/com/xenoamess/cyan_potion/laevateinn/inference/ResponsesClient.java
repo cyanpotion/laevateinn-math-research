@@ -58,10 +58,15 @@ public final class ResponsesClient implements AutoCloseable {
         transport = new ResponseTransport(base, proxy);
     }
 
-    /** A visible model. An empty effort list means no advertised settings are known. */
-    public record Model(String slug, String displayName, List<String> efforts) {
+    /** A visible model. Unknown effort choices are empty and unknown token limits are zero. */
+    public record Model(String slug, String displayName, List<String> efforts,
+                        long contextWindow, long autoCompactTokenLimit) {
         public Model {
             efforts = List.copyOf(efforts);
+        }
+
+        public Model(String slug, String displayName, List<String> efforts) {
+            this(slug, displayName, efforts, 0, 0);
         }
     }
 
@@ -174,7 +179,7 @@ public final class ResponsesClient implements AutoCloseable {
 
     public List<Model> models(String accessToken, Consumer<UsageWindows> windows, ReconnectCheck reconnect)
             throws IOException, InterruptedException {
-        JsonNode catalog = transport.models(accessToken, windows, java.time.Duration.ofSeconds(15), reconnect).path("models");
+        JsonNode catalog = transport.models(accessToken, windows, ResponseTransport.MODELS_REFRESH_TIMEOUT, reconnect).path("models");
         if (!catalog.isArray()) {
             throw new Failure(Kind.MODEL, "missing_catalog");
         }
@@ -200,13 +205,20 @@ public final class ResponsesClient implements AutoCloseable {
                 }
                 efforts.add(effort);
             }
-            var model = new Model(slug, displayName, List.copyOf(efforts));
+            long context = tokenLimit(entry.path("context_window"));
+            if (context == 0) context = tokenLimit(entry.path("max_context_window"));
+            var model = new Model(slug, displayName, List.copyOf(efforts), context,
+                    tokenLimit(entry.path("auto_compact_token_limit")));
             Model prior = visible.putIfAbsent(slug, model);
             if (prior != null && (prior.efforts().size() != efforts.size() || !efforts.containsAll(prior.efforts()))) {
                 throw new Failure(Kind.MODEL, "conflicting_model_efforts");
             }
         }
         return List.copyOf(visible.values());
+    }
+
+    private static long tokenLimit(JsonNode value) {
+        return value.isIntegralNumber() && value.canConvertToLong() ? Math.max(0L, value.longValue()) : 0;
     }
 
     /** Selects the newest numbered, stable Astra. Never downgrades to satisfy xhigh. */
@@ -294,8 +306,17 @@ public final class ResponsesClient implements AutoCloseable {
                               List<ChatTurns.Turn> history, String input,
                               Consumer<String> delta, Consumer<UsageWindows> windows)
             throws IOException, InterruptedException {
-        return respond(token, slug, effort, instructions, history, input, Search.CHAT, Map.of(), 1, delta,
-                ignored -> { }, ignored -> { }, windows, null, null);
+        return respondChat(token, slug, effort, instructions, history, input, true, delta, windows, () -> {});
+    }
+
+    /** Verify approval after token retrieval and before each dispatch, including reconnects. */
+    public Result respondChat(String token, String slug, String effort, String instructions,
+                              List<ChatTurns.Turn> history, String input, boolean allowSearch,
+                              Consumer<String> delta, Consumer<UsageWindows> windows, Runnable verify)
+            throws IOException, InterruptedException {
+        return respond(token, slug, effort, instructions, history, input,
+                allowSearch ? Search.CHAT : Search.DISABLED, Map.of(), 1, delta, ignored -> {},
+                event -> { if (event == Progress.SENDING) verify.run(); }, windows, null, null);
     }
 
     /** A search hit or citation is weaker evidence than a completed open or find on the page. */
@@ -525,7 +546,7 @@ public final class ResponsesClient implements AutoCloseable {
                         if ((opened != null || search == Search.CHAT) && text.isEmpty() && !ResponseTransport.invalidItem(action)) {
                             String type = action.path("type").textValue();
                             var destinations = search == Search.CHAT ? sources : opened;
-                            if (("open_page".equals(type) || "find_in_page".equals(type)) && destinations.size() < 128) {
+                            if ("open_page".equals(type) || "find_in_page".equals(type)) {
                                 publicPage(action.path("url").textValue()).ifPresent(destinations::add);
                             } else if (opened != null && "search".equals(type)) {
                                 collectPages(sources, action.path("sources"), "url");
@@ -671,7 +692,6 @@ public final class ResponsesClient implements AutoCloseable {
     static void collectPages(Set<String> pages, JsonNode entries, String type) {
         if (!entries.isArray()) return;
         for (JsonNode entry : entries) {
-            if (pages.size() == 128) return;
             if (!type.equals(entry.path("type").textValue()) || !entry.path("url").isTextual()
                     || ResponseTransport.invalidItem(entry)) continue;
             publicPage(entry.path("url").textValue()).ifPresent(pages::add);

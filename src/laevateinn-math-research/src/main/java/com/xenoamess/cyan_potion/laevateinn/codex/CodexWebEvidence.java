@@ -26,7 +26,6 @@ final class CodexWebEvidence {
         String id = item.path("id").asText("");
         if (!item.path("id").isTextual() || id.isBlank() || id.length() > 256) return;
         if ("item/started".equals(method)) {
-            if (calls.size() >= 512 && !calls.containsKey(id)) return;
             var previous = calls.putIfAbsent(id, new Call(sequence));
             if (previous != null) previous.invalid = true;
             return;
@@ -83,6 +82,6 @@ final class CodexWebEvidence {
 
     List<String> pages(long after, long answerStarted) {
         return successful(after, answerStarted).filter(c -> c.page != null)
-                .map(c -> c.page).distinct().limit(128).toList();
+                .map(c -> c.page).distinct().toList();
     }
 }

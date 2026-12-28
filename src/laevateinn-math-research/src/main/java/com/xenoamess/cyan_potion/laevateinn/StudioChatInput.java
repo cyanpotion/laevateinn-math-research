@@ -9,18 +9,13 @@ import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
 import java.awt.datatransfer.UnsupportedFlavorException;
 import java.awt.font.FontRenderContext;
-import java.awt.font.TextAttribute;
 import java.awt.font.TextHitInfo;
 import java.awt.font.TextLayout;
-import java.awt.font.TextMeasurer;
 import java.io.IOException;
-import java.text.AttributedString;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -28,7 +23,7 @@ import static org.lwjgl.glfw.GLFW.*;
 
 /** Local draft editor. Clipboard access is confined to native editing shortcuts. */
 final class StudioChatInput {
-    private static final int LIMIT = 4096, HISTORY = 64, LINE_HEIGHT = 30;
+    private static final int HISTORY = 64, LINE_HEIGHT = 30;
     private static final int HISTORY_UNITS = 16_000_000;
     private static final Font FONT = new Font(Font.DIALOG, Font.PLAIN, 20);
     private static final Color INK = new Color(0x143e37), HIGHLIGHT = new Color(0x9bd6c0);
@@ -43,34 +38,33 @@ final class StudioChatInput {
 
     private final Clipboard clipboard;
     private final Deque<Change> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
-    private final int limit;
-    private final Document document;
+    private final int formLimit;
+    private final Document document = new Document();
     private final Offsets hard = new Offsets();
     private boolean overflowed, scrolled;
-    private int length;
+    private int formLength;
     private String text = "";
     private int anchor, caret;
     private boolean previousRow;
     private float preferredX = Float.NaN;
-    private final List<Line> lines = new ArrayList<>();
     private int left, top, width, height, first;
     private FontRenderContext context = new FontRenderContext(null, true, false);
 
     StudioChatInput() { this(null); }
 
-    StudioChatInput(Clipboard clipboard) { this(clipboard, LIMIT, false); }
-
-    /** An explicit code point limit selects the multiline form editor. */
-    StudioChatInput(Clipboard clipboard, int limit) { this(clipboard, limit, true); }
-
-    private StudioChatInput(Clipboard clipboard, int limit, boolean form) {
-        if (limit < 1) throw new IllegalArgumentException();
+    StudioChatInput(Clipboard clipboard) {
         this.clipboard = clipboard;
-        this.limit = limit;
-        document = form ? new Document() : null;
-        hard.add(0);
+        formLimit = 0;
     }
 
+    /** An explicit code point limit selects the multiline form editor. */
+    StudioChatInput(Clipboard clipboard, int limit) {
+        if (limit < 1) throw new IllegalArgumentException();
+        this.clipboard = clipboard;
+        formLimit = limit;
+    }
+
+    private boolean form() { return formLimit != 0; }
     boolean overflowed() { return overflowed; }
     boolean canUndo() { return !undo.isEmpty(); }
     boolean canRedo() { return !redo.isEmpty(); }
@@ -83,11 +77,11 @@ final class StudioChatInput {
         move(start == end ? anchor : end, true, false);
     }
 
-    int lineNumber() { return hard.index(caret) + 1; }
-    int lineCount() { return hard.size; }
+    int lineNumber() { return hardLines().index(caret) + 1; }
+    int lineCount() { return hardLines().size; }
 
     boolean jump(int oneBasedLine) {
-        if (oneBasedLine < 1 || oneBasedLine > hard.size) return false;
+        if (oneBasedLine < 1 || oneBasedLine > lineCount()) return false;
         move(hard.at(oneBasedLine - 1), false, false);
         return true;
     }
@@ -96,8 +90,8 @@ final class StudioChatInput {
 
     /** Sending or switching drafts must not let undo recover a different conversation. */
     void replace(String value) {
-        text = document == null ? clean(value, limit) : value;
-        changed();
+        text = form() ? value : clean(value);
+        changed(0);
         move(text.length(), false, false);
         first = 0;
         undo.clear();
@@ -113,7 +107,7 @@ final class StudioChatInput {
     }
 
     private boolean accepted(int cp) {
-        return printable(cp) || document != null && (cp == '\n' || cp == '\r' || cp == '\t');
+        return printable(cp) || form() && (cp == '\n' || cp == '\r' || cp == '\t');
     }
 
     private static boolean printable(int cp) {
@@ -121,11 +115,15 @@ final class StudioChatInput {
                 && !Character.isISOControl(cp);
     }
 
-    private static String clean(String value, int remaining) {
-        var result = new StringBuilder();
-        for (int i = 0; i < value.length() && remaining > 0;) {
+    private static String clean(String value) {
+        StringBuilder result = null;
+        for (int i = 0; i < value.length();) {
             int cp = value.codePointAt(i);
+            if (result == null && cp != '\n' && !printable(cp)) {
+                result = new StringBuilder(value.length()).append(value, 0, i);
+            }
             i += Character.charCount(cp);
+            if (result == null) continue;
             if (cp == '\r') {
                 if (i < value.length() && value.charAt(i) == '\n') i++;
                 cp = '\n';
@@ -133,9 +131,8 @@ final class StudioChatInput {
             if (cp == '\t') cp = ' ';
             if (cp != '\n' && !printable(cp)) continue;
             result.appendCodePoint(cp);
-            remaining--;
         }
-        return result.toString();
+        return result == null ? value : result.toString();
     }
 
     boolean key(int key, int mods) {
@@ -155,11 +152,11 @@ final class StudioChatInput {
         }
         switch (key) {
             case GLFW_KEY_ENTER, GLFW_KEY_KP_ENTER -> {
-                if (!shift && document == null) return false;
+                if (!shift && !form()) return false;
                 insert("\n");
             }
             case GLFW_KEY_TAB -> {
-                if (document == null) return false;
+                if (!form()) return false;
                 insert("\t");
             }
             case GLFW_KEY_BACKSPACE, GLFW_KEY_DELETE -> {
@@ -184,7 +181,7 @@ final class StudioChatInput {
             }
             case GLFW_KEY_UP, GLFW_KEY_DOWN, GLFW_KEY_PAGE_UP, GLFW_KEY_PAGE_DOWN -> {
                 boolean page = key == GLFW_KEY_PAGE_UP || key == GLFW_KEY_PAGE_DOWN;
-                if (page && document == null) return false;
+                if (page && !form()) return false;
                 int row = row();
                 float x = Float.isNaN(preferredX) ? line(row).xAt(caret) : preferredX;
                 int delta = page ? visible() : 1;
@@ -234,11 +231,11 @@ final class StudioChatInput {
 
     private void insert(String value) {
         int start = Math.min(anchor, caret), end = Math.max(anchor, caret);
-        int remaining = limit - (length - text.codePointCount(start, end));
         String part;
-        if (document == null) {
-            part = clean(value, remaining);
+        if (!form()) {
+            part = clean(value);
         } else {
+            int remaining = formLimit - (formLength - text.codePointCount(start, end));
             if (value.length() > 2L * remaining) {
                 overflowed = true;
                 return;
@@ -257,7 +254,7 @@ final class StudioChatInput {
             apply(undo, start, end, value);
             redo.clear();
         } else {
-            overflowed = length > limit;
+            overflowed = formLength > formLimit;
         }
         move(start + value.length(), false, false);
     }
@@ -272,21 +269,25 @@ final class StudioChatInput {
         while (history.size() > HISTORY || history.size() > 1 && units > HISTORY_UNITS) {
             units -= history.removeFirst().replacement().length();
         }
-        text = text.substring(0, start) + value + text.substring(end);
-        changed();
+        text = start == 0 && end == text.length() ? value : text.substring(0, start) + value + text.substring(end);
+        changed(start);
     }
 
-    private void changed() {
-        length = text.codePointCount(0, text.length());
-        overflowed = length > limit;
-        lines.clear();
+    private void changed(int start) {
+        if (form()) formLength = text.codePointCount(0, text.length());
+        overflowed = formLength > formLimit;
         hard.reset(text.length());
+        document.invalidate(start);
+    }
+
+    private Offsets hardLines() {
+        if (hard.size > 0) return hard;
         hard.add(0);
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
             if (c == '\n' || c == '\r' && !betweenCRLF(i + 1)) hard.add(i + 1);
         }
-        if (document != null) document.invalidate();
+        return hard;
     }
 
     private void restore(boolean forward) {
@@ -328,16 +329,26 @@ final class StudioChatInput {
         }
     }
 
-    /** A form can hold millions of characters. Shape only visible rows and keep their layouts for blinking. */
+    /** Shape only visible rows of a long proof and reuse those layouts while the caret blinks. */
     private final class Document {
         private final Offsets visual = new Offsets();
         private final Map<Integer, Line> layouts = new LinkedHashMap<>();
+        private boolean measured;
         // Sparse Unicode pages. Repeated symbols never require more font measurements.
         private final float[][] advances = new float[(Character.MAX_CODE_POINT >>> 8) + 1][];
 
-        void invalidate() {
-            visual.reset(text.length());
-            layouts.clear();
+        void invalidate(int offset) {
+            measured = false;
+            if (offset == 0 || visual.size == 0) {
+                visual.reset(text.length());
+                layouts.clear();
+                return;
+            }
+            // The first edited character may fit on the previous row after a replacement.
+            // Keep the earlier rows even when several keystrokes arrive between frames.
+            int row = visual.index(offset - 1);
+            visual.size = row + 1;
+            layouts.keySet().removeIf(index -> index >= row);
         }
 
         // One wide space per tab keeps the displayed and original UTF-16 offsets identical.
@@ -353,12 +364,12 @@ final class StudioChatInput {
         }
 
         void measure() {
-            if (visual.size != 0) return;
+            if (measured) return;
             float available = width > 0 ? Math.max(1, width - 2) : Float.MAX_VALUE;
-            int start = 0;
+            if (visual.size == 0) visual.add(0);
+            int start = visual.at(visual.size - 1);
             float used = 0;
-            visual.add(start);
-            for (int i = 0; i < text.length();) {
+            for (int i = start; i < text.length();) {
                 int cp = text.codePointAt(i);
                 if (cp == '\r' || cp == '\n') {
                     i++;
@@ -378,6 +389,7 @@ final class StudioChatInput {
                     i += Character.charCount(cp);
                 }
             }
+            measured = true;
         }
 
         int end(int row) {
@@ -401,8 +413,8 @@ final class StudioChatInput {
     }
 
     int rows() {
-        measure();
-        return document == null ? lines.size() : document.visual.size;
+        document.measure();
+        return document.visual.size;
     }
 
     int firstRow() { return first; }
@@ -414,52 +426,12 @@ final class StudioChatInput {
         scrolled = true;
     }
 
-    private Line line(int row) {
-        return document == null ? lines.get(row) : document.layout(row);
-    }
-
-    /** Measure once per draft, font context and width. Keep hard line breaks out of TextLayout. */
-    private void measure() {
-        if (document != null) {
-            document.measure();
-            return;
-        }
-        if (!lines.isEmpty()) return;
-        int start = 0;
-        while (true) {
-            int end = text.indexOf('\n', start);
-            if (end < 0) end = text.length();
-            if (end == start) lines.add(new Line(start, end, null));
-            else {
-                String paragraph = text.substring(start, end);
-                var value = new AttributedString(paragraph);
-                value.addAttribute(TextAttribute.FONT, FONT);
-                var measure = new TextMeasurer(value.getIterator(), context);
-                for (int i = 0; i < paragraph.length();) {
-                    int next = width <= 0 ? paragraph.length() : measure.getLineBreakIndex(i, Math.max(1, width - 2));
-                    if (next < paragraph.length() && Character.isLowSurrogate(paragraph.charAt(next))) next--;
-                    if (next <= i) next = paragraph.offsetByCodePoints(i, 1);
-                    lines.add(new Line(start + i, start + next, measure.getLayout(i, next)));
-                    i = next;
-                }
-            }
-            if (end == text.length()) break;
-            start = end + 1;
-        }
-    }
+    private Line line(int row) { return document.layout(row); }
 
     private int row() {
-        measure();
-        if (document != null) {
-            int current = document.visual.index(caret);
-            return previousRow && current > 0 && document.end(current - 1) == caret ? current - 1 : current;
-        }
-        for (int i = lines.size() - 1; i > 0; i--) {
-            int start = lines.get(i).start();
-            if (start < caret) return i;
-            if (start == caret) return previousRow && lines.get(i - 1).end() == caret ? i - 1 : i;
-        }
-        return 0;
+        document.measure();
+        int current = document.visual.index(caret);
+        return previousRow && current > 0 && document.end(current - 1) == caret ? current - 1 : current;
     }
 
     private void hit(Line line, float x, boolean shift) {
@@ -483,7 +455,6 @@ final class StudioChatInput {
 
     private void point(int x, int y, boolean selecting) {
         if (width <= 0 || height <= 0) return;
-        measure();
         int dy = Math.clamp(y, top, top + height - 1) - top;
         int index = first + Math.min(visible() - 1, dy / LINE_HEIGHT);
         if (index >= rows()) move(text.length(), selecting, false);
@@ -495,11 +466,8 @@ final class StudioChatInput {
     void paint(StudioCanvas c, int x, int y, int w, int h, boolean focused, boolean caretVisible) {
         if (w != width || !context.equals(c.g.getFontRenderContext())) {
             context = c.g.getFontRenderContext();
-            lines.clear();
-            if (document != null) {
-                document.invalidate();
-                Arrays.fill(document.advances, null);
-            }
+            document.invalidate(0);
+            Arrays.fill(document.advances, null);
             scrolled = false;
         }
         left = x;

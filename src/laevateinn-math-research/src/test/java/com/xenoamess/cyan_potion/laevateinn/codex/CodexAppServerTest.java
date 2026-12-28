@@ -127,6 +127,21 @@ class CodexAppServerTest {
     }
 
     @Test
+    void aCompactionEstimateCannotStandInForTheSubsequentAnswerReceipt(@TempDir Path root) throws IOException {
+        String first = usage(counts(11, 7), counts(11, 7));
+        String estimate = counts(0, 0, 0, 0).replace("\"totalTokens\":0", "\"totalTokens\":100");
+        String compact = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"contextCompaction","id":"c"}}}
+                """;
+        String summary = usage(counts(22, 14, 4, 6), counts(11, 7)) + usage(counts(22, 14, 4, 6), estimate);
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            wire.send(first + compact + summary + compact.replace("item/started", "item/completed") + FINAL + DONE);
+            checkUsage(server, -1, -1);
+        }
+    }
+
+    @Test
     void failedTurnRequiresItsOwnEvidenceEvenIfTheThreadHasBilledWork(@TempDir Path root) throws IOException {
         String first = usage(counts(11, 7), counts(11, 7));
         String zero = counts(0, 0, 0, 0);

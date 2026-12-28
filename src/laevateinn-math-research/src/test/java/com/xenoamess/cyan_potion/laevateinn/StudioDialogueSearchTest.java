@@ -49,23 +49,23 @@ final class StudioDialogueSearchTest {
 
         dialogue.toggleSearch();
         assertTrue(dialogue.completed(room, dialogue.begin(room, "Long reply"), "a".repeat(4097), LINKS));
-        assertTrue(dialogue.context().isEmpty());
+        assertEquals(dialogue.turns(), dialogue.context());
         assertEquals(LINKS, dialogue.sources(2));
     }
 
-    @Test void duplicateQuestionsKeepTheirOwnSourcesThroughEviction() {
-        for (int i = 0; i < 35; i++) {
+    @Test void duplicateQuestionsKeepTheirOwnSourcesThroughoutALongConversation() {
+        for (int i = 0; i < 40; i++) {
             var ticket = dialogue.begin(room, "Same question");
             if (i % 5 == 0) assertTrue(dialogue.completed(room, ticket, "Same answer"));
             else assertTrue(dialogue.completed(room, ticket, "Same answer", List.of("source " + i)));
         }
-        assertEquals(32, dialogue.turns().size());
-        assertEquals(8, dialogue.context().size());
-        for (int i = 3; i < 35; i++) {
-            assertEquals(i % 5 == 0 ? List.of() : List.of("source " + i), dialogue.sources(i - 3));
+        assertEquals(40, dialogue.turns().size());
+        assertEquals(40, dialogue.context().size());
+        for (int i = 0; i < 40; i++) {
+            assertEquals(i % 5 == 0 ? List.of() : List.of("source " + i), dialogue.sources(i));
         }
         assertTrue(dialogue.sources(-1).isEmpty());
-        assertTrue(dialogue.sources(32).isEmpty());
+        assertTrue(dialogue.sources(40).isEmpty());
     }
 
     @Test void preferencesAndReferencesStayWithTheirConversation() {

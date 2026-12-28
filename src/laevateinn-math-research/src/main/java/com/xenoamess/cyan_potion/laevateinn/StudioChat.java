@@ -17,6 +17,7 @@ import static org.lwjgl.glfw.GLFW.*;
 /** One in-room conversation surface. No transcript, drafts or keystrokes are written to disk. */
 final class StudioChat {
     static final List<String> EXAMPLES = List.of("一张三行四列的棋盘，有多少个长方形？", "陪我从一个小例子开始，练习怎么找反例。");
+    final StudioChatTransport.Conversation conversation = new StudioChatTransport.Conversation();
     final StudioDialogue dialogue = new StudioDialogue();
     final StudioChatHistoryKeys historyKeys = new StudioChatHistoryKeys();
     final StudioChatInput input;
@@ -65,6 +66,7 @@ final class StudioChat {
             loginChanged = true;
         }
         if (loginChanged) {
+            conversation.discard();
             partial.setLength(0);
             question = "";
         }
@@ -96,6 +98,7 @@ final class StudioChat {
         cancelDrag();
         ticket = null;
         approved = null;
+        conversation.discard();
         history = confirm = stopped = searching = false;
         sources.close();
         question = hint = "";
@@ -107,12 +110,13 @@ final class StudioChat {
     }
 
     void clear() {
+        conversation.close();
         dialogue.clear();
         reset();
     }
 
     void state(ObjectNode state) {
-        state.put("chatTurns", dialogue.turns().size()).put("chatSessions", dialogue.threads().size())
+        state.put("chatTurns", dialogue.turns().size()).put("chatSessions", dialogue.threadCount())
                 .put("chatContext", dialogue.includeHistory() ? dialogue.context().size() : 0).put("chatHistory", history)
                 .put("chatAutoSearch", dialogue.autoSearch()).put("chatSearching", searching);
     }
@@ -138,7 +142,10 @@ final class StudioChat {
 
     void scroll(double offset) {
         if (sources.open()) { sources.scroll(offset); return; }
-        if (history) return;
+        if (history) {
+            if (Double.isFinite(offset) && offset != 0) moveHistory(offset > 0 ? GLFW_KEY_PAGE_UP : GLFW_KEY_PAGE_DOWN);
+            return;
+        }
         transcript.scroll(offset);
         if (drag == Drag.REPLY) transcript.drag(pointerX, pointerY);
     }
@@ -219,11 +226,10 @@ final class StudioChat {
         }
         if (history) {
             if (modifiers != 0) return;
-            if (historyKeys.move(dialogue, key)) confirm = false;
-            else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+            if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
                 int id = historyKeys.focused(dialogue);
                 if (id != 0) select(id);
-            }
+            } else moveHistory(key);
             return;
         }
         cancelDrag();
@@ -235,6 +241,10 @@ final class StudioChat {
             scroll(key == GLFW_KEY_PAGE_UP ? 5 : -5);
         } else if ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)
                 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER | GLFW_MOD_SHIFT)) == 0) send(s);
+    }
+
+    private void moveHistory(int key) {
+        if (historyKeys.move(dialogue, key)) confirm = false;
     }
 
     private void select(int id) {
@@ -254,24 +264,18 @@ final class StudioChat {
             case "chat_bottom" -> transcript.bottom();
             case "chat_close" -> s.screen = origin;
             case "chat_history" -> { historyKeys.reset(); history = !history; confirm = false; }
-            case "chat_context" -> dialogue.toggleHistory();
+            case "chat_history_prev" -> moveHistory(GLFW_KEY_PAGE_UP);
+            case "chat_history_next" -> moveHistory(GLFW_KEY_PAGE_DOWN);
+            case "chat_context" -> { dialogue.toggleHistory(); conversation.discard(); }
             case "chat_search" -> {
-                if (!busy() && !history) dialogue.toggleSearch();
+                if (!busy() && !history) { dialogue.toggleSearch(); conversation.discard(); }
             }
             case "chat_send" -> send(s);
-            case "chat_new" -> {
-                if (dialogue.threads().size() == dialogue.limit()) {
-                    historyKeys.reset();
-                    history = true;
-                    hint = "已满 8 段，请先删除一段对话。";
-                } else {
-                    dialogue.create();
-                    reset();
-                }
-            }
+            case "chat_new" -> { dialogue.create(); reset(); }
             case "chat_delete" -> {
+                if (!history || historyKeys.focused(dialogue) != thread) return;
                 if (confirm) { dialogue.remove(); reset(); }
-                else { historyKeys.reset(); confirm = true; }
+                else confirm = true;
             }
             case "chat_retry" -> replace(question);
             default -> {
@@ -340,7 +344,7 @@ final class StudioChat {
             return;
         }
         if (!StudioDialogue.safe(input.text())) {
-            hint = "请移除消息中的私人信息、凭据或稿件后再发送。";
+            hint = "请移除消息中的私人信息、凭据或研究档案标记后再发送。";
             return;
         }
         try {
@@ -349,7 +353,7 @@ final class StudioChat {
             dialogue.choice(model);
             var account = StudioConsent.previewAccount(s.advisor.profiles());
             var approval = new StudioChatTransport.Approval(account, s.execution.mode(StudioExecution.Feature.CHAT),
-                    dialogue.autoSearch());
+                    dialogue.autoSearch(), dialogue.current());
             if (dialogue.needsConsent(s)) {
                 var history = dialogue.context();
                 int original = thread;

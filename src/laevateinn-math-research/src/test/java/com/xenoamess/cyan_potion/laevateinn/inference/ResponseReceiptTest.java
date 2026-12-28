@@ -275,8 +275,7 @@ class ResponseReceiptTest {
         var progress = new ArrayList<ResponsesClient.Progress>();
         supplied = UUID.randomUUID();
         var base = serve(exchange -> send(exchange, START + DELTA + tail));
-        try (var transport = new ResponseTransport(base, null, Duration.ofSeconds(5),
-                Duration.ofSeconds(5), Duration.ZERO)) {
+        try (var transport = new ResponseTransport(base, null, Duration.ofSeconds(5), Duration.ZERO)) {
             var payload = ResponseTransport.JSON.createObjectNode();
             payload.putArray("input").addObject().put("role", "user").put("content", "question");
             var failure = assertThrows(Failure.class, () -> transport.respond("fixture", payload,

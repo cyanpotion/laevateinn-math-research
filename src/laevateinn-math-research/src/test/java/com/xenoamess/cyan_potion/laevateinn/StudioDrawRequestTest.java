@@ -86,6 +86,25 @@ final class StudioDrawRequestTest {
         assertEquals(List.of(id.toString(), "DIRECT", "1", "req_one", "resp_one", "7", "", ""), fields());
     }
 
+    @Test void bothSourceListsKeepLatePagesAndExcludeOpenedLinksFromReferences() {
+        var request = new StudioDrawRequest(profile, output, false, 1);
+        request.bind(id);
+        var opened = new ArrayList<String>();
+        var cited = new ArrayList<String>();
+        for (int i = 0; i < 513; i++) {
+            opened.add("https://example.org/open/" + i);
+            cited.add("https://example.org/cited/" + i);
+        }
+        var raw = new ArrayList<>(cited);
+        raw.add(opened.getLast() + "#page");
+        raw.add(cited.getLast() + "#abstract");
+        raw.add("https://example.org/blocked?token=x");
+        request.drawSources(opened, raw);
+        request.finish();
+        assertEquals(opened, request.searchSources());
+        assertEquals(cited, request.searchReferences());
+    }
+
     @Test void ignoresUnboundForeignAndLateReceipts() throws Exception {
         var request = new StudioDrawRequest(profile, output, false, 1);
         var other = UUID.randomUUID();

@@ -319,6 +319,142 @@ class ResearchAgentTest {
         }
     }
 
+    @Test void liveChatUsesOneEphemeralThreadAndOnlyTheFreshlyApprovedQuestionPerTurn() throws Exception {
+        var releases = new AtomicInteger();
+        try (var pipe = new SyntheticCodexPipe()) {
+            try (var agent = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "xhigh",
+                    directory -> new ResearchSession.Native(pipe.open(directory, chatReply(1), false, "T", "A1"),
+                            () -> {}, () -> true),
+                    ignored -> releases.incrementAndGet())) {
+                agent.useChatContext(128_000, 96_000);
+                assertFalse(agent.canContinueChat());
+                for (int i = 1; i <= 40; i++) {
+                    if (i > 1) pipe.send("""
+                            {"id":%d,"result":{"turn":{"id":"A%d"}}}
+                            """.formatted(i + 1, i) + chatReply(i));
+                    var checks = new AtomicInteger();
+                    var message = new ResearchInstructions.Message("Chat.", "Question " + i);
+                    var answer = agent.executeChatTurn(message, LIMIT, IGNORE, checks::incrementAndGet);
+                    assertEquals("Answer " + i, answer.text());
+                    assertEquals(i == 1 ? 3 : 2, checks.get());
+                    assertTrue(agent.canContinueChat());
+                    assertFalse(agent.canAwaitTurn());
+                    assertFalse(agent.running());
+                    var turn = pipe.sent(i);
+                    assertEquals("turn/start", turn.path("method").textValue());
+                    assertEquals("T", turn.at("/params/threadId").textValue());
+                    assertEquals(message.input(), turn.at("/params/input/0/text").textValue());
+                    assertEquals(0, releases.get());
+                }
+                var thread = pipe.sent(0);
+                assertEquals("thread/start", thread.path("method").textValue());
+                assertTrue(thread.at("/params/ephemeral").booleanValue());
+                assertEquals(128_000, thread.at("/params/config/model_context_window").intValue());
+                assertEquals(96_000, thread.at("/params/config/model_auto_compact_token_limit").intValue());
+                assertThrows(IllegalStateException.class, () -> agent.useChatContext(16_000, 0));
+                assertThrows(IllegalStateException.class, agent::enableChatCitations);
+                assertThrows(IOException.class, () -> agent.run(1, "draft", LIMIT, IGNORE));
+                assertThrows(IOException.class, () -> agent.executeRound(
+                        new ResearchInstructions.Message("role", "draft"), LIMIT, IGNORE));
+                assertThrows(IndexOutOfBoundsException.class, () -> pipe.sent(41));
+                assertTrue(pipe.isAlive());
+            }
+            assertFalse(pipe.isAlive());
+            assertEquals(1, releases.get());
+        }
+    }
+
+    private static String chatReply(int turn) {
+        return """
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A%1$d","item":{"type":"agentMessage","id":"m","text":"Answer %1$d"}}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A%1$d","status":"completed","items":[]}}}
+                """.formatted(turn);
+    }
+
+    @Test void changedChatInstructionsGrantOrApprovalEndTheOriginalSessionBeforeTheNextQuestion() throws Exception {
+        var first = new ResearchInstructions.Message("Chat.", "first");
+        for (String changed : List.of("instructions", "grant", "approval", "cancel", "deadline")) {
+            var stub = new Stub();
+            try (var agent = bind(UUID.randomUUID(), stub)) {
+                assertEquals("final", agent.executeChatTurn(first, LIMIT, IGNORE, () -> {}).text());
+                if (changed.equals("grant")) {
+                    stub.allowed = false;
+                    assertFalse(agent.canContinueChat());
+                }
+                if (changed.equals("cancel")) agent.cancel();
+                var message = new ResearchInstructions.Message(changed.equals("instructions") ? "Other." : "Chat.",
+                        "second");
+                Duration limit = changed.equals("deadline") ? Duration.ofNanos(1) : LIMIT;
+                assertThrows(RoundFailure.class, () -> agent.executeChatTurn(message, limit, IGNORE, () -> {
+                    if (changed.equals("approval")) throw new IllegalStateException("private");
+                }));
+                stub.allowed = true;
+                assertFalse(agent.canContinueChat());
+                assertThrows(RoundFailure.class, () -> agent.executeChatTurn(first, LIMIT, IGNORE, () -> {}));
+                assertEquals(List.of("round:chosen", "turn:xhigh", "await", "closed"), stub.events);
+                assertEquals(1, stub.released);
+            }
+        }
+    }
+
+    @Test void failedChatFollowUpCannotRestoreAnEarlierConversation() throws Exception {
+        var message = new ResearchInstructions.Message("Chat.", "question");
+        for (String failure : List.of("start", "stream", "grant", "approval", "result")) {
+            var stub = new Stub();
+            try (var agent = bind(UUID.randomUUID(), stub)) {
+                assertEquals("final", agent.executeChatTurn(message, LIMIT, IGNORE, () -> {}).text());
+                stub.fail = failure;
+                if (failure.equals("result")) stub.result = new Completion("failed", "");
+                var approved = new AtomicBoolean(true);
+                var error = assertThrows(RoundFailure.class, () -> agent.executeChatTurn(message, LIMIT, part -> {
+                    if (failure.equals("grant")) stub.allowed = false;
+                    if (failure.equals("approval")) approved.set(false);
+                }, () -> {
+                    if (!approved.get()) throw new IllegalStateException("private");
+                }));
+                assertFalse(error.getMessage().contains("private"));
+                assertFalse(agent.canContinueChat());
+                assertThrows(RoundFailure.class, () -> agent.executeChatTurn(message, LIMIT, IGNORE, () -> {}));
+                assertEquals(2, stub.events.stream().filter("turn:xhigh"::equals).count());
+                assertEquals(1, stub.opens);
+                assertEquals(1, stub.released);
+            }
+        }
+    }
+
+    @Test void aRetiredChatListenerCannotPublishDuringTheNextTurn() throws Exception {
+        var message = new ResearchInstructions.Message("Chat.", "question");
+        var preview = new ArrayList<String>();
+        try (var agent = bind(request, session)) {
+            agent.executeChatTurn(message, LIMIT, preview::add, () -> {});
+            var previous = session.listener;
+            agent.executeChatTurn(message, LIMIT, text -> {
+                previous.accept("late");
+                preview.add(text);
+            }, () -> {});
+            assertEquals(List.of("preview", "preview"), preview);
+        }
+    }
+
+    @Test void concurrentChatSubmissionsCannotSteerOrReplaceTheActiveQuestion() throws Exception {
+        var message = new ResearchInstructions.Message("Chat.", "question");
+        session.waiting = true;
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            var pending = pool.submit(() -> agent.executeChatTurn(message, LIMIT, IGNORE, () -> {}));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            assertFalse(agent.canContinueChat());
+            assertThrows(IOException.class, () -> agent.steer("another question"));
+            assertThrows(RoundFailure.class, () -> agent.executeChatTurn(message, LIMIT, IGNORE, () -> fail()));
+            assertTrue(agent.running());
+            agent.cancel();
+            var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(RoundFailure.class, failure.getCause());
+            assertFalse(agent.canContinueChat());
+            assertEquals(List.of("round:chosen", "turn:xhigh", "await", "interrupt", "closed"), session.events);
+            assertEquals(1, session.released);
+        }
+    }
+
     @Test void concurrentAutomaticRoundsReturnOnlyTheirOwnCountsAndKeepProposalTextPrivate() throws Exception {
         var message = new ResearchInstructions.Message("role", "input");
         session.result = new Completion("completed", "private proposal", FailureKind.NONE, 0, 11, 7);
@@ -758,6 +894,7 @@ class ResearchAgentTest {
         String instructions;
         String fail = "";
         boolean preview = true;
+        Consumer<String> listener;
         boolean waiting;
         volatile boolean allowed = true;
         Consumer<JsonNode> meter;
@@ -809,6 +946,7 @@ class ResearchAgentTest {
             if (instructions == null) assertEquals(fail.equals("late") ? Duration.ofNanos(1) : LIMIT, timeout);
             else assertTrue(timeout.isPositive() && timeout.compareTo(LIMIT) < 0);
             events.add("await");
+            listener = delta;
             if (fail.equals("late")) {
                 long start = System.nanoTime();
                 while (System.nanoTime() - start < timeout.toNanos()) Thread.onSpinWait();

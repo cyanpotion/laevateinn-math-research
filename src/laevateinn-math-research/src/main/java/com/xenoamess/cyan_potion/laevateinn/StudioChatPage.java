@@ -11,6 +11,8 @@ import java.awt.geom.RoundRectangle2D;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 
+import static com.xenoamess.cyan_potion.laevateinn.StudioChatHistoryKeys.PAGE_SIZE;
+
 /** The notebook sits clear of the portrait. Message scrolling never moves the composer. */
 final class StudioChatPage {
     private static final Color INK = new Color(0x153f38), LIGHT = new Color(0xfff9e9),
@@ -89,6 +91,7 @@ final class StudioChatPage {
         g.setColor(dark ? new Color(239, 221, 177, hot ? 245 : 135) : RULE);
         g.drawRoundRect(x, y, w, h, 20, 20);
         int size = h >= 42 ? 20 : 17;
+        while (size > 12 && c.width(label, size) > w - 12) size--;
         c.text(label, x + (w - c.width(label, size)) / 2, y + h / 2 + size * 3 / 8,
                 size, dark ? LIGHT : INK);
     }
@@ -138,8 +141,7 @@ final class StudioChatPage {
 
     private void history() {
         c.title("历史对话", 80, 194, 29, INK);
-        c.text("仅本次运行保留   ·   最多 8 段", 243, 192, 17, MUTE);
-        c.text("每段保留最近 32 轮。聊天内容不会写进你的论文。", 80, 842, 18, WARM);
+        c.text("对话仅在本次运行期间保留，不会写进你的论文。", 80, 842, 18, WARM);
         var rows = chat.dialogue.threads();
         if (rows.isEmpty()) {
             emblem(350);
@@ -151,17 +153,29 @@ final class StudioChatPage {
             c.text(back, 444 - c.width(back, 18) / 2, 558, 18, WARM);
             return;
         }
-        c.text("本机时间", 730, 192, 17, WARM);
-        int focus = chat.historyKeys.focused(chat.dialogue);
-        int i = 0, currentRow = 0;
-        for (var item : rows) {
+        c.text("共 " + rows.size() + " 段  ·  本机时间", 223, 192, 17, MUTE);
+        int current = chat.dialogue.current();
+        int focus = chat.historyKeys.index(rows, current);
+        int page = focus / PAGE_SIZE;
+        int pages = Math.ceilDiv(rows.size(), PAGE_SIZE);
+        if (pages > 1) {
+            if (page > 0) chip("chat_history_prev", "上一页", 460, 162, 80, 38, false, true);
+            String counter = (page + 1) + " / " + pages;
+            c.text(counter, 635 - c.width(counter, 16) / 2, 188, 16, MUTE);
+            if (page + 1 < pages) chip("chat_history_next", "下一页", 731, 162, 80, 38, false, true);
+        }
+        int start = page * PAGE_SIZE;
+        int badge = Math.max(34, c.width(Integer.toString(rows.size()), 16) + 14);
+        int x = 107 + badge;
+        for (int i = start; i < rows.size() && i - start < PAGE_SIZE; i++) {
+            var item = rows.get(i);
             String id = "chat_pick_" + item.id();
-            int y = 226 + i * 61;
-            boolean selected = item.id() == chat.dialogue.current();
+            int y = 226 + (i - start) * 61;
+            boolean selected = item.id() == current;
             c.area(id, 73, y, 738, 54, false);
             g.setColor(selected ? MINT : hover.equals(id) ? Color.WHITE : LIGHT);
             g.fillRoundRect(73, y, 738, 54, 18, 18);
-            if (item.id() == focus) {
+            if (i == focus) {
                 var stroke = g.getStroke();
                 g.setStroke(new BasicStroke(2));
                 g.setColor(WARM);
@@ -169,30 +183,25 @@ final class StudioChatPage {
                 g.setStroke(stroke);
             }
             g.setColor(selected ? INK : new Color(0xF3E8CE));
-            g.fillOval(88, y + 10, 34, 34);
-            c.text("0" + (++i), 96, y + 33, 16, selected ? LIGHT : WARM);
-            StudioPool.excerpt(g, item.title(), 141, y + 23, 570, 19, 1, INK, true);
-            c.text("开始   " + CLOCK.format(item.startedAt()), 141, y + 45, 15, MUTE);
-            c.text("最近   " + CLOCK.format(item.updatedAt()), 385, y + 45, 15, MUTE);
-            if (selected) {
-                currentRow = i;
-                c.text("当前", 742, y + 33, 17, INK);
-            }
+            String number = (i < 9 ? "0" : "") + (i + 1);
+            g.fillRoundRect(88, y + 10, badge, 34, 34, 34);
+            c.text(number, 88 + (badge - c.width(number, 16)) / 2, y + 33, 16, selected ? LIGHT : WARM);
+            StudioPool.excerpt(g, item.title(), x, y + 23, 711 - x, 19, 1, INK, true);
+            c.text("开始   " + CLOCK.format(item.startedAt()), x, y + 45, 15, MUTE);
+            c.text("最近   " + CLOCK.format(item.updatedAt()), x + 244, y + 45, 15, MUTE);
+            if (selected) c.text("当前", 742, y + 33, 17, INK);
         }
-        if (currentRow == 0) {
-            c.text("空白对话不会列入历史。选择一段对话即可继续。", 80, 757, 19, MUTE);
-        } else if (focus != chat.dialogue.current()) {
-            c.text("要删除选中的对话，请先打开它，再回到历史对话。", 80, 757, 19, MUTE);
+        if (rows.get(focus).id() != current) {
+            c.text("选择一段对话即可继续。只有当前对话可以删除。", 80, 757, 19, MUTE);
         } else if (chat.confirm) {
             // Keep confirmation clear of both the initial click and the send button that reappears.
             chip("chat_delete", "确认删除", 80, 727, 193, 46, false, true);
-            c.text("将删除第 0" + currentRow + " 段对话和其中的草稿。", 301, 757, 19, MUTE);
+            c.text("将删除第 " + (focus + 1) + " 段对话和其中的草稿。", 301, 757, 19, MUTE);
         } else {
-            c.lines(rows.size() == chat.dialogue.limit() ? "已满 8 段，请先删除一段对话。" :
-                    "选择一段对话，接着上次的内容聊。", 80, 757, 525, 19, 1, MUTE);
+            c.text("选择一段对话，接着上次的内容聊。", 80, 757, 19, MUTE);
             chip("chat_delete", "删除当前对话", 613, 727, 193, 46, false, true);
         }
-        c.text("↑ ↓ 选择    Home / End 首尾    Enter 打开    Esc 返回", 80, 807, 18, MUTE);
+        c.text("↑ ↓ 选择    滚轮或 PgUp / PgDn 翻页    Home / End 首尾    Enter 打开    Esc 返回", 80, 807, 18, MUTE);
     }
 
     private void searchMode(boolean enabled) {

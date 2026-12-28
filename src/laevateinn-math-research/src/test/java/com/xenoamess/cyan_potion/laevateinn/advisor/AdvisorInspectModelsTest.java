@@ -89,10 +89,33 @@ class AdvisorInspectModelsTest {
             exchange.getResponseHeaders().set("x-codex-primary-used-percent", "27");
             exchange.getResponseHeaders().set("x-codex-primary-window-minutes", "300");
             byte[] body = """
-                    {"models":[{"slug":"checked","display_name":"Checked","visibility":"list"}]}
+                    {"models":[{"slug":"checked","display_name":"Checked","visibility":"list",
+                    "context_window":64000,"auto_compact_token_limit":48000}]}
                     """.getBytes(UTF_8);
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
+        }
+    }
+
+    @Test void tokenLimitsComeOnlyFromTheActiveCachedCatalog(@TempDir Path home) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", this::catalog);
+        server.start();
+        try (var advisor = SyntheticAdvisor.open(home, home.resolve("profile"), server.getAddress().getPort())) {
+            var owner = advisor.addAccount("A");
+            var other = advisor.addAccount("B");
+            advisor.login(owner);
+            advisor.selectAccount(owner);
+            var model = advisor.modelInfo(owner, "checked").orElseThrow();
+            assertEquals(64000, model.contextWindow());
+            assertEquals(48000, model.autoCompactTokenLimit());
+            assertTrue(advisor.modelInfo(owner, "missing").isEmpty());
+            assertTrue(advisor.modelInfo(other, "checked").isEmpty());
+            advisor.enableAccount(owner, false);
+            assertTrue(advisor.modelInfo(owner, "checked").isEmpty());
+            assertEquals(1, calls.size());
+        } finally {
+            server.stop(0);
         }
     }
 

@@ -19,7 +19,6 @@ import java.util.concurrent.CancellationException;
 
 /** One pinned, read-only native process per approved research request. */
 final class CodexResearchProvider implements ResearchProvider {
-    private static final Duration LIMIT = Duration.ofMinutes(30);
 
     @FunctionalInterface
     interface Binding {
@@ -132,7 +131,7 @@ final class CodexResearchProvider implements ResearchProvider {
                     }
                     Duration remaining = check(control);
                     var reply = agent.executeMeteredRound(request.message(),
-                            remaining.compareTo(LIMIT) < 0 ? remaining : LIMIT, ignored -> {}, request.tools(),
+                            remaining.compareTo(ResearchAgent.UNTIL_COMPLETION) < 0 ? remaining : ResearchAgent.UNTIL_COMPLETION, ignored -> {}, request.tools(),
                             request.stageReply());
                     return new Result(reply.text(), request.search() ? reply.searchSources() : List.of(),
                             reply.inputTokens(), reply.outputTokens());

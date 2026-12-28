@@ -12,10 +12,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -88,21 +90,21 @@ final class StudioDialogueMemoryTest {
         turn("追问", "再加两行就有二十格。");
         assertEquals(1, snapshot.size());
 
-        assertEquals(8, dialogue.limit());
-        for (int i = info.size(); i < dialogue.limit(); i++) {
+        for (int i = info.size(); i < 40; i++) {
             dialogue.create();
             dialogue.draft("保留的草稿 " + i);
         }
-        assertEquals(dialogue.limit(), dialogue.threads().size());
+        assertEquals(2, info.size());
+        assertEquals(40, dialogue.threadCount());
+        assertEquals(40, dialogue.threads().size());
         int last = dialogue.current();
-        assertThrows(IllegalStateException.class, dialogue::create);
-        assertEquals(last, dialogue.current());
         dialogue.draft("　 ");
-        assertEquals(dialogue.limit() - 1, dialogue.threads().size());
+        assertEquals(39, dialogue.threadCount());
+        assertEquals(39, dialogue.threads().size());
         int replacement = dialogue.create();
         assertFalse(dialogue.select(last));
         dialogue.draft("替换后的草稿");
-        assertEquals(dialogue.limit(), dialogue.threads().size());
+        assertEquals(40, dialogue.threads().size());
         assertTrue(dialogue.select(second));
         dialogue.remove();
         assertFalse(dialogue.select(second));
@@ -123,7 +125,7 @@ final class StudioDialogueMemoryTest {
         dialogue.draft("private draft");
         var saved = dialogue.threads();
         int empty = dialogue.create();
-        for (int i = 0; i < dialogue.limit() * 2; i++) {
+        for (int i = 0; i < 20; i++) {
             dialogue.choice(new Choice("other", "high"));
             dialogue.toggleHistory();
             dialogue.draft(" \n\t　");
@@ -161,27 +163,69 @@ final class StudioDialogueMemoryTest {
         assertFalse(dialogue.hasPrivateContent());
     }
 
-    @Test void localScrollbackAndReplayHaveIndependentLimitsAndOnlyUseWholeRecentPairs() {
-        for (int i = 1; i <= 34; i++) turn("q" + i, "a" + i);
-        assertEquals(32, dialogue.turns().size());
-        assertEquals(new Turn("q3", "a3"), dialogue.turns().getFirst());
-        assertEquals("q1", dialogue.threads().getFirst().title());
-        assertEquals(8, dialogue.context().size());
-        assertEquals(dialogue.turns().subList(24, 32), dialogue.context());
-        assertEquals(new Turn("q34", "a34"), dialogue.context().getLast());
+    @Test void longProofsAndAllEarlierTurnsRemainAvailableWithoutChangingPublishedSnapshots() {
+        String question = "𝑛 → ∞\n".repeat(1000);
+        String proof = """
+                ### Abstract
+                \\documentclass{article}
+                \\begin{document}
+                \\begin{proof}
+                """ + "For 𝑛 ∈ ℕ, \\(\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\\).\n".repeat(300)
+                + "\\end{proof}\n\\end{document}";
+        turn(question, proof);
+        var snapshots = new ArrayList<List<Turn>>();
+        for (int i = 1; i <= 40; i++) {
+            snapshots.add(dialogue.context());
+            turn("q" + i, "a" + i);
+        }
+        assertEquals(41, dialogue.turns().size());
+        assertEquals(new Turn(question, proof), dialogue.context().getFirst());
+        assertEquals(dialogue.turns(), dialogue.context());
+        assertEquals(new Turn("q40", "a40"), dialogue.context().getLast());
+        for (int i = 0; i < snapshots.size(); i++) {
+            var snapshot = snapshots.get(i);
+            int size = i + 1;
+            assertEquals(dialogue.turns().subList(0, size), snapshot);
+            assertThrows(IndexOutOfBoundsException.class, () -> snapshot.get(size));
+            assertThrows(UnsupportedOperationException.class, snapshot::clear);
+        }
+    }
 
-        // Count Unicode code points, including the supplementary mathematical character.
-        String part = "𝑛".repeat(3000);
-        turn(part, part);
-        turn(part, part);
-        assertEquals(2, dialogue.context().size());
-        turn("q", "a");
-        assertEquals(List.of(new Turn(part, part), new Turn("q", "a")), dialogue.context());
-        turn("long", "x".repeat(4097));
-        assertEquals(4097, dialogue.turns().getLast().answer().length());
-        assertTrue(dialogue.context().isEmpty());
-        turn("next", "continue");
-        assertEquals(List.of(new Turn("next", "continue")), dialogue.context());
+    @Test void readingAndSelectingAMiddleReplySurvivesAppendsAndScrollingToEitherEnd() throws Exception {
+        for (int i = 0; i < 80; i++) turn("问题 " + i, "答复 " + i);
+        var transcript = new StudioChatTranscript();
+        var canvas = new StudioCanvas();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            Runnable paint = () -> {
+                canvas.controls.clear();
+                transcript.paint(canvas, dialogue.turns(), "", "", false, "");
+            };
+            transcript.restore(0);
+            paint.run();
+            int spacing = canvas.find("chat_copy_1").y() - canvas.find("chat_copy_0").y();
+            transcript.restore(40L * spacing);
+            paint.run();
+            var middle = canvas.find("chat_copy_40");
+            assertNotNull(middle);
+            assertTrue(transcript.beginSelection(112, 275));
+            transcript.drag(772, 275);
+            assertEquals("答复 40", transcript.selectedText());
+            turn("问题 80", "答复 80");
+            paint.run();
+            assertEquals(middle, canvas.find("chat_copy_40"));
+            assertEquals("答复 40", transcript.selectedText());
+            transcript.bottom();
+            paint.run();
+            assertNotNull(canvas.find("chat_copy_80"));
+            assertNull(canvas.find("chat_copy_40"));
+            transcript.scroll(10_000);
+            paint.run();
+            assertNotNull(canvas.find("chat_copy_0"));
+            assertNull(canvas.find("chat_copy_80"));
+        } finally {
+            canvas.g.dispose();
+        }
     }
 
     @Test void privateInputsAreRejectedAndPrivateRepliesCannotBeReplayed() {
@@ -189,7 +233,8 @@ final class StudioDialogueMemoryTest {
         for (var secret : List.of("Bearer synthetic-value", "access_token=sample", "ｔｏｋｅｎ＝example",
                 "F:\\Private\\draft.tex", "same@example.test", "<<<DRAFT>>>\nProof\n<<<END_DRAFT>>>",
                 "{\"论文编号\":\"another-paper\"}", "\\author{Private}", "client_secret=sample",
-                "凭据：example", "\\begin{document}", "### Abstract", "https://name@local.test/")) {
+                "凭据：example", "https://name@local.test/", "-----BEGIN PRIVATE KEY-----",
+                "### Abstract\n" + "𝑛".repeat(13_000) + "\napi_key=synthetic")) {
             assertFalse(StudioDialogue.safe(secret));
             var error = assertThrows(IllegalStateException.class, () -> dialogue.begin(room, secret));
             assertFalse(error.getMessage().contains(secret));
@@ -200,8 +245,54 @@ final class StudioDialogueMemoryTest {
         }
         assertFalse(StudioDialogue.safe(null));
         assertFalse(StudioDialogue.safe("  \n"));
-        assertFalse(StudioDialogue.safe("𝑛".repeat(4097)));
+        assertTrue(StudioDialogue.safe("𝑛".repeat(4097)));
         assertTrue(StudioDialogue.safe("f:\\mathbb{R}\\to\\mathbb{R}"));
+    }
+
+    @Test void mathematicalNotationCannotHideCredentialsOrPrivatePaths() {
+        String matrix = "\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}";
+        String formula = "f:\\mathbb{R}^{n}\\to\\mathbb{R}^{n}, f\u2061(x) = A\u2062x";
+        turn(matrix, formula);
+        assertEquals(List.of(new Turn(matrix, formula)), dialogue.context());
+        for (String privateText : List.of("a\u2062pi_key=synthetic", "x\u2061sk-proj-synthetic",
+                "client_se\u2063cret=synthetic", "Bearer\u2064synthetic", "D:\\Private\\draft.tex",
+                "\\\\server\\share", "\\author{Private}", "\\begin{matrix}1&2\\\\server\\share&4\\end{matrix}",
+                "\\begin{matrix}1&2\\\\token=synthetic&4\\end{matrix}")) {
+            assertFalse(StudioDialogue.safe(matrix + "\n" + formula + "\n" + privateText));
+        }
+    }
+
+    @Test void ordinaryNumbersAndCompleteMappingsRemainVerbatimInChatOnly() {
+        String digits = "1234567890123456";
+        String decimal = "π ≈ 3.1415926535897932";
+        String mapping = "f:\\mathbb{R}\\mapsto\\mathbb{R}";
+        String product = "$g:\\mathbb{R}^{m+n}\\times\\mathcal{V}_n\\hookrightarrow\\mathbb{C}^{m\\times n}$";
+        turn(digits, decimal);
+        turn(mapping, product);
+        assertEquals(List.of(new Turn(digits, decimal), new Turn(mapping, product)), dialogue.context());
+        assertTrue(StudioDialogue.safe("h:\\mathbb R\\longmapsto\\mathbb C。"));
+        assertTrue(StudioDialogue.safe("h:\\mathcal{F}\\twoheadrightarrow X."));
+        assertTrue(StudioDialogue.safe("１２００００００００００００００"));
+        for (var value : List.of(digits, decimal, mapping)) {
+            assertThrows(IOException.class, () -> StudioAssistantActions.checkedExcerpt(value));
+        }
+    }
+
+    @Test void idLabelsGroupedIdentifiersAndRealFilesAreStillPrivateInMathematicalMessages() {
+        String mapping = "f:\\mathbb{R}\\mapsto\\mathbb{R}";
+        for (String secret : List.of("ORCID iD 1234567890123456", "ORCID：１２３４５６７８９０１２３４５６",
+                "https://orcid.org/1234567890123456", "0000-0000-0000-000X", "000000000000000X",
+                "1234 5678 9012 3456", "card number: 1234567890123456", "银行卡号 1234567890123456",
+                "D:\\mathbb{R}", "D:\\mathbb{R}\\mapsto", mapping + ".tex", mapping + "\\notes",
+                "C:\\mathbb{R}\\mapsto\\mathbb{R}/notes.tex", "/work/private/file", "..\\notes",
+                "sk-1234567890123456", "token=1234567890123456", "论文编号：1234567890123456",
+                "access_token=private", "https://localhost:8443/private", "private@example.test")) {
+            String mixed = "π ≈ 3.1415926535897932\n" + mapping + "\n" + secret;
+            assertFalse(StudioDialogue.safe(mixed), secret);
+            assertThrows(IllegalStateException.class, () -> dialogue.begin(room, mixed));
+            turn("Local reply", mixed);
+            assertTrue(dialogue.context().isEmpty());
+        }
     }
 
     @Test void cancelledLateDuplicateAndSwitchedRepliesCannotReviveAConversation() {
@@ -379,19 +470,16 @@ final class StudioDialogueMemoryTest {
         assertEquals(4, dialogue.context().size());
     }
 
-    @Test void onlyTheReplayableSuffixCanRequireConsent() throws Exception {
+    @Test void standaloneTurnsNeverAgeOutConsentForOlderMessages() throws Exception {
         turn("original", "private to first");
         switchLogin();
         dialogue.toggleHistory();
-        for (int i = 0; i < 7; i++) turn("standalone " + i, "answer");
+        for (int i = 0; i < 40; i++) turn("standalone " + i, "answer");
         dialogue.toggleHistory();
         assertTrue(dialogue.needsConsent(room));
-        dialogue.toggleHistory();
-        turn("no original left", "answer");
-        dialogue.toggleHistory();
-        assertFalse(dialogue.needsConsent(room));
-        assertEquals(9, dialogue.turns().size());
-        assertEquals(8, dialogue.context().size());
+        assertEquals(41, dialogue.turns().size());
+        assertEquals(41, dialogue.context().size());
+        assertEquals("private to first", dialogue.context().getFirst().answer());
         room.advisor.selectAccount(owner);
         assertTrue(dialogue.needsConsent(room));
         dialogue.toggleHistory();

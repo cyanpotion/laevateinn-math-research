@@ -195,6 +195,76 @@ public class CodexRoundProbeTest {
         checkAstraRound(Files.createDirectory(root.resolve("second-probe")), "gpt-6.3-astra", false);
     }
 
+    @Test void nativeChatKeepsPriorRolesOnTheSameEphemeralThread(@TempDir Path root) throws Exception {
+        var requests = new ConcurrentLinkedQueue<JsonNode>();
+        runLocal(root, exchange -> {
+            try (exchange) {
+                requests.add(JSON.readTree(exchange.getRequestBody()));
+                stream(exchange, STREAM.replace("fixture", "fixture" + requests.size()));
+            }
+        }, server -> {
+            server.startChatThread("gpt-5.4", "Answer briefly.", 0, 0);
+            String first = server.startTurn("How many sides in a triangle?", "high");
+            assertEquals("{\"done\":true}", server.awaitCompletion(Duration.ofSeconds(15), ignored -> {}).text());
+            assertNotEquals(first, server.startTurn("And a square?", "high"));
+            var answer = server.awaitCompletion(Duration.ofSeconds(15), ignored -> {});
+            assertTrue(answer.successful());
+            assertEquals(11, answer.inputTokens());
+            assertEquals(7, answer.outputTokens());
+        });
+        assertEquals(2, requests.size());
+        checkRequest(root, requests.remove(), "Answer briefly.", "How many sides in a triangle?");
+        var next = requests.remove();
+        assertFalse(next.path("store").asBoolean(true));
+        var input = next.path("input");
+        assertEquals(4, input.size());
+        assertEquals("How many sides in a triangle?", input.at("/1/content/0/text").textValue());
+        assertEquals("assistant", input.at("/2/role").textValue());
+        assertEquals("{\"done\":true}", input.at("/2/content/0/text").textValue());
+        assertEquals("user", input.at("/3/role").textValue());
+        assertEquals("And a square?", input.at("/3/content/0/text").textValue());
+        try (var files = Files.walk(root)) {
+            for (var file : files.filter(Files::isRegularFile).toList()) {
+                assertFalse(file.getFileName().toString().endsWith(".jsonl"));
+                var data = new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1);
+                assertFalse(data.contains("How many sides in a triangle?") || data.contains("And a square?"));
+            }
+        }
+    }
+
+    @Test void nativeChatCanCompactBeforeAnsweringTheFollowUp(@TempDir Path root) throws Exception {
+        var requests = new ConcurrentLinkedQueue<JsonNode>();
+        runLocal(root, exchange -> {
+            try (exchange) {
+                requests.add(JSON.readTree(exchange.getRequestBody()));
+                int index = requests.size();
+                String data = STREAM.replace("fixture", "fixture" + index);
+                if (index == 1) data = data.replace("\"input_tokens\":11", "\"input_tokens\":5000")
+                        .replace("\"total_tokens\":18", "\"total_tokens\":5007");
+                if (index == 2) data = data.replace("done\\\"", "synthetic_summary\\\"");
+                stream(exchange, data);
+            }
+        }, server -> {
+            server.startChatThread("gpt-5.4", "Answer briefly.", 64_000, 4096);
+            server.startTurn("Question one.", "high");
+            assertTrue(server.awaitCompletion(Duration.ofSeconds(15), ignored -> {}).successful());
+            server.startTurn("Question two.", "high");
+            var preview = new StringBuilder();
+            var second = server.awaitCompletion(Duration.ofSeconds(15), preview::append);
+            assertEquals("{\"done\":true}", second.text());
+            assertEquals(second.text(), preview.toString());
+            assertEquals(22, second.inputTokens());
+            assertEquals(14, second.outputTokens());
+        });
+        assertEquals(3, requests.size());
+        checkRequest(root, requests.remove(), "Answer briefly.", "Question one.");
+        var summary = requests.remove();
+        assertFalse(summary.toString().contains("Question two."));
+        var answer = requests.remove();
+        assertTrue(answer.toString().contains("synthetic_summary"));
+        assertTrue(answer.toString().contains("Question two."));
+    }
+
     private static void checkAstraRound(Path root, String model, boolean webSearch) throws Exception {
         String instructions = webSearch ? "Check a public reference." : "Answer the question.";
         String input = webSearch ? "Compare HTTP specifications." : "How many squares in three rows of four?";

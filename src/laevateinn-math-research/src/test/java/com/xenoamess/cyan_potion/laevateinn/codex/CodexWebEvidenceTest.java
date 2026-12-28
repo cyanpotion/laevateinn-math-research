@@ -9,6 +9,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -118,12 +120,50 @@ final class CodexWebEvidenceTest {
         assertTrue(evidence.pages(0, sequence + 1).isEmpty());
     }
 
-    @Test void malformedIdsAndExcessCallsCannotDisplaceEarlierPages() {
+    @Test void malformedIdsAreRejectedAndLateDuplicatePagesKeepFirstSeenOrder() {
         page(" ", FIRST);
         page("x".repeat(257), FIRST);
         for (int i = 0; i < 512; i++) page("page-" + i, SECOND);
-        page("overflow", FIRST);
-        assertEquals(List.of(SECOND), evidence.pages(0, sequence + 1));
+        page("last", FIRST);
+        assertEquals(List.of(SECOND, FIRST), evidence.pages(0, sequence + 1));
+    }
+
+    @Test void overlappingSearchesAndFinalChatCitationsKeepEveryConfirmedPage(@TempDir Path root)
+            throws Exception {
+        var frames = new StringBuilder(TURN);
+        var pages = new ArrayList<String>();
+        for (int i = 0; i < 513; i++) {
+            frames.append(frame(START, start("ws_" + i)));
+            pages.add(FIRST + "/" + i);
+        }
+        for (int i = 0; i < pages.size(); i++) {
+            frames.append(frame(UI, ui("ws_" + i, pages.get(i))))
+                    .append(frame(RAW, raw("ws_" + i, pages.get(i))));
+        }
+        var message = JsonNodeFactory.instance.objectNode().put("type", "message").put("id", "message")
+                .put("role", "assistant").put("status", "completed").put("phase", "final_answer");
+        var annotations = message.putArray("content").addObject().put("type", "output_text").put("text", "verified")
+                .putArray("annotations");
+        for (var url : List.of(pages.getLast() + "#abstract", SECOND + "?token=private", SECOND)) {
+            annotations.addObject().put("type", "url_citation").put("url", url);
+        }
+        frames.append(PENDING_ANSWER).append(frame(RAW, message)).append("""
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"message","phase":"final_answer","text":"verified"}}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+                """);
+        try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, "", true)) {
+            server.enableChatCitations();
+            server.startRoundThread("chosen", "Compare synthetic pages.");
+            server.startTurn("Check the argument.", "high");
+            pipe.send(frames.toString());
+            var progress = new Progress();
+            var result = server.awaitCompletion(Duration.ofSeconds(10), progress);
+            assertEquals("verified", result.text());
+            assertEquals(pages.size(), Collections.frequency(progress.phases, Phase.SEARCHING));
+            assertEquals(pages.size(), Collections.frequency(progress.phases, Phase.SEARCHED));
+            pages.add(SECOND);
+            assertEquals(pages, result.searchSources());
+        }
     }
 
     @Test void privateOrSignedLinksOnEitherSideAreDroppedBeforeMatching() {

@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
@@ -85,12 +86,13 @@ final class StudioDrawRequest implements ResponseActivity, DrawDiagnostics {
     @Override public synchronized void drawSources(List<String> pages, List<String> cited) {
         if (finished || id == null || opened != null) return;
         opened = publicPages(pages);
-        references = publicPages(cited).stream().filter(page -> !opened.contains(page)).toList();
+        var seen = new HashSet<>(opened);
+        references = publicPages(cited).stream().filter(page -> !seen.contains(page)).toList();
     }
 
     private static List<String> publicPages(List<String> pages) {
         return pages.stream().flatMap(page -> ResponsesClient.publicPage(page).stream())
-                .distinct().limit(128).toList();
+                .distinct().toList();
     }
 
     synchronized List<String> searchSources() { return opened == null ? List.of() : opened; }

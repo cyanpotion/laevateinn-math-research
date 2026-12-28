@@ -86,33 +86,87 @@ final class StudioChatInputTest {
         assertEquals("a", unavailable.text());
     }
 
-    @Test void oneTextCommitRespectsTheCodePointLimitAndDoesNotInterpretControls() {
+    @Test void oneImeCommitCrossesTheOldBoundaryAndDoesNotInterpretControls() {
         String before = "字".repeat(4093);
+        String committed = "甲𠀀乙丙".repeat(10_000);
         input.replace(before);
         for (String invalid : new String[]{"\n", "\r", "\t", "\ud800", "\u001b"}) input.type(invalid);
         assertEquals(before, input.text());
-        input.type("甲𠀀乙丙");
-        assertEquals(before + "甲𠀀乙", input.text());
+        input.type(committed);
+        assertEquals(before + committed, input.text());
+        assertFalse(input.overflowed());
         input.key(GLFW_KEY_Z, CTRL);
         assertEquals(before, input.text());
         input.key(GLFW_KEY_Y, CTRL);
-        assertEquals(before + "甲𠀀乙", input.text());
+        assertEquals(before + committed, input.text());
     }
 
-    @Test void pasteAndReplaceCountCodePointsInsteadOfUtf16Units() {
-        String full = "😀".repeat(4096);
-        input.replace(full + "extra");
-        assertEquals(full, input.text());
+    @Test void replacingAndPastingLongDraftsPreservesBothEndsAndUndo() {
+        String full = "😀".repeat(40_000);
+        String proof = "博𝛂" + "x".repeat(100_000) + "证毕";
+        input.replace(full);
         input.type('x');
-        assertEquals(full, input.text());
+        assertEquals(full + "x", input.text());
         input.key(GLFW_KEY_LEFT, SHIFT);
         input.key(GLFW_KEY_LEFT, SHIFT);
-        clipboard.setContents(new StringSelection("博𝛂" + "x".repeat(100_000)), null);
+        clipboard.setContents(new StringSelection(proof), null);
         input.key(GLFW_KEY_V, CTRL);
-        assertEquals("😀".repeat(4094) + "博𝛂", input.text());
+        assertEquals("😀".repeat(39_999) + proof, input.text());
+        input.key(GLFW_KEY_Z, CTRL);
+        assertEquals(full + "x", input.text());
+        input.key(GLFW_KEY_Y, CTRL);
+        assertEquals("😀".repeat(39_999) + proof, input.text());
         input.key(GLFW_KEY_A, CTRL);
         input.type('稿');
         assertEquals("稿", input.text());
+    }
+
+    @Test void explicitFormLimitStillRejectsTheEntireExcessEditAndCountsCodePoints() {
+        assertThrows(IllegalArgumentException.class, () -> new StudioChatInput(clipboard, 0));
+        var form = new StudioChatInput(clipboard, 3);
+        form.type("甲𠀀乙");
+        form.key(GLFW_KEY_LEFT, SHIFT);
+        clipboard.setContents(new StringSelection("丙丁"), null);
+        form.key(GLFW_KEY_V, CTRL);
+        assertTrue(form.overflowed());
+        assertEquals("甲𠀀乙", form.text());
+        form.type("𝛂");
+        assertFalse(form.overflowed());
+        assertEquals("甲𠀀𝛂", form.text());
+        form.key(GLFW_KEY_Z, CTRL);
+        assertEquals("甲𠀀乙", form.text());
+    }
+
+    @Test void multilineProofCanBeEditedAtTheTailAndAcrossOldRows() throws IOException {
+        var canvas = new StudioCanvas();
+        String lemma = "由此可得 𝛂 ≥ 0。";
+        String lines = (lemma + "\n").repeat(100_000);
+        clipboard.setContents(new StringSelection((lemma + "\r\n").repeat(100_000) + "证毕"), null);
+        input.key(GLFW_KEY_V, CTRL);
+        paint(canvas, 675, true, true);
+        assertEquals(lines + "证毕", input.text());
+        assertEquals(100_001, input.rows());
+        assertEquals(99_999, input.firstRow());
+        input.key(GLFW_KEY_ENTER, SHIFT);
+        input.type("补充");
+        input.type(0x1d6c2);
+        paint(canvas, 675, true, true);
+        assertEquals(100_002, input.rows());
+        assertEquals(lines + "证毕\n补充𝛂", input.text());
+        input.key(GLFW_KEY_HOME, 0);
+        input.key(GLFW_KEY_BACKSPACE, 0);
+        paint(canvas, 675, true, true);
+        assertEquals(100_001, input.rows());
+        assertEquals(lines + "证毕补充𝛂", input.text());
+        input.key(GLFW_KEY_Z, CTRL);
+        assertTrue(input.jump(10_001));
+        input.key(GLFW_KEY_END, SHIFT);
+        input.type("新引理");
+        paint(canvas, 675, true, true);
+        assertEquals(10_001, input.lineNumber());
+        assertEquals(100_002, input.lineCount());
+        assertEquals("新引理", input.text().lines().skip(10_000).findFirst().orElseThrow());
+        assertTrue(input.text().endsWith("证毕\n补充𝛂"));
     }
 
     @Test void verticalNavigationKeepsHorizontalPositionAcrossBlankAndShortLines() {

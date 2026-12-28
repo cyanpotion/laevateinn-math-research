@@ -13,7 +13,6 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.DrawProblem;
 
 import java.io.IOException;
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
@@ -59,7 +58,7 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
             }
             activity(Phase.CONNECTING);
             var preview = new Preview();
-            var reply = agent.executeMeteredRound(message, Duration.ofMinutes(30), preview);
+            var reply = agent.executeMeteredRound(message, ResearchAgent.UNTIL_COMPLETION, preview);
             // Only the native tool receipts count. A URL in the candidate JSON proves nothing.
             if (reply.searchSources().isEmpty()
                     || reply.searchSources().stream().anyMatch(url -> ResponsesClient.publicPage(url).isEmpty())) {

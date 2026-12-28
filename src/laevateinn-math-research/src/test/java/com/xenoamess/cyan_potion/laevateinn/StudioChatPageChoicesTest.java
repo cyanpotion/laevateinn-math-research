@@ -15,10 +15,10 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 
+import static com.xenoamess.cyan_potion.laevateinn.StudioChatHistoryKeys.PAGE_SIZE;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.lwjgl.glfw.GLFW.GLFW_KEY_END;
-import static org.lwjgl.glfw.GLFW.GLFW_KEY_HOME;
+import static org.lwjgl.glfw.GLFW.*;
 
 final class StudioChatPageChoicesTest {
     private static final String LONG_MODEL = "long-model-name-".repeat(8) + "preview";
@@ -119,19 +119,32 @@ final class StudioChatPageChoicesTest {
         }
     }
 
-    @Test void fullHistoryShowsBothTimesAndDistinguishesSimilarLongTitles() {
+    @Test void eachPageShowsBothTimesAndDistinguishesSimilarLongTitles() {
         var dialogue = room.chat.dialogue;
-        for (int i = 0; i < dialogue.limit(); i++) {
+        int count = PAGE_SIZE * 2 + 2;
+        for (int i = 0; i < count; i++) {
             if (i > 0) room.chat.press(room, "chat_new");
             String question = "比较不同情形".repeat(6) + "第" + i + "问";
             assertTrue(dialogue.completed(room, dialogue.begin(room, question), "先从简单情形开始。"));
         }
         room.chat.press(room, "chat_history");
         paint();
+        int bottom = button("chat_delete").y;
         int[] previous = null;
-        for (var item : dialogue.threads()) {
+        var rows = dialogue.threads();
+        assertEquals(count, rows.size());
+        for (int i = 0; i < count; i++) {
+            if (i % PAGE_SIZE == 0) {
+                if (i > 0) click("chat_history_next");
+                paint();
+                assertEquals(i > 0, canvas.find("chat_history_prev") != null);
+                assertEquals(i + PAGE_SIZE < count, canvas.find("chat_history_next") != null);
+                assertEquals(Math.min(PAGE_SIZE, count - i), canvas.controls.stream()
+                        .filter(control -> control.id().startsWith("chat_pick_")).count());
+            }
+            var item = rows.get(i);
             var row = button("chat_pick_" + item.id());
-            assertTrue(row.getMaxY() < button("chat_delete").y);
+            assertTrue(row.getMaxY() < bottom);
             assertTrue(hasText(195, row.y + 30, 110), "start time");
             assertTrue(hasText(440, row.y + 30, 110), "last activity");
             if (item.id() == dialogue.current()) continue;
@@ -139,6 +152,83 @@ final class StudioChatPageChoicesTest {
             if (previous != null) assertFalse(Arrays.equals(previous, title), "title suffix");
             previous = title;
         }
+    }
+
+    @Test void pagingKeepsBlankThreadsHiddenAndDeletingTheLastPageRestoresItsNeighbor() {
+        var chat = room.chat;
+        int first = chat.dialogue.current();
+        for (int i = 0; i <= PAGE_SIZE; i++) {
+            room.chatText("草稿 " + i);
+            chat.press(room, "chat_new");
+        }
+        room.chatText("  ");
+        int blank = chat.dialogue.current();
+        click("chat_history");
+        assertEquals(PAGE_SIZE + 1, room.state().path("chatSessions").asInt());
+        paint();
+        assertNull(canvas.find("chat_pick_" + blank));
+        assertNull(canvas.find("chat_pick_" + first));
+        assertNull(canvas.find("chat_delete"));
+        room.chatKey(GLFW_KEY_PAGE_DOWN, 0);
+        paint();
+        assertNull(canvas.find("chat_delete"));
+        assertEquals(blank, chat.dialogue.current());
+        room.chatKey(GLFW_KEY_UP, 0);
+        paint();
+        assertNull(canvas.find("chat_pick_" + first));
+        room.chatKey(GLFW_KEY_DOWN, 0);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertEquals("草稿 0", chat.input.text());
+
+        click("chat_history");
+        click("chat_delete");
+        assertTrue(chat.confirm);
+        room.chatWheel(1);
+        assertFalse(chat.confirm);
+        paint();
+        assertNull(canvas.find("chat_delete"));
+        assertEquals(first, chat.dialogue.current());
+        room.chatWheel(-1);
+        click("chat_history_prev");
+        click("chat_history_next");
+        click("chat_pick_" + first);
+        assertFalse(chat.history);
+        click("chat_history");
+        click("chat_delete");
+        click("chat_delete");
+        assertEquals("草稿 1", chat.input.text());
+        click("chat_history");
+        paint();
+        assertEquals(PAGE_SIZE, room.state().path("chatSessions").asInt());
+        assertNull(canvas.find("chat_history_prev"));
+        assertNull(canvas.find("chat_history_next"));
+        assertNull(canvas.find("chat_pick_" + first));
+        assertNotNull(canvas.find("chat_delete"));
+    }
+
+    @Test void pickingAnOlderConversationRestoresTheLongDraftAndAllEligibleTurns() {
+        var dialogue = room.chat.dialogue;
+        int original = dialogue.current();
+        for (int i = 0; i < 40; i++) {
+            assertTrue(dialogue.completed(room, dialogue.begin(room, "问题 " + i), "回答 " + i));
+        }
+        String draft = "继续推导".repeat(1500) + "最后一步";
+        room.chatText(draft);
+        for (int i = 0; i < PAGE_SIZE; i++) {
+            room.chat.press(room, "chat_new");
+            room.chatText("草稿 " + i);
+        }
+        click("chat_history");
+        click("chat_history_next");
+        click("chat_pick_" + original);
+        assertEquals(draft, room.chat.input.text());
+        assertEquals(40, room.state().path("chatTurns").asInt());
+        assertEquals(40, room.state().path("chatContext").asInt());
+        click("chat_context");
+        assertEquals(0, room.state().path("chatContext").asInt());
+        click("chat_context");
+        assertEquals(40, room.state().path("chatContext").asInt());
+        assertFalse(room.chat.busy());
     }
 
     @Test void emptyHistoryOffersAReturnToTheComposerWithoutRowsOrDeletion() {

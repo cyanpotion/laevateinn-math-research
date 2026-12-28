@@ -69,7 +69,7 @@ record ReviewBasis(String material, String externalId, String receiptId) {
             String entry = line.substring(line.indexOf(']') + 1).stripLeading();
             sources.add(sha(entry.getBytes(UTF_8)));
             String hint = hints.get(entry);
-            if (hint != null && coordinates.length() < 4096) {
+            if (hint != null) {
                 coordinates.append(id).append(' ').append(hint).append('\n');
             }
         }
@@ -113,7 +113,7 @@ record ReviewBasis(String material, String externalId, String receiptId) {
             require(report.receipts().contains(new Receipt(Check.MANUSCRIPT, receipt.revision(), receipt.source(), source))
                     && report.receipts().contains(new Receipt(Check.BIBLIOGRAPHY, receipt.revision(), receipt.source(),
                     source + "#References")));
-            var bytes = store.readCommittedEvidence(c.id(), path, 4 << 20).orElseThrow(ReviewBasis::damaged);
+            var bytes = store.readCommittedEvidence(c.id(), path).orElseThrow(ReviewBasis::damaged);
             require(receipt.location().equals(path + "#" + sha(bytes)));
             var article = c.notebook().draft(c.id(), edition).orElseThrow(ReviewBasis::damaged);
             return locations(new String(bytes, UTF_8).lines().toList(), article.body());
@@ -131,14 +131,14 @@ record ReviewBasis(String material, String externalId, String receiptId) {
             String line = lines.get(i);
             if (line.startsWith("检索页 ")) {
                 String prefix = "检索页 " + (pages.size() + 1) + "  ";
-                require(line.startsWith(prefix) && pages.size() < 128);
+                require(line.startsWith(prefix));
                 String page = line.substring(prefix.length());
                 require(ResponsesClient.publicPage(page).filter(page::equals).isPresent());
                 pages.put("检索页对照 匹配（检索页 " + (pages.size() + 1) + "）", page);
             }
             if (!line.startsWith("## [")) continue;
             String prefix = "## [" + (++reference) + "] ";
-            require(line.startsWith(prefix) && i + 2 < lines.size() && reference <= 100);
+            require(line.startsWith(prefix) && i + 2 < lines.size());
             references.append('\n').append(line.substring(3));
             String entry = line.substring(prefix.length());
             String url = entry.substring(entry.lastIndexOf(' ') + 1);

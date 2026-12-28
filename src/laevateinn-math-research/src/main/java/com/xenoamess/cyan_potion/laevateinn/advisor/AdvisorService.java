@@ -60,6 +60,15 @@ interface AdvisorService extends AutoCloseable {
         throw new IOException("当前连接不支持按需检索的多轮对话。");
     }
 
+    default ResponsesClient.Result chat(String slug, String effort, String instructions, List<Turn> history,
+                                        String input, boolean allowSearch, Consumer<String> delta, Runnable verify)
+            throws IOException, InterruptedException {
+        verify.run();
+        if (allowSearch) return chatWithSearch(slug, effort, instructions, history, input, delta);
+        return new ResponsesClient.Result(reply(slug, effort, instructions, history, input, false, delta),
+                "", 1, -1, -1, List.of());
+    }
+
     /** A sourced round cannot be downgraded to a plain text reply. */
     default ResponsesClient.Result round(String slug, String effort, String instructions, String input,
                                          boolean search, Consumer<String> delta, Consumer<ResponsesClient.Progress> progress)
@@ -112,7 +121,14 @@ interface AdvisorService extends AutoCloseable {
         @Override public ResponsesClient.Result chatWithSearch(String slug, String effort, String instructions,
                                                                List<Turn> history, String input, Consumer<String> delta)
                 throws IOException, InterruptedException {
-            return responses.respondChat(auth.accessToken(), slug, effort, instructions, history, input, delta, null);
+            return chat(slug, effort, instructions, history, input, true, delta, () -> {});
+        }
+
+        @Override public ResponsesClient.Result chat(String slug, String effort, String instructions, List<Turn> history,
+                                                      String input, boolean allowSearch, Consumer<String> delta,
+                                                      Runnable verify) throws IOException, InterruptedException {
+            return responses.respondChat(auth.accessToken(), slug, effort, instructions, history, input,
+                    allowSearch, delta, null, verify);
         }
 
         @Override public ResponsesClient.DrawResult draw(String slug, String effort, String instructions,
@@ -195,9 +211,15 @@ interface AdvisorService extends AutoCloseable {
         @Override public ResponsesClient.Result chatWithSearch(String slug, String effort, String instructions,
                                                                List<Turn> history, String input, Consumer<String> delta)
                 throws IOException, InterruptedException {
+            return chat(slug, effort, instructions, history, input, true, delta, () -> {});
+        }
+
+        @Override public ResponsesClient.Result chat(String slug, String effort, String instructions, List<Turn> history,
+                                                      String input, boolean allowSearch, Consumer<String> delta,
+                                                      Runnable verify) throws IOException, InterruptedException {
             var observer = meter();
             return responses.respondChat(accounts.accessToken(owner), slug, effort, instructions, history, input,
-                    delta, observer);
+                    allowSearch, delta, observer, verify);
         }
 
         @Override public ResponsesClient.DrawResult draw(String slug, String effort, String instructions,

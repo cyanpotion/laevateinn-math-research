@@ -183,12 +183,8 @@ class ResponseActivityTest {
         }
     }
 
-    private void post(URI base, Duration silence, Consumer<String> consumer) throws Exception {
-        post(base, silence, Duration.ofMinutes(10), consumer);
-    }
-
-    private void post(URI base, Duration silence, Duration noProgress, Consumer<String> consumer) throws Exception {
-        try (var transport = new ResponseTransport(base, null, silence, noProgress, Duration.ZERO)) {
+    private void post(URI base, Duration idle, Consumer<String> consumer) throws Exception {
+        try (var transport = new ResponseTransport(base, null, idle, Duration.ZERO)) {
             var stream = new ResponseTransport.Stream(consumer, ignored -> { });
             var request = ResponseTransport.JSON.createObjectNode();
             request.putArray("input").addObject().put("role", "user").put("content", "question");
@@ -199,7 +195,7 @@ class ResponseActivityTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void keepalivesAloneCannotHoldAnUnconfirmedOrAdmittedRequestOpen(boolean admitted) throws Exception {
+    void commentsAndEventsWithoutDataCannotHoldARequestOpen(boolean admitted) throws Exception {
         var base = open(body -> {
             if (requests.get() > 1) {
                 body.write(TERMINAL.getBytes(UTF_8));
@@ -207,12 +203,12 @@ class ResponseActivityTest {
             }
             if (admitted) body.write(CREATED.getBytes(UTF_8));
             for (int i = 0; i < 25; i++) {
-                body.write(": keepalive\n\ndata: {\"type\":\"ping\"}\n\n".getBytes(UTF_8));
+                body.write(": keepalive\n\nevent: ping\n\n".getBytes(UTF_8));
                 body.flush();
                 if (release.await(80, TimeUnit.MILLISECONDS)) break;
             }
         });
-        post(base, Duration.ofMillis(500), Duration.ofMillis(900), listener);
+        post(base, Duration.ofMillis(600), listener);
         assertTrue(phases.contains(STALLED));
         var firstAttempt = phases.subList(0, phases.indexOf(STALLED));
         assertEquals(admitted, firstAttempt.contains(ACCEPTED));
@@ -232,7 +228,7 @@ class ResponseActivityTest {
                 if (release.await(80, TimeUnit.MILLISECONDS)) break;
             }
         });
-        post(base, Duration.ofMillis(500), Duration.ofSeconds(4), listener);
+        post(base, Duration.ofMillis(500), listener);
         assertEquals(List.of(CONNECTING, CONNECTED, ACCEPTED), phases);
         assertTrue(previews.isEmpty());
         assertEquals(1, requests.get());
@@ -253,7 +249,7 @@ class ResponseActivityTest {
             }
             body.write(COMPLETED.getBytes(UTF_8));
         });
-        post(base, Duration.ofMillis(600), Duration.ofMillis(900), listener);
+        post(base, Duration.ofMillis(600), listener);
         assertEquals(search, phases.contains(SEARCHING));
         assertTrue(phases.contains(HEARTBEAT));
         assertFalse(phases.contains(STALLED));
@@ -276,19 +272,62 @@ class ResponseActivityTest {
         assertEquals(completed ? 1 : 2, requests.get());
     }
 
-    @Test void aSlowFirstLineRefreshesTheTimerBeforeAnySseEventOrOutput() throws Exception {
+    @Test void aSlowUnfinishedFirstLineCannotRenewTheEventDeadline() throws Exception {
         var base = open(body -> {
+            if (requests.get() > 1) {
+                body.write(TERMINAL.getBytes(UTF_8));
+                return;
+            }
             body.write(':');
             for (int i = 0; i < 6; i++) {
                 body.write(' ');
                 body.flush();
-                Thread.sleep(200);
+                if (release.await(200, TimeUnit.MILLISECONDS)) return;
             }
             body.write(("\n\n" + COMPLETED).getBytes(UTF_8));
         });
-        post(base, Duration.ofMillis(850), listener);
-        assertEquals(List.of(CONNECTING, CONNECTED, HEARTBEAT, ACCEPTED), phases);
+        post(base, Duration.ofMillis(600), listener);
+        assertEquals(List.of(CONNECTING, CONNECTED, STALLED, RETRYING, CONNECTING, CONNECTED, ACCEPTED), phases);
         assertTrue(previews.isEmpty());
+        assertEquals(2, requests.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ping", "keepalive", "future_event"})
+    void completeDataFramesRenewTheWaitWithoutImplyingAcceptance(String type) throws Exception {
+        var base = open(body -> {
+            for (int i = 0; i < 6; i++) {
+                body.write(("data: {\"type\":\"" + type + "\"}\n\n").getBytes(UTF_8));
+                body.flush();
+                Thread.sleep(150);
+            }
+            body.write(TERMINAL.getBytes(UTF_8));
+        });
+        post(base, Duration.ofMillis(550), listener);
+        assertEquals(List.of(CONNECTING, CONNECTED, HEARTBEAT, HEARTBEAT, HEARTBEAT,
+                HEARTBEAT, HEARTBEAT, HEARTBEAT, ACCEPTED), phases);
+        assertTrue(previews.isEmpty());
+        assertEquals(1, requests.get());
+    }
+
+    @Test void timeSpentDeliveringAPreviewDoesNotConsumeTheNextEventWait() throws Exception {
+        var base = open(body -> body.write((TEXT_DONE + TERMINAL).getBytes(UTF_8)));
+        var slow = new ResponseActivity() {
+            @Override public void accept(String text) {
+                previews.add(text);
+                try {
+                    Thread.sleep(750);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    fail(interrupted);
+                }
+            }
+            @Override public void activity(Phase phase) { phases.add(phase); }
+        };
+        post(base, Duration.ofMillis(450), slow);
+        assertEquals(List.of("公开"), previews);
+        assertFalse(phases.contains(STALLED));
+        assertEquals(1, requests.get());
     }
 
     @Test void ordinaryPreviewConsumersRecoverFromStallsToo() throws Exception {

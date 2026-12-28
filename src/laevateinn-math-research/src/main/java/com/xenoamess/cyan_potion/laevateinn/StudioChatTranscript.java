@@ -83,17 +83,36 @@ final class StudioChatTranscript {
         int height() { return footerY() + 50; }
     }
 
+    // Cumulative heights locate the visible rows without walking the whole transcript
+    // on every frame, mouse drag or streaming update.
+    private record Row(Pair pair, long bottom) {}
+
     private List<Turn> history = List.of();
-    private final List<Pair> pairs = new ArrayList<>();
+    private final List<Row> rows = new ArrayList<>();
     private Pair pending, selected;
     private boolean streaming;
-    private int anchor, caret;
+    private int anchor, caret, selectedIndex;
     private String prompt = "", preview = "";
     private double position, restored = -1;
-    private int maximum;
+    private long maximum;
 
-    private int scrollPixel() {
-        return (int) Math.round(position);
+    private long scrollPixel() {
+        return Math.round(position);
+    }
+
+    private long top(int index) {
+        return index == 0 ? 0 : rows.get(index - 1).bottom;
+    }
+
+    // The pending pair starts just after the final completed row.
+    private int rowAt(long pixel) {
+        int low = 0, high = rows.size();
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            if (rows.get(mid).bottom <= pixel) low = mid + 1;
+            else high = mid;
+        }
+        return low;
     }
 
     void scroll(double offset) {
@@ -131,21 +150,16 @@ final class StudioChatTranscript {
 
     // The initial hit chooses a static reply. Keep it anchored even when the pointer or scroll position moves.
     private void point(int x, int y) {
-        int top = VIEW.y + 8 - scrollPixel();
-        for (int i = 0; i <= pairs.size(); i++) {
-            Pair pair = i < pairs.size() ? pairs.get(i) : streaming ? null : pending;
-            if (pair == null) break;
-            int dy = y - top - pair.answerY();
-            boolean hit = pair.answer != null && dy >= 0 && dy < pair.answer.height();
-            if (selected == null ? hit : pair == selected) {
-                caret = pair.answer.offsetAt(x - TEXT_X, dy);
-                if (selected == null) {
-                    selected = pair;
-                    anchor = caret;
-                }
-                return;
-            }
-            top += pair.height();
+        long pixel = scrollPixel() + y - VIEW.y - 8;
+        if (selected == null) selectedIndex = rowAt(pixel);
+        Pair pair = selectedIndex < rows.size() ? rows.get(selectedIndex).pair : streaming ? null : pending;
+        if (pair == null || pair.answer == null) return;
+        int dy = Math.clamp(pixel - top(selectedIndex) - pair.answerY(), Integer.MIN_VALUE, Integer.MAX_VALUE);
+        if (selected == null && (dy < 0 || dy >= pair.answer.height())) return;
+        caret = pair.answer.offsetAt(x - TEXT_X, dy);
+        if (selected == null) {
+            selected = pair;
+            anchor = caret;
         }
     }
 
@@ -160,11 +174,30 @@ final class StudioChatTranscript {
     void clear() {
         deselect();
         history = List.of();
-        pairs.clear();
+        rows.clear();
         pending = null;
         prompt = preview = "";
         maximum = 0;
         bottom();
+    }
+
+    private int sharedPrefix(List<Turn> turns) {
+        if (turns instanceof StudioDialogue.TurnSnapshot snapshot && snapshot.extendsHistory(history)) {
+            return history.size();
+        }
+        // Other callers may replace the list or supply a slice. Keep the reading
+        // position anchored to the same turn when the first row changes.
+        if (!turns.isEmpty() && !history.isEmpty() && history.getFirst() != turns.getFirst()) {
+            for (int i = 1; i < history.size(); i++) {
+                if (history.get(i) == turns.getFirst()) {
+                    position -= top(i);
+                    return 0;
+                }
+            }
+        }
+        int keep = 0;
+        while (keep < Math.min(history.size(), turns.size()) && history.get(keep).equals(turns.get(keep))) keep++;
+        return keep;
     }
 
     private void layout(StudioCanvas c, List<Turn> turns, String question, String partial) {
@@ -172,29 +205,17 @@ final class StudioChatTranscript {
         boolean follow = scrollPixel() == maximum;
         double gap = maximum - position;
         if (history != turns) {
-            // If the oldest visible turns have aged out, anchor the reader to the same line.
-            if (!turns.isEmpty()) {
-                int removed = 0;
-                while (removed < history.size() && history.get(removed) != turns.getFirst()) removed++;
-                if (removed < history.size()) {
-                    for (int i = 0; i < removed; i++) position -= pairs.get(i).height();
-                    pairs.subList(0, removed).clear();
-                    history = history.subList(removed, history.size());
-                }
-            }
-            int keep = 0;
-            while (keep < Math.min(history.size(), turns.size()) && history.get(keep).equals(turns.get(keep))) keep++;
-            pairs.subList(keep, pairs.size()).clear();
+            int keep = sharedPrefix(turns);
+            rows.subList(keep, rows.size()).clear();
             for (int i = keep; i < turns.size(); i++) {
                 var turn = turns.get(i);
-                if (pending != null && prompt.equals(turn.question()) && preview.equals(turn.answer())) {
-                    pairs.add(pending);
-                } else {
-                    pairs.add(new Pair(new Bubble(turn.question(), c.g.getFontRenderContext()),
-                            StudioChatMarkdown.layout(c, turn.answer(), REPLY_WIDTH)));
-                }
+                var pair = pending != null && i == history.size() && prompt.equals(turn.question())
+                        && preview.equals(turn.answer()) ? pending
+                        : new Pair(new Bubble(turn.question(), c.g.getFontRenderContext()),
+                                StudioChatMarkdown.layout(c, turn.answer(), REPLY_WIDTH));
+                rows.add(new Row(pair, top(i) + pair.height()));
             }
-            history = List.copyOf(turns);
+            history = turns instanceof StudioDialogue.TurnSnapshot ? turns : List.copyOf(turns);
         }
         if (question.isEmpty()) {
             prompt = preview = "";
@@ -205,8 +226,7 @@ final class StudioChatTranscript {
             prompt = question;
             preview = partial;
         }
-        int height = 8 + (pending == null ? 0 : pending.height());
-        for (Pair pair : pairs) height += pair.height();
+        long height = top(rows.size()) + 8 + (pending == null ? 0 : pending.height());
         maximum = Math.max(0, height - VIEW.height);
         if (restored >= 0) {
             position = Math.min(restored, maximum);
@@ -229,15 +249,18 @@ final class StudioChatTranscript {
                IntFunction<List<String>> sources, IntPredicate searched) {
         layout(c, turns, pendingQuestion, partial);
         streaming = busy;
-        if (selected != null && (selected != pending || busy) && !pairs.contains(selected)) deselect();
+        if (selected != null && (selected != pending || busy)
+                && (selectedIndex >= rows.size() || rows.get(selectedIndex).pair != selected)) deselect();
         Graphics2D old = c.g;
         c.g = (Graphics2D) old.create();
         try {
             c.g.clip(VIEW);
-            int top = VIEW.y + 8 - scrollPixel();
-            for (int i = 0; i <= pairs.size() && top < VIEW.y + VIEW.height; i++) {
-                boolean done = i < pairs.size();
-                Pair pair = done ? pairs.get(i) : pending;
+            long offset = scrollPixel() - 8;
+            int first = rowAt(offset);
+            int top = (int) (VIEW.y + top(first) - offset);
+            for (int i = first; i <= rows.size() && top < VIEW.y + VIEW.height; i++) {
+                boolean done = i < rows.size();
+                Pair pair = done ? rows.get(i).pair : pending;
                 if (pair == null) break;
                 if (top + pair.height() > VIEW.y) {
                     pair.bubble.paint(c.g, top);
@@ -265,7 +288,7 @@ final class StudioChatTranscript {
                 top += pair.height();
             }
             if (maximum > 0) {
-                int height = Math.max(32, VIEW.height * VIEW.height / (maximum + VIEW.height));
+                int height = (int) Math.max(32, VIEW.height * VIEW.height / (maximum + VIEW.height));
                 int y = VIEW.y + (int) Math.round(position * (VIEW.height - height) / maximum);
                 c.g.setColor(new Color(0x704c776b, true));
                 c.g.fillRoundRect(821, y, 5, height, 5, 5);

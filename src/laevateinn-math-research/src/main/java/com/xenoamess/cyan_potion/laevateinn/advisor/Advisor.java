@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Blocking, stateless turns. Call login, refresh, inference, logout and close on workers.
@@ -268,9 +269,14 @@ public final class Advisor implements AutoCloseable {
         edit(list -> { list.resumeAfterUsageCheck(id); return null; });
     }
 
+    // A parked chat has no active request. Every new turn checks the selected login again.
+    private boolean hasActiveAgent() {
+        return agents.stream().anyMatch(agent -> !agent.idleChat());
+    }
+
     /** Called only at a task boundary. Never move a live request, its grants or its catalog. */
     public synchronized boolean followPriority() {
-        if (closed || accounts == null || switching != null || !active.isEmpty() || !agents.isEmpty()) return false;
+        if (closed || accounts == null || switching != null || !active.isEmpty() || hasActiveAgent()) return false;
         var current = selectedProfile().orElse(null);
         UUID next = accounts.preferredForNewTask().orElse(null);
         // With no alternative, retain the original pause diagnosis for the recovery controls.
@@ -309,7 +315,7 @@ public final class Advisor implements AutoCloseable {
     /** Do not replace a live catalog, a manual refresh, or an explicit rejection. */
     public synchronized void seedModels(Profile profile, List<Model> models) {
         if (closed || accounts == null || !profile.id().equals(selectedId) || !currentLogin(profile)
-                || fetching != null || switching != null || !active.isEmpty() || !agents.isEmpty()
+                || fetching != null || switching != null || !active.isEmpty() || hasActiveAgent()
                 || !rejected.isEmpty() || catalog != Catalog.EMPTY || models.isEmpty()) return;
         catalog = Catalog.of(models);
     }
@@ -532,6 +538,14 @@ public final class Advisor implements AutoCloseable {
         return visibleCatalog().entries();
     }
 
+    /** Read the selected registration's cached metadata for an already resolved model. */
+    public synchronized Optional<Model> modelInfo(UUID owner, String slug) {
+        if (closed || switching != null || !Objects.equals(owner, selectedId)) return Optional.empty();
+        if (accounts == null ? !planEnabled() : selectedProfile().filter(Profile::availableForNewTask).isEmpty())
+            return Optional.empty();
+        return catalog.entries().stream().filter(model -> model.slug().equals(slug)).findFirst();
+    }
+
     /** Pins a visible model and effort. Empty slug with xhigh follows the latest Astra again. */
     public synchronized void select(String slug, String effort) {
         Choice next = new Choice(slug, effort);
@@ -694,20 +708,31 @@ public final class Advisor implements AutoCloseable {
     /** Use this conversation's model and effort for the turn. Null inherits the account preference. */
     public String chat(UUID owner, List<Turn> history, String playerText, Choice choice, Consumer<String> delta)
             throws IOException, InterruptedException {
-        return chatTurn(owner, history, playerText, choice, delta, Lookup.OFF).text();
+        return chatTurn(owner, history, playerText, choice, delta, Lookup.OFF, null, null).text();
     }
 
     /** Allow public search for this approved turn only. Sources and usage belong to this response. */
     public ResearchAgent.MeteredRound chatWithSearch(UUID owner, List<Turn> history, String question,
                                                      Choice choice, Consumer<String> delta)
             throws IOException, InterruptedException {
-        var answer = chatTurn(owner, history, question, choice, delta, Lookup.OPTIONAL);
+        var answer = chatTurn(owner, history, question, choice, delta, Lookup.OPTIONAL, null, null);
+        return new ResearchAgent.MeteredRound(answer.text(), answer.inputTokens(), answer.outputTokens(),
+                answer.searchSources());
+    }
+
+    /** A desktop conversation may summarize approved earlier turns using the same login and model. */
+    public ResearchAgent.MeteredRound chat(UUID owner, List<Turn> history, String question, Choice choice,
+                                           boolean autoSearch, Consumer<String> delta, Predicate<String> safe,
+                                           Runnable verify) throws IOException, InterruptedException {
+        var answer = chatTurn(owner, history, question, choice, delta, autoSearch ? Lookup.OPTIONAL : Lookup.OFF,
+                Objects.requireNonNull(safe), Objects.requireNonNull(verify));
         return new ResearchAgent.MeteredRound(answer.text(), answer.inputTokens(), answer.outputTokens(),
                 answer.searchSources());
     }
 
     private MeteredRound chatTurn(UUID owner, List<Turn> history, String playerText, Choice choice,
-                                  Consumer<String> delta, Lookup lookup) throws IOException, InterruptedException {
+                                  Consumer<String> delta, Lookup lookup, Predicate<String> safe, Runnable verify)
+            throws IOException, InterruptedException {
         if (playerText == null || playerText.isBlank() || delta == null) {
             throw new IllegalArgumentException("请提供本次内容与回复接收器。");
         }
@@ -716,8 +741,32 @@ public final class Advisor implements AutoCloseable {
         }
         var approved = List.copyOf(history);
         String instructions = lookup == Lookup.OPTIONAL ? CHAT_SEARCH : CHAT;
-        return run(owner, true, "请求未完成，请检查网络和方案授权后重试。", () ->
-                send(owner, instructions, approved, playerText, lookup, delta, null, choice));
+        return run(owner, true, "请求未完成，请检查网络和方案授权后重试。", () -> {
+            if (verify == null) return send(owner, instructions, approved, playerText, lookup, delta, null, choice);
+            Request request;
+            Choice selected;
+            Grant grant;
+            Model model;
+            synchronized (this) {
+                request = checkActive();
+                selected = resolveChoice(owner, choice);
+                grant = captureGrant();
+                model = modelInfo(owner, selected.slug()).orElseThrow(() -> new Notice("请重新核对账号和聊天模型。"));
+            }
+            Runnable beforeSend = () -> {
+                if (currentRequest() != request) throw new CancellationException();
+                verify.run();
+                synchronized (this) {
+                    if (currentRequest() != request || !Objects.equals(owner, selectedId) || !sameGrant(grant))
+                        throw new CancellationException();
+                }
+            };
+            return ChatCompaction.run(approved, playerText, instructions, model.contextWindow(),
+                    model.autoCompactTokenLimit(), safe,
+                    (rules, turns, prompt) -> send(owner, rules, turns, prompt, Lookup.OFF,
+                            ignored -> {}, null, selected, beforeSend).text(),
+                    turns -> send(owner, instructions, turns, playerText, lookup, delta, null, selected, beforeSend));
+        });
     }
 
     /** Returns only the topic-pool response body after a completed search, for local validation. */
@@ -1252,6 +1301,12 @@ public final class Advisor implements AutoCloseable {
                 .flatMap(Profile::identity).orElse(null), revision);
     }
 
+    private boolean sameGrant(Grant original) {
+        Grant current = captureGrant();
+        return original.login() != null && original.login() == current.login()
+                && original.revision() == current.revision();
+    }
+
     // A reconnect is another dispatch. A turn must survive both the backoff and the caller's check
     // with its original login, even if the same registration has been selected or resumed again.
     private void checkReconnect(Request request, Grant grant, boolean models, RoundState round)
@@ -1270,8 +1325,7 @@ public final class Advisor implements AutoCloseable {
             } else {
                 requirePlan(request.owner());
             }
-            Grant current = captureGrant();
-            if (grant.login() == null || grant.login() != current.login() || grant.revision() != current.revision())
+            if (!sameGrant(grant))
                 throw new Notice("本次请求的账号或授权已变化，未重新连接。");
             if (round != null) round.checkOpen();
         }
@@ -1347,12 +1401,12 @@ public final class Advisor implements AutoCloseable {
                 draw = connection.draw(selected.slug(), selected.effort(), instructions, input, preview);
                 // Keep the candidate JSON byte-for-byte separate from search metadata.
                 answer = new MeteredRound(draw.text(), -1, -1);
-            } else if (lookup == Lookup.OPTIONAL) {
-                answer = new MeteredRound(connection.chatWithSearch(selected.slug(), selected.effort(), instructions,
-                        history, input, preview));
-            } else if (round == null && lookup != Lookup.SOURCED
-                    && (beforeSending == null || !(connection instanceof AdvisorService.Registered))) {
-                if (beforeSending != null) beforeSending.run();
+            } else if (lookup == Lookup.OPTIONAL || beforeSending != null) {
+                if (connection instanceof AdvisorService.Registered registered && !Objects.equals(owner, registered.owner()))
+                    throw new Notice("任务绑定的账号与当前选择不一致，未发送资料。");
+                answer = new MeteredRound(connection.chat(selected.slug(), selected.effort(), instructions,
+                        history, input, lookup == Lookup.OPTIONAL, preview, beforeSending == null ? () -> {} : beforeSending));
+            } else if (round == null && lookup != Lookup.SOURCED) {
                 String text = connection.reply(selected.slug(), selected.effort(), instructions, history,
                         input, lookup == Lookup.REQUIRED, preview);
                 answer = new MeteredRound(text, -1, -1);
@@ -1360,10 +1414,7 @@ public final class Advisor implements AutoCloseable {
                     ? owner != null && owner.equals(registered.owner())
                     : round == null && connection instanceof AdvisorService.Direct)) {
                 var result = connection.round(selected.slug(), selected.effort(), instructions, input,
-                        lookup == Lookup.SOURCED, preview,
-                        round != null ? round : event -> {
-                            if (beforeSending != null && event == ResponsesClient.Progress.SENDING) beforeSending.run();
-                        });
+                        lookup == Lookup.SOURCED, preview, round != null ? round : ignored -> {});
                 answer = new MeteredRound(result);
             } else {
                 throw new Notice("请将本轮绑定的账号启用并移到首位。");
@@ -1458,7 +1509,7 @@ public final class Advisor implements AutoCloseable {
             }
             if (needsPlan) {
                 requirePlan(owner);
-            } else if (!active.isEmpty() || !agents.isEmpty()) {
+            } else if (!active.isEmpty() || hasActiveAgent()) {
                 throw new Notice("请先结束当前请求和 Codex 研究，再操作账号。");
             } else {
                 switching = Thread.currentThread();

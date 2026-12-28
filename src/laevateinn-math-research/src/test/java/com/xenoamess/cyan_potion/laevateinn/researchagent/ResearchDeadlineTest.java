@@ -63,6 +63,18 @@ class ResearchDeadlineTest {
         }
     }
 
+    @Test void withoutASchedulerDeadlineAnActiveTurnCanExceedThirtyMinutes() throws Exception {
+        var session = new SyntheticSession(null);
+        ResearchSession.Provider provider = () -> directory -> session;
+        try (var agent = new ResearchAgent(home, UUID.randomUUID(), new RuleLoader(home), "test", "high",
+                unused -> session.released.incrementAndGet(), network -> provider, null, session.clock)) {
+            var answer = agent.executeMeteredRound(MESSAGE, ResearchAgent.UNTIL_COMPLETION,
+                    ignored -> session.clock.nanos = Duration.ofHours(2).toNanos());
+            assertEquals("final", answer.text());
+            assertTrue(session.waitLimit.compareTo(Duration.ofHours(2)) > 0);
+        }
+    }
+
     @Test void startupAndDispatchConsumeTheSameBudgetAsCompletionAndPreserveUsage() throws Exception {
         var session = new SyntheticSession(null);
         var limit = Duration.ofSeconds(15);

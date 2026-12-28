@@ -2741,7 +2741,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         try (var agent = advisor.codex(owner, executable, root, request)) {
                             agent.useNetwork(network);
                             running = agent;
-                            result = agent.run(step, content, java.time.Duration.ofMinutes(30), delta, digest);
+                            result = agent.run(step, content, ResearchAgent.UNTIL_COMPLETION, delta, digest);
                         }
                     } else {
                         result = StudioAdvice.directDiscussion(advisor, owner, prompt, content, delta);

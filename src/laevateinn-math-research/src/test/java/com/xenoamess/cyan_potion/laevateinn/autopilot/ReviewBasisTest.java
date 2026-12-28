@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -13,6 +14,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -62,6 +64,10 @@ class ReviewBasisTest {
                     .put("assumptions", "有限图").put("result", "路径是树").put("relation", "partial")
                     .put("comparison", "不得进入盲审的旧评价");
         }
+        return open(data, pages);
+    }
+
+    private Stage.Context open(ObjectNode data, List<String> pages) throws Exception {
         var request = book.saveRun(id, book.run(id).orElseThrow().dispatch(Stage.revisionOf(book, id), "rules"));
         var now = Instant.now();
         var result = new OpeningStage().apply(current(), new Stage.Answer(data, "private-request", true, now,
@@ -87,6 +93,31 @@ class ReviewBasisTest {
         assertTrue(ReviewBasis.read(context).isEmpty());
         Files.writeString(book.store().open(id).directory().resolve("editions/v001/build.json"), "{}");
         assertThrows(IOException.class, () -> ReviewBasis.read(context));
+    }
+
+    @Test void lastMatchedLocatorSurvivesALargeArchivedOpening() throws Exception {
+        assumeTrue(TexCompiler.available());
+        var pages = new ArrayList<String>();
+        String prefix = "https://example.org/related/" + "x".repeat(2000) + "/";
+        for (int i = 0; i < 2100; i++) pages.add(prefix + i);
+        var data = new JsonMapper().createObjectNode().put("channels", "合成资料目录").put("terms", "paths")
+                .put("limits", "仅含合成样例").put("title", TITLE);
+        var prior = data.putArray("prior");
+        var body = new StringBuilder(BODY);
+        String locator = "Definition 12345, Theorem 12345, Section 12345";
+        for (int i = 1; i <= 101; i++) {
+            String url = URL + "/" + i;
+            pages.add(url);
+            prior.addObject().put("reference", "A. Example, Path " + i + " (2024).").put("url", url)
+                    .put("locator", locator).put("assumptions", "有限图").put("result", "路径是树")
+                    .put("relation", "partial").put("comparison", "不可用于盲审的比较");
+            if (i > 2) body.append("\n\nA related example is given in [").append(i).append("].");
+        }
+        var context = open(data.put("body", body.toString()), pages);
+        String material = ReviewBasis.read(context).orElseThrow().material();
+        assertTrue(material.contains("R101 " + locator + "\n"));
+        assertFalse(material.contains(prefix));
+        assertFalse(material.contains("不可用于盲审的比较"));
     }
 
     @Test void onlySafeMatchedCoordinatesSurviveAndNumbersAreNotDocumentIdentities() throws Exception {

@@ -46,7 +46,7 @@ final class ResponseContinuation {
 
     void observeSearch(JsonNode item) {
         JsonNode action = item.path("action");
-        if (ResponseTransport.invalidItem(action) || pages.size() >= 128) return;
+        if (ResponseTransport.invalidItem(action)) return;
         switch (action.path("type").asText("")) {
             case "search" -> ResponsesClient.collectPages(pages, action.path("sources"), "url");
             case "open_page", "find_in_page" ->

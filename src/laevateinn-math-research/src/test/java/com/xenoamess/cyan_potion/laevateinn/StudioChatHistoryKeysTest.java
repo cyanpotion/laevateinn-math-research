@@ -20,6 +20,7 @@ class StudioChatHistoryKeysTest {
             int blank = chat.dialogue.current();
             chat.press(session, "chat_history");
             for (int key : new int[]{GLFW_KEY_HOME, GLFW_KEY_END, GLFW_KEY_UP, GLFW_KEY_DOWN,
+                    GLFW_KEY_PAGE_UP, GLFW_KEY_PAGE_DOWN,
                     GLFW_KEY_ENTER, GLFW_KEY_KP_ENTER}) {
                 chat.key(session, key, 0);
                 assertTrue(chat.history);
@@ -57,21 +58,34 @@ class StudioChatHistoryKeysTest {
         assertEquals(middle, keys.focused(dialogue));
     }
 
-    @Test void firstAndLastStayInBoundsForOneRowAndAFullList() {
+    @Test void pagingAndArrowsStayInBoundsAndKeepTheDraftOnTheOriginalThread() {
         int oldest = dialogue.current();
         dialogue.draft("最早的草稿");
-        for (int key : new int[]{GLFW_KEY_HOME, GLFW_KEY_END, GLFW_KEY_UP, GLFW_KEY_DOWN}) {
+        for (int key : new int[]{GLFW_KEY_HOME, GLFW_KEY_END, GLFW_KEY_UP, GLFW_KEY_DOWN,
+                GLFW_KEY_PAGE_UP, GLFW_KEY_PAGE_DOWN}) {
             moveTo(key, oldest);
         }
-        for (int i = 1; i < dialogue.limit(); i++) {
+        int page = StudioChatHistoryKeys.PAGE_SIZE;
+        for (int i = 1; i <= page * 2; i++) {
             dialogue.create();
             dialogue.draft("草稿 " + i);
         }
         int newest = dialogue.current();
+        var rows = dialogue.threads();
+        assertEquals(oldest, keys.focused(dialogue));
+        keys.reset();
+        moveTo(GLFW_KEY_PAGE_DOWN, rows.get(page).id());
+        moveTo(GLFW_KEY_UP, rows.get(page - 1).id());
+        moveTo(GLFW_KEY_DOWN, rows.get(page).id());
+        moveTo(GLFW_KEY_PAGE_DOWN, oldest);
+        moveTo(GLFW_KEY_PAGE_DOWN, oldest);
+        moveTo(GLFW_KEY_PAGE_UP, rows.get(page).id());
         moveTo(GLFW_KEY_HOME, newest);
         moveTo(GLFW_KEY_UP, newest);
         moveTo(GLFW_KEY_END, oldest);
         moveTo(GLFW_KEY_DOWN, oldest);
+        assertEquals(newest, dialogue.current());
+        assertEquals("草稿 " + (2 * page), dialogue.draft());
     }
 
     @Test void removedOrClearedFocusFallsBackToTheActiveThread() {

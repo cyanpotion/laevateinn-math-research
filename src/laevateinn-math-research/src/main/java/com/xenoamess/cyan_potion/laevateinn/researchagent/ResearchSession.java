@@ -17,7 +17,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-/** A fresh server and thread for exactly one authorized proposal. No resume or retry path. */
+/** An isolated server for one proposal or one live chat. No resume or retry path. */
 interface ResearchSession extends AutoCloseable {
     /** Separating token refresh from process creation permits a deadline check between them. */
     @FunctionalInterface
@@ -32,6 +32,7 @@ interface ResearchSession extends AutoCloseable {
 
     /** Recheck the same local grant, without refreshing tokens or reusing a newer login. */
     boolean authorized();
+    default boolean connected() { return true; }
     default void enableChatCitations() {}
     default void enableStageReply() { }
     default void enableResearchTools(ResearchTools tools) throws IOException {
@@ -40,6 +41,10 @@ interface ResearchSession extends AutoCloseable {
     default void observeRateLimits(Consumer<JsonNode> observer) {}
     void startThread(String model) throws IOException;
     void startRoundThread(String model, String instructions) throws IOException;
+    default void startChatThread(String model, String instructions, long contextWindow, long autoCompactTokenLimit)
+            throws IOException {
+        startRoundThread(model, instructions);
+    }
     void startTurn(String text, String effort) throws IOException;
     default Optional<CodexAppServer.PendingTurn> pendingTurn() { return Optional.empty(); }
     default boolean canAwait(CodexAppServer.PendingTurn turn) { return false; }
@@ -106,6 +111,8 @@ interface ResearchSession extends AutoCloseable {
             return grant.getAsBoolean();
         }
 
+        @Override public boolean connected() { return server.connected(); }
+
         @Override public void enableChatCitations() { server.enableChatCitations(); }
 
         @Override public void enableStageReply() { server.enableStageReply(); }
@@ -121,6 +128,11 @@ interface ResearchSession extends AutoCloseable {
 
         @Override public void startRoundThread(String model, String instructions) throws IOException {
             server.startRoundThread(model, instructions);
+        }
+
+        @Override public void startChatThread(String model, String instructions, long contextWindow,
+                                              long autoCompactTokenLimit) throws IOException {
+            server.startChatThread(model, instructions, contextWindow, autoCompactTokenLimit);
         }
 
         @Override public void startTurn(String text, String effort) throws IOException {

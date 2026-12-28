@@ -108,8 +108,7 @@ class ResponseReadFailureTest {
             @Override public void usage(long input, long output) { fail("unexpected usage"); }
             @Override public UUID beginRequest() { return fail("reconnect is not a tool continuation"); }
         };
-        try (var transport = new ResponseTransport(base, null, Duration.ofSeconds(5),
-                Duration.ofSeconds(5), Duration.ZERO)) {
+        try (var transport = new ResponseTransport(base, null, Duration.ofSeconds(5), Duration.ZERO)) {
             var stream = new ResponseTransport.Stream(ignored -> { }, observer);
             var request = new FutureTask<>(() -> transport.respond(
                     "fixture", ResponseTransport.JSON.createObjectNode(), stream, null));
@@ -166,8 +165,7 @@ class ResponseReadFailureTest {
         });
         server.start();
         var base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
-        try (var transport = new ResponseTransport(base, null, Duration.ofSeconds(5),
-                Duration.ofSeconds(5), Duration.ZERO)) {
+        try (var transport = new ResponseTransport(base, null, Duration.ofSeconds(5), Duration.ZERO)) {
             var failure = assertThrows(Failure.class, () -> transport.respond(
                     "fixture", ResponseTransport.JSON.createObjectNode(), stream, null));
             assertEquals(6, requests.get());

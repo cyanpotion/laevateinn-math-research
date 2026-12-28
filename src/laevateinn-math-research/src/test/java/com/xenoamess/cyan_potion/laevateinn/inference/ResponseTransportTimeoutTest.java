@@ -63,6 +63,57 @@ class ResponseTransportTimeoutTest {
         if (server != null) server.stop(0);
     }
 
+    @Test void streamIdleDefaultMatchesTheBundledProvider() {
+        assertEquals(Duration.ofMillis(300_000), ResponseTransport.STREAM_IDLE_TIMEOUT);
+        assertEquals(Duration.ofSeconds(5), ResponseTransport.MODELS_REFRESH_TIMEOUT);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void headersAndFirstDataEventShareOneWait(boolean sendHeaders) throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Thread::startVirtualThread);
+        server.createContext("/responses", exchange -> {
+            try (exchange) {
+                boolean first = requests.incrementAndGet() == 1;
+                exchange.getRequestBody().readAllBytes();
+                if (first && !sendHeaders) {
+                    release.await(5, TimeUnit.SECONDS);
+                    return;
+                }
+                if (first) Thread.sleep(500);
+                exchange.sendResponseHeaders(200, 0);
+                exchange.getResponseBody().flush();
+                // Each half fits separately. Together they exceed the first event's allowance.
+                if (first) Thread.sleep(500);
+                String id = first ? "late" : "confirmed";
+                String frame = """
+                        data: {"type":"response.completed","response":{"id":"%s","status":"completed","output":[]}}
+
+                        """.formatted(id);
+                exchange.getResponseBody().write(frame.getBytes(UTF_8));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        var base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+        var phases = new ArrayList<ResponseActivity.Phase>();
+        var activity = new ResponseActivity() {
+            @Override public void accept(String value) { fail("unexpected preview"); }
+            @Override public void activity(Phase phase) { phases.add(phase); }
+        };
+        try (var transport = new ResponseTransport(base, null, Duration.ofMillis(800), Duration.ZERO)) {
+            var result = transport.respond("fixture", ResponseTransport.JSON.createObjectNode(),
+                    new ResponseTransport.Stream(activity, ignored -> { }), null);
+            assertEquals("confirmed", result.required("id").textValue());
+            assertEquals(2, requests.get());
+            assertEquals(sendHeaders ? 2 : 1, Collections.frequency(phases, ResponseActivity.Phase.CONNECTED));
+            assertEquals(1, Collections.frequency(phases, ResponseActivity.Phase.RETRYING));
+            assertEquals(1, Collections.frequency(phases, ResponseActivity.Phase.ACCEPTED));
+        }
+    }
+
     @Test void catalogWaitForHeadersIsBounded() throws Exception {
         try (var transport = stallFirstRequest(0)) {
             assertThrows(HttpTimeoutException.class,
@@ -109,7 +160,7 @@ class ResponseTransportTimeoutTest {
         });
         server.start();
         var base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/");
-        return new ResponseTransport(base, null, Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ZERO);
+        return new ResponseTransport(base, null, Duration.ofSeconds(5), Duration.ZERO);
     }
 
     @Test void interruptedCatalogCanReconnectInsideTheOriginalDeadline() throws Exception {
@@ -216,7 +267,7 @@ class ResponseTransportTimeoutTest {
                 assertNotEquals(Phase.RETRYING, phase);
             }
         };
-        try (var transport = new ResponseTransport(base, null, Duration.ofMillis(450), Duration.ofSeconds(4))) {
+        try (var transport = new ResponseTransport(base, null, Duration.ofMillis(450))) {
             var result = transport.respond("fixture", ResponseTransport.JSON.createObjectNode(),
                     new ResponseTransport.Stream(listener, progress::add), null);
             assertEquals("completed", result.required("status").textValue());
@@ -227,7 +278,7 @@ class ResponseTransportTimeoutTest {
 
     @ParameterizedTest
     @CsvSource({"false,stream_silence_timeout", "true,stream_progress_timeout"})
-    void exhaustedReconnectsReportWhichDeadlineExpired(boolean heartbeat, String shape) throws Exception {
+    void eventTimeoutDistinguishesSilenceFromCommentsAfterAllReconnects(boolean heartbeat, String shape) throws Exception {
         var base = stallAfterFrame(heartbeat, false);
         var progress = new ArrayList<ResponsesClient.Progress>();
         var phases = new ArrayList<ResponseActivity.Phase>();
@@ -235,10 +286,7 @@ class ResponseTransportTimeoutTest {
             @Override public void accept(String value) { fail("unexpected preview"); }
             @Override public void activity(Phase phase) { phases.add(phase); }
         };
-        var shortLimit = Duration.ofMillis(450);
-        var longLimit = Duration.ofSeconds(4);
-        try (var transport = new ResponseTransport(base, null, heartbeat ? longLimit : shortLimit,
-                heartbeat ? shortLimit : longLimit, Duration.ZERO)) {
+        try (var transport = new ResponseTransport(base, null, Duration.ofMillis(450), Duration.ZERO)) {
             var failure = assertThrows(ResponsesClient.Failure.class, () -> transport.respond(
                     "fixture", ResponseTransport.JSON.createObjectNode(),
                     new ResponseTransport.Stream(activity, progress::add), null));

@@ -93,7 +93,7 @@ final class StudioChatMissingSourcesTest {
         assertTrue(chat.dialogue.sources(2).isEmpty());
     }
 
-    @Test void onlyPublicPagesGetButtonsAndNoticesFollowTheirReplyUntilEviction() throws Exception {
+    @Test void onlyPublicPagesGetButtonsAndNoticesStayWithTheirOriginalReply() throws Exception {
         var chat = room.chat;
         var dialogue = chat.dialogue;
         var first = begin(true);
@@ -115,13 +115,14 @@ final class StudioChatMissingSourcesTest {
         assertFalse(dialogue.searched(0));
         chat.press(room, "chat_pick_" + original);
         assertTrue(dialogue.searched(0));
-        for (int i = 0; i < 31; i++)
+        for (int i = 0; i < 40; i++)
             assertTrue(dialogue.completed(room, dialogue.begin(room, "Question"), "Answer"));
-        assertEquals(32, dialogue.turns().size());
-        assertEquals(List.of(PAGE), dialogue.sources(0));
-        assertFalse(dialogue.searched(1));
-        assertTrue(dialogue.completed(room, dialogue.begin(room, "Question"), "Answer"));
-        assertFalse(dialogue.searched(0));
+        assertEquals(42, dialogue.turns().size());
+        assertTrue(dialogue.searched(0));
         assertTrue(dialogue.sources(0).isEmpty());
+        assertTrue(dialogue.searched(1));
+        assertEquals(List.of(PAGE), dialogue.sources(1));
+        assertFalse(dialogue.searched(2));
+        assertFalse(dialogue.searched(41));
     }
 }

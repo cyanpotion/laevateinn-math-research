@@ -8,8 +8,9 @@ import java.util.regex.Pattern;
 
 /**
  * Receives visible text and payload-free activity updates on the requesting thread.
- * After the headers, a stream stops after 150 seconds without bytes or 10 minutes
- * without a recognized response event. Keepalives only extend the byte deadline.
+ * Each POST gets five minutes for the first complete SSE data event, including
+ * response headers, then five minutes between events. A data heartbeat counts
+ * for liveness only. Comments and partial frames never extend the wait.
  * Transport interruptions can reconnect within the active turn. Explicit rejections stop it.
  */
 public interface ResponseActivity extends Consumer<String> {

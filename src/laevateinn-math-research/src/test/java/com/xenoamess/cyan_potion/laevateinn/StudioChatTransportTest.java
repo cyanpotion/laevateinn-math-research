@@ -131,12 +131,40 @@ final class StudioChatTransportTest {
             assertEquals(history.get(i).answer(), pair.path("assistant").asText());
         }
         var first = codex.pipe;
-        assertFalse(first.isAlive());
+        assertTrue(first.isAlive());
         approve();
         assertEquals(ANSWER, send(List.of()));
         assertNotSame(first, codex.pipe);
+        assertFalse(first.isAlive());
         assertEquals(QUESTION, codex.pipe.sent(1).at("/params/input/0/text").asText());
         assertEquals(settings, room.advisor.resolveChoice(null));
+    }
+
+    @Test void anotherQuestionUsesOneNativeThreadWithoutReplayingTheHistoryAsJson() throws Exception {
+        approve();
+        assertEquals(ANSWER, send(List.of()));
+        var first = codex.pipe;
+        first.send("{\"id\":3,\"result\":{\"turn\":{\"id\":\"B\"}}}\n"
+                + codex.events.replace("\"A\"", "\"B\""));
+        approve();
+        assertEquals(ANSWER, send(List.of(new Turn(QUESTION, ANSWER))));
+        assertSame(first, codex.pipe);
+        assertEquals("turn/start", first.sent(2).path("method").asText());
+        assertEquals("T", first.sent(2).at("/params/threadId").asText());
+        assertEquals(QUESTION, first.sent(2).at("/params/input/0/text").asText());
+        room.chat.clear();
+        assertFalse(first.isAlive());
+    }
+
+    @Test void anotherConversationCannotBorrowAThreadWithIdenticalText() throws Exception {
+        approve();
+        assertEquals(ANSWER, send(List.of()));
+        var first = codex.pipe;
+        room.chat.approved = new StudioChatTransport.Approval(
+                StudioConsent.previewAccount(room.advisor.profiles()), room.execution.mode(CHAT), false, 45);
+        assertEquals(ANSWER, send(List.of(new Turn(QUESTION, ANSWER))));
+        assertNotSame(first, codex.pipe);
+        assertFalse(first.isAlive());
     }
 
     @Test void codexRetryReachesThePreviewBetweenDeltasWithoutASecondTurn() throws Exception {

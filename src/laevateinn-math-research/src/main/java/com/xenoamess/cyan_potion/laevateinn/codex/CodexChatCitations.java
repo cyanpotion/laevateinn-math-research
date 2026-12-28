@@ -15,8 +15,6 @@ final class CodexChatCitations {
     }
 
     private final Map<String, Message> messages = new HashMap<>();
-    // Bound the combined text and sanitized URLs across all candidates in this attempt.
-    private int remainingChars = 4 << 20;
 
     void observe(JsonNode item, long sequence) {
         String id = item.path("id").textValue();
@@ -26,7 +24,6 @@ final class CodexChatCitations {
             messages.put(id, null);
             return;
         }
-        if (messages.size() >= 512) return;
         messages.put(id, null);
         JsonNode content = item.path("content");
         if (!"message".equals(item.path("type").textValue())
@@ -39,22 +36,17 @@ final class CodexChatCitations {
         var pages = new LinkedHashSet<String>();
         for (JsonNode part : content) {
             String value = part.path("text").textValue();
-            if (!"output_text".equals(part.path("type").textValue()) || invalid(part)
-                    || value == null || value.length() > remainingChars - text.length()) return;
+            if (!"output_text".equals(part.path("type").textValue()) || invalid(part) || value == null) return;
             text.append(value);
             JsonNode annotations = part.path("annotations");
             if (!annotations.isArray()) continue;
             for (JsonNode entry : annotations) {
-                if (pages.size() == 128) break;
                 if ("url_citation".equals(entry.path("type").textValue()) && !invalid(entry)) {
                     ResponsesClient.publicPage(entry.path("url").textValue()).ifPresent(pages::add);
                 }
             }
         }
         if (pages.isEmpty()) return;
-        int chars = text.length() + pages.stream().mapToInt(String::length).sum();
-        if (chars > remainingChars) return;
-        remainingChars -= chars;
         messages.put(id, new Message(sequence, text.toString(), List.copyOf(pages)));
     }
 
