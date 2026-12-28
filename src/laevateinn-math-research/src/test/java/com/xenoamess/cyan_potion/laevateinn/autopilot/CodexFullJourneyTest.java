@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.CodexJourney;
+import com.xenoamess.cyan_potion.laevateinn.CodexJourney.Reply;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
@@ -29,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ManuscriptJourneyTest.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** One synthetic Codex single draw and fourteen stdio turns. Git, TeX, the scorers and both proof tools run locally. */
@@ -42,6 +44,11 @@ final class CodexFullJourneyTest {
     private static final String TOTAL = "For each natural edge count $m$, $(1 + 1)m = m + m$.";
     private static final String BASE = "Tallies.sum";
     private static final String ZERO = "Tallies.zero";
+    private static final String FIRST = "theorem " + BASE + " (m : Nat) : (1 + 1) * m = m + m := by";
+    private static final String SECOND = "theorem " + ZERO + " : (1 + 1) * (0 : Nat) = 0 ∧ (0 : Nat) + 0 = 0 := by";
+    private static final ProofSources FILES = new ProofSources(
+            FIRST + " sorry\n" + SECOND + " sorry\n",
+            FIRST + "\n  rw [Nat.add_mul, Nat.one_mul]\n" + SECOND + "\n  constructor\n  rfl\n  rfl\n");
 
     @TempDir Path home;
     private Path profile;
@@ -79,14 +86,14 @@ final class CodexFullJourneyTest {
     }
 
     // The existing manuscript and audit scenarios supply only the simulated app-server's final text.
-    private String answer(Request request, int step) throws IOException {
-        if (step < 4) return author.send(request.id(), request.message(), request.search(), request.independent(), step);
-        if (step > 4) return audit.send(request.id(), request.message(), request.search(), request.independent(), step);
+    private Reply answer(Request request, int step) throws IOException {
+        if (step < 4) return new Reply(author.send(request.id(), request.message(), request.search(), request.independent(), step));
+        if (step > 4) return new Reply(audit.send(request.id(), request.message(), request.search(), request.independent(), step));
         assertFalse(request.search() || request.independent());
         assertTrue(request.message().input().contains(TOTAL));
         if (book.run(id).orElseThrow().used() == 1) {
             assertEquals(2, ClaimDesk.reviewed(book, id, 2, profile).orElseThrow().rows().size());
-            return FullJourneyTest.proofReply(JSON.createObjectNode());
+            return new Reply(FullJourneyTest.proofReply(JSON.createObjectNode()));
         }
         var data = JSON.createObjectNode();
         var claims = data.putArray("claims");
@@ -98,12 +105,7 @@ final class CodexFullJourneyTest {
             claims.addObject().put("target", target).put("statement", statement)
                     .put("line", line + 1).put("evidenceLine", line + 3).put("premises", "无");
         }
-        var proofs = data.putArray("declarations");
-        proofs.addObject().put("target", BASE).put("statement", "(m : Nat) : (1 + 1) * m = m + m")
-                .put("proof", "rw [Nat.add_mul, Nat.one_mul]");
-        proofs.addObject().put("target", ZERO).put("statement", ": (1 + 1) * (0 : Nat) = 0 ∧ (0 : Nat) + 0 = 0")
-                .put("proof", "constructor\nrfl\nrfl");
-        return FullJourneyTest.proofReply(data);
+        return new Reply(FullJourneyTest.proofReply(data), FILES);
     }
 
     private ResearchRun run(ResearchPilot pilot, CodexJourney server) throws Exception {
@@ -150,10 +152,14 @@ final class CodexFullJourneyTest {
             assertEquals(ResearchRun.Status.BLOCKED, stopped.status(), stopped.gaps()::toString);
             assertEquals(4, stopped.step());
             assertTrue(stopped.history().getLast().report().receipts().isEmpty());
+            assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
+            assertTrue(book.store().readEvidence(id, "lean/Solution.lean").isEmpty());
             var preview = ClaimDesk.template(book, id, 2, home, profile);
             assertTrue(preview.contains(BASE) && preview.contains(ZERO) && preview.contains("Nat.add_mul"));
             ClaimDesk.save(book, id, 2, home, profile, preview.replace("启用候选=否", "启用候选=是")
                     .replace("全文核定=否", "全文核定=是"));
+            assertArrayEquals(FILES.challenge().getBytes(UTF_8), book.store().readEvidence(id, "lean/Challenge.lean").orElseThrow());
+            assertArrayEquals(FILES.solution().getBytes(UTF_8), book.store().readEvidence(id, "lean/Solution.lean").orElseThrow());
             AuditJourneyTest.registerSource(book, id, 2, home, profile);
             assertEquals(4, pilot.change(id, ResearchRun::recover).step());
             var finished = run(pilot, server);
