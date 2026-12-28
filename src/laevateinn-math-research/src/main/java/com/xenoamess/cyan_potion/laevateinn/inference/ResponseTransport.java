@@ -32,7 +32,6 @@ import java.net.http.HttpTimeoutException;
 import java.nio.channels.ClosedChannelException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
@@ -48,7 +47,6 @@ import java.util.function.Consumer;
 final class ResponseTransport implements AutoCloseable {
     static final Duration MODELS_REFRESH_TIMEOUT = Duration.ofSeconds(5);
     static final Duration STREAM_IDLE_TIMEOUT = Duration.ofMillis(300_000);
-    private static final int MAX_OUTPUT_ITEMS = 4096;
     private static final int MAX_ERROR_BYTES = 64 * 1024;
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
@@ -487,7 +485,8 @@ final class ResponseTransport implements AutoCloseable {
         private final Set<UUID> requestIds = new HashSet<>();
         private ResponseActivity.Receipt trace;
         private final Map<Part, Preview> parts = new HashMap<>();
-        private final BitSet withheld = new BitSet();
+        // The peer controls output_index. Store only observed indices, even for private items.
+        private final Set<Integer> withheld = new HashSet<>();
         private final Set<String> withheldIds = new HashSet<>();
         private Preview displayed;
         private int outputIndex;
@@ -569,14 +568,12 @@ final class ResponseTransport implements AutoCloseable {
 
         private void part(JsonNode event, int content, String value, boolean snapshot) {
             if (value == null || value.isEmpty()) return;
-            int index = event.path("output_index").asInt(-1);
+            int index = event.has("output_index") ? itemIndex(event) : outputIndex;
             // A part can refer to an earlier private item by id alone, even after a new public item starts.
             String id = event.path("item_id").textValue();
-            if (withheldIds.size() >= MAX_OUTPUT_ITEMS || (id != null && withheldIds.contains(id))) return;
-            if (index >= MAX_OUTPUT_ITEMS || withheld.get(index >= 0 ? index : outputIndex)) return;
-            if (index >= 0) outputIndex = index;
+            if (index < 0 || withheld.contains(index) || id != null && withheldIds.contains(id)) return;
+            outputIndex = index;
             Part key = new Part(outputIndex, content);
-            if (parts.size() >= MAX_OUTPUT_ITEMS && !parts.containsKey(key)) return;
             var shown = parts.computeIfAbsent(key, ignored -> new Preview());
             text(snapshot ? shown.suffix(value) : value, shown);
         }
@@ -588,22 +585,20 @@ final class ResponseTransport implements AutoCloseable {
         }
 
         private void item(JsonNode event, JsonNode item, boolean finished) {
-            int index = event.path("output_index").asInt(-1);
+            int index = itemIndex(event);
             if (!"message".equals(item.path("type").textValue()) || !"assistant".equals(item.path("role").textValue())
                     || item.hasNonNull("phase") && !"final_answer".equals(item.path("phase").textValue())) {
                 // An output_text label cannot make a known reasoning or tool item public.
                 String id = item.path("id").textValue();
-                if (id != null && !id.isBlank() && id.length() <= 512 && withheldIds.size() < MAX_OUTPUT_ITEMS) {
+                if (id != null && !id.isBlank() && id.length() <= 512) {
                     withheldIds.add(id);
                 }
-                if (index >= 0 && index < MAX_OUTPUT_ITEMS) {
-                    withheld.set(index);
-                    outputIndex = index;
-                }
+                if (index >= 0) withheld.add(index);
+                outputIndex = index;
                 return;
             }
             // Some deltas omit the index present on the enclosing message.
-            if (index >= 0 && index < MAX_OUTPUT_ITEMS) outputIndex = index;
+            if (event.has("output_index")) outputIndex = index;
             if (!finished || !"completed".equals(item.path("status").textValue())) return;
             JsonNode content = item.path("content");
             if (content.isArray()) {
@@ -822,6 +817,12 @@ final class ResponseTransport implements AutoCloseable {
         return completed;
     }
 
+    // Never coerce malformed or overflowing indices into an existing item's position.
+    private static int itemIndex(JsonNode event) {
+        JsonNode index = event.path("output_index");
+        return index.isIntegralNumber() && index.canConvertToInt() && index.intValue() >= 0 ? index.intValue() : -1;
+    }
+
     /** Some plans finish a web search with output=[] after sending each full item separately. */
     private static final class StreamItems {
         private record Identity(String id, String type) {}
@@ -835,38 +836,32 @@ final class ResponseTransport implements AutoCloseable {
 
         StreamItems(int eventChars) { remaining = eventChars; }
 
-        private static boolean validIndex(JsonNode index) {
-            return index.isIntegralNumber() && index.canConvertToInt()
-                    && index.intValue() >= 0 && index.intValue() < MAX_OUTPUT_ITEMS;
-        }
-
         // A search can emit progress without an output_item.added. Its own completed
         // item must still be present before other searches can supply a fallback.
         void searchSignal(JsonNode event) {
             if (!usable) return;
             String id = event.path("item_id").textValue();
-            JsonNode index = event.path("output_index");
-            if (id == null || id.isBlank() || id.length() > 512 || !index.isMissingNode() && !validIndex(index)) {
+            int index = itemIndex(event);
+            if (id == null || id.isBlank() || id.length() > 512 || event.has("output_index") && index < 0) {
                 usable = false;
                 return;
             }
             int previous = searches.getOrDefault(id, -1);
-            int current = index.isMissingNode() ? previous : index.intValue();
+            int current = index < 0 ? previous : index;
             searches.put(id, current);
-            usable = searches.size() <= MAX_OUTPUT_ITEMS && (previous < 0 || previous == current);
+            usable = previous < 0 || previous == current;
         }
 
         void observe(JsonNode event, JsonNode item, boolean done, int length) {
             if (!usable) return;
-            JsonNode index = event.path("output_index");
+            int i = itemIndex(event);
             String id = item.path("id").textValue();
             String type = item.path("type").asText("");
-            if (!validIndex(index) || id == null || id.isBlank() || id.length() > 512
+            if (i < 0 || id == null || id.isBlank() || id.length() > 512
                     || !("web_search_call".equals(type) || "message".equals(type) || "reasoning".equals(type))) {
                 usable = false;
                 return;
             }
-            int i = index.intValue();
             var identity = new Identity(id, type);
             if (!done) {
                 usable = !finished.containsKey(i) && started.putIfAbsent(i, identity) == null;
