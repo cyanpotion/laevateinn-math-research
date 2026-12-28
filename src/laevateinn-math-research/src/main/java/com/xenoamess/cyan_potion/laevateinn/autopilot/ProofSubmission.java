@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.formalization.DeclarationNames;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 
@@ -14,13 +15,30 @@ import java.util.regex.Pattern;
 final class ProofSubmission {
     private static final String SHAPE = "data 须为对象，包含 claims 数组。整份证明另填 declarations 数组，"
             + "分批证明另填 proofBatch 对象并将 claims 置为 []。二者不可同时提交，不要添加其他字段。";
-    private static final String SOURCE = "源码模式下 data 仅含 claims 数组。两份 Lean 文件写入本轮工作区，"
-            + "不要在 data 中提交文件、路径、declarations 或 proofBatch。";
+    private static final String SOURCE = "源码模式下 data 仅含 claims 数组或固定标记 @lean/claims.json。"
+            + "两份 Lean 文件写入本轮工作区，不要在 data 中提交其他路径、declarations 或 proofBatch。";
     private static final Pattern FIELD = Pattern.compile("[｜\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
 
     static final String PREMISE_LIST = "的 premises 用「；」分隔后有空项或重复项。请删去多余的分号或重复的前提，无前提写「无」。";
 
     private ProofSubmission() {}
+
+    // Only expand an explicit reference to the immutable copy collected with this answer.
+    // A correction can supply an inline array, never read another file.
+    static void validateDelivery(ObjectNode data, ProofSources sources) throws IOException {
+        if (sources == null || !"@lean/claims.json".equals(data.path("claims").textValue())) {
+            validate(data, sources != null);
+            return;
+        }
+        try {
+            if (sources.claims().isBlank()) throw new IOException("本轮没有可用的结论清单文件。");
+            data.set("claims", StageReply.checkedDocument(sources.claims()));
+            validate(data, true);
+        } catch (IOException invalid) {
+            throw new IOException("lean/claims.json 交付有误。" + invalid.getMessage()
+                    + "本次修正可直接提交完整数组。若需编辑文件，报 INCOMPLETE，列出要修正的位置供下轮续写。");
+        }
+    }
 
     static void validate(JsonNode data, boolean sourceFiles) throws IOException {
         if (data == null || !data.isObject() || !data.path("claims").isArray())

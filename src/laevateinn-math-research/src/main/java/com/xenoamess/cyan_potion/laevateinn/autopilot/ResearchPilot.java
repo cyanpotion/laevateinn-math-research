@@ -579,7 +579,7 @@ public final class ResearchPilot implements AutoCloseable {
             switch (effective) {
                 case 1, 3 -> ManuscriptSubmission.validate(effective, data);
                 case 2 -> JournalSubmission.validate(data);
-                case 4 -> ProofSubmission.validate(data, original.sources() != null);
+                case 4 -> ProofSubmission.validateDelivery(data, original.sources());
                 case 5 -> ReviewSubmission.validate(data, blind, optionalScores);
                 case 6 -> ReferenceSubmission.validate(data, blind);
                 case 7 -> LessonSubmission.validate(data);

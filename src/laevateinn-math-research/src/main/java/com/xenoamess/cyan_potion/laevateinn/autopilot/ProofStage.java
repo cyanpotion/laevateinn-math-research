@@ -47,7 +47,7 @@ public final class ProofStage implements Stage {
     private static final String EMPTY = "本版尚无核定清单。请逐行清点全文数学结论，提交非空 claims 及对应的 Lean 证明。";
     private static final String OLD_MISSING = "仅有结论清单，缺少证明。请在下一轮重交完整 claims，为每个目标补齐 declarations 的声明与证明。";
     private static final String MISSING = "仅有结论清单，缺少证明。请在下一轮按当前提交方式补齐每个目标的声明与证明。";
-    private static final String SOURCE_FORMAT = "源码模式下 data 仅含 claims 数组。两份 Lean 文件须写入本轮工作区。";
+    private static final String SOURCE_FORMAT = "源码模式下 data 仅含 claims 字段。两份 Lean 文件须写入本轮工作区。";
     private static final String SOURCE_MISMATCH = "请核对两份 Lean 文件。声明头须一致，名称和顺序须逐项对应完整清单，Solution 须包含每项证明。";
     private static final String SOURCE_DETAILS = "请为每项结论补齐 target、premises 和 evidenceLine，再提交两份 Lean 文件。";
     private static final String INVENTORY_MISMATCH = "请核对本版登记清单、前提与 Challenge 中的 theorem 声明。已有独立登记不会自动覆盖。";
@@ -109,10 +109,12 @@ public final class ProofStage implements Stage {
 
     public static String sourceFormat() {
         return POSITIONS + CLAIM_FORMAT + """
-                源码模式的 data 仅含 claims 数组。未完成时将时间用于续写和试编，填 INCOMPLETE，
+                源码模式的 data 仅含 claims 字段。未完成时将时间用于续写和试编，填 INCOMPLETE，
                 data 用 {"claims":[]}，不必逐轮重抄已写定理的清单。保留两份文件，在 gaps 中写明已完成的部分、
                 对应正文行号、具体缺口和下一处续写位置。历史里的上限、等待授权和省略计数不属于数学缺口。
-                报 COMPLETE 时必须一次提交本版全文的非空 claims，按两份源码中的声明顺序逐项对应。
+                报 COMPLETE 时提交本版全文的非空 claims，按两份源码中的声明顺序逐项对应。
+                可以在 data.claims 直接填数组，也可以逐轮在 lean/claims.json 写同样的 JSON 数组，文件最外层用 [ ]。
+                清单与源码一起暂存。选用文件时只交 {"claims":"@lean/claims.json"}。交数组时不会自动合并文件。
                 源码保存在 lean/Challenge.lean 和 lean/Solution.lean，
                 不要将源码或策略放进答复 JSON。先用 research_tools.read_file(path, offset, length) 读取已有草稿，
                 对照 request.txt 中的本版原文和试编结果核实进度。需跨页时可用 [next offset=N] 继续读。
@@ -494,7 +496,7 @@ public final class ProofStage implements Stage {
         }
         if (rows.isEmpty()) {
             boolean progress = sources != null && coordinator.meaning() == StepReport.Meaning.INCOMPLETE
-                    && (!sources.challenge().isBlank() || !sources.solution().isBlank());
+                    && (!sources.challenge().isBlank() || !sources.solution().isBlank() || !sources.claims().isBlank());
             return pending(c, rows, progress ? UNFINISHED : EMPTY);
         }
         for (int i = 0; i < rows.size(); i++) {

@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.ResponsesJourney;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
@@ -66,6 +67,10 @@ final class ProofProgressJourneyTest {
         book.saveDraft(id, "Doubling", FIRST + "\nProof. Apply distributivity.\n" + SECOND + "\nProof. Evaluate at zero.");
         var ready = book.saveRun(id, ResearchRun.start(id, 4, 2).instruct("all", "核对一般式和零值。"));
         String revision = Stage.revisionOf(book, id);
+        var delivery = (ObjectNode) JSON.readTree(COMPLETE);
+        var data = (ObjectNode) delivery.required("data");
+        var sources = new ProofSources(FILES.challenge(), FILES.solution(), data.required("claims").toString());
+        data.put("claims", "@lean/claims.json");
         var calls = new ArrayList<UUID>();
         var model = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
@@ -90,7 +95,7 @@ final class ProofProgressJourneyTest {
                 if (independent) {
                     assertEquals(3, calls.size());
                     var packet = JSON.readTree(message.input().substring(message.input().lastIndexOf('\n') + 1));
-                    assertEquals(COMPLETE, packet.required("originalReply").asText());
+                    assertEquals(delivery.toString(), packet.required("originalReply").asText());
                     assertTrue(packet.required("context").asText().contains(FILES.solution()));
                     var execution = JSON.readTree(packet.required("execution").asText());
                     assertEquals(2, execution.required("claims").size());
@@ -106,19 +111,20 @@ final class ProofProgressJourneyTest {
                 if (run.used() == 0) return PROGRESS;
                 assertEquals(1, run.used());
                 assertTrue(message.instructions().contains("已恢复上轮未核定草稿"));
+                assertTrue(message.instructions().contains("@lean/claims.json"));
                 assertTrue(message.input().contains(PROGRESS));
                 assertTrue(message.input().contains("尚未明确完成全文形式化"));
                 assertFalse(message.input().contains("请逐行清点全文数学结论，提交非空 claims"));
                 var scratch = new ProofScratch(profile, id, revision, owner.toString(), "DIRECT");
                 assertEquals(new ProofScratch.Draft(FILES.challenge(), FILES.solution().replace(
-                        "rw [Nat.add_mul, Nat.one_mul]", "rfl")), scratch.load().orElseThrow());
-                return COMPLETE;
+                        "rw [Nat.add_mul, Nat.one_mul]", "rfl"), sources.claims()), scratch.load().orElseThrow());
+                return delivery.toString();
             }
         };
         var stages = Map.<Integer, Stage>of(4, new ProofStage(), 5, new ReviewStage());
         ResearchRun stopped;
         String previous = System.setProperty(ROOT, System.getProperty("laevateinn.test.nativeLean"));
-        try (var peer = new ResponsesJourney(home, profile, id, AuditJourneyTest.ORIGIN, FILES, AuditJourneyTest.PREPRINT);
+        try (var peer = new ResponsesJourney(home, profile, id, AuditJourneyTest.ORIGIN, sources, AuditJourneyTest.PREPRINT);
              var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> {})) {
             stopped = pilot.start(ready, 35, revision, peer.channel(model)).toCompletableFuture().get(300, TimeUnit.SECONDS);
         } finally {

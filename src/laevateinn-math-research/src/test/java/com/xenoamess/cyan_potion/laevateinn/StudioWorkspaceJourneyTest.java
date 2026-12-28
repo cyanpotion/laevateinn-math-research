@@ -134,7 +134,20 @@ class StudioWorkspaceJourneyTest {
                 JsonNodeFactory.instance.objectNode().put("path", path).put("content", contents));
     }
 
-    @Test void newDelegationsRestoreOnlyTheTwoModulesAndInvalidateTheFinishedGrant() throws Exception {
+    @Test void inventoryCanStartBeforeTheProofAndBeResumedByTheNextDelegation() throws Exception {
+        String path = "lean/claims.json";
+        var initial = proof(tools -> assertEquals("saved", write(tools, path, "[\n")));
+        assertEquals(new ProofSources("", "", "[\n"), initial.sources());
+        var completed = proof(tools -> {
+            assertEquals("[\n", read(tools, path));
+            assertEquals("saved", write(tools, CHALLENGE, STATEMENT));
+            assertEquals("saved", write(tools, SOLUTION, PROOF));
+            assertEquals("saved", write(tools, path, "[{}]"));
+        });
+        assertEquals(new ProofSources(STATEMENT, PROOF, "[{}]"), completed.sources());
+    }
+
+    @Test void newDelegationsRestoreTheModulesAndInvalidateTheFinishedGrant() throws Exception {
         var retained = new AtomicReference<ResearchTools>();
         try (var channel = channel(tools -> {
             retained.set(tools);

@@ -107,6 +107,11 @@ public final class ResponsesJourney implements AutoCloseable {
         String tactic = "rw [Nat.add_mul, Nat.one_mul]";
         String broken = files.solution().replace(tactic, "rfl");
         boolean failFirst = repair && attempt == 1;
+        if (!files.claims().isEmpty()) {
+            if (attempt == 1) calls.add(new Call("write_file", Map.of("path", "lean/claims.json",
+                    "content", files.claims()), result -> assertEquals("saved", result)));
+            else calls.add(readBack("lean/claims.json", files.claims()));
+        }
         if (attempt == 1) {
             calls.add(new Call("write_file", Map.of("path", "lean/Challenge.lean", "content", files.challenge()),
                     result -> assertEquals("saved", result)));
@@ -231,7 +236,7 @@ public final class ResponsesJourney implements AutoCloseable {
     public synchronized void verifyTurns() throws IOException {
         if (failure != null) throw failure;
         var scratch = new ProofScratch(room.profile, id, Stage.revisionOf(room.notebook, id), owner.toString(), "DIRECT");
-        assertEquals(new ProofScratch.Draft(files.challenge(), files.solution()), scratch.load().orElseThrow());
+        assertEquals(new ProofScratch.Draft(files.challenge(), files.solution(), files.claims()), scratch.load().orElseThrow());
         boolean repair = repairSource != null;
         assertEquals(expectedTurns(repair), turns);
         assertEquals(repair ? List.of(false, false, false, false, false, false,

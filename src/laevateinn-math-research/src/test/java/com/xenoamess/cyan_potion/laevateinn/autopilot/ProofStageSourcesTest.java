@@ -132,7 +132,10 @@ final class ProofStageSourcesTest {
             challenge.append(header).append(" sorry\n");
             solution.append(header).append("\n  rfl\n");
         }
-        var files = new ProofSources(challenge.toString(), solution.toString());
+        var files = new ProofSources(challenge.toString(), solution.toString(), claims.toString());
+        var byFile = JSON.createObjectNode().put("claims", "@lean/claims.json");
+        ProofSubmission.validateDelivery(byFile, files);
+        assertEquals(data, byFile);
         var duplicate = data.deepCopy();
         duplicate.withArray("claims").add(claims.get(0));
         var rejected = stage.apply(c, reply(duplicate, files, StepReport.Meaning.COMPLETE), null);

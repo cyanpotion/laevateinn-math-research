@@ -27,6 +27,36 @@ class ProofSubmissionTest {
         reject(batch(), true, "proofBatch");
     }
 
+    @Test void explicitReferenceUsesOnlyCapturedClaimsAndLeavesInlineSubmissionsAlone() throws IOException {
+        var inventory = inventory("Demo.a", "Demo.b");
+        var files = new ProofSources("challenge", "solution", inventory.get("claims").toString());
+        var delivery = JSON.objectNode().put("claims", "@lean/claims.json");
+        ProofSubmission.validateDelivery(delivery, files);
+        assertEquals(inventory, delivery);
+        var inline = inventory("Demo.c");
+        ProofSubmission.validateDelivery(inline, files);
+        assertEquals(inventory("Demo.c"), inline);
+        for (String path : new String[]{"@other", "@../lean/claims.json", "@lean/claims.json "}) {
+            var other = JSON.objectNode().put("claims", path);
+            assertThrows(IOException.class, () -> ProofSubmission.validateDelivery(other, files));
+        }
+        assertThrows(IOException.class, () -> ProofSubmission.validateDelivery(
+                JSON.objectNode().put("claims", "@lean/claims.json"), null));
+    }
+
+    @Test void fileErrorsGiveActionableCorrectionsWithoutQuotingPrivateContent() {
+        for (String invalid : new String[]{"", "[", "[]", "[{}]", "{}",
+                "[{\"line\":1,\"line\":2}]", "[{\"receipt\":\"Private\"}]",
+                "[{\"Private\":\"x\"}] true", inventory("Demo.a", "Demo.a").get("claims").toString()}) {
+            var delivery = JSON.objectNode().put("claims", "@lean/claims.json");
+            var failure = assertThrows(IOException.class, () -> ProofSubmission.validateDelivery(
+                    delivery, new ProofSources("", "", invalid)));
+            assertTrue(failure.getMessage().contains("lean/claims.json"));
+            assertTrue(failure.getMessage().contains("INCOMPLETE"));
+            assertFalse(failure.getMessage().contains("Private"));
+        }
+    }
+
     @Test void detectsMissingAndMixedContainersWithoutReflectingUnknownFields() {
         reject(null, false, "claims");
         reject(JSON.arrayNode(), true, "claims");

@@ -21,13 +21,16 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class ProofScratch {
     private static final String CATEGORY = "proof-scratch";
     private static final String FORMAT = "proof-scratch-v1";
-    private static final String DAMAGED = "无法核对本版 Lean 源码草稿，请检查本机档案。";
+    private static final String DAMAGED = "无法核对本版 Lean 源码或结论清单草稿，请检查本机档案。";
     private static final Pattern UNSAFE = Pattern.compile("(?!\\n|\\r\\n)[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
+    private static final Pattern UNSAFE_CLAIMS = Pattern.compile("(?![\\t\\r\\n])[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private final Path profile;
     private final String key;
 
-    /** An empty string represents a module the workspace has yet to produce. */
-    public record Draft(String challenge, String solution) {
+    /** An empty string represents a file the workspace has yet to produce. */
+    public record Draft(String challenge, String solution, String claims) {
+        public Draft(String challenge, String solution) { this(challenge, solution, ""); }
+
         @Override public String toString() { return "Unverified Lean draft"; }
     }
 
@@ -49,7 +52,10 @@ public final class ProofScratch {
 
     public void save(Draft draft) throws IOException {
         check(draft);
-        String body = draft.challenge + '\0' + draft.solution;
+        // Preserve the v1 binding and exact two-file encoding when no inventory was written.
+        // NUL is forbidden inside every field, so a second separator unambiguously adds the file.
+        String body = draft.claims.isEmpty() ? draft.challenge + '\0' + draft.solution
+                : draft.challenge + '\0' + draft.solution + '\0' + draft.claims;
         byte[] bytes = (header(body) + body).getBytes(UTF_8);
         ProfileFiles.updateFormalization(profile, CATEGORY, key + ".bin", current -> {
             // Preserve a damaged or misplaced draft for local recovery.
@@ -69,16 +75,27 @@ public final class ProofScratch {
         int split = text.indexOf('\0', start);
         if (start == 0 || split < 0 || !text.substring(0, start).equals(header(text.substring(start))))
             throw new IOException(DAMAGED);
-        var draft = new Draft(text.substring(start, split), text.substring(split + 1));
+        int claims = text.indexOf('\0', split + 1);
+        var draft = claims < 0 ? new Draft(text.substring(start, split), text.substring(split + 1))
+                : new Draft(text.substring(start, split), text.substring(split + 1, claims), text.substring(claims + 1));
         check(draft);
         return draft;
     }
 
     private static void check(Draft draft) throws IOException {
-        if (draft == null || draft.challenge == null || draft.solution == null
-                || draft.challenge.isBlank() && draft.solution.isBlank()) throw new IOException(DAMAGED);
+        if (draft == null || draft.challenge == null || draft.solution == null || draft.claims == null
+                || draft.challenge.isBlank() && draft.solution.isBlank() && draft.claims.isBlank())
+            throw new IOException(DAMAGED);
         checkModule(draft.challenge);
         checkModule(draft.solution);
+        checkClaims(draft.claims);
+    }
+
+    // Inventory edits may be incomplete. Preserve JSON whitespace and defer parsing to submission.
+    static void checkClaims(String text) throws IOException {
+        if (text == null || UNSAFE_CLAIMS.matcher(text).find())
+            throw new IOException("结论清单草稿含无法安全恢复的字符。");
+        if (!text.isEmpty()) OutboundMaterial.check(text, true);
     }
 
     // Report only a position. Never include an untrusted line from a proposed proof in a tool result.

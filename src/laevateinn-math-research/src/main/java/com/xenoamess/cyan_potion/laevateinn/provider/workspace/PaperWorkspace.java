@@ -321,6 +321,9 @@ public final class PaperWorkspace implements AutoCloseable {
             int line = ProofScratch.unsafeLine(content);
             if (line > 0) return "未写入。Lean 源码第 " + line + " 行含无法保存的字符。请用空格代替制表符，"
                     + "删除其他控制字符或不可见格式字符，换行用 LF 或 CRLF，修正后重试。";
+        } else if (target.equals(root.resolve(CLAIMS))) {
+            try { ProofScratch.checkClaims(content); }
+            catch (IOException unsafe) { return "未写入。请检查结论清单中的不可见字符和私人信息。"; }
         }
         write(target, content);
         return success;
@@ -348,6 +351,7 @@ public final class PaperWorkspace implements AutoCloseable {
     private static final String MANUSCRIPT = "manuscript/main.tex";
     private static final String CHALLENGE = "lean/Challenge.lean";
     private static final String SOLUTION = "lean/Solution.lean";
+    private static final String CLAIMS = "lean/claims.json";
 
     private static void checkManuscript(String body) throws IOException {
         if (body.isBlank() || body.indexOf('\0') >= 0) throw new IOException("请核对工作副本中的论文正文。");
@@ -380,8 +384,11 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     public synchronized void restore(ProofScratch.Draft draft) throws IOException {
+        check();
+        ProofScratch.checkClaims(draft.claims());
         if (!draft.challenge().isEmpty()) write(CHALLENGE, draft.challenge());
         if (!draft.solution().isEmpty()) write(SOLUTION, draft.solution());
+        if (!draft.claims().isEmpty()) write(CLAIMS, draft.claims());
     }
 
     private String optional(String path) throws IOException {
@@ -390,7 +397,10 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     public synchronized ProofScratch.Draft draft() throws IOException {
-        return new ProofScratch.Draft(optional(CHALLENGE), optional(SOLUTION));
+        var draft = new ProofScratch.Draft(optional(CHALLENGE), optional(SOLUTION), optional(CLAIMS));
+        ProofScratch.checkClaims(draft.claims());
+        check();
+        return draft;
     }
 
     @Override public synchronized void close() throws IOException {

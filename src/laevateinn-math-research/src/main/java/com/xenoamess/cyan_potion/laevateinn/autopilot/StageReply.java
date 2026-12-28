@@ -73,20 +73,10 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
     /** Parse one complete answer without recovering fragments or combining different replies. */
     public static StageReply parse(String reply) throws Invalid {
         if (reply == null || reply.isBlank()) throw new Invalid("回复为空，请提交一个完整的 JSON 对象。");
-        String body = unfence(reply);
-        JsonNode root;
-        try {
-            root = JSON.readTree(body);
-        } catch (JsonProcessingException malformed) {
-            throw syntax(malformed);
-        } catch (RuntimeException invalid) {
-            throw new Invalid("JSON 无法解析，请检查字段类型和数值，重新提交完整对象。");
-        }
+        JsonNode root = checkedDocument(unfence(reply));
         if (root == null || !root.isObject()) {
             throw new Invalid("JSON 顶层必须是一个对象，包含 status、summary、quote、gaps 和 data。");
         }
-        // Check every field, including any supplementary metadata that is not used in the report.
-        check(root);
         var missing = FIELDS.stream().filter(field -> !root.has(field)).toList();
         if (!missing.isEmpty()) throw new Invalid("顶层缺少 " + String.join("、", missing) + "，请补齐后重交。");
         if (root.size() > FIELDS.size()) {
@@ -125,6 +115,21 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
             throw new Invalid("data 必须是本步要求的 JSON 对象，请直接填写对象，勿写成字符串或数组。");
         }
         return new StageReply(meaning, summary, quote, gaps, root.get("data"));
+    }
+
+    // Use identical JSON rules for inline proposals and inventories delivered through the workspace.
+    static JsonNode checkedDocument(String body) throws Invalid {
+        JsonNode root;
+        try {
+            root = JSON.readTree(body);
+        } catch (JsonProcessingException malformed) {
+            throw syntax(malformed);
+        } catch (RuntimeException invalid) {
+            throw new Invalid("JSON 无法解析，请检查字段类型和数值，重新提交完整对象。");
+        }
+        if (root == null || root.isMissingNode()) throw new Invalid("缺少 JSON 内容。");
+        check(root);
+        return root;
     }
 
     // Jackson messages may quote credentials, arbitrary field names or parts of the manuscript.

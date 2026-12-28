@@ -29,6 +29,7 @@ class PaperWorkspaceTest {
     private static final String MANUSCRIPT = "manuscript/main.tex";
     private static final String CHALLENGE = "theorem demo (a : ℕ) : a = a := by sorry\r\n";
     private static final String SOLUTION = "theorem demo (a : ℕ) : a = a := by rfl\n";
+    private static final String CLAIMS = "lean/claims.json";
     @TempDir Path temp;
     private Path root;
     private final AtomicBoolean valid = new AtomicBoolean(true);
@@ -182,6 +183,79 @@ class PaperWorkspaceTest {
             }
         }
         assertEquals(1, cleanups.get());
+    }
+
+    @Test void aClaimsFileCanBeStartedFirstAndContinuedInANewWorkspace() throws Exception {
+        var store = new ProofScratch(temp, "paper", "v2", "account", "DIRECT");
+        String prefix = "[\n" + "\t{\"statement\":\"公式 𝔸\",\"line\":1},\n".repeat(20_001);
+        try (var work = filesOnly()) {
+            assertEquals("saved", write("claims.json", "other"));
+            assertEquals("saved", write("research/claims.json", "unrelated"));
+            assertEquals("", work.draft().claims());
+            assertEquals("saved", write("lean\\claims.json", prefix));
+            assertEquals(new Draft("", "", prefix), work.draft());
+            store.save(work.draft());
+        }
+        root = Files.createDirectory(temp.resolve("next"));
+        try (var work = filesOnly()) {
+            work.restore(store.load().orElseThrow());
+            assertEquals(PaperWorkspace.preview(prefix), read(CLAIMS));
+            assertTrue(Files.notExists(root.resolve("lean/Challenge.lean")));
+            assertTrue(Files.notExists(root.resolve("lean/Solution.lean")));
+            String patch = "*** Begin Patch\n*** Update File: lean/claims.json\n@@\n"
+                    + "+{\"line\":2}]\n*** End of File\n*** End Patch";
+            assertEquals("patched", call("apply_patch", JsonNodeFactory.instance.objectNode().put("patch", patch)));
+            work.restore(new Draft(CHALLENGE, SOLUTION));
+            var complete = new Draft(CHALLENGE, SOLUTION, prefix + "{\"line\":2}]\n");
+            assertEquals(complete, work.draft());
+            store.save(work.draft());
+            assertEquals(complete, store.load().orElseThrow());
+        }
+    }
+
+    @Test void unsafeClaimsCannotReplaceTheDraftOrEchoPrivateText() throws Exception {
+        try (var work = filesOnly()) {
+            var original = new Draft(CHALLENGE, SOLUTION, "[\n");
+            work.restore(original);
+            for (String bad : List.of("private-test\0", "private-test\ud800", "{\"password\":\"private-test\"}")) {
+                String failure = write(CLAIMS, bad);
+                assertTrue(failure.contains("未写入"));
+                assertFalse(failure.contains("private-test"));
+                assertThrows(IOException.class, () -> work.restore(new Draft("", "", bad)));
+                assertEquals(original, work.draft());
+            }
+            String patch = "*** Begin Patch\n*** Update File: lean/claims.json\n@@\n"
+                    + "+password=private-test\n*** End of File\n*** End Patch";
+            String failure = call("apply_patch", JsonNodeFactory.instance.objectNode().put("patch", patch));
+            assertTrue(failure.contains("未写入"));
+            assertFalse(failure.contains("private-test"));
+            assertEquals(original, work.draft());
+            Files.writeString(root.resolve(CLAIMS), "password=private-test");
+            assertFalse(assertThrows(IOException.class, work::draft).getMessage().contains("private-test"));
+            Files.write(root.resolve(CLAIMS), new byte[]{(byte) 0xc3, 0x28});
+            assertThrows(IOException.class, work::draft);
+        }
+    }
+
+    @Test void claimsCannotBeReadOrReplacedThroughLinksOrAfterRevocation() throws Exception {
+        var work = filesOnly();
+        try (work) {
+            Path original = Files.writeString(temp.resolve("outside"), "outside");
+            var linked = Files.createLink(Files.createDirectory(root.resolve("lean")).resolve("claims.json"), original);
+            denied(CLAIMS);
+            assertThrows(IOException.class, work::draft);
+            assertThrows(IOException.class, () -> work.restore(new Draft("", "", "[]")));
+            assertEquals("outside", Files.readString(original));
+            Files.delete(linked);
+            work.restore(new Draft("", "", "[]"));
+            valid.set(false);
+            assertThrows(IOException.class, work::draft);
+            assertThrows(IOException.class, () -> work.restore(new Draft("", "", "[")));
+            assertEquals("[]", Files.readString(linked));
+        }
+        valid.set(true);
+        assertThrows(IOException.class, work::draft);
+        assertThrows(IOException.class, () -> work.restore(new Draft("", "", "[]")));
     }
 
     @Test void unsafeProofWritesKeepThePreviousModulesAndPointToTheLineToFix() throws Exception {
