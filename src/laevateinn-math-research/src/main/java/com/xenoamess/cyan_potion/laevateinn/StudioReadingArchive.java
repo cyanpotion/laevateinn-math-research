@@ -3,10 +3,16 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -21,7 +27,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class StudioReadingArchive {
     private static final String DIRECTORY = "reading-archive";
     private static final String INVALID = "中文伴读记录损坏或与本版不符，已保留原件。";
-    private static final int LIMIT = 16 << 20;
+    private static final String MEMORY = "本机内存不足，无法处理完整伴读记录。";
+    private static final int HEADER = "v1\t".length() + 64 + 1;
     private static final int POSITION_LIMIT = 128;
     private static final int MAX_PARTS = 2000;
     private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
@@ -34,7 +41,7 @@ final class StudioReadingArchive {
     private record Position(String mode, int index) {}
 
     private final Path profile;
-    private final String file;
+    private final String scope;
     private final String cursor;
     private final Map<Anchor, Entry> entries;
     private Position position;
@@ -65,9 +72,13 @@ final class StudioReadingArchive {
 
     private StudioReadingArchive(Path profile, String key) throws IOException {
         this.profile = profile;
-        file = key + ".tsv";
+        scope = key;
         cursor = key + ".position.tsv";
-        entries = readEntries(ProfileFiles.read(profile, DIRECTORY, file, LIMIT));
+        try {
+            entries = readEntries(ProfileFiles.readReadingArchive(profile, scope));
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException(MEMORY);
+        }
         position = readPosition(ProfileFiles.read(profile, DIRECTORY, cursor, POSITION_LIMIT));
     }
 
@@ -106,25 +117,29 @@ final class StudioReadingArchive {
 
     synchronized void save(int page, int part, String original, Entry entry) throws IOException {
         Anchor key = anchor(page, part, original);
-        if (key == null || !valid(entry)) throw new IOException("请核对伴读原文、页段编号和译注长度。");
+        if (key == null || !valid(entry)) throw new IOException("请核对伴读原文、页段编号和译注内容。");
         Entry previous = entries.get(key);
         // A new automatic result keeps the player's correction alongside it.
         boolean retranslated = previous != null && entry.revision.isEmpty()
                 && (!entry.translation.equals(previous.translation) || !entry.note.equals(previous.note));
         Entry saved = retranslated ? new Entry(entry.translation, entry.note, previous.revision) : entry;
-        ProfileFiles.update(profile, DIRECTORY, file, current -> {
-            var latest = readEntries(current);
-            if (!Objects.equals(previous, latest.get(key))) {
-                throw new IOException("本段译注已在其他窗口更新，请重新打开后核对。");
-            }
-            latest.put(key, saved);
-            return encodeEntries(latest);
-        });
-        entries.put(key, saved);
+        try {
+            ProfileFiles.updateReadingArchive(profile, scope, current -> {
+                var latest = readEntries(current);
+                if (!Objects.equals(previous, latest.get(key))) {
+                    throw new IOException("本段译注已在其他窗口更新，请重新打开后核对。");
+                }
+                latest.put(key, saved);
+                return encodeEntries(latest);
+            });
+            entries.put(key, saved);
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException(MEMORY);
+        }
     }
 
     private static Anchor anchor(int page, int part, String original) {
-        if (!validLocation(page, part) || !text(original, 1600) || original.isBlank()) return null;
+        if (!validLocation(page, part) || !text(original) || original.length() > 1600 || original.isBlank()) return null;
         return new Anchor(page, part, digest(original));
     }
 
@@ -133,28 +148,25 @@ final class StudioReadingArchive {
     }
 
     private static boolean valid(Entry entry) {
-        return entry != null && text(entry.translation, 8000) && text(entry.note, 4000) && text(entry.revision, 8000)
+        return entry != null && text(entry.translation) && text(entry.note) && text(entry.revision)
                 && !(entry.translation.isBlank() && entry.note.isBlank() && entry.revision.isBlank());
     }
 
-    private static boolean text(String value, int limit) {
-        return value != null && value.length() <= limit && UTF_8.newEncoder().canEncode(value);
+    private static boolean text(String value) {
+        // A valid surrogate pair appears as a single supplementary code point.
+        return value != null && value.codePoints().noneMatch(cp -> cp >= 0xd800 && cp <= 0xdfff);
     }
 
     private Map<Anchor, Entry> readEntries(Optional<byte[]> current) throws IOException {
         var rows = new LinkedHashMap<Anchor, Entry>();
         if (current.isEmpty()) return rows;
         byte[] bytes = current.get();
-        var lines = new String(bytes, US_ASCII).lines().iterator();
-        if (!lines.hasNext() || lines.next().length() > POSITION_LIMIT) throw new IOException(INVALID);
-        while (lines.hasNext()) {
-            String row = lines.next();
-            // Three fields of at most 20,000 UTF-16 units in total, encoded as UTF-8 then Base64.
-            if (row.length() > 80_128) throw new IOException(INVALID);
-            String[] fields = row.split("\t", 7);
-            if (fields.length != 6 || !HASH.matcher(fields[2]).matches()) throw new IOException(INVALID);
-            var anchor = new Anchor(number(fields[0]), number(fields[1]), fields[2]);
-            var entry = new Entry(decode(fields[3]), decode(fields[4]), decode(fields[5]));
+        var input = ByteBuffer.wrap(bytes);
+        if (field(input, '\n').remaining() > POSITION_LIMIT) throw new IOException(INVALID);
+        while (input.hasRemaining()) {
+            var anchor = new Anchor(number(ascii(input)), number(ascii(input)), ascii(input));
+            if (!HASH.matcher(anchor.digest).matches()) throw new IOException(INVALID);
+            var entry = new Entry(decode(input, '\t'), decode(input, '\t'), decode(input, '\n'));
             if (!validLocation(anchor.page, anchor.part) || !valid(entry) || rows.put(anchor, entry) != null) {
                 throw new IOException(INVALID);
             }
@@ -165,12 +177,30 @@ final class StudioReadingArchive {
     }
 
     private byte[] encodeEntries(Map<Anchor, Entry> rows) throws IOException {
-        var body = new StringBuilder().append(rows.size()).append('\n');
-        rows.forEach((key, entry) -> body.append(key.page).append('\t').append(key.part).append('\t')
-                .append(key.digest).append('\t').append(field(entry.translation)).append('\t')
-                .append(field(entry.note)).append('\t').append(field(entry.revision)).append('\n'));
-        byte[] record = encode(file, body.toString());
-        if (record.length > LIMIT) throw new IOException("本版伴读记录超过 16 MiB，已保留原件。");
+        // Keep the v1 bytes and checksum. Stream the fields without building a second book-sized String.
+        var body = new ByteArrayOutputStream();
+        body.writeBytes(new byte[HEADER]);
+        body.writeBytes((rows.size() + "\n").getBytes(US_ASCII));
+        for (var row : rows.entrySet()) {
+            var key = row.getKey();
+            var entry = row.getValue();
+            body.writeBytes((key.page + "\t" + key.part + "\t" + key.digest).getBytes(US_ASCII));
+            append(body, entry.translation);
+            append(body, entry.note);
+            append(body, entry.revision);
+            body.write('\n');
+        }
+        byte[] record = body.toByteArray();
+        MessageDigest hash;
+        try {
+            hash = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException missing) {
+            throw new IllegalStateException(missing);
+        }
+        hash.update((scope + ".tsv\t").getBytes(US_ASCII));
+        hash.update(record, HEADER, record.length - HEADER);
+        byte[] prefix = ("v1\t" + HexFormat.of().formatHex(hash.digest()) + "\t").getBytes(US_ASCII);
+        System.arraycopy(prefix, 0, record, 0, HEADER);
         return record;
     }
 
@@ -182,14 +212,42 @@ final class StudioReadingArchive {
         }
     }
 
-    private static String field(String value) {
-        return Base64.getEncoder().encodeToString(value.getBytes(UTF_8));
+    private static void append(ByteArrayOutputStream output, String value) throws IOException {
+        output.write('\t');
+        if (value.isEmpty()) return;
+        // Most paragraphs fit in one chunk. Avoid a writer buffer per field on every book update.
+        int chunk = 8192;
+        if (value.length() <= chunk) {
+            output.writeBytes(Base64.getEncoder().encode(value.getBytes(UTF_8)));
+            return;
+        }
+        // Closing the wrapper pads just this field. ByteArrayOutputStream stays usable after close.
+        try (var writer = new OutputStreamWriter(Base64.getEncoder().wrap(output), UTF_8.newEncoder())) {
+            for (int start = 0; start < value.length();) {
+                int count = Math.min(chunk, value.length() - start);
+                writer.write(value, start, count);
+                start += count;
+            }
+        }
     }
 
-    private static String decode(String value) throws IOException {
+    private static ByteBuffer field(ByteBuffer input, char delimiter) throws IOException {
+        int start = input.position();
+        while (input.hasRemaining()) {
+            if (input.get() == delimiter) return input.slice(start, input.position() - 1 - start);
+        }
+        throw new IOException(INVALID);
+    }
+
+    private static String ascii(ByteBuffer input) throws IOException {
+        return US_ASCII.newDecoder().decode(field(input, '\t')).toString();
+    }
+
+    private static String decode(ByteBuffer input, char end) throws IOException {
         try {
-            return new String(Base64.getDecoder().decode(value), UTF_8);
-        } catch (IllegalArgumentException invalid) {
+            var bytes = Base64.getDecoder().decode(field(input, end));
+            return UTF_8.newDecoder().decode(bytes).toString();
+        } catch (IllegalArgumentException | java.nio.charset.CharacterCodingException invalid) {
             throw new IOException(INVALID);
         }
     }

@@ -172,7 +172,7 @@
 
 **中断后先核对。** 翻译期间点「取消」或按 `Esc`，游戏会尝试中断当前请求并停止后续发送，已保存的段落保留。本轮结束后若送达不明，游戏不会自动重发，请先核对账号用量。继续时重新预览「翻译全文」，检查尚未保存的段落，避免重复消耗。
 
-**收到回复不保证译注已保存。** [本机提取](../src/main/java/com/xenoamess/cyan_potion/laevateinn/sources/ReadingPassages.java)最多处理 2,000 段，每段原文最多 1,600 个 UTF-16 代码单元。[译文与讲解](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioTranslation.java)必须同时返回，分别最多 8,000 和 4,000 个代码单元。回复格式错误、本版译注记录超过 16 MiB 或同一段已在其他窗口更新时，保存会停止。请以伴读页的已保存段数为准，并回原页核对公式、量词和引文。
+**收到回复不保证译注已保存。** [本机提取](../src/main/java/com/xenoamess/cyan_potion/laevateinn/sources/ReadingPassages.java)最多处理 2,000 段，每段原文最多 1,600 个 UTF-16 代码单元。[译文与讲解](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioTranslation.java)必须同时返回。译文、讲解和修订已取消固定字数上限，本版译注档案按实际可用内存读写。回复格式错误、可用内存不足或同一段已在其他窗口更新时，保存会停止。请以伴读页的已保存段数为准，并回原页核对公式、量词和引文。
 
 ## 本机能执行什么
 

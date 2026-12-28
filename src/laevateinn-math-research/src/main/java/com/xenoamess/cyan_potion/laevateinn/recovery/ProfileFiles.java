@@ -182,6 +182,21 @@ public final class ProfileFiles {
         return file(profile, "chat-history", "conversations.bin");
     }
 
+    /** Read this PDF snapshot's translations. The separate reading position keeps its small fixed schema. */
+    public static Optional<byte[]> readReadingArchive(Path profile, String key) throws IOException {
+        return readComplete(readingFile(profile, key));
+    }
+
+    /** Merge translations under the existing reading archive lock without changing ordinary profile limits. */
+    public static void updateReadingArchive(Path profile, String key, Edit edit) throws IOException {
+        updateFile(readingFile(profile, key), edit, true);
+    }
+
+    private static Path readingFile(Path profile, String key) throws IOException {
+        if (key == null || !key.matches("[0-9a-f]{64}")) throw new IOException("伴读档案标识无效。");
+        return file(profile, "reading-archive", key + ".tsv");
+    }
+
     private static Optional<byte[]> readComplete(Path target) throws IOException {
         synchronized (guard(target)) {
             return loadComplete(target);

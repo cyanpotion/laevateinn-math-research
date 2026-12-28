@@ -179,10 +179,11 @@ final class StudioReading {
         var p = current();
         var old = entries[index];
         String initial = old == null ? "" : old.revision().isEmpty() ? old.translation() : old.revision();
-        s.edit("我的译文 · 仅在本机保存，保留自动译文", initial, text -> {
+        // Use the full-document editor so the entire translation is available for correction.
+        s.editProof("我的译文 · 仅在本机保存，保留自动译文", initial, text -> {
             if (!stillReading(s, selected) || !s.progress.isEmpty() || entries[selected] != old) return;
-            if (text.isBlank() || text.length() > 8000) {
-                s.message = "译文不能为空，最多 8000 个字符。";
+            if (text.isBlank()) {
+                s.message = "译文不能为空。";
                 return;
             }
             var revision = new Entry(old == null ? "" : old.translation(), old == null ? "" : old.note(), text.strip());

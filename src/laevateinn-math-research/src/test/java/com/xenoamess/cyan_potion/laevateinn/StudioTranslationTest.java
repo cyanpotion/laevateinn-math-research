@@ -36,8 +36,8 @@ class StudioTranslationTest {
         assertTrue(prompt.contains("不猜测"));
         assertTrue(prompt.contains("translation"));
         assertTrue(prompt.contains("note"));
-        assertTrue(prompt.contains("8000"));
-        assertTrue(prompt.contains("4000"));
+        assertFalse(prompt.contains("8000"));
+        assertFalse(prompt.contains("4000"));
         var payload = JSON.readTree(prompt.substring(prompt.lastIndexOf('\n') + 1));
         assertEquals(1, payload.size());
         assertEquals(original, payload.path("original").textValue());
@@ -63,9 +63,9 @@ class StudioTranslationTest {
         return message;
     }
 
-    private static final String FULL_REPLY = json("𝛼\\\n".repeat(2000), "乙\"".repeat(2000));
+    private static final String FULL_REPLY = json("𝛼\\\n".repeat(13_000), "乙\"".repeat(5_000));
 
-    @Test @Timeout(30) void codexKeepsMaximumExcerptAndReplyIntactAndSeparate(@TempDir Path home) throws Exception {
+    @Test @Timeout(30) void codexKeepsMaximumExcerptAndLongReplyIntactAndSeparate(@TempDir Path home) throws Exception {
         var message = fullExcerpt();
         var accounts = SyntheticAccounts.open(home);
         var owner = accounts.add("合成甲");
@@ -91,7 +91,7 @@ class StudioTranslationTest {
         assertEquals(message.input(), turn.at("/input/0/text").textValue());
     }
 
-    @Test @Timeout(30) void responsesKeepsMaximumExcerptAndReplyIntactAndSeparate() throws Exception {
+    @Test @Timeout(30) void responsesKeepsMaximumExcerptAndLongReplyIntactAndSeparate() throws Exception {
         var message = fullExcerpt();
         var requests = new ConcurrentLinkedQueue<JsonNode>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -113,6 +113,7 @@ class StudioTranslationTest {
             var result = client.respondRound("synthetic", "chosen", "high", message.instructions(), message.input(),
                     false, ignored -> {}, ignored -> {});
             assertEquals(FULL_REPLY, result.text());
+            assertEquals("乙\"".repeat(5_000), StudioTranslation.parse(result.text()).note());
             assertEquals(1, requests.size());
             var request = requests.remove();
             assertFalse(request.has("tools"));
@@ -137,14 +138,16 @@ class StudioTranslationTest {
         assertFalse(reply.toString().contains(note));
     }
 
-    @Test void countsDecodedUtf16UnitsBeforeAnyWhitespaceTrimming() throws IOException {
-        var reply = StudioTranslation.parse("{\"translation\":\"" + "\\u7532".repeat(8000)
-                + "\",\"note\":\"" + "\\u4e59".repeat(4000) + "\"}");
-        assertEquals("甲".repeat(8000), reply.translation());
-        assertEquals("乙".repeat(4000), reply.note());
-        reject(json("𝛼".repeat(4000) + " ", "说明"));
-        reject(json("译文", "\t" + "𝛼".repeat(2000)));
-        reject(" ".repeat(80_000) + json("译文", "讲解"));
+    @Test void preservesLongEscapedFieldsAndChecksTheirTailsForSensitiveContent() throws IOException {
+        var reply = StudioTranslation.parse(" ".repeat(80_000) + "{\"translation\":\"" + "\\u7532".repeat(12_000)
+                + "𝛼 \",\"note\":\"\\t" + "\\u4e59".repeat(6_000) + "𝛽\"}");
+        assertEquals("甲".repeat(12_000) + "𝛼 ", reply.translation());
+        assertEquals("\t" + "乙".repeat(6_000) + "𝛽", reply.note());
+        reject(json(reply.translation() + "PRIVATE@example.org", reply.note()));
+        reject(json(reply.translation(), reply.note() + "password=PRIVATE"));
+        reject(json(reply.translation(), reply.note() + "\u202e"));
+        assertHint("数字", "Lemma 1", "引理 1" + reply.translation() + " 2");
+        assertHint("量词", "For all", "所有" + reply.translation() + "存在");
     }
 
     @Test void rejectsUntrustedShapesHiddenDataAndSurroundingTextWithoutEchoingContents() {

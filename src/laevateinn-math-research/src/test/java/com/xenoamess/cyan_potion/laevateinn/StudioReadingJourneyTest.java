@@ -33,7 +33,7 @@ import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 final class StudioReadingJourneyTest {
     private static final String FIRST = "Private opening paragraph.";
     private static final String LAST = "Private concluding paragraph.";
-    private static final String REVISION = "本机修订的结尾段。";
+    private static final String REVISION = "修订段落，保留下文。\n".repeat(820) + "本机修订的结尾段。";
     @TempDir Path home;
 
     @Test void localLoadingIsPrivateAndCannotReopenAfterCancellationOrLeavingTheReader() throws Exception {

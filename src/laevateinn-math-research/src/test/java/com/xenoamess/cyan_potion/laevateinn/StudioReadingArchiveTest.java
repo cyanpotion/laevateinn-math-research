@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.StudioReadingArchive.Entry;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -10,6 +11,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.Base64;
 import java.util.List;
 
 import static com.xenoamess.cyan_potion.laevateinn.StudioReadingArchive.open;
@@ -123,7 +125,19 @@ class StudioReadingArchiveTest {
         assertEquals(SECOND, read().get(1, 1, SOURCE));
     }
 
-    @Test void invalidScopeOrTextRejectsBeforeAnyWriteAndUtf16LimitsAreInclusive() throws IOException {
+    @Test void oldV1PayloadAndChecksumAreUnchanged() throws IOException {
+        read().save(1, 1, SOURCE, FIRST);
+        Path file = record(false);
+        String body = "1\n1\t1\t" + StudioReadTools.hash(SOURCE.getBytes(UTF_8));
+        for (String field : List.of(FIRST.translation(), FIRST.note(), FIRST.revision())) {
+            body += "\t" + Base64.getEncoder().encodeToString(field.getBytes(UTF_8));
+        }
+        body += "\n";
+        String hash = StudioReadTools.hash((file.getFileName() + "\t" + body).getBytes(UTF_8));
+        assertEquals("v1\t" + hash + "\t" + body, Files.readString(file));
+    }
+
+    @Test void invalidScopeOrTextRejectsBeforeAnyWriteAndTheOriginalSelectionLimitStillApplies() throws IOException {
         assertThrows(IOException.class, () -> open(player, shelf, "../bad", 1, HASH));
         assertThrows(IOException.class, () -> open(player, shelf, PAPER, 0, HASH));
         assertThrows(IOException.class, () -> open(player, shelf, PAPER, 1, HASH.toUpperCase()));
@@ -139,22 +153,40 @@ class StudioReadingArchiveTest {
         assertThrows(IOException.class, () -> archive.save(1, 0, SOURCE, FIRST));
         assertThrows(IOException.class, () -> archive.save(1, 2001, SOURCE, FIRST));
         String original = "𝔸".repeat(800);
-        var max = new Entry("译".repeat(8000), "注".repeat(4000), "改".repeat(8000));
+        var longEntry = new Entry("译".repeat(8191) + "𝔸", "注".repeat(20_000), "改".repeat(40_000));
         for (String bad : List.of(" ", "\ud800", original + "x")) {
             assertNull(archive.get(1, 1, bad));
             assertThrows(IOException.class, () -> archive.save(1, 1, bad, FIRST));
         }
         for (Entry bad : List.of(new Entry("", " ", ""), new Entry("x", "\udc00", ""),
-                new Entry("x" + max.translation(), "", ""), new Entry("x", max.note() + "x", ""),
-                new Entry("x", "", max.revision() + "x"))) {
+                new Entry(longEntry.translation() + "\ud800", "", ""), new Entry("x", null, ""),
+                new Entry("x", "", longEntry.revision() + "\udc00"))) {
             assertThrows(IOException.class, () -> archive.save(1, 1, SOURCE, bad));
         }
         assertFalse(Files.exists(player));
         archive.position("notes", 1999);
-        archive.save(300, 2000, original, max);
+        archive.save(300, 2000, original, longEntry);
         var restored = read();
         assertEquals(1999, restored.index());
-        assertEquals(max, restored.get(300, 2000, original));
+        assertEquals(longEntry, restored.get(300, 2000, original));
+    }
+
+    @Test void fullArchiveKeepsLongCorrectionsAcrossRetranslationAndOtherProfileLimitsStayInPlace() throws IOException {
+        var archive = read();
+        var entry = new Entry("译".repeat(1_500_000), "注".repeat(1_500_000), "改".repeat(1_500_000));
+        archive.save(1, 1, SOURCE, entry);
+        Path file = record(false);
+        assertTrue(Files.size(file) > (16L << 20));
+        assertEquals(entry, read().get(1, 1, SOURCE));
+        assertThrows(IOException.class, () -> ProfileFiles.read(player, "reading-archive",
+                file.getFileName().toString(), 16 << 20));
+        for (String invalid : List.of("../" + HASH, HASH + ".position", HASH + ".tsv", HASH.toUpperCase())) {
+            assertThrows(IOException.class, () -> ProfileFiles.readReadingArchive(player, invalid));
+            assertThrows(IOException.class, () -> ProfileFiles.updateReadingArchive(player, invalid, old -> fail()));
+        }
+        var next = new Entry("新".repeat(12_000), "讲解".repeat(4_000), "");
+        archive.save(1, 1, SOURCE, next);
+        assertEquals(new Entry(next.translation(), next.note(), entry.revision()), read().get(1, 1, SOURCE));
     }
 
     @Test void independentEditsMergeAndStaleWindowsCannotOverwriteAnUpdatedParagraph() throws IOException {
