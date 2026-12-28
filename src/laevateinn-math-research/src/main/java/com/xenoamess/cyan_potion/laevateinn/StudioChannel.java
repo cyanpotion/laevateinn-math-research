@@ -35,7 +35,9 @@ import java.util.UUID;
 final class StudioChannel implements ResearchPilot.Channel {
     private static final String CODEX_SEARCH = """
             本轮须先调用 web_search 搜索公开资料，再用 open_page 打开相关公开来源网页，核对内容后再回答。
-            仅列出网址或搜索结果不算打开来源。不得把未公开的稿件或私人资料放进检索词。""";
+            仅列出网址或搜索结果不算打开来源。请用完整的公开 HTTPS 原文链接执行 open_page，
+            若页面无法打开，改查可访问的原始来源。查阅本机副本不能替代公开检索。
+            不得把未公开的稿件或私人资料放进检索词。""";
     private final ResearchSession room;
     private final Advisor advisor;
     private final StudioBudget budget;

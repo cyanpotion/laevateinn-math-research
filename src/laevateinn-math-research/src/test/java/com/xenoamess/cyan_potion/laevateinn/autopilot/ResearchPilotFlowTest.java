@@ -678,7 +678,55 @@ final class ResearchPilotFlowTest {
         }
     }
 
-    @Test void acceptedBlindReviewConsumesTheLastSlotOnceIfTheCoordinatorIsRejected() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {5, 6})
+    void completedBlindSearchWithoutSourcesRequiresANewReaderBeforeCoordination(int step) throws Exception {
+        notebook.saveRun(id, ResearchRun.start(id, step).instruct("review", STEER));
+        var channel = new LocalChannel() {
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int task)
+                    throws IOException {
+                String result = super.send(request, message, search, independent, task);
+                if (independent && blind.size() == 1)
+                    throw ResearchPilot.Unavailable.accepted(ResearchPilot.Unavailable.Issue.NO_SOURCE);
+                return result;
+            }
+            @Override String answer(int task, Message message) throws IOException {
+                throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var result = run(pilot, channel);
+            assertEquals(Action.INTERRUPT, result.history().getLast().action());
+            assertEquals(List.of(step, step), channel.blind);
+            assertEquals(List.of(step), channel.main);
+            assertEquals(3, channel.requests.size());
+            var missed = result.history().get(2);
+            assertEquals(Action.RETRY, missed.action());
+            assertTrue(missed.report().receipts().isEmpty());
+            assertTrue(missed.gaps().stream().anyMatch(gap -> gap.contains("网页来源")));
+            assertEquals(2, result.total());
+        }
+    }
+
+    @Test void missingCitationSourcesFromWriterDoNotAdoptTheBlindOpinionOrSpendBeyondTheGroup() throws Exception {
+        prepareFinalAuditAttempt();
+        var channel = new LocalChannel() {
+            @Override String answer(int step, Message message) throws IOException {
+                throw ResearchPilot.Unavailable.withheld(12, 7, ResearchPilot.Unavailable.Issue.NO_SOURCE);
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var result = run(pilot, channel);
+            assertEquals(List.of(6), channel.blind);
+            assertEquals(List.of(6), channel.main);
+            assertEquals(Status.LIMIT, result.status());
+            assertEquals(Action.RETRY, result.history().getLast().action());
+            assertTrue(result.history().getLast().report().receipts().isEmpty());
+            assertTrue(applied.isEmpty());
+        }
+    }
+
+    private void prepareFinalAuditAttempt() throws IOException {
         // Start with nine recorded unsuccessful audits. Exercise the final pair through the real scheduler.
         String rules = new RuleLoader(home.resolve("math_research_public"))
                 .snapshot(6, RuleLoader.Role.COORDINATOR).digest();
@@ -688,6 +736,10 @@ final class ResearchPilotFlowTest {
             audit = audit.finish(audit.pending().id(), StepReport.unverified(revision, "缺独立复核。"));
         }
         notebook.saveRun(id, audit);
+    }
+
+    @Test void acceptedBlindReviewConsumesTheLastSlotOnceIfTheCoordinatorIsRejected() throws Exception {
+        prepareFinalAuditAttempt();
         class RejectedCoordinator extends LocalChannel {
             @Override String answer(int step, Message message) throws IOException {
                 throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);

@@ -589,6 +589,9 @@ public final class ReferenceStage implements Stage {
                 require(passed.equals(event), "第 6 步的结果已更换。");
                 found = true;
             } else {
+                if (ResearchPilot.missingSourceRetry(event, revision)
+                        && event.attempt().rulesVersion().equals(passed.attempt().rulesVersion())
+                        && event.attempt().instructionCount() == passed.attempt().instructionCount()) continue;
                 if (event.attempt() != null && firstId.equals(event.attempt().id())) first = event;
                 break;
             }

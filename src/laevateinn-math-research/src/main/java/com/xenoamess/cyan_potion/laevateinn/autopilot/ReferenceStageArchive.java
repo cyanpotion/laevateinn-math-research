@@ -219,6 +219,11 @@ final class ReferenceStageArchive {
             if (event.report() == null || event.attempt() == null) continue;
             var receipts = event.report().receipts();
             if (!recorded(event)) {
+                // Neither a failed blind search nor a failed alignment wrote an audit. Keep
+                // checking the original initial seal, including its policy, edition and PDF.
+                if (ResearchPilot.missingSourceRetry(event, c.revision())
+                        && policy.equals(event.attempt().rulesVersion())
+                        && event.attempt().instructionCount() == c.run().instructions().size()) continue;
                 fresh = false;
                 continue;
             }

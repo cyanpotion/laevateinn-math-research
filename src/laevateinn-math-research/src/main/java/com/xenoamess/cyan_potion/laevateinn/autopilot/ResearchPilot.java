@@ -788,9 +788,18 @@ public final class ResearchPilot implements AutoCloseable {
                 Instant started = Instant.now();
                 sending = true;
                 // Independent reviewers need their own sourced search, even when the coordinator uses Codex.
-                Response raw = scorecard
-                        ? grant.channel.reviewObserved(request, blind, run.step(), reviewMaterials)
-                        : grant.channel.sendObserved(request, blind, true, true, run.step());
+                Response raw;
+                try {
+                    raw = scorecard
+                            ? grant.channel.reviewObserved(request, blind, run.step(), reviewMaterials)
+                            : grant.channel.sendObserved(request, blind, true, true, run.step());
+                } catch (Unavailable failure) {
+                    if (!missingSource(failure)) throw failure;
+                    sending = false;
+                    accepted = true;
+                    check(ctx, round, grant, policies);
+                    return retry(ctx, MISSING_REVIEW_SOURCE);
+                }
                 sending = false;
                 accepted = true;
                 reviewFailure = Unavailable.Issue.INDEPENDENT_FORMAT;
@@ -864,6 +873,12 @@ public final class ResearchPilot implements AutoCloseable {
                         : grant.channel.coordinate(request, principal, search, run.step(), ctx.revision(), proofFiles);
                 coordinator.answered = true;
                 if (proofFiles && raw.sources() == null) throw Unavailable.workspace(true);
+            } catch (Unavailable failure) {
+                if (run.step() != 6 || !search || !missingSource(failure)) throw failure;
+                sending = false;
+                accepted = true;
+                check(ctx, round, grant, policies);
+                return retry(ctx, MISSING_CITATION_SOURCE);
             } finally {
                 grant.coordinator = null;
             }
@@ -1112,6 +1127,15 @@ public final class ResearchPilot implements AutoCloseable {
         }
     }
 
+    private static final String MISSING_REVIEW_SOURCE = "独立复核缺少可核对的网页来源，未采纳本轮意见。请重新检索并核对公开原文。";
+    private static final String MISSING_CITATION_SOURCE = "引用核验缺少可核对的网页来源，未采纳本轮答复。请重新检索并核对公开原文。";
+
+    // A completed search without usable sources leaves an evidence gap. Uncertain deliveries,
+    // interrupted searches and budget refusals must not trigger another paid review.
+    private static boolean missingSource(Unavailable failure) {
+        return failure.delivery == Delivery.ACCEPTED && failure.issue == Unavailable.Issue.NO_SOURCE;
+    }
+
     private static Response repaired(Response original, String text) {
         return new Response(text, original.searchSources(), original.sources(), original.manuscript());
     }
@@ -1134,8 +1158,19 @@ public final class ResearchPilot implements AutoCloseable {
 
     private static Result retry(Stage.Context ctx, String issue) throws IOException {
         ctx.ensureCurrent();
-        return Result.reply(new StepReport(ctx.revision(), issue, StepReport.Meaning.INCOMPLETE,
-                issue, List.of(issue), List.of(), 1));
+        return Result.reply(localRetry(ctx.revision(), issue));
+    }
+
+    private static StepReport localRetry(String revision, String issue) {
+        return new StepReport(revision, issue, StepReport.Meaning.INCOMPLETE, issue, List.of(issue), List.of(), 1);
+    }
+
+    /** Only a locally generated report with no adopted reply or receipt can keep a prior seal. */
+    static boolean missingSourceRetry(ResearchRun.Event event, String revision) {
+        return event.action() == ResearchRun.Action.RETRY && event.attempt() != null
+                && event.attempt().calls() != null && event.attempt().revision().equals(revision)
+                && (localRetry(revision, MISSING_REVIEW_SOURCE).equals(event.report())
+                    || localRetry(revision, MISSING_CITATION_SOURCE).equals(event.report()));
     }
 
     @Override public synchronized void close() {
