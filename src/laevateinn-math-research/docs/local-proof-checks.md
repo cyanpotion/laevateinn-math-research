@@ -26,6 +26,12 @@
 
 [两项标记权样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativePointingProofTest.java)使用独立合成稿。反转红双步、标记、蓝双步时，权从 2 变为 1。对任意长度为 $j$ 的双步颜色前缀，每个位置在两种互补着色中恰好一次为红，故合权为 $2+j$，无需颜色交替。Windows 无窗口实测使用 Lean 4.37.1，核定样例后两项都通过了 Lean 和 Comparator，记录为未隔离。[整条路径的独立数学证明](../tools/marked_paths/README.md)另行复算。
 
+### 先引入假设再归纳
+
+可对显式的 `Nat`、`List Nat`、`List Bool` 或 `List (Option Bool)` 参数归纳一次。可以直接归纳，也可先用 `intro h` 引入假设，或用 `constructor` 拆开目标并完成前面的目标。归纳时应只剩一个目标，两支写到证明末尾。前面引入的假设在两支中都可用，表头、表尾和归纳假设只在后一个分支可用。展开后的总行数仍限 32 行。
+
+[本机样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativePrefixedInductionTest.java)分别核对在两个词前加相同前缀、给不等式两边加相同自然数时能否保持大小关系。两条均通过 Lean 4.37.1 和 Comparator，错误地用原假设替代归纳推理时未通过。
+
 ### 按总步长枚举与计数
 
 当命题需要按总步长列举布尔词时，游戏在题面和解答开头写入同一份[固定定义](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofPrelude.java)。`MathCoreV1.words n` 同时返回上一层和当前层。第 0 层的前一层没有词，第 0 层本身只含空词。每前进一步，上一层的词前加双步，当前层的词前加单步，两部分拼成新的一层。`MathCoreV1.fib n` 从数对 $(0,1)$ 开始，独立递推到 $(F_n,F_{n+1})$。

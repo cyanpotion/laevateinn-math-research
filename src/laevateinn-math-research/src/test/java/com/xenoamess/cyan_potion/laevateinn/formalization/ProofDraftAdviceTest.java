@@ -130,4 +130,34 @@ class ProofDraftAdviceTest {
         assertTrue(detail(statement, proof.replace("intro hf", "intro ht"), 5).contains("intro 名称重复"));
         assertTrue(detail(statement, "cases b", 1).contains("apply Or.elim (Bool.eq_false_or_eq_true b)"));
     }
+
+    @Test void finalInductionKeepsTheLeadingScopeButNeverLeaksBetweenBranches() throws IOException {
+        String statement = "(a : List Nat) : True → True";
+        String proof = "intro h\ninduction a with\n| nil => exact h\n| cons b t ih => exact h";
+        var normalized = "intro h\ninduction a with\n| nil =>\n  exact h\n| cons b t ih =>\n  exact h";
+        assertEquals(normalized, assemble(statement, proof).declarations().getFirst().proof());
+        assertEquals(normalized, assemble(statement, normalized).declarations().getFirst().proof());
+        for (String bad : List.of(
+                proof.replace("intro h", "Private tactic"),
+                proof.replace("induction a", "induction h"),
+                proof.replace("cons b", "cons h"),
+                proof.replace("nil => exact h", "nil => exact ih"),
+                proof.replace("nil => exact h", "nil => exact a"),
+                proof.replace("nil => exact h", "nil => intro c").replace("ih => exact h", "ih => exact c"),
+                "constructor\n".repeat(27) + proof)) {
+            assertThrows(InvalidDeclaration.class, () -> assemble(statement, bad), bad);
+        }
+        assertTrue(detail(statement, proof + "\ninduction t with", 7).contains("不可嵌套"));
+        assertTrue(detail(statement, proof + "\nexact a", 7).contains("引用无效"));
+    }
+
+    @Test void olderReportsDoNotTellTheNextAttemptToPutInductionOnTheFirstLine() {
+        String prefix = "declarations 第 3 项未通过检查。proof 展开后第 2 行";
+        String old = "的 induction 位置无效。归纳只能用一次，须从 proof 第一行开始。";
+        assertTrue(InvalidDeclaration.knownDetail("proof 展开后第 2 行" + old));
+        String advice = ProofStage.nativeFailureAdvice(prefix + old);
+        assertTrue(advice.startsWith(prefix) && advice.contains("允许先写其他获准策略"));
+        assertFalse(advice.contains("第一行"));
+        assertEquals("", ProofStage.nativeFailureAdvice(prefix + old + " Private"));
+    }
 }

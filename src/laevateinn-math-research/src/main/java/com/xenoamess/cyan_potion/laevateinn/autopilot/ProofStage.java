@@ -273,8 +273,8 @@ public final class ProofStage implements Stage {
 
     private static String lastCorrection(StepReport report) {
         for (String gap : report.localGaps()) {
-            if (CONTINUE.contains(gap) || !nativeFailureAdvice(gap).isEmpty())
-                return "上轮本机核对发现：" + gap + "\n";
+            String advice = CONTINUE.contains(gap) ? gap : nativeFailureAdvice(gap);
+            if (!advice.isEmpty()) return "上轮本机核对发现：" + advice + "\n";
             if (gap.equals(PIN))
                 return "上轮本机未确认本篇 Lean 版本，版本锁由本机另行核对。\n";
         }
@@ -613,7 +613,9 @@ public final class ProofStage implements Stage {
             var index = DECLARATION_NUMBER.matcher(message);
             if (!index.lookingAt() || !message.startsWith(REJECTED, index.end())) return "";
             String detail = message.substring(index.end() + REJECTED.length());
-            return LEGACY_ADVICE.equals(detail) || ProofDraft.InvalidDeclaration.knownDetail(detail) ? gap : "";
+            if (LEGACY_ADVICE.equals(detail)) return gap;
+            String current = ProofDraft.InvalidDeclaration.currentDetail(detail);
+            return current.isEmpty() ? "" : gap.substring(0, gap.length() - detail.length()) + current;
         }
         var candidate = CANDIDATE_NUMBER.matcher(gap);
         if (candidate.lookingAt()) {

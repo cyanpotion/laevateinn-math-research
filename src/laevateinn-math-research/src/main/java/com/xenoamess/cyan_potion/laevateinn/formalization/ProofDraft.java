@@ -48,7 +48,8 @@ public final class ProofDraft {
         EXPRESSION("statement 的结论超出支持的语法。请核对常量、运算符和变量作用域。"),
         LINES("proof 展开分支后最多 32 行。"),
         LEGACY_INDUCTION("proof 归纳须指定显式 Nat 或 List Bool 参数，按类型分别写出两支并使用新变量名。"),
-        INDUCTION("proof 归纳须指定显式 Nat、List Bool 或 List (Option Bool) 参数，按类型分别写出两支并使用新变量名。");
+        LEGACY_OPTION_INDUCTION("proof 归纳须指定显式 Nat、List Bool 或 List (Option Bool) 参数，按类型分别写出两支并使用新变量名。"),
+        INDUCTION("proof 归纳须指定显式 Nat、List Nat、List Bool 或 List (Option Bool) 参数，按类型分别写出两支并使用新变量名。");
 
         private final String message;
         Issue(String message) { this.message = message; }
@@ -64,8 +65,10 @@ public final class ProofDraft {
         COMBINED("含策略连接符。每行只写一条策略，按子目标顺序分别完成。"),
         BULLET("以分支圆点开头。请去掉圆点，按子目标顺序逐行写策略。"),
         INDUCTION_HEADER("的 induction 格式无效。首行可写 induction n with 或 induction w with，使用已声明的参数名。"),
-        INDUCTION_POSITION("的 induction 位置无效。归纳只能用一次，须从 proof 第一行开始。"),
-        BRANCH("的分支标记位置或格式无效。归纳须从首行开始，列表用 | nil => 和 | cons b t ih =>，自然数用 | zero => 和 | succ k ih =>。"),
+        LEGACY_POSITION("的 induction 位置无效。归纳只能用一次，须从 proof 第一行开始。"),
+        INDUCTION_POSITION("的 induction 位置无效。归纳只可用一次，后面须完整写出两支，不可嵌套。"),
+        LEGACY_BRANCH("的分支标记位置或格式无效。归纳须从首行开始，列表用 | nil => 和 | cons b t ih =>，自然数用 | zero => 和 | succ k ih =>。"),
+        BRANCH("的分支标记位置或格式无效。紧接归纳声明，列表用 | nil => 和 | cons b t ih =>，自然数用 | zero => 和 | succ k ih =>。"),
         CASE("使用了 case 标签。请去掉标签，按子目标顺序写策略。归纳时使用规定的竖线分支。"),
         CASES("使用了不支持的 cases。对 Bool 参数 b 可用 apply Or.elim (Bool.eq_false_or_eq_true b)，再分支引入不同的新名称。"),
         CONSTRUCTOR("的 constructor 带有多余内容。请单独写 constructor，再按顺序完成各子目标。"),
@@ -110,6 +113,14 @@ public final class ProofDraft {
 
         public static boolean knownDetail(String detail) {
             return detail != null && DETAILS.contains(detail);
+        }
+
+        /** Validate the historical wording before adapting obsolete grammar hints for a new attempt. */
+        public static String currentDetail(String detail) {
+            if (!knownDetail(detail)) return "";
+            return detail.replace(TacticIssue.LEGACY_POSITION.message,
+                            "的归纳位置未被旧版接受。本版允许先写其他获准策略，再用一次归纳结束证明。")
+                    .replace(TacticIssue.LEGACY_BRANCH.message, TacticIssue.BRANCH.message);
         }
     }
 
@@ -240,9 +251,11 @@ public final class ProofDraft {
                 Lean 4.37.1 中先得到 b = true，再得到 b = false。两支各用不同的新名称引入等式，不写 cases、分支圆点或竖线。
                 例如 (b : Bool) : b = false ∨ b = true
                 "apply Or.elim (Bool.eq_false_or_eq_true b)\\nintro ht\\nright\\nexact ht\\nintro hf\\nleft\\nexact hf"
-                可对显式 Nat、List Bool 或 List (Option Bool) 参数单次归纳。自然数用 induction n with，按 | zero => 和 | succ k ih => 分两支。
+                可对显式 Nat、List Nat、List Bool 或 List (Option Bool) 参数单次归纳。
+                induction 可以从首行开始，也可放在其他允许的策略之后。归纳前只留要归纳的一个目标。
+                归纳后只写两支，第二支写到 proof 末尾。不可嵌套或再做第二次归纳。自然数用 induction n with，按 | zero => 和 | succ k ih => 分两支。
                 若归纳假设须对另一显式 Nat 参数 k 的不同取值成立，可用 induction n generalizing k with。
-                两类列表用 induction w with，按 | nil => 和 | cons b t ih => 分两支，b 为表头，t 为表尾。
+                列表用 induction w with，按 | nil => 和 | cons b t ih => 分两支，b 为表头，t 为表尾。
                 每支至少一行策略。仅第二支可用该支引入的变量和 ih。上面奇数和的递归写法等于 n * n 的示例
                 "induction n with\\n| zero => rfl\\n| succ k ih =>\\n  rw [Nat.mul_succ, Nat.succ_mul k k, ← ih, Nat.add_assoc]\\n  rw [← Nat.add_assoc k k 1, ← Nat.two_mul k]"
                 证明可引用已绑定变量及 %s。也可按本版清单顺序引用前项已证结论，先列引理再列推论。
@@ -380,7 +393,8 @@ public final class ProofDraft {
             if (i == items.size() || !expression(items.subList(first, i), locals, ref -> false)) return Issue.TYPE;
             var type = items.subList(first, i);
             if (type.equals(List.of("Nat"))) names.forEach(name -> induction.put(name, SUCCESSOR));
-            if (type.equals(List.of("List", "Bool")) || type.equals(List.of("List", "(", "Option", "Bool", ")"))) {
+            if (type.equals(List.of("List", "Bool")) || type.equals(List.of("List", "Nat"))
+                    || type.equals(List.of("List", "(", "Option", "Bool", ")"))) {
                 names.forEach(name -> induction.put(name, CONS));
             }
             locals.addAll(names);
@@ -765,34 +779,40 @@ public final class ProofDraft {
             lines.add(line);
             check(lines.size() <= MAX_LINES, row, Issue.LINES);
         }
-        var start = INDUCTION.matcher(lines.getFirst());
-        if (start.matches()) {
+        // Names introduced before induction are visible to both branches. Only an explicit
+        // parameter with a known type can be the induction variable.
+        int header = 0;
+        while (header < lines.size() && !lines.get(header).startsWith("induction ")) {
+            tactic(lines.get(header), locals, earlier, row, header + 1);
+            header++;
+        }
+        if (header < lines.size()) {
+            var start = INDUCTION.matcher(lines.get(header));
+            if (!start.matches()) throw new InvalidDeclaration(row, TacticIssue.INDUCTION_HEADER, header + 1);
+            if (header + 1 == lines.size()) throw new InvalidDeclaration(row, TacticIssue.INDUCTION_POSITION, header + 1);
             var pattern = induction.get(start.group(1));
             String generalized = start.group(2);
             if (generalized != null) {
                 check(pattern == SUCCESSOR && induction.get(generalized) == SUCCESSOR
                         && !generalized.equals(start.group(1)), row, Issue.INDUCTION);
             }
-            check(pattern != null && lines.size() >= 5 && lines.get(1).equals(pattern == CONS ? "| nil =>" : "| zero =>"),
+            check(pattern != null && lines.size() >= header + 5
+                    && lines.get(header + 1).equals(pattern == CONS ? "| nil =>" : "| zero =>"),
                     row, Issue.INDUCTION);
-            int branch = 2;
+            int branch = header + 2;
             while (branch < lines.size() && !lines.get(branch).startsWith("|")) branch++;
-            check(branch > 2 && branch + 1 < lines.size(), row, Issue.INDUCTION);
+            check(branch > header + 2 && branch + 1 < lines.size(), row, Issue.INDUCTION);
             var step = pattern.matcher(lines.get(branch));
             locals.remove(start.group(1));
             var successor = new HashSet<>(locals);
             check(step.matches(), row, Issue.INDUCTION);
             for (int i = 1; i <= step.groupCount(); i++) check(successor.add(step.group(i)), row, Issue.INDUCTION);
-            for (int i = 2; i < lines.size(); i++) {
+            for (int i = header + 2; i < lines.size(); i++) {
                 if (i == branch) continue;
                 boolean unfold = wordStatement && i > branch && pattern == SUCCESSOR
                         && step.group(2).equals("ih") && lines.get(i).equals(UNFOLD);
                 if (!unfold) tactic(lines.get(i), i < branch ? locals : successor, earlier, row, i + 1);
                 lines.set(i, "  " + lines.get(i));
-            }
-        } else {
-            for (int i = 0; i < lines.size(); i++) {
-                tactic(lines.get(i), locals, earlier, row, i + 1);
             }
         }
         String canonical = String.join("\n", lines);
