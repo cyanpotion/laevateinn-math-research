@@ -791,6 +791,8 @@ public final class ResearchPilot implements AutoCloseable {
             Received second = null;
             boolean scorecard = stage instanceof ReviewStage || policies.supplementary();
             var reviewMaterials = scorecard && grant.channel.workspaces() ? ReviewMaterials.freeze(ctx) : null;
+            String frozenBody = scorecard
+                    ? ctx.notebook().draft(ctx.id(), ctx.edition()).orElseThrow(IOException::new).body() : "";
             String independentReply = "";
             List<String> blindGaps = List.of();
             if ((run.step() == 5 || run.step() == 6) && stage.needsIndependent(ctx)) {
@@ -800,8 +802,6 @@ public final class ResearchPilot implements AutoCloseable {
                 // Loading the rubric is a local precondition. Only mistakes in the submitted rows are repairable.
                 var optionalScores = scorecard ? ReviewDesk.optionalScores(ctx.home(), review)
                         : Map.<String, Boolean>of();
-                String frozenBody = scorecard
-                        ? ctx.notebook().draft(ctx.id(), ctx.edition()).orElseThrow(IOException::new).body() : "";
                 String editionCode = scorecard ? ReviewBasis.read(ctx).map(ReviewBasis::receiptId).orElse(null) : null;
                 UUID request = calls.independent();
                 check(ctx, round, grant, policies);
@@ -862,6 +862,8 @@ public final class ResearchPilot implements AutoCloseable {
             if (reviewMaterials != null && !reviewMaterials.equals(ReviewMaterials.freeze(ctx)))
                 throw new RulesChanged();
             boolean proofFiles = useSources(stage, ctx, grant);
+            var coordination = scorecard ? ReviewStage.CoordinatorSheet.freeze(ctx, frozenBody,
+                    policies.supplementary() ? policies.review() : null) : null;
             var principal = format(ctx, round.coordinator(), stage, false, second, proofFiles);
             if (grant.channel.workspaces() && Set.of(1, 3, 5, 6).contains(run.step())) {
                 principal = new Message(principal.instructions() + "\n"
@@ -930,8 +932,12 @@ public final class ResearchPilot implements AutoCloseable {
             try {
                 Response original = raw;
                 var fixed = FormatRepair.read(assignment, original.text(),
-                        text -> receive(stage, repaired(original, text), request, started, search, false, round, policies,
-                                Map.of()),
+                        text -> {
+                            var received = receive(stage, repaired(original, text), request, started, search, false,
+                                    round, policies, Map.of());
+                            if (coordination != null) coordination.checkDelivery(received.answer());
+                            return received;
+                        },
                         corrector(ctx, round, grant, policies, false));
                 response = fixed.value();
                 raw = repaired(original, fixed.text());

@@ -582,6 +582,45 @@ public final class ReviewStage implements Stage {
         return blind.meaning() == StepReport.Meaning.INCOMPLETE && !blind.data().has("scores");
     }
 
+    /** Check transcribed references against the same edition during repair. The final archive checks
+     * the live records again, including the actual changes used to close each issue. */
+    record CoordinatorSheet(int edition, String body, String reviewRules, Map<String, ReviewStageArchive.Issue> pending) {
+        static CoordinatorSheet freeze(Context c, String body, String reviewRules) throws IOException {
+            var pending = ReviewStageArchive.outstanding(c.notebook(), c.id(), c.profile());
+            return new CoordinatorSheet(c.edition(), body, reviewRules, Map.copyOf(pending));
+        }
+
+        void checkDelivery(Answer main) throws StageReply.Invalid {
+            var data = main.data();
+            if (!reviewConclusion(main) || !data.has("clear") && !data.has("replacement")) return;
+            checkReviewRules(data, reviewRules);
+            try {
+                coordinatorQuote(data, body, EXCERPT_INVALID);
+                int index = 0;
+                for (var row : data.path("resolutions")) {
+                    ++index;
+                    var issue = pending.get(row.path("id").asText().strip());
+                    if (issue == null || issue.edition() >= edition) {
+                        throw new StageReply.Invalid("data.resolutions 第 " + index + " 项的 id 未对应可复核的旧版待修意见。"
+                                + "请核对本轮给出的旧编号。不得关闭本轮新意见或未核实的旧意见，仍待处理时保留缺口并填 INCOMPLETE。");
+                    }
+                    coordinatorQuote(row, body, RESOLUTION_INVALID);
+                }
+            } catch (Correction invalid) {
+                throw new StageReply.Invalid(invalid.getMessage());
+            }
+        }
+
+        @Override public String toString() { return "CoordinatorSheet[private]"; }
+    }
+
+    private static void checkReviewRules(JsonNode data, String reviewRules) throws StageReply.Invalid {
+        if (reviewRules != null && !reviewRules.equals(data.path("reviewRules").textValue())) {
+            throw new StageReply.Invalid("data.reviewRules 与本轮补审规范不符。请核对本轮采用的规范，"
+                    + "仅在使用同一规范时原样填写所给的补审规范摘要。若采用了其他规范，请如实说明，重新派审。");
+        }
+    }
+
     /** Only the original reviewer can correct a transcription. Recheck the live evidence before coordination. */
     static void checkBlindDelivery(Answer blind, String body, String editionCode, String reviewRules)
             throws StageReply.Invalid {
@@ -590,10 +629,7 @@ public final class ReviewStage implements Stage {
             throw new StageReply.Invalid("data.basis 与本版核对码不符。请核对本轮匿名稿件和定位资料，"
                     + "仅在核对的是同一稿件时原样填写 RV1- 开头的本版核对码。若审错版本，请如实说明，重新派审。");
         }
-        if (reviewRules != null && !reviewRules.equals(blind.data().path("reviewRules").textValue())) {
-            throw new StageReply.Invalid("data.reviewRules 与本轮补审规范不符。请核对本轮采用的规范，"
-                    + "仅在使用同一规范时原样填写所给的补审规范摘要。若采用了其他规范，请如实说明，重新派审。");
-        }
+        checkReviewRules(blind.data(), reviewRules);
         if (!blind.data().has("excerpt")) return;
         try {
             quote(blind.data(), body);

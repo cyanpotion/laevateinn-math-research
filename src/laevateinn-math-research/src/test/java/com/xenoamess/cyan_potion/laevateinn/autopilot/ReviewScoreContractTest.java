@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -33,6 +34,28 @@ final class ReviewScoreContractTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String SENTENCE = "A singleton tree has no edges.";
     private static final String ISSUE = "请在命题一前明确简单图假设，以排除自环。";
+
+    @ParameterizedTest
+    @CsvSource({"未知,9.1", "同版,3.1", "旧版,1.2"})
+    void onlyOlderPendingIdsAndCurrentExcerptsCanBeSubmitted(String kind, String id) throws Exception {
+        var sheet = new ReviewStage.CoordinatorSheet(3, SENTENCE, null, Map.of(
+                "1.2", new ReviewStageArchive.Issue(1, ISSUE), "3.1", new ReviewStageArchive.Issue(3, ISSUE)));
+        var main = JSON.createObjectNode().put("clear", false).put("excerpt", SENTENCE);
+        var row = main.putArray("resolutions").addObject().put("id", id).put("excerpt", SENTENCE);
+        var answer = new Stage.Answer(main, "coordinator", false);
+        if (kind.equals("旧版")) {
+            sheet.checkDelivery(answer);
+            row.put("excerpt", "Absent quote.");
+            var invalid = assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(answer));
+            assertTrue(invalid.getMessage().contains("data.resolutions"));
+            assertFalse(invalid.getMessage().contains("Absent quote."));
+        } else {
+            var invalid = assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(answer));
+            assertTrue(invalid.getMessage().contains("第 1 项的 id"));
+            assertFalse(invalid.getMessage().contains(ISSUE));
+        }
+        assertFalse(sheet.toString().contains(SENTENCE));
+    }
 
     @ParameterizedTest
     @ValueSource(ints = {5, 6})
@@ -274,7 +297,18 @@ final class ReviewScoreContractTest {
         } else {
             ((ObjectNode) review.at("/scores/基础·数学正确性")).put("score", invalid);
         }
+        boolean wrongId = invalid.equals("不适用");
+        if (wrongExcerpt || wrongRules || wrongId) {
+            data.put("impact", "本轮核对单点树的边数。");
+            if (wrongExcerpt) data.put("excerpt", "Absent coordinator quote.");
+            else if (wrongRules) data.put("reviewRules", "1".repeat(64));
+            else data.withArray("resolutions").addObject().put("id", "8.4")
+                        .put("change", "修订了单点树定义。").put("excerpt", SENTENCE);
+        }
         String originalMain = main.toString();
+        data.put("excerpt", SENTENCE);
+        data.putArray("resolutions");
+        if (wrongRules) data.put("reviewRules", JSON.readTree(correctedData).get("reviewRules").textValue());
         main.putArray("gaps");
         main.put("status", "COMPLETE");
         data.put("impact", "已复核单点树陈述与证明，定义排除自环。");
@@ -311,7 +345,11 @@ final class ReviewScoreContractTest {
                 if (index == 2) return originalMain;
                 assertEquals(3, index);
                 assertTrue(message.input().endsWith(originalMain));
-                assertTrue(message.instructions().contains(scope ? "写入 data.impact" : "缺少必填字段 impact"));
+                assertTrue(message.instructions().contains(scope ? "写入 data.impact"
+                        : wrongExcerpt ? "协调者的 data.excerpt 与本版不符"
+                        : wrongRules ? "data.reviewRules 与本轮补审规范不符"
+                        : wrongId ? "第 1 项的 id" : "缺少必填字段 impact"));
+                assertFalse(message.instructions().contains("Absent coordinator quote."));
                 return main.toString();
             }
 
