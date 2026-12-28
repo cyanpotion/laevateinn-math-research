@@ -1,0 +1,151 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.xenoamess.cyan_potion.laevateinn.ResponsesJourney;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.JSON;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** One local Responses delegation. The first turn saves editable code without claiming a verified inventory. */
+@EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+@EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
+final class ProofProgressJourneyTest {
+    private static final String ROOT = "laevateinn.proof.nativeRoot";
+    private static final String FIRST = "Theorem 1. Adding a natural number to itself doubles it.";
+    private static final String SECOND = "Theorem 2. Doubling zero gives zero.";
+    private static final String SUM = "theorem Progress.total (m : Nat) : m + m = (1 + 1) * m := by";
+    private static final String ZERO = "theorem Progress.zero : (1 + 1) * (0 : Nat) = 0 := by";
+    private static final ProofSources FILES = new ProofSources(SUM + " sorry\n" + ZERO + " sorry\n",
+            SUM + "\n  rw [Nat.add_mul, Nat.one_mul]\n" + ZERO + "\n  rfl\n");
+    private static final String NEXT = "正文第 3 行的零值已写。第 1 行的一般式试编未过，从 Solution.lean 第 2 行续写分配律。";
+    private static final String PROGRESS = """
+            {"status":"INCOMPLETE","summary":"已保存两份草稿，一般式尚未证明。","quote":"一般式尚未证明。",
+             "gaps":["%s"],"data":{"claims":[]}}
+            """.formatted(NEXT).strip();
+    private static final String COMPLETE = """
+            {"status":"COMPLETE","summary":"本版全文所有数学结论均已完成形式化证明。","quote":"全文所有数学结论均已完成形式化证明。",
+             "gaps":[],"data":{"claims":[
+             {"line":1,"statement":"%s","target":"Progress.total","premises":"无","evidenceLine":2},
+             {"line":3,"statement":"%s","target":"Progress.zero","premises":"无","evidenceLine":4}]}}
+            """.formatted(FIRST, SECOND).strip();
+
+    @Test void resumesSavedSourcesAfterEmptyProgressInventoryAndAdvancesToReview(@TempDir Path home) throws Exception {
+        AuditJourneyTest.copyRules(home, 4);
+        Path profile = home.resolve("profile");
+        ResponsesJourney.selectDirect(profile);
+        UUID owner;
+        try (var advisor = SyntheticAdvisor.open(home, profile, 0)) {
+            owner = advisor.addAccount("合成研究账号");
+            advisor.login(owner);
+            assertTrue(advisor.followPriority());
+        }
+        var book = new Notebook(home, profile);
+        var card = book.topics().add("Doubling", "What is twice a natural number?");
+        String id = book.startReviewed(card, "leanprover/lean4:v4.37.1", 2, Notebook.Harness.DIRECT).id();
+        book.saveDraft(id, "Doubling", FIRST + "\nProof. Apply distributivity.\n" + SECOND + "\nProof. Evaluate at zero.");
+        var ready = book.saveRun(id, ResearchRun.start(id, 4, 2).instruct("all", "核对一般式和零值。"));
+        String revision = Stage.revisionOf(book, id);
+        var calls = new ArrayList<UUID>();
+        var model = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                if (step == 5) {
+                    // Bound the scenario at the next review group without a pause, stop or second grant.
+                    assertTrue(independent && search);
+                    assertTrue(message.instructions().contains("同版 Lean 与本机 Comparator 核验记录"));
+                    return """
+                            {"status":"INCOMPLETE","summary":"独立审稿仍在进行。","quote":"独立审稿仍在进行。",
+                             "gaps":["尚未评完基础分。"],"data":{}}
+                            """;
+                }
+                assertEquals(4, step);
+                assertFalse(search);
+                assertFalse(calls.contains(request));
+                calls.add(request);
+                var run = book.run(id).orElseThrow();
+                assertEquals(revision, run.pending().revision());
+                assertTrue(ClaimDesk.reviewed(book, id, 1, profile).isEmpty());
+                if (independent) {
+                    assertEquals(3, calls.size());
+                    var packet = JSON.readTree(message.input().substring(message.input().lastIndexOf('\n') + 1));
+                    assertEquals(COMPLETE, packet.required("originalReply").asText());
+                    assertTrue(packet.required("context").asText().contains(FILES.solution()));
+                    var execution = JSON.readTree(packet.required("execution").asText());
+                    assertEquals(2, execution.required("claims").size());
+                    assertEquals(2, execution.required("runs").size());
+                    for (var tool : execution.required("runs")) assertEquals(0, tool.required("exitCode").intValue());
+                    return ProofVerdictTest.pass(message.input());
+                }
+                assertTrue(ClaimDesk.automatic(book, id, 1, profile).isEmpty());
+                for (String file : List.of("research/proofs/candidates/v1.json", "lean/Challenge.lean",
+                        "lean/Solution.lean", ProofStageInventory.CLAIMS))
+                    assertTrue(book.store().readEvidence(id, file).isEmpty(), file);
+                assertTrue(message.instructions().contains("{\"claims\":[]}"));
+                if (run.used() == 0) return PROGRESS;
+                assertEquals(1, run.used());
+                assertTrue(message.instructions().contains("已恢复上轮未核定草稿"));
+                assertTrue(message.input().contains(PROGRESS));
+                assertTrue(message.input().contains("尚未明确完成全文形式化"));
+                assertFalse(message.input().contains("请逐行清点全文数学结论，提交非空 claims"));
+                var scratch = new ProofScratch(profile, id, revision, owner.toString(), "DIRECT");
+                assertEquals(new ProofScratch.Draft(FILES.challenge(), FILES.solution().replace(
+                        "rw [Nat.add_mul, Nat.one_mul]", "rfl")), scratch.load().orElseThrow());
+                return COMPLETE;
+            }
+        };
+        var stages = Map.<Integer, Stage>of(4, new ProofStage(), 5, new ReviewStage());
+        ResearchRun stopped;
+        String previous = System.setProperty(ROOT, System.getProperty("laevateinn.test.nativeLean"));
+        try (var peer = new ResponsesJourney(home, profile, id, AuditJourneyTest.ORIGIN, FILES, AuditJourneyTest.PREPRINT);
+             var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> {})) {
+            stopped = pilot.start(ready, 35, revision, peer.channel(model)).toCompletableFuture().get(300, TimeUnit.SECONDS);
+        } finally {
+            if (previous == null) System.clearProperty(ROOT);
+            else System.setProperty(ROOT, previous);
+        }
+        assertEquals(5, stopped.step(), stopped.gaps()::toString);
+        assertEquals(ResearchRun.Status.LIMIT, stopped.status());
+        assertTrue(stopped.skipped().isEmpty());
+        assertEquals(3, calls.size());
+        var events = stopped.history().stream().filter(e -> e.step() == 4 && e.report() != null).toList();
+        assertEquals(List.of(ResearchRun.Action.RETRY, ResearchRun.Action.PASS),
+                events.stream().map(ResearchRun.Event::action).toList());
+        var first = events.getFirst().report();
+        assertTrue(first.receipts().isEmpty());
+        assertTrue(first.unresolved().contains(NEXT));
+        assertTrue(first.localGaps().stream().anyMatch(gap -> gap.contains("尚未明确完成全文形式化")));
+        var verified = events.getLast().report();
+        assertTrue(verified.gaps(4).isEmpty());
+        assertEquals(List.of(calls.getLast().toString()), verified.receipts().stream()
+                .filter(r -> r.check() == StepReport.Check.MODEL_OPINION).map(StepReport.Receipt::source).toList());
+        var reopened = new Notebook(home, profile);
+        assertEquals(stopped, reopened.run(id).orElseThrow());
+        assertTrue(ProofStage.current(new Stage.Context(reopened, home, profile, stopped, 1, 35, revision)));
+        assertTrue(ClaimDesk.reviewed(reopened, id, 1, profile).isEmpty());
+        var inventory = ClaimDesk.automatic(reopened, id, 1, profile).orElseThrow();
+        assertEquals(List.of("Progress.total", "Progress.zero"), inventory.rows().stream().map(ClaimDesk.Row::target).toList());
+        assertArrayEquals(FILES.solution().getBytes(UTF_8), reopened.store().readEvidence(id, "lean/Solution.lean").orElseThrow());
+    }
+}
