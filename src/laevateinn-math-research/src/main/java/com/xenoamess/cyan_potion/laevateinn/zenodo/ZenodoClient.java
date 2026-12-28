@@ -512,6 +512,7 @@ public final class ZenodoClient implements AutoCloseable {
         long series = identifier(parent.path("conceptrecid"));
         var links = parent.path("links");
         if (owner <= 0 || series <= 0 || !parent.path("submitted").isBoolean() || !parent.path("submitted").asBoolean()
+                || !matchesState(parent, "done")
                 || !prior.doi().equals(optionalDoi(parent, "doi"))
                 || !prior.conceptDoi().isEmpty() && !(site.doiPrefix + series).equals(prior.conceptDoi())
                 || !concept.isEmpty() && !concept.equals(site.doiPrefix + series)
@@ -538,9 +539,9 @@ public final class ZenodoClient implements AutoCloseable {
         checkIdentifiers(result, prior.depositId());
         String target = result.at("/links/latest_draft").asText("");
         String prefix = site.origin + DEPOSITS + "/";
-        if (!target.startsWith(prefix)
+        if (!target.startsWith(prefix) || !matchesState(result, "done")
                 || identifier(result.path("owner")) != owner || identifier(result.path("conceptrecid")) != series) {
-            throw new IOException("Zenodo 新版草稿地址、系列或归属异常。");
+            throw new IOException("Zenodo 原版状态、新版草稿地址、系列或归属异常。");
         }
         long id = identifier(target.substring(prefix.length()));
         if (id <= 0 || id == prior.depositId() || id == series) throw new IOException("新版草稿编号无效。");
@@ -597,10 +598,12 @@ public final class ZenodoClient implements AutoCloseable {
         String concept = checkEditionIdentifiers(plan, record, depositId);
         // A pre-reserved DOI can already be visible on a draft. Only an actual publication
         // can promote the journal. Some anonymous record projections omit submitted entirely.
-        if (record.has("submitted") && !record.path("submitted").isBoolean()) {
+        boolean done = matchesState(record, "done");
+        if (record.has("submitted") && !record.path("submitted").isBoolean()
+                || !done && !matchesState(record, "inprogress")) {
             throw new IOException("Zenodo 公开状态无法确认。");
         }
-        if (doi.isBlank() || record.has("submitted") && !record.path("submitted").booleanValue()) {
+        if (!done || doi.isBlank() || record.has("submitted") && !record.path("submitted").booleanValue()) {
             return receipt(plan, Stage.PENDING, depositId);
         }
         if (plan.previous != null && !plan.previous.conceptDoi().isEmpty() && !plan.previous.conceptDoi().equals(concept))
@@ -735,6 +738,12 @@ public final class ZenodoClient implements AutoCloseable {
         return new Receipt(site, plan.edition.paperId, plan.edition.version, plan.sha256, stage, id, "", "");
     }
 
+    // A published deposit may be open for edits even when submitted is still true.
+    // Some projections omit state. An explicit error, null or unknown state cannot establish a match.
+    private static boolean matchesState(JsonNode record, String expected) {
+        return !record.has("state") || expected.equals(record.path("state").textValue());
+    }
+
     private void checkDraft(JsonNode draft, Plan plan, long id, int files) throws IOException {
         checkDraftIdentity(draft, plan, id, files);
         DepositMetadata.check(draft.path("metadata"), plan.metadata);
@@ -750,7 +759,7 @@ public final class ZenodoClient implements AutoCloseable {
                 && !plan.previous.conceptDoi().equals(site.doiPrefix + identifier(draft.path("conceptrecid")))) {
             throw new IOException("新版草稿的系列编号已变化。");
         }
-        if (identifier(draft.path("owner")) <= 0
+        if (identifier(draft.path("owner")) <= 0 || !matchesState(draft, "inprogress")
                 || !draft.path("submitted").isBoolean() || draft.path("submitted").asBoolean()
                 || !draft.path("files").isArray() || draft.path("files").size() != files) {
             throw new IOException("草稿编号、归属、状态或附件数量不符。");

@@ -47,6 +47,7 @@ public final class ZenodoVersionTest {
         private boolean edited;
         private boolean lostVersionReply;
         private boolean changedSeries;
+        private boolean parentEditing;
         private ObjectNode draft;
         private byte[] pdf;
         private int id = 123;
@@ -89,6 +90,7 @@ public final class ZenodoVersionTest {
                     if (extras) draft.withArray("files").addObject().put("filename", "extra.pdf");
                     if (edited) ((ObjectNode) draft.get("metadata")).put("title", "Concurrent title");
                     if (changedSeries) old.put("conceptdoi", "10.5072/zenodo.120");
+                    if (parentEditing) old.put("state", "inprogress");
                     if (lostVersionReply) throw new IOException("Lost new version response");
                     yield json(201, old);
                 }
@@ -565,12 +567,13 @@ public final class ZenodoVersionTest {
     }
 
     @Test void mixedSiteAndUnexpectedInheritedFilesBlockAllChangesToTheNewDraft(@TempDir Path home) throws Exception {
-        for (String issue : List.of("site", "attachments", "metadata", "series")) {
+        for (String issue : List.of("site", "attachments", "metadata", "series", "state")) {
             var server = new Sandbox();
             server.unsafe = issue.equals("site");
             server.extras = issue.equals("attachments");
             server.edited = issue.equals("metadata");
             server.changedSeries = issue.equals("series");
+            server.parentEditing = issue.equals("state");
             try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
                 var first = publish(client, plan(client, home, null));
                 assertThrows(IOException.class, () -> publish(client, plan(client, home, first)));
@@ -578,6 +581,66 @@ public final class ZenodoVersionTest {
                 assertFalse(server.requests.contains("PUT /api/files/124/main.pdf"));
                 assertFalse(server.requests.contains("POST /api/deposit/depositions/124/actions/publish"));
             }
+        }
+    }
+
+    @Test void editedParentWithoutALatestDraftLinkStillBlocksNewVersion(@TempDir Path home) throws IOException {
+        var server = new Sandbox();
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            var first = publish(client, plan(client, home, null));
+            // Editing a published deposit can leave submitted=true while its metadata is unlocked.
+            server.draft.put("state", "inprogress");
+            server.requests.clear();
+            var next = plan(client, home, first);
+            var journal = new PublicationJournal(home.resolve("journal"), "account", Site.SANDBOX,
+                    "paper", "v2", next.sha256());
+            assertThrows(IOException.class, () -> journal.publish(client, next,
+                    new Review(next.sha256(), "work", "audit", true), Confirmation.PUBLIC_RELEASE));
+            assertTrue(journal.history().isEmpty());
+            assertEquals(List.of("GET /api/deposit/depositions/123"), server.requests);
+        }
+    }
+
+    @Test void missingSubmittedFlagCannotTurnAnInProgressDepositIntoAVerifiedReceipt(@TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        server.lost = true;
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            var original = plan(client, home, null);
+            var journal = new PublicationJournal(home.resolve("journal"), "account", Site.SANDBOX,
+                    "paper", "v1", original.sha256());
+            assertThrows(IOException.class, () -> journal.publish(client, original,
+                    new Review(original.sha256(), "work", "audit", true), Confirmation.PUBLIC_RELEASE));
+            var interrupted = journal.history();
+            server.requests.clear();
+            // Anonymous readback can expose the reserved DOI and matching files before publication.
+            server.draft.remove("submitted");
+            server.draft.put("state", "inprogress");
+            assertEquals(Stage.PUBLISHING, journal.verifyPublic(client, original).stage());
+            assertEquals(interrupted, journal.history());
+            assertEquals(List.of("GET /api/records/123"), server.requests);
+            server.draft.put("state", "error");
+            assertThrows(IOException.class, () -> journal.verifyPublic(client, original));
+            assertEquals(interrupted, journal.history());
+            server.draft.put("state", "done");
+            assertEquals(Stage.VERIFIED, journal.verifyPublic(client, original).stage());
+            assertTrue(server.requests.stream().allMatch(action -> action.startsWith("GET /api/records/123")));
+        }
+    }
+
+    @Test void failedDraftCannotBeListedOrConfirmedAfterALostCreateReply(@TempDir Path home) throws IOException {
+        var server = new Sandbox();
+        server.unknown = true;
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            var original = plan(client, home, null);
+            assertThrows(IOException.class, () -> publish(client, original));
+            server.requests.clear();
+            server.draft.put("state", "error");
+            assertFalse(client.locateDrafts(original).contains("[123]"));
+            assertThrows(IOException.class, () -> client.inspectDraft(original, 123));
+            server.draft.put("state", "inprogress");
+            assertTrue(client.locateDrafts(original).contains("[123]"));
+            assertTrue(server.requests.stream().allMatch(action -> action.startsWith("GET ")));
         }
     }
 
