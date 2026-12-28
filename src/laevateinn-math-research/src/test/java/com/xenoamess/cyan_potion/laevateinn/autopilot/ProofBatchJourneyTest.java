@@ -236,14 +236,17 @@ final class ProofBatchJourneyTest {
         return c;
     }
 
-    @Test void unfinishedDerivationResumesAtTheSamePosition() throws Exception {
-        var c = continuation(1);
+    @ParameterizedTest
+    @CsvSource({"1,false", "3,true"})
+    void unfinishedDerivationResumesAtTheSamePosition(int saved, boolean last) throws Exception {
+        var c = continuation(saved);
         var stage = new ProofStage((_, _) -> { throw new AssertionError(); });
+        assertFalse(stage.context(c).contains("上轮没有完成起点证明"));
         var position = POSITION.matcher(stage.context(c));
         assertTrue(position.find());
         var data = JSON.createObjectNode();
         data.putArray("claims");
-        var part = data.putObject("proofBatch").put("key", position.group(1)).put("start", 2);
+        var part = data.putObject("proofBatch").put("key", position.group(1)).put("start", saved + 1);
         part.putArray("items");
         var now = java.time.Instant.now();
         var incomplete = new Stage.Answer(data, "batch", false, now, now, false, StepReport.Meaning.INCOMPLETE);
@@ -257,7 +260,7 @@ final class ProofBatchJourneyTest {
         assertNotEquals(result.gaps(), stage.apply(c, new Stage.Answer(data, "batch", false), null).gaps());
         part.put("start", 1);
         assertNotEquals(result.gaps(), stage.apply(c, incomplete, null).gaps());
-        part.put("start", 2).put("key", "foreign");
+        part.put("start", saved + 1).put("key", "foreign");
         assertNotEquals(result.gaps(), stage.apply(c, incomplete, null).gaps());
         var gap = new StepReport(c.revision(), "尚未完成。", StepReport.Meaning.INCOMPLETE, "未完成", result.gaps(), List.of(), 1);
         c.notebook().saveRun(c.id(), c.run().finish(c.run().pending().id(), gap));
@@ -266,9 +269,14 @@ final class ProofBatchJourneyTest {
         var resumed = new Stage.Context(reopened, GAME, profile, run, 1, 70, c.revision());
         var rows = ClaimDesk.pendingCandidates(reopened, c.id(), 1, profile);
         var prefix = ProofBatchStore.load(resumed, c.run().pending().rulesVersion(), rows).prefix();
-        assertEquals(JSON.valueToTree(PROOFS.subList(0, 1)), prefix);
+        assertEquals(JSON.valueToTree(PROOFS.subList(0, saved)), prefix);
         String material = stage.context(resumed);
-        assertTrue(material.contains("start=2") && material.contains(hint));
+        assertTrue(material.contains("start=" + (saved + 1)) && material.contains(hint));
+        assertTrue(material.contains("只处理第 " + (saved + 1) + " 项"));
+        assertTrue(material.contains("只交这一项") && material.contains("未闭合时仍交空 items"));
+        assertEquals(last, material.contains("这是末项"));
+        assertNotEquals(last, material.contains("本段仍标 INCOMPLETE"));
+        assertFalse(material.contains("BatchPrivate") || material.contains("x17"));
         assertTrue(ClaimDesk.reviewed(reopened, c.id(), 1, profile).isEmpty());
         assertTrue(reopened.store().readEvidence(c.id(), CANDIDATE).isEmpty());
     }

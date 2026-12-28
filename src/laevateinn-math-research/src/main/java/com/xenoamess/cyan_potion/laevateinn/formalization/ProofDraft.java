@@ -228,6 +228,8 @@ public final class ProofDraft {
                 布尔词和有序组成可用 %s（false 变 1，true 变 2）和 %s（判断部件是否为 2）。
                 两式只接已绑定变量，或互套一次并给内式加括号。%s 要求每项都是 1 或 2，
                 左侧只用已绑定变量或正向映射，两种都可以加括号。证明双射需验证范围和双向还原。若涉及权重，还需证明部件之和等于原词权重。
+                若要证明映射后恢复原列表，可用 List.map_id 和 List.map_congr_left 化为逐元素相等，
+                用 List.subset_def 展开取值限制，再用 Or.elim 分情况。只能在确有该限制时使用，不能擅加前提。
                 List.getD p i Option.none 按从 0 起的下标取值，默认值只能写 Option.none。列表用变量或括号内的列表，下标用变量或自然数。
                 List.take i w 取前 i 项，List.drop i w 去掉前 i 项。下标只用 0、1、i、(i + 1)、(List.length l) 或
                 (List.length l + 1)，i、l 须已绑定。列表用变量或括号内的列表。标记下标 i 的 false 可写

@@ -168,7 +168,7 @@ public final class ProofStage implements Stage {
                         + "本轮优先从第 " + (offset + 1) + " 项写 proofBatch。先核对该项原文、前提和证据行，"
                         + "claims 填 []。后项困难不影响先交能忠实证明的连续前段。"
                         + "起点确有障碍时 items 填 []，在 gaps 写明所缺定义或具体推理，不跳项、不弱化结论。\n"
-                        + repairHint(report, offset + 1)
+                        + repairHint(report, offset + 1, batch.rows.size())
                         + "分批续写可用。清单码 " + batch.key + "，start=" + (offset + 1)
                         + "。本机暂存 " + offset + " 项声明，未验证。\n"
                         + ClaimDesk.pendingLocations(c.notebook(), c.id(), c.edition(), c.profile(), offset);
@@ -180,8 +180,18 @@ public final class ProofStage implements Stage {
         }
     }
 
-    // Only a local diagnostic at the current starting position can focus the next segment.
-    private static String repairHint(StepReport report, int start) {
+    // Only local diagnostics can narrow the next request. No model-authored gaps or draft text are replayed.
+    private static String repairHint(StepReport report, int start, int total) {
+        if (needsCurrentProofPosition(report.localGaps())) {
+            String completion = start < total ? "本段仍标 INCOMPLETE。"
+                    : "这是末项，须复核全文后才能声明完成，仍有缺口时不得声称完成。";
+            return "上轮没有完成起点证明。本轮只处理第 " + start + " 项，按清单位置核对原文与论证。"
+                    + "换一种证明组织方式。若同一目标含多条性质，保留全部量词和条件，"
+                    + "可把共享同一归纳变量的性质合取后一次归纳，用 And.left、And.right 提取归纳假设。"
+                    + "与归纳变量无关的分量可先独立证明，或在基础分支证明、后继分支沿用。"
+                    + "成功时 proofBatch 的 items 只交这一项。" + completion
+                    + "未闭合时仍交空 items，在 gaps 指出卡住的子目标与缺少的引理或不支持的语法。\n";
+        }
         String prefix = "declarations 第 " + start + " 项" + REJECTED;
         for (String gap : report.localGaps()) {
             if (gap.startsWith(prefix) && !nativeFailureAdvice(gap).isEmpty())
