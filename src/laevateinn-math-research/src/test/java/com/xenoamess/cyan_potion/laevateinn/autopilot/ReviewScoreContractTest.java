@@ -36,6 +36,31 @@ final class ReviewScoreContractTest {
     private static final String ISSUE = "请在命题一前明确简单图假设，以排除自环。";
 
     @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void evidenceChecksUseOnlyTheFrozenFilesOrTheOriginalCoordinatorsSources(boolean proof) throws Exception {
+        var sheet = new ReviewStage.CoordinatorSheet(3, SENTENCE, null, Map.of(
+                "1.2", new ReviewStageArchive.Issue(1, ISSUE)));
+        var main = JSON.createObjectNode().put("clear", false).put("excerpt", SENTENCE);
+        var row = main.putArray("resolutions").addObject().put("id", "1.2").put("excerpt", SENTENCE);
+        var location = JSON.createArrayNode();
+        location.addObject().put("target", "Example.base").putArray("lines").add(1);
+        var materials = new ReviewMaterials("v3", Map.of("claims.json", location.toString(),
+                "Solution.lean", "synthetic", "execution.json", "synthetic"), "private");
+        String source = "https://example.org/article";
+        var entries = row.putArray(proof ? "proofTargets" : "sourceUrls");
+        entries.add(proof ? "Example.base" : source);
+        var answer = new Stage.Answer(main, "coordinator", true, Instant.EPOCH, Instant.EPOCH, false,
+                StepReport.Meaning.COMPLETE, List.of(source));
+        sheet.checkDelivery(answer, materials);
+        var unsourced = new Stage.Answer(main, "unsourced", false);
+        assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(unsourced, null));
+        entries.add(proof ? "Example.missing" : "https://example.org/missing");
+        var invalid = assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(answer, materials));
+        assertTrue(invalid.getMessage().contains("data.resolutions 第 1 项"));
+        assertFalse(invalid.getMessage().contains("missing"));
+    }
+
+    @ParameterizedTest
     @CsvSource({"未知,9.1", "同版,3.1", "旧版,1.2"})
     void onlyOlderPendingIdsAndCurrentExcerptsCanBeSubmitted(String kind, String id) throws Exception {
         var sheet = new ReviewStage.CoordinatorSheet(3, SENTENCE, null, Map.of(
@@ -44,13 +69,13 @@ final class ReviewScoreContractTest {
         var row = main.putArray("resolutions").addObject().put("id", id).put("excerpt", SENTENCE);
         var answer = new Stage.Answer(main, "coordinator", false);
         if (kind.equals("旧版")) {
-            sheet.checkDelivery(answer);
+            sheet.checkDelivery(answer, null);
             row.put("excerpt", "Absent quote.");
-            var invalid = assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(answer));
+            var invalid = assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(answer, null));
             assertTrue(invalid.getMessage().contains("data.resolutions"));
             assertFalse(invalid.getMessage().contains("Absent quote."));
         } else {
-            var invalid = assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(answer));
+            var invalid = assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(answer, null));
             assertTrue(invalid.getMessage().contains("第 1 项的 id"));
             assertFalse(invalid.getMessage().contains(ISSUE));
         }

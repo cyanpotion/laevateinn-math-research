@@ -36,6 +36,28 @@ class ReviewSubmissionTest {
         return data;
     }
 
+    @Test void anEvidenceOnlyResolutionNamesOneKindOfSupportAndNeverSuppliesItsOwnAuthority()
+            throws Exception {
+        for (String field : List.of("proofTargets", "sourceUrls")) {
+            var data = main();
+            var row = (ObjectNode) data.at("/resolutions/0");
+            var array = row.putArray(field);
+            invalid(data, false, field);
+            array.add(field.equals("proofTargets") ? "Example.endpoints" : "https://example.org/article");
+            ReviewSubmission.validate(data, false);
+            row.put("before", QUOTE);
+            invalid(data, false, "仅可选填一种");
+            row.remove("before");
+            array.add("bad\nline");
+            invalid(data, false, field);
+        }
+        var data = main();
+        var row = (ObjectNode) data.at("/resolutions/0");
+        row.putArray("proofTargets").add("Example.endpoints");
+        row.putArray("sourceUrls").add("https://example.org/article");
+        invalid(data, false, "仅可选填一种");
+    }
+
     private static void invalid(JsonNode data, boolean independent, String field) {
         var before = data.deepCopy();
         var error = assertThrows(IOException.class, () -> ReviewSubmission.validate(data, independent));

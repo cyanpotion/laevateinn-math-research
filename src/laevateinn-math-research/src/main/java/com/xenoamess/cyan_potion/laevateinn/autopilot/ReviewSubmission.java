@@ -110,7 +110,9 @@ final class ReviewSubmission {
         int number = 0;
         for (var row : resolutions) {
             String path = "data.resolutions 第 " + ++number + " 项";
-            fields(row, path, row.has("before") ? 1 : 0, "id", "change", "excerpt");
+            int optional = evidenceFields(row);
+            if (optional > 1) throw new IOException(path + " 的 before、proofTargets 和 sourceUrls 仅可选填一种。");
+            fields(row, path, optional, "id", "change", "excerpt");
             String id = line(row.get("id"), path + ".id");
             if (!ISSUE.matcher(id).matches() || !seen.add(id))
                 throw new IOException(path + ".id 请填写旧意见编号字符串，格式如“1.2”，每个编号只用一次。");
@@ -118,7 +120,18 @@ final class ReviewSubmission {
                 throw new IOException(path + ".change 只填修改说明，不要加入分隔符 | 。复核原句单独填 excerpt。");
             line(row.get("excerpt"), path + ".excerpt");
             if (row.has("before")) line(row.get("before"), path + ".before");
+            for (String field : new String[]{"proofTargets", "sourceUrls"}) {
+                if (!row.has(field)) continue;
+                var entries = row.get(field);
+                if (!entries.isArray() || entries.isEmpty())
+                    throw new IOException(path + "." + field + " 须为非空字符串数组。");
+                for (var value : entries) line(value, path + "." + field);
+            }
         }
+    }
+
+    static int evidenceFields(JsonNode row) {
+        return (row.has("before") ? 1 : 0) + (row.has("proofTargets") ? 1 : 0) + (row.has("sourceUrls") ? 1 : 0);
     }
 
     private static void proofDraft(JsonNode draft) throws IOException {

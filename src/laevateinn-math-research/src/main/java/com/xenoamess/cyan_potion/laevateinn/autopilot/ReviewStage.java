@@ -218,6 +218,16 @@ public final class ReviewStage implements Stage {
                 excerpt（当前冻结稿原文）。新增内容须摘录提出意见的旧版中没有的本版新原文。
                 删除或改写时可另填 before，逐字摘录提出意见的旧版中已从本版消失的原文。
                 此时 excerpt 摘录同一处对照中本版改写后的原文，整段删除时摘录标为「邻」的本版相邻原文。
+                请逐项复查所有旧编号。在 impact 写清尚未核实的编号与原因，不得因本次没有新意见而忽略旧意见。
+                若旧意见所需的是核查证明或外部事实，且核实后确认无需改写相应正文，可改用以下一种依据。
+                证明对应关系用 proofTargets 数组，列出实际核过的本版 claims.json 中的 target 声明名，
+                excerpt 摘自其中一项的 lines 或 evidenceLine 对应正文行。核对题面、解答和 execution.json 后，
+                在 change 说明各声明如何回答该意见，区分实际覆盖与抽核。未取得本版证明材料不能使用。
+                外部查证用 sourceUrls 数组，仅填主笔本轮亲自检索核对的公开 HTTPS 页面，不带查询参数和片段。
+                excerpt 定位本版被核对的陈述或书目。change 写明具体出处、所核内容及其支持范围。
+                只见检索摘要、未核原文或无法确认更正与撤稿情况时，保留待核。第 6 步仍须独立验收引用。
+                before、proofTargets、sourceUrls 最多选一种。需要修改正文的意见必须走正文差异核对，
+                不得用无关的证明或网页代替改稿。不要为了登记已经查实的依据而改写原句。
                 摘录不含行号或对照标记。逐项对照原意见和真实改动，核查相关前提、证明、引用及其他受影响位置。
                 在 change 中写明如何复核、改动为何解决问题。仅有文字差异或删去仍需证明的结论不能据此关闭意见。
                 仅调整空白或换行不算改写，不能作为关闭旧意见的依据或另存新版的理由。
@@ -325,7 +335,7 @@ public final class ReviewStage implements Stage {
             var edit = data.path("replacement");
             require(edit.isNull() || edit.isObject() && !clear);
             replacement = edit.isNull() ? null : revised(edit, draft.get());
-            form = sheet(template, reviewer, blind.data(), data, draft.get().body(), c, basis,
+            form = sheet(template, reviewer, blind.data(), main, draft.get().body(), c, basis,
                     ReviewStageArchive.outstanding(c.notebook(), c.id(), c.profile()));
             OutboundMaterial.check(form, true);
             if (blind.reviewDigest() != null || main.reviewDigest() != null) {
@@ -590,13 +600,14 @@ public final class ReviewStage implements Stage {
             return new CoordinatorSheet(c.edition(), body, reviewRules, Map.copyOf(pending));
         }
 
-        void checkDelivery(Answer main) throws StageReply.Invalid {
+        void checkDelivery(Answer main, ReviewMaterials materials) throws IOException {
             var data = main.data();
             if (!reviewConclusion(main) || !data.has("clear") && !data.has("replacement")) return;
             checkReviewRules(data, reviewRules);
             try {
                 coordinatorQuote(data, body, EXCERPT_INVALID);
                 int index = 0;
+                ReviewProofEvidence proofs = null;
                 for (var row : data.path("resolutions")) {
                     ++index;
                     var issue = pending.get(row.path("id").asText().strip());
@@ -604,7 +615,16 @@ public final class ReviewStage implements Stage {
                         throw new StageReply.Invalid("data.resolutions 第 " + index + " 项的 id 未对应可复核的旧版待修意见。"
                                 + "请核对本轮给出的旧编号。不得关闭本轮新意见或未核实的旧意见，仍待处理时保留缺口并填 INCOMPLETE。");
                     }
-                    coordinatorQuote(row, body, RESOLUTION_INVALID);
+                    String excerpt = coordinatorQuote(row, body, RESOLUTION_INVALID);
+                    if (proofs == null && row.has("proofTargets") && materials != null && materials.hasProof()) {
+                        var files = materials.documents();
+                        proofs = ReviewProofEvidence.read(body, files.get("claims.json"), files.get("execution.json"));
+                    }
+                    try {
+                        checkEvidence(row, excerpt, main, proofs);
+                    } catch (StageReply.Invalid invalid) {
+                        throw new StageReply.Invalid("data.resolutions 第 " + index + " 项。" + invalid.getMessage());
+                    }
                 }
             } catch (Correction invalid) {
                 throw new StageReply.Invalid(invalid.getMessage());
@@ -612,6 +632,16 @@ public final class ReviewStage implements Stage {
         }
 
         @Override public String toString() { return "CoordinatorSheet[private]"; }
+    }
+
+    private static String checkEvidence(JsonNode row, String excerpt, Answer main, ReviewProofEvidence proofs)
+            throws StageReply.Invalid {
+        if (row.has("proofTargets")) {
+            if (proofs == null) throw new StageReply.Invalid("本轮没有可用的同版证明记录，不得填写 proofTargets。");
+            return proofs.evidence(row.get("proofTargets"), excerpt);
+        }
+        if (row.has("sourceUrls")) return ReviewSourceEvidence.evidence(row.get("sourceUrls"), main.searchSources());
+        return null;
     }
 
     private static void checkReviewRules(JsonNode data, String reviewRules) throws StageReply.Invalid {
@@ -694,8 +724,9 @@ public final class ReviewStage implements Stage {
                 .append("\n无实质改进空间=").append(exhausted ? "是" : "否");
     }
 
-    private static String sheet(String template, String reviewer, JsonNode blind, JsonNode main, String current, Context c,
+    private static String sheet(String template, String reviewer, JsonNode blind, Answer coordinator, String current, Context c,
                                 ReviewBasis basis, Map<String, ReviewStageArchive.Issue> outstanding) throws IOException {
+        var main = coordinator.data();
         int extra = c.run().step() == 6 ? 1 : 0;
         if (main.has("proofDraft")) require(main.path("replacement").isObject() && !c.run().skipped().contains(4));
         require(main.size() == 5 + extra + (main.has("proofDraft") ? 1 : 0));
@@ -707,15 +738,32 @@ public final class ReviewStage implements Stage {
         require(resolutions.isArray());
         var seen = new HashSet<String>();
         var prior = new HashMap<Integer, ReviewChanges>();
+        ReviewProofEvidence proofs = null;
         for (var item : resolutions) {
             String id = text(item.path("id"));
             String change = judgment(item.path("change"));
-            require(item.size() == (item.has("before") ? 4 : 3) && outstanding.containsKey(id)
+            int optional = ReviewSubmission.evidenceFields(item);
+            require(optional <= 1 && item.size() == 3 + optional && outstanding.containsKey(id)
                     && seen.add(id) && !change.contains("|"));
             int old = outstanding.get(id).edition();
             require(old < c.edition());
-            if (!prior.containsKey(old)) prior.put(old, compare(c, old, current));
             String updated = coordinatorQuote(item, current, RESOLUTION_INVALID);
+            if (proofs == null && item.has("proofTargets")) {
+                var proof = ProofStage.forPeerReview(c);
+                if (proof != null) proofs = ReviewProofEvidence.read(current, proof.locations(), proof.execution());
+            }
+            String supporting;
+            try {
+                supporting = checkEvidence(item, updated, coordinator, proofs);
+            } catch (StageReply.Invalid invalid) {
+                throw new Correction(invalid.getMessage());
+            }
+            if (supporting != null) {
+                form.append("处理.").append(id).append('=').append(change).append(" | ").append(updated)
+                        .append(" · ").append(supporting).append('\n');
+                continue;
+            }
+            if (!prior.containsKey(old)) prior.put(old, compare(c, old, current));
             if (item.has("before")) {
                 String before;
                 try {
