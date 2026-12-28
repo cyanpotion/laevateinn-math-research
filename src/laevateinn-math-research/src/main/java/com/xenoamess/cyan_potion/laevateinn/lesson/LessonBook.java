@@ -61,8 +61,20 @@ public final class LessonBook {
         validateId(paperId);
         int edition = papers.open(paperId).versions().size();
         require(edition > 0, "请先保存可核对的稿件版本");
-        String archived = papers.readVersion(paperId, edition);
-        require(!archived.isBlank() && archived.equals(papers.readDraft(paperId)), "当前稿件与存档不一致");
+        return checkedRevision(paperId, edition, papers.readVersion(paperId, edition), () -> papers.readDraft(paperId));
+    }
+
+    /** Same source checks within a shelf refresh, subject to its final identity and manifest checks. */
+    public static String revision(PaperStore.WorkflowSource entry) throws IOException {
+        String paperId = entry.paper().id();
+        validateId(paperId);
+        int edition = entry.paper().versions().size();
+        require(edition > 0, "请先保存可核对的稿件版本");
+        return checkedRevision(paperId, edition, entry.archived(), entry::draft);
+    }
+
+    private static String checkedRevision(String paperId, int edition, String archived, TextReader draft) throws IOException {
+        require(!archived.isBlank() && archived.equals(draft.read()), "当前稿件与存档不一致");
         return version(paperId, edition, archived);
     }
 
@@ -105,11 +117,11 @@ public final class LessonBook {
     }
 
     @FunctionalInterface
-    private interface Revision {
+    private interface TextReader {
         String read() throws IOException;
     }
 
-    private void write(String id, String version, String request, Lesson lesson, Revision current) throws IOException {
+    private void write(String id, String version, String request, Lesson lesson, TextReader current) throws IOException {
         require(lesson.reusable(), "请先移除身份信息并补齐经验各项");
         require(current.read().equals(version), "论文版本已变化，请重新整理");
         Files.createDirectories(gameHome);

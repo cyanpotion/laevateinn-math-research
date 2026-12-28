@@ -12,7 +12,6 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
@@ -22,19 +21,10 @@ final class StudioCollectionSwitch {
 
     record Shelf(List<Paper> papers, List<Notebook.Kind> kinds, int unavailable) {
         static Shelf read(Notebook notebook) throws IOException {
-            var readable = new ArrayList<Paper>();
-            var labels = new ArrayList<Notebook.Kind>();
-            int skipped = 0;
-            for (Paper book : notebook.store().list()) {
-                checkCancelled();
-                try {
-                    labels.add(notebook.kind(book.id()));
-                    readable.add(book);
-                } catch (IOException unreadable) {
-                    skipped++;
-                }
-            }
-            return new Shelf(List.copyOf(readable), List.copyOf(labels), skipped);
+            record Item(Paper paper, Notebook.Kind kind) {}
+            var batch = notebook.readShelf((entry, kind, run, origin) -> new Item(entry.paper(), kind));
+            return new Shelf(batch.readable().stream().map(Item::paper).toList(),
+                    batch.readable().stream().map(Item::kind).toList(), batch.unavailable().size());
         }
     }
 

@@ -702,6 +702,21 @@ public final class Notebook {
         return state(paperId).map(State::kind).orElse(Kind.NOTES);
     }
 
+    /** Extract only the fields needed by this refresh. The store can still reject a stale projection. */
+    @FunctionalInterface
+    public interface ShelfReader<T> {
+        T read(PaperStore.WorkflowSource entry, Kind kind, Optional<ResearchRun> run, Optional<Card> origin);
+    }
+
+    /** Read a fresh shelf, decoding the kind, run and original card from the same checked checkpoint. */
+    public <T> PaperStore.WorkflowBatch<T> readShelf(ShelfReader<T> reader) throws IOException {
+        return store.readWorkflows((entry, bytes) -> {
+            var state = decode(entry.paper().id(), bytes);
+            return reader.read(entry, state.map(State::kind).orElse(Kind.NOTES),
+                    state.map(State::run), state.map(State::origin));
+        });
+    }
+
     /** Start from the edition current at invocation. Editors must pass their original edition instead. */
     public synchronized Paper saveDraft(String paperId, String title, String body) throws IOException {
         return saveDraft(paperId, store.open(paperId).versions().size(), title, body);

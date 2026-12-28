@@ -30,6 +30,28 @@ final class LessonBookTest {
         return home.resolve("paper_lessons_learned");
     }
 
+    @Test void shelfRevisionsVerifyTheSameDraftArchiveAndIdAsSinglePaperReads() throws Exception {
+        var papers = paper("one");
+        Path root = papers.open("one").directory();
+        assertEquals(List.of(LessonBook.revision(papers, "one")),
+                papers.readWorkflows((entry, bytes) -> LessonBook.revision(entry)).readable());
+        Files.writeString(root.resolve("manuscript/main.tex"), "new draft");
+        assertEquals(List.of("one"), papers.readWorkflows((entry, bytes) -> LessonBook.revision(entry)).unavailable());
+        Files.writeString(root.resolve("editions/v001/main.tex"), "new draft");
+        assertEquals(List.of("one"), papers.readWorkflows((entry, bytes) -> LessonBook.revision(entry)).unavailable());
+        assertEquals(List.of("README"), paper("README").readWorkflows((entry, bytes) -> LessonBook.revision(entry))
+                .unavailable());
+    }
+
+    @Test void retainedEntryCannotBypassALaterShelfCheck() throws Exception {
+        var papers = paper("one");
+        var entry = papers.readWorkflows((source, bytes) -> source).readable().getFirst();
+        assertEquals(papers.open("one"), entry.paper());
+        assertThrows(IOException.class, entry::archived);
+        assertThrows(IOException.class, entry::draft);
+        assertThrows(IOException.class, () -> LessonBook.revision(entry));
+    }
+
     @Test void verifiesAllThreeFilesAndSameRequestIsIdempotentAcrossRestarts() throws Exception {
         var papers = paper("one");
         var run = dispatch(papers, "one");

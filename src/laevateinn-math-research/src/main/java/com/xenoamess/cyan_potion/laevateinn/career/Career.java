@@ -2,7 +2,6 @@ package com.xenoamess.cyan_potion.laevateinn.career;
 
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
-import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Timeline;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch;
@@ -22,6 +21,7 @@ import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -190,42 +190,54 @@ public final class Career {
         for (var card : notebook.topics().cards()) {
             if (card.started()) links.put(card.id(), card.paperId());
         }
-        var seen = new HashSet<String>();
-        for (Paper paper : notebook.store().list()) {
-            String id = paper.id();
-            if (!seen.add(id)) continue;
-            try {
-                var run = notebook.run(id).orElse(null);
-                if (run == null) continue;
-                var proof = Evidence.provedRevision(run);
-                var recheck = evidence.rechecks().get(id);
-                boolean firstFinish = !completed.contains(id) && finished(run);
-                boolean failed = run.status() == ResearchRun.Status.FAILED && !completed.contains(id);
-                boolean checkIdeas = !completed.contains(id) && !paper.versions().isEmpty() && FailureReviews.canReview(run);
-                if (!firstFinish && !failed && !checkIdeas && proof.isEmpty() && recheck == null) continue;
-                var origin = notebook.origin(id).orElseThrow(IOException::new);
-                if (!id.equals(links.get(origin.id()))) continue;
-                if (checkIdeas) {
-                    String target = targetId(origin.id(), run);
-                    if (!reviewed.contains(target)) held.put(id, new FailureReviews.Held(target, paper.versions().size()));
+        // Do not keep full research histories or publish completions until the shelf has been rechecked.
+        record Observation(String id, Completion completion, FailureReviews.Held held, FailureReviews.Pending pending,
+                           boolean proved, Evidence.Replay recheck, boolean unreadable) {}
+        var batch = notebook.<Optional<Observation>>readShelf((entry, kind, progress, origin) -> {
+            String id = entry.paper().id();
+            if (progress.isEmpty() || origin.isEmpty()) return Optional.empty();
+            String card = origin.get().id();
+            if (!id.equals(links.get(card))) return Optional.empty();
+            var run = progress.get();
+            int edition = entry.paper().versions().size();
+            var proof = Evidence.provedRevision(run);
+            var recheck = evidence.rechecks().get(id);
+            boolean firstFinish = !completed.contains(id) && finished(run);
+            boolean failed = run.status() == ResearchRun.Status.FAILED && !completed.contains(id);
+            boolean checkIdeas = !completed.contains(id) && edition > 0 && FailureReviews.canReview(run);
+            boolean verify = edition > 0 && (proof.isPresent() || recheck != null);
+            if (!firstFinish && !failed && !checkIdeas && !verify) return Optional.empty();
+            // A damaged manuscript invalidates its proof, independently of the first completion.
+            boolean proved = false;
+            Evidence.Replay current = null;
+            boolean unavailable = false;
+            if (verify) {
+                try {
+                    String revision = LessonBook.revision(entry);
+                    proved = proof.filter(revision::equals).isPresent();
+                    if (recheck != null && revision.equals(recheck.revision())) current = recheck;
+                } catch (IOException unreadablePaper) {
+                    unavailable = true;
                 }
-                if (failed) {
-                    var candidate = FailureReviews.pending(run, origin.id());
-                    if (candidate != null && !reviewed.contains(candidate.targetId())) pending.add(candidate);
-                }
-                if (firstFinish) {
-                    observed.add(new Completion(id, targetId(origin.id(), run), paper.versions().size(),
-                            LocalDate.now().toString(), run.skipped()));
-                }
-                // Both types of receipt must belong to this profile and the exact source still on disk.
-                if ((proof.isPresent() || recheck != null) && !paper.versions().isEmpty()) {
-                    String revision = LessonBook.revision(notebook.store(), id);
-                    if (proof.filter(revision::equals).isPresent()) proofs.add(id);
-                    if (recheck != null && revision.equals(recheck.revision())) currentRechecks.put(id, recheck);
-                }
-            } catch (IOException unreadablePaper) {
-                unreadable.add(id);
             }
+            String target = targetId(card, run);
+            return Optional.of(new Observation(id,
+                    firstFinish ? new Completion(id, target, edition, LocalDate.now().toString(), run.skipped()) : null,
+                    checkIdeas && !reviewed.contains(target) ? new FailureReviews.Held(target, edition) : null,
+                    failed ? FailureReviews.pending(run, card) : null, proved, current, unavailable));
+        });
+        unreadable.addAll(batch.unavailable());
+        for (var item : batch.readable()) {
+            if (item.isEmpty()) continue;
+            var observation = item.get();
+            String id = observation.id();
+            if (observation.held() != null) held.put(id, observation.held());
+            var candidate = observation.pending();
+            if (candidate != null && !reviewed.contains(candidate.targetId())) pending.add(candidate);
+            if (observation.completion() != null) observed.add(observation.completion());
+            if (observation.proved()) proofs.add(id);
+            if (observation.recheck() != null) currentRechecks.put(id, observation.recheck());
+            if (observation.unreadable()) unreadable.add(id);
         }
         try {
             pending.addAll(failureReviews.refutations(notebook, held));

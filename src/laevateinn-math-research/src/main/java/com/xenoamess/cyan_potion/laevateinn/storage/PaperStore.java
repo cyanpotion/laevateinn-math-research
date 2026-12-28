@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyCopy;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -25,6 +26,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -257,6 +259,148 @@ public final class PaperStore {
         return scan(null, Integer.MAX_VALUE, PaperStore::describe);
     }
 
+    /** The paper snapshot may be retained. Manuscript reads are valid only inside the projection. */
+    public static final class WorkflowSource {
+        private final Paper paper;
+        private volatile CheckedSource source;
+
+        private WorkflowSource(CheckedSource source) {
+            this.paper = source.paper;
+            this.source = source;
+        }
+
+        public Paper paper() { return paper; }
+
+        private CheckedSource current() throws IOException {
+            var entry = source;
+            if (entry == null) throw new IOException("本次书架读取已结束，请重新核对");
+            entry.checkDirectory();
+            return entry;
+        }
+
+        /** Verify and decode only the latest registered edition. */
+        public String archived() throws IOException {
+            return readVersion(paper.directory, current().manifest, paper.versions.size(), Integer.MAX_VALUE - 8);
+        }
+
+        /** Read the editable draft under the same reservation checks as an individual read. */
+        public String draft() throws IOException {
+            current();
+            return readDraft(paper);
+        }
+    }
+
+    /** Project a single checkpoint without retaining every paper's workflow. Results are provisional until rechecked. */
+    @FunctionalInterface
+    public interface WorkflowReader<T> {
+        T read(WorkflowSource source, Optional<byte[]> workflow) throws IOException;
+    }
+
+    /** Directory order, counting every unavailable copy even when several share an ID. */
+    public record WorkflowBatch<T>(List<T> readable, List<String> unavailable) {
+        public WorkflowBatch {
+            readable = List.copyOf(readable);
+            unavailable = List.copyOf(unavailable);
+        }
+
+        @Override public String toString() {
+            return "WorkflowBatch[readable=" + readable.size() + ", unavailable=" + unavailable.size() + "]";
+        }
+    }
+
+    private record CheckedSource(Paper paper, Manifest manifest, Object directoryKey) {
+        private void checkDirectory() throws IOException {
+            if (!directoryKey.equals(RecoveryFiles.fileKey(paper.directory))) throw new IOException("论文目录已变化");
+        }
+
+        Optional<byte[]> workflow() throws IOException {
+            checkDirectory();
+            return readEvidence(paper.directory, WORKFLOW, Integer.MAX_VALUE - 8);
+        }
+
+        <T> T project(WorkflowReader<T> reader, Optional<byte[]> workflow) throws IOException {
+            var view = new WorkflowSource(this);
+            try {
+                return reader.read(view, workflow);
+            } finally {
+                view.source = null;
+            }
+        }
+    }
+
+    private List<CheckedSource> workflowSources() throws IOException {
+        return scan(null, Integer.MAX_VALUE, (root, manifest) -> {
+            try {
+                return new CheckedSource(describe(root, manifest), manifest, RecoveryFiles.fileKey(root));
+            } catch (IOException unavailable) {
+                // A recognized but unverified copy must still block another copy with the same ID.
+                return new CheckedSource(null, manifest, null);
+            }
+        }, true);
+    }
+
+    private static HashMap<String, CheckedSource> uniqueSources(List<CheckedSource> entries) {
+        var unique = new HashMap<String, CheckedSource>();
+        for (var entry : entries) {
+            String id = entry.manifest.id;
+            unique.put(id, unique.containsKey(id) ? null : entry);
+        }
+        return unique;
+    }
+
+    /**
+     * Two collection scans per refresh, independent of the number of papers. Use a side-effect-free reader:
+     * a changed directory, manifest, visible checkpoint or newly ambiguous ID invalidates its result.
+     */
+    public <T> WorkflowBatch<T> readWorkflows(WorkflowReader<T> reader) throws IOException {
+        checkInterrupted();
+        var entries = workflowSources();
+        var unique = uniqueSources(entries);
+        record Projection<T>(Optional<String> checkpoint, T value) {}
+        var values = new HashMap<String, Projection<T>>();
+        for (var entry : entries) {
+            checkInterrupted();
+            String id = entry.manifest.id;
+            if (entry.directoryKey == null || unique.get(id) == null) continue;
+            try {
+                var workflow = entry.workflow();
+                values.put(id, new Projection<>(workflow.map(PaperStore::digest), entry.project(reader, workflow)));
+            } catch (InterruptedIOException cancelled) {
+                throw cancelled;
+            } catch (IOException unavailable) {
+                // One unreadable checkpoint does not hide other papers.
+            }
+        }
+        checkInterrupted();
+        var current = uniqueSources(workflowSources());
+        var readable = new ArrayList<T>();
+        var unavailable = new ArrayList<String>();
+        for (var entry : entries) {
+            checkInterrupted();
+            String id = entry.manifest.id;
+            var result = values.get(id);
+            if (result != null && entry.equals(current.get(id))) {
+                try {
+                    if (result.checkpoint().equals(entry.workflow().map(PaperStore::digest))) {
+                        readable.add(result.value());
+                        continue;
+                    }
+                } catch (InterruptedIOException cancelled) {
+                    throw cancelled;
+                } catch (IOException unavailableNow) {
+                    // The workflow or its reservation could have changed during the refresh.
+                }
+            }
+            unavailable.add(id);
+        }
+        checkInterrupted();
+        return new WorkflowBatch<>(readable, unavailable);
+    }
+
+    private static void checkInterrupted() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+    }
+
     /** One local topic comparison pass. Enumerating the entries does not touch manuscripts, PDFs or Git. */
     public List<TopicArchive> topicArchives() throws IOException {
         return scan(null, Integer.MAX_VALUE, TopicArchive::new);
@@ -311,6 +455,10 @@ public final class PaperStore {
     }
 
     private <T> List<T> scan(String id, int limit, ShelfReader<T> reader) throws IOException {
+        return scan(id, limit, reader, false);
+    }
+
+    private <T> List<T> scan(String id, int limit, ShelfReader<T> reader, boolean cancellable) throws IOException {
         if (limit == 0 || Files.notExists(collection)) {
             return List.of();
         }
@@ -318,6 +466,7 @@ public final class PaperStore {
         var papers = new ArrayList<T>();
         try (var entries = Files.list(shelf)) {
             for (Path entry : entries.sorted().toList()) {
+                if (cancellable) checkInterrupted();
                 try {
                     String name = entry.getFileName().toString();
                     if (name.startsWith(".creating-")) {
@@ -445,14 +594,17 @@ public final class PaperStore {
 
     /** Read editable UTF-8 LaTeX, including external edits. An unopened manuscript starts empty. */
     public String readDraft(String id) throws IOException {
-        Paper paper = open(id);
+        return readDraft(open(id));
+    }
+
+    private static String readDraft(Paper paper) throws IOException {
         Path source = inside(paper.directory, TEX);
         String draft = paper.versions.isEmpty() && Files.notExists(source) ? "" : Files.readString(source);
         // A reservation can survive a rollback or a crash before the first rename. Let the
         // editor reopen only the exact prior text. Reads never run Git or clear a marker.
         Path marker = inside(paper.directory, PENDING);
         if (!Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) {
-            Manifest visible = metadata(paper.directory, id);
+            Manifest visible = metadata(paper.directory, paper.id);
             boolean sameText = visible.versions.isEmpty()
                     ? draft.isEmpty() && Files.notExists(source, LinkOption.NOFOLLOW_LINKS)
                     : digest(draft.getBytes(StandardCharsets.UTF_8)).equals(visible.versions.getLast().sourceSha256);
@@ -559,7 +711,11 @@ public final class PaperStore {
     /** Read and strictly decode a verified archived UTF-8 manuscript within the supplied byte budget. */
     public String readVersion(String id, int version, int maxBytes) throws IOException {
         Path root = open(id).directory;
-        Edition edition = registered(metadata(root, id), version);
+        return readVersion(root, metadata(root, id), version, maxBytes);
+    }
+
+    private static String readVersion(Path root, Manifest manifest, int version, int maxBytes) throws IOException {
+        Edition edition = registered(manifest, version);
         return decode(verified(readBounded(edition.source(root), maxBytes), edition.sourceSha256));
     }
 

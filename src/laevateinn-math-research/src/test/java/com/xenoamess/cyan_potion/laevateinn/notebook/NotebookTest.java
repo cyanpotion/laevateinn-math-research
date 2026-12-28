@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -24,6 +25,29 @@ class NotebookTest {
 
     private Notebook open() throws IOException {
         return new Notebook(home, home.resolve("profile"));
+    }
+
+    @Test
+    void shelfProjectsTheSameCommittedRunAndOriginEvenWhenAWorkflowSaveFailed() throws Exception {
+        var desk = open();
+        var card = desk.topics().add("Paths", "How many paths?");
+        var paper = desk.start(card.id(), "stable");
+        var prior = desk.run(paper.id());
+        Path lock = Files.createFile(paper.directory().resolve(".git/refs/heads/master.lock"));
+        assertThrows(IOException.class, () -> desk.saveRun(paper.id(), prior.orElseThrow().stop()));
+        Files.delete(lock);
+
+        var shelf = open().readShelf((entry, kind, run, origin) -> {
+            assertEquals(paper, entry.paper());
+            assertEquals(Notebook.Kind.NOTES, kind);
+            assertEquals(Optional.of(card), origin);
+            return run;
+        });
+        assertEquals(List.of(prior), shelf.readable());
+        assertTrue(shelf.unavailable().isEmpty());
+        Files.writeString(paper.directory().resolve(".local/evidence-prior"), "damaged");
+        assertEquals(List.of(paper.id()), desk.readShelf((entry, kind, run, origin) -> run).unavailable());
+        assertTrue(Files.readString(paper.directory().resolve("research/workflow/state.json")).contains("STOPPED"));
     }
 
     @Test
@@ -155,6 +179,7 @@ class NotebookTest {
         byte[] foreign = snapshot.replace(id, "other").getBytes(UTF_8);
         desk.store().saveEvidence(id, state, foreign);
         assertThrows(IOException.class, () -> desk.run(id));
+        assertEquals(List.of(id), desk.readShelf((entry, kind, progress, origin) -> kind).unavailable());
         assertThrows(IOException.class, () -> desk.saveRun(id, run.pause()));
         assertThrows(IOException.class, () -> desk.start(card.id(), ""));
         assertArrayEquals(foreign, desk.store().readEvidence(id, state).orElseThrow());

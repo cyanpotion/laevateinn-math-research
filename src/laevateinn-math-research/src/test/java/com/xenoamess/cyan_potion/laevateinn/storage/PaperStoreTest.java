@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.storage;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -25,6 +26,87 @@ class PaperStoreTest {
 
     @TempDir
     Path temp;
+
+    private Path shelfCopy(String directory, String id) throws IOException {
+        var root = Files.createDirectory(temp.resolve(directory));
+        Files.writeString(root.resolve("paper.json"), """
+                {"schema":1,"paper_id":"%s","title":"Private title","versions":[]}
+                """.formatted(id));
+        return root;
+    }
+
+    @Test
+    void workflowBatchProjectsEachUniquePaperOnceInDirectoryOrderAndCountsEveryAmbiguousCopy() throws Exception {
+        var expected = new ArrayList<String>();
+        for (int i = 0; i < 100; i++) {
+            String id = "id" + (100 - i);
+            shelfCopy("folder-%03d".formatted(i), id);
+            expected.add(id);
+        }
+        shelfCopy("duplicate-a", "ambiguous");
+        shelfCopy("duplicate-b", "ambiguous");
+        shelfCopy("duplicate-c", "ambiguous");
+        shelfCopy(".creating-not-ready", "id1");
+        var visits = new ArrayList<String>();
+        var batch = new PaperStore(temp).readWorkflows((entry, bytes) -> {
+            assertTrue(bytes.isEmpty());
+            visits.add(entry.paper().id());
+            return entry.paper().id();
+        });
+        assertEquals(expected, visits);
+        assertEquals(expected, batch.readable());
+        assertEquals(List.of("ambiguous", "ambiguous", "ambiguous"), batch.unavailable());
+        assertFalse(batch.toString().contains("id100"));
+    }
+
+    @Test
+    void workflowBatchDropsStaleResultsBeforePublishingAndDoesNotCacheFailures() throws Exception {
+        Path renamed = shelfCopy("a", "a");
+        Path replaced = shelfCopy("b", "b");
+        Path updated = shelfCopy("c", "c");
+        Path state = shelfCopy("d", "d").resolve(WORKFLOW);
+        Files.createDirectories(state.getParent());
+        Files.writeString(state, "old");
+        shelfCopy("e", "e");
+        shelfCopy("f", "f");
+        shelfCopy("g", "g");
+        var store = new PaperStore(temp);
+        var batch = store.readWorkflows((entry, bytes) -> {
+            String id = entry.paper().id();
+            if (id.equals("f")) throw new IOException("unreadable");
+            if (id.equals("g")) {
+                // Simulate a second window changing earlier entries while projection is still in progress.
+                Files.move(renamed, temp.resolve("renamed"));
+                Files.move(replaced, temp.resolve(".creating-old"));
+                shelfCopy("b", "b");
+                Path manifest = updated.resolve("paper.json");
+                Files.writeString(manifest, Files.readString(manifest).replace("Private title", "New title"));
+                Files.writeString(state, "new");
+                shelfCopy("copy", "e");
+            }
+            return id;
+        });
+        assertEquals(List.of("g"), batch.readable());
+        assertEquals(List.of("a", "b", "c", "d", "e", "f"), batch.unavailable());
+        var fresh = store.readWorkflows((entry, bytes) -> entry.paper().id());
+        assertEquals(List.of("b", "c", "d", "f", "g", "a"), fresh.readable());
+        assertEquals(List.of("e", "e"), fresh.unavailable());
+    }
+
+    @Test
+    void interruptedWorkflowBatchNeverPublishesPartialResults() throws Exception {
+        shelfCopy("a", "a");
+        shelfCopy("b", "b");
+        try {
+            assertThrows(InterruptedIOException.class, () -> new PaperStore(temp).readWorkflows((entry, bytes) -> {
+                Thread.currentThread().interrupt();
+                return entry.paper();
+            }));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
 
     @Test
     void archivesReopenIndependentlyByIdAndVersion() throws Exception {
@@ -421,6 +503,9 @@ class PaperStoreTest {
         try {
             assertThrows(IOException.class, () -> store.saveEvidence("p", WORKFLOW, PDF));
             assertThrows(IOException.class, () -> store.readEvidence("p", WORKFLOW));
+            var batch = store.readWorkflows((entry, bytes) -> fail("linked workflow"));
+            assertEquals(List.of("p"), batch.unavailable());
+            assertTrue(batch.readable().isEmpty());
             var item = store.readShelf(1).getFirst();
             assertTrue(item.incomplete());
             assertTrue(item.workflow().isEmpty());

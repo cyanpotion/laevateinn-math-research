@@ -56,6 +56,13 @@ class CareerTest {
             run = LegacySkip.skip(run);
         }
         notebook.saveRun(id, run);
+        Path duplicate = Files.createDirectory(notebook.collection().resolve("duplicate"));
+        Files.copy(notebook.store().open(id).directory().resolve("paper.json"), duplicate.resolve("paper.json"));
+        var ambiguous = career.refresh(notebook, reviews);
+        assertEquals(Set.of(id), ambiguous.unreadable());
+        assertTrue(ambiguous.completions().isEmpty());
+        assertTrue(career.completions().isEmpty());
+        Files.move(duplicate, root.resolve("other copy"));
         var summary = career.refresh(notebook, reviews);
         assertEquals(1.0, summary.affection());
         assertEquals(1, summary.completed());
@@ -137,6 +144,10 @@ class CareerTest {
         var refreshed = career.refresh(notebook, new Evidence(List.of(), Map.of(id, current)));
         assertEquals(Set.of(id), refreshed.localProofs());
         assertEquals(0, refreshed.affection());
+        Files.writeString(notebook.store().open(id).directory().resolve("manuscript/main.tex"), "changed");
+        var dirty = career.refresh(notebook, new Evidence(List.of(), Map.of(id, current)));
+        assertEquals(Set.of(id), dirty.unreadable());
+        assertTrue(dirty.localProofs().isEmpty());
     }
 
     private static Evidence.Replay proofReplay(String revision) {

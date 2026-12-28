@@ -11,6 +11,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -20,6 +21,33 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioCollectionSwitchTest {
     @TempDir Path root;
+
+    @Test void shelfKeepsKindsAlignedAndCountsUnreadableCopiesIndividually() throws Exception {
+        Path collection = Files.createDirectory(root.resolve("shelf"));
+        var book = new Notebook(root.resolve("game"), root.resolve("player"), collection);
+        for (String folder : List.of("a", "b", "c", "d", "e", "f")) {
+            String id = switch (folder) {
+                case "a" -> "reading";
+                case "b", "e" -> "duplicate";
+                case "f" -> "notes";
+                default -> folder;
+            };
+            Path paper = Files.createDirectory(collection.resolve(folder));
+            Files.writeString(paper.resolve("paper.json"), """
+                    {"schema":1,"paper_id":"%s","title":"Title","versions":[]}
+                    """.formatted(id));
+            if (folder.equals("a") || folder.equals("c") || folder.equals("d")) {
+                Path workflow = Files.createDirectories(paper.resolve("research/workflow")).resolve("state.json");
+                Files.writeString(workflow, folder.equals("d") ? "bad" : """
+                        {"id":"reading","imported":true,"origin":null,"run":null}
+                        """);
+            }
+        }
+        var shelf = StudioCollectionSwitch.Shelf.read(book);
+        assertEquals(List.of(book.store().open("reading"), book.store().open("notes")), shelf.papers());
+        assertEquals(List.of(Notebook.Kind.IMPORTED, Notebook.Kind.NOTES), shelf.kinds());
+        assertEquals(4, shelf.unavailable());
+    }
 
     private ResearchSession open() throws IOException {
         var room = new ResearchSession(root.resolve("game"), root.resolve("player"), false);
