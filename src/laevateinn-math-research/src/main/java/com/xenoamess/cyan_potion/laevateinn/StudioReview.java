@@ -293,6 +293,19 @@ final class StudioReview {
     private static String journalAdvice(ResearchRun.Event event, String localGap) {
         if (!event.report().receipts().isEmpty()) return "";
         String reason = JournalDraft.reason(event, localGap);
+        String recovery = journalRecovery(event, reason);
+        if (recovery.isEmpty() && !(event.action() == ResearchRun.Action.RETRY
+                && (event.report().meaning() == StepReport.Meaning.COMPLETE
+                || reason.equals("本轮选刊答复尚未完成，请继续逐刊核查。"))
+                || event.action() == ResearchRun.Action.BLOCK && event.report().meaning() == StepReport.Meaning.BLOCKED
+                && reason.equals("指定的首投路线有冲突，请在「期刊选择」核对政策、费用和名额后再继续。"))) return "";
+        if (reason.equals(localGap) && JournalStage.isFieldWarning(reason)) {
+            return recovery.isEmpty() ? "" : "选刊草案未通过字段检查，未保存。" + recovery;
+        }
+        return JournalDraft.notice(event, localGap) + recovery;
+    }
+
+    private static String journalRecovery(ResearchRun.Event event, String reason) {
         if (event.action() == ResearchRun.Action.BLOCK && event.report().meaning() == StepReport.Meaning.BLOCKED
                 && reason.equals("博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。")) {
             return "选刊受阻，本轮未登记首投。请逐刊查阅现行作者指南和收费页，确认本稿必付费用上限。"

@@ -23,6 +23,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** A local reading copy only. Never use a rejected survey to reserve a slot or issue a receipt. */
 public record JournalDraft(String report) {
     private static final int LIMIT = 1 << 20;
+    private static final String REJECTED = "选刊草案未通过字段或隐私检查，未保存。";
+    private static final String UNAVAILABLE = "选刊草案已通过字段检查，但本机保存或回读失败。";
     private static final String LABEL = "\n本轮另存选刊草案，未采纳。记录摘要 ";
     private static final Pattern MARK = Pattern.compile(Pattern.quote(LABEL) + "[0-9a-f]{64}\\z");
     private static final JsonMapper JSON = JsonMapper.builder()
@@ -42,10 +44,9 @@ public record JournalDraft(String report) {
     }
 
     // Retain only whether the transport listed each proposed source, never unrelated browsing history.
-    private static byte[] copy(Stage.Answer answer) throws IOException {
-        var data = JournalDraftFields.clean(answer.data());
+    private static byte[] copy(JsonNode data, List<String> searchSources) throws IOException {
         var pages = new HashSet<String>();
-        for (String url : answer.searchSources()) ResponsesClient.publicPage(url).ifPresent(pages::add);
+        for (String url : searchSources) ResponsesClient.publicPage(url).ifPresent(pages::add);
         var matches = new StringBuilder();
         for (var row : data.path("routes")) {
             for (String key : JournalStage.SOURCES) {
@@ -65,16 +66,20 @@ public record JournalDraft(String report) {
                 || answer.meaning() == StepReport.Meaning.COLLISION || Thread.currentThread().isInterrupted()) {
             return failure;
         }
-        byte[] bytes;
+        JsonNode data;
         try {
-            bytes = copy(answer);
+            data = JournalDraftFields.clean(answer.data());
         } catch (IOException | IllegalArgumentException invalid) {
-            return failure;
+            // An indexed field warning already identifies the rejection without a second diagnosis.
+            if (JournalStage.isFieldWarning(failure.gaps().getFirst())) return failure;
+            return explain(failure, REJECTED);
         }
-        if (bytes.length > LIMIT) return failure;
+        byte[] bytes;
         var store = context.notebook().store();
         String file = path(dispatch);
         try {
+            bytes = copy(data, answer.searchSources());
+            if (bytes.length > LIMIT) throw new IOException();
             store.saveEvidenceIf(context.id(), file, Optional.empty(), bytes, () -> {
                 context.ensureCurrent();
                 return !Thread.currentThread().isInterrupted();
@@ -85,11 +90,16 @@ public record JournalDraft(String report) {
         } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
             // A failed optional write must not erase the original diagnosis.
             context.ensureCurrent();
-            return failure;
+            return Thread.currentThread().isInterrupted() ? failure : explain(failure, UNAVAILABLE);
         }
         context.ensureCurrent();
         var reason = mark(run.pending(), bytes, failure.gaps().getFirst());
         return new Stage.Evidence(failure.revision(), List.of(), List.of(reason), failure.requiresPlayer());
+    }
+
+    private static Stage.Evidence explain(Stage.Evidence failure, String notice) {
+        return new Stage.Evidence(failure.revision(), failure.receipts(),
+                List.of(failure.gaps().getFirst() + "\n" + notice), failure.requiresPlayer());
     }
 
     /** Only for matching local guidance. Reading any content still requires the Git and digest checks below. */
@@ -99,9 +109,24 @@ public record JournalDraft(String report) {
         if (event.step() != 2 || event.action() != RETRY && event.action() != BLOCK
                 || attempt == null || attempt.step() != 2 || attempt.group() != event.group()
                 || report == null || !report.revision().equals(attempt.revision()) || !report.receipts().isEmpty()
-                || report.localGapCount() != 1 || !report.localGaps().getFirst().equals(gap)) return gap;
+                || report.localGapCount() != 1 || !report.localGaps().getFirst().equals(gap)
+                || event.gaps().size() < report.unresolved().size()
+                || !event.gaps().subList(0, report.unresolved().size()).equals(report.unresolved())) return gap;
         var marker = MARK.matcher(gap);
-        return marker.find() ? gap.substring(0, marker.start()) : gap;
+        if (marker.find()) return gap.substring(0, marker.start());
+        int split = gap.indexOf('\n');
+        if (split <= 0) return gap;
+        return switch (gap.substring(split + 1)) {
+            case REJECTED, UNAVAILABLE -> gap.substring(0, split);
+            default -> gap;
+        };
+    }
+
+    /** Return only fixed local notices. The reason itself must pass the view's own allowlist. */
+    public static String notice(ResearchRun.Event event, String gap) {
+        String reason = reason(event, gap);
+        if (reason.equals(gap) || MARK.matcher(gap).find()) return "";
+        return gap.endsWith(REJECTED) ? REJECTED : UNAVAILABLE;
     }
 
     /** No filesystem work during painting. A derived problem starts its own candidate history. */

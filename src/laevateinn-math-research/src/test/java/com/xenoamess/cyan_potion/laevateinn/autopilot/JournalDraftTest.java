@@ -169,9 +169,54 @@ public class JournalDraftTest {
                 answer(invalid, Meaning.INCOMPLETE, true))) {
             var evidence = stage.apply(context, rejected, null);
             assertTrue(evidence.receipts().isEmpty());
+            assertEquals(rejected.searched(), evidence.gaps().getFirst().contains("草案未通过字段或隐私检查"));
             assertTrue(book.store().readEvidence(id, path(context)).isEmpty());
         }
         assertNoPlan();
+    }
+
+    @Test void aRejectedSurveyPreservesTheBlockWithoutKeepingOrQuotingPrivateFields() throws Exception {
+        var context = reserve();
+        var data = sample();
+        ((ObjectNode) data.at("/routes/0")).put("理由", "API_KEY:PRIVATE_MARKER C:\\Users\\PRIVATE_OWNER");
+        var evidence = stage.apply(context, answer(data, Meaning.BLOCKED, true), null);
+        assertTrue(evidence.requiresPlayer());
+        assertTrue(evidence.receipts().isEmpty());
+        assertTrue(book.store().readEvidence(id, path(context)).isEmpty());
+        var reason = "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。";
+        var notice = "选刊草案未通过字段或隐私检查，未保存。";
+        assertEquals(List.of(reason + "\n" + notice), evidence.gaps());
+        checkMissing(context, evidence, Meaning.BLOCKED, ResearchRun.Action.BLOCK, reason, notice);
+        assertNoPlan();
+    }
+
+    @Test void aFailedLocalSaveNeverAdoptsTheExistingFileOrChangesTheRetry() throws Exception {
+        var context = reserve();
+        byte[] existing = "PRIVATE_EXISTING_DATA".getBytes(UTF_8);
+        book.store().saveEvidence(id, path(context), existing);
+        var evidence = stage.apply(context, answer(sample(), Meaning.INCOMPLETE, true), null);
+        assertFalse(evidence.requiresPlayer());
+        assertTrue(evidence.receipts().isEmpty());
+        assertArrayEquals(existing, book.store().readCommittedEvidence(id, path(context), 1 << 20).orElseThrow());
+        var reason = "本轮选刊答复尚未完成，请继续逐刊核查。";
+        var notice = "选刊草案已通过字段检查，但本机保存或回读失败。";
+        assertEquals(List.of(reason + "\n" + notice), evidence.gaps());
+        checkMissing(context, evidence, Meaning.INCOMPLETE, ResearchRun.Action.RETRY, reason, notice);
+        assertNoPlan();
+    }
+
+    private void checkMissing(Stage.Context context, Stage.Evidence evidence, Meaning meaning,
+                              ResearchRun.Action action, String reason, String notice) throws IOException {
+        var pending = context.run();
+        var report = new StepReport(revision, "仍需核查", meaning, "仍需核查", evidence.gaps(), evidence.receipts(), 1);
+        var saved = book.saveRun(id, pending.finish(pending.pending().id(), report));
+        assertEquals(ResearchRun.Status.LIMIT, saved.status());
+        var event = saved.history().getLast();
+        assertEquals(action, event.action());
+        assertEquals(-1, JournalDraft.latestIndex(saved));
+        assertTrue(JournalDraft.read(book, saved, pending.history().size()).isEmpty());
+        assertEquals(reason, JournalDraft.reason(event, evidence.gaps().getFirst()));
+        assertEquals(notice, JournalDraft.notice(event, evidence.gaps().getFirst()));
     }
 
     @Test void anUncommittedEditInvalidatesEvenAnOtherwiseReadableDraft() throws Exception {

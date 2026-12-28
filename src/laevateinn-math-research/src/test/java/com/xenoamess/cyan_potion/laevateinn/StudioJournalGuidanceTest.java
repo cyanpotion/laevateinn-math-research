@@ -46,7 +46,7 @@ class StudioJournalGuidanceTest {
             var run = finish(2, limit, StepReport.Meaning.BLOCKED, reason, 1);
             String form = StudioReview.template(run);
             for (String view : List.of(form, StudioTimeline.report(run))) {
-                for (String label : List.of("未登记首投", "作者指南", "必付费用", "AI 政策", "分区",
+                for (String label : List.of("草案未通过字段或隐私检查，未保存", "未登记首投", "作者指南", "必付费用", "AI 政策", "分区",
                         "其他期刊", "不得编造", "未核实")) assertTrue(view.contains(label), view);
                 assertFalse(view.contains("private"));
                 assertFalse(view.contains("synthetic.invalid"));
@@ -85,17 +85,41 @@ class StudioJournalGuidanceTest {
         var report = new StepReport(revision, PRIVATE, answer.meaning(), PRIVATE, evidence.gaps(), evidence.receipts(), 1);
         var saved = book.saveRun(id, pending.finish(pending.pending().id(), report));
         assertEquals(pending.history().size(), JournalDraft.latestIndex(saved));
-        var expected = StudioReview.guidance(finish(2, 1, answer.meaning(), reportedBlock(), 1));
+        String original = "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。";
+        var expected = StudioReview.guidance(finish(2, 1, answer.meaning(), original, 1));
         assertFalse(expected.isEmpty());
         assertEquals(expected, StudioReview.guidance(saved));
+        assertTrue(StudioReview.guidance(finish(2, 1, answer.meaning(), reportedBlock(), 1)).getFirst()
+                .endsWith(expected.getFirst()));
         for (String view : List.of(StudioReview.template(saved), StudioTimeline.report(saved))) {
             assertTrue(view.contains(expected.getFirst()));
-            for (String hidden : List.of("记录摘要", "Example 1", "synthetic.invalid", "private"))
+            for (String hidden : List.of("记录摘要", "Example 1", "synthetic.invalid", "private", "未保存", "回读失败"))
                 assertFalse(view.contains(hidden), view);
         }
         String marked = evidence.gaps().getFirst();
         assertTrue(StudioReview.guidance(finish(2, 1, answer.meaning(), marked, 0)).isEmpty());
         assertTrue(StudioReview.guidance(finish(2, 1, answer.meaning(), marked + PRIVATE, 1)).isEmpty());
+    }
+
+    @Test void aLocalWriteFailureIsVisibleOnlyForTheMatchingAttemptWithoutExposingItsDetails() {
+        String reason = "本轮选刊答复尚未完成，请继续逐刊核查。";
+        String notice = "选刊草案已通过字段检查，但本机保存或回读失败。";
+        String gap = reason + "\n" + notice;
+        var run = finish(2, 1, StepReport.Meaning.INCOMPLETE, gap, 1);
+        assertEquals(List.of(notice), StudioReview.guidance(run));
+        for (String view : List.of(StudioReview.template(run), StudioTimeline.report(run))) {
+            assertTrue(view.contains(notice));
+            assertFalse(view.contains("private"));
+            assertFalse(view.contains("synthetic.invalid"));
+        }
+        for (var invalid : List.of(finish(2, 1, StepReport.Meaning.INCOMPLETE, gap, 0),
+                finish(2, 1, StepReport.Meaning.INCOMPLETE, gap, 2),
+                finish(2, 1, StepReport.Meaning.INCOMPLETE, gap + PRIVATE, 1),
+                finish(2, 1, StepReport.Meaning.INCOMPLETE, PRIVATE + gap, 1),
+                finish(2, 1, StepReport.Meaning.INCOMPLETE, reason, 1),
+                finish(3, 1, StepReport.Meaning.INCOMPLETE, gap, 1))) {
+            assertTrue(StudioReview.guidance(invalid).isEmpty());
+        }
     }
 
     @Test void labelGuidanceAcceptsLegacyAndIndexedLocalChecksInBothViews() {
