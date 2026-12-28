@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,12 +20,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Offscreen desktop events with synthetic logins, a local catalog and a zero-request paper budget. */
+/** Offscreen desktop events with synthetic logins, a local catalog and no live research calls. */
 @Timeout(60)
 final class StudioApprovalJourneyTest {
     private static final String QUESTION = "How many edges does a tree have?";
@@ -174,6 +178,42 @@ final class StudioApprovalJourneyTest {
         switchAccount();
         click("approval_confirm");
         unchanged(null);
+    }
+
+    @Test void approvalExplainsTheFinalReviewAndItsOwnLastBudgetSlot() throws Exception {
+        var local = new ResearchProvider() {
+            @Override public String id() { return "test"; }
+            @Override public String label() { return "Test"; }
+            @Override public Set<Capability> capabilities() { return Set.of(Capability.WEB_SEARCH); }
+            @Override public Session open(Request request) {
+                assertNull(request.tools());
+                return new Session() {
+                    @Override public Result execute(Control control) {
+                        return new Result("checked", request.search() ? List.of("https://example.org/topic") : List.of(), 2, 1);
+                    }
+                    @Override public void close() {}
+                };
+            }
+        };
+        var id = initial.id();
+        room.budget.save(id, room.budget.template(id).replace("本篇累计请求=0", "本篇累计请求=3"));
+        try (var channel = new StudioChannel(room, id, room.profile, 70, 1, new ResearchRoutes(List.of(local)))) {
+            var approval = room.authorizationText(initial, 70, channel);
+            for (String term : List.of("第 4 步", "第 6 步先盲核再对照", "通过本机验收", "独立只读模型复核",
+                    "最多再修正 10 次", "独立请求号", "本机请求预算", "订阅用量", "不另计研究轮次")) {
+                assertTrue(approval.contains(term), term);
+            }
+            var message = new Message("Review.", DRAFT);
+            channel.sendObserved(UUID.randomUUID(), message, true, true, 6);
+            channel.sendObserved(UUID.randomUUID(), message, true, false, 6);
+            assertThrows(IOException.class, () -> channel.sendObserved(UUID.randomUUID(), message, true, true, 6));
+            channel.sendObserved(UUID.randomUUID(), message, false, true, 6);
+            assertThrows(IOException.class, () -> channel.sendObserved(UUID.randomUUID(), message, false, true, 6));
+        }
+        var receipts = BudgetLog.load(room.profile).receipts();
+        assertEquals(List.of("independent", "coordinator", "independent"),
+                receipts.stream().map(r -> r.request().role()).toList());
+        assertEquals(3, receipts.stream().map(r -> r.request().requestId()).distinct().count());
     }
 
     private void prepareAccountChange() throws IOException {

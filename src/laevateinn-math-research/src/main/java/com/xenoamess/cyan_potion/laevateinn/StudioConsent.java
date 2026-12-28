@@ -130,7 +130,8 @@ final class StudioConsent {
         if (selected == null) return;
         String owner = selected.id().toString();
         if (!compatible(read(), batch, owner, status)) return;
-        String title = "仅本次 · 批量自动研究 " + batch.size() + " 篇 · 账号「" + selected.alias() + "」";
+        String title = "仅本次 · 批量自动研究 " + batch.size() + " 篇 · 账号「" + selected.alias() + "」\n"
+                + StudioBudget.RESEARCH_COST;
         dialog.show(title, payload, approved -> {
             long confirmation = preview + 1;
             if (!ticket.compareAndSet(preview, confirmation)) return;

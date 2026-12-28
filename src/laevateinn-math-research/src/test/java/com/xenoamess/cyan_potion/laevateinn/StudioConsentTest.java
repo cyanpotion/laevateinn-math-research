@@ -182,6 +182,20 @@ final class StudioConsentTest {
         assertEquals(A.id().toString(), data.path(next).textValue());
     }
 
+    @Test void batchExplainsExtraRequestsOnceWithoutEditingItsPayload() throws Exception {
+        var consent = new StudioConsent(profile);
+        var ids = java.util.stream.Stream.generate(() -> UUID.randomUUID().toString()).limit(100).toList();
+        consent.requestBatch(() -> List.of(active),
+                (title, text, accepted) -> dialogs.add(new Prompt(title, text, accepted)), message -> fail(message),
+                ids, PAYLOAD, sent::add);
+        var batch = dialogs.getLast();
+        assertTrue(batch.title().contains(StudioBudget.RESEARCH_COST));
+        assertEquals(batch.title().indexOf(StudioBudget.RESEARCH_COST), batch.title().lastIndexOf(StudioBudget.RESEARCH_COST));
+        assertEquals(PAYLOAD, batch.text());
+        batch.confirm();
+        assertEquals(List.of(PAYLOAD), sent);
+    }
+
     @Test void changesDuringEitherDialogBlockTransmissionAndPreservePreviousBinding() throws Exception {
         var consent = new StudioConsent(profile);
         Prompt original = preview(consent, PAPER);

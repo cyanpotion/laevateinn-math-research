@@ -87,6 +87,51 @@ final class StudioReviewBudgetTest {
         assertEquals(1, BudgetLog.load(profile).receipts().size());
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {4, 5, 6})
+    void readOnlyVerdictsAndCorrectionsNeedOnlyTheirOwnSlot(int step) throws Exception {
+        var budget = configured(1, 1);
+        var request = UUID.randomUUID();
+        try (var last = budget.begin(owner, "one", step, true, false, "test-model", request)) {
+            last.finish(Outcome.COMPLETED);
+        }
+        var reopened = new StudioBudget(profile);
+        assertThrows(IOException.class, () ->
+                reopened.begin(owner, "one", step, true, false, "test-model", UUID.randomUUID()));
+        var receipts = BudgetLog.load(profile).receipts();
+        assertEquals(1, receipts.size());
+        assertEquals(request.toString(), receipts.getFirst().request().requestId());
+        assertEquals("independent", receipts.getFirst().request().role());
+    }
+
+    @Test void settingsAndUsageExplainSeparateRequestsAndPreserveEditableFields() throws Exception {
+        var budget = configured(12, 10);
+        for (String paper : new String[]{null, "one"}) {
+            var form = budget.template(paper);
+            for (String text : new String[]{form.replace("# ", ""), budget.report(paper)}) {
+                assertTrue(text.contains(StudioBudget.RESEARCH_COST));
+                assertTrue(text.contains("至少剩 2 次请求"));
+                assertTrue(text.contains("最终复核和格式修正各按 1 次"));
+            }
+            budget.save(paper, form);
+        }
+        assertTrue(budget.summary("one").contains("累计 0/10 次"));
+        assertTrue(budget.summary(null).contains("累计 0/12 次"));
+        assertFalse(budget.summaries().apply(null).contains(StudioBudget.RESEARCH_COST));
+    }
+
+    @Test void approvalOnlyDescribesReviewsWithinTheDelegation() throws Exception {
+        var preview = configured(12, 10).preview("one");
+        for (int step = 1; step <= 7; step++) {
+            var approved = preview.forResearch(step);
+            assertTrue(approved.matches(preview));
+            assertEquals(step <= 4, approved.paperLine().contains("第 4 步"));
+            assertEquals(step <= 6, approved.paperLine().contains("第 6 步先盲核再对照"));
+            assertEquals(step <= 6, approved.paperLine().contains("独立只读模型复核"));
+            assertTrue(approved.paperLine().contains("最多再修正 10 次"));
+        }
+    }
+
     @Test void anOverlappingPaperCanUseTheLastRoomSlotWithoutAFictitiousReservation() throws Exception {
         var budget = configured(2, 2);
         try (var independent = begin(budget, "one", 5, true)) {

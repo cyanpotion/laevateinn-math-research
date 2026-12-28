@@ -82,7 +82,7 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     StudioBudget.Preview previewBudget() throws IOException {
         var current = budget.preview(id);
-        if (budgetPreview == null) budgetPreview = current;
+        if (budgetPreview == null) budgetPreview = current.forResearch(firstStep);
         if (!budgetPreview.matches(current)) throw new IOException("研究预算或占用已变化，请再次核对。");
         return budgetPreview;
     }
@@ -116,7 +116,7 @@ final class StudioChannel implements ResearchPilot.Channel {
             text.append("\n不检索　").append(coordinator).append("　");
             if (firstStep <= 4) text.append("第 4 步形式化、");
             if (firstStep <= 5) text.append("第 5 步协调修稿、");
-            text.append("第 7 步整理经验");
+            text.append("第 7 步整理经验、验收后的独立复核与格式修正");
         }
         if (mode == StudioExecution.Mode.CODEX && firstStep < 7) {
             text.append("\n每轮检索须由 Codex 搜索并打开公开来源网页，缺少访问记录时停下核对。");
@@ -315,7 +315,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         var choice = models.choice(step);
         StudioBudget.Ticket ticket;
         try {
-            ticket = budget.begin(owner.id(), id, step, independent, choice.slug(), request);
+            ticket = budget.begin(owner.id(), id, step, independent, search, choice.slug(), request);
         } catch (IOException unavailable) {
             throw ResearchPilot.Unavailable.budget();
         }

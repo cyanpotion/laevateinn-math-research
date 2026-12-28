@@ -17,6 +17,26 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioApprovalPanelTest {
+    @Test void researchCostsFitTheApprovalAndReportAndStayOffOtherConfirmations() throws IOException {
+        var c = new StudioCanvas();
+        c.g = c.frame.createGraphics();
+        try {
+            assertTrue(c.width(StudioApprovalPanel.RESEARCH_REMINDER, 17) <= 844 - 468);
+            for (String line : StudioBudget.RESEARCH_COST.lines().toList()) {
+                assertTrue(c.width(line, 18) <= 734, line);
+                assertTrue(c.width(line, 19) <= 746, line);
+            }
+        } finally {
+            c.g.dispose();
+        }
+        paint(c, new StudioApprovalPanel("委托自动研究", "账号", StudioBudget.RESEARCH_COST, false));
+        var warning = pixels(c, 655, 58);
+        paint(c, new StudioApprovalPanel("批量委托", "账号", StudioBudget.RESEARCH_COST, false));
+        assertArrayEquals(warning, pixels(c, 655, 58));
+        paint(c, new StudioApprovalPanel("翻译全文", "账号", "原文", false));
+        assertFalse(java.util.Arrays.equals(warning, pixels(c, 655, 58)));
+    }
+
     @Test void pendingApprovalOwnsInputAndCanBeDismissedBeforePublication(@TempDir Path home) throws Exception {
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             room.nativeEditor();

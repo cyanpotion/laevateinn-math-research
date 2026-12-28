@@ -15,6 +15,7 @@ final class StudioApprovalPanel {
             MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), ALERT = new Color(0x963F2A);
     private static final int LEFT = 78, WIDTH = 766, TEXT = 18, ROWS = 14;
     private static final int BATCH = 4_096;
+    static final String RESEARCH_REMINDER = "请核对账号和材料。复核和格式修正另计请求。";
     private static final Pattern BREAK = Pattern.compile("\\R");
 
     private record Layout(List<String> notes, List<String> rows) {}
@@ -159,7 +160,12 @@ final class StudioApprovalPanel {
         if (content == null) c.disabledButton(confirm, rebind ? 644 : 236, 659, 200, 50);
         else c.button("approval_confirm", confirm, rebind ? 644 : 236, 659, 200, 50, true, true);
         int notice = rebind ? 242 : 468;
-        c.text(continueChat ? "取消后保留草稿和历史，不发送消息。" : rebind ? "取消将保留原账号关联。" : "请核对账号和全部材料。", notice, 677, 17, MUTED);
+        String reminder = continueChat ? "取消后保留草稿和历史，不发送消息。" : rebind ? "取消将保留原账号关联。"
+                : switch (heading) {
+                    case "委托自动研究", "批量委托" -> RESEARCH_REMINDER;
+                    default -> "请核对账号和全部材料。";
+                };
+        c.text(reminder, notice, 677, 17, MUTED);
         c.text("授权后可能消耗 ChatGPT 方案用量。", notice, 703, 18, rebind ? ALERT : GOLD);
     }
 }

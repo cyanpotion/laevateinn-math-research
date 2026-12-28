@@ -26,8 +26,18 @@ final class StudioBudget {
     private static final String BUSY = "另一窗口正在使用本档案的研究预算。请在原窗口操作。";
     private static final String INVALID = "请保留预算字段和最后一行，填写非负整数或「不限」。";
     private static final String SHARED = "自动研究与中文伴读共用预算。伴读每段翻译请求计一次，离线重读和手动修订不计次。";
-    private static final String REVIEW_LIMIT = "第 5、6 步需要独立核对时，全室和本篇的累计请求额度都须至少剩 2 次。"
-            + "两次请求分别记账，不预留第二次，其他论文可能先用完余量。";
+    private static final String CORRECTION_COST = """
+            交付格式有误时，原角色每份最多再修正 10 次。
+            每次追加请求都有独立请求号，计入本机请求预算。
+            这些请求可能消耗订阅用量，不另计研究轮次。""";
+    static final String RESEARCH_COST = """
+            第 4 步核验证明，第 6 步先盲核再对照引用。
+            各自通过本机验收后，另发 1 次独立只读模型复核请求。
+            """ + CORRECTION_COST;
+    private static final String REVIEW_LIMIT = """
+            第 5、6 步开始独立审稿或盲核前，全室和本篇均须至少剩 2 次请求。
+            独立核对和协调答复分别记账，其他论文可能先用完余量。
+            最终复核和格式修正各按 1 次检查余量，不预留后续额度。""";
     private static final Set<Path> HELD = new HashSet<>();
     private final Path profile;
     private final Clock clock;
@@ -116,7 +126,13 @@ final class StudioBudget {
         }
     }
 
-    synchronized Ticket begin(UUID registration, String paper, int step, boolean independent,
+    // Callers without an explicit search flag retain the original paired-review guard.
+    Ticket begin(UUID registration, String paper, int step, boolean independent,
+                 String model, UUID request) throws IOException {
+        return begin(registration, paper, step, independent, independent, model, request);
+    }
+
+    synchronized Ticket begin(UUID registration, String paper, int step, boolean independent, boolean search,
                               String model, UUID request) throws IOException {
         acquire();
         try {
@@ -125,9 +141,9 @@ final class StudioBudget {
                     .anyMatch(r -> entry.requestId().equals(r.request().requestId()))) {
                 throw new IOException("同一请求已有预算记录，未重复派发。");
             }
-            // An independent read precedes a separate coordinator call. Check both ceilings
-            // now, but never reserve or charge the coordinator before it actually starts.
-            if (independent && (step == 5 || step == 6)) {
+            // Only the initial, search-enabled review is paired with a coordinator call.
+            // Read-only verdicts and format corrections each need just their own slot.
+            if (independent && search && (step == 5 || step == 6)) {
                 requireReviewCapacity(Scope.ROOM, log.room());
                 requireReviewCapacity(Scope.paper(paper), paperLimit(paper));
             }
@@ -247,8 +263,10 @@ final class StudioBudget {
                 # %s
                 # 填 0 到 999999999 的整数。0 暂停新请求，调高上限或填「不限」可恢复。
                 # 修改额度或重启保留已用量。活跃时间按请求起止计算，并行重叠部分只计一次。
-                # 订阅余额请在账号页面核对。%s
-                """.formatted(SHARED, scope, REVIEW_LIMIT) + fields("全室", log.room())
+                # 订阅余额请在账号页面核对。
+                # %s
+                """.formatted(SHARED, scope, (RESEARCH_COST + "\n" + REVIEW_LIMIT).replace("\n", "\n# "))
+                + fields("全室", log.room())
                 + (paper == null ? "" : fields("本篇", paperLimit(paper)))
                 + stamp(paper);
     }
@@ -337,6 +355,15 @@ final class StudioBudget {
         boolean matches(Preview current) {
             return revision.equals(current.revision) && room.equals(current.room) && paper.equals(current.paper);
         }
+
+        // Single-paper approval and account handoff must only describe steps still in scope.
+        Preview forResearch(int firstStep) {
+            String costs = firstStep <= 4 ? RESEARCH_COST : firstStep == 7 ? CORRECTION_COST : """
+                    第 6 步先盲核再对照引用。通过本机验收后，
+                    另发 1 次独立只读模型复核请求。
+                    """ + CORRECTION_COST;
+            return new Preview(revision, room, paper, roomLine, paperLine + "\n" + costs);
+        }
     }
 
     synchronized Preview preview(String paper) throws IOException {
@@ -373,8 +400,8 @@ final class StudioBudget {
         var out = new StringBuilder("研究预算 · 本机累计记录\n");
         append(out, null);
         if (paper != null) append(out, paper);
-        out.append(SHARED).append('\n').append("""
-                全室和本篇限额同时生效。独立核对单独计次，失败、未受理和结果未知的请求也占额度。
+        out.append(RESEARCH_COST).append('\n').append(SHARED).append('\n').append("""
+                全室和本篇限额同时生效。失败、未受理和结果未知的请求也占额度。
                 活跃时间只合并本机测得的请求区间。中断后只计到最后保存时刻。
                 不含抽题、手动讨论、编译和本地证明。不能从请求次数推算订阅余额。
                 达到上限只暂停新请求。调整预算后可重新预览伴读，或回研究记录处理阻碍并重新委托。
