@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
@@ -212,6 +213,7 @@ class ReviewStageTest {
         assertTrue(prompt.contains("impact 和每项 change 均需具体的单行中文说明"));
         assertFalse(prompt.contains("2048"));
         assertTrue(prompt.contains("resolutions 填 []"));
+        assertTrue(prompt.contains("before") && prompt.contains("删除") && prompt.contains("实际"));
         assertTrue(prompt.contains("不能只改题名"));
         String syntax = ArticleSource.formulaSyntax();
         assertTrue(prompt.contains(syntax));
@@ -224,6 +226,7 @@ class ReviewStageTest {
         assertFalse(blind.contains(syntax));
         assertFalse(blind.contains("replacement"));
         assertFalse(blind.contains("resolutions"));
+        assertFalse(blind.contains("before"));
 
         String formula = "$\\frac{1}{n}$";
         String example = JSON.writeValueAsString(formula);
@@ -486,6 +489,88 @@ class ReviewStageTest {
         var pending = ReviewStageArchive.outstanding(new Notebook(root, root), c.id(), root);
         assertEquals(10_000, pending.size());
         assertEquals(note + "10000", pending.get("1.10000").text());
+    }
+
+    @Test void aDeletedCounterexampleNeedsBothVerifiedEditionsAndARealNeighbour() throws Exception {
+        String falseClaim = "$0=1$";
+        String last = "In particular the tree has at least two vertices.";
+        var c = start(false, 10, SENTENCE + "\n" + falseClaim + "\n" + SECOND + "\n" + last);
+        var advice = review(c, falseClaim).put("noAdvice", false).put("exhausted", false);
+        String issue = "第二行等式错误，请删除并确认端点推导不依赖该等式";
+        advice.withArray("issues").add(issue);
+        var ready = finish(c, submit(c, advice, coordination(SECOND).put("clear", false)));
+        c.notebook().saveDraft(c.id(), 1, TITLE, BODY + "\n" + last);
+        c = reserve(c.notebook(), ready);
+        String context = stage.context(c);
+        assertTrue(context.contains(issue));
+        assertTrue(context.contains("旧 2  " + falseClaim));
+        assertTrue(context.contains("邻 2  " + SECOND));
+        assertFalse(context.contains(last));
+        assertFalse(stage.material(c, true).contains(falseClaim));
+        assertFalse(stage.format(c, true).contains(issue));
+        String body = c.notebook().draft(c.id(), c.edition()).orElseThrow().body();
+        var paper = new ResearchInstructions.Paper(c.id(), c.revision(), TITLE, "Which trees are paths?", context, body);
+        var requests = new ResearchInstructions(RuleLoader.selected(HOME, root)).prepare(ready, paper);
+        assertTrue(requests.coordinator().input().contains(falseClaim));
+        assertEquals(body, requests.independent().orElseThrow().input());
+
+        var main = coordination(SECOND);
+        var row = main.withArray("resolutions").addObject().put("id", "1.1")
+                .put("change", "已删除错误等式，复查两端点由叶子的定义直接得到").put("excerpt", SECOND);
+        for (var bad : List.of(row.deepCopy(), row.deepCopy().put("before", "invented"),
+                row.deepCopy().put("before", SENTENCE), row.deepCopy().put("before", falseClaim).put("excerpt", last))) {
+            main.withArray("resolutions").set(0, bad);
+            var rejected = submit(c, review(c, SECOND), main);
+            assertTrue(rejected.receipts().isEmpty());
+            assertFalse(rejected.requiresPlayer());
+            assertTrue(rejected.gaps().getFirst().contains("data.resolutions"));
+            assertTrue(stage.context(c).contains(issue));
+        }
+        main.withArray("resolutions").set(0, row.put("before", falseClaim));
+        var original = c.notebook().store().open(c.id()).versions().getFirst().source();
+        var bytes = Files.readAllBytes(original);
+        var frozen = c;
+        var blind = review(c, SECOND);
+        try {
+            Files.writeString(original, "tampered");
+            assertThrows(IOException.class, () -> stage.context(frozen));
+            assertThrows(IOException.class, () -> submit(frozen, blind, main));
+        } finally {
+            Files.write(original, bytes);
+        }
+        var accepted = submit(c, review(c, SECOND), main);
+        assertEquals(Set.of(Check.REVIEW, Check.NO_IMPROVEMENTS), checks(accepted));
+        assertFalse(stage.context(c).contains(falseClaim));
+        assertFalse(stage.context(c).contains(issue));
+        var saved = c.notebook().store().readCommittedEvidence(c.id(), accepted.receipts().getFirst().location());
+        String record = JSON.readTree(saved.orElseThrow()).path("issues").asText();
+        assertTrue(record.contains("第 1 版第 2 行「" + falseClaim + "」"));
+        assertTrue(record.contains("第 2 版第 2 行「" + SECOND + "」"));
+    }
+
+    @Test void changedFormulasAreBoundToTheirPassageAndWhitespaceIsNotAWithdrawal() throws Exception {
+        String first = "$0=1$";
+        String second = "$1=1$";
+        var changed = new ReviewChanges(1, first + "\n" + SECOND + "\nend A", 3,
+                second + "\n" + SECOND + "\nend B");
+        assertTrue(changed.material().contains("新 1  " + second));
+        assertNotNull(changed.evidence(first, second));
+        assertNull(changed.evidence(first, "end B"));
+        assertNull(changed.evidence(first, SECOND));
+        var reflowed = new ReviewChanges(1, SENTENCE + "\n" + first, 2,
+                SENTENCE + "\n$0 =\n  1$\n" + SECOND);
+        assertNull(reflowed.evidence(first, SECOND));
+        var moved = new ReviewChanges(1, first + "\n" + SECOND, 2, SECOND + "\n" + first);
+        assertNull(moved.evidence(first, SECOND));
+        var ambiguous = new ReviewChanges(1, SENTENCE + "\n" + first + "\n" + SECOND, 2, BODY);
+        assertNull(ambiguous.evidence(first, "leaves"));
+        assertNotNull(ambiguous.evidence(first, SECOND));
+    }
+
+    @Test void anUnshareableOriginalCannotBeQuotedInReviewMaterial() {
+        var failure = assertThrows(IOException.class,
+                () -> new ReviewChanges(1, SENTENCE + "\nsecret@example.test", 2, SENTENCE));
+        assertFalse(failure.getMessage().contains("secret"));
     }
 
     @Test void reflowingAnOldSentenceCannotCloseItsReviewIssue() throws Exception {

@@ -57,12 +57,31 @@ class ReviewSubmissionTest {
         }
         invalid(blind().put("noAdvice", true), true, "issues");
         invalid(blind().put("exhausted", "false"), true, "exhausted");
-        invalid(blind().put("excerpt", "short"), true, "excerpt");
+        invalid(blind().put("excerpt", " "), true, "excerpt");
         invalid(blind().put("review", "同上"), true, "review");
         invalid(main().put("impact", "首段\n" + SECRET), false, "impact");
         var omitted = main();
         omitted.remove("replacement");
         invalid(omitted, false, "replacement");
+    }
+
+    @Test void shortFormulasStillNeedRealSingleLineCitations() throws IOException {
+        var report = blind().put("excerpt", "$0=1$");
+        ReviewSubmission.validate(report, true);
+        ReviewStage.checkBlindDelivery(new Stage.Answer(report, "test", false), QUOTE + "\n$0=1$", null, null);
+        report.put("excerpt", "short");
+        assertThrows(StageReply.Invalid.class, () -> ReviewStage.checkBlindDelivery(
+                new Stage.Answer(report, "test", false), QUOTE + "\n$0=1$", null, null));
+        var data = main().put("excerpt", "$0=0$");
+        var row = (ObjectNode) data.at("/resolutions/0");
+        row.put("before", "$0=1$").put("excerpt", "$0=0$");
+        ReviewSubmission.validate(data, false);
+        for (String bad : new String[]{null, "  ", "a\n" + SECRET}) {
+            row.put("before", bad);
+            invalid(data, false, "第 1 项.before");
+        }
+        row.put("before", "$0=1$").put("excerpt", " ");
+        invalid(data, false, "第 1 项.excerpt");
     }
 
     @Test void givesAFieldAndIndexWithoutReturningScoreNamesOrValues() throws Exception {

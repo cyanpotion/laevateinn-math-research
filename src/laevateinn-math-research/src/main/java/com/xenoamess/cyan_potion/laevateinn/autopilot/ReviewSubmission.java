@@ -26,7 +26,7 @@ final class ReviewSubmission {
         if (independent) {
             fields(data, "独立审稿 data", extra, "basis", "excerpt", "review", "scores", "issues", "noAdvice", "exhausted");
             line(data.get("basis"), "data.basis");
-            excerpt(data, "data");
+            line(data.get("excerpt"), "data.excerpt");
             judgment(data.get("review"), "data.review");
             boolean none = flag(data, "noAdvice");
             boolean exhausted = flag(data, "exhausted");
@@ -40,7 +40,7 @@ final class ReviewSubmission {
         } else {
             fields(data, "协调审稿 data", extra + (data.has("proofDraft") ? 1 : 0),
                     "excerpt", "impact", "clear", "resolutions", "replacement");
-            excerpt(data, "data");
+            line(data.get("excerpt"), "data.excerpt");
             judgment(data.get("impact"), "data.impact");
             boolean clear = flag(data, "clear");
             resolutions(data.get("resolutions"));
@@ -110,13 +110,14 @@ final class ReviewSubmission {
         int number = 0;
         for (var row : resolutions) {
             String path = "data.resolutions 第 " + ++number + " 项";
-            fields(row, path, 0, "id", "change", "excerpt");
+            fields(row, path, row.has("before") ? 1 : 0, "id", "change", "excerpt");
             String id = line(row.get("id"), path + ".id");
             if (!ISSUE.matcher(id).matches() || !seen.add(id))
                 throw new IOException(path + ".id 请填写旧意见编号字符串，格式如“1.2”，每个编号只用一次。");
             if (judgment(row.get("change"), path + ".change").contains("|"))
                 throw new IOException(path + ".change 只填修改说明，不要加入分隔符 | 。复核原句单独填 excerpt。");
-            excerpt(row, path);
+            line(row.get("excerpt"), path + ".excerpt");
+            if (row.has("before")) line(row.get("before"), path + ".before");
         }
     }
 
@@ -153,11 +154,6 @@ final class ReviewSubmission {
     private static boolean flag(JsonNode data, String field) throws IOException {
         if (!data.get(field).isBoolean()) throw new IOException("data." + field + " 必须为布尔值 true 或 false。");
         return data.get(field).booleanValue();
-    }
-
-    private static void excerpt(JsonNode row, String path) throws IOException {
-        if (line(row.get("excerpt"), path + ".excerpt").length() < 8)
-            throw new IOException(path + ".excerpt 请摘录至少 8 个字符的连续单行英文原句。");
     }
 
     private static String line(JsonNode item, String path) throws IOException {
