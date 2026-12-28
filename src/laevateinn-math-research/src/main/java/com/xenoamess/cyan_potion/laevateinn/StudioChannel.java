@@ -435,7 +435,12 @@ final class StudioChannel implements ResearchPilot.Channel {
                         }
                     }
                     help += lock.isEmpty() ? "本篇尚未锁定 Lean 工具链。\n"
-                            : "先用 lean --version 核对工具链，再用 lean lean/Solution.lean 试编，按实际错误修正后重试。\n";
+                            : """
+                            首次运行先核对工具链。已有解答时可一次 run_shell 执行 lean --version && lean lean/Solution.lean。
+                            需要修改源码并试编时优先用 research_tools.apply_patch_and_check，一份 patch 可同时修改多个文件，
+                            只在应用成功时试编 lean lean/Solution.lean。首行 patched 表示修改已保留，后续是试编结果。
+                            读退出码和诊断后再修改，不要重复应用已生效的补丁。只改清单等无需试编时可单独用 apply_patch。
+                            """;
                 }
                 // Keep the full approved input in request.txt. Only the initial model message is paged.
                 String input = manuscript != null || step == 4
@@ -461,7 +466,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                     throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
                 ResearchPilot.Response response;
                 try {
-                    var tools = work.tools(step >= 4 && step <= 6);
+                    var tools = work.tools(step >= 4 && step <= 6, proofFiles);
                     if (review != null) {
                         if (!revision.equals(review.revision()) || !canReadReview(review, step, request, false))
                             throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);

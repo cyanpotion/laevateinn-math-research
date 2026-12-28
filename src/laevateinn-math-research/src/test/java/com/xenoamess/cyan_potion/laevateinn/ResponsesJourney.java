@@ -126,8 +126,10 @@ public final class ResponsesJourney implements AutoCloseable {
             String header = files.solution().lines().findFirst().orElseThrow();
             String patch = "*** Begin Patch\n*** Update File: " + path + "\n@@\n " + header
                     + "\n-  rfl\n+  " + tactic + "\n*** End Patch";
-            calls.add(new Call("apply_patch", Map.of("patch", patch), result -> assertEquals("patched", result)));
+            calls.add(new Call("apply_patch_and_check", Map.of("patch", patch),
+                    result -> assertEquals("patched\nexit=0", result.strip())));
             calls.add(readBack(path, files.solution()));
+            return calls;
         }
         calls.add(new Call("run_shell", Map.of("command", "lean " + path), result -> {
             if (failFirst) {
@@ -159,15 +161,12 @@ public final class ResponsesJourney implements AutoCloseable {
                 result -> assertEquals(solution, result));
     }
 
-    static void checkTools(JsonNode definitions, String schema, boolean independent, boolean evidence) {
-        checkTools(definitions, schema, independent, evidence, true);
-    }
-
-    private static void checkTools(JsonNode definitions, String schema, boolean independent, boolean evidence,
-                                   boolean typeset) {
+    static void checkTools(JsonNode definitions, String schema, boolean independent, boolean evidence,
+                           boolean typeset, boolean proofTrial) {
         var expected = new ArrayList<String>();
         if (!independent) expected.addAll(List.of("apply_patch", "list_files", "read_file", "read_files",
                 "run_shell", "search_files", "write_file"));
+        if (proofTrial) expected.add("apply_patch_and_check");
         if (evidence) expected.add("read_evidence");
         assertEquals(expected.stream().sorted().toList(),
                 definitions.valueStream().map(tool -> tool.path("name").asText()).sorted().toList());
@@ -226,7 +225,8 @@ public final class ResponsesJourney implements AutoCloseable {
         assertEquals(!independent || evidence, tools.isPresent());
         boolean typeset = evidence && room.notebook.store().readBuildRecord(id,
                 room.notebook.store().open(id).versions().size(), 64 * 1024).isPresent();
-        tools.ifPresent(namespace -> checkTools(namespace.path("tools"), "parameters", independent, evidence, typeset));
+        tools.ifPresent(namespace -> checkTools(namespace.path("tools"), "parameters", independent, evidence,
+                typeset, step == 4 && !independent));
         assertEquals(step <= 3 || step == 5 || step == 6 && !referenceOpinion, search);
         if (step == 5) assertEquals(independent, "required".equals(body.path("tool_choice").asText()));
         posts.add(new Post(request, step, independent));
@@ -295,7 +295,7 @@ public final class ResponsesJourney implements AutoCloseable {
         String searches = StageHistory.read(room.profile, id, 5, owner.toString(), "DIRECT");
         assertTrue(searches.contains("已检索来源\nhttps://synthetic.invalid/peer-review"));
         assertEquals(repair ? List.of(false, false, false, false, false, false,
-                        false, false, false, false, false, false, false, false, true)
+                        false, false, false, false, false, false, false, true)
                         : List.of(false, false, false, false, false, false, true), posts.stream()
                 .filter(post -> post.step() == 4).map(Post::independent).toList());
         // Both readers request the verified solution in each review. The coordinator also reads request.txt.
@@ -304,8 +304,8 @@ public final class ResponsesJourney implements AutoCloseable {
         assertEquals(repair ? List.of(false, false, true, false, false, false, false, true, false, false, true)
                         : List.of(false, false, true, false, false, true), posts.stream()
                 .filter(post -> post.step() == 6).map(Post::independent).toList());
-        // Repairs add four role calls, three coordinator reads and six proof operations.
-        assertEquals(repair ? 46 : 33, posts.size());
+        // Editing and trial compilation now use a single tool return.
+        assertEquals(repair ? 45 : 33, posts.size());
         assertEquals(posts.size(), posts.stream().map(Post::request).distinct().count());
         var records = BudgetLog.load(room.profile).receipts();
         assertEquals(posts.size(), records.size());

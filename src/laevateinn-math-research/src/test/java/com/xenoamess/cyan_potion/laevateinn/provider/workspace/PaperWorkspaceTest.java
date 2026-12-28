@@ -31,6 +31,7 @@ class PaperWorkspaceTest {
     private static final String CHALLENGE = "theorem demo (a : ℕ) : a = a := by sorry\r\n";
     private static final String SOLUTION = "theorem demo (a : ℕ) : a = a := by rfl\n";
     private static final String CLAIMS = "lean/claims.json";
+    private static final String PATCH_AND_CHECK = "apply_patch_and_check";
     @TempDir Path temp;
     private Path root;
     private final AtomicBoolean valid = new AtomicBoolean(true);
@@ -74,9 +75,12 @@ class PaperWorkspaceTest {
         return call("write_file", path(name).put("content", content));
     }
 
+    private static ObjectNode patchArgs(String sections) {
+        return JsonNodeFactory.instance.objectNode().put("patch", "*** Begin Patch\n" + sections + "*** End Patch");
+    }
+
     private String patch(String sections) throws Exception {
-        return call("apply_patch", JsonNodeFactory.instance.objectNode().put("patch",
-                "*** Begin Patch\n" + sections + "*** End Patch"));
+        return call("apply_patch", patchArgs(sections));
     }
 
     private String run(String command) throws IOException, InterruptedException {
@@ -433,6 +437,120 @@ class PaperWorkspaceTest {
             try (var files = Files.list(root)) {
                 assertEquals(2, files.count());
             }
+        }
+    }
+
+    @Test void patchAndCheckRequiresBothGrantsAndOnlyAcceptsAPatch() throws Exception {
+        try (var work = filesOnly()) {
+            var args = patchArgs("*** Add File: lean/Solution.lean\n+" + SOLUTION);
+            for (var other : List.of(work.tools(), work.tools(true), work.tools(true, false), work.tools(false, true))) {
+                assertTrue(other.definitions().stream().noneMatch(d -> d.name().equals(PATCH_AND_CHECK)));
+                assertThrows(IOException.class, () -> other.call("wrong-grant", PATCH_AND_CHECK, args));
+            }
+            grant = work.tools(true, true);
+            var schema = grant.definitions().stream().filter(d -> d.name().equals(PATCH_AND_CHECK))
+                    .findFirst().orElseThrow().inputSchema();
+            assertEquals(grant.definitions().stream().filter(d -> d.name().equals("apply_patch"))
+                    .findFirst().orElseThrow().inputSchema(), schema);
+            assertTrue(schema.path("additionalProperties").isBoolean() && !schema.get("additionalProperties").asBoolean());
+            for (var invalid : List.of(args.deepCopy().put("command", "private-test"), path("lean/Solution.lean"),
+                    args.deepCopy().putNull("patch"), args.deepCopy().put("patch", 12))) {
+                String failure = call(PATCH_AND_CHECK, invalid);
+                assertTrue(failure.contains("未应用") && failure.contains("未试编"));
+                assertFalse(failure.contains("private-test"));
+                assertTrue(Files.notExists(root.resolve("lean")));
+            }
+        }
+    }
+
+    @Test void oneAuthorizedCallPublishesTheWholeBatchBeforeOneFixedTrial() throws Exception {
+        var executions = new AtomicInteger();
+        try (var work = open(command -> {
+            assertEquals("lean lean/Solution.lean", command);
+            assertEquals(1, executions.incrementAndGet());
+            assertEquals(SOLUTION, Files.readString(root.resolve("lean/Solution.lean")));
+            assertEquals(CHALLENGE.replace("\r\n", "\n"), Files.readString(root.resolve("lean/Challenge.lean")));
+            assertEquals("[]\n", Files.readString(root.resolve(CLAIMS)));
+            return "exit=0\n";
+        })) {
+            grant = work.tools(true, true);
+            assertEquals("patched", patch("*** Add File: lean/Solution.lean\n+old\n"));
+            assertEquals(0, executions.get());
+            var args = patchArgs("*** Update File: lean/Solution.lean\n@@\n-old\n+" + SOLUTION
+                    + "*** Add File: lean/Challenge.lean\n+" + CHALLENGE.replace("\r\n", "\n")
+                    + "*** Add File: lean/claims.json\n+[]\n");
+            assertEquals("patched\nexit=0\n", grant.call("combined", PATCH_AND_CHECK, args));
+            assertThrows(IOException.class, () -> grant.call("combined", PATCH_AND_CHECK, args));
+            assertEquals(1, executions.get());
+        }
+    }
+
+    @Test void rejectedPatchNeverCompilesThePreviousSolution() throws Exception {
+        try (var work = filesOnly()) {
+            grant = work.tools(true, true);
+            var original = new Draft(CHALLENGE, SOLUTION);
+            work.restore(original);
+            String append = "*** Update File: lean/Solution.lean\n@@\n+-- edit\n*** End of File\n";
+            for (String invalid : List.of("*** Update File: missing\n@@\n-no\n+yes\n",
+                    "*** Add File: lean/claims.json\n+password=private-test\n")) {
+                String result = call(PATCH_AND_CHECK, patchArgs(append + invalid));
+                assertTrue(result.contains("未应用") || result.contains("未写入"));
+                assertFalse(result.contains("private-test"));
+                assertEquals(original, work.draft());
+            }
+        }
+    }
+
+    @Test void trialFailuresAndPrivateOutputKeepTheAppliedEditAndItsStatus() throws Exception {
+        var executions = new AtomicInteger();
+        String secret = "synthetic@example.test";
+        try (var work = open(command -> switch (executions.incrementAndGet()) {
+            case 1 -> "exit=1\nSolution.lean:2: type mismatch";
+            case 2 -> throw new IOException(secret);
+            case 3 -> "exit=1\n" + secret;
+            case 4 -> "exit=-1 timeout truncated\n";
+            default -> fail("Unexpected retry");
+        })) {
+            grant = work.tools(true, true);
+            work.restore(new Draft(CHALLENGE, SOLUTION));
+            var args = patchArgs("*** Update File: lean/Solution.lean\n@@\n+-- edit\n*** End of File\n");
+            for (String message : List.of("exit=1\nSolution.lean:2: type mismatch", "无法运行", "未回传", "timeout truncated")) {
+                var result = call(PATCH_AND_CHECK, args);
+                assertTrue(result.startsWith("patched\n") && result.contains(message));
+                assertFalse(result.contains(secret));
+                assertEquals(SOLUTION + "-- edit\n".repeat(executions.get()), work.draft().solution());
+            }
+            assertEquals(4, executions.get());
+        }
+    }
+
+    @Test void revocationDuringCombinedPatchRollsBackWithoutATrial() throws Exception {
+        var file = root.resolve("lean/Solution.lean");
+        try (var work = PaperWorkspace.initialize(root, INPUT, "", () -> {
+            if (Files.exists(file)) valid.set(false);
+            return valid.get();
+        }, command -> fail("Revoked"), cleanups::incrementAndGet)) {
+            grant = work.tools(true, true);
+            assertThrows(IOException.class, () -> call(PATCH_AND_CHECK,
+                    patchArgs("*** Add File: lean/Solution.lean\n+" + SOLUTION)));
+            assertFalse(valid.get());
+            assertTrue(Files.notExists(file));
+        }
+    }
+
+    @Test void cancellationAfterCommitStopsBeforeCompilationWithoutReapplying() throws Exception {
+        var file = root.resolve("lean/Solution.lean");
+        var publishedChecks = new AtomicInteger();
+        try (var work = PaperWorkspace.initialize(root, INPUT, "", () -> {
+            // The first check after publication still belongs to the patch transaction.
+            if (Files.exists(file) && publishedChecks.incrementAndGet() == 2) Thread.currentThread().interrupt();
+            return true;
+        }, command -> fail("Cancelled"), cleanups::incrementAndGet)) {
+            grant = work.tools(true, true);
+            var args = patchArgs("*** Add File: lean/Solution.lean\n+" + SOLUTION);
+            assertThrows(InterruptedException.class, () -> grant.call("cancelled", PATCH_AND_CHECK, args));
+            assertThrows(IOException.class, () -> grant.call("cancelled", PATCH_AND_CHECK, args));
+            assertEquals(SOLUTION, work.draft().solution());
         }
     }
 

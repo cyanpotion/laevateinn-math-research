@@ -34,6 +34,7 @@ public final class PaperWorkspace implements AutoCloseable {
     private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
     private static final int OUTPUT = 12 * 1024;
     private static final String WITHHELD = "输出可能包含私人信息，未回传。仅请求必要的匿名片段。";
+    private static final String PATCH_AND_CHECK = "apply_patch_and_check";
     private static final Set<String> READ_FIELDS = Set.of("path", "offset", "length");
     private static final Pattern DEVICE = Pattern.compile(
             "(?iu)(?:con|prn|aux|nul|conin\\$|conout\\$|(?:com|lpt)[0-9¹²³]) *(?:\\..*)?");
@@ -159,13 +160,18 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     public ResearchTools tools(boolean proofInventory) {
+        return tools(proofInventory, false);
+    }
+
+    /** Only the source-based proof coordinator opts into the combined edit and trial. */
+    public ResearchTools tools(boolean proofInventory, boolean proofTrial) {
         var read = define("read_file", "Read up to 12288 Unicode code points from a UTF-8 file. Use the next offset "
                 + "to continue. Offset is zero-based. Pass null for defaults. Read request.txt for this turn's material.",
                 "path", "offset", "length");
         var batch = JsonNodeFactory.instance.objectNode().put("type", "object").put("additionalProperties", false);
         batch.putArray("required").add("reads");
         batch.putObject("properties").putObject("reads").put("type", "array").set("items", read.inputSchema());
-        return new ResearchTools(List.of(
+        var definitions = new ArrayList<>(List.of(
                 read,
                 new ResearchTools.Definition("read_files", "Read multiple files or ranges in one call. Supply a "
                         + "nonempty array of read_file arguments. Returns a JSON array of strings in request order. "
@@ -183,7 +189,14 @@ public final class PaperWorkspace implements AutoCloseable {
                         "path", "content"),
                 define("run_shell", "Run a command in the isolated research copy using "
                         + (WINDOWS ? "Windows cmd.exe" : "/bin/sh") + ". No network. Check exit status and diagnostics.",
-                        "command")), this::invoke, proofInventory);
+                        "command")));
+        if (proofInventory && proofTrial) {
+            definitions.add(define(PATCH_AND_CHECK, "Apply one multi-file patch using apply_patch syntax. "
+                    + "Only after the whole patch succeeds, run lean lean/Solution.lean once in the isolated copy. "
+                    + "A first line of 'patched' means the edit was applied even if the trial failed. "
+                    + "Inspect the diagnostics before editing again. This trial cannot verify a submission.", "patch"));
+        }
+        return new ResearchTools(definitions, this::invoke, proofInventory);
     }
 
     private void check() throws IOException {
@@ -205,26 +218,37 @@ public final class PaperWorkspace implements AutoCloseable {
     // Do not race a sandbox child, even if the provider issues parallel calls.
     private synchronized String invoke(String name, JsonNode args) throws IOException, InterruptedException {
         check();
+        boolean trial = name.equals(PATCH_AND_CHECK);
+        boolean patched = false;
         String result;
         try {
+            if (trial && args.size() != 1) throw new IOException();
             result = switch (name) {
                 case "read_file" -> page(args).render();
                 case "read_files" -> readFiles(args);
                 case "list_files" -> ResearchFiles.list(root, integer(args, "offset", 0));
                 case "search_files" -> ResearchFiles.search(root, field(args, "literal"), integer(args, "offset", 0));
-                case "apply_patch" -> patch(field(args, "patch"));
+                case "apply_patch", PATCH_AND_CHECK -> patch(field(args, "patch"));
                 case "write_file" -> writeProposal(field(args, "path"), field(args, "content"), "saved");
                 case "run_shell" -> command(field(args, "command"));
                 default -> throw new IOException();
             };
+            if (trial && result.equals("patched")) {
+                // Publication is complete. A failed trial must not prompt a second application.
+                patched = true;
+                check();
+                if (Thread.interrupted()) throw new InterruptedException();
+                result = command("lean lean/Solution.lean");
+            }
         } catch (IOException | InvalidPathException denied) {
-            result = name.equals("run_shell") ? "隔离命令无法运行。检查隔离环境和参数，不算编译成功。"
+            result = patched || name.equals("run_shell") ? "隔离命令无法运行。检查隔离环境和参数，不算编译成功。"
+                    : trial ? "未应用补丁，未试编。请只提供 patch 参数，检查各文件的路径、补丁格式与唯一上下文。"
                     : name.equals("apply_patch") ? "未应用补丁。请检查各文件的路径、补丁格式与唯一上下文。"
                     : "无法访问该路径。请使用当前副本内的普通文件和相对路径。";
         }
         String response = shareable(result) ? result : WITHHELD;
         check();
-        return response;
+        return patched ? "patched\n" + response : response;
     }
 
     private static boolean shareable(String result) {
@@ -248,6 +272,7 @@ public final class PaperWorkspace implements AutoCloseable {
             }
         }
         check();
+        if (Thread.interrupted()) throw new InterruptedException();
         String result = shell.run(command);
         return missingLean ? "本机无法准备锁定的 Lean 工具链。\n" + result : result;
     }
