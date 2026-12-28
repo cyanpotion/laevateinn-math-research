@@ -2812,6 +2812,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     @FunctionalInterface interface Job { Runnable execute() throws IOException, InterruptedException; }
 
+    int stagedProofCount(Notebook source, String id, int version) throws IOException {
+        return ProofCorrection.open(source, id, version, home, profile).size();
+    }
+
     // Keep the originating form's page until the save can either finish or return the player's text.
     void saveCorrection(Job job) {
         async("正在保存本机暂存证明…", job);

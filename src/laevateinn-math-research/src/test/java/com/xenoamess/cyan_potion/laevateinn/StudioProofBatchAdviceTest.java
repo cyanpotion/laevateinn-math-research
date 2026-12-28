@@ -1,12 +1,25 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioProofBatchAdviceTest {
@@ -109,5 +122,74 @@ final class StudioProofBatchAdviceTest {
         var receipt = new StepReport.Receipt(StepReport.Check.INVENTORY, "v1", "source", "location");
         var report = new StepReport("v1", "", StepReport.Meaning.INCOMPLETE, "", List.of(progress), List.of(receipt), 1);
         assertTrue(StudioReview.guidance(run.finish(run.pending().id(), report)).isEmpty());
+    }
+
+    private static ResearchRun emptyAfterOneSave(Path home, Path profile) throws Exception {
+        var rules = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(rules.resolve("proof.md"), "Synthetic proof inventory.");
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":[],"steps":{"4":["proof.md"]}}
+                """);
+        var book = new Notebook(home, profile);
+        String id = book.start(book.topics().add("Identities", "Equalities.").id(), "stable", 3).id();
+        book.saveDraft(id, "Identities", "Claim A.\nClaim B.");
+        ClaimDesk.propose(book, id, 1, profile, List.of(
+                new ClaimDesk.Row("C1", List.of(1), "Claim A.", "无", "正文第 1 行", "Private.first"),
+                new ClaimDesk.Row("C2", List.of(2), "Claim B.", "无", "正文第 2 行", "Private.second")));
+        String revision = Stage.revisionOf(book, id);
+        String policy = book.rules().snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+        var first = ResearchRun.start(id, 4, 3).dispatch(revision, policy);
+        var run = first.finish(first.pending().id(), StepReport.unverified(revision, "Private"));
+        var stage = new ProofStage();
+        for (int start : List.of(1, 2)) {
+            run = book.saveRun(id, run.dispatch(revision, policy));
+            var context = new Stage.Context(book, home, profile, run, 1, 70, revision);
+            var key = Pattern.compile("清单码 ([0-9a-f]{16})，start=" + start).matcher(stage.context(context));
+            assertTrue(key.find());
+            var data = JSON.createObjectNode();
+            data.putArray("claims");
+            var items = data.putObject("proofBatch").put("key", key.group(1)).put("start", start).putArray("items");
+            if (start == 1) items.addObject().put("statement", "(n : Nat) : n = n").put("proof", "rfl");
+            var now = Instant.now();
+            var result = stage.apply(context, new Stage.Answer(data, "batch", false, now, now, false,
+                    StepReport.Meaning.INCOMPLETE), null);
+            run = book.saveRun(id, run.finish(run.pending().id(), new StepReport(revision, "Private",
+                    StepReport.Meaning.INCOMPLETE, "Private", List.of(PROGRESS.formatted(7, 71, 8),
+                    result.gaps().getFirst()), List.of(), 1)));
+        }
+        return run;
+    }
+
+    private static String openReview(ResearchSession s) throws Exception {
+        var forms = new ArrayList<String>();
+        StudioDecisions.handle(s, s.profile, "manual_review", (title, text, confirm) -> {
+            assertEquals(StudioReview.template(s.run), text);
+            assertTrue(text.contains("本轮未交出完整的单项证明，续写起点未变。"));
+            assertFalse((title + text).contains("Private") || (title + text).contains("暂存 7 项"));
+            forms.add(title);
+        });
+        while (!s.progress.isEmpty()) {
+            s.tick();
+            if (!s.progress.isEmpty()) Thread.sleep(5);
+        }
+        assertEquals(1, forms.size());
+        return forms.getFirst();
+    }
+
+    @Test @Timeout(60)
+    void emptyBatchShowsOnlyTheRecheckedPositionInTheReviewHeader(@TempDir Path home) throws Exception {
+        Path profile = home.resolve("profile");
+        var run = emptyAfterOneSave(home, profile);
+        try (var s = new ResearchSession(home, profile, false)) {
+            for (var action : List.of("library", "book_0", "research_record"))
+                assertTrue(s.execute("press", JSON.createObjectNode().put("id", action)).path("ok").asBoolean());
+            assertTrue(openReview(s).contains("本机已暂存 1 项声明，尚未验证。下轮从第 2 项继续。"));
+            try (var files = Files.list(profile.resolve("proof-batches"))) {
+                Files.writeString(files.filter(p -> p.toString().endsWith(".json")).findFirst().orElseThrow(), "Private");
+            }
+            String damaged = openReview(s);
+            assertFalse(damaged.contains("已暂存") || damaged.contains("下轮从第"));
+            assertEquals(run, s.notebook.run(run.id()).orElseThrow());
+        }
     }
 }

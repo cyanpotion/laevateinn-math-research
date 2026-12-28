@@ -1,7 +1,10 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
@@ -87,10 +90,13 @@ final class StudioDecisions {
     // Keep a copy of the selected edition and checkpoint while the asynchronous editor is open.
     private record Task(ResearchSession s, ResearchSession.Screen screen, Notebook notebook,
                         Paper paper, int edition, ResearchRun run, Notebook.Kind kind) {
+        private boolean selected() {
+            return s.screen == screen && s.notebook == notebook && s.paper == paper && s.edition == edition
+                    && s.run == run && s.kind == kind && edition == paper.versions().size();
+        }
+
         boolean current() throws IOException {
-            if (s.screen == screen && s.notebook == notebook && s.paper == paper && s.edition == edition
-                    && s.run == run && s.kind == kind && edition == paper.versions().size()
-                    && notebook.store().open(paper.id()).equals(paper)
+            if (selected() && notebook.store().open(paper.id()).equals(paper)
                     && Objects.equals(notebook.run(paper.id()).orElse(null), run)) return true;
             s.message = "稿件或进度已变化，请重新打开最新版本。";
             return false;
@@ -141,7 +147,35 @@ final class StudioDecisions {
                 }
             }
             String template = StudioReview.template(run);
-            requestDecision(dialog, template, template, "处理研究  ·  只填写首行，确认后记录决定");
+            String title = "处理研究  ·  只填写首行，确认后记录决定";
+            if (run.step() == 4 && !s.automating() && s.progress.isEmpty()
+                    && ProofStage.needsCurrentProofPosition(StudioReview.guidance(run))) {
+                s.async("正在核对本机暂存证明…", () -> {
+                    String position = proofPosition();
+                    return () -> {
+                        if (selected()) requestDecision(dialog, template, template, title + position);
+                    };
+                });
+            } else requestDecision(dialog, template, template, title);
+        }
+
+        // A previous report can belong to another library. Only quote a freshly checked local prefix.
+        private String proofPosition() {
+            var event = run.history().reversed().stream().filter(e -> e.report() != null).findFirst().orElse(null);
+            if (event == null || event.attempt() == null || event.attempt().step() != 4
+                    || event.attempt().group() != run.group()
+                    || event.attempt().instructionCount() != run.instructions().size()) return "";
+            try {
+                String revision = Stage.revisionOf(notebook, paper.id());
+                String policy = notebook.rules().snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+                if (!revision.equals(event.report().revision()) || !revision.equals(event.attempt().revision())
+                        || !policy.equals(event.attempt().rulesVersion())) return "";
+                int saved = s.stagedProofCount(notebook, paper.id(), edition);
+                if (saved < 1 || saved >= 1000 || !run.equals(notebook.run(paper.id()).orElse(null))) return "";
+                return "\n本机已暂存 " + saved + " 项声明，尚未验证。下轮从第 " + (saved + 1) + " 项继续。";
+            } catch (IOException | IllegalArgumentException unavailable) {
+                return "";
+            }
         }
 
         private void requestDecision(Dialog dialog, String template, String initial, String title) {

@@ -240,6 +240,10 @@ public final class ProofStage implements Stage {
         return true;
     }
 
+    public static boolean needsCurrentProofPosition(List<String> hints) {
+        return hints.size() == 1 && NO_PROGRESS.equals(hints.getFirst());
+    }
+
     /** Display only bounded progress and recognized local diagnostics from the current attempt. */
     public static String batchHint(String gap) {
         if (gap == null) return "";
