@@ -268,7 +268,7 @@ async function exercise(client, state, tag) {
   expect(emptyRoom);
   passed(runtime + ' desktop-only exit leaves the room open');
   const chat = { ...emptyRoom, screen: 'CHAT', chatTurns: 0, chatContext: 0, chatHistory: false,
-    chatAutoSearch: true, chatSearching: false };
+    chatAutoSearch: true, chatSearching: false, chatTemporary: false };
   const initialChat = { ...chat, chatSessions: 0 };
   assert.equal(control('chat').nativeOnly, false);
   await press('chat', initialChat);
@@ -277,7 +277,7 @@ async function exercise(client, state, tag) {
   await key('DOWN', initialChat);
   await key('UP', initialChat);
   await rejectDesktopActions('chat_login');
-  await rejectDesktopPressAndClick('chat_search');
+  await rejectDesktopPressAndClick('chat_search', 'chat_temporary');
   for (const key of ['ENTER', 'CTRL+V']) {
     await assert.rejects(client.command('ui_key', { key }), /Research room action unavailable/);
   }
@@ -290,7 +290,7 @@ async function exercise(client, state, tag) {
   await press('chat_new', initialChat);
   await press('chat_history', { ...initialChat, chatHistory: true });
   assert.deepEqual(Object.keys(state).filter(name => name.startsWith('chat')).sort(),
-    ['chatAutoSearch', 'chatContext', 'chatHistory', 'chatSearching', 'chatSessions', 'chatTurns']);
+    ['chatAutoSearch', 'chatContext', 'chatHistory', 'chatSearching', 'chatSessions', 'chatTemporary', 'chatTurns']);
   await capture('01-chat-history');
   assert.equal(visible('chat_delete'), false);
   await assert.rejects(client.command('press', { id: 'chat_delete' }), /Research room action unavailable/);
@@ -298,7 +298,7 @@ async function exercise(client, state, tag) {
   await key('ESCAPE', emptyRoom);
   await press('chat', initialChat);
   await press('chat_close', emptyRoom);
-  passed(runtime + ' offline chat, empty sessions excluded from history, history navigation and desktop-only login');
+  passed(runtime + ' offline chat, no empty history entries, desktop-only login and local storage preference');
 
   const season = state.season;
   const seasons = ['SPRING', 'SUMMER', 'AUTUMN', 'WINTER'];
