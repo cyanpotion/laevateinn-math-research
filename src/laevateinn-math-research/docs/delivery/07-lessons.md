@@ -9,7 +9,7 @@
 | 字段 | 该填什么 |
 | --- | --- |
 | `binding` | 原样复制本轮提示中的「经验绑定码」。换稿、换论文或另起一轮时都要重新核对。 |
-| `anchor` | 从本版英文正文同一行摘录一个连续片段。默认要求全文唯一。若多行出现同一句，可写 `【正文第4行】原句`，只在指定行中核对唯一性。保留大小写、空格和标点。避开标题、署名和私人内容。 |
+| `anchor` | 从本版英文正文同一行摘录一个连续片段。默认要求全文唯一。若多行出现同一句，可写 `【正文第4行】原句`，只在指定行中核对唯一性。保留大小写、空格和标点。避开标题、署名和私人内容。也可原样使用本轮列出的修订前摘句，保留版号和行号。 |
 | `judgment` | 用中文写当时作出的具体判断。 |
 | `discovery` | 用中文写后来发现了什么，原判断如何得到修正。 |
 | `scope` | 用中文说明这条经验适用的情形和边界。 |
@@ -36,10 +36,16 @@
 
 游戏把定位结果记作「第 1 版正文第 2 行」。英文片段、绑定码和原始请求编号不会写进这三份共享记录。可对照[本机回读与重开测试](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/LessonsStageTest.java)。
 
+## 怎样从修订中吸取经验
+
+例如旧稿笼统写了每棵树都有边，终稿已补充顶点数的前提。若本轮给出了 `【第1版正文第3行】Every tree has an edge.`，协调者可把这一整段原样填进 `anchor`。游戏会把修订前后两处位置记入共享经验。
+
+[修订摘句](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/LessonRevision.java)只来自本篇当前题目第 3 步已经归档的对照记录。游戏核对当时的请求、规则和 Git 中相邻两版的正文，要求原句在修订后和当前稿均已消失。模型同时收到这对可定位的摘句，旧稿全文留在本机。删除一句话只能证明稿件改过，经验还应说明判断依据。错版、错行和隐私字段见[修订回归](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/LessonRevisionTest.java)。
+
 ## 本机怎样验收
 
 1. 游戏核对当前待处理的第 7 步请求、最新指令、稿件版本和第 6 步引用依据。可编辑稿须与最新存档一致。只有协调者报告 `COMPLETE` 才会尝试保存经验。
-2. 游戏比对本轮绑定码，在指定行或未标行号时的整篇正文中按原样查找片段，且只允许命中一次，再核对四项中文经验。[经验库](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/lesson/LessonBook.java)在游戏安装目录的 `paper_lessons_learned/` 下写入并回读下表三份文件。
+2. 游戏比对本轮绑定码，在指定行或未标行号时的整篇正文中按原样查找片段，且只允许命中一次，历史摘句按本轮的修订对照另外核实。再核对四项中文经验。[经验库](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/lesson/LessonBook.java)在游戏安装目录的 `paper_lessons_learned/` 下写入并回读下表三份文件。
 3. [最终报告](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java)须明确完成且没有未决事项，三类本机回执须各有一份并指向同一版。[保存研究进度时](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java)还会复核稿件和引用依据。仅看到经验文件，不能断定已经上架。
 
 | 文件 | 本机回执 | 回读内容 |

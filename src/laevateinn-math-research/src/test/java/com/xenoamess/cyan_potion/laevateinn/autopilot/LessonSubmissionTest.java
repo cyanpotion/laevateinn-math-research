@@ -73,7 +73,10 @@ class LessonSubmissionTest {
         assertEquals(" PRIVATE quote. ", anchor.quote());
         assertFalse(anchor.toString().contains("PRIVATE"));
         assertEquals(before, located);
+        assertEquals(new LessonSubmission.Anchor(3, 12, "One vertex."),
+                LessonSubmission.checkedAnchor(proposal().put("anchor", "【第3版正文第12行】One vertex.")));
         for (String text : List.of("【正文第0行】PRIVATE", "【正文第-1行】PRIVATE", "【正文第N行】PRIVATE",
+                "【第0版正文第1行】PRIVATE", "【第2版正文第0行】PRIVATE", "【第2版正文第1行】",
                 "【正文第2147483648行】PRIVATE", "【正文第2行】", "【正文第2行】仅有中文", "【正文第2行】A\nB")) {
             assertTrue(rejected(proposal().put("anchor", text)).contains("data.anchor"));
         }

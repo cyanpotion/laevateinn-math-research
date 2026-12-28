@@ -14,12 +14,13 @@ final class LessonSubmission {
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private static final Pattern ENGLISH = Pattern.compile("[a-zA-Z]");
     private static final Pattern CHINESE = Pattern.compile("\\p{IsHan}");
-    private static final Pattern LINE = Pattern.compile("【正文第([1-9][0-9]*+)行】");
+    private static final Pattern LINE = Pattern.compile("【(?:第([1-9][0-9]*+)版)?正文第([1-9][0-9]*+)行】");
 
     private LessonSubmission() {}
 
     /** A zero line asks the stage to find a single match across the whole body. */
-    record Anchor(int line, String quote) {
+    record Anchor(int edition, int line, String quote) {
+        Anchor(int line, String quote) { this(0, line, quote); }
         @Override public String toString() { return "Anchor[local]"; }
     }
 
@@ -38,28 +39,33 @@ final class LessonSubmission {
             }
         }
         check(data, "binding", "原样填写本轮经验绑定码", null, errors);
-        check(data, "anchor", "摘录当前英文正文同一行的连续原文，重复时在前面标明【正文第N行】", ENGLISH, errors);
+        check(data, "anchor", "摘录当前英文正文同一行的连续原文，重复时标明【正文第N行】，或照录本轮列出的修订前摘句和定位", ENGLISH, errors);
         check(data, "judgment", "用中文说明当时的判断", CHINESE, errors);
         check(data, "discovery", "用中文说明实际发现或修正", CHINESE, errors);
         check(data, "scope", "用中文说明适用边界", CHINESE, errors);
         check(data, "nextCheck", "用中文说明下一篇的具体检查办法", CHINESE, errors);
         if (!errors.isEmpty()) throw new IOException(String.join("", errors));
         String text = data.get("anchor").textValue();
-        if (!text.startsWith("【正文第")) return new Anchor(0, text);
+        if (!text.startsWith("【正文第") && !text.startsWith("【第")) return new Anchor(0, text);
         var prefix = LINE.matcher(text);
         if (prefix.lookingAt()) {
             try {
-                return new Anchor(Integer.parseInt(prefix.group(1)), text.substring(prefix.end()));
+                int edition = prefix.group(1) == null ? 0 : Integer.parseInt(prefix.group(1));
+                return new Anchor(edition, Integer.parseInt(prefix.group(2)), text.substring(prefix.end()));
             } catch (NumberFormatException invalid) {
                 // The input and the parser's exception can contain private text.
             }
         }
-        throw new IOException("data.anchor 的行号须写作【正文第N行】，N 为从 1 开始的正文行号，后面紧接英文原文。");
+        throw new IOException("data.anchor 的定位须写作【正文第N行】或本轮提供的【第V版正文第N行】，数字从 1 起算，后面紧接英文原文。");
+    }
+
+    static boolean singleLine(String value) {
+        return value != null && !value.isBlank() && !CONTROL.matcher(value).find();
     }
 
     private static void check(JsonNode data, String field, String hint, Pattern language, List<String> errors) {
         String text = data.path(field).textValue();
-        if (text == null || text.isBlank() || CONTROL.matcher(text).find()
+        if (!singleLine(text)
                 || language != null && !language.matcher(text).find()) {
             errors.add("data." + field + " 须为非空单行字符串，请" + hint + "。");
         }
