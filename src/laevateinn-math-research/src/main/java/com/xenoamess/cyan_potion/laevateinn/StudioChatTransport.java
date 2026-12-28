@@ -101,11 +101,14 @@ final class StudioChatTransport {
     static final class Conversation {
         private final AtomicReference<Idle> idle = new AtomicReference<>();
 
+        // Codex fixes these limits at thread/start. The catalog can change them without renaming the model.
+        private record Window(long context, long autoCompact) { }
+
         private record Idle(ResearchAgent agent, Approval grant, Advisor.Choice choice, String route,
-                            List<Turn> history, Turn last) {
-            boolean matches(Approval next, Advisor.Choice model, String network, List<Turn> turns) {
+                            Window window, List<Turn> history, Turn last) {
+            boolean matches(Approval next, Advisor.Choice model, String network, Window limits, List<Turn> turns) {
                 return grant.thread() == next.thread() && grant.autoSearch() == next.autoSearch()
-                        && choice.equals(model) && route.equals(network)
+                        && choice.equals(model) && route.equals(network) && window.equals(limits)
                         && StudioAccountActions.sameProfile(grant.account(), next.account())
                         && turns.size() == history.size() + 1 && last.equals(turns.getLast())
                         && history.equals(turns.subList(0, history.size())) && agent.canContinueChat();
@@ -129,8 +132,11 @@ final class StudioChatTransport {
                 throws IOException, InterruptedException {
             var owner = grant.account().id();
             var route = room.network.setting();
+            var window = room.advisor.modelInfo(owner, choice.slug())
+                    .map(model -> new Window(model.contextWindow(), model.autoCompactTokenLimit()))
+                    .orElse(new Window(0, 0));
             var old = idle.getAndSet(null);
-            boolean resume = old != null && old.matches(grant, choice, route, turns);
+            boolean resume = old != null && old.matches(grant, choice, route, window, turns);
             if (old != null && !resume) old.agent().close();
             var agent = resume ? old.agent() : codex.open(owner, room.profile.resolve("chat"),
                     UUID.randomUUID(), choice, grant.autoSearch());
@@ -138,9 +144,7 @@ final class StudioChatTransport {
             try {
                 if (!resume) {
                     agent.useNetwork(room.network);
-                    var metadata = room.advisor.modelInfo(owner, choice.slug()).orElse(null);
-                    agent.useChatContext(metadata == null ? 0 : metadata.contextWindow(),
-                            metadata == null ? 0 : metadata.autoCompactTokenLimit());
+                    agent.useChatContext(window.context(), window.autoCompact());
                     if (grant.autoSearch()) agent.enableChatCitations();
                 }
                 var message = new ResearchInstructions.Message(grant.autoSearch() ? Advisor.CHAT_SEARCH : Advisor.CHAT,
@@ -150,7 +154,7 @@ final class StudioChatTransport {
                     if (!route.equals(room.network.setting()) || room.network.damaged()) throw new CancellationException();
                 }, resume ? List.of() : turns);
                 if (StudioDialogue.safe(reply.text()) && agent.canContinueChat()) {
-                    var next = new Idle(agent, grant, choice, route, turns, new Turn(question, reply.text()));
+                    var next = new Idle(agent, grant, choice, route, window, turns, new Turn(question, reply.text()));
                     parked = idle.compareAndSet(null, next);
                     if (parked && room.chat.approved != grant && idle.compareAndSet(next, null)) parked = false;
                 }
