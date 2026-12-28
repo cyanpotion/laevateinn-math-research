@@ -132,8 +132,10 @@ public final class ProofStage implements Stage {
             if (List.of(SOURCE_FORMAT, SOURCE_MISMATCH, SOURCE_DETAILS, UNFINISHED, PIN, MISSING,
                     MISSING_CHALLENGE, EMPTY, FIELDS).contains(gap)) {
                 out.append(gap).append('\n');
-            } else if (CANDIDATE_NUMBER.matcher(gap).lookingAt() && !nativeFailureAdvice(gap).isEmpty()) {
-                out.append(gap.endsWith(Problem.DETAILS.reason) ? SOURCE_DETAILS : gap).append('\n');
+            } else if (CANDIDATE_NUMBER.matcher(gap).lookingAt()) {
+                String advice = nativeFailureAdvice(gap);
+                if (!advice.isEmpty())
+                    out.append(advice.endsWith(Problem.DETAILS.reason) ? SOURCE_DETAILS : advice).append('\n');
             }
         }
         return out.append(notes).toString();
@@ -573,16 +575,24 @@ public final class ProofStage implements Stage {
     private enum Problem {
         FIELDS("字段不符。只填 line、statement、target，可同时补充 premises 和 evidenceLine。"),
         LINE("的正文行 line 须为从 1 起的整数，指向非空正文行。题名不计，空行计数。"),
-        STATEMENT("的原句 statement 须为非空单行文本，最多 4096 字，不含控制符或「｜」。"),
+        STATEMENT("的原句 statement 须为非空单行文本，不含控制符或「｜」。",
+                "的原句 statement 须为非空单行文本，最多 4096 字，不含控制符或「｜」。"),
         MISMATCH("的原句 statement 与指定正文行不符。请逐字摘录，保留空格和标点，不带行号。"),
         TARGET("的目标 target 须为合法的 Lean 声明名，最多 240 字。"),
         DUPLICATE("的目标 target 与前项重复。请逐项核对 Lean 声明名。"),
         DETAILS("缺少证明所需的 target、premises 或 evidenceLine。请补齐全部清单字段和对应的 declarations。"),
-        PREMISES("的前提 premises 须为单行文本，最多 1500 字，不含首尾空白、控制符或「｜」。无前提写「无」。"),
+        PREMISES("的前提 premises 须为非空单行文本，不含首尾空白、控制符或「｜」。无前提写「无」。",
+                "的前提 premises 须为单行文本，最多 1500 字，不含首尾空白、控制符或「｜」。无前提写「无」。"),
         EVIDENCE("的证明行 evidenceLine 须为从 1 起的整数，指向证明或构造的非空起始行。");
 
         private final String reason;
-        Problem(String reason) { this.reason = reason; }
+        private final String legacy;
+
+        Problem(String reason) { this(reason, null); }
+        Problem(String reason, String legacy) {
+            this.reason = reason;
+            this.legacy = legacy;
+        }
 
         Candidates reject(int index) {
             return new Candidates(null, "候选清单第 " + index + " 项" + reason);
@@ -605,7 +615,7 @@ public final class ProofStage implements Stage {
             if (!item.get("line").isInt() || n < 1 || n > lines.size() || lines.get(n - 1).isBlank())
                 return Problem.LINE.reject(index);
             String statement = item.get("statement").textValue();
-            if (statement == null || statement.isBlank() || statement.length() > 4096
+            if (statement == null || statement.isBlank()
                     || INVALID_FIELD.matcher(statement).find()) return Problem.STATEMENT.reject(index);
             if (!lines.get(n - 1).contains(statement)) return Problem.MISMATCH.reject(index);
             String target = item.get("target").textValue();
@@ -617,7 +627,7 @@ public final class ProofStage implements Stage {
             String evidence = "";
             if (item.size() == 5) {
                 premises = item.get("premises").textValue();
-                if (premises == null || premises.isBlank() || premises.length() > 1500
+                if (premises == null || premises.isBlank()
                         || !premises.equals(premises.strip()) || INVALID_FIELD.matcher(premises).find())
                     return Problem.PREMISES.reject(index);
                 int proof = item.get("evidenceLine").intValue();
@@ -733,6 +743,7 @@ public final class ProofStage implements Stage {
             String reason = gap.substring(candidate.end());
             for (var issue : Problem.values()) {
                 if (issue.reason.equals(reason)) return gap;
+                if (reason.equals(issue.legacy)) return gap.substring(0, candidate.end()) + issue.reason;
             }
             return "";
         }

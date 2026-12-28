@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.claims;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
@@ -26,7 +28,8 @@ final class ClaimDeskFindings {
     private static final String CATEGORY = "claim-findings";
     private static final String DECISION = "# 已核对补项=";
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
-    private static final JsonMapper JSON = JsonMapper.builder()
+    private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build()).build())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
@@ -64,7 +67,7 @@ final class ClaimDeskFindings {
     private static void validate(List<Finding> rows, int lines) throws IOException {
         for (Finding item : rows) {
             if (item.line < 1 || item.line > lines || item.statement == null || item.statement.isBlank()
-                    || item.statement.length() > 4096 || CONTROL.matcher(item.statement).find()
+                    || CONTROL.matcher(item.statement).find()
                     || item.target == null || item.target.length() > 240 || CONTROL.matcher(item.target).find()) {
                 throw new IOException("请检查补核结论的行号、原文和声明名。");
             }

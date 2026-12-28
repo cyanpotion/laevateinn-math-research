@@ -232,6 +232,13 @@ class KnowledgeIndexTest {
         assertFalse(loop.search(new Query("L4", "A", "", Set.of(), "")).getFirst().needsReview());
     }
 
+    @Test void indexesAnEntireStatementBeyondTheDefaultJsonStringLimit() throws Exception {
+        var longClaim = claim(L3, "X".repeat(21_000_000) + " equals itself.", List.of(), Status.UNCHECKED, "a", 1);
+        paper("A", 1, longClaim);
+        var entry = index("A").find(L3).orElseThrow();
+        assertTrue(longClaim.equals(entry.claim()), "Registration changed while indexing a long statement");
+    }
+
     @Test void indexesEveryRegisteredClaimAndTracesALongChainBeyondTheOldCollectionBudget() throws Exception {
         var claims = new Claim[30_000];
         var previous = new Pin(new Key("prior", "unavailable"), 1, "b".repeat(64));

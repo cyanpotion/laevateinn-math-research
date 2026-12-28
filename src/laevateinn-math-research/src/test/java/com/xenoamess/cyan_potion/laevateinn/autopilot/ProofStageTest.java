@@ -106,6 +106,22 @@ class ProofStageTest {
         return ClaimDesk.save(c.notebook(), c.id(), 1, GAME, home, form);
     }
 
+    @Test void longClaimFieldsStillRequireAnExactSingleLineExcerpt() throws Exception {
+        String statement = "A".repeat(10_000) + " equals itself.";
+        String premises = "Given ".repeat(2_000) + "a natural number.";
+        var context = start(statement);
+        var claims = JSON.createArrayNode();
+        var claim = claims.addObject().put("line", 1).put("statement", statement)
+                .put("premises", premises).put("target", "Trial.large").put("evidenceLine", 1);
+        var row = ProofStage.candidates(context, claims).getFirst();
+        assertEquals(statement, row.statement());
+        assertEquals(premises, row.premises());
+        claim.put("statement", statement + "x");
+        assertNull(ProofStage.candidates(context, claims));
+        claim.put("statement", statement).put("premises", premises + "\nextra");
+        assertNull(ProofStage.candidates(context, claims));
+    }
+
     @Test void onePlayerSaveCanEnableAndApproveTheExactPreviewButDoesNotVerifyIt() throws Exception {
         var c = start();
         var stage = noTools();

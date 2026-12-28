@@ -60,6 +60,15 @@ class ProofStageInventoryOrderTest {
         return ClaimDesk.reviewed(context.notebook(), context.id(), 1, context.profile()).orElseThrow();
     }
 
+    @Test void aSingleLongRegisteredPremiseSurvivesInventoryReadback() throws IOException {
+        var claim = new KnowledgeIndex.Claim("C1", A, "", "An identity.", List.of("p".repeat(21_000_000)),
+                KnowledgeIndex.Status.UNCHECKED, "", List.of(), List.of("L1"),
+                new KnowledgeIndex.Evidence("lean/Challenge.lean", "Review", "1".repeat(64)), List.of());
+        var inventory = new KnowledgeIndex.Manuscript("paper", 1, "2".repeat(64), List.of(claim));
+        var restored = JSON.readValue(JSON.writeValueAsBytes(inventory), KnowledgeIndex.Manuscript.class);
+        assertTrue(inventory.equals(restored), "Registration changed while reopening a long premise");
+    }
+
     @Test void auditFollowsChallengeWithoutReorderingThePlayersRowsOrChangingTheirIds() throws IOException {
         var c = paper();
         var review = reviewed(c);

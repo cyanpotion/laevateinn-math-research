@@ -42,6 +42,15 @@ class ClaimDeskTest {
         assertEquals(List.of(1), findings.unlistedLines(entries.subList(0, 7), body));
     }
 
+    @Test void longFindingsSurviveReopeningAndStillRequireTheEntireExcerpt() throws IOException {
+        String statement = "𝔽".repeat(10_000) + " equals itself.";
+        var row = new ClaimDesk.Row("C1", List.of(1), statement, "无", "Proof", "Trial.large");
+        ClaimDeskFindings.observe(root, "paper", 1, List.of(row));
+        var findings = ClaimDeskFindings.read(root, "paper", 1);
+        assertEquals(List.of(1), findings.unlistedLines(List.of(), List.of(statement)));
+        assertTrue(findings.unlistedLines(List.of(), List.of(statement.substring(0, 20_000))).isEmpty());
+    }
+
     @Test void largeInventoryKeepsTheFinalSuggestionFindingDependencyAndReviewedClaim() throws IOException {
         int count = 20_001;
         var book = new Notebook(root, root);

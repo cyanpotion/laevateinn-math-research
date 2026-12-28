@@ -20,6 +20,18 @@ class ProofStageAdviceTest {
         }
     }
 
+    @Test void oldFieldLimitsAreReplacedOnlyForRecognizedCandidateMessages() {
+        for (String old : List.of("候选清单第 12 项的原句 statement 须为非空单行文本，最多 4096 字，不含控制符或「｜」。",
+                "候选清单第 12 项的前提 premises 须为单行文本，最多 1500 字，不含首尾空白、控制符或「｜」。无前提写「无」。")) {
+            String current = ProofStage.nativeFailureAdvice(old);
+            assertTrue(current.startsWith("候选清单第 12 项"));
+            assertTrue(current.contains("非空单行文本"));
+            assertFalse(current.contains("最多"));
+            assertEquals(current, ProofStage.nativeFailureAdvice(current));
+            assertEquals("", ProofStage.nativeFailureAdvice(old + " private"));
+        }
+    }
+
     @Test void eachRecordedStageProvidesItsOwnLocalCheck() {
         var expected = Map.ofEntries(entry("prepare", "可写"), entry("leanVersion", "Lean 版本"),
                 entry("lakeVersion", "Lake 版本"), entry("audit", "公理审计"), entry("challenge", "题面编译"),
