@@ -29,6 +29,8 @@ import java.util.Set;
 
 /** Redacted, read-only snapshot of the current paper workspace. Never confers workflow credit. */
 final class StudioLean {
+    static final String AUTOMATIC_PROOF = "自动研究在第 4 步整理全文结论并生成证明。Lean 和 Comparator 在本机逐项核验，"
+            + "再由独立模型复核全文和执行记录。通常无需手改文件。";
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
@@ -57,9 +59,11 @@ final class StudioLean {
         var text = new StringBuilder("Lean 与 Palomar  ·  本篇当前工作区，只读盘点");
         var receipt = currentReceipt(notebook, paperId, latest, profile, home);
         if (latest > 0 && home != null) {
-            text.append("\n第 ").append(latest).append(" 版回执  ·  ")
+            text.append("\n第 ").append(latest).append(" 版 · 本机回执  ·  ")
                     .append(receipt.orElse("暂无可核实的同版结果。"));
         }
+        text.append('\n').append(AUTOMATIC_PROOF)
+                .append("\n如需人工接管，可在「研究助手 → 数学结论 → 整理结论」保存标注。只想查看时直接关闭。");
         text.append("\n新论文偏好  ·  ");
         if (preference.version().equals("stable")) {
             text.append("stable 跟随最新正式版，排除 RC 和 nightly。本次盘点未联网核对发行版本。");
@@ -87,7 +91,7 @@ final class StudioLean {
         materials(text, paper, pendingCount(notebook, paperId, latest, profile));
         return text.append("\n本次盘点不出具核验回执。是否隔离按实际重放记录。")
                 .append("\n本次未运行程序。Lean 证明未重放，Palomar 本机 Comparator 未执行。")
-                .append("\n全文覆盖、公理和同版证明仍需逐项核对。官方核验未执行。").toString();
+                .append("\n全文覆盖、公理和同版证明的核验进度见「研究历程」。官方核验未执行。").toString();
     }
 
     // Show only revalidated coverage, never infer it from the current settings or display process output.
@@ -208,7 +212,7 @@ final class StudioLean {
     // A scratch file lives next to proof modules, but never substitutes for Solution or replay evidence.
     private static void draft(StringBuilder text, Path root, int edition) {
         if (edition == 0) {
-            text.append("\nLean 草稿  ·  先保存英文稿，再到「研究助手」编辑本版草稿。");
+            text.append("\nLean 草稿  ·  保存英文稿后，可在「研究助手」编辑本版草稿。");
             return;
         }
         text.append("\n第 ").append(edition).append(" 版 Lean 草稿  ·  ");
@@ -217,8 +221,8 @@ final class StudioLean {
             var attrs = RecoveryFiles.attributes(path);
             RecoveryFiles.fileKey(path);
             if (!attrs.isRegularFile() || attrs.size() == 0) throw new IOException();
-            text.append("已发现草稿文件，尚无重放结论。请在「研究助手 → Lean 草稿」核对保存时的版本锁、")
-                    .append("待补标记和公理依赖，再将证明与独立声明逐项对齐。");
+            text.append("已发现草稿文件，尚无重放结论。可在「研究助手 → Lean 草稿」查看保存时的版本锁、")
+                    .append("待补标记和公理依赖。");
         } catch (NoSuchFileException missing) {
             text.append("尚未发现。可在「研究助手」记录本版草稿，或直接核对下方已有证明模块。");
         } catch (IOException invalid) {
@@ -239,7 +243,7 @@ final class StudioLean {
     private static void materials(StringBuilder text, Path root, int pending) {
         if (pending > 0) {
             text.append("\n待审候选  ·  本版有 ").append(pending)
-                    .append(" 项正文摘录，尚未核定，未附 Lean 证明草案。请到「研究助手 → 数学结论 → 整理结论」逐项核对。");
+                    .append(" 项正文摘录，尚未核定，未附 Lean 证明草案。可由自动研究继续补齐证明。");
         }
         var registered = new HashSet<String>();
         text.append("\n结论清单  ·  ");
@@ -254,10 +258,10 @@ final class StudioLean {
             }
             known = !registered.isEmpty();
             text.append(known ? "已登记 " + registered.size() + " 项，覆盖范围待核" : "清单为空");
+        } catch (NoSuchFileException missing) {
+            text.append("尚未登记。自动研究会在本机重放时登记清单。");
         } catch (IOException e) {
-            if (pending > 0 && e instanceof NoSuchFileException)
-                text.append("尚未登记。核对独立声明并完成全文核定后，程序会在重放时登记清单。");
-            else text.append("请补齐 claims.json，核对编号和目标是否唯一。逐条对照正文，检查有无漏登。");
+            text.append("无法读取 claims.json。请核对编号和目标是否唯一。");
         }
 
         String challenge = "Challenge";
@@ -277,8 +281,10 @@ final class StudioLean {
             if (targets.isEmpty()) text.append("，请补齐映射");
             else if (known) text.append(targets.equals(registered) ? "，目标名与清单一致" : "，目标名与清单不一致");
             else text.append("，映射待核");
+        } catch (NoSuchFileException missing) {
+            text.append("尚未发现。自动研究可生成配置，已有文件请核对 comparator.json 的大小写。");
         } catch (IOException e) {
-            text.append("请补齐或核对 comparator.json");
+            text.append("请核对 comparator.json");
         }
         text.append("\n独立声明 Challenge  ·  ").append(source(root, challenge));
         text.append("\n证明 Solution  ·  ").append(source(root, solution));
@@ -288,8 +294,10 @@ final class StudioLean {
             if (!packages.isArray()) throw new IOException();
             var dependencies = new HashSet<String>();
             for (var item : packages) addName(dependencies, item.path("name"));
-            if (dependencies.isEmpty()) text.append("清单为空，请确认本篇确实没有外部依赖。");
+            if (dependencies.isEmpty()) text.append("清单为空，未列外部依赖。");
             else text.append("已列 ").append(dependencies.size()).append(" 项，请逐项核对固定修订与本地副本。");
+        } catch (NoSuchFileException missing) {
+            text.append("尚未发现。自动研究可生成依赖清单。");
         } catch (IOException e) {
             text.append("请补齐或核对 lake-manifest.json，检查依赖名称缺失或重复，并恢复锁定的依赖版本。");
         }
@@ -322,7 +330,7 @@ final class StudioLean {
             if (!exactSpelling(root, file, relative)) return "模块文件名或目录大小写不符，请对照比较器配置修正";
             return attrs.size() > 0 ? "已发现源码，内容待核" : "源码为空";
         } catch (NoSuchFileException absent) {
-            return "未找到可读源码，请核对模块文件名和目录大小写";
+            return "未找到可读源码，已有文件请核对模块文件名和目录大小写";
         } catch (IOException e) {
             return "未找到可读源码";
         }

@@ -27,6 +27,54 @@ class StudioProofGuidanceTest {
         }
     }
 
+    @Test void automaticProofAndAConflictingLocalEditHaveDifferentGuidance() {
+        var ready = ResearchRun.start("paper", 4);
+        for (String view : List.of(StudioReview.template(ready), StudioTimeline.report(ready))) {
+            assertTrue(view.contains("自动研究") && view.contains("独立模型复核全文"), view);
+            assertFalse(view.contains("启用候选") || view.contains("全文核定"), view);
+        }
+        String conflict = "本版结论或证明文件已有其他改动，已保留原件。请在「整理结论」核对差异。";
+        advice(conflict, "已保留原件");
+        var hint = StudioReview.guidance(blocked(4, conflict, 1)).getFirst();
+        assertTrue(hint.contains("整理结论") && hint.contains("核对差异"));
+        assertFalse(hint.contains("改为是"));
+        assertTrue(StudioReview.guidance(blocked(5, conflict, 1)).isEmpty());
+    }
+
+    private static ResearchRun revision(int step, int limit, String version, int local) {
+        var pending = ResearchRun.start("paper", step, limit).dispatch("v1", "rules");
+        var edited = new StepReport(version, "稿件已保存。", StepReport.Meaning.INCOMPLETE, "稿件已保存。",
+                List.of(ResearchRun.REVISION_PROOF_GAP), List.of(), local);
+        return pending.finish(pending.pending().id(), version, edited);
+    }
+
+    @Test void revisionRoutesAppearOnlyForAnActualLocalEditAndRespectTheGroupDecision() {
+        for (int step : List.of(5, 6)) {
+            var capped = revision(step, 1, "v2", 1);
+            String form = StudioReview.template(capped);
+            assertTrue(form.contains("「续组」 先回第 4 步核验修订稿"), form);
+            assertTrue(form.contains("核验后继续第 " + step + " 步"), form);
+            assertFalse(form.contains("留在本步") || form.contains("全文核定"), form);
+            assertTrue(StudioTimeline.report(capped).contains("独立复核意见"));
+            var extended = StudioReview.apply(capped, form.replaceFirst("选择=", "选择=续组"));
+            for (var proof : List.of(extended, revision(step, 2, "v2", 1), extended.pause(), extended.stop().resume())) {
+                assertEquals(4, proof.step());
+                for (String view : List.of(StudioReview.template(proof), StudioTimeline.report(proof))) {
+                    assertTrue(view.contains("修订稿已返回第 4 步") && view.contains("独立模型复核"), view);
+                    assertFalse(view.contains("启用候选") || view.contains("全文核定"), view);
+                }
+            }
+            if (step == 5) {
+                assertTrue(form.contains("「跳过」 保留审稿未核实项，先回第 4 步"), form);
+                assertTrue(StudioReview.template(capped.skip()).contains("修订稿已返回第 4 步"));
+            }
+            for (var unchanged : List.of(revision(step, 1, "v1", 1), revision(step, 1, "v2", 0))) {
+                assertTrue(StudioReview.template(unchanged).contains("「续组」 留在本步"));
+                assertFalse(StudioTimeline.report(unchanged).contains("先回第 4 步"));
+            }
+        }
+    }
+
     @Test void currentChecklistAndNewFindingsLeadBackToTheSupplementEntries() {
         String checklist = "请在「整理结论」逐条核对全文与本篇 Lean 声明，逐项处理补项，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
         advice(checklist, "补项");

@@ -173,6 +173,17 @@ final class StudioLeanTest {
         assertFalse(Files.exists(paper.resolve("research")));
     }
 
+    @Test void automaticProofPreparationExplainsOptionalTakeoverWithoutRequiringHandwrittenInputs() throws IOException {
+        String report = inspect(LeanToolchains.latest());
+        for (String detail : new String[]{"第 4 步", "自动研究", "Lean 和 Comparator", "独立模型复核全文",
+                "无需手改文件", "人工接管", "整理结论", "只想查看时直接关闭", "尚未登记"}) {
+            assertTrue(report.contains(detail), report);
+        }
+        assertFalse(report.contains("请补齐") || report.contains("完成全文核定后"), report);
+        assertFalse(Files.exists(paper.resolve("lean")));
+        assertFalse(Files.exists(paper.resolve("research")));
+    }
+
     @Test void localPreferenceCannotUpgradeOrConcealAnExistingPrereleasePin() throws IOException {
         write("lean/lean-toolchain", "leanprover/lean4:v4.9.0-rc2\n");
         String report = inspect(LeanToolchains.local("4.11.0", home.resolve("PRIVATE-local")));

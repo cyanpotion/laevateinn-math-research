@@ -211,6 +211,7 @@ final class StudioReview {
     private static final String CHECKLIST_WITH_SUPPLEMENTS = "请在「整理结论」逐条核对全文与本篇 Lean 声明，逐项处理补项，"
             + "补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
     private static final String EXISTING_PROOF = "本篇已有证明文件或核定记录，已保留原件。请先核对本篇 Lean 输入。";
+    private static final String PROOF_CONFLICT = "本版结论或证明文件已有其他改动，已保留原件。请在「整理结论」核对差异。";
     private static final Pattern NATIVE_PROGRESS = Pattern.compile(
             "本版已核定 ([1-9][0-9]{0,9}) 项声明。原生核验尝试 ([0-9]) 条命令，正常退出 ([0-9]) 条。"
                     + "(最后一条(?:超时|未取得退出码|退出码 (-?[1-9][0-9]{0,9}))。)?");
@@ -244,10 +245,26 @@ final class StudioReview {
         };
     }
 
+    // A revision returns from another step. A model quoting the same gap cannot establish that transition.
+    private static boolean backForProof(ResearchRun run) {
+        if (run.step() != 4 || !run.gaps().equals(List.of(ResearchRun.REVISION_PROOF_GAP))) return false;
+        for (var event : run.history().reversed()) {
+            switch (event.action()) {
+                case STOP, PAUSE, RESUME, INSTRUCT, EXTEND, SKIP -> { continue; }
+                default -> { return ResearchRun.requiresRevisionProof(event); }
+            }
+        }
+        return false;
+    }
+
     static List<String> guidance(ResearchRun run) {
         boolean betweenBatches = run.step() == 4 && run.phase() == ResearchRun.Status.READY;
         if (!betweenBatches && run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT)
             return List.of();
+        if (betweenBatches && run.gaps().isEmpty()) return List.of(StudioLean.AUTOMATIC_PROOF);
+        if (backForProof(run)) {
+            return List.of("修订稿已返回第 4 步。自动研究将重新核验新版全文证明，并由独立模型复核后继续研究。");
+        }
         var history = run.history();
         for (int i = history.size() - 1; i >= 0; i--) {
             var event = history.get(i);
@@ -294,7 +311,7 @@ final class StudioReview {
                     // The checklist cannot offer final approval until a declaration is available.
                     return local.stream()
                             .sorted(java.util.Comparator.comparing(gap -> !MISSING_CHALLENGE.equals(gap)))
-                            .map(gap -> advice(event, gap))
+                            .map(gap -> advice(run, event, gap))
                             .filter(hint -> !hint.isEmpty()).distinct().limit(6).toList();
                 }
                 default -> { return List.of(); }
@@ -348,12 +365,13 @@ final class StudioReview {
         return "";
     }
 
-    private static String advice(ResearchRun.Event event, String gap) {
+    private static String advice(ResearchRun run, ResearchRun.Event event, String gap) {
         int step = event.step();
         if (step > 0 && HELD_REPLY.equals(gap)) return HELD_REPLY + "已计入本组次数，不会自动重发。";
         if (step == 1) return OpeningStage.failureAdvice(gap);
         if (step == 2) return journalAdvice(event, gap);
         if (step < 4 || step > 6) return "";
+        if (step == 4 && PROOF_CONFLICT.equals(gap)) return PROOF_CONFLICT;
         String nativeHint = ProofStage.nativeFailureAdvice(gap);
         if (!nativeHint.isEmpty()) return nativeHint;
         // The native plan stops at the first failure. Only display its fixed, numeric summary.
@@ -371,10 +389,14 @@ final class StudioReview {
         }
         // Derive available choices exclusively from the saved status, even on a revised edition.
         if (step == 5 || step == 6) {
+            if (ResearchRun.REVISION_PROOF_GAP.equals(gap) && ResearchRun.requiresRevisionProof(event)
+                    && !run.skipped().contains(4)) {
+                return "修订稿已保存。继续自动研究时，先回第 4 步重新核验新版全文证明并取得独立复核意见。";
+            }
             if (ReviewStage.revisionNotice(gap)) return gap;
             switch (gap) {
                 case REVISED + "已解除」并继续自动研究。", REVISED + "续组」并继续自动研究。" -> {
-                    return "修订后须重新形式化核验。" + CLAIMS + "重新完成全文核定，保存后再回「处理研究」。";
+                    return "修订后须重新形式化核验。人工接管时，" + CLAIMS + "重新完成全文核定，保存后再回「处理研究」。";
                 }
                 case "未取得与新稿和当前规范一致的完整 Lean 候选，请先核对本篇证明文件。" -> {
                     return "新版缺少符合当前规范的完整 Lean 候选。点「打开目录」核对本篇 lean 下的声明和证明，再看「研究记录 → 形式化准备」。";
@@ -402,13 +424,13 @@ final class StudioReview {
         return switch (gap) {
             case "已将未验证的 Lean 候选保存到本篇 Git。在「整理结论」核对文件后可将「启用候选」改为是。"
                     + "全文核定可一并确认，保存后继续研究以执行本机重放。" ->
-                    "Lean 候选已保存，尚未核验。" + CLAIMS + "逐项比对声明、证明与原文。"
+                    "Lean 候选已保存，尚未核验。人工接管时，" + CLAIMS + "逐项比对声明、证明与原文。"
                             + "确认采用后把「启用候选」改为是。另行确认「全文核定」，保存后仍需本机重放。";
             case "无法新增或回读本版 Lean 候选。请检查本篇 Git 和已有候选，在「整理结论」核对后继续。",
                     EXISTING_PROOF + CHECKLIST, EXISTING_PROOF + CHECKLIST_WITH_SUPPLEMENTS ->
                     CLAIMS + "检查已有候选与核定记录。点「打开目录」核对本篇 Lean 文件，保留原件。";
             case CHECKLIST_WITH_SUPPLEMENTS, "发现未登记的候选结论。请在「整理结论」逐项核对补项并重新全文核定。" ->
-                    CLAIMS + "逐条核对前提、证据位置和声明名，处理全部补项后将「全文核定」改为是并保存。";
+                    "人工接管时，" + CLAIMS + "逐条核对前提、证据位置和声明名，处理全部补项后将「全文核定」改为是并保存。";
             case "Solution 中有定理只写了 by，请为每条声明补齐证明策略。" ->
                     "点「打开目录」检查 Solution.lean。每个定理的 by 后都要有证明策略，续行须缩进。";
             case "原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。" ->
@@ -416,10 +438,12 @@ final class StudioReview {
             case CHECKLIST, "本轮发现清单外的候选行，请对照原文复核漏项后重新核定。",
                     "请核对本版登记清单、前提与 Challenge 中的单行 theorem 声明。已有独立登记不会自动覆盖。",
                     "声明、核定记录、核验会话或规范已变更，请重新核定本版。", "核验期间清单或规范已变更，请重新核定。" ->
-                    CLAIMS + "逐条核对前提、证据位置和声明名，确认无漏项后将「全文核定」改为是并保存。";
-            case MISSING_CHALLENGE ->
-                    "点「打开目录」，先在本篇 lean 目录准备 Challenge.lean 独立声明和 Solution.lean 证明。"
-                            + "重新打开「整理结论」，读取声明后才会显示「全文核定」。";
+                    "人工接管时，" + CLAIMS + "逐条核对前提、证据位置和声明名，确认无漏项后将「全文核定」改为是并保存。";
+            case MISSING_CHALLENGE -> event.report().localGaps().stream().anyMatch(
+                    value -> CHECKLIST.equals(value) || CHECKLIST_WITH_SUPPLEMENTS.equals(value))
+                    ? "人工接管时，点「打开目录」，先在本篇 lean 目录准备 Challenge.lean 独立声明和 Solution.lean 证明。"
+                            + "重新打开「整理结论」，读取声明后才会显示「全文核定」。"
+                    : "本版尚缺声明。可由自动研究准备 Challenge.lean 独立声明和 Solution.lean 证明，无需手改文件。";
             case "请在研究记录中固定本篇 Lean 版本。", "无法确认版本锁，请在研究记录中固定本篇 Lean 版本并重新核对。" ->
                     "到「研究记录 → 固定 Lean」核对本篇版本。版本锁不会安装工具。";
             case "本机证明环境配置无效，请在研究设置中重新核对。" ->
@@ -719,12 +743,17 @@ final class StudioReview {
     private static List<Choice> standardChoices(ResearchRun run) {
         return switch (run.status()) {
             case LIMIT -> {
-                var extend = new Choice("续组", "留在本步，保留待核项。第 " + (run.group() + 1) + " 组可用 "
+                boolean recheck = (run.step() == 5 || run.step() == 6) && run.extend().step() == 4;
+                String effect = recheck ? "先回第 4 步核验修订稿，核验后继续第 " + run.step() + " 步。"
+                        : "留在本步，保留待核项。";
+                var extend = new Choice("续组", effect + "第 " + (run.group() + 1) + " 组可用 "
                         + run.limit() + " 次。", ResearchRun::extend);
                 var stop = new Choice("停下", "保留进度。恢复后仍须处理本组上限。", ResearchRun::stop);
                 if (!run.skipBlock().isEmpty()) yield List.of(extend, PAUSE, stop);
                 yield List.of(extend, stop, new Choice("跳过", switch (run.step()) {
                     case 0 -> "按实际合格数收录题卡，进入思维池。";
+                    case 5 -> recheck ? "保留审稿未核实项，先回第 4 步核验修订稿，核验后进入第 6 步。"
+                            : "保留未核实项，进入第 6 步。";
                     case 7 -> "保留未核实项，直接上架。";
                     default -> "保留未核实项，进入第 " + (run.step() + 1) + " 步。";
                 }, ResearchRun::skip));
