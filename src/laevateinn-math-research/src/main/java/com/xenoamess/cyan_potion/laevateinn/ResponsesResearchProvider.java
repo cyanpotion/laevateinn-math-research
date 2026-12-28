@@ -4,10 +4,12 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -17,20 +19,67 @@ final class ResponsesResearchProvider implements ResearchProvider {
     private static final UUID NIL = new UUID(0, 0);
 
     // Bind the POST to this round's budget entry. Stream fragments never enter the workflow.
-    private static ResponseActivity monitor(UUID id) {
-        return new ResponseActivity() {
-            @Override public UUID clientRequestId() { return id; }
-            @Override public void activity(Phase phase) { }
-            @Override public void accept(String preview) { }
-        };
+    static final class Monitor implements ResponseActivity, AutoCloseable {
+        private final Path profile;
+        private final UUID id;
+        private Receipt latest;
+        private long attempted;
+        private boolean dirty;
+
+        Monitor(Path profile, UUID id) {
+            this.profile = profile;
+            this.id = id;
+        }
+
+        @Override public UUID clientRequestId() { return id; }
+        @Override public void activity(Phase phase) { }
+        @Override public void accept(String preview) { }
+
+        @Override public void receipt(Receipt value) {
+            if (profile == null || !id.equals(value.clientRequestId()) || value.responseId().isEmpty()) return;
+            if (latest != null && (!latest.responseId().equals(value.responseId())
+                    || latest.sequenceNumber() >= value.sequenceNumber())) return;
+            boolean first = latest == null;
+            latest = value;
+            dirty = true;
+            // A failed disk write must not turn every following delta into a synchronous retry.
+            if (first || value.sequenceNumber() - 128 >= attempted) save();
+        }
+
+        private void save() {
+            attempted = latest.sequenceNumber();
+            try {
+                BudgetLog.checkpointResponse(profile, latest);
+                dirty = false;
+            } catch (IOException | RuntimeException unavailable) {
+                // Never change admission, usage or the result because a diagnostic is unavailable.
+            }
+        }
+
+        // Advisor has joined the streaming worker before releasing its result or failure.
+        @Override public void close() {
+            if (!dirty) return;
+            boolean interrupted = Thread.interrupted();
+            try {
+                save();
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+        }
     }
 
     private final Advisor advisor;
     private final UUID owner;
+    private final Path profile;
 
     ResponsesResearchProvider(Advisor advisor, UUID owner) {
+        this(advisor, owner, null);
+    }
+
+    ResponsesResearchProvider(Advisor advisor, UUID owner, Path profile) {
         this.advisor = Objects.requireNonNull(advisor);
         this.owner = Objects.requireNonNull(owner);
+        this.profile = profile;
     }
 
     @Override public String id() { return "openai.responses"; }
@@ -60,9 +109,11 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 synchronized (this) {
                     if (closed) throw new Unavailable(Delivery.REJECTED);
                 }
-                var round = advisor.executeMeteredRound(owner, request.message(), request.search(),
-                        monitor(request.id()), choice, remaining);
-                return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
+                try (var monitor = new Monitor(profile, request.id())) {
+                    var round = advisor.executeMeteredRound(owner, request.message(), request.search(),
+                            monitor, choice, remaining);
+                    return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
+                }
             } catch (Advisor.RoundFailure failure) {
                 var delivery = Delivery.valueOf(failure.delivery().name());
                 var issue = Issue.valueOf(failure.diagnostic().name());

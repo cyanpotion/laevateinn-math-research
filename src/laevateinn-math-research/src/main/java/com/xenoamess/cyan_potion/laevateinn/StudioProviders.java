@@ -13,7 +13,7 @@ final class StudioProviders {
     static ResearchRoutes research(ResearchSession room, UUID owner, Path profile, String paper,
                                    StudioExecution.Mode mode) throws StudioConsent.Unavailable {
         return switch (mode) {
-            case DIRECT -> new ResearchRoutes(List.of(new ResponsesResearchProvider(room.advisor, owner)));
+            case DIRECT -> new ResearchRoutes(List.of(new ResponsesResearchProvider(room.advisor, owner, profile)));
             case CODEX -> {
                 if (!room.codex.installed()) {
                     throw new StudioConsent.Unavailable("本篇需要原版 Codex。请到研究设置检查安装，未发送。");

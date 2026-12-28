@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.budget;
 
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -8,18 +9,23 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32C;
 import static com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * Bounded local policy and checkpoint. Only identifiers and counters have fields here.
@@ -28,6 +34,10 @@ import static com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.*;
 public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, List<Receipt> receipts) {
     private static final int MAGIC = 0x52425101;
     private static final String CATEGORY = "research-budget", FILE = "requests.bin";
+    private static final String RESPONSES = "research-session-receipts";
+    private static final int RESPONSE_LIMIT = 256;
+    private static final String BAD_RESPONSE = "无法核对本轮直连回执。";
+    private static final Pattern SECRET = Pattern.compile("(?i)[_-](?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)");
     private static final int SIZE = 16 * 1024 * 1024;
     private static final Pattern PAPER = Pattern.compile("[a-zA-Z0-9_-]{1,96}");
     private static final Pattern MODEL = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}");
@@ -90,6 +100,55 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
             return new BudgetLog(revision, room, papers, receipts);
         } catch (RuntimeException | IOException invalid) {
             throw new IOException(ERROR);
+        }
+    }
+
+    /** An optional local diagnostic. It cannot settle a charge, authorize a retry or resume a request. */
+    public static Optional<ResponseActivity.Receipt> response(Path profile, UUID request) throws IOException {
+        var data = ProfileFiles.read(profile, RESPONSES, request.toString(), RESPONSE_LIMIT);
+        return data.isEmpty() ? Optional.empty() : Optional.of(decodeResponse(request, data.get()));
+    }
+
+    /** Keep this record independent of requests.bin and its atomic replacement and revision checks. */
+    public static void checkpointResponse(Path profile, ResponseActivity.Receipt next) throws IOException {
+        UUID request = next.clientRequestId();
+        byte[] encoded = encodeResponse(next);
+        ProfileFiles.update(profile, RESPONSES, request.toString(), current -> {
+            if (current.isPresent()) {
+                var previous = decodeResponse(request, current.get());
+                if (!previous.responseId().equals(next.responseId())
+                        || previous.sequenceNumber() > next.sequenceNumber()) throw new IOException(BAD_RESPONSE);
+            }
+            return encoded;
+        });
+    }
+
+    // The v1 envelope is also recognized by the migration scanner after a file is renamed.
+    // Only the budget UUID, validated response identifier and last whole event are retained.
+    private static byte[] encodeResponse(ResponseActivity.Receipt value) throws IOException {
+        if (INITIAL.equals(value.clientRequestId()) || value.responseId().isEmpty()
+                || SECRET.matcher(value.responseId()).find()) throw new IOException(BAD_RESPONSE);
+        String prefix = "v1\t" + value.clientRequestId() + "\t" + value.responseId() + ":" + value.sequenceNumber() + "\t";
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(prefix.getBytes(UTF_8));
+            return (prefix + HexFormat.of().formatHex(digest)).getBytes(UTF_8);
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IOException(BAD_RESPONSE);
+        }
+    }
+
+    private static ResponseActivity.Receipt decodeResponse(UUID request, byte[] bytes) throws IOException {
+        if (bytes.length > RESPONSE_LIMIT) throw new IOException(BAD_RESPONSE);
+        String[] fields = new String(bytes, UTF_8).split("\t", -1);
+        if (fields.length != 4) throw new IOException(BAD_RESPONSE);
+        String[] position = fields[2].split(":", -1);
+        if (position.length != 2) throw new IOException(BAD_RESPONSE);
+        try {
+            var value = new ResponseActivity.Receipt(request, "", position[0], Long.parseLong(position[1]));
+            if (!MessageDigest.isEqual(bytes, encodeResponse(value))) throw new IOException(BAD_RESPONSE);
+            return value;
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException(BAD_RESPONSE);
         }
     }
 

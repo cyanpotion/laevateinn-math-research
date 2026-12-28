@@ -1,0 +1,140 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Receipt;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+@Timeout(30)
+final class ResponsesResearchReceiptTest {
+    private static final String START = """
+            data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_research"}}
+
+            data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_research"}}
+
+            data: {"type":"response.output_text.delta","sequence_number":2,"delta":"PRIVATE_PREVIEW"}
+
+            data: {"type":"keepalive","sequence_number":99}
+
+            """;
+    private static final String END = """
+            data: {"type":"response.completed","sequence_number":3,"response":{"id":"resp_research","status":"completed",
+            data: "usage":{"input_tokens":10,"output_tokens":2},"output":[
+            data: {"type":"web_search_call","status":"completed","action":{"type":"search",
+            data: "sources":[{"type":"url","url":"https://example.test/journal"}]}},
+            data: {"type":"message","role":"assistant","status":"completed","content":[
+            data: {"type":"output_text","text":"PRIVATE_ANSWER"}]}]}}
+
+            """;
+
+    @Test void longStreamsCheckpointSparinglyAndFlushOnCancellation(@TempDir Path profile) throws Exception {
+        UUID request = UUID.randomUUID();
+        try {
+            try (var monitor = new ResponsesResearchProvider.Monitor(profile, request)) {
+                monitor.receipt(new Receipt(UUID.randomUUID(), "", "resp_other", 33));
+                assertTrue(BudgetLog.response(profile, request).isEmpty());
+                for (int i = 0; i < 128; i++) monitor.receipt(new Receipt(request, "", "resp_round", i));
+                assertEquals(0, BudgetLog.response(profile, request).orElseThrow().sequenceNumber());
+                monitor.receipt(new Receipt(request, "", "resp_round", 128));
+                monitor.receipt(new Receipt(request, "", "resp_round", 129));
+                monitor.receipt(new Receipt(request, "", "resp_round", 127));
+                monitor.receipt(new Receipt(request, "", "resp_other", 400));
+                assertEquals(128, BudgetLog.response(profile, request).orElseThrow().sequenceNumber());
+                Thread.currentThread().interrupt();
+            }
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        assertEquals(new Receipt(request, "", "resp_round", 129), BudgetLog.response(profile, request).orElseThrow());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void oneRoundKeepsItsLastVerifiedPositionWithoutChangingSettlement(boolean complete, boolean blocked,
+                                                                      @TempDir Path home) throws Exception {
+        Path profile = Files.createDirectory(home.resolve("profile"));
+        Path records = profile.resolve("research-session-receipts");
+        if (blocked) Files.writeString(records, "unrelated");
+        var request = UUID.randomUUID();
+        var posts = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                posts.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
+                        + exchange.getRequestHeaders().getFirst("X-Client-Request-Id"));
+                exchange.getRequestBody().readAllBytes();
+                byte[] bytes = (START + (complete ? END : "data: {\"type\":\"response.completed\"")).getBytes(UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.getResponseHeaders().set("x-request-id", "req_PRIVATE_HEADER");
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        try (var room = new ResearchSession(home, profile, false,
+                SyntheticAdvisor.open(home, profile, server.getAddress().getPort()))) {
+            room.accounts.refresh.close();
+            var owner = room.advisor.addAccount("合成账号");
+            room.advisor.login(owner);
+            assertTrue(room.advisor.followPriority());
+            var model = new Model("chosen", "Test", List.of("high"));
+            room.advisor.seedModels(room.advisor.profiles().getFirst(), List.of(model));
+            room.advisor.select("chosen", "high");
+            var card = room.notebook.topics().add("Trees", "How many leaves can a finite tree have?");
+            var paper = room.notebook.startReviewed(card, "", 2, Notebook.Harness.DIRECT).id();
+            try (var channel = new StudioChannel(room, paper, profile, 70, 2)) {
+                var message = new Message("PRIVATE_RULES", "PRIVATE_MANUSCRIPT");
+                if (complete) {
+                    assertEquals("PRIVATE_ANSWER", channel.send(request, message, true, false, 2));
+                } else {
+                    var error = assertThrows(ResearchPilot.Unavailable.class,
+                            () -> channel.send(request, message, true, false, 2));
+                    assertEquals(ResearchPilot.Delivery.ACCEPTED, error.delivery());
+                    assertEquals(ResearchPilot.Unavailable.Issue.TRUNCATED_EVENT, error.issue());
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+        assertEquals(List.of("POST /v1/responses " + request), posts);
+        var ledger = BudgetLog.load(profile);
+        assertEquals(1, ledger.receipts().size());
+        var settled = ledger.receipts().getFirst();
+        assertEquals(request.toString(), settled.request().requestId());
+        assertEquals(complete ? Outcome.COMPLETED : Outcome.FAILED, settled.usage().outcome());
+        assertEquals(complete ? 10 : -1, settled.usage().inputTokens());
+        assertEquals(complete ? 2 : -1, settled.usage().outputTokens());
+        if (blocked) {
+            assertEquals("unrelated", Files.readString(records));
+        } else {
+            var value = BudgetLog.response(profile, request).orElseThrow();
+            assertEquals(new Receipt(request, "", "resp_research", complete ? 3 : 2), value);
+            String row = Files.readString(records.resolve(request.toString()));
+            assertFalse(row.contains("PRIVATE"));
+            assertFalse(row.contains("synthetic-"));
+            assertFalse(row.contains("example.test"));
+            assertFalse(value.toString().contains("resp_research"));
+        }
+    }
+}
