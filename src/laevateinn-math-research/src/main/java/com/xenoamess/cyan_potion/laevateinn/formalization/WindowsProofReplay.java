@@ -54,11 +54,10 @@ final class WindowsProofReplay {
             replay = null;
             require(started != null && paper.equals(root.toRealPath()) && tools.equals(current)
                     && started.installation.equals(target.installation)
+                    && started.journal.size() == observations.size() && started.journal.getLast().name().equals("solution")
                     && plan.subList(0, observations.size()).equals(NativeLeanCommands.isolatedStart())
                     && digest.equals(sha256(target.material.remove("Solution.lean"))), INVALID);
-            var module = started.material.remove("Solution.olean");
-            require(module != null && sha256(module).equals(started.journal.getLast().oleanSha256()), INVALID);
-            target.material.put("Solution.olean", module);
+            target.material.putAll(started.takeModule("Solution.olean", false));
             target.journal.addAll(started.journal);
             completed.addAll(observations);
         }
@@ -136,23 +135,47 @@ final class WindowsProofReplay {
         return new Attempt(completed, "");
     }
 
+    // Keep existing single-file receipts. Module-mode receipts bind the stem, order and bytes of all three regions.
+    static String moduleDigest(String name, Map<String, byte[]> files) throws IOException {
+        byte[] main = files.get(name), server = files.get(name + ".server"), hidden = files.get(name + ".private");
+        require(main != null && main.length > 0, INVALID);
+        if (server == null && hidden == null) return sha256(main);
+        require(server != null && server.length > 0 && hidden != null && hidden.length > 0, INVALID);
+        return sha256(("lean-module-v1\n" + name + "\n" + sha256(main) + "\n" + sha256(server)
+                + "\n" + sha256(hidden)).getBytes(US_ASCII));
+    }
+
+    private Map<String, byte[]> takeModule(String name, boolean retain) throws IOException {
+        var files = new HashMap<String, byte[]>();
+        for (var part : List.of(name, name + ".server", name + ".private")) {
+            var data = retain ? material.get(part) : material.remove(part);
+            if (data != null) files.put(part, data);
+        }
+        String action = name.equals("Solution.olean") ? "solution" : "challenge";
+        String digest = moduleDigest(name, files);
+        var steps = journal.stream().filter(step -> step.name().equals(action)).toList();
+        require(steps.size() == 1 && digest.equals(steps.getFirst().oleanSha256()), INVALID);
+        return files;
+    }
+
     private Map<String, byte[]> inputs(String action) throws IOException {
         List<String> names = switch (action) {
             case "leanVersion", "lakeVersion" -> List.of();
-            case "audit" -> List.of("Audit.lean", "Solution.olean");
+            case "audit" -> List.of("Audit.lean");
             case "challenge" -> List.of("Challenge.lean");
             case "solution" -> List.of("Solution.lean");
-            case "exportChallenge" -> List.of("Challenge.olean", "Symbols.txt");
-            case "exportSolution" -> List.of("Solution.olean", "Symbols.txt");
+            case "exportChallenge", "exportSolution" -> List.of("Symbols.txt");
             case "replay" -> List.of("Solution.ndjson");
             case "compare" -> List.of("Challenge.ndjson", "Solution.ndjson", "comparator.json");
             default -> throw new LocalProofVerifier.Diagnostic(INVALID);
         };
         var files = new HashMap<String, byte[]>();
+        // The exporter must read exactly the module we supplied to the axiom check.
+        if (action.equals("audit")) files.putAll(takeModule("Solution.olean", true));
+        if (action.equals("exportSolution")) files.putAll(takeModule("Solution.olean", false));
+        if (action.equals("exportChallenge")) files.putAll(takeModule("Challenge.olean", false));
         for (var name : names) {
-            // The exporter must read exactly the module we supplied to the axiom check.
-            boolean retain = action.equals("replay") || name.equals("Symbols.txt")
-                    || action.equals("audit") && name.equals("Solution.olean");
+            boolean retain = action.equals("replay") || name.equals("Symbols.txt");
             var data = retain ? material.get(name) : material.remove(name);
             require(data != null && data.length > 0, INVALID);
             files.put(name, data);
@@ -191,10 +214,12 @@ final class WindowsProofReplay {
                 ProofExecution.diagnostics(output, action.name().equals("challenge"));
             }
             if (!artifact.isEmpty()) {
-                byte[] data = result.artifact();
-                require(data != null && data.length > 0, INVALID);
-                material.put(artifact, data);
-                module = sha256(data);
+                material.put(artifact, result.artifact());
+                var server = result.serverArtifact();
+                var hidden = result.privateArtifact();
+                if (server.length > 0) material.put(artifact + ".server", server);
+                if (hidden.length > 0) material.put(artifact + ".private", hidden);
+                module = moduleDigest(artifact, material);
             }
             ok = true;
             return new Observation(0, false, output);

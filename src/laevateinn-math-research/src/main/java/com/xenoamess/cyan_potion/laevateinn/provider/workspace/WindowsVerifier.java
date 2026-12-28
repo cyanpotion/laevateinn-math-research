@@ -28,9 +28,21 @@ public final class WindowsVerifier {
 
     /** All three channels are untrusted. Callers must reject exporter stderr even on a zero exit status. */
     public record Result(int exitCode, String output, boolean timedOut, boolean truncated, byte[] artifact,
-                         String stderr) {
-        public Result { artifact = artifact.clone(); }
+                         String stderr, byte[] serverArtifact, byte[] privateArtifact) {
+        public Result(int exitCode, String output, boolean timedOut, boolean truncated, byte[] artifact, String stderr) {
+            this(exitCode, output, timedOut, truncated, artifact, stderr, new byte[0], new byte[0]);
+        }
+        public Result {
+            if ((serverArtifact.length == 0) != (privateArtifact.length == 0)
+                    || (artifact.length == 0 && serverArtifact.length > 0))
+                throw new IllegalArgumentException(ERROR);
+            artifact = artifact.clone();
+            serverArtifact = serverArtifact.clone();
+            privateArtifact = privateArtifact.clone();
+        }
         @Override public byte[] artifact() { return artifact.clone(); }
+        @Override public byte[] serverArtifact() { return serverArtifact.clone(); }
+        @Override public byte[] privateArtifact() { return privateArtifact.clone(); }
         @Override public String toString() { return "Windows verifier result"; }
     }
 
@@ -52,11 +64,17 @@ public final class WindowsVerifier {
                 var result = inputs.exporter()
                         ? process.runExporter(command, timeoutMillis, maxOutputBytes)
                         : process.runVerifier(command, timeoutMillis, maxOutputBytes);
-                // The job and all descendants have stopped. Transfer only the requested ordinary file.
-                byte[] module = new byte[0];
+                // The job and all descendants have stopped. Only a requested module can leave the container.
+                byte[] module = new byte[0], server = new byte[0], privatePart = new byte[0];
                 if (!artifact.isEmpty() && result.exitCode() == 0 && !result.timedOut() && !result.truncated()) {
                     require(key.equals(RecoveryFiles.fileKey(work)));
                     module = RecoveryFiles.read(work.resolve(artifact), MODULE_LIMIT);
+                    Path secondary = work.resolve(artifact + ".server"), hidden = work.resolve(artifact + ".private");
+                    if (!Files.notExists(secondary, NOFOLLOW_LINKS) || !Files.notExists(hidden, NOFOLLOW_LINKS)) {
+                        server = RecoveryFiles.read(secondary, MODULE_LIMIT - module.length);
+                        privatePart = RecoveryFiles.read(hidden, MODULE_LIMIT - module.length - server.length);
+                        require(server.length > 0 && privatePart.length > 0);
+                    }
                     require(module.length > 0 && key.equals(RecoveryFiles.fileKey(work)));
                 }
                 if (Thread.interrupted()) throw new InterruptedException();
@@ -67,7 +85,7 @@ public final class WindowsVerifier {
                     out = out.replace(absolute, name).replace(absolute.replace('\\', '/'), name);
                     err = err.replace(absolute, name).replace(absolute.replace('\\', '/'), name);
                 }
-                return new Result(result.exitCode(), out, result.timedOut(), result.truncated(), module, err);
+                return new Result(result.exitCode(), out, result.timedOut(), result.truncated(), module, err, server, privatePart);
             }
         } catch (IOException | IllegalArgumentException | NullPointerException | SecurityException invalid) {
             if (Thread.interrupted()) throw new InterruptedException();
@@ -99,13 +117,13 @@ public final class WindowsVerifier {
             require(generated.keySet().equals(Set.of("Driver.lean", "Theorems.txt", "Axioms.txt")));
             stage.putAll(generated);
         } else if (!module.isEmpty()) {
-            require(artifact.isEmpty() && stage.keySet().equals(Set.of(module + ".olean", "Symbols.txt")));
+            require(artifact.isEmpty() && matches(stage.keySet(), Set.of(module + ".olean", "Symbols.txt")));
             kit = Verifier.EXPORT;
             var generated = WindowsLeanExporter.files(module, stage.remove("Symbols.txt").clone());
             require(generated.keySet().equals(Set.of("Export" + module + ".lean", "Symbols.txt")));
             stage.putAll(generated);
         } else {
-            require(inputs(command, artifact).equals(stage.keySet()));
+            require(matches(stage.keySet(), inputs(command, artifact)));
             // inputs() accepts only the two exact -o commands and the audit script for lean.exe.
             if (command.equals(REPLAY)) kit = Verifier.REPLAY;
             else if (command.getFirst().equals("lean.exe")) kit = Verifier.COMPILE;
@@ -113,16 +131,30 @@ public final class WindowsVerifier {
         }
         var hashes = new HashMap<String, byte[]>();
         var digest = sha256();
+        long moduleSize = 0;
         for (var entry : stage.entrySet()) {
             String name = entry.getKey();
             byte[] bytes = entry.getValue();
             require(bytes != null && (bytes.length > 0 || name.equals("Axioms.txt")));
-            if (name.endsWith(".olean")) require(bytes.length <= MODULE_LIMIT);
+            if (name.endsWith(".olean") || name.endsWith(".olean.server") || name.endsWith(".olean.private")) {
+                moduleSize += bytes.length;
+                require(moduleSize <= MODULE_LIMIT);
+            }
             if (name.endsWith(".ndjson")) require(bytes.length <= EXPORT_LIMIT);
             hashes.put(name, digest.digest(bytes));
         }
         boolean exporter = !module.isEmpty() || command.getFirst().equals("leanexport.exe");
         return new Inputs(Map.copyOf(stage), Map.copyOf(hashes), exporter, kit);
+    }
+
+    // Lean's module header produces two additional regions. Both belong to the same, exact input stem.
+    private static boolean matches(Set<String> actual, Set<String> expected) {
+        if (actual.equals(expected)) return true;
+        if (actual.size() != expected.size() + 2 || !actual.containsAll(expected)) return false;
+        for (String name : expected) {
+            if (name.endsWith(".olean")) return actual.contains(name + ".server") && actual.contains(name + ".private");
+        }
+        return false;
     }
 
     private static String exportModule(List<String> command) {

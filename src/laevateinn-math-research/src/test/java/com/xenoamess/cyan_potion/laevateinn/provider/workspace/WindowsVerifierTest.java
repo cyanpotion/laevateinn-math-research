@@ -180,6 +180,46 @@ class WindowsVerifierTest {
         return Map.of("Audit.lean", script, "Solution.olean", module);
     }
 
+    @Test void moduleRegionsAreAnExactPairWithAnIndependentFingerprintForEachInput() throws Exception {
+        var data = new byte[]{1};
+        byte[] server = {2}, hidden = {3};
+        var result = new WindowsVerifier.Result(0, "", false, false, data, "", server, hidden);
+        server[0] = hidden[0] = 0;
+        result.serverArtifact()[0] = result.privateArtifact()[0] = 0;
+        assertArrayEquals(new byte[]{2}, result.serverArtifact());
+        assertArrayEquals(new byte[]{3}, result.privateArtifact());
+        assertThrows(IllegalArgumentException.class,
+                () -> new WindowsVerifier.Result(0, "", false, false, data, "", server, new byte[0]));
+        for (var module : List.of("Solution", "Challenge")) {
+            String name = module + ".olean";
+            for (var command : List.of(WindowsLeanExporter.command(module), List.of("leanexport.exe", module, "--", "trial"), AUDIT)) {
+                if (command.equals(AUDIT) && !module.equals("Solution")) continue;
+                var files = new HashMap<String, byte[]>();
+                files.put(name, data);
+                if (command.equals(AUDIT)) files.putAll(auditFiles(data));
+                else if (command.equals(WindowsLeanExporter.command(module))) files.put("Symbols.txt", "trial\n".getBytes(UTF_8));
+                files.put(name + ".server", result.serverArtifact());
+                files.put(name + ".private", result.privateArtifact());
+                var hashes = fingerprints(command, files, "");
+                for (var suffix : List.of("", ".server", ".private")) {
+                    var part = name + suffix;
+                    assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(files.get(part)), hashes.get(part));
+                    var bad = new HashMap<>(files);
+                    bad.remove(part);
+                    assertThrows(IOException.class, () -> prepare(command, bad, ""));
+                    bad.put(part, new byte[0]);
+                    assertThrows(IOException.class, () -> prepare(command, bad, ""));
+                }
+                var mixed = new HashMap<>(files);
+                String other = module.equals("Solution") ? "Challenge" : "Solution";
+                mixed.put(other + ".olean.private", mixed.remove(name + ".private"));
+                assertThrows(IOException.class, () -> prepare(command, mixed, ""));
+                files.put(module + ".ir", data);
+                assertThrows(IOException.class, () -> prepare(command, files, ""));
+            }
+        }
+    }
+
     @Test void auditRequiresOnlyTheScriptAndCompiledSolution() throws Exception {
         byte[] module = {1};
         var files = auditFiles(module);
@@ -350,6 +390,8 @@ class WindowsVerifierTest {
             assertEquals(full.stderr(), result.stderr());
             assertFalse(result.timedOut() || result.truncated());
             assertEquals(full.exitCode() == 0, result.artifact().length > 0);
+            assertEquals(full.exitCode() == 0, result.serverArtifact().length > 0);
+            assertEquals(full.exitCode() == 0, result.privateArtifact().length > 0);
             try (var files = Files.list(root)) { assertEquals(0, files.count()); }
         } finally {
             System.setProperty("java.io.tmpdir", previous);

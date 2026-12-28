@@ -47,10 +47,14 @@ class WindowsSourceReplayTest {
     @TempDir Path root;
 
     Formalization.Inventory reviewed(boolean correct) throws IOException {
+        return reviewed(correct, "");
+    }
+
+    private Formalization.Inventory reviewed(boolean correct, String preamble) throws IOException {
         LeanToolchains.lock(root, System.getProperty("laevateinn.test.nativeVersion", "4.37.1"));
-        var challenge = (HEADER + " := by sorry\n").getBytes(UTF_8);
+        var challenge = (preamble + HEADER + " := by sorry\n").getBytes(UTF_8);
         String proof = correct ? PROOF : PROOF.replace("Nat.zero_add n", "True.intro");
-        var solution = (HEADER + " := by\n" + proof).getBytes(UTF_8);
+        var solution = (preamble + HEADER + " := by\n" + proof).getBytes(UTF_8);
         Files.write(root.resolve("lean/Challenge.lean"), challenge);
         Files.write(root.resolve("lean/Solution.lean"), solution);
         Files.writeString(root.resolve("lean/lake-manifest.json"), """
@@ -125,6 +129,29 @@ class WindowsSourceReplayTest {
         assertTrue(saved.passed(), saved::report);
         assertEquals(result.receipts(), saved.receipts());
         assertEquals(Formalization.Isolation.YES, saved.isolation());
+    }
+
+    @Test void moduleCompilationCarriesBothExtraRegionsFromTrialThroughAuditAndBothExports() throws Exception {
+        Path tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.isRegularFile(
+                tools.resolve("lib/lean/Init/Data/Iterators/Lemmas/Basic.ir.sig")), "Needs the full Init IR signatures");
+        var inventory = reviewed(true, "module\npublic import Init\npublic section\n");
+        var source = Files.readString(root.resolve("lean/Solution.lean"));
+        var profile = root.resolve("test-profile");
+        String previous = System.setProperty(NativeProofReplay.ROOT, tools.toString());
+        try {
+            var built = AutomaticLeanTrial.prepare(profile, root, source);
+            assertTrue(built.result().clean(), built.result()::feedback);
+            assertNotNull(built.start);
+            var outcome = LocalProofVerifier.verifyForProfile(profile, root, inventory, built);
+            checkAudit(outcome, 9);
+            assertTrue(outcome.result().passed(), outcome.result()::report);
+            assertTrue(Formalization.verify(root, "edition", "session", outcome.inventoryBytes(), outcome.replayBytes()).passed());
+            assertFalse(LocalProofVerifier.verifyForProfile(profile, root, inventory, built).result().passed());
+        } finally {
+            if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
+            else System.setProperty(NativeProofReplay.ROOT, previous);
+        }
     }
 
     @Test void preparedCompilationOnlyContinuesOnceForTheSameFrozenSolution() throws Exception {
