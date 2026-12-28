@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
@@ -46,6 +47,7 @@ class AdvisorChatSearchTest {
     private final ConcurrentLinkedQueue<Request> requests = new ConcurrentLinkedQueue<>();
     private volatile boolean limit;
     private volatile boolean interruptFirst;
+    private volatile String firstStream;
     private volatile int summaryPost;
     private int approvals;
     private HttpServer server;
@@ -74,6 +76,8 @@ class AdvisorChatSearchTest {
                         reply = "{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}";
                     } else if (interruptFirst && requests.size() == 1) {
                         reply = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"公开草稿\"}\n\n";
+                    } else if (firstStream != null && requests.size() == 1) {
+                        reply = firstStream;
                     } else if (requests.size() < summaryPost) {
                         status = 400;
                         reply = "{\"error\":{\"code\":\"context_length_exceeded\"}}";
@@ -133,8 +137,17 @@ class AdvisorChatSearchTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 2})
-    void compactBeforeSendingOrAfterAnExplicitContextRejection(int summaryIndex) throws Exception {
+    @CsvSource({"1,false", "2,false", "2,true"})
+    void compactBeforeSendingOrAfterAnExplicitContextRejection(int summaryIndex, boolean streamRejection)
+            throws Exception {
+        if (streamRejection) {
+            firstStream = """
+                    data: {"type":"response.created","response":{"id":"resp_test","output":[]}}
+
+                    data: {"type":"response.failed","response":{"error":{"code":"context_length_exceeded"}}}
+
+                    """;
+        }
         summaryPost = summaryIndex;
         var history = List.of(new Turn("旧问题", "a".repeat(summaryIndex == 1 ? 6000 : 1000)));
         var previews = new ArrayList<String>();
@@ -162,6 +175,53 @@ class AdvisorChatSearchTest {
         assertEquals("临时摘要", last.at("/input/1/content").textValue());
         assertEquals("新问题", last.at("/input/2/content").textValue());
         assertFalse(last.toString().contains("旧问题"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"type\":\"response.output_text.delta\",\"delta\":\"部分答复\"}",
+            "{\"type\":\"response.web_search_call.completed\",\"item_id\":\"ws_1\",\"output_index\":0}",
+            "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"status\":\"completed\"}}"
+    })
+    void anOverflowAfterGenerationCannotStartAnotherAnswerOrSummary(String progress) {
+        firstStream = "data: " + progress + "\n\n" + """
+                data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"context_length_exceeded"}}}
+
+                """;
+        assertNoReplay(1);
+    }
+
+    @Test void aRejectedReconnectCannotRestartTheOriginalQuestion() {
+        interruptFirst = true;
+        assertNoReplay(2);
+        assertEquals("公开草稿", List.copyOf(requests).getLast().body().at("/input/3/content").textValue());
+    }
+
+    @Test void aTerminalEventCanReportGeneratedTokensWithoutAPreview() {
+        firstStream = """
+                data: {"type":"response.failed","response":{"error":{"code":"context_length_exceeded"},"usage":{"output_tokens":9}}}
+
+                """;
+        assertNoReplay(1);
+    }
+
+    @Test void aReturnedMessageCannotMasqueradeAsALocalInputLimit() {
+        firstStream = """
+                data: {"type":"response.completed","response":{"status":"completed","output":[
+                data: {"type":"message","role":"assistant","incomplete_details":{"reason":"input_too_long"}}]}}
+
+                """;
+        assertNoReplay(1);
+    }
+
+    private void assertNoReplay(int expected) {
+        summaryPost = expected + 1;
+        var history = List.of(new Turn("旧问题", "a".repeat(1000)));
+        assertThrows(Advisor.Notice.class, () -> advisor.chat(owner, history, "新问题", CHAT,
+                true, ignored -> {}, "临时摘要"::equals, () -> approvals++),
+                () -> "Unexpected replay, observed " + requests.size() + " posts");
+        assertEquals(expected, requests.size());
+        assertEquals(expected, approvals);
     }
 
     @ParameterizedTest

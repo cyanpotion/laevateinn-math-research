@@ -489,6 +489,8 @@ final class ResponseTransport implements AutoCloseable {
         private final boolean draw;
         private ResponseContinuation continuation;
         private boolean accepted;
+        // Unlike admission to one POST, evidence of generation survives transport reconnects.
+        boolean outputStarted;
         private final Consumer<Progress> progress;
         private final ResponseActivity listener;
         private final Set<UUID> requestIds = new HashSet<>();
@@ -696,6 +698,7 @@ final class ResponseTransport implements AutoCloseable {
                 if ("message".equals(declared)) declared = "";
                 String type = event.has("type") ? event.path("type").textValue() : declared;
                 JsonNode response = event.path("response");
+                if (!stream.outputStarted) stream.outputStarted = generated(type, response);
                 if (response.hasNonNull("error") || event.hasNonNull("error")) {
                     throw receipt.serviceFailure(response.hasNonNull("error") ? response : event,
                             type == null ? "error" : type);
@@ -902,6 +905,15 @@ final class ResponseTransport implements AutoCloseable {
             if (!searches.isEmpty()) return;
             ((com.fasterxml.jackson.databind.node.ObjectNode) completed).set("output", recovered);
         }
+    }
+
+    // A context rejection can follow response.created without any generation. A failed
+    // terminal event can also carry the only evidence of work already done.
+    private static boolean generated(String type, JsonNode response) {
+        if (response.path("usage").path("output_tokens").asLong() > 0 || !response.path("output").isEmpty()) return true;
+        return type != null && (type.startsWith("response.output_") || type.startsWith("response.content_part.")
+                || type.startsWith("response.reasoning") || type.startsWith("response.web_search_call.")
+                || type.startsWith("response.function_call_"));
     }
 
     private static boolean acknowledged(String type, JsonNode event) {

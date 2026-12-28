@@ -117,6 +117,7 @@ public final class ResponsesClient implements AutoCloseable {
         private final String shape;
         private final String retryAfter;
         private final ProtocolIssue protocolIssue;
+        private boolean outputStarted;
 
         Failure(Kind kind, String code) {
             this(kind, code, "", 0, "", "local", "");
@@ -145,6 +146,14 @@ public final class ResponsesClient implements AutoCloseable {
 
         /** Suggested recovery category. */
         public Kind kind() { return kind; }
+
+        /** This request or its continuation already produced output or began a tool call. */
+        public boolean outputStarted() { return outputStarted; }
+
+        private Failure afterOutput() {
+            outputStarted = true;
+            return this;
+        }
 
         /** A fixed diagnostic for locally detected stream errors, independent of the response payload. */
         public ProtocolIssue protocolIssue() { return protocolIssue; }
@@ -481,7 +490,12 @@ public final class ResponsesClient implements AutoCloseable {
         long in = 0;
         long out = 0;
         for (int round = 1; ; round++) {
-            JsonNode response = transport.respond(accessToken, request, stream, windows);
+            JsonNode response;
+            try {
+                response = transport.respond(accessToken, request, stream, windows);
+            } catch (Failure failure) {
+                throw stream.outputStarted ? failure.afterOutput() : failure;
+            }
             JsonNode usage = response.path("usage");
             in = addTokens(in, usage.path("input_tokens"));
             out = addTokens(out, usage.path("output_tokens"));
@@ -527,7 +541,7 @@ public final class ResponsesClient implements AutoCloseable {
                     case "message" -> {
                         if (item.hasNonNull("incomplete_details")) {
                             throw new Failure(Kind.INCOMPLETE, item.path("incomplete_details").path("reason")
-                                    .asText("invalid_message"));
+                                    .asText("invalid_message")).afterOutput();
                         }
                         if (!"completed".equals(item.path("status").textValue()) || item.hasNonNull("error")
                                 || !"assistant".equals(item.path("role").textValue())

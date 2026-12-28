@@ -137,7 +137,8 @@ final class ChatCompaction {
     private static long tokens(Turn turn) { return tokens(turn.question()) + tokens(turn.answer()); }
 
     private static boolean overflow(Failure failure) {
-        if (failure.kind() != Kind.INCOMPLETE || failure.protocolIssue() != ProtocolIssue.UNKNOWN) return false;
+        if (failure.outputStarted() || failure.kind() != Kind.INCOMPLETE
+                || failure.protocolIssue() != ProtocolIssue.UNKNOWN) return false;
         return switch (failure.status()) {
             case 0 -> "local".equals(failure.shape()) && "input_too_long".equals(failure.code());
             case 413 -> "input_too_long".equals(failure.code());
