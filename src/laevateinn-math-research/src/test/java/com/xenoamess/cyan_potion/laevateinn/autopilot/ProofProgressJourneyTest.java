@@ -111,6 +111,7 @@ final class ProofProgressJourneyTest {
                 if (run.used() == 0) return PROGRESS;
                 assertEquals(1, run.used());
                 assertTrue(message.instructions().contains("已恢复上轮未核定草稿"));
+                assertTrue(message.instructions().contains("lean/Solution.lean 匹配 2 行"));
                 assertTrue(message.instructions().contains("@lean/claims.json"));
                 assertTrue(message.input().contains(PROGRESS));
                 assertTrue(message.input().contains("尚未明确完成全文形式化"));
@@ -127,12 +128,13 @@ final class ProofProgressJourneyTest {
         try (var peer = new ResponsesJourney(home, profile, id, AuditJourneyTest.ORIGIN, sources, AuditJourneyTest.PREPRINT);
              var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> {})) {
             stopped = pilot.start(ready, 35, revision, peer.channel(model)).toCompletableFuture().get(300, TimeUnit.SECONDS);
+            peer.verifyRequests();
         } finally {
             if (previous == null) System.clearProperty(ROOT);
             else System.setProperty(ROOT, previous);
         }
         assertEquals(5, stopped.step(), stopped.gaps()::toString);
-        assertEquals(ResearchRun.Status.LIMIT, stopped.status());
+        assertEquals(ResearchRun.Status.LIMIT, stopped.status(), stopped.gaps()::toString);
         assertTrue(stopped.skipped().isEmpty());
         assertEquals(3, calls.size());
         var events = stopped.history().stream().filter(e -> e.step() == 4 && e.report() != null).toList();

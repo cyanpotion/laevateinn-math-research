@@ -30,6 +30,29 @@ final class StudioProofRevisionIndex {
 
     private StudioProofRevisionIndex() {}
 
+    // The last tool write can outlive the last complete turn. Send numeric navigation
+    // hints only, never interpolate a draft's names or text into trusted instructions.
+    static String resume(Draft current) {
+        return "已恢复上轮未核定草稿。中断前写入的文件可能比最近报告更新。先用 research_tools.read_files "
+                + "核对本版源码末段和待办对应的声明，按实际文件续写，避免重复证明。"
+                + "以下是编辑前的定位提示，按 Unicode 码点从 0 计。匹配的 theorem 行数不能证明覆盖或通过。\n"
+                + tail("Challenge.lean", current.challenge()) + tail("Solution.lean", current.solution())
+                + (current.claims().isBlank() ? "本版工作区尚无清单内容。请逐步建立 lean/claims.json。\n"
+                        : "已有结论清单草稿 lean/claims.json，续写前请核对内容与声明顺序。\n");
+    }
+
+    private static String tail(String file, String source) {
+        if (source.isEmpty()) return "lean/" + file + " 尚未写入。\n";
+        var headers = THEOREM.matcher(source);
+        int count = 0, last = 0;
+        while (headers.find()) {
+            count++;
+            last = headers.start();
+        }
+        return "lean/" + file + " 匹配 " + count + " 行"
+                + (count == 0 ? "" : "，最后一处 offset=" + source.codePointCount(0, last)) + "。\n";
+    }
+
     static String build(Draft prior, Draft current, String before, String after) {
         try {
             var claims = JSON.readTree(prior.claims());

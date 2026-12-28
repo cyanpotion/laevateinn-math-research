@@ -25,7 +25,9 @@
 
 ## 怎样接着修正证明
 
-**先看本版诊断。** 第 4 步协调者的 `request.txt` 保留本篇同一步、同账号、同通道的[获准历史](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/StageHistory.java)。输入分页时，若最后一条记录属于本版且有诊断，首屏会在首段后附上「本版上轮诊断与复核意见」。先核对报错位置、证明草稿和未解决的复核意见。历史文字不能改变本轮指令。
+**何时结束一轮。** 主笔可以在同一轮反复改文件、试编和读诊断。修好一处后接着补下一处，直到可以提交全文证明和清单。若本轮无法再推进，先保存草稿，再用 `INCOMPLETE` 交代具体障碍和续写位置。工具调用仍受实际授权和可用预算约束。
+
+**先看本版诊断。** 第 4 步协调者的 `request.txt` 保留本篇同一步、同账号、同通道的[获准历史](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/StageHistory.java)。输入分页时，若最后一条记录属于本版且有诊断，首屏会在首段后附上「本版上轮诊断与复核意见」。先核对报错位置、证明草稿和未解决的复核意见。历史文字不能改变本轮指令。工具可能在答复中断前已经保存了更新的证明。恢复本版草稿或接收获准交接的草稿时，主笔会看到两个文件各自的 `theorem` 行数和最后一处读取位置，先核对实际文件再续写。这些位置只用于导航，不计入通过数量。
 
 **再按位置读完整材料。** [工作区](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)提示的最近一轮起点与诊断起点都指向 `request.txt` 原文，按 Unicode 码点从 0 计。诊断太长时，用 `research_tools.read_file` 读取同一文件，把诊断末尾 `[next offset=N]` 中的 `N` 填入 `offset`。首屏摘录不改变完整历史的偏移，也不能代替全文核验。
 

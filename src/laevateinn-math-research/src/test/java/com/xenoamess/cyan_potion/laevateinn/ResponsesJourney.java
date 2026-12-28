@@ -160,6 +160,11 @@ public final class ResponsesJourney implements AutoCloseable {
     }
 
     static void checkTools(JsonNode definitions, String schema, boolean independent, boolean evidence) {
+        checkTools(definitions, schema, independent, evidence, true);
+    }
+
+    private static void checkTools(JsonNode definitions, String schema, boolean independent, boolean evidence,
+                                   boolean typeset) {
         var expected = new ArrayList<String>();
         if (!independent) expected.addAll(List.of("apply_patch", "list_files", "read_file", "read_files",
                 "run_shell", "search_files", "write_file"));
@@ -169,8 +174,10 @@ public final class ResponsesJourney implements AutoCloseable {
         if (evidence) {
             var reader = definitions.valueStream().filter(t -> "read_evidence".equals(t.path("name").asText()))
                     .findFirst().orElseThrow();
-            assertEquals(List.of("Challenge.lean", "Solution.lean", "article.txt", "build.json", "claims.json",
-                            "execution.json", "pages.txt"),
+            assertEquals(typeset
+                            ? List.of("Challenge.lean", "Solution.lean", "article.txt", "build.json", "claims.json",
+                                    "execution.json", "pages.txt")
+                            : List.of("Challenge.lean", "Solution.lean", "claims.json", "execution.json"),
                     reader.path(schema).at("/properties/path/enum").valueStream().map(JsonNode::asText).sorted().toList());
         }
     }
@@ -217,7 +224,9 @@ public final class ResponsesJourney implements AutoCloseable {
             calls.remove().check().accept(previous.path("output").textValue());
         }
         assertEquals(!independent || evidence, tools.isPresent());
-        tools.ifPresent(namespace -> checkTools(namespace.path("tools"), "parameters", independent, evidence));
+        boolean typeset = evidence && room.notebook.store().readBuildRecord(id,
+                room.notebook.store().open(id).versions().size(), 64 * 1024).isPresent();
+        tools.ifPresent(namespace -> checkTools(namespace.path("tools"), "parameters", independent, evidence, typeset));
         assertEquals(step <= 3 || step == 5 || step == 6 && !referenceOpinion, search);
         if (step == 5) assertEquals(independent, "required".equals(body.path("tool_choice").asText()));
         posts.add(new Post(request, step, independent));
@@ -273,8 +282,12 @@ public final class ResponsesJourney implements AutoCloseable {
         }
     }
 
-    public synchronized void verifyTurns() throws IOException {
+    public synchronized void verifyRequests() {
         if (failure != null) throw failure;
+    }
+
+    public synchronized void verifyTurns() throws IOException {
+        verifyRequests();
         var scratch = new ProofScratch(room.profile, id, Stage.revisionOf(room.notebook, id), owner.toString(), "DIRECT");
         assertEquals(new ProofScratch.Draft(files.challenge(), files.solution(), files.claims()), scratch.load().orElseThrow());
         boolean repair = repairSource != null;

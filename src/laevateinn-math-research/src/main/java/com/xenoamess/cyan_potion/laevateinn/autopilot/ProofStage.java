@@ -109,7 +109,9 @@ public final class ProofStage implements Stage {
 
     public static String sourceFormat() {
         return POSITIONS + CLAIM_FORMAT + """
-                源码模式的 data 仅含 claims 字段。未完成时将时间用于续写和试编，填 INCOMPLETE，
+                源码模式的 data 仅含 claims 字段。同一轮可以反复调用工具，目标是完成本版全文证明和清单。
+                每次局部试编通过后，接着处理下一个未证结论。遇到报错就读取诊断、修改并复试。
+                不要每补一段就结束本轮。只有仍有障碍且本轮无法再推进时，才交 INCOMPLETE，
                 data 用 {"claims":[]}，不必逐轮重抄已写定理的清单。保留两份文件，在 gaps 中写明已完成的部分、
                 对应正文行号、具体缺口和下一处续写位置。历史里的上限、等待授权和省略计数不属于数学缺口。
                 报 COMPLETE 时提交本版全文的非空 claims，按两份源码中的声明顺序逐项对应。
@@ -140,7 +142,7 @@ public final class ProofStage implements Stage {
                 Challenge 只给独立命题，证明位置写 := by sorry。Solution 在 := by 后换行缩进写真实证明，
                 可以使用多行推导、局部 have、calc、多次归纳或嵌套归纳。不要导入 Challenge 或使用占位证明。
                 不写构建脚本、核验配置、证明回执或通过标记。不能因形式化困难而删减结论、弱化目标或添加假设。
-                本轮未完成时，先确认改动已写入，及时交 INCOMPLETE，在 gaps 中说明试编进度、下一处续写位置、
+                若交 INCOMPLETE，先确认改动已写入，在 gaps 中说明试编进度、下一处续写位置、
                 剩余目标及具体障碍。局部试编成功不能代替全文核验。只有全文全部结论的两份文件都完成时，
                 才标 COMPLETE，说明本版全文的形式化覆盖情况和实际依据，无须套用固定句式。
                 提交后由本机核验并由独立模型对照全文复核。未通过时结合反馈继续修正，不得代报核验结果。
@@ -154,7 +156,8 @@ public final class ProofStage implements Stage {
         var previous = previousReport(c);
         var out = new StringBuilder("""
                 本轮按当前源码提交说明执行，历史答复中的旧格式、篇幅限制和操作步骤不适用。
-                若已有 Lean 草稿，先核对本轮实际恢复的文件，用 apply_patch 分段续写并及时试编。未完成时保存进展，交 INCOMPLETE。
+                若已有 Lean 草稿，先核对本轮实际恢复的文件，用 apply_patch 分段续写并及时试编。
+                已核对的段落可直接沿用，继续补足剩余目标和清单。本轮确实无法再推进时保存进展，交 INCOMPLETE。
                 """);
         if (previous == null) return out.append(notes).toString();
         for (String gap : previous.localGaps()) {

@@ -28,6 +28,21 @@ class StudioProofRevisionTest {
     private static final String SOLUTION = "-- theorem unrelated\n" + FIRST + "rfl\n-- 𐐀\n" + SECOND + "rfl\n";
     private static final Draft PRIOR = new Draft(QUESTION, SOLUTION, CLAIMS);
 
+    @Test void resumePointsToTheActualLastWriteWithoutPromotingItsTextOrAssumingBothFilesMatch() {
+        String extra = "theorem Hidden.afterInterruption : 2 = 2 := by rfl";
+        String help = StudioProofRevisionIndex.resume(new Draft(QUESTION, SOLUTION + extra));
+        assertTrue(help.contains("lean/Challenge.lean 匹配 2 行，最后一处 offset="
+                + QUESTION.codePointCount(0, QUESTION.indexOf(SECOND)) + "。"));
+        assertTrue(help.contains("lean/Solution.lean 匹配 3 行，最后一处 offset="
+                + SOLUTION.codePointCount(0, SOLUTION.length()) + "。"));
+        assertTrue(help.contains("尚无清单内容") && help.contains("比最近报告更新"));
+        assertFalse(help.contains("Hidden") || help.contains("Demo"));
+        assertTrue(StudioProofRevisionIndex.resume(PRIOR).contains("已有结论清单草稿"));
+        String partial = StudioProofRevisionIndex.resume(new Draft("", "-- work in progress"));
+        assertTrue(partial.contains("Challenge.lean 尚未写入") && partial.contains("Solution.lean 匹配 0 行"));
+        assertFalse(partial.contains("offset="));
+    }
+
     @Test void offsetsUseCodePointsAndKeepEachFileSeparate() {
         String index = StudioProofRevisionIndex.build(PRIOR, null, BEFORE, AFTER);
         var rows = index.lines().toList();

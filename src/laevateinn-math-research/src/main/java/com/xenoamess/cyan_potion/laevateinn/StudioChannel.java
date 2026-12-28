@@ -411,16 +411,16 @@ final class StudioChannel implements ResearchPilot.Channel {
                     var transfer = includedProof;
                     if (transfer != null) {
                         // Check both endpoints again before the model can read any transferred file.
-                        work.restore(transfer.checked(revision, store));
+                        var transferred = transfer.checked(revision, store);
+                        work.restore(transferred);
                         includedProof = null;
                         help += "已带入原账号在本版保存的未核定证明草稿。先查看 lean 目录，"
-                                + "核对已有题面、解答和结论清单，试编后继续补全。不得假定草稿已经通过。\n";
+                                + "核对已有题面、解答和结论清单，试编后继续补全。不得假定草稿已经通过。\n"
+                                + StudioProofRevisionIndex.resume(transferred);
                     } else if ((previous = store.load().orElse(null)) != null) {
                         work.restore(previous);
                         help += restoreRevision(work, revision, previous);
-                        help += "已恢复上轮未核定草稿。按上轮进度定位并核对相关声明后续写。\n";
-                        if (!previous.claims().isBlank())
-                            help += "已有结论清单草稿 lean/claims.json，续写前请核对内容与声明顺序。\n";
+                        help += StudioProofRevisionIndex.resume(previous);
                     } else {
                         var approved = priorProof;
                         if (approved != null && revision.equals(approved.revision())) {
