@@ -83,7 +83,57 @@ class StudioProofRevisionTest {
             assertFalse(index.contains("Demo.one"));
             assertTrue(index.contains("Demo.two'"));
         }
-        assertEquals("", StudioProofRevisionIndex.build(PRIOR, PRIOR, BEFORE, AFTER));
+        assertEquals("", StudioProofRevisionIndex.build(PRIOR, PRIOR, BEFORE, BEFORE));
+    }
+
+    @Test void unchangedCopiesFlagOnlyUniquelyMovedStatementOrEvidenceLines() {
+        String shifted = "Second proof\nFirst proof\nSecond result\nFirst result";
+        var rows = StudioProofRevisionIndex.build(PRIOR, PRIOR, BEFORE, shifted).lines().toList();
+        assertEquals(3, rows.size());
+        assertTrue(rows.get(1).startsWith("1\tDemo.one\t1\t4\t2\t2\t"));
+        assertTrue(rows.get(2).startsWith("2\tDemo.two'\t3\t3\t4\t1\t"));
+        assertTrue(rows.get(1).endsWith("\trelocate"));
+        assertTrue(rows.get(2).endsWith("\trelocate"));
+        for (String changed : new String[]{AFTER + "\nFirst proof", AFTER + "\nFirst result",
+                AFTER.replace("First result", "First result changed"), AFTER.replace("First proof", "First proof ")}) {
+            var index = StudioProofRevisionIndex.build(PRIOR, PRIOR, BEFORE, changed);
+            assertFalse(index.contains("Demo.one"));
+            assertTrue(index.contains("Demo.two'"));
+        }
+        assertFalse(StudioProofRevisionIndex.build(PRIOR, PRIOR, BEFORE + "\nFirst result", AFTER)
+                .contains("Demo.one"));
+    }
+
+    @Test void referencesAndRelocationsRemainDistinctInAPartialCopy() throws Exception {
+        var first = AutomationBridge.JSON.readTree(CLAIMS).get(0);
+        var partial = JsonNodeFactory.instance.arrayNode().add(first);
+        var current = new Draft(FIRST, FIRST, partial.toString());
+        var rows = StudioProofRevisionIndex.build(PRIOR, current, BEFORE, AFTER).lines().toList();
+        assertEquals(3, rows.size());
+        assertTrue(rows.getFirst().endsWith("\thint"));
+        assertTrue(rows.get(1).endsWith("\trelocate"));
+        assertTrue(rows.get(2).endsWith("\treference"));
+        var stationary = StudioProofRevisionIndex.build(PRIOR, current, BEFORE, BEFORE);
+        assertTrue(stationary.endsWith("\treference\n"));
+        assertFalse(stationary.contains("Demo.one"));
+        var duplicate = new Draft(FIRST, FIRST, partial.add(first).toString());
+        assertFalse(StudioProofRevisionIndex.build(PRIOR, duplicate, BEFORE, AFTER).contains("Demo.one"));
+    }
+
+    @Test void changedOrAmbiguousCurrentRowsStayReservedWhileAnUneditedCopyStillGetsAHint() {
+        for (String current : new String[]{CLAIMS.replace("\"line\":1", "\"line\":6"),
+                CLAIMS.replace("\"evidenceLine\":2", "\"evidenceLine\":5"),
+                CLAIMS.replace("First", "First result"), CLAIMS.replace("secret premise", "changed premise"),
+                CLAIMS.replace("Demo.one", "Demo.changed"), CLAIMS.replace("\"line\":1", "\"extra\":0,\"line\":1"),
+                CLAIMS.replace("[", "[{\"target\":\"Demo.one\"},"),
+                CLAIMS.replace("]", ",{\"target\":\"Demo.one\"}]")}) {
+            var index = StudioProofRevisionIndex.build(PRIOR, new Draft(QUESTION, SOLUTION, current), BEFORE, AFTER);
+            assertFalse(index.contains("Demo.one"));
+            assertFalse(index.contains("Demo.changed"));
+            assertTrue(index.contains("Demo.two'"));
+        }
+        var broken = new Draft(QUESTION, SOLUTION, CLAIMS + "{}");
+        assertEquals("", StudioProofRevisionIndex.build(PRIOR, broken, BEFORE, AFTER));
     }
 
     @Test void keepsEveryMatchingClaimEvenWhenTheyShareOneLine() {
@@ -101,6 +151,8 @@ class StudioProofRevisionTest {
         String index = StudioProofRevisionIndex.build(prior, null, BEFORE, AFTER);
         assertEquals(2_002, index.lines().count());
         assertTrue(index.contains("2001\tclaim2001\t1\t6\t2\t5\t"));
+        var resumed = StudioProofRevisionIndex.build(prior, prior, BEFORE, AFTER);
+        assertEquals(2_001, resumed.lines().filter(row -> row.endsWith("\trelocate")).count());
     }
 
     @Test void indexesOnlyTheImmediatelyPreviousEditionWithoutChangingDrafts(@TempDir Path home) throws Exception {
@@ -140,6 +192,24 @@ class StudioProofRevisionTest {
             assertFalse(help.contains("previous/lean/"));
             assertTrue(read(work.tools(), "previous/locations.tsv").contains("Demo.one"));
             assertEquals(PRIOR, work.draft());
+        }
+        try (var work = PaperWorkspace.open(home, "body", "", () -> true)) {
+            var edited = new Draft(QUESTION, SOLUTION + "-- private edit\n", CLAIMS.replace("\"line\":3", "\"line\":2"));
+            work.restore(edited);
+            String help = StudioProofRevision.restore(work, PRIOR, edited, book, id, revision);
+            assertTrue(help.contains("relocate"));
+            assertTrue(help.contains("待迁移"));
+            assertTrue(help.contains("保留本版"));
+            String index = read(work.tools(), "previous/locations.tsv");
+            assertEquals(2, index.lines().count());
+            assertTrue(index.contains("1\tDemo.one\t1\t6\t2\t5\t"));
+            assertFalse(index.contains("Demo.two'"));
+            for (String privateText : new String[]{"First", "secret premise", "private edit", "rfl"}) {
+                assertFalse(index.contains(privateText));
+                assertFalse(help.contains(privateText));
+            }
+            assertEquals(edited, work.draft());
+            assertEquals(CLAIMS, read(work.tools(), "previous/lean/claims.json"));
         }
         try (var work = PaperWorkspace.open(home, "body", "", () -> true)) {
             String help = StudioProofRevision.restore(work, PRIOR, null, book, id, previous);

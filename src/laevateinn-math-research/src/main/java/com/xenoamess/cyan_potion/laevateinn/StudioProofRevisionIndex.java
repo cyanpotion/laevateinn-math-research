@@ -6,15 +6,14 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch.Draft;
 
 import java.io.IOException;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -27,7 +26,7 @@ final class StudioProofRevisionIndex {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final Pattern THEOREM = Pattern.compile("(?m)^\\h*+(?:public\\h++)?theorem\\h++([^\\s:({\\[]++)");
     private static final String COLUMNS = "oldClaim\toldTarget\toldLine\tline\toldEvidenceLine\tevidenceLine"
-            + "\tchallengeOffset\tchallengeLength\tsolutionOffset\tsolutionLength\n";
+            + "\tchallengeOffset\tchallengeLength\tsolutionOffset\tsolutionLength\thint\n";
 
     private StudioProofRevisionIndex() {}
 
@@ -43,15 +42,19 @@ final class StudioProofRevisionIndex {
             int[] proofs = offsets(prior.solution(), names);
             if (questions == null || proofs == null) return "";
 
-            var used = new HashSet<String>();
+            // Only a unique claim can identify a copied row. Duplicate or Lean-only names stay reserved.
+            var used = new HashMap<String, JsonNode>();
             if (current != null) {
-                collectNames(current.challenge(), used);
-                collectNames(current.solution(), used);
                 if (!current.claims().isBlank()) {
                     var active = JSON.readTree(current.claims());
                     if (active == null || !active.isArray()) return "";
-                    for (var claim : active) used.add(claim.path("target").textValue());
+                    for (var claim : active) {
+                        String name = claim.path("target").textValue();
+                        if (name != null) used.merge(name, claim, (a, b) -> MissingNode.getInstance());
+                    }
                 }
+                reserveNames(current.challenge(), used);
+                reserveNames(current.solution(), used);
             }
             var lines = before.lines().toList();
             var previous = positions(lines);
@@ -61,7 +64,9 @@ final class StudioProofRevisionIndex {
                 var claim = claims.get(i);
                 String name = names.get(i);
                 if (!name.equals(claim.path("target").textValue())) return "";
-                if (used.contains(name) || claim.size() != 5 || !claim.path("premises").isTextual()
+                var existing = used.get(name);
+                if (existing != null && !claim.equals(existing)) continue;
+                if (claim.size() != 5 || !claim.path("premises").isTextual()
                         || claim.get("premises").textValue().isBlank()) continue;
                 int line = number(claim.path("line"));
                 int evidence = number(claim.path("evidenceLine"));
@@ -70,12 +75,14 @@ final class StudioProofRevisionIndex {
                 String quote = claim.path("statement").textValue();
                 if (newLine < 1 || newEvidence < 1 || quote == null || quote.isBlank()
                         || !lines.get(line - 1).contains(quote)) continue;
+                if (existing != null && line == newLine && evidence == newEvidence) continue;
                 if (out.isEmpty()) out.append(COLUMNS);
                 out.append(i + 1).append('\t').append(name).append('\t')
                         .append(line).append('\t').append(newLine).append('\t')
                         .append(evidence).append('\t').append(newEvidence).append('\t')
                         .append(questions[i]).append('\t').append(questions[i + 1] - questions[i]).append('\t')
-                        .append(proofs[i]).append('\t').append(proofs[i + 1] - proofs[i]).append('\n');
+                        .append(proofs[i]).append('\t').append(proofs[i + 1] - proofs[i])
+                        .append(existing == null ? "\treference\n" : "\trelocate\n");
             }
             return out.toString();
         } catch (IOException incomplete) {
@@ -101,9 +108,9 @@ final class StudioProofRevisionIndex {
         return revised.getOrDefault(line, 0);
     }
 
-    private static void collectNames(String source, Set<String> names) {
+    private static void reserveNames(String source, Map<String, JsonNode> names) {
         var declarations = THEOREM.matcher(source);
-        while (declarations.find()) names.add(declarations.group(1));
+        while (declarations.find()) names.putIfAbsent(declarations.group(1), MissingNode.getInstance());
     }
 
     // The verifier supplies the names and order. The scanner only locates the matching spans
