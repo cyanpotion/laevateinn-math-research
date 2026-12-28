@@ -109,6 +109,8 @@
 
 当前工作区另有[工作区稿件交付](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)改动。仅当本轮明确提供该选项时，协调者可将完整正文写到 `manuscript/main.tex`，在 `replacement.body` 中单独填 `@manuscript/main.tex`，同时照常交标题并填 `clear=false`。文件只写正文，公式反斜杠写一次。直接在 JSON 里交全文时，反斜杠写两次。没有明确选择文件时，工作区草稿不会自动替换正文。
 
+每次派发给主笔时，游戏从审稿桌和 Git 记录中重新提取仍待核的旧版编号。主笔逐项复核，以当前清单为准。历史答复中可能有未取得回执的评审，主笔不据此报告相邻分差。分差由游戏按实际存档核对。
+
 旧意见按“轮次.序号”编号。下例只能在新版已冻结、原句可以核实且该编号仍待修时放入 `resolutions`。每项必填 `id`、`change` 和 `excerpt` 三个字符串。按依据不同，最多再填 `before`、`proofTargets`、`sourceUrls` 中的一个。`id` 不重复，`change` 用具体的单行中文且不含竖线。当前轮新建议和拟稿中的修改都留给下一版复核。
 
 * 新增内容用 `excerpt` 指出本版新增原句，忽略空白后应当在原版中找不到。

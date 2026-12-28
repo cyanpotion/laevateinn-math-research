@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -34,6 +35,18 @@ final class ReviewScoreContractTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String SENTENCE = "A singleton tree has no edges.";
     private static final String ISSUE = "请在命题一前明确简单图假设，以排除自环。";
+
+    @Test void coordinatorSeesTheLiveOlderIdsWithoutEchoingAnyIssueOrReconstructingScores() {
+        var sheet = new ReviewStage.CoordinatorSheet(8, SENTENCE, null, Map.of(
+                "1.7", new ReviewStageArchive.Issue(3, ISSUE), "4.5", new ReviewStageArchive.Issue(5, ISSUE),
+                "9.1", new ReviewStageArchive.Issue(8, ISSUE)));
+        String header = sheet.instructions();
+        assertTrue(header.contains("第 8 版须逐条核对的旧版编号为 1.7、4.5"));
+        assertFalse(header.contains("9.1") || header.contains(SENTENCE) || header.contains(ISSUE));
+        assertTrue(header.contains("不要根据历史答复推算或报告相邻两轮的分差"));
+        assertTrue(new ReviewStage.CoordinatorSheet(8, SENTENCE, null, Map.of())
+                .instructions().contains("没有可关闭的旧版编号"));
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})

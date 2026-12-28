@@ -600,6 +600,17 @@ public final class ReviewStage implements Stage {
             return new CoordinatorSheet(c.edition(), body, reviewRules, Map.copyOf(pending));
         }
 
+        String instructions() {
+            // Only the current IDs are trusted. Earlier replies may refer to a different edition
+            // or a sheet that never earned a review receipt.
+            String due = pending.entrySet().stream().filter(e -> e.getValue().edition() < edition)
+                    .map(Map.Entry::getKey).sorted().collect(java.util.stream.Collectors.joining("、"));
+            return "\n只复核本次独立评审，不要根据历史答复推算或报告相邻两轮的分差。游戏会核对有效回执。"
+                    + (due.isEmpty() ? "\n本轮没有可关闭的旧版编号。"
+                    : "\n第 " + edition + " 版须逐条核对的旧版编号为 " + due + "。以此处编号为准。"
+                    + "已查实的逐条填 resolutions。仍未核实的保留编号并说明缺口，clear 填 false。");
+        }
+
         void checkDelivery(Answer main, ReviewMaterials materials) throws IOException {
             var data = main.data();
             if (!reviewConclusion(main) || !data.has("clear") && !data.has("replacement")) return;

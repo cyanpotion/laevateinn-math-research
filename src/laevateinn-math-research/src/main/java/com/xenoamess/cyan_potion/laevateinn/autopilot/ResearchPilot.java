@@ -865,6 +865,9 @@ public final class ResearchPilot implements AutoCloseable {
             var coordination = scorecard ? ReviewStage.CoordinatorSheet.freeze(ctx, frozenBody,
                     policies.supplementary() ? policies.review() : null) : null;
             var principal = format(ctx, round.coordinator(), stage, false, second, proofFiles);
+            if (coordination != null) {
+                principal = new Message(principal.instructions() + coordination.instructions(), principal.input());
+            }
             if (grant.channel.workspaces() && Set.of(1, 3, 5, 6).contains(run.step())) {
                 principal = new Message(principal.instructions() + "\n"
                         + ManuscriptDelivery.instruction(policies.supplementary() ? 5 : run.step()), principal.input());
