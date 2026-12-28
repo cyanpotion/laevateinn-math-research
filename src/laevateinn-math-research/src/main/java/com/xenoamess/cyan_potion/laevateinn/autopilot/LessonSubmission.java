@@ -14,10 +14,20 @@ final class LessonSubmission {
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private static final Pattern ENGLISH = Pattern.compile("[a-zA-Z]");
     private static final Pattern CHINESE = Pattern.compile("\\p{IsHan}");
+    private static final Pattern LINE = Pattern.compile("【正文第([1-9][0-9]*+)行】");
 
     private LessonSubmission() {}
 
+    /** A zero line asks the stage to find a single match across the whole body. */
+    record Anchor(int line, String quote) {
+        @Override public String toString() { return "Anchor[local]"; }
+    }
+
     static void validate(JsonNode data) throws IOException {
+        checkedAnchor(data);
+    }
+
+    static Anchor checkedAnchor(JsonNode data) throws IOException {
         if (data == null || !data.isObject()) throw new IOException(SHAPE);
         var errors = new ArrayList<String>();
         for (var entry : data.properties()) {
@@ -28,12 +38,23 @@ final class LessonSubmission {
             }
         }
         check(data, "binding", "原样填写本轮经验绑定码", null, errors);
-        check(data, "anchor", "摘录当前英文正文同一行中唯一出现的连续原文", ENGLISH, errors);
+        check(data, "anchor", "摘录当前英文正文同一行的连续原文，重复时在前面标明【正文第N行】", ENGLISH, errors);
         check(data, "judgment", "用中文说明当时的判断", CHINESE, errors);
         check(data, "discovery", "用中文说明实际发现或修正", CHINESE, errors);
         check(data, "scope", "用中文说明适用边界", CHINESE, errors);
         check(data, "nextCheck", "用中文说明下一篇的具体检查办法", CHINESE, errors);
         if (!errors.isEmpty()) throw new IOException(String.join("", errors));
+        String text = data.get("anchor").textValue();
+        if (!text.startsWith("【正文第")) return new Anchor(0, text);
+        var prefix = LINE.matcher(text);
+        if (prefix.lookingAt()) {
+            try {
+                return new Anchor(Integer.parseInt(prefix.group(1)), text.substring(prefix.end()));
+            } catch (NumberFormatException invalid) {
+                // The input and the parser's exception can contain private text.
+            }
+        }
+        throw new IOException("data.anchor 的行号须写作【正文第N行】，N 为从 1 开始的正文行号，后面紧接英文原文。");
     }
 
     private static void check(JsonNode data, String field, String hint, Pattern language, List<String> errors) {

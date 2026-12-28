@@ -183,7 +183,7 @@ flowchart LR
 
 > 把本篇编写过程里的经验、教训更新到游戏根目录下的 `paper_lessons_learned` 文件夹。
 
-[经验阶段](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/LessonsStage.java)要求从本版英文稿同一行唯一定位一条证据短句，记录当时判断、后续发现、适用边界和下一篇的检查办法。经验用中文，去掉作者身份和私人信息。第 6 步通过后若稿件又变动，不能把旧版核验沿用到新稿。
+[经验阶段](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/LessonsStage.java)要求从本版英文稿定位一条证据短句。若多行重复，`anchor` 可用 `【正文第4行】原句` 指定行，仍须在该行唯一命中。游戏记录当时判断、后续发现、适用边界和下一篇的检查办法。经验用中文，去掉作者身份和私人信息。第 6 步通过后若稿件又变动，不能把旧版核验沿用到新稿。
 
 游戏更新 `<游戏安装目录>/paper_lessons_learned/<paper_id>.md`、`README.md` 索引和 `paper_checklist.md`，按实际路径回读三份记录，缺一项都不能自动通过。重试时合并已有条目。此步不会自动公开经验或把所有历史记录发给模型。
 

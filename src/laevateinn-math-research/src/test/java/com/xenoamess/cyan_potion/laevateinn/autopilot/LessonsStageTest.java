@@ -169,6 +169,34 @@ class LessonsStageTest {
         assertEquals("第 1 版正文第 4 行", stored.lessons().getFirst().evidence());
     }
 
+    @Test void anExplicitLineDisambiguatesOnlyAnExactSingleMatchOnThatLine() throws Exception {
+        var c = reserve("Trees", false, ANCHOR + "\r\n\r\n" + ANCHOR + " " + ANCHOR + "\n" + ANCHOR);
+        assertTrue(stage.format(false).contains("【正文第N行】"));
+        var valid = proposal(c);
+        for (String text : List.of(ANCHOR, "【正文第2行】" + ANCHOR, "【正文第3行】" + ANCHOR,
+                "【正文第5行】" + ANCHOR, "【正文第4行】" + ANCHOR + " PRIVATE", "【正文第1行】Trees")) {
+            var result = stage.apply(c, answer(valid.deepCopy().put("anchor", text)), null);
+            assertTrue(result.receipts().isEmpty());
+            assertFalse(result.gaps().isEmpty());
+            assertFalse(result.gaps().toString().contains("PRIVATE"));
+        }
+        assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
+        var reply = answer(valid.put("anchor", "【正文第4行】" + ANCHOR));
+        var evidence = stage.apply(c, reply, null);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps()::toString);
+        assertEquals(StepReport.required(7), evidence.receipts().stream()
+                .map(StepReport.Receipt::check).collect(Collectors.toSet()));
+        assertEquals(evidence, stage.apply(c, reply, null));
+        var stored = new LessonBook(home).inspect(c.notebook().store(), c.id(), c.edition());
+        assertEquals(1, stored.lessons().size());
+        assertEquals("第 1 版正文第 4 行", stored.lessons().getFirst().evidence());
+        for (String file : List.of(c.id() + ".md", "README.md", "paper_checklist.md")) {
+            String text = Files.readString(home.resolve("paper_lessons_learned").resolve(file));
+            assertFalse(text.contains(ANCHOR));
+            assertFalse(text.contains("【正文第"));
+        }
+    }
+
     @Test void privateUnboundOrUnlocatableResponsesNeverReachTheSharedDirectory() throws Exception {
         var c = reserve("Trees");
         var other = reserve("Forests");

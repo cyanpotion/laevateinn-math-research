@@ -30,8 +30,10 @@ public final class LessonsStage implements Stage {
     @Override public String format(boolean independent) {
         return """
                 data 只填六个字符串字段 binding、anchor、judgment、discovery、scope、nextCheck。
-                binding 原样抄录本次经验绑定码。anchor 取当前英文正文同一行中只出现一次、含英文字母的连续原文，
-                只供本机定位，不取标题、署名或私人原文。另四项用中文各写一行，分别说明当时判断、实际发现或修正、
+                binding 原样抄录本次经验绑定码。anchor 取当前英文正文同一行中含英文字母的连续原文。
+                全文只出现一次时直接摘录。重复时在原文前紧接【正文第N行】，N 从正文首行按 1 起算，空行也计入，
+                原文须在指定行内只出现一次。只供本机定位，不取标题、署名或私人原文。
+                另四项用中文各写一行，分别说明当时判断、实际发现或修正、
                 适用边界和下一篇的具体检查办法。基于本篇可核对的真实取舍，不把猜想写成已证结论。
                 经验将在本机各论文集合间共用，不写姓名、单位、账号、地址、路径、论文标识、原句或其他私密内容。
                 没有依据时说明缺口，不编造经历、审阅、检查或上架结果。
@@ -131,8 +133,9 @@ public final class LessonsStage implements Stage {
         check(context);
         if (!matchesAudit(context)) return Evidence.awaiting(context, AUDIT_GAP);
         var data = coordinator.data();
+        LessonSubmission.Anchor anchor;
         try {
-            LessonSubmission.validate(data);
+            anchor = LessonSubmission.checkedAnchor(data);
         } catch (IOException invalid) {
             return Evidence.missing(context, invalid.getMessage());
         }
@@ -142,8 +145,9 @@ public final class LessonsStage implements Stage {
         var draft = context.notebook().draft(context.id(), context.edition());
         if (draft.isEmpty()) return Evidence.missing(context, "请先核对本版英文正文。");
         String body = draft.get().body();
-        int line = locate(body, data.path("anchor").textValue());
-        if (line == 0) return Evidence.missing(context, "证据短句须在本版英文正文的同一行中唯一出现。");
+        int line = locate(body, anchor);
+        if (line == 0) return Evidence.missing(context,
+                "请逐字摘录本版英文正文。短句重复时在前面标明【正文第N行】，并确保在该行内只出现一次。");
         Lesson lesson;
         try {
             lesson = checkedLesson(data, body, "第 " + context.edition() + " 版正文第 " + line + " 行");
@@ -177,9 +181,15 @@ public final class LessonsStage implements Stage {
         return context.notebook().auditApplies(context.run(), context.revision());
     }
 
-    private static int locate(String body, String anchor) {
-        int offset = body.indexOf(anchor);
-        if (offset < 0 || offset != body.lastIndexOf(anchor)) return 0;
+    private static int locate(String body, LessonSubmission.Anchor anchor) {
+        String quote = anchor.quote();
+        if (anchor.line() > 0) {
+            String text = body.lines().skip(anchor.line() - 1L).findFirst().orElse("");
+            int offset = text.indexOf(quote);
+            return offset >= 0 && offset == text.lastIndexOf(quote) ? anchor.line() : 0;
+        }
+        int offset = body.indexOf(quote);
+        if (offset < 0 || offset != body.lastIndexOf(quote)) return 0;
         return 1 + (int) body.substring(0, offset).replace("\r\n", "\n").chars()
                 .filter(c -> c == '\n' || c == '\r').count();
     }

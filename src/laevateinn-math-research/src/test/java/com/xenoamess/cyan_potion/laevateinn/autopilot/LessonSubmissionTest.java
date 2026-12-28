@@ -63,4 +63,19 @@ class LessonSubmissionTest {
         LessonSubmission.validate(data);
         assertEquals(before, data);
     }
+
+    @Test void aLineIsOptionalButCannotReplaceTheLiteralEnglishQuote() throws Exception {
+        assertEquals(new LessonSubmission.Anchor(0, "One vertex."), LessonSubmission.checkedAnchor(proposal()));
+        var located = proposal().put("anchor", "【正文第12行】 PRIVATE quote. ");
+        var before = located.deepCopy();
+        var anchor = LessonSubmission.checkedAnchor(located);
+        assertEquals(12, anchor.line());
+        assertEquals(" PRIVATE quote. ", anchor.quote());
+        assertFalse(anchor.toString().contains("PRIVATE"));
+        assertEquals(before, located);
+        for (String text : List.of("【正文第0行】PRIVATE", "【正文第-1行】PRIVATE", "【正文第N行】PRIVATE",
+                "【正文第2147483648行】PRIVATE", "【正文第2行】", "【正文第2行】仅有中文", "【正文第2行】A\nB")) {
+            assertTrue(rejected(proposal().put("anchor", text)).contains("data.anchor"));
+        }
+    }
 }
