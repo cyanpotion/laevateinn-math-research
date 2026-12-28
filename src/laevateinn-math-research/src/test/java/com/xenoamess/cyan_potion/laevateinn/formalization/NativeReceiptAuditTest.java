@@ -96,12 +96,16 @@ class NativeReceiptAuditTest {
         for (JsonNode item : steps) {
             assertTrue(item.get("elapsedMillis").longValue() >= 0);
             assertEquals(0, item.get("exitCode").intValue());
+            assertEquals("", item.get("diagnostics").textValue());
             assertFalse(item.get("timedOut").booleanValue());
             boolean compiled = List.of("challenge", "solution").contains(item.get("name").textValue());
             assertEquals(compiled, item.get("oleanSha256").textValue().matches("[0-9a-f]{64}"));
         }
         var original = (ObjectNode) JSON.readTree(attempt.replayBytes());
         var historical = original.deepCopy();
+        for (JsonNode step : historical.at("/nativeAudit/commands")) ((ObjectNode) step).remove("diagnostics");
+        assertTrue(Formalization.verify(root, "edition", "session", attempt.inventoryBytes(),
+                JSON.writeValueAsBytes(historical)).passed());
         historical.remove("nativeAudit");
         assertTrue(Formalization.verify(root, "edition", "session", attempt.inventoryBytes(),
                 JSON.writeValueAsBytes(historical)).passed());
@@ -112,7 +116,11 @@ class NativeReceiptAuditTest {
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     void unsuccessfulAuditRetainsOnlyAttemptedCommandsAndNoProofVerdict() throws Exception {
-        assertAuditRejected(check(Path.of(System.getProperty("laevateinn.test.nativeLean")), false));
+        var attempt = check(Path.of(System.getProperty("laevateinn.test.nativeLean")), false);
+        assertAuditRejected(attempt);
+        String error = audit(attempt).at("/commands/2/diagnostics").textValue();
+        assertTrue(error.contains("Audit.lean:2:") && error.contains("error:") && error.contains("rfl"));
+        assertFalse(error.contains(root.toString()) || error.contains("sorryAx"));
     }
 
     private static void assertAuditRejected(LocalProofVerifier.Outcome attempt) throws Exception {

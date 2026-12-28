@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofSandbox.Observation;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.ByteArrayOutputStream;
@@ -27,6 +28,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -39,21 +41,86 @@ final class NativeLeanProcess {
     private static final long MODULE_LIMIT = 256L << 20;
     private static final Duration TIMEOUT = Duration.ofSeconds(120);
     private static final boolean WINDOWS = File.separatorChar == '\\';
+    private static final Pattern LOCATION = Pattern.compile(
+            "(?:^|[/\\\\])((?:Solution|Audit|Challenge)\\.lean:[1-9][0-9]*+:[0-9]++: (?:error|warning)(?:\\([\\w.]+\\))?:).*");
+    private static final Pattern PRIVATE = Pattern.compile(
+            "(?i)[/\\\\@\\p{Cc}\\p{Cf}]|\\b(?:authorization|bearer|cookie|credential|secret|private|passwd|password"
+                    + "|token|api[_ -]?key|sk-|gh[pousr]_|github_pat_|AKIA)"
+                    + "|(?:account|user(?:name)?|login|token|secret|key|账号|账户|用户名|凭据)[\"']?\\s*[:=]"
+                    + "|[A-Za-z0-9_-]{48}");
 
     private NativeLeanProcess() {}
 
     record Step(String name, long elapsedMillis, Integer exitCode, boolean timedOut,
-                String oleanSha256, String stderrSha256) {}
+                String oleanSha256, String stderrSha256, String diagnostics) {
+        Step(String name, long elapsedMillis, Integer exitCode, boolean timedOut, String oleanSha256, String stderrSha256) {
+            this(name, elapsedMillis, exitCode, timedOut, oleanSha256, stderrSha256, "");
+        }
+
+        @Override public String toString() { return "Native Lean[" + name + ", exit=" + exitCode + "]"; }
+    }
 
     private static final class Capture {
         Integer exitCode;
         boolean timedOut;
+        int stdoutLimit = LOG_LIMIT;
+        String stdout = "";
         // Keep bounded chunks already received even if a timeout closes the pipe before EOF.
         final ByteArrayOutputStream stderr = new ByteArrayOutputStream();
 
         String stderrSha256() {
             byte[] bytes = stderr.toByteArray();
             return bytes.length == 0 || bytes.length > LOG_LIMIT ? "" : ProofInputs.sha256(bytes);
+        }
+
+        void checkCompiler(boolean challenge) throws IOException {
+            ProofExecution.diagnostics(stdout, challenge);
+            ProofExecution.diagnostics(stderr.toString(UTF_8), challenge);
+        }
+
+        String diagnostics() {
+            String out = filterDiagnostics(stdout);
+            String err = filterDiagnostics(stderr.toString(UTF_8));
+            return out.isEmpty() ? err : err.isEmpty() ? out : out + "\n" + err;
+        }
+    }
+
+    /** Keep compiler locations and explanatory lines. Exclude command output, audit rows and local paths. */
+    static String filterDiagnostics(String output) {
+        if (output == null || output.isEmpty()) return "";
+        var result = new StringBuilder();
+        boolean inMessage = false;
+        var lines = output.lines().iterator();
+        while (lines.hasNext()) {
+            String line = lines.next();
+            var location = LOCATION.matcher(line);
+            if (location.find()) {
+                line = line.substring(location.start(1));
+                inMessage = true;
+                if (!shareable(line)) line = location.group(1);
+            } else {
+                if (!inMessage || line.isBlank()) continue;
+                if (!line.startsWith(" ") && !line.startsWith("⊢ ") && !line.startsWith("case ")
+                        && !line.startsWith("is not definitionally equal")) {
+                    inMessage = false;
+                    continue;
+                }
+                if (!shareable(line)) continue;
+            }
+            if (line.length() + 1 > LOG_LIMIT - result.length()) break;
+            if (!result.isEmpty()) result.append('\n');
+            result.append(line);
+        }
+        return result.toString();
+    }
+
+    private static boolean shareable(String line) {
+        if (PRIVATE.matcher(line).find()) return false;
+        try {
+            OutboundMaterial.check(line, true);
+            return true;
+        } catch (IOException sensitive) {
+            return false;
         }
     }
 
@@ -89,7 +156,7 @@ final class NativeLeanProcess {
                 for (var action : plan.subList(0, plan.size() - 1)) {
                     if (Thread.interrupted()) throw new InterruptedException();
                     stage = action.name();
-                    completed.add(runStep(action, work, env, TIMEOUT, steps));
+                    completed.add(runStep(action, work, env, TIMEOUT, steps, inputs.targets()));
                 }
                 stage = "compare";
                 attempt = compare(plan.getLast(), work, env, steps, completed);
@@ -151,12 +218,20 @@ final class NativeLeanProcess {
 
     static Observation runStep(NativeLeanCommands.Invocation action, Path work, Map<String, String> env,
                                Duration limit, List<Step> steps) throws IOException, InterruptedException {
+        return runStep(action, work, env, limit, steps, List.of());
+    }
+
+    static Observation runStep(NativeLeanCommands.Invocation action, Path work, Map<String, String> env,
+                               Duration limit, List<Step> steps, List<String> targets)
+            throws IOException, InterruptedException {
         var builder = new ProcessBuilder(action.argv()).directory(work.toFile());
         builder.environment().clear();
         builder.environment().putAll(env);
         Path output = action.output().isEmpty() ? null : work.resolve(action.output());
         var capture = new Capture();
+        capture.stdoutLimit = stdoutLimit(action.name(), targets);
         String module = "";
+        boolean complete = false;
         long start = System.nanoTime();
         try {
             Process child;
@@ -169,13 +244,30 @@ final class NativeLeanProcess {
                 throw failure;
             }
             var result = collect(child, output, limit, capture);
+            if (action.name().equals("audit") || action.name().equals("solution") || action.name().equals("challenge"))
+                capture.checkCompiler(action.name().equals("challenge"));
             if (action.name().equals("challenge")) module = compiled(work.resolve("Challenge.olean"));
             if (action.name().equals("solution")) module = compiled(work.resolve("Solution.olean"));
+            complete = true;
             return result;
         } finally {
             long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-            steps.add(new Step(action.name(), elapsed, capture.exitCode, capture.timedOut, module, capture.stderrSha256()));
+            steps.add(new Step(action.name(), elapsed, capture.exitCode, capture.timedOut, module,
+                    capture.stderrSha256(), complete ? "" : capture.diagnostics()));
         }
+    }
+
+    // Only frozen targets earn extra room for one axiom report or one expected Challenge warning apiece.
+    private static int stdoutLimit(String step, List<String> targets) {
+        long bytes = LOG_LIMIT;
+        if (step.equals("audit")) {
+            int fixed = "'' depends on axioms: []\r\n".length() + String.join(", ", Formalization.AXIOMS).length();
+            for (String name : targets) bytes += fixed + name.length();
+        } else if (step.equals("challenge")) {
+            int fixed = "Challenge.lean:2147483647:2147483647: warning: declaration uses 'sorry'\r\n".length();
+            bytes += (long) targets.size() * fixed;
+        } else return LOG_LIMIT;
+        return (int) Math.min(bytes, Math.max(LOG_LIMIT, Formalization.readBudget()));
     }
 
     private static String compiled(Path module) throws IOException, InterruptedException {
@@ -248,7 +340,7 @@ final class NativeLeanProcess {
         var stdout = new FutureTask<>(() -> {
             try (var source = process.getInputStream()) {
                 if (output != null) return export(source, output);
-                return UTF_8.newDecoder().decode(ByteBuffer.wrap(log(source))).toString();
+                return UTF_8.newDecoder().decode(ByteBuffer.wrap(log(source, capture.stdoutLimit))).toString();
             }
         });
         var stderr = new FutureTask<>(() -> {
@@ -277,9 +369,12 @@ final class NativeLeanProcess {
             } while (!process.waitFor(50, TimeUnit.MILLISECONDS));
             capture.exitCode = process.exitValue();
             stderr.get(2, TimeUnit.SECONDS);
+            String result = stdout.get(2, TimeUnit.SECONDS);
+            if (output == null) capture.stdout = result;
             if (trialDiagnostics && capture.stderr.size() != 0) throw new IOException();
+            if (trialDiagnostics && capture.exitCode == 0) capture.checkCompiler(false);
             if (capture.exitCode != 0 && !(trialDiagnostics && capture.exitCode == 1)) throw new IOException();
-            return new Observation(capture.exitCode, false, stdout.get(2, TimeUnit.SECONDS));
+            return new Observation(capture.exitCode, false, result);
         } catch (TimeoutException failure) {
             capture.timedOut = true;
             throw new IOException();
@@ -297,9 +392,9 @@ final class NativeLeanProcess {
         }
     }
 
-    private static byte[] log(InputStream source) throws IOException {
-        byte[] bytes = source.readNBytes(LOG_LIMIT + 1);
-        if (bytes.length > LOG_LIMIT) throw new IOException();
+    private static byte[] log(InputStream source, int limit) throws IOException {
+        byte[] bytes = source.readNBytes(limit + 1);
+        if (bytes.length > limit) throw new IOException();
         return bytes;
     }
 

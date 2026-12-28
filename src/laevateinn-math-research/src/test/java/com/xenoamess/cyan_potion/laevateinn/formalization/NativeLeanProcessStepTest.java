@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
@@ -10,6 +11,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha256;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -31,6 +33,27 @@ final class NativeLeanProcessStepTest {
                 }
                 case "solution" -> Files.write(Path.of("Solution.olean"), new byte[]{0, (byte) 0xff, 2});
                 case "export" -> System.out.write("PRIVATE export".getBytes(UTF_8));
+                case "diagnostic" -> {
+                    String error = Path.of("Audit.lean").toAbsolutePath() + ":2:4: error: Tactic failed\n"
+                            + "  2 + 2\n  /opt/local/private.lean\n  token=synthetic\n⊢ 2 + 2 = 5\n"
+                            + "'Trial.sum' depends on axioms: [sorryAx]\n";
+                    System.out.write(error.getBytes(UTF_8));
+                    System.err.write("Solution.lean:3:1: error: Type mismatch\n".getBytes(UTF_8));
+                    System.exit(1);
+                }
+                case "placeholder" -> {
+                    Files.writeString(Path.of("Challenge.olean"), "question");
+                    Files.writeString(Path.of("Solution.olean"), "answer");
+                    System.out.println("Challenge.lean:1:8: warning: declaration uses `sorry`");
+                }
+                case "admission" -> System.err.println("Audit.lean:4:0: warning: declaration uses 'admit'");
+                case "axiom" -> System.out.println("'Trial.sum' depends on axioms: [sorryAx]");
+                case "many" -> {
+                    var report = new StringBuilder();
+                    for (int i = 0; i < 20_001; i++)
+                        report.append("'Example.term").append(i).append("' does not depend on any axioms\n");
+                    System.out.write(report.toString().getBytes(UTF_8));
+                }
                 case "fail" -> {
                     System.err.write(WARNING.getBytes(UTF_8));
                     System.exit(19);
@@ -47,13 +70,18 @@ final class NativeLeanProcessStepTest {
     }
 
     private ProofSandbox.Observation exercise(String name, String mode, Duration limit) throws Exception {
+        return exercise(name, mode, limit, List.of());
+    }
+
+    private ProofSandbox.Observation exercise(String name, String mode, Duration limit, List<String> targets)
+            throws Exception {
         Path java = Path.of(System.getProperty("java.home"), "bin", File.separatorChar == '\\' ? "java.exe" : "java");
         Path classes = Path.of(Child.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         var command = List.of(java.toString(), "-XX:ActiveProcessorCount=2", "-Djava.io.tmpdir=" + work,
                 "-Duser.home=" + work, "-cp", classes.toString(), Child.class.getName(), mode);
         var action = new NativeLeanCommands.Invocation(name, command, mode.equals("export") ? "Solution.ndjson" : "");
         return NativeLeanProcess.runStep(action, work, NativeLeanProcess.environment(work.resolve("tools"), work),
-                limit, steps);
+                limit, steps, targets);
     }
 
     @Test void eachCommandRecordsOnlyItsOwnArtifactAndErrorDigest() throws Exception {
@@ -71,10 +99,73 @@ final class NativeLeanProcessStepTest {
         assertEquals("", steps.get(2).stderrSha256());
         for (var step : steps) {
             assertTrue(step.elapsedMillis() > 0);
+            assertTrue(step.diagnostics().isEmpty());
             assertEquals(0, step.exitCode());
             assertFalse(step.timedOut());
             assertFalse(step.toString().contains("PRIVATE") || step.toString().contains(work.toString()));
         }
+    }
+
+    @Test void failuresKeepCompilerLocationsFromBothPipesWithoutAuditRowsOrLocalData() throws Exception {
+        assertThrows(IOException.class, () -> exercise("audit", "diagnostic", LIMIT));
+        var step = steps.getFirst();
+        assertEquals(1, step.exitCode());
+        assertEquals("Audit.lean:2:4: error: Tactic failed\n  2 + 2\n⊢ 2 + 2 = 5\n"
+                + "Solution.lean:3:1: error: Type mismatch", step.diagnostics());
+        assertFalse(step.toString().contains("Tactic failed"));
+        assertEquals(step, Formalization.JSON.readValue(Formalization.JSON.writeValueAsBytes(step), NativeLeanProcess.Step.class));
+        assertEquals("", new NativeLeanProcess.Step("audit", 1, 1, false, "", "").diagnostics());
+    }
+
+    @Test void placeholdersAreRefusedEvenAtExitZeroExceptInTheChallenge() throws Exception {
+        assertTrue(exercise("challenge", "placeholder", LIMIT).ok());
+        assertThrows(IOException.class, () -> exercise("solution", "placeholder", LIMIT));
+        assertTrue(steps.getLast().diagnostics().contains("sorry"));
+        assertThrows(IOException.class, () -> exercise("audit", "admission", LIMIT));
+        assertTrue(steps.getLast().diagnostics().contains("admit"));
+        assertThrows(IOException.class, () -> exercise("challenge", "admission", LIMIT));
+        assertThrows(IOException.class, () -> exercise("audit", "axiom", LIMIT));
+        assertEquals("", steps.getLast().diagnostics());
+        assertTrue(steps.stream().allMatch(step -> step.exitCode() == 0));
+        assertTrue(steps.subList(1, steps.size()).stream().allMatch(step -> step.oleanSha256().isEmpty()));
+    }
+
+    @Test void machinePathsAndCredentialsAreNotPartOfADiagnostic() {
+        String text = "Z:\\sensitive\\project\\Solution.lean:10:3: error: file C:\\scratch\\one.lean\n"
+                + "  api_key=synthetic\n  bearer fake\n  /opt/other\n  user@example.test\n"
+                + "  access_token: hidden\n  login: somebody\n"
+                + "./Audit.lean:9:1: error(lean.unknownIdentifier): Unknown identifier\n";
+        assertEquals("Solution.lean:10:3: error:\nAudit.lean:9:1: error(lean.unknownIdentifier): Unknown identifier",
+                NativeLeanProcess.filterDiagnostics(text));
+    }
+
+    @Test void onlyExpectedAuditOutputCanGrowWithTheNumberOfFrozenTargets() throws Exception {
+        var names = IntStream.range(0, 20_001).mapToObj(i -> "Example.term" + i).toList();
+        assertThrows(IOException.class, () -> exercise("audit", "many", LIMIT));
+        assertThrows(IOException.class, () -> exercise("solution", "many", LIMIT, names));
+        var audit = exercise("audit", "many", LIMIT, names);
+        assertTrue(audit.output().length() > 512 * 1024);
+        assertEquals(names.size(), audit.output().lines().count());
+        assertTrue(audit.output().endsWith("'Example.term20000' does not depend on any axioms\n"));
+        assertTrue(steps.getLast().diagnostics().isEmpty());
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    void realAxiomReportsAboveTheOrdinaryPipeLimitReachTheVerifier() throws Exception {
+        Path tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
+        String compiler = tools.resolve("bin").resolve(File.separatorChar == '\\' ? "lean.exe" : "lean").toString();
+        var names = IntStream.rangeClosed(1, 10_001).mapToObj(i -> "Example.identityForAudit" + i).toList();
+        var input = new StringBuilder();
+        for (String name : names) input.append("theorem ").append(name).append(" (n : Nat) : n = n := by rfl\n");
+        for (String name : names) input.append("#print axioms ").append(name).append('\n');
+        Files.writeString(work.resolve("Audit.lean"), input);
+        var action = new NativeLeanCommands.Invocation("audit", List.of(compiler, "Audit.lean"), "");
+        var audit = NativeLeanProcess.runStep(action, work, NativeLeanProcess.environment(tools, work),
+                Duration.ofSeconds(120), steps, names);
+        assertTrue(audit.output().length() > 512 * 1024);
+        var claims = names.stream().map(n -> new Formalization.Claim(n, n, "", true)).toList();
+        var inventory = new Formalization.Inventory("v1", "local", "", java.util.Map.of(), true, List.of(), claims);
+        assertEquals(names.size(), LocalProofVerifier.audited(inventory, audit).size());
     }
 
     @Test void failureRecordsTheActualExitWithoutInventingAnArtifactOrAForcedExitCode() throws Exception {

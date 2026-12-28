@@ -224,7 +224,7 @@ public final class LocalProofVerifier {
     }
 
     // Lake/CLI/Check.lean, Report CheckReport and Report CompareReport. Never infer success from text or exit alone.
-    private static boolean accepted(JsonNode root, Tool tool, JsonNode config) {
+    static boolean accepted(JsonNode root, Tool tool, JsonNode config) {
         boolean firstFormat = root != null && "0.1.0".equals(root.path("version").textValue());
         if (root == null || !(firstFormat || "0.2.0".equals(root.path("version").textValue()))
                 || !root.path("sandboxed").isBoolean()
@@ -252,7 +252,7 @@ public final class LocalProofVerifier {
 
     // Older Lake/CLI/Check.lean. Require the complete ordered trace from the fixed clean project.
     // A success sentence or a successful exit alone never establishes target coverage.
-    private static boolean acceptedProgress(String output, Tool tool, JsonNode config) {
+    static boolean acceptedProgress(String output, Tool tool, JsonNode config) {
         var lines = output.lines().map(String::strip).filter(line -> !line.isEmpty()).toList();
         int index = lines.indexOf("Resolving dependencies");
         if (index < 0 || lines.stream().anyMatch(line -> line.startsWith("error:"))) {
