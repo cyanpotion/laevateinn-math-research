@@ -78,9 +78,12 @@ final class StudioChatTransport {
             return new MeteredRound(room.advisor.chat(owner, turns, question, choice, delta), -1, -1);
         }
 
-        var message = message(turns, question, approved.autoSearch() ? Advisor.CHAT_SEARCH : Advisor.CHAT);
+        var message = message(turns, question, approved.autoSearch() ? Advisor.CHAT_SEARCH
+                + "若调用 web_search 检索，答复前须用 open_page 打开所依据的原文完整公开 URL，或用 find_in_page 查阅原文。"
+                + "仅看到检索摘要不能当作已核对。普通闲聊和数学推导无需调用任何工具。" : Advisor.CHAT);
         try (var agent = codex.open(owner, room.profile.resolve("chat"), UUID.randomUUID(), choice, approved.autoSearch())) {
             agent.useNetwork(room.network);
+            if (approved.autoSearch()) agent.enableChatCitations();
             agent.verifyBeforeSend(() -> {
                 try {
                     approved.verify(room, owner, choice);

@@ -36,9 +36,12 @@ final class CodexWebSearchProbeTest {
     private static final String OPENED = "https://www.rfc-editor.org/rfc/rfc9110.html";
     private static final String FOUND = "https://www.rfc-editor.org/rfc/rfc9112.html";
     private static final String QUERY = "https://www.rfc-editor.org/rfc/rfc9111.html";
+    private static final String CITED = "https://www.rfc-editor.org/rfc/rfc9113.html";
 
     private record Call(String status, Map<String, ?> action) {}
-    private record Attempt(boolean terminal, String answer, Call... calls) {}
+    private record Attempt(boolean terminal, String answer, String citation, Call... calls) {
+        Attempt(boolean terminal, String answer, Call... calls) { this(terminal, answer, null, calls); }
+    }
     private record Stream(String sse, List<Object> output) {}
     private static final Call SEARCH = new Call("completed", Map.of("type", "search", "query", QUERY,
             "queries", List.of(QUERY), "sources", List.of(Map.of("type", "url", "url", QUERY))));
@@ -115,6 +118,42 @@ final class CodexWebSearchProbeTest {
         assertTrue(result.searchSources().isEmpty());
     }
 
+    @Test void onlyChatUsesTheFinalMessageCitationAfterACompletedSearch(@TempDir Path root) throws Exception {
+        var attempt = new Attempt(true, ANSWER, CITED + "#section-1", SEARCH);
+        var chat = run(root.resolve("chat"), true, List.of(attempt));
+        assertTrue(chat.successful());
+        assertEquals(ANSWER, chat.text());
+        assertEquals(List.of(CITED), chat.searchSources());
+
+        var research = run(root.resolve("research"), List.of(attempt));
+        assertTrue(research.successful());
+        assertEquals(ANSWER, research.text());
+        assertTrue(research.searchSources().isEmpty());
+    }
+
+    @Test void chatNeedsBothSuccessfulSearchAndAnActualAnnotation(@TempDir Path root) throws Exception {
+        var prose = "See " + CITED;
+        var attempts = List.of(new Attempt(true, ANSWER, CITED),
+                new Attempt(true, ANSWER, CITED, new Call("failed", SEARCH.action())),
+                new Attempt(true, prose, SEARCH));
+        for (int i = 0; i < attempts.size(); i++) {
+            var attempt = attempts.get(i);
+            var result = run(root.resolve("missing-evidence-" + i), true, List.of(attempt));
+            assertTrue(result.successful());
+            assertEquals(attempt.answer(), result.text());
+            assertTrue(result.searchSources().isEmpty());
+        }
+    }
+
+    @Test void aRepeatedMessageIdCannotCarryACitationAcrossNativeRetries(@TempDir Path root) throws Exception {
+        var search = new Call("completed", Map.of("type", "search", "query", QUERY, "queries", List.of(QUERY)));
+        var result = run(root, true, List.of(new Attempt(false, ANSWER, CITED, search),
+                new Attempt(true, ANSWER, SEARCH)));
+        assertTrue(result.successful());
+        assertEquals(ANSWER, result.text());
+        assertTrue(result.searchSources().isEmpty());
+    }
+
     @Test void aFailedPageCanStillEmitItemCompletedButCannotSupplyASource(@TempDir Path root) throws Exception {
         // The rawResponseItem/completed event retains the status omitted from item/completed.
         var result = run(root, List.of(new Attempt(true, ANSWER, new Call("failed", OPEN.action()), FIND)));
@@ -149,6 +188,11 @@ final class CodexWebSearchProbeTest {
     }
 
     private static CodexAppServer.Completion run(Path root, List<Attempt> attempts) throws Exception {
+        return run(root, false, attempts);
+    }
+
+    private static CodexAppServer.Completion run(Path root, boolean chatCitations, List<Attempt> attempts)
+            throws Exception {
         var requests = new ConcurrentLinkedQueue<JsonNode>();
         var completion = new AtomicReference<CodexAppServer.Completion>();
         var streams = new ArrayList<Stream>();
@@ -160,6 +204,7 @@ final class CodexWebSearchProbeTest {
                 CodexRoundProbeTest.stream(exchange, stream.sse());
             }
         }, server -> {
+            if (chatCitations) server.enableChatCitations();
             server.startRoundThread("gpt-5.4", INSTRUCTIONS);
             server.startTurn(INPUT, "high");
             var preview = new StringBuilder();
@@ -230,7 +275,14 @@ final class CodexWebSearchProbeTest {
         event(stream, Map.of("type", "response.output_item.added", "output_index", calls.length, "item", message));
         event(stream, Map.of("type", "response.output_text.delta", "item_id", "msg_test",
                 "output_index", calls.length, "content_index", 0, "delta", attempt.answer()));
-        content.addObject().put("type", "output_text").put("text", attempt.answer());
+        var text = content.addObject().put("type", "output_text").put("text", attempt.answer());
+        if (attempt.citation() != null) {
+            // 0.180.0 preserves this array in rawResponseItem/completed only when it is
+            // present on output_item.done. The ordinary agentMessage carries just the text.
+            message.put("status", "completed");
+            text.putArray("annotations").addObject().put("type", "url_citation").put("url", attempt.citation())
+                    .put("title", "Synthetic reference").put("start_index", 0).put("end_index", 10);
+        }
         event(stream, Map.of("type", "response.output_item.done", "output_index", calls.length, "item", message));
         output.add(message);
         if (attempt.terminal()) {

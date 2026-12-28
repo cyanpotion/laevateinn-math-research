@@ -57,6 +57,7 @@ final class CodexStdio implements AutoCloseable {
     private final Object shutdown = new Object();
     private volatile Reason disconnected;
     private volatile boolean watchRateLimits;
+    private volatile boolean chatCitations;
     private int nextId;
 
     CodexStdio(Process process) {
@@ -68,6 +69,15 @@ final class CodexStdio implements AutoCloseable {
         this.process = process;
         output = process.outputWriter(StandardCharsets.UTF_8);
         Thread.startVirtualThread(() -> read(process.inputReader(StandardCharsets.UTF_8)));
+    }
+
+    void enableChatCitations() { chatCitations = true; }
+
+    private boolean rawEvent(JsonNode message) {
+        var item = message.path("params").path("item");
+        return "web_search_call".equals(item.path("type").textValue())
+                || chatCitations && "message".equals(item.path("type").textValue())
+                && "assistant".equals(item.path("role").textValue());
     }
 
     void enableRateLimits() {
@@ -106,8 +116,7 @@ final class CodexStdio implements AutoCloseable {
                         break;
                     }
                 } else if (EVENTS.contains(method) || rateUpdate(method, message)
-                        || ("rawResponseItem/completed".equals(method)
-                        && "web_search_call".equals(message.at("/params/item/type").textValue()))) {
+                        || ("rawResponseItem/completed".equals(method) && rawEvent(message))) {
                     if (!events.offer(new Frame(++sequence, message))) {
                         reason = Reason.OVERFLOW;
                         break;

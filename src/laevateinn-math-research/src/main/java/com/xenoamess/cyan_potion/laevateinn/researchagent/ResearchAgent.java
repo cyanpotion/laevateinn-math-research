@@ -170,6 +170,7 @@ public final class ResearchAgent implements AutoCloseable {
     private final String model;
     private final String effort;
     private final boolean webSearch;
+    private boolean chatCitations;
     private final Function<CodexNetwork, ResearchSession.Provider> provider;
     private final ChatGptAccounts accounts;
     private CodexNetwork network = CodexNetwork.SYSTEM;
@@ -254,6 +255,12 @@ public final class ResearchAgent implements AutoCloseable {
         this.accounts = accounts;
         this.release = Objects.requireNonNull(release);
         this.clock = Objects.requireNonNull(clock);
+    }
+
+    /** Include provider-attributed references in ordinary chat only. Research needs page evidence. */
+    public synchronized void enableChatCitations() {
+        if (!webSearch || stage != Stage.NEW) throw new IllegalStateException("需在联网聊天开始前启用来源。");
+        chatCitations = true;
     }
 
     /** Pin this player's route before dispatch. Invalid settings must never revert to a default route. */
@@ -570,6 +577,7 @@ public final class ResearchAgent implements AutoCloseable {
                     if (running() && !Thread.currentThread().isInterrupted()) windowObserver.accept(value);
                 }));
             }
+            if (chatCitations) opened.enableChatCitations();
             if (instructions == null) opened.startThread(model);
             else opened.startRoundThread(model, instructions);
             checkRequestGrant(opened);

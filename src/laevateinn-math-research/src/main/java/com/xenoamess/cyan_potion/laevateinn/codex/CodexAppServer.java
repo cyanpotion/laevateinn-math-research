@@ -31,6 +31,7 @@ public final class CodexAppServer implements AutoCloseable {
     private final Path work;
     private final Path home;
     private final boolean webSearch;
+    private boolean chatCitations;
     private String userAgent;
     private String threadId;
     private Consumer<JsonNode> rateLimits;
@@ -60,6 +61,13 @@ public final class CodexAppServer implements AutoCloseable {
         this.rpc = rpc;
         this.work = work;
         this.home = home;
+    }
+
+    /** Opt in before opening an ordinary chat. Research receipts require actual page access. */
+    public synchronized void enableChatCitations() {
+        if (!webSearch || threadId != null) throw new IllegalStateException("Expected a new web-enabled chat");
+        rpc.enableChatCitations();
+        chatCitations = true;
     }
 
     /** Verify the local handshake and configuration using a placeholder, without requesting inference. */
@@ -568,6 +576,8 @@ public final class CodexAppServer implements AutoCloseable {
         long deadline = System.nanoTime() + timeout.toNanos();
         var usage = new TurnUsage(tokenBaseline);
         var searches = webSearch ? new CodexWebEvidence() : null;
+        var citations = chatCitations ? new CodexChatCitations() : null;
+        String answerId = null;
         var pendingSearches = new HashMap<String, Long>();
         // The native thread and turn/start replies have been checked. Progress alone never
         // establishes billable work, completed evidence, or a valid answer.
@@ -640,7 +650,14 @@ public final class CodexAppServer implements AutoCloseable {
                 List<String> pages;
                 synchronized (this) {
                     long after = Math.max(steerBefore(active, frame.sequence()), lastRetry);
-                    pages = searches == null ? List.of() : searches.pages(Math.max(turnStarted, after), answerStarted);
+                    long boundary = Math.max(turnStarted, after);
+                    pages = searches == null ? List.of() : searches.pages(boundary, answerStarted);
+                    if (citations != null && answerId != null && finalMessage != null && !recover
+                            && searches.searched(boundary, answerStarted)) {
+                        var attributed = citations.pages(answerId, finalMessage, answerStarted);
+                        pages = java.util.stream.Stream.concat(pages.stream(), attributed.stream())
+                                .distinct().limit(128).toList();
+                    }
                     Counts snapshot = usage.snapshot(after);
                     counts = snapshot == null || tokenBaseline == null ? null : snapshot.minus(tokenBaseline);
                     tokenBaseline = snapshot;
@@ -681,6 +698,10 @@ public final class CodexAppServer implements AutoCloseable {
             if ("rawResponseItem/completed".equals(method)) {
                 if (searches == null) return stopRestricted();
                 JsonNode item = params.path("item");
+                if (citations != null && "message".equals(item.path("type").textValue())) {
+                    citations.observe(item, frame.sequence());
+                    continue;
+                }
                 searches.observe(item, method, frame.sequence());
                 // 0.180.0 also emits item/completed for failed page opens. Only the raw
                 // notification supplies the tool's status. Do not forward its contents.
@@ -700,6 +721,8 @@ public final class CodexAppServer implements AutoCloseable {
                     // Native retries can reuse both IDs. Require a new page and answer even
                     // when the interrupted attempt already emitted both item completions.
                     if (searches != null) searches = new CodexWebEvidence();
+                    if (citations != null) citations = new CodexChatCitations();
+                    answerId = null;
                     finalMessage = null;
                     answerStarted = 0;
                     // The original app-server retries within this turn and can replay a prefix.
@@ -754,6 +777,7 @@ public final class CodexAppServer implements AutoCloseable {
                     }
                     if (firstFrame > answerStarted && (!phased || "final_answer".equals(item.path("phase").textValue()))) {
                         finalMessage = item.path("text").textValue();
+                        answerId = id;
                         answerStarted = firstFrame;
                     }
                 }

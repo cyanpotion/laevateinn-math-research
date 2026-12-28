@@ -31,6 +31,7 @@ interface ResearchSession extends AutoCloseable {
 
     /** Recheck the same local grant, without refreshing tokens or reusing a newer login. */
     boolean authorized();
+    default void enableChatCitations() {}
     default void observeRateLimits(Consumer<JsonNode> observer) {}
     void startThread(String model) throws IOException;
     void startRoundThread(String model, String instructions) throws IOException;
@@ -99,6 +100,8 @@ interface ResearchSession extends AutoCloseable {
         @Override public boolean authorized() {
             return grant.getAsBoolean();
         }
+
+        @Override public void enableChatCitations() { server.enableChatCitations(); }
 
         @Override public void observeRateLimits(Consumer<JsonNode> observer) {
             server.observeRateLimits(observer);
