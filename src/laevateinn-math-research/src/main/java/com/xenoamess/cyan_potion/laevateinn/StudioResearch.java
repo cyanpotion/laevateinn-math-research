@@ -152,15 +152,15 @@ final class StudioResearch {
         return "第" + run.group() + "组　已计 " + run.used() + "/" + run.groupLimit() + " 轮";
     }
 
-    // The journal may contain unpublished text. Display only local counts and step numbers.
+    // The journal may contain unpublished text. Only local counts and validated labels are safe.
     static String notice(ResearchRun run) {
         if (run.status() == ResearchRun.Status.SHELVED) return "";
         var parts = new java.util.StringJoiner("   ·   ");
         if (run.pending() != null) parts.add("第 " + run.pending().number() + " 轮已预留，未计入");
         if (heldReply(run)) parts.add("本轮已计入，提案未采纳");
         if (!run.gaps().isEmpty()) {
-            String review = StudioReview.reviewNotice(run);
-            parts.add(review.isEmpty() ? "本步待核 " + run.gaps().size() + " 项" : review);
+            String notice = StudioReview.stepNotice(run);
+            parts.add(notice.isEmpty() ? "本步待核 " + run.gaps().size() + " 项" : notice);
         }
         String skipped = skippedSteps(run);
         if (!skipped.isEmpty()) parts.add("跳过第 " + skipped + " 步，仍未核验");

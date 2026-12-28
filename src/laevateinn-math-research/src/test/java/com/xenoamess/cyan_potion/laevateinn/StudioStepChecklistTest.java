@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
@@ -18,6 +19,29 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class StudioStepChecklistTest {
     private static final String PRIVATE = "private-manuscript";
+
+    @Test void recoveredTransportRecordsAreNotCountedAsCurrentManuscriptGaps() {
+        var sent = ResearchRun.start(PRIVATE, 5, 2).dispatch("v", PRIVATE);
+        var stopped = sent.interrupted(sent.pending().id(), Issue.NO_SOURCE.acceptedGap());
+        var pending = stopped.recover().dispatch("v", PRIVATE);
+        var blocked = pending.interrupted(pending.pending().id(), Issue.INVALID_TOOL_CALL.acceptedGap());
+        var text = StudioStepChecklist.report(blocked);
+        assertTrue(text.contains("有阻碍待处理") && text.contains("工具调用记录异常"));
+        assertFalse(text.contains("当前待核 2 项") || text.contains(Issue.NO_SOURCE.label()));
+        var limit = blocked.recover();
+        var fresh = limit.extend().dispatch("v", PRIVATE);
+        assertTrue(StudioStepChecklist.report(limit.extend()).contains("当前步骤，等待派发"));
+        for (var run : List.of(limit, limit.extend(), fresh, fresh.uncertain(fresh.pending().id()))) {
+            var history = StudioStepChecklist.report(run);
+            assertTrue(history.contains("上次请求的阻碍已解除"));
+            assertFalse(history.contains("当前待核 2 项") || history.contains(PRIVATE)
+                    || history.contains(Issue.INVALID_TOOL_CALL.label()));
+        }
+        var result = fresh.finish(fresh.pending().id(), StepReport.unverified("v", PRIVATE));
+        var report = StudioStepChecklist.report(result);
+        assertTrue(report.contains("当前待核 " + result.gaps().size() + " 项"));
+        assertFalse(report.contains("上次请求的阻碍已解除"));
+    }
 
     private static StepReport complete(int step, String round) {
         return complete(step, round, PRIVATE);

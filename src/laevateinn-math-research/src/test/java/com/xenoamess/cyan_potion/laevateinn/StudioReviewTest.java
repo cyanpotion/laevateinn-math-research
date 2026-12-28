@@ -241,6 +241,46 @@ class StudioReviewTest {
         }
     }
 
+    @Test void restoredReviewShowsOnlyTheLatestRequestBlockEvenWhenTheSlotWasReused() throws Exception {
+        var first = ResearchRun.start(SENSITIVE, 5, 2).dispatch("v", SENSITIVE);
+        var budget = first.reject(first.pending().id(), BUDGET);
+        var next = budget.recover().dispatch("v", SENSITIVE);
+        var tool = Issue.INVALID_TOOL_CALL;
+        var failed = next.interrupted(next.pending().id(), tool.acceptedGap(next.gaps()));
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var restored = mapper.readValue(mapper.writeValueAsBytes(failed), ResearchRun.class);
+        assertEquals(List.of(BUDGET, tool.acceptedGap()), restored.gaps());
+        for (var run : List.of(restored, restored.pause(), restored.instruct("note", SENSITIVE))) {
+            String notice = StudioResearch.notice(run);
+            assertTrue(notice.contains("本轮中断 · 工具调用记录异常") && notice.contains("1 条先前记录"));
+            assertFalse(notice.contains("预算") || notice.contains("待核 2 项"));
+            assertFalse(StudioReview.budgetPause(run));
+            assertTrue(StudioReview.guidance(run).contains(tool.acceptedGap()));
+            for (var view : both(run)) {
+                assertTrue(view.contains("核对服务状态") && view.contains("先前记录仍保留"));
+                assertFalse(view.contains("项待核对。") || view.contains("研究状态 → 研究预算"));
+                assertTrue(view.contains("本机预算暂停")); // Historical attempt only.
+            }
+        }
+        var ready = choose(restored, "已解除");
+        assertEquals(1, ready.used());
+        for (var run : List.of(ready, ready.dispatch("v", SENSITIVE))) {
+            assertTrue(StudioResearch.notice(run).contains("上次请求的阻碍已解除"));
+            assertFalse(StudioResearch.notice(run).contains(tool.label()));
+            assertTrue(StudioReview.guidance(run).isEmpty());
+            assertFalse(StudioReview.template(run).contains("还有 2 项待核对"));
+        }
+
+        var interrupted = first.interrupted(first.pending().id(), tool.acceptedGap());
+        var retry = interrupted.recover().dispatch("v", SENSITIVE);
+        var stopped = retry.reject(retry.pending().id(), BUDGET).instruct("note", SENSITIVE);
+        assertTrue(StudioReview.budgetPause(stopped));
+        assertTrue(StudioResearch.notice(stopped).contains("本轮未受理 · 本机预算暂停"));
+        assertFalse(StudioResearch.notice(stopped).contains(tool.label()));
+        assertTrue(StudioResearch.guidance(stopped, false, true).contains("本篇和全室"));
+        assertTrue(StudioReview.guidance(stopped).stream().noneMatch(s -> s.contains(tool.label())));
+    }
+
     @Test void budgetPauseDoesNotConfuseRejectedAndPartlyExecutedRounds() {
         var pending = ResearchRun.start(SENSITIVE, 5, 2).dispatch("v", SENSITIVE);
         var refused = pending.reject(pending.pending().id(), BUDGET);

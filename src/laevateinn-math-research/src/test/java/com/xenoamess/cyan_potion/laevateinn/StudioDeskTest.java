@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
@@ -138,6 +139,15 @@ final class StudioDeskTest {
                     StepReport.Meaning.BLOCKED, "", notes, List.of(), 1));
             canvas.paint(s);
             assertTrue(StudioReview.reviewNotice(s.run).contains("答复列出 1 条"));
+            assertFalse(java.util.Arrays.equals(original, pixels(canvas, 764, 544, 594, 31)));
+            assertArrayEquals(buttons, pixels(canvas, 764, 577, 594, 54));
+
+            var retry = sent.reject(sent.pending().id(), "private").recover().dispatch("v1", "rules");
+            s.run = retry.interrupted(retry.pending().id(), Issue.INVALID_TOOL_CALL.acceptedGap());
+            canvas.paint(s);
+            String notice = StudioReview.stepNotice(s.run);
+            assertTrue(notice.contains("工具调用记录异常") && !notice.contains("private"));
+            assertTrue(canvas.width(notice, 17) <= 588);
             assertFalse(java.util.Arrays.equals(original, pixels(canvas, 764, 544, 594, 31)));
             assertArrayEquals(buttons, pixels(canvas, 764, 577, 594, 54));
         }

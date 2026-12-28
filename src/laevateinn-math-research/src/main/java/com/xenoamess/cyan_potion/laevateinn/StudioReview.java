@@ -99,8 +99,10 @@ final class StudioReview {
             text.append("# 本步已跳过，未验证。以下仅保留当时的核对记录。\n");
         } else if (!run.gaps().isEmpty() && run.phase() != ResearchRun.Status.COLLISION) {
             String review = reviewNotice(run);
-            if (review.isEmpty()) text.append("# 本步未验证，还有 ").append(run.gaps().size()).append(" 项待核对。\n");
-            else text.append("# ").append(review).append("。待核记录可能重叠，不能据此计算论文错误数。\n");
+            String transport = transportNotice(run);
+            if (!transport.isEmpty()) text.append("# 本步未验证。").append(transport).append("。\n");
+            else if (!review.isEmpty()) text.append("# ").append(review).append("。待核记录可能重叠，不能据此计算论文错误数。\n");
+            else text.append("# 本步未验证，还有 ").append(run.gaps().size()).append(" 项待核对。\n");
         }
         appendRounds(run, text);
         summarizeLastRound(run, text);
@@ -179,7 +181,7 @@ final class StudioReview {
         if (event.action() != ResearchRun.Action.INTERRUPT || event.report() != null
                 || event.attempt() == null || !event.attempt().equals(previous.attempt())) return null;
         for (var issue : Issue.values()) {
-            if (reason.equals(issue.acceptedGap(previous.gaps()))) return issue;
+            if (reason.startsWith(issue.acceptedGap()) && reason.equals(issue.acceptedGap(previous.gaps()))) return issue;
         }
         return null;
     }
@@ -268,15 +270,54 @@ final class StudioReview {
 
     private static int lastResult(ResearchRun run) {
         var history = run.history();
+        boolean instructed = false;
         for (int i = history.size() - 1; i >= 0; i--) {
             var event = history.get(i);
             if (event.step() != run.step() || event.group() != run.group()) break;
             switch (event.action()) {
                 case STOP, PAUSE, RESUME -> { }
-                default -> { return i; }
+                // A new instruction invalidates manuscript advice but cannot clear a transport block.
+                case INSTRUCT -> instructed = true;
+                case REJECT, INTERRUPT -> { return i; }
+                default -> { return instructed ? -1 : i; }
             }
         }
         return -1;
+    }
+
+    // Recovery, a new reservation and a group extension all retain earlier gaps. Follow that
+    // exact history only as far as the last settled request. Never classify the retained text.
+    static String transportNotice(ResearchRun run) {
+        if (run.step() == 0 || run.gaps().isEmpty()) return "";
+        var history = run.history();
+        boolean recovered = false;
+        for (int i = history.size() - 1; i > 0; i--) {
+            var event = history.get(i);
+            if (event.step() != run.step() || !event.gaps().equals(run.gaps())) return "";
+            switch (event.action()) {
+                case STOP, PAUSE, RESUME, INSTRUCT, DISPATCH, UNKNOWN, EXTEND -> { }
+                case RECOVER -> recovered = true;
+                case REJECT, INTERRUPT -> {
+                    var previous = history.get(i - 1);
+                    if (event.report() != null || event.attempt() == null
+                            || !event.attempt().equals(previous.attempt())) return "";
+                    if (recovered) return "上次请求的阻碍已解除，本步保留 " + run.gaps().size() + " 条记录";
+                    if (run.phase() != ResearchRun.Status.BLOCKED || event.group() != run.group()) return "";
+                    String reason = transportReason(history, i);
+                    int prior = previous.gaps().size();
+                    if (reason.isEmpty() && prior == 0) return "";
+                    return (event.action() == ResearchRun.Action.REJECT ? "本轮未受理" : "本轮中断")
+                            + reason + (prior == 0 ? "" : " · 另有 " + prior + " 条先前记录");
+                }
+                default -> { return ""; }
+            }
+        }
+        return "";
+    }
+
+    static String stepNotice(ResearchRun run) {
+        String transport = transportNotice(run);
+        return transport.isEmpty() ? reviewNotice(run) : transport;
     }
 
     static boolean budgetPause(ResearchRun run) {
@@ -319,7 +360,9 @@ final class StudioReview {
                     if (event.action() == ResearchRun.Action.INTERRUPT) {
                         var issue = acceptedIssue(history, i, reason);
                         if (issue != null && issue != Issue.UNKNOWN) {
-                            return List.of(issue.acceptedGap(), "本轮已计次，不会自动重发。" + acceptedCheck(issue));
+                            String prior = history.get(i - 1).gaps().isEmpty() ? ""
+                                    : "先前记录仍保留，请按本轮提示处理当前阻碍。";
+                            return List.of(issue.acceptedGap(), "本轮已计次，不会自动重发。" + acceptedCheck(issue) + prior);
                         }
                         String review = "本轮已受理但结果不完整。先核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。";
                         return run.step() > 0 && issue == Issue.UNKNOWN

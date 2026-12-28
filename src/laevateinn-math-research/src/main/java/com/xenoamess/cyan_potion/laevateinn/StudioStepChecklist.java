@@ -96,9 +96,12 @@ final class StudioStepChecklist {
             if (step == 6) materials.add("初核与盲核的会话和表格各自独立");
             out.append("\n  要求  ").append(materials);
             if (skips[step] != null) {
-                appendGaps(out, lastDecision[step], skips[step].gaps(), "跳过时待核");
+                var gaps = skips[step].gaps();
+                appendGaps(out, lastDecision[step], gaps, "跳过时待核 " + gaps.size() + " 项");
             } else if (step == run.step()) {
-                appendGaps(out, lastDecision[step], run.gaps(), "当前待核");
+                String transport = StudioReview.transportNotice(run);
+                appendGaps(out, lastDecision[step], run.gaps(),
+                        transport.isEmpty() ? "当前待核 " + run.gaps().size() + " 项" : transport);
             }
         }
         return out.toString();
@@ -106,7 +109,7 @@ final class StudioStepChecklist {
 
     private static void appendGaps(StringBuilder out, ResearchRun.Event decision, List<String> gaps, String label) {
         if (gaps.isEmpty()) return;
-        out.append("\n  ").append(label).append(' ').append(gaps.size()).append(" 项");
+        out.append("\n  ").append(label);
         if (decision == null || decision.action() != ResearchRun.Action.RETRY
                 && decision.action() != ResearchRun.Action.BLOCK) return;
         // Free-form reasons precede the local checks. A pasted reason can look exactly like a failed check.
@@ -173,7 +176,8 @@ final class StudioStepChecklist {
             case NONE -> "";
         };
         return hold + switch (run.phase()) {
-            case READY -> run.gaps().isEmpty() ? "当前步骤，等待派发" : "当前步骤，待补核";
+            case READY -> run.gaps().isEmpty() || !StudioReview.transportNotice(run).isEmpty()
+                    ? "当前步骤，等待派发" : "当前步骤，待补核";
             case PENDING -> "已预留请求，等待回执";
             case UNKNOWN -> "送达情况未知，先核对记录";
             case BLOCKED -> "有阻碍待处理";
