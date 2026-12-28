@@ -1091,9 +1091,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             return JSON.createObjectNode().put("ok", true);
         } catch (IOException | RuntimeException error) {
+            if (!local) throw new IllegalArgumentException("Research room action unavailable");
             message = error instanceof Notebook.DuplicateTopic || error instanceof StudioConsent.Unavailable ? error.getMessage()
                     : "这次操作没有完成。请核对当前页面、输入、重复题目、Git 和目录权限。";
-            if (!local) throw new IllegalArgumentException("Research room action unavailable");
             return JSON.createObjectNode().put("ok", false);
         } finally {
             chat.sync(this);
