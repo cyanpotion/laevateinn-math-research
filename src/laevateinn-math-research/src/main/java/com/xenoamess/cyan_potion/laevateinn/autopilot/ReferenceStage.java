@@ -227,6 +227,7 @@ public final class ReferenceStage implements Stage {
             var blocked = index == null ? List.<String>of() : ReferenceStageSources.gaps(c, index, failure);
             var gaps = blocked.isEmpty() ? List.of(failure.getMessage()) : blocked;
             if (!blocked.isEmpty()) blocked.forEach(packet.putArray("sourceGaps")::add);
+            else if (failure instanceof ReferenceStageIssues.SourceMismatch mismatch) mismatch.record(packet);
             boolean requiresPlayer = !blocked.isEmpty() || failure instanceof UnavailableBuild;
             return failed(c, packet, gaps, requiresPlayer);
         }

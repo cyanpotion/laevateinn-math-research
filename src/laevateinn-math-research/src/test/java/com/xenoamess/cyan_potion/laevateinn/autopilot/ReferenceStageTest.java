@@ -28,6 +28,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -987,9 +989,74 @@ class ReferenceStageTest {
 
     private static final String ARXIV = "https://arxiv.org/abs/2401.12345v2";
 
-    @Test void delegatedInitialAuditObtainsPublicOriginalWithoutWaivingEitherReview() throws Exception {
+    private static ObjectNode auditAt(String origin) {
+        var data = table();
+        var row = (ObjectNode) data.at("/rows/0");
+        row.put("origin", origin).put("corrections", "https://arxiv.org/abs/2501.12345");
+        if (origin.startsWith("https://doi.org/")) {
+            ((ObjectNode) row.path("checks")).putObject("DOI").put("result", "PASS").put("basis", "核对公开 DOI");
+        }
+        return data;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"https://arxiv.org/abs/2401.12345v3", "https://doi.org/10.48550/arXiv.2401.12345"})
+    void changedSourceStopsOnceEvenWithDelegatedContinuation(String replacement) throws Exception {
         AuditJourneyTest.copyRules(root, 6);
         var c = ready(true, BODY.replace(ORIGIN, ARXIV), 2);
+        assertTrue(SourceDesk.registerPublic(c.notebook(), c.id(), 1, c.profile(), ARXIV, "2401.12345v2",
+                PublicPreprintTest.stamped("2401.12345v2", QUOTE)));
+        var script = new ResearchPilot.Channel() {
+            int calls;
+            @Override public boolean valid() { return true; }
+            @Override public boolean continueVerification() { return true; }
+            @Override public boolean carryRegisteredSources() { return true; }
+            @Override public Optional<ResearchPilot.Preprints> preprints() {
+                return Optional.of((origin, active) -> fail("Previously registered work was requested again"));
+            }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                assertTrue(search && !independent && step == 6);
+                if (++calls == 1) {
+                    var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
+                            .put("body", BODY.replace(ORIGIN, replacement)).put("reason", "依首页更正来源网址，须重核。");
+                    edit.putArray("issues").add("R1");
+                    edit.putArray("pending");
+                    return journeyReply("已更正书目链接，须重新核验。", edit);
+                }
+                assertEquals(2, calls);
+                assertTrue(message.input().contains(replacement));
+                return journeyReply(INITIAL, auditAt(replacement));
+            }
+        };
+        try (var pilot = new ResearchPilot(c.notebook(), root, c.profile(), 1, Map.of(6, stage), ignored -> {})) {
+            var result = pilot.start(c.run(), 70, c.revision(), script).toCompletableFuture().get(120, TimeUnit.SECONDS);
+            assertEquals(2, script.calls);
+            assertEquals(ResearchRun.Status.LIMIT, result.status(), result.gaps()::toString);
+            assertFalse(result.canContinueVerification());
+            assertEquals(1, result.group());
+            var last = result.history().getLast();
+            assertEquals(ResearchRun.Action.BLOCK, last.action());
+            assertEquals(Meaning.BLOCKED, last.report().meaning());
+            assertTrue(last.report().localGaps().stream().filter(ReferenceStage::sourceGuidance)
+                    .anyMatch(gap -> gap.startsWith("R1 ") && gap.contains("尚未在本版登记")));
+            var reopened = new Notebook(root, c.profile());
+            assertEquals(result, reopened.run(c.id()).orElseThrow());
+            assertEquals(SourceDesk.Availability.MISSING, SourceDesk.probe(reopened, c.id(), 2, c.profile(), replacement));
+            assertFalse(ReferenceStageArchive.committed(reopened, c.id(), last).has("sourceRepair"));
+        }
+    }
+
+    @Test void delegatedAuditRepairsWrongVersionAndPassagePageWithoutAnotherFetch() throws Exception {
+        delegatedPublicAudit(true);
+    }
+
+    @Test void delegatedInitialAuditObtainsPublicOriginalWithoutWaivingEitherReview() throws Exception {
+        delegatedPublicAudit(false);
+    }
+
+    private void delegatedPublicAudit(boolean repair) throws Exception {
+        AuditJourneyTest.copyRules(root, 6);
+        var c = ready(true, BODY.replace(ORIGIN, ARXIV), repair ? 4 : 2);
         var calls = new ArrayList<String>();
         var script = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
@@ -1005,8 +1072,9 @@ class ReferenceStageTest {
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
                 String input = message.input();
-                assertFalse(input.contains("CacheOnly"));
+                assertFalse(input.contains("CacheOnly") || input.contains("PreviousReplyOnly"));
                 assertFalse(input.contains("public-") && input.contains(".pdf"));
+                if (independent) assertFalse(input.contains("本版上轮未完成点"));
                 if (step == 6 && !search) {
                     assertTrue(independent);
                     calls.add("opinion");
@@ -1015,23 +1083,29 @@ class ReferenceStageTest {
                 var pending = c.notebook().run(c.id()).orElseThrow().pending();
                 String role = step + "." + pending.number() + (independent ? ".blind" : ".main");
                 calls.add(role);
-                String summary;
-                ObjectNode data;
-                switch (role) {
-                    case "6.1.main", "6.2.blind" -> {
-                        summary = independent ? BLIND : INITIAL;
-                        data = table();
-                        ((ObjectNode) data.at("/rows/0")).put("origin", ARXIV)
-                                .put("corrections", "https://arxiv.org/abs/2501.12345");
-                    }
+                return switch (role) {
+                    case "6.1.main" -> journeyReply(INITIAL, auditAt(repair ? ARXIV.replace("v2", "v3") : ARXIV));
                     case "6.2.main" -> {
-                        summary = FINISHED;
-                        data = compare();
+                        if (!repair) yield journeyReply(FINISHED, compare());
+                        assertTrue(input.contains("R1 书目与核验来源不符。") && input.contains("origin 逐字照录"));
+                        var data = auditAt(ARXIV);
+                        var citation = (ObjectNode) data.at("/rows/1");
+                        var parts = citation.put("locator", "PreviousReplyOnly").putArray("quote");
+                        parts.addObject().put("page", 1).put("text", QUOTE);
+                        parts.addObject().put("page", 99).put("text", QUOTE);
+                        yield journeyReply(INITIAL, data);
                     }
-                    case "7.1.main" -> { return lessonReply(input, QUOTE); }
+                    case "6.3.main" -> {
+                        assertTrue(input.contains("C1 缺原文") && input.contains("quote 第 2 段"));
+                        assertTrue(input.contains("页序不符"));
+                        assertFalse(input.contains("登记资料"));
+                        yield journeyReply(INITIAL, auditAt(ARXIV));
+                    }
+                    case "6.2.blind", "6.4.blind" -> journeyReply(BLIND, auditAt(ARXIV));
+                    case "6.4.main" -> journeyReply(FINISHED, compare());
+                    case "7.1.main" -> lessonReply(input, QUOTE);
                     default -> throw new AssertionError(role);
-                }
-                return journeyReply(summary, data);
+                };
             }
         };
         ResearchRun done;
@@ -1039,10 +1113,13 @@ class ReferenceStageTest {
                 Map.of(6, stage, 7, new LessonsStage()), ignored -> {})) {
             done = pilot.start(c.run(), 70, c.revision(), script).toCompletableFuture().get(180, TimeUnit.SECONDS);
         }
-        assertEquals(List.of("6.1.main", "download", "6.2.blind", "6.2.main", "opinion", "7.1.main"),
+        assertEquals(repair ? List.of("6.1.main", "download", "6.2.main", "6.3.main",
+                        "6.4.blind", "6.4.main", "opinion", "7.1.main")
+                        : List.of("6.1.main", "download", "6.2.blind", "6.2.main", "opinion", "7.1.main"),
                 calls, done.gaps()::toString);
         assertEquals(ResearchRun.Status.SHELVED, done.status());
         var reopened = new Notebook(root, c.profile());
+        assertEquals(done, reopened.run(c.id()).orElseThrow());
         var page = SourceDesk.matchQuote(reopened, c.id(), 1, c.profile(), ARXIV, QUOTE, 1).orElseThrow();
         var event = done.history().stream().filter(e -> e.step() == 6 && e.action() == ResearchRun.Action.PASS)
                 .findFirst().orElseThrow();
@@ -1189,8 +1266,32 @@ class ReferenceStageTest {
         var retry = pending(c.notebook(), c.profile(), finish(second, evidence));
         assertFalse(stage.needsIndependent(retry));
         assertTrue(stage.context(retry).contains("C1 缺原文"));
+        assertTrue(stage.context(retry).contains("quote 未能在登记页内唯一定位"));
         assertFalse(stage.context(retry).contains("Every tree contains a cycle"));
         assertFalse(stage.material(retry, true).contains("缺原文"));
+    }
+
+    @Test void wrongRefAndSinglePageHaveSeparateHintsAcrossRestart() throws Exception {
+        var first = start();
+        register(first);
+        var data = table();
+        var row = (ObjectNode) data.at("/rows/1");
+        row.put("ref", "R3");
+        var wrongRef = stage.apply(first, answer(data, "ref", 1, false), null);
+        var second = pending(first.notebook(), first.profile(), finish(first, wrongRef));
+        assertTrue(stage.context(second).contains("C1 引用来源不符。请按正文标记核对该行，ref 应填 R1"));
+        row.put("ref", "R1").put("locator", "PDF p.99");
+        var wrongPage = stage.apply(second, answer(data, "page", 3, false), null);
+        assertFalse(wrongPage.requiresPlayer());
+        assertEquals(List.of("C1 缺原文"), wrongPage.gaps());
+        var run = first.notebook().saveRun(first.id(), finish(second, wrongPage));
+        var reopened = new Notebook(root, first.profile());
+        var again = pending(reopened, first.profile(), reopened.run(run.id()).orElseThrow());
+        var hint = stage.context(again);
+        assertTrue(hint.contains("C1 缺原文。quote 可唯一定位") && hint.contains("更正 locator"));
+        assertFalse(hint.contains("PrivateSourceOnly") || hint.contains("PDF p.99") || hint.contains("sha256:"));
+        assertFalse(stage.material(again, true).contains("页序不符"));
+        assertFalse(stage.needsIndependent(again));
     }
 
     @Test void aFullTableCannotSubstituteForAnUnfinishedBlindAudit() throws Exception {
@@ -1229,6 +1330,28 @@ class ReferenceStageTest {
         String secret = "C1 缺少核验项目或适用范围不符。PrivateSourceOnly";
         var local = new StepReport("edition", INITIAL, Meaning.INCOMPLETE, INITIAL, List.of(secret), List.of(), 1);
         assertFalse(ReferenceStageIssues.followUp(packet.put("gap", secret), local).contains("PrivateSourceOnly"));
+    }
+
+    @Test void onlyCommittedLocalSourceDiagnosticsCanExtendTheLegacyRowHint() {
+        String gap = "C1 缺原文";
+        var local = new StepReport("edition", INITIAL, Meaning.INCOMPLETE, INITIAL, List.of(gap), List.of(), 1);
+        var model = new StepReport("edition", INITIAL, Meaning.INCOMPLETE, INITIAL, List.of(gap), List.of());
+        var packet = JSON.createObjectNode().put("manifest", "current").put("gap", gap);
+        packet.putObject("manuscriptSites").put("C1", "1:1 P1");
+        String legacy = ReferenceStageIssues.followUp(packet, local);
+        assertTrue(legacy.endsWith(gap));
+        var repair = packet.putObject("sourceRepair").put("kind", "PAGE").put("id", "C1").put("position", 2);
+        assertTrue(ReferenceStageIssues.followUp(packet, local).contains("quote 第 2 段"));
+        assertTrue(ReferenceStageIssues.followUp(packet, model).isEmpty());
+        for (var invalid : List.of(repair.deepCopy().put("id", "C2"), repair.deepCopy().put("kind", "REF"),
+                repair.deepCopy().put("kind", "PAGE PrivateSourceOnly"), repair.deepCopy().put("position", -1),
+                repair.deepCopy().put("position", "PrivateSourceOnly"))) {
+            packet.set("sourceRepair", invalid);
+            assertEquals(legacy, ReferenceStageIssues.followUp(packet, local));
+        }
+        packet.set("sourceRepair", repair);
+        packet.putArray("sourceGaps").add(gap);
+        assertEquals(legacy, ReferenceStageIssues.followUp(packet, local));
     }
 
     @Test void legacyIssueIdsSurviveAndNewOnesStayDistinctAcrossEditions() throws Exception {

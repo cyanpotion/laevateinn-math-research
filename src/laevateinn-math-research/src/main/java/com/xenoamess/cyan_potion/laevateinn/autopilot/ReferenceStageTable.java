@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageIssues.SourceMismatch;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageIssues.SourceMismatch.Kind;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Cell;
@@ -64,8 +66,9 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         }
         String document = null;
         var pages = new StringJoiner(",");
-        for (var passage : passages) {
-            var match = locate(c, origin, id, passage);
+        for (int i = 0; i < passages.size(); i++) {
+            var passage = passages.get(i);
+            var match = locate(c, origin, id, passage, item.path("quote").isArray() ? i + 1 : 0);
             if (passages.size() == 1) return match;
             // SourceDesk verifies the bytes, the registration and the exact page on each call.
             // Never combine excerpts if a replacement happened between two reads.
@@ -77,12 +80,17 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         return document + "#page=" + pages;
     }
 
-    private static String locate(Context c, String origin, String id, ReferenceSubmission.Passage passage)
+    private static String locate(Context c, String origin, String id, ReferenceSubmission.Passage passage, int part)
             throws IOException {
+        var mismatch = Kind.QUOTE;
         try {
             var page = SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(),
                     origin, passage.text(), passage.page());
             if (page.isPresent()) return page.orElseThrow();
+            // Diagnose a wrong page within the same registered ranges. A match elsewhere can
+            // never satisfy this submission. Explicitly unregistered pages take the catch below.
+            if (passage.page() != 0 && SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(),
+                    origin, passage.text()).isPresent()) mismatch = Kind.PAGE;
         } catch (SourceDesk.UnregisteredPage outside) {
             throw new ReferenceStageSources.OutsideRegistration(id, passage.page());
         } catch (java.io.InterruptedIOException cancelled) {
@@ -90,7 +98,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         } catch (IOException | SecurityException unreadable) {
             // Recheck the current registration without copying sensitive errors into the audit.
         }
-        throw new ReferenceStageInventory.Missing(id + " 缺原文");
+        throw new SourceMismatch(id, mismatch, part);
     }
 
     static ReferenceStageTable read(Context c, ReferenceStageInventory index, Freeze freeze,
@@ -112,7 +120,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             var row = rows.get(work.id());
             require(row != null, work.id() + " 待核");
             String origin = index.origins().get(i);
-            require(origin.equals(field(row, "origin")), work.id() + " 书目与核验来源不符。");
+            if (!origin.equals(field(row, "origin"))) throw new SourceMismatch(work.id(), Kind.ORIGIN, 0);
             String channel = field(row, "corrections");
             require(ReferenceStageInventory.https(channel), "请记录实际核对的撤稿和勘误渠道。");
             locations.put(work.id(), source(c, origin, row, work.id()));
@@ -120,7 +128,9 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         }
         for (var site : index.uses()) {
             var row = rows.get(site.id());
-            require(row != null && field(row, "ref").equals("R" + site.number()), site.id() + " 引用来源不符。");
+            if (row == null || !field(row, "ref").equals("R" + site.number())) {
+                throw new SourceMismatch(site.id(), Kind.REF, site.number());
+            }
             String anchor = field(row, "claim");
             require(site.supportsClaim(anchor), site.id() + " 请摘录该次引文所在句的原文主张，不能只填编号。");
             claims.put(site.id(), anchor);

@@ -28,13 +28,66 @@ final class ReferenceStageIssues {
 
     private ReferenceStageIssues() {}
 
+    // Preserve the existing local gap. Only the committed packet carries the field and position
+    // needed for the next coordinator. Never store a resolved locator or quotation in this hint.
+    static final class SourceMismatch extends ReferenceStageInventory.Missing {
+        private static final long serialVersionUID = 1L;
+
+        enum Kind {
+            ORIGIN("书目与核验来源不符。"), REF("引用来源不符。"), QUOTE("缺原文"), PAGE("缺原文");
+            private final String reason;
+            Kind(String reason) { this.reason = reason; }
+        }
+
+        private final String id;
+        private final Kind kind;
+        private final int position; // Expected R number for ref, or one-based quote part (zero for a string).
+
+        SourceMismatch(String id, Kind kind, int position) {
+            super(id + " " + kind.reason);
+            this.id = id;
+            this.kind = kind;
+            this.position = position;
+        }
+
+        void record(ObjectNode packet) {
+            packet.putObject("sourceRepair").put("id", id).put("kind", kind.name()).put("position", position);
+        }
+
+        static String hint(JsonNode packet, String gap) {
+            var repair = packet.path("sourceRepair");
+            var sites = packet.path("manuscriptSites");
+            String id = repair.path("id").asText("");
+            var number = repair.path("position");
+            if (packet.has("sourceGaps") || !subject(id) || !sites.has(id)
+                    || !number.isInt() || number.intValue() < 0) return "";
+            int position = number.intValue();
+            for (var kind : Kind.values()) {
+                if (!kind.name().equals(repair.path("kind").textValue()) || !gap.equals(id + " " + kind.reason)) continue;
+                String part = position == 0 ? "quote" : "quote 第 " + position + " 段";
+                return switch (kind) {
+                    case ORIGIN -> id.startsWith("R") && position == 0
+                            ? "请在 origin 逐字照录本版书目末尾的完整网址，保留版本号或 DOI。若书目本身有误，先核实再修稿。" : "";
+                    case REF -> id.startsWith("C") && sites.has("R" + position)
+                            ? "请按正文标记核对该行，ref 应填 R" + position + "。" : "";
+                    case QUOTE -> "。" + part + " 未能在登记页内唯一定位。请重读同版原件，逐字摘录同页连续原文，"
+                            + "重复命中时补入相邻文字，跨页时拆段。证据不足时列为待核。";
+                    case PAGE -> "。" + part + " 可唯一定位，但与所填页序不符。请核对同版来源 PDF 从 1 起算的实际页序，"
+                            + "更正" + (position == 0 ? " locator" : "该段 page") + "，勿用印刷页码或本稿页序。";
+                };
+            }
+            return "";
+        }
+    }
+
     // Only the coordinator sees these reminders. Never forward free text from the reply, a
     // registration or a compiler error. The caller has checked the matching local commit.
     static String followUp(JsonNode packet, StepReport report) {
         String prompt = "\n本版上轮未完成点（本机核对）";
         String gap = packet.path("gap").asText("");
         if (!gap.isEmpty() && report.localGaps().contains(gap)) {
-            if (ROW_GAP.matcher(gap).matches() || FIELD_GAP.matcher(gap).matches()
+            if (ROW_GAP.matcher(gap).matches()) return prompt + gap + SourceMismatch.hint(packet, gap);
+            if (FIELD_GAP.matcher(gap).matches()
                     || ReferenceOmissions.guidance(gap) || ReviewStage.referenceCorrectionNotice(gap)) return prompt + gap;
             if ("revise".equals(packet.at("/coordinator/data/mode").asText())) {
                 return prompt + "修订稿未采纳，请核对待修编号、影响说明、完整英文正文、公式和书目格式。";

@@ -431,7 +431,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         UnavailableBuild() { super(GUIDANCE); }
     }
 
-    static final class Missing extends IOException {
+    static sealed class Missing extends IOException permits ReferenceStageIssues.SourceMismatch {
         private static final long serialVersionUID = 1L;
         Missing(String message) { super(message); }
     }
