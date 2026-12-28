@@ -33,6 +33,8 @@ final class ProfileRecordsTest {
             + "ef".repeat(32);
     private static final String CODEX = DRAW_ID + "\tCODEX\t10\t\t\t-1\t0833f7df-f715-49d5-bd07-207957bbb0d3"
             + "\t78652e37-2014-46de-a2ea-f753d4ae947d";
+    private static final String BATCH_HEADER = "{\"key\":\"" + "ab".repeat(32) + "\",\"sha256\":\""
+            + "cd".repeat(32) + "\",\"prefix\":[";
     @TempDir Path root;
 
     @Test void loosePlayerDataIsOmittedFromLegacyAttachmentsWithoutExcludingRealTables() throws Exception {
@@ -162,6 +164,40 @@ final class ProfileRecordsTest {
         assertFalse(error.getMessage().contains(NOTE));
     }
 
+    @Test void looseProofBatchesAreOmittedWithoutExcludingDeclarationsOrResearchTables() throws Exception {
+        Path workspace = root.resolve("old");
+        Path paper = Files.createDirectories(workspace.resolve("papers/Entry"));
+        Files.writeString(paper.resolve("main.tex"), "Trees");
+        Path research = Files.createDirectory(paper.resolve("research"));
+        String file = "ab".repeat(32) + ".json";
+        String declaration = "{\"target\":\"Example.first\",\"statement\":\"(n : Nat) : n = n\",\"proof\":\"rfl\"}";
+        String record = BATCH_HEADER + declaration + "]}";
+        Files.writeString(Files.createDirectory(research.resolve("Proof-Batches")).resolve(file), "torn");
+        Files.writeString(research.resolve("notes.json"), record);
+        Files.writeString(research.resolve("other.txt"), "x".repeat(8190) + record);
+        Files.writeString(research.resolve("proof-batches.json"), "[" + declaration + "]");
+        Files.writeString(research.resolve(file), BATCH_HEADER + "{\"count\":2}]}");
+
+        var candidate = LegacyPreview.scan(workspace).papers().getFirst();
+        assertTrue(candidate.issues().contains(LegacyPreview.Issue.PRIVATE_OMITTED));
+        assertEquals(List.of("main.tex", "research/" + file, "research/proof-batches.json"),
+                candidate.items().stream().map(LegacyPreview.Item::path).sorted().toList());
+    }
+
+    @Test void renamedProofBatchBlocksMigrationEvenAfterItsGitBlobIsSuperseded() throws Exception {
+        Path profile = root.resolve("player");
+        var book = new Notebook(root, profile);
+        var paper = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable");
+        String path = "research/other.json";
+        // ProofBatchStore preserves the order of fields in each declaration.
+        String record = BATCH_HEADER + "{\"proof\":\"rfl\",\"target\":\"Example.first\","
+                + "\"statement\":\"(n : Nat) : n = n\"}]}";
+        book.store().saveEvidence(paper.id(), path, record.getBytes(UTF_8));
+        assertPrivate(book, root.resolve("copy"), profile);
+        book.store().saveEvidence(paper.id(), path, "{}".getBytes(UTF_8));
+        assertPrivate(book, root.resolve("copy"), profile);
+    }
+
     @Test void renamedReadingArchiveBlocksMigrationEvenAfterItsGitBlobIsSuperseded() throws Exception {
         Path profile = root.resolve("player");
         var book = new Notebook(root, profile);
@@ -174,7 +210,7 @@ final class ProfileRecordsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"DRAW-REQUESTS", "DRAW-STOPS", "READING-ARCHIVE"})
+    @ValueSource(strings = {"DRAW-REQUESTS", "DRAW-STOPS", "READING-ARCHIVE", "PROOF-BATCHES"})
     void incompleteRecordsBlockMigrationByDirectoryAndHistoricalTreeName(String directory) throws Exception {
         Path profile = root.resolve("player");
         var book = new Notebook(root, profile);
