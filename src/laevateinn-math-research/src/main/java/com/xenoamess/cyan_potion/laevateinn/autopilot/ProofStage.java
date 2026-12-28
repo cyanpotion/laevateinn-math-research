@@ -31,7 +31,8 @@ public final class ProofStage implements Stage {
     private static final String REVIEW = "请在「整理结论」逐条核对全文与本篇 Lean 声明，逐项处理补项，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
     private static final String RULES_CHANGED = "第 4 步规范已变更，请重新冻结并核对。";
     private static final String FORMAT = "请只提交 claims 清单和可选的 declarations 声明草案，不接受模型提供的核验结果。";
-    private static final String BATCH_FORMAT = "分批提交时 claims 为空数组，只另填 proofBatch 的 key、start 和连续非空的 items。每项只写 statement 和 proof。";
+    private static final String BATCH_FORMAT = "分批提交时 claims 为空数组，只另填 proofBatch 的 key、start 和连续的 items。每项只写 statement 和 proof。未能写完起点时只可用 INCOMPLETE 和空 items。";
+    private static final String NO_PROGRESS = "本轮未交出完整的单项证明，续写起点未变。请先补齐这一项，再继续后面的证明。";
     private static final String BATCH_REFERENCE = "分批证明引用有误。请用 #1 这样的清单序号引用有合规全名的前项，不可引用本项或后项。";
     private static final String BATCH_CHANGED = "清单或分批进度有变化，请按本轮清单码和起点继续，或重交完整清单和全部证明。";
     private static final String BATCH_BLOCKED = "本机分批草稿无法安全读写。请检查档案或改交完整清单和全部证明。";
@@ -50,7 +51,7 @@ public final class ProofStage implements Stage {
     private static final String APPROVED = "本版已核定，请仅复核清单，不再提交证明草案。";
     private static final String UNFINISHED = "尚未明确完成全文形式化。请补齐漏项和证明并逐项核对，确实完成后再按指定原句报告。";
     private static final List<String> CONTINUE = List.of(FORMAT, BATCH_FORMAT, BATCH_REFERENCE, BATCH_CHANGED,
-            BATCH_INCOMPLETE, EMPTY, MISSING, COUNT, INVALID, FIELDS, APPROVED, UNFINISHED);
+            BATCH_INCOMPLETE, NO_PROGRESS, EMPTY, MISSING, COUNT, INVALID, FIELDS, APPROVED, UNFINISHED);
     private static final Pattern BATCH_PROGRESS = Pattern.compile(
             "已暂存 ([1-9][0-9]{0,2}) 项声明，共 ([1-9][0-9]{0,2}|1000) 项。尚未验证，下轮从第 ([1-9][0-9]{0,2}|1000) 项继续。");
     private static final Pattern DECLARATION_NUMBER = Pattern.compile("第 ([1-9][0-9]{0,2}|" + MAX_DRAFT_TARGETS + ") 项");
@@ -95,9 +96,11 @@ public final class ProofStage implements Stage {
                 超过 %d 项时，保留完整 claims，省略 declarations，标 INCOMPLETE 并在 gaps 中说明超限，禁止删减结论。
                 首次清点时，篇幅不足可先交完整 claims。已有清单码和 start 时，默认沿用原清单，优先写证明。
                 不要仅为重述、改名或调整粒度反复提交整份清单。仅在确有遗漏、错项或必须更换前段时重列，并说明理由。
-                分批时 data 仅按此结构填写，key 和 start 照抄本轮清单码和起点，items 从该序号连续给出一项或多项。
+                分批时 data 仅按此结构填写，key 和 start 照抄本轮清单码和起点，items 从该序号连续给出完成推导的各项。
                 {"claims":[],"proofBatch":{"key":"清单码","start":1,"items":[{"statement":"(n : Nat) : n = n","proof":"rfl"}]}}
                 每项仅填 statement 和 proof。目标名由本机按顺序补入。不得跳过难项，不得虚构前段内容。
+                只提交推导已闭合的连续前段。不要把已知仍有未解目标的证明放进 items。
+                若起点这一项尚未推完，保留 key 和 start，items 填 []，标 INCOMPLETE，在 gaps 写清缺口。
                 仅在分批的 proof 中，可用 #1 指代清单第 1 项，如 exact #1 n、rw [← #1 n]。
                 只可引用已有完整限定名的前项，编号按整份清单计算。不可猜测声明名或前项的命题。
                 中间段标 INCOMPLETE，在 gaps 说明未完成项。末段也须复核全文，尚有疑点时不要宣称完成。
@@ -164,7 +167,7 @@ public final class ProofStage implements Stage {
                         + (batch.original.equals(batch.rows) ? "" : "本机将为不符合 Lean 规则的建议名另拟名称。不要填写目标名。\n")
                         + "本轮优先从第 " + (offset + 1) + " 项写 proofBatch。先核对该项原文、前提和证据行，"
                         + "claims 填 []。后项困难不影响先交能忠实证明的连续前段。"
-                        + "起点确有障碍时在 gaps 写明所缺定义或具体推理，不跳项、不弱化结论。\n"
+                        + "起点确有障碍时 items 填 []，在 gaps 写明所缺定义或具体推理，不跳项、不弱化结论。\n"
                         + repairHint(report, offset + 1)
                         + "分批续写可用。清单码 " + batch.key + "，start=" + (offset + 1)
                         + "。本机暂存 " + offset + " 项声明，未验证。\n"
@@ -183,7 +186,7 @@ public final class ProofStage implements Stage {
         for (String gap : report.localGaps()) {
             if (gap.startsWith(prefix) && !nativeFailureAdvice(gap).isEmpty())
                 return "上次未保存这一项和随后的证明。本轮请只为第 " + start
-                        + " 项提交 proofBatch，items 只列这一项。请按原文重新核对并写出完整声明与证明。"
+                        + " 项提交 proofBatch，完成时 items 只列这一项。请按原文重新核对并写出完整声明与证明。"
                         + "不能忠实表达时报告具体限制，不可改成较弱命题。全文尚未完成时仍标 INCOMPLETE。\n";
         }
         return "";
@@ -240,7 +243,7 @@ public final class ProofStage implements Stage {
     /** Display only bounded progress and recognized local diagnostics from the current attempt. */
     public static String batchHint(String gap) {
         if (gap == null) return "";
-        if (BATCH_INCOMPLETE.equals(gap) || BATCH_BLOCKED.equals(gap)
+        if (BATCH_INCOMPLETE.equals(gap) || BATCH_BLOCKED.equals(gap) || NO_PROGRESS.equals(gap)
                 || BATCH_CHANGED.equals(gap) || BATCH_REFERENCE.equals(gap)) return gap;
         var progress = BATCH_PROGRESS.matcher(gap);
         if (!progress.matches()) return "";
@@ -288,7 +291,7 @@ public final class ProofStage implements Stage {
         if (data.has("proofBatch")) {
             if (review(c).isPresent()) return Evidence.missing(c, APPROVED);
             if (!data.get("claims").isEmpty()) return Evidence.missing(c, BATCH_FORMAT);
-            return append(c, data.get("proofBatch"), coordinator.meaning() == StepReport.Meaning.COMPLETE);
+            return append(c, data.get("proofBatch"), coordinator.meaning());
         }
         var checked = checkCandidates(c, data.get("claims"));
         if (checked.error() != null) return Evidence.missing(c, checked.error());
@@ -316,9 +319,9 @@ public final class ProofStage implements Stage {
         return propose(c, rows, data.get("declarations"), coordinator.meaning() == StepReport.Meaning.COMPLETE);
     }
 
-    private static Evidence append(Context c, JsonNode part, boolean complete) throws IOException, InterruptedException {
+    private static Evidence append(Context c, JsonNode part, StepReport.Meaning meaning) throws IOException, InterruptedException {
         if (!part.isObject() || part.size() != 3 || !part.path("key").isTextual()
-                || !part.path("start").isInt() || !part.path("items").isArray() || part.get("items").isEmpty())
+                || !part.path("start").isInt() || !part.path("items").isArray())
             return Evidence.missing(c, BATCH_FORMAT);
         if (previousReport(c) == null) return Evidence.missing(c, BATCH_CHANGED);
         Batch batch;
@@ -330,6 +333,9 @@ public final class ProofStage implements Stage {
         }
         if (batch == null || !batch.key.equals(part.get("key").textValue())
                 || batch.prefix.size() + 1 != part.get("start").intValue()) return Evidence.missing(c, BATCH_CHANGED);
+        if (part.get("items").isEmpty()) {
+            return Evidence.missing(c, meaning == StepReport.Meaning.INCOMPLETE ? NO_PROGRESS : BATCH_FORMAT);
+        }
         if (part.get("items").size() > batch.rows.size() - batch.prefix.size()) return Evidence.missing(c, BATCH_FORMAT);
         ArrayNode items = JSON.createArrayNode();
         for (var item : part.get("items")) {
@@ -372,7 +378,7 @@ public final class ProofStage implements Stage {
         if (!batch.original.equals(ClaimDesk.pendingCandidates(c.notebook(), c.id(), c.edition(), c.profile())))
             return Evidence.awaiting(c, BATCH_CHANGED);
         if (merged.size() == batch.rows.size()) {
-            if (!complete) return Evidence.missing(c, BATCH_INCOMPLETE);
+            if (meaning != StepReport.Meaning.COMPLETE) return Evidence.missing(c, BATCH_INCOMPLETE);
             return propose(c, batch.rows, merged, true);
         }
         try {

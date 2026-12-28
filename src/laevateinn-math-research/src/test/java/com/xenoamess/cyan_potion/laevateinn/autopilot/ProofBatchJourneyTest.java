@@ -215,9 +215,7 @@ final class ProofBatchJourneyTest {
         }
     }
 
-    @ParameterizedTest
-    @CsvSource({"0,2,true", "0,3,false", "1,3,true"})
-    void aRejectedItemDoesNotDiscardEarlierWorkOrSkipAhead(int prior, int end, boolean badStatement) throws Exception {
+    private Stage.Context continuation(int prior) throws Exception {
         var book = open();
         String id = book.start(book.topics().add("Identities", "Equalities.").id(), "leanprover/lean4:v4.37.1").id();
         book.saveDraft(id, "Identities", String.join("\n", CLAIMS) + "\nProof.");
@@ -235,6 +233,56 @@ final class ProofBatchJourneyTest {
         book.saveRun(id, run);
         var c = new Stage.Context(book, GAME, profile, run, 1, 70, revision);
         if (prior > 0) ProofBatchStore.save(c, policy, rows, JSON.valueToTree(PROOFS.subList(0, prior)));
+        return c;
+    }
+
+    @Test void unfinishedDerivationResumesAtTheSamePosition() throws Exception {
+        var c = continuation(1);
+        var stage = new ProofStage((_, _) -> { throw new AssertionError(); });
+        var position = POSITION.matcher(stage.context(c));
+        assertTrue(position.find());
+        var data = JSON.createObjectNode();
+        data.putArray("claims");
+        var part = data.putObject("proofBatch").put("key", position.group(1)).put("start", 2);
+        part.putArray("items");
+        var now = java.time.Instant.now();
+        var incomplete = new Stage.Answer(data, "batch", false, now, now, false, StepReport.Meaning.INCOMPLETE);
+        var result = stage.apply(c, incomplete, null);
+        assertEquals(1, result.gaps().size());
+        var hint = ProofStage.batchHint(result.gaps().getFirst());
+        assertTrue(hint.contains("起点未变"), hint);
+        assertTrue(result.receipts().isEmpty());
+        assertFalse(result.requiresPlayer());
+        assertTrue(stage.format(false).contains("items 填 []"));
+        assertNotEquals(result.gaps(), stage.apply(c, new Stage.Answer(data, "batch", false), null).gaps());
+        part.put("start", 1);
+        assertNotEquals(result.gaps(), stage.apply(c, incomplete, null).gaps());
+        part.put("start", 2).put("key", "foreign");
+        assertNotEquals(result.gaps(), stage.apply(c, incomplete, null).gaps());
+        var gap = new StepReport(c.revision(), "尚未完成。", StepReport.Meaning.INCOMPLETE, "未完成", result.gaps(), List.of(), 1);
+        c.notebook().saveRun(c.id(), c.run().finish(c.run().pending().id(), gap));
+        var reopened = open();
+        var run = reopened.run(c.id()).orElseThrow();
+        var resumed = new Stage.Context(reopened, GAME, profile, run, 1, 70, c.revision());
+        var rows = ClaimDesk.pendingCandidates(reopened, c.id(), 1, profile);
+        var prefix = ProofBatchStore.load(resumed, c.run().pending().rulesVersion(), rows).prefix();
+        assertEquals(JSON.valueToTree(PROOFS.subList(0, 1)), prefix);
+        String material = stage.context(resumed);
+        assertTrue(material.contains("start=2") && material.contains(hint));
+        assertTrue(ClaimDesk.reviewed(reopened, c.id(), 1, profile).isEmpty());
+        assertTrue(reopened.store().readEvidence(c.id(), CANDIDATE).isEmpty());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,2,true", "0,3,false", "1,3,true"})
+    void aRejectedItemDoesNotDiscardEarlierWorkOrSkipAhead(int prior, int end, boolean badStatement) throws Exception {
+        var c = continuation(prior);
+        var book = c.notebook();
+        var id = c.id();
+        var revision = c.revision();
+        var run = c.run();
+        var policy = run.pending().rulesVersion();
+        var rows = ClaimDesk.pendingCandidates(book, id, 1, profile);
         var stage = new ProofStage((_, _) -> { throw new AssertionError(); });
         var position = POSITION.matcher(stage.context(c));
         assertTrue(position.find());
