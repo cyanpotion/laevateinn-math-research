@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
@@ -178,7 +179,6 @@ public final class ConjectureBook {
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT).build();
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int MAX_PDF_BYTES = 32 * 1024 * 1024;
-    private static final int MAX_CLAIM_BYTES = 2 * 1024 * 1024;
     private final Path directory;
     private final Path file;
     private final PaperStore papers;
@@ -213,7 +213,7 @@ public final class ConjectureBook {
     private record Capture(Source source, JsonNode registered) {}
 
     private Capture capture(String paperId, int edition, String locator, String claimId) throws IOException {
-        String text = papers.readVersion(paperId, edition, MAX_BYTES);
+        String text = papers.readVersion(paperId, edition, Formalization.readBudget());
         JsonNode registered = null;
         String sourceHash = digest(text.getBytes(UTF_8));
         // Every imported PDF has the same TeX stub. A restored shelf can reuse both ID and edition.
@@ -224,7 +224,7 @@ public final class ConjectureBook {
             required(claimId);
             // A failed Git write can leave an uncommitted candidate at claims.json. Use the
             // same published record (or absence) as the knowledge index and proof workflow.
-            byte[] manifest = papers.readEvidence(paperId, "research/claims.json", MAX_CLAIM_BYTES)
+            byte[] manifest = papers.readEvidence(paperId, "research/claims.json", Formalization.readBudget())
                     .orElseThrow(() -> new IOException("未登记该版结论清单"));
             var record = JSON.readTree(manifest);
             // Older local ledgers only contained the claims array. Newer manifests bind all three fields.
@@ -405,12 +405,13 @@ public final class ConjectureBook {
                     if ("PROVED".equals(row.path("status").textValue())) {
                         proved.add(new ClaimAt(source.paperId, source.edition, id));
                     }
-                    if (!row.path("uses").isArray()) continue;
+                    var uses = row.path("uses");
+                    if (!uses.isArray() || uses.isEmpty()) continue;
                     String location = row.path("locations").path(0).textValue();
                     if (location == null || location.isBlank()) continue;
                     Source user = new Source(source.paperId, source.edition, location, source.manuscriptDigest, id,
                             digest(JSON.writeValueAsBytes(row)));
-                    for (var edge : row.path("uses")) {
+                    for (var edge : uses) {
                         if (!"RESULT".equals(edge.path("purpose").textValue())) continue;
                         var pin = JSON.treeToValue(edge.path("source"), KnowledgeIndex.Pin.class);
                         if (pin == null || pin.key() == null) throw new IOException("缺少结论依赖的版本");

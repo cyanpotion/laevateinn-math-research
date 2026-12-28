@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 
@@ -14,6 +15,7 @@ import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -24,6 +26,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 
 /**
  * Read-only local lookup for one player's current collection and explicit reading grants.
@@ -33,9 +36,9 @@ import java.util.TreeSet;
 public final class KnowledgeIndex {
     private static final String PATH = "research/claims.json";
     private static final int MAX_PAPERS = 1_000;
-    private static final int MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
-    private static final int MAX_TOTAL_MANIFEST_BYTES = 16 * 1024 * 1024;
-    private static final int MAX_SOURCE_BYTES = 4 * 1024 * 1024;
+    private static final int EXCESS_PADDING_BYTES = 2 * 1024 * 1024;
+    private static final Pattern PAPER_ID = Pattern.compile("[A-Za-z0-9_-]{1,96}");
+    private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
@@ -61,14 +64,14 @@ public final class KnowledgeIndex {
     /** Source and claim identity independent of paper title or page. */
     public record Key(String paperId, String claimId) {
         public Key {
-            check(paperId.matches("[A-Za-z0-9_-]{1,96}") && !claimId.isBlank());
+            check(PAPER_ID.matcher(paperId).matches() && !claimId.isBlank());
         }
     }
 
     /** Archived source edition and the fingerprint of the exact claim and its proof evidence. */
     public record Pin(Key key, int edition, String fingerprint) {
         public Pin {
-            check(edition > 0 && fingerprint.matches("[0-9a-f]{64}"));
+            check(edition > 0 && SHA256.matcher(fingerprint).matches());
         }
     }
 
@@ -87,7 +90,7 @@ public final class KnowledgeIndex {
     /** Location and producer are descriptive text, never paths to follow or commands to run. */
     public record Evidence(String location, String producer, String sha256) {
         public Evidence {
-            check(!location.isBlank() && !producer.isBlank() && sha256.matches("[0-9a-f]{64}"));
+            check(!location.isBlank() && !producer.isBlank() && SHA256.matcher(sha256).matches());
         }
     }
 
@@ -128,7 +131,7 @@ public final class KnowledgeIndex {
     public record Manuscript(String paperId, int edition, String sourceSha256, List<Claim> claims) {
         public Manuscript {
             claims = List.copyOf(claims);
-            check(edition > 0 && sourceSha256.matches("[0-9a-f]{64}"));
+            check(edition > 0 && SHA256.matcher(sourceSha256).matches());
         }
     }
 
@@ -150,6 +153,7 @@ public final class KnowledgeIndex {
 
     private final Map<Key, Entry> entries = new LinkedHashMap<>();
     private final Map<Key, List<Link>> incoming = new HashMap<>();
+    private final Map<Pin, List<Link>> pinned = new HashMap<>();
     private final Map<Key, List<Link>> outgoing = new HashMap<>();
     private final Map<Link, Reason> alerts = new LinkedHashMap<>();
     private final Set<Key> affected = new HashSet<>();
@@ -172,30 +176,23 @@ public final class KnowledgeIndex {
             throw new IOException("缺少跨论文复用规范");
         }
         var index = new KnowledgeIndex(snapshot.digest());
-        int remaining = MAX_TOTAL_MANIFEST_BYTES;
         for (String paper : new TreeSet<>(permitted)) {
             try {
-                if (remaining == 0) {
-                    index.unavailable.put(paper, "本次检索的结论清单已达读取上限");
-                    continue;
-                }
                 var registered = store.open(paper);
                 // A failed Git commit leaves the candidate at PATH. PaperStore selects the published
-                // record (or its absence) and enforces single-link checks and the remaining byte budget.
-                var evidence = store.readEvidence(paper, PATH, Math.min(MAX_MANIFEST_BYTES, remaining));
+                // record (or its absence). Reassess available memory as earlier papers enter the index.
+                var evidence = store.readEvidence(paper, PATH, Formalization.readBudget());
                 if (evidence.isEmpty()) {
                     index.unavailable.put(paper, "未登记结论清单");
                     continue;
                 }
-                byte[] data = evidence.get();
-                remaining -= data.length;
-                Manuscript manifest = JSON.readValue(data, Manuscript.class);
+                Manuscript manifest = manifest(evidence.get());
                 if (manifest == null || !paper.equals(manifest.paperId)
                         || manifest.edition != registered.versions().size()) {
                     index.unavailable.put(paper, "稿件与清单版本不一致");
                     continue;
                 }
-                String source = store.readVersion(paper, manifest.edition, MAX_SOURCE_BYTES);
+                String source = store.readVersion(paper, manifest.edition, Formalization.readBudget());
                 // Every PDF import shares a dummy main.tex. Its digest cannot identify the actual paper.
                 if (source.startsWith("% Read-only PDF import.")) {
                     index.unavailable.put(paper, "导入的 PDF 缺少可核对的稿源，请按页查阅原文");
@@ -213,6 +210,15 @@ public final class KnowledgeIndex {
         }
         index.trace();
         return index;
+    }
+
+    private static Manuscript manifest(byte[] data) throws IOException {
+        // Keep rejecting megabytes of empty padding without counting any of the actual claims.
+        int start = 0, end = data.length;
+        while (start < end && Character.isWhitespace(data[start])) start++;
+        while (end > start && Character.isWhitespace(data[end - 1])) end--;
+        if (data.length - (end - start) >= EXCESS_PADDING_BYTES) throw new IOException();
+        return JSON.readValue(data, Manuscript.class);
     }
 
     private void register(Manuscript paper) throws IOException {
@@ -244,6 +250,7 @@ public final class KnowledgeIndex {
                 Key source = use.source.key;
                 outgoing.computeIfAbsent(consumer, k -> new ArrayList<>()).add(link);
                 incoming.computeIfAbsent(source, k -> new ArrayList<>()).add(link);
+                pinned.computeIfAbsent(use.source, k -> new ArrayList<>()).add(link);
                 if (use.purpose != Purpose.RESULT) continue;
                 Entry current = entries.get(source);
                 if (current == null) {
@@ -328,24 +335,24 @@ public final class KnowledgeIndex {
     public String rulesDigest() { return rulesDigest; }
 
     /** Missing, damaged and unbound records among the explicitly approved papers. */
-    public Map<String, String> unavailable() { return Map.copyOf(unavailable); }
+    public Map<String, String> unavailable() { return Collections.unmodifiableMap(unavailable); }
 
     /** Fetch the current observed record for side-by-side comparison with the earlier pin. */
     public Optional<Entry> find(Key key) { return Optional.ofNullable(entries.get(key)); }
 
     /** References made by this conclusion, including non-proof uses. */
-    public List<Link> uses(Key key) { return List.copyOf(outgoing.getOrDefault(key, List.of())); }
+    public List<Link> uses(Key key) { return Collections.unmodifiableList(outgoing.getOrDefault(key, List.of())); }
 
     /** References to this conclusion, including non-proof uses. */
-    public List<Link> users(Key key) { return List.copyOf(incoming.getOrDefault(key, List.of())); }
+    public List<Link> users(Key key) { return Collections.unmodifiableList(incoming.getOrDefault(key, List.of())); }
 
     /** References pinned to this exact source edition, including older and unavailable sources. */
     public List<Link> usersAt(Pin pin) {
-        return incoming.getOrDefault(pin.key, List.of()).stream().filter(link -> link.use.source.equals(pin)).toList();
+        return Collections.unmodifiableList(pinned.getOrDefault(pin, List.of()));
     }
 
     /** Structural review prompts. An empty result is not a verification receipt. */
-    public Map<Link, Reason> review() { return Map.copyOf(alerts); }
+    public Map<Link, Reason> review() { return Collections.unmodifiableMap(alerts); }
 
     /** Local substring lookup. A match never asserts equivalence of statements. */
     public List<Hit> search(Query query) {

@@ -522,6 +522,23 @@ class SearchDeskTest {
                 "", List.of(), List.of("p.3"), new KnowledgeIndex.Evidence("notes", "reader", "a".repeat(64)), uses);
     }
 
+    @Test void claimSearchAndReopenFindTheLastRowBeyondTheTextSearchBudget() throws Exception {
+        String source = "Lemma. A finite path has two ends.\n".repeat(65_000);
+        paper("D", "Large collection", FIRST, source);
+        String statement = "Both endpoints are distinct. ".repeat(80);
+        var rows = new ArrayList<KnowledgeIndex.Claim>();
+        for (int i = 1; i <= 10_000; i++) rows.add(card("L" + i, statement, List.of()));
+        rows.add(card("L10001", "Last registered result", List.of()));
+        register("D", source, rows);
+        assertTrue(Files.size(root.resolve("papers/D/research/claims.json")) > 24L * 1024 * 1024);
+        assertTrue(SearchDesk.report(notebook, "D", 2, GAME, root).contains("仍可查最新结论卡"));
+        var result = SearchDesk.shelfResults(notebook, notebook.store().list(), "范围=D\n类型=结论卡\n词句=L10001");
+        assertEquals(1, result.labels().size(), result.report());
+        assertTrue(result.read(0).contains("Last registered result"));
+        register("D", source, List.of(card("L10001", "Changed result", List.of())));
+        assertThrows(IOException.class, () -> result.read(0));
+    }
+
     private KnowledgeIndex.Use dependency(KnowledgeIndex.Pin pin) {
         return new KnowledgeIndex.Use(pin, KnowledgeIndex.Purpose.RESULT, "private site", Map.of(), "private review");
     }

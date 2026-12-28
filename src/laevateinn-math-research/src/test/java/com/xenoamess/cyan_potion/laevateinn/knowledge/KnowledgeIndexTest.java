@@ -49,12 +49,16 @@ class KnowledgeIndexTest {
     }
 
     private void paper(String id, int edition, Claim... claims) throws Exception {
+        paper(id, edition, id, claims);
+    }
+
+    private void paper(String id, int edition, String source, Claim... claims) throws Exception {
         var paper = root.resolve(id);
         var records = new ArrayList<Map<String, Object>>();
         String hash = "";
         for (int i = 1; i <= edition; i++) {
             Path archive = Files.createDirectories(paper.resolve("editions/v%03d".formatted(i))).resolve("main.tex");
-            Files.writeString(archive, id + " — " + i);
+            Files.writeString(archive, source + " — " + i);
             hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(archive)));
             records.add(Map.of("number", i, "sourceSha256", hash));
         }
@@ -226,6 +230,36 @@ class KnowledgeIndexTest {
         assertEquals(Map.of(new Link(L3, self), Reason.CIRCULAR_CHAIN, new Link(C2, downstream), Reason.UPSTREAM,
                 new Link(C3, downstreamAgain), Reason.UPSTREAM), loop.review());
         assertFalse(loop.search(new Query("L4", "A", "", Set.of(), "")).getFirst().needsReview());
+    }
+
+    @Test void indexesEveryRegisteredClaimAndTracesALongChainBeyondTheOldCollectionBudget() throws Exception {
+        var claims = new Claim[30_000];
+        var previous = new Pin(new Key("prior", "unavailable"), 1, "b".repeat(64));
+        for (int i = 0; i < claims.length; i++) {
+            claims[i] = proved(new Key("A", "R" + i), use(previous, "proof of R" + i));
+            previous = claims[i].pin("A", 1);
+        }
+        String source = "Theorem. Each path has an ordered list of edges. ".repeat(3) + "\n";
+        paper("A", 1, source.repeat(claims.length), claims);
+        assertTrue(Files.size(root.resolve("A/editions/v001/main.tex")) > 4L * 1024 * 1024);
+        assertTrue(Files.size(root.resolve("A/research/claims.json")) > 16L * 1024 * 1024);
+        paper("B", 1, proved(C2));
+        var index = index("A", "B");
+        assertTrue(index.unavailable().isEmpty(), index.unavailable()::toString);
+        assertTrue(index.find(C2).isPresent());
+        assertEquals(claims.length, index.search(new Query("", "A", "", Set.of(), "")).size());
+        assertEquals(previous, pin(index, previous.key()));
+        assertEquals(claims.length, index.review().size());
+        assertThrows(UnsupportedOperationException.class, index.review()::clear);
+        assertThrows(UnsupportedOperationException.class, index.uses(previous.key())::clear);
+        assertThrows(UnsupportedOperationException.class, index.usersAt(claims[0].uses().getFirst().source())::clear);
+        for (int i = 0; i < claims.length; i++) {
+            var consumer = new Key("A", claims[i].id());
+            var link = new Link(consumer, claims[i].uses().getFirst());
+            assertEquals(i == 0 ? Reason.UNAVAILABLE : Reason.UPSTREAM, index.review().get(link));
+            assertEquals(List.of(link), index.uses(consumer));
+            assertEquals(List.of(link), index.usersAt(link.use().source()));
+        }
     }
 
     @Test void refusesOversizedInputsWithoutSuppressingOtherApprovedPapers() throws Exception {

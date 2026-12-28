@@ -102,6 +102,23 @@ class ConjectureBookTest {
         return linked;
     }
 
+    @Test void aLargeRegisteredManifestKeepsItsLastClaimAndDependencyReviewable() throws Exception {
+        var book = book();
+        book.register(id, TREE);
+        var claims = new KnowledgeIndex.Claim[10_001];
+        for (int i = 0; i < claims.length - 1; i++) claims[i] = result("T" + (i + 1));
+        claims[claims.length - 1] = result("T10001", use("A", 1, "T1", KnowledgeIndex.Purpose.RESULT));
+        var first = registerManifest("A", claims);
+        assertTrue(Files.size(root.resolve("papers/paper-A/research/claims.json")) > 2L * 1024 * 1024);
+        var last = book.source("A", 1, "Theorem T10001", "T10001");
+        assertNotEquals(first.claimDigest(), last.claimDigest());
+        var counterexample = book.append(id, star(first));
+        book.append(id, accept(counterexample));
+        var reopened = book().inspect(id);
+        assertTrue(reopened.unavailable().isEmpty());
+        assertEquals(Set.of(first, last), reopened.needsReview());
+    }
+
     @Test void aRefutationFlagsOnlyDependentResultsInLinkedEditionsUntilReviewIsWithdrawn() throws Exception {
         var book = book();
         book.register(id, TREE);

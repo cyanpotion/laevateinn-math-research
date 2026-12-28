@@ -21,8 +21,6 @@ import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.regex.Pattern;
 
-import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
-
 /** Desktop-only, read-only keyword lookup. Never retain a query or send hits to another service. */
 public final class SearchDesk {
     private static final int MAX_HITS = 32;
@@ -52,7 +50,7 @@ public final class SearchDesk {
                 + "\n论文编号 " + id;
         try {
             var archive = selected.versions().get(edition - 1);
-            if (Files.size(archive.source()) > 2 * MB) return scope + "\n源码超过 2 MiB。请改查较小版本。";
+            if (Files.size(archive.source()) > 2 * MB) return scope + "\n源码超过文字检索的 2 MiB 上限，仍可查最新结论卡。";
             String source = notebook.store().readVersion(paperId, edition, 2 * MB);
             scope += source.startsWith("% Read-only PDF import.") ? "\n已导入 PDF，检索依赖可提取的文字层。"
                     : "\n稿源共 " + source.lines().count() + " 行。只查这份存档，不读取未存档的编辑。";
@@ -309,8 +307,8 @@ public final class SearchDesk {
                     try {
                         if (query.type.equals("结论卡")) {
                             if (version.number() != latest) throw new IOException();
-                            reserve(version.source(), 2 * MB);
-                            reserve(paper.directory().resolve("research/claims.json"), 2 * MB);
+                            // KnowledgeIndex validates the published manuscript and manifest together.
+                            // A working file can differ from that record during an interrupted save.
                             claims.put(paper.id(), new Scope(i + 1, latest, prefix, paper));
                         } else {
                             inspect(i + 1, paper, version, prefix);
@@ -325,13 +323,6 @@ public final class SearchDesk {
             }
             if (!claims.isEmpty()) inspectClaims();
             if (!seen.containsAll(query.ids)) partial = true;
-        }
-
-        private void reserve(Path path, int max) throws IOException {
-            if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || !path.toRealPath().equals(path)) throw new IOException();
-            long size = Files.size(path);
-            if (size > max || size + bytes > 24 * MB) throw new IOException();
-            bytes += (int) size;
         }
 
         // One rule snapshot for exactly the selected papers. Never follow links outside that set.
