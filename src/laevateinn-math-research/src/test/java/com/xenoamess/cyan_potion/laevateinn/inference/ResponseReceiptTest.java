@@ -126,6 +126,17 @@ class ResponseReceiptTest {
         assertEquals(List.of("POST /v1/responses"), requests);
     }
 
+    @Test void sparseResponseEventsKeepTheirOriginalNumbersAndUseOnlyOnePost() throws Exception {
+        String events = ADMITTED + "event: message\n" + SEARCHED.replace("\"sequence_number\":2", "\"sequence_number\":8")
+                + COMPLETED.replace("\"sequence_number\":3", "\"sequence_number\":25");
+        try (var client = stream(events)) {
+            draw(client);
+        }
+        assertEquals(List.of(-1L, -1L, 0L, 1L, 8L, 25L), receipts.stream().map(Receipt::sequenceNumber).toList());
+        assertEquals(new Receipt(UUID.fromString(header), "req_draw", "resp_draw", 25), receipts.getLast());
+        assertEquals(List.of("POST /v1/responses"), requests);
+    }
+
     @Test void heartbeatsAloneCannotAcknowledgeTheRequestOrSupplyAReceipt() throws Exception {
         var progress = new ArrayList<ResponsesClient.Progress>();
         try (var client = stream(String.join("", heartbeats().toList()))) {
@@ -146,8 +157,6 @@ class ResponseReceiptTest {
                 Arguments.of("event: response.failed\nevent: message\n" + SEARCHED, ProtocolIssue.CONFLICTING_EVENT),
                 Arguments.of("event: message\ndata: {\"sequence_number\":2,\"item_id\":\"ws_1\"}\n\n",
                         ProtocolIssue.CONFLICTING_EVENT),
-                Arguments.of("event: message\n" + SEARCHED.replace("\"sequence_number\":2", "\"sequence_number\":3"),
-                        ProtocolIssue.SEQUENCE_GAP),
                 Arguments.of("event: ping\n" + SEARCHED, ProtocolIssue.CONFLICTING_EVENT),
                 Arguments.of("data: {\"type\":\"ping\",\"delta\":\"ignored\"}\n\n" + SEARCHED, ProtocolIssue.SEQUENCE_MISSING),
                 Arguments.of("event: message\ndata: {\"type\":\"keepalive\",\"response_id\":\"resp_other\"}\n\n" + SEARCHED,
@@ -257,7 +266,7 @@ class ResponseReceiptTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"\"response_id\":\"resp_other\",\"sequence_number\":1", "\"sequence_number\":3"})
+    @ValueSource(strings = {"\"response_id\":\"resp_other\",\"sequence_number\":3", "\"sequence_number\":0"})
     void mismatchedResponseOrSequenceCannotReplaceTheLastVerifiedPosition(String fields) throws Exception {
         try (var client = open(exchange -> {
             byte[] data = (START + DELTA.replace("\"sequence_number\":1", fields)).getBytes(UTF_8);

@@ -901,7 +901,9 @@ final class ResponseTransport implements AutoCloseable {
             if (previous < 0) return next;
             if (next == previous) throw protocol(ProtocolIssue.SEQUENCE_REPEATED);
             if (next < previous) throw protocol(ProtocolIssue.SEQUENCE_REVERSED);
-            if (next - previous != 1) throw protocol(ProtocolIssue.SEQUENCE_GAP);
+            // A Responses cursor orders the events we receive. A forward jump alone
+            // cannot prove that the connection dropped. Still require the terminal
+            // response, complete items and a clean EOF before using any output.
             return next;
         }
 

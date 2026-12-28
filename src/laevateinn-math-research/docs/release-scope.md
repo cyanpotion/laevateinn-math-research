@@ -256,6 +256,10 @@ Windows 614 项、Linux 488 项清单逐文件核过 SHA-256。与 `e188577c7` �
 
 该记录不能区分事件冲突、序号异常及格式问题。后续 `e6693fa38` 修正了本机回环中可复现的默认 `message` 包装和空心跳误判，区分 14 种本机协议错误，并继续拒绝缺帧、倒序和响应编号冲突。`b7da8cd0e` 后台只按实际受理、检索和正文更新进展。尚不能断定这两处修改消除了真实单抽中断。
 
+之后在 `b7da8cd0e` 以有限简单图的匹配数与支配数为新方向。一次新授权，确认后约 72 秒停止。已有响应 ID，最后通过检查的事件序号为 1，下一条因 `SEQUENCE_GAP` 被本机拒绝。只记录了跳号这一分类，无法从记录推断跳过多少项、其中有何内容或远端最终是否完成。无揭牌、无补发，账号启用状态和优先级没有改变。
+
+旧读取器要求前后序号恰好相差 1。[Responses 事件说明](https://developers.openai.com/api/reference/resources/responses/streaming-events/)给出事件序号，[原版 Codex 0.180.0 的流读取器](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/sse/responses.rs#L161-L179)按事件类型处理，不把相邻编号作为完成条件。直连现在保留收到的原序号，允许向前跳。仍拒绝重复、倒退、已开始编号后缺号、响应标识冲突及缺少完成事件。成功还须核对正文、检索证据与传输结束。旧记录保持未确认，修复不会重新发送旧请求。
+
 [用 ChatGPT 登录的 HTTP 限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)要求 `store=false` 和流式接收，不支持后台模式。[后台响应的断流恢复](https://developers.openai.com/api/docs/guides/background)需要已保存的事件。此处的响应编号和序号只能核对收据，不能当作后台取回许可。原版 Codex 恢复本地线程与取回一个未保存的 HTTP 响应是不同操作。
 
 ## Windows 验收清单

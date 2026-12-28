@@ -71,7 +71,7 @@ class ResponsesResearchIssueTest {
                 arguments(Issue.SEQUENCE_MISSING, Delivery.ACCEPTED, first + completed(29, 8, ANSWER)),
                 arguments(Issue.SEQUENCE_REPEATED, Delivery.ACCEPTED, first + numberedPreview(5)),
                 arguments(Issue.SEQUENCE_REVERSED, Delivery.ACCEPTED, first + numberedPreview(4)),
-                arguments(Issue.SEQUENCE_GAP, Delivery.ACCEPTED, first + numberedPreview(7)),
+                arguments(Issue.MISSING_COMPLETION, Delivery.ACCEPTED, first + numberedPreview(7)),
                 arguments(Issue.SEQUENCE_INVALID, Delivery.ACCEPTED, first + numberedPreview(-1)),
                 arguments(Issue.SEQUENCE_INVALID, Delivery.UNKNOWN, numberedPreview(-1)),
                 arguments(Issue.MALFORMED_JSON, Delivery.UNKNOWN, "data: {\"PRIVATE_BODY\":\n\n"),

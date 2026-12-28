@@ -142,15 +142,20 @@ class StreamIntegrityTest {
     }
 
     @Test
-    void aGapInNumberedEventsCannotProduceAnAnswer() {
-        stream = numbered(PREVIEW, 0) + numbered(COMPLETED, 2);
-        assertEquals(ProtocolIssue.SEQUENCE_GAP, assertThrows(Failure.class, () -> send(ignored -> { })).protocolIssue());
+    void acceptsSparseEventNumbersOnlyWithACompleteFinalResponse() throws Exception {
+        stream = numbered(SEARCHED, 0) + numbered(PREVIEW, 7) + numbered(COMPLETED, 11) + DONE;
+        assertEquals(DRAFT, send(ignored -> { }).text());
+
+        stream = numbered(SEARCHED, 0) + numbered(PREVIEW, 7) + DONE;
+        assertEquals("missing_completion", assertThrows(Failure.class, () -> send(ignored -> { })).code());
+
+        stream = numbered(SEARCHED, 0) + numbered(PREVIEW, 7) + numbered(COMPLETED, 11) + LIMITED;
+        assertEquals(Kind.USAGE_LIMIT, assertThrows(Failure.class, () -> send(ignored -> { })).kind());
     }
 
     @ParameterizedTest
     @CsvSource({"-1, SEQUENCE_INVALID", "1.5, SEQUENCE_INVALID", "null, SEQUENCE_INVALID",
-            "9223372036854775808, SEQUENCE_INVALID", "1, SEQUENCE_REPEATED", "0, SEQUENCE_REVERSED",
-            "3, SEQUENCE_GAP"})
+            "9223372036854775808, SEQUENCE_INVALID", "1, SEQUENCE_REPEATED", "0, SEQUENCE_REVERSED"})
     void keepaliveCounterNeverBridgesAnInvalidResponseSequence(String next, ProtocolIssue expected) {
         stream = """
                 data: {"type":"response.created","sequence_number":0,"response":{"id":"r1"}}
