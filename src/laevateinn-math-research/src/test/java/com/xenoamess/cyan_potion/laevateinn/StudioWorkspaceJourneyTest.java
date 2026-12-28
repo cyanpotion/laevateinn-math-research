@@ -1,0 +1,259 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofSources;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Response;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Real coordinator workspaces and budget. A local adapter performs file calls only, without Lean or HTTP. */
+@Timeout(45)
+class StudioWorkspaceJourneyTest {
+    private static final String MODEL = "fixture-math";
+    private static final Message PAPER = new Message("Check the proof.", "A singleton tree has no edges.");
+    private static final Message BLIND = new Message("Review independently.", "Count the edges of a tree.");
+    private static final List<String> LINKS = List.of("https://example.test/trees");
+    private static final String CHALLENGE = "lean/Challenge.lean";
+    private static final String SOLUTION = "lean/Solution.lean";
+    private static final String STATEMENT = "theorem demo (n : ℕ) : n = n := by sorry\r\n";
+    private static final String PROOF = "theorem demo (n : ℕ) : n = n := by rfl\n";
+    @TempDir Path home;
+    private Path profile;
+    private ResearchSession room;
+    private UUID owner;
+    private String id;
+    private String revision;
+
+    @BeforeEach void open() throws Exception {
+        profile = home.resolve("profile");
+        var advisor = SyntheticAdvisor.open(home, profile, (id, browser) -> {});
+        room = new ResearchSession(home, profile, false, advisor);
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
+        owner = advisor.addAccount("合成注册甲");
+        advisor.login(owner);
+        activate(owner);
+        var book = room.notebook;
+        var card = book.topics().add("Trees", "Count the edges of a tree.");
+        id = book.startReviewed(card, "", 10, Notebook.Harness.DIRECT).id();
+        book.saveDraft(id, 0, "Trees", PAPER.input());
+        revision = Stage.revisionOf(book, id);
+    }
+
+    private void activate(UUID registration) throws IOException {
+        var advisor = room.advisor;
+        advisor.moveAccount(registration, 0);
+        assertTrue(advisor.followPriority());
+        var selected = advisor.profiles().stream().filter(p -> p.selected()).findFirst().orElseThrow();
+        assertEquals(registration, selected.id());
+        advisor.seedModels(selected, List.of(new Model(MODEL, "Fixture", List.of("high"))));
+        advisor.select(MODEL, "high");
+    }
+
+    @AfterEach void close() {
+        if (room != null) room.close();
+    }
+
+    @FunctionalInterface private interface ToolBatch {
+        void run(ResearchTools tools) throws IOException, InterruptedException;
+    }
+
+    private record Local(ToolBatch batch) implements ResearchProvider {
+        @Override public String id() { return "local"; }
+        @Override public String label() { return "Workspace fixture"; }
+        @Override public Set<Capability> capabilities() { return Set.of(Capability.WEB_SEARCH); }
+
+        @Override public Session open(Request request) {
+            return new Session() {
+                @Override public Result execute(Control control) throws IOException, InterruptedException {
+                    control.check();
+                    if (request.independent()) {
+                        assertTrue(request.search());
+                        assertEquals(BLIND, request.message());
+                        assertNull(request.tools());
+                        assertNull(control.posts());
+                        return new Result("reviewed", LINKS, 13, 4);
+                    }
+                    assertNotNull(request.tools());
+                    assertNotNull(control.posts());
+                    control.posts().beforeTool(15, 5);
+                    batch.run(request.tools());
+                    assertNotEquals(request.id(), control.posts().next());
+                    control.check();
+                    return new Result("checked", request.search() ? LINKS : List.of(), 21, 7);
+                }
+                @Override public void close() { }
+            };
+        }
+    }
+
+    private StudioChannel channel(ToolBatch batch) throws IOException {
+        return new StudioChannel(room, id, profile, 70, 4, new ResearchRoutes(List.of(new Local(batch))));
+    }
+
+    private Response proof(ToolBatch batch) throws IOException, InterruptedException {
+        try (var channel = channel(batch)) {
+            return channel.coordinate(UUID.randomUUID(), PAPER, false, 4, revision, true);
+        }
+    }
+
+    private static String read(ResearchTools tools, String path) throws IOException, InterruptedException {
+        return tools.call(UUID.randomUUID().toString(), "read_file",
+                JsonNodeFactory.instance.objectNode().put("path", path));
+    }
+
+    private static String write(ResearchTools tools, String path, String contents)
+            throws IOException, InterruptedException {
+        return tools.call(UUID.randomUUID().toString(), "write_file",
+                JsonNodeFactory.instance.objectNode().put("path", path).put("content", contents));
+    }
+
+    @Test void newDelegationsRestoreOnlyTheTwoModulesAndInvalidateTheFinishedGrant() throws Exception {
+        var retained = new AtomicReference<ResearchTools>();
+        try (var channel = channel(tools -> {
+            retained.set(tools);
+            assertEquals(PAPER.input(), read(tools, "request.txt"));
+            assertTrue(write(tools, "lean/../request.txt", "replacement").contains("无法访问"));
+            assertEquals(PAPER.input(), read(tools, "request.txt"));
+            assertEquals("saved", write(tools, "notes.txt", "ephemeral"));
+            assertEquals("saved", write(tools, CHALLENGE, STATEMENT));
+        })) {
+            assertTrue(channel.workspaces());
+            var first = channel.coordinate(UUID.randomUUID(), PAPER, false, 4, revision, true);
+            assertEquals(new ProofSources(STATEMENT, ""), first.sources());
+            assertTrue(channel.valid());
+            assertThrows(IOException.class, () -> read(retained.get(), CHALLENGE));
+        }
+        var second = proof(tools -> {
+            assertEquals(STATEMENT, read(tools, CHALLENGE));
+            assertTrue(read(tools, "notes.txt").contains("无法访问"));
+            assertEquals("saved", write(tools, SOLUTION, PROOF));
+        });
+        assertEquals(new ProofSources(STATEMENT, PROOF), second.sources());
+        assertEquals(second.sources(), proof(tools -> {
+            assertEquals(STATEMENT, read(tools, CHALLENGE));
+            assertEquals(PROOF, read(tools, SOLUTION));
+        }).sources());
+    }
+
+    @Test void staleEditionAndWrongStepStopBeforeDispatchAndNewEditionStartsEmpty() throws Exception {
+        proof(tools -> write(tools, CHALLENGE, STATEMENT));
+        var before = BudgetLog.load(profile);
+        var updated = new Message(PAPER.instructions(), "A two-vertex tree has exactly one edge.");
+        room.notebook.saveDraft(id, 1, "Trees", updated.input());
+        var current = Stage.revisionOf(room.notebook, id);
+        assertNotEquals(revision, current);
+        try (var channel = channel(tools -> fail("Unexpected tool grant"))) {
+            assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class,
+                    () -> channel.coordinate(UUID.randomUUID(), PAPER, false, 4, revision, true)).delivery());
+            assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class,
+                    () -> channel.coordinate(UUID.randomUUID(), PAPER, false, 5, current, true)).delivery());
+            assertEquals(before, BudgetLog.load(profile));
+        }
+        try (var channel = channel(tools -> {
+            assertEquals(updated.input(), read(tools, "request.txt"));
+            assertTrue(read(tools, CHALLENGE).contains("无法访问"));
+        })) {
+            var fresh = channel.coordinate(UUID.randomUUID(), updated, false, 4, current, true);
+            assertEquals(new ProofSources("", ""), fresh.sources());
+        }
+    }
+
+    @Test void switchingRegistrationsDuringToolsStopsContinuationAndKeepsBothDraftsSeparate() throws Exception {
+        proof(tools -> write(tools, CHALLENGE, STATEMENT));
+        var other = room.advisor.addAccount("合成注册乙");
+        room.advisor.login(other);
+        var before = BudgetLog.load(profile).receipts().size();
+        var interrupted = assertThrows(Unavailable.class, () -> proof(tools -> {
+            assertEquals(STATEMENT, read(tools, CHALLENGE));
+            assertEquals("saved", write(tools, SOLUTION, "discarded"));
+            activate(other);
+            assertThrows(IOException.class, () -> read(tools, CHALLENGE));
+        }));
+        assertEquals(Delivery.ACCEPTED, interrupted.delivery());
+        var receipts = BudgetLog.load(profile).receipts();
+        assertEquals(before + 1, receipts.size());
+        assertEquals(new Usage(Outcome.COMPLETED, 15, 5), receipts.getLast().usage());
+        var separate = proof(tools -> {
+            assertTrue(read(tools, CHALLENGE).contains("无法访问"));
+            assertEquals("saved", write(tools, SOLUTION, PROOF));
+        });
+        assertEquals(new ProofSources("", PROOF), separate.sources());
+        activate(owner);
+        var resumed = proof(tools -> assertEquals(STATEMENT, read(tools, CHALLENGE)));
+        assertEquals(new ProofSources(STATEMENT, ""), resumed.sources());
+    }
+
+    @Test void blindReviewHasNoToolsAndSealedProofCannotBeReadOrReplaced() throws Exception {
+        proof(tools -> write(tools, SOLUTION, PROOF));
+        try (var channel = channel(tools -> {
+            assertTrue(read(tools, SOLUTION).contains("无法访问"));
+            assertEquals("saved", write(tools, SOLUTION, "ignored"));
+        })) {
+            var sealed = channel.coordinate(UUID.randomUUID(), PAPER, false, 4, revision, false);
+            assertEquals("checked", sealed.text());
+            assertNull(sealed.sources());
+            var blind = channel.sendObserved(UUID.randomUUID(), BLIND, true, true, 5);
+            assertEquals(LINKS, blind.searchSources());
+            assertNull(blind.sources());
+            var editor = channel.coordinate(UUID.randomUUID(), PAPER, false, 5, revision, false);
+            assertEquals("checked", editor.text());
+            assertNull(editor.sources());
+        }
+        assertEquals(PROOF, proof(tools -> assertEquals(PROOF, read(tools, SOLUTION))).sources().solution());
+    }
+
+    @Test void rejectedSaveKeepsLastGoodDraftAndBothCompletedReceipts() throws Exception {
+        proof(tools -> write(tools, SOLUTION, PROOF));
+        int previous = BudgetLog.load(profile).receipts().size();
+        var invalid = assertThrows(Unavailable.class,
+                () -> proof(tools -> assertEquals("saved", write(tools, SOLUTION, "bad\0source"))));
+        assertEquals(Delivery.ACCEPTED, invalid.delivery());
+        assertEquals(Unavailable.Issue.WORKSPACE, invalid.issue());
+        var receipts = BudgetLog.load(profile).receipts();
+        assertEquals(previous + 2, receipts.size());
+        assertEquals(new Usage(Outcome.COMPLETED, 15, 5), receipts.get(previous).usage());
+        assertEquals(new Usage(Outcome.COMPLETED, 21, 7), receipts.getLast().usage());
+        assertEquals(PROOF, proof(tools -> assertEquals(PROOF, read(tools, SOLUTION))).sources().solution());
+    }
+
+    @Test void damagedDraftStopsBeforeDispatchAndIsPreservedForRecovery() throws Exception {
+        proof(tools -> write(tools, SOLUTION, PROOF));
+        var before = BudgetLog.load(profile);
+        Path record;
+        try (var records = Files.list(profile.resolve("proof-scratch"))) {
+            record = records.filter(p -> p.toString().endsWith(".bin")).findFirst().orElseThrow();
+        }
+        Files.writeString(record, "broken");
+        var damaged = assertThrows(Unavailable.class, () -> proof(tools -> fail("Unexpected tool grant")));
+        assertEquals(Delivery.REJECTED, damaged.delivery());
+        assertEquals(Unavailable.Issue.WORKSPACE, damaged.issue());
+        assertEquals(before, BudgetLog.load(profile));
+        assertEquals("broken", Files.readString(record));
+    }
+}
