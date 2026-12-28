@@ -4,9 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.regex.Pattern;
 
-/** Only wire-format checks. Rubric selection, quotations, review history and receipts stay with ReviewStage. */
+/** Only wire-format checks against a supplied rubric. No local files, history or receipts. */
 final class ReviewSubmission {
     private static final Pattern SCORE = Pattern.compile("[0-4](?:[.][05])?|5(?:[.]0)?");
     private static final Pattern ISSUE = Pattern.compile("[1-9][0-9]*\\.[1-9][0-9]*");
@@ -15,6 +16,10 @@ final class ReviewSubmission {
     private ReviewSubmission() {}
 
     static void validate(JsonNode data, boolean independent) throws IOException {
+        validate(data, independent, Map.of());
+    }
+
+    static void validate(JsonNode data, boolean independent, Map<String, Boolean> optionalScores) throws IOException {
         if (data == null || !data.isObject()) throw new IOException("审稿 data 必须是 JSON 对象。");
         // A supplementary review can carry a public digest. Private digests are bound locally.
         int extra = version(data, "reviewRules", "data");
@@ -31,7 +36,7 @@ final class ReviewSubmission {
                 throw new IOException("data.issues 有意见时，noAdvice 与 exhausted 必须都填 false。");
             int number = 0;
             for (var issue : issues) judgment(issue, "data.issues 第 " + ++number + " 项");
-            scores(data.get("scores"));
+            scores(data.get("scores"), optionalScores);
         } else {
             fields(data, "协调审稿 data", extra + (data.has("proofDraft") ? 1 : 0),
                     "excerpt", "impact", "clear", "resolutions", "replacement");
@@ -61,7 +66,7 @@ final class ReviewSubmission {
         }
     }
 
-    private static void scores(JsonNode scores) throws IOException {
+    static void scores(JsonNode scores, Map<String, Boolean> optionalScores) throws IOException {
         if (!scores.isObject() || scores.isEmpty())
             throw new IOException("data.scores 必须为非空对象，按本轮量表逐项填写基础分和已验证贡献分。");
         var labels = new HashSet<String>();
@@ -75,12 +80,15 @@ final class ReviewSubmission {
             if ((!foundation && !key.startsWith("已验证贡献·")) || label.isBlank() || !label.equals(label.strip())
                     || label.contains("=") || label.chars().anyMatch(Character::isISOControl))
                 throw new IOException(path + " 的键应为“基础·”或“已验证贡献·”加量表中的中文标签。");
+            if (!optionalScores.isEmpty() && !optionalScores.containsKey(key))
+                throw new IOException(path + " 的键与本轮量表不符，请逐字沿用该项的前缀和中文标签。");
             (foundation ? labels : verified).add(label);
             var row = item.getValue();
             fields(row, path, 0, "score", "at", "reason", "gap", "confidence");
             var score = row.get("score");
+            boolean optional = foundation && (optionalScores.isEmpty() || optionalScores.get(key));
             if (!score.isNull() && !(score.isNumber() && SCORE.matcher(score.asText()).matches())
-                    && !(foundation && "不适用".equals(score.textValue())))
+                    && !(optional && "不适用".equals(score.textValue())))
                 throw new IOException(path + ".score 应为 0 至 5 的半分数值或 null，只有可选基础项能填“不适用”。");
             String at = line(row.get("at"), path + ".at");
             if (score.isNumber() && !ReviewStage.detail(at))

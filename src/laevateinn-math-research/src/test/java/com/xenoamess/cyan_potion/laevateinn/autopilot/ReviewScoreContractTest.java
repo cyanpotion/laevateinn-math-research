@@ -5,16 +5,18 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -25,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 final class ReviewScoreContractTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -91,31 +94,35 @@ final class ReviewScoreContractTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"4.75", "5.5", "\"不适用\""})
-    void invalidRequiredScoreStopsBeforeCoordinator(String score, @TempDir Path home) throws Exception {
+    @CsvSource({"5,4.75", "5,5.5", "5,'\"不适用\"'", "6,'\"不适用\"'"})
+    void invalidRequiredScoreRetriesOnlyTheIndependentReview(int task, String score, @TempDir Path home) throws Exception {
         AuditJourneyTest.copyRules(home, 4);
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var id = book.start(book.topics().add("Trees", "Count the edges.").id(), "", 3).id();
         book.saveDraft(id, "Trees", SENTENCE);
         String revision = Stage.revisionOf(book, id);
-        var ready = book.saveRun(id, ResearchRun.start(id, 5, 3).instruct("boundary", "核对单点树。"));
+        var ready = book.saveRun(id, ResearchRun.start(id, task, 3).instruct("boundary", "核对单点树。"));
         var reply = JSON.readTree(ReviewMalformedReplyTest.review(book, id, home, profile, true));
+        if (task == 6) ((ObjectNode) reply.required("data")).put("reviewRules",
+                RuleLoader.selected(home, profile).scoringSnapshot(5, RuleLoader.Role.INDEPENDENT).digest());
         var row = (ObjectNode) reply.required("data").required("scores").required("基础·数学正确性");
         row.set("score", JSON.readTree(score));
-        boolean numeric = row.required("score").isNumber();
         var sent = new ArrayList<UUID>();
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
 
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                assertEquals(task, step);
                 assertTrue(independent);
                 int attempt = sent.size() % 11;
                 assertEquals(attempt == 0, search);
                 if (attempt > 0) {
+                    assertTrue(message.instructions().contains("第 " + attempt + " 次修正"));
                     assertTrue(message.instructions().contains(".score 应为 0 至 5 的半分数值"));
                     assertTrue(message.input().endsWith(reply.toString()));
                 }
+                assertFalse(sent.contains(request));
                 sent.add(request);
                 return reply.toString();
             }
@@ -125,44 +132,64 @@ final class ReviewScoreContractTest {
                 return new ResearchPilot.Response(send(request, message, search, independent, step),
                         search ? List.of("https://example.invalid/trees") : List.of());
             }
+
+            @Override public void remember(int step, UUID request, String current, String text, String evidence) {
+                assertNotEquals(6, step, "不得把失败的独立补审表记入下一轮协调请求的历史。");
+            }
         };
-        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(5, new ReviewStage()), ignored -> { })) {
+        Stage stage = task == 5 ? new ReviewStage() : new ReferenceStage();
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(task, stage), ignored -> { })) {
             var stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
             assertFalse(Files.exists(profile.resolve("reviews")));
             assertFalse(Files.exists(book.store().open(id).directory().resolve("research/reviews")));
-            if (numeric) {
-                assertEquals(11 * ready.limit(), sent.size());
-                assertEquals(ResearchRun.Status.LIMIT, stopped.status());
-                assertEquals(ResearchRun.Action.RETRY, stopped.history().getLast().action());
-                assertTrue(stopped.gaps().getFirst().contains(".score 应为 0 至 5 的半分数值"));
-            } else {
-                // The active rubric determines which rows actually allow a non-applicable score.
-                assertEquals(1, sent.size());
-                assertEquals(ResearchRun.Status.BLOCKED, stopped.status());
-                assertEquals(ResearchRun.Action.INTERRUPT, stopped.history().getLast().action());
-                assertEquals(List.of("本轮已受理，独立评分表或本版核对码不符，未发协调请求，未采用结果。"), stopped.gaps());
-            }
+            assertEquals(11 * ready.limit(), sent.size());
+            assertEquals(ResearchRun.Status.LIMIT, stopped.status());
+            assertEquals(ready.limit(), stopped.used());
+            assertEquals(task, stopped.step());
+            assertEquals(ready.limit(), stopped.history().stream().filter(e -> e.action() == ResearchRun.Action.RETRY).count());
+            assertEquals(ResearchRun.Action.RETRY, stopped.history().getLast().action());
+            assertTrue(stopped.gaps().getFirst().contains(".score 应为 0 至 5 的半分数值"));
         }
     }
 
-    @Test
-    void bothRolesCanRepairWithinOneRoundAndArchiveOnlyTheCorrectedSheet(@TempDir Path home) throws Exception {
+    @ParameterizedTest
+    @CsvSource({"5,4.5", "5,不适用", "5,错标签", "6,不适用"})
+    void bothRolesCanRepairWithinOneRoundAndArchiveOnlyTheCorrectedSheet(int task, String invalid,
+                                                                        @TempDir Path home) throws Exception {
+        if (task == 6) assumeTrue(TexCompiler.available(), "Supplementary review requires a compiled article");
         AuditJourneyTest.copyRules(home, 4);
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var id = book.start(book.topics().add("Trees", "Count the edges.").id(), "", 1).id();
-        book.saveDraft(id, "Trees", SENTENCE);
+        if (task == 5) book.saveDraft(id, "Trees", SENTENCE);
+        else book.saveArticle(id, 0, "Trees", "# Introduction\n" + AuditJourneyTest.FIRST + "\n\n# Boundary case\n"
+                + SENTENCE + "\n\n# References\n[1] " + AuditJourneyTest.CITATION + " " + AuditJourneyTest.ORIGIN);
         String revision = Stage.revisionOf(book, id);
-        var ready = book.saveRun(id, ResearchRun.start(id, 5, 1).instruct("boundary", "核对单点树。"));
-        String corrected = ReviewMalformedReplyTest.review(book, id, home, profile, true);
-        var blind = JSON.readTree(corrected);
-        String correctedData = blind.required("data").toString();
-        ((ObjectNode) blind.required("data").required("scores").required("基础·数学正确性")).put("score", "4.5");
+        var ready = book.saveRun(id, ResearchRun.start(id, task, 1).instruct("boundary", "核对单点树。"));
+        var blind = JSON.readTree(ReviewMalformedReplyTest.review(book, id, home, profile, true));
+        var review = (ObjectNode) blind.required("data");
+        ((ObjectNode) review.at("/scores/基础·研究效率")).put("score", "不适用");
         var main = JSON.createObjectNode().put("status", "COMPLETE")
                 .put("summary", "本轮协调复核已完成。").put("quote", "协调复核已完成");
         main.putArray("gaps");
         var data = main.putObject("data").put("clear", true).put("excerpt", SENTENCE).putNull("replacement");
         data.putArray("resolutions");
+        if (task == 6) {
+            var context = new Stage.Context(book, home, profile, ready, 1, 70, revision);
+            var policy = RuleLoader.selected(home, profile).scoringSnapshot(5, RuleLoader.Role.INDEPENDENT).digest();
+            review.put("reviewRules", policy).put("basis", ReviewBasis.read(context).orElseThrow().receiptId());
+            data.put("reviewRules", policy);
+        }
+        String corrected = blind.toString();
+        String correctedData = review.toString();
+        boolean wrongLabel = invalid.equals("错标签");
+        if (wrongLabel) {
+            ((ObjectNode) blind).put("status", "INCOMPLETE");
+            var scores = (ObjectNode) review.required("scores");
+            scores.set("基础·旧版标签", scores.remove("基础·研究效率"));
+        } else {
+            ((ObjectNode) review.at("/scores/基础·数学正确性")).put("score", invalid);
+        }
         String missingImpact = main.toString();
         data.put("impact", "已复核单点树陈述与证明，定义排除自环。");
         var sent = new ArrayList<UUID>();
@@ -171,15 +198,16 @@ final class ReviewScoreContractTest {
 
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
                 int index = sent.size();
-                assertEquals(5, step);
+                assertEquals(task, step);
                 assertEquals(index < 2, independent);
-                assertEquals(index == 0, search);
+                assertEquals(index == 0 || task == 6 && index == 2, search);
                 assertFalse(sent.contains(request));
                 sent.add(request);
                 if (index == 0) return blind.toString();
                 if (index == 1) {
                     assertTrue(message.input().endsWith(blind.toString()));
-                    assertTrue(message.instructions().contains(".score 应为"));
+                    assertTrue(message.instructions().contains(wrongLabel ? "的键与本轮量表不符" : ".score 应为"));
+                    assertFalse(message.instructions().contains("旧版标签"));
                     return corrected;
                 }
                 assertTrue(message.input().contains(correctedData));
@@ -197,7 +225,8 @@ final class ReviewScoreContractTest {
                         search ? List.of("https://example.invalid/trees") : List.of());
             }
         };
-        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(5, new ReviewStage()), ignored -> { })) {
+        Stage stage = task == 5 ? new ReviewStage() : new ReferenceStage();
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(task, stage), ignored -> { })) {
             var stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
             assertEquals(4, sent.size());
             assertEquals(1, stopped.used());
@@ -210,9 +239,47 @@ final class ReviewScoreContractTest {
             assertEquals("research/reviews/" + reviewer + ".json", receipt.location());
             var saved = JSON.readTree(book.store().readEvidence(id, receipt.location()).orElseThrow());
             assertTrue(saved.required("scores").asText().contains("基础·数学正确性=4.5"));
+            assertTrue(saved.required("scores").asText().contains("基础·研究效率=不适用"));
             try (var files = Files.list(book.store().open(id).directory().resolve("research/reviews"))) {
                 assertEquals(List.of(reviewer + ".json"), files.map(p -> p.getFileName().toString()).toList());
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void pauseOrPolicyChangePreventsEvenTheFirstScoreCorrection(boolean pause, @TempDir Path home) throws Exception {
+        AuditJourneyTest.copyRules(home, 4);
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        var id = book.start(book.topics().add("Trees", "Count the edges.").id(), "", 2).id();
+        book.saveDraft(id, "Trees", SENTENCE);
+        String revision = Stage.revisionOf(book, id);
+        var ready = book.saveRun(id, ResearchRun.start(id, 5, 2).instruct("boundary", "核对单点树。"));
+        var blind = JSON.readTree(ReviewMalformedReplyTest.review(book, id, home, profile, true));
+        ((ObjectNode) blind.at("/data/scores/基础·数学正确性")).put("score", "不适用");
+        var sent = new ArrayList<UUID>();
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(5, new ReviewStage()), ignored -> { })) {
+            var channel = new ResearchPilot.Channel() {
+                @Override public boolean valid() { return true; }
+
+                @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                        throws IOException {
+                    sent.add(request);
+                    assertTrue(search && independent);
+                    if (pause) pilot.change(id, ResearchRun::pause);
+                    else Files.writeString(home.resolve("math_research_public/docs/research/RESEARCH_REVIEW_V2.json"),
+                            "\n", StandardOpenOption.APPEND);
+                    return blind.toString();
+                }
+            };
+            var stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(1, sent.size());
+            assertEquals(pause ? ResearchRun.Status.PAUSED : ResearchRun.Status.BLOCKED, stopped.status());
+            if (!pause) assertTrue(stopped.gaps().contains(ReviewStage.PREPARATION_FAILED), stopped.gaps()::toString);
+            assertFalse(stopped.history().stream().anyMatch(e -> e.action() == ResearchRun.Action.RETRY));
+            assertFalse(Files.exists(profile.resolve("reviews")));
+            assertFalse(Files.exists(book.store().open(id).directory().resolve("research/reviews")));
         }
     }
 

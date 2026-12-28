@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.auditdesk;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewHistory.Entry;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -10,6 +11,7 @@ import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -245,6 +247,11 @@ public final class ReviewDesk {
         var dimensions = new HashSet<String>();
         for (var score : result.scores()) dimensions.add(score.source() + "/" + score.key());
         return dimensions;
+    }
+
+    /** All labels on this pinned scorecard, true only where the reviewer may answer 不适用. */
+    public static Map<String, Boolean> optionalScores(Path gameHome, RuleLoader.Snapshot snapshot) throws IOException {
+        return ScoreForm.optionalScores(gameHome.resolve("math_research_public"), snapshot);
     }
 
     /** Prepare a blank scorecard without copying prior scores into the new review. */

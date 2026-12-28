@@ -33,6 +33,12 @@ final class ScoreForm {
 
     private ScoreForm() { }
 
+    static Map<String, Boolean> optionalScores(Path publicRules, RuleLoader.Snapshot snapshot) throws IOException {
+        var options = new LinkedHashMap<String, Boolean>();
+        load(publicRules, snapshot).fields().forEach((field, dimension) -> options.put(field, dimension.optional()));
+        return Map.copyOf(options);
+    }
+
     static String template(Path publicRules) throws IOException {
         return template(publicRules, new RuleLoader(publicRules).snapshot(5, RuleLoader.Role.INDEPENDENT));
     }

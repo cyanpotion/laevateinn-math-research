@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
 import com.xenoamess.cyan_potion.laevateinn.formalization.AutomaticLeanTrial;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
@@ -502,13 +503,15 @@ public final class ResearchPilot implements AutoCloseable {
         RulesChanged() { super("本轮规范或核准范围已变化，请重新核对后继续。"); }
     }
 
-    private void check(Stage.Context context, Round round, Grant grant, Policies policies) throws IOException {
+    private RuleLoader.Snapshot check(Stage.Context context, Round round, Grant grant, Policies policies) throws IOException {
         context.ensureCurrent();
-        checkRules(round, grant, policies);
+        var review = checkRules(round, grant, policies);
         if (!grant.active()) throw new IOException("委托失效。");
+        return review;
     }
 
-    private void checkRules(Round round, Grant grant, Policies policies) throws IOException {
+    /** Return the pinned step-five scoring snapshot when this round depends on it. */
+    private RuleLoader.Snapshot checkRules(Round round, Grant grant, Policies policies) throws IOException {
         RuleLoader.Snapshot pinned = null;
         if (policies.review() != null) {
             try {
@@ -525,7 +528,7 @@ public final class ResearchPilot implements AutoCloseable {
             }
             var current = round.step() == 5 && pinned != null ? pinned
                     : rules.snapshot(round.step(), RuleLoader.Role.COORDINATOR);
-            if (current.equals(round.rules()) && grant.selection.equals(rules.selectionRevision())) return;
+            if (current.equals(round.rules()) && grant.selection.equals(rules.selectionRevision())) return pinned;
         } catch (IOException | SecurityException invalid) {
             // Keep local file names and parser diagnostics out of the workflow and subsequent requests.
         }
@@ -543,21 +546,25 @@ public final class ResearchPilot implements AutoCloseable {
                 || stage instanceof LessonsStage;
     }
 
-    private static void submission(Stage stage, StageReply reply, ObjectNode data, int effective, boolean blind, Response original)
+    private static void submission(Stage stage, StageReply reply, ObjectNode data, int effective, boolean blind,
+                                   Response original, Map<String, Boolean> optionalScores)
             throws StageReply.Invalid {
         if (!standard(stage)) return;
         try {
             if (!blind) ManuscriptDelivery.resolve(effective, data, original.manuscript());
             if (reply.meaning() != StepReport.Meaning.COMPLETE) {
-                if (effective == 6 && !blind && reply.meaning() == StepReport.Meaning.INCOMPLETE)
-                    ReferenceSubmission.progress(data);
+                if (reply.meaning() == StepReport.Meaning.INCOMPLETE) {
+                    if (effective == 6 && !blind) ReferenceSubmission.progress(data);
+                    if (effective == 5 && blind && data.has("scores"))
+                        ReviewSubmission.scores(data.get("scores"), optionalScores);
+                }
                 return;
             }
             switch (effective) {
                 case 1, 3 -> ManuscriptSubmission.validate(effective, data);
                 case 2 -> JournalSubmission.validate(data);
                 case 4 -> ProofSubmission.validate(data, original.sources() != null);
-                case 5 -> ReviewSubmission.validate(data, blind);
+                case 5 -> ReviewSubmission.validate(data, blind, optionalScores);
                 case 6 -> ReferenceSubmission.validate(data, blind);
                 case 7 -> LessonSubmission.validate(data);
                 default -> throw new IOException("请核对本步交付要求。");
@@ -581,12 +588,12 @@ public final class ResearchPilot implements AutoCloseable {
     }
 
     private static Received receive(Stage stage, Response raw, UUID request, Instant start, boolean search, boolean independent,
-                                    Round round, Policies policies) throws IOException {
+                                    Round round, Policies policies, Map<String, Boolean> optionalScores) throws IOException {
         Instant end = Instant.now();
         StageReply reply = StageReply.parse(raw.text(), round.step(), independent);
         var meaning = reply.meaning();
         var data = (ObjectNode) reply.data();
-        submission(stage, reply, data, policies.supplementary() ? 5 : round.step(), independent, raw);
+        submission(stage, reply, data, policies.supplementary() ? 5 : round.step(), independent, raw, optionalScores);
         if (round.rules().privateSource()) policies.bindPrivate(data, independent);
         // COMPLETE only nominates a proof or citation comparison for independent review.
         // A verbatim quote ties the claim to the answer, without constraining its phrasing.
@@ -680,7 +687,7 @@ public final class ResearchPilot implements AutoCloseable {
                     || stage instanceof ReferenceStage && policies.supplementary() != ReferenceStage.reviewDue(ctx)) {
                 throw new ReviewStage.Unavailable();
             }
-            check(ctx, round, grant, policies);
+            var review = check(ctx, round, grant, policies);
             var calls = run.pending().calls();
             Received second = null;
             String independentReply = "";
@@ -689,6 +696,10 @@ public final class ResearchPilot implements AutoCloseable {
                 if (round.independent().isEmpty()) return Result.rejected("缺少能交给复核人的匿名稿件。");
                 update(ctx, "独立只读复核与公开检索");
                 var blind = format(ctx, round.independent().orElseThrow(), stage, true, null, false);
+                // Loading the rubric is a local precondition. Only mistakes in the submitted rows are repairable.
+                boolean scorecard = stage instanceof ReviewStage || policies.supplementary();
+                var optionalScores = scorecard ? ReviewDesk.optionalScores(ctx.home(), review)
+                        : Map.<String, Boolean>of();
                 UUID request = calls.independent();
                 check(ctx, round, grant, policies);
                 Instant started = Instant.now();
@@ -700,11 +711,14 @@ public final class ResearchPilot implements AutoCloseable {
                 reviewFailure = Unavailable.Issue.INDEPENDENT_FORMAT;
                 try {
                     var fixed = FormatRepair.read(blind, raw.text(),
-                            text -> receive(stage, repaired(raw, text), request, started, true, true, round, policies),
+                            text -> receive(stage, repaired(raw, text), request, started, true, true, round, policies,
+                                    optionalScores),
                             corrector(ctx, round, grant, policies, true));
                     independentReply = fixed.text();
                     second = fixed.value();
                 } catch (FormatRepair.Exhausted failure) {
+                    // Step-six history is replayed to the coordinator. Keep failed blind sheets out of it.
+                    if (policies.supplementary()) return retry(ctx, failure.getMessage());
                     return correction(grant.channel, ctx, request, failure.last, failure.getMessage());
                 }
                 reviewFailure = Unavailable.Issue.INDEPENDENT_REPLY;
@@ -713,13 +727,13 @@ public final class ResearchPilot implements AutoCloseable {
                     blindGaps = result.gaps().isEmpty() ? List.of(result.summary()) : result.gaps();
                 }
                 check(ctx, round, grant, policies);
-                if (stage instanceof ReviewStage || policies.supplementary()) {
+                if (scorecard) {
                     reviewFailure = Unavailable.Issue.INDEPENDENT_SHEET;
                     try {
                         ReviewStage.checkIndependent(ctx, second.answer());
                     } catch (IllegalArgumentException invalid) {
                         if (run.step() != 6) throw invalid;
-                        return correction(grant.channel, ctx, request, independentReply, "独立审稿表不合规，请按原版重新复核。");
+                        return retry(ctx, "独立审稿表不合规，请按原版重新复核。");
                     }
                     reviewFailure = Unavailable.Issue.INDEPENDENT_REPLY;
                 }
@@ -778,7 +792,8 @@ public final class ResearchPilot implements AutoCloseable {
             try {
                 Response original = raw;
                 var fixed = FormatRepair.read(principal, original.text(),
-                        text -> receive(stage, repaired(original, text), request, started, search, false, round, policies),
+                        text -> receive(stage, repaired(original, text), request, started, search, false, round, policies,
+                                Map.of()),
                         corrector(ctx, round, grant, policies, false));
                 response = fixed.value();
                 raw = repaired(original, fixed.text());
@@ -977,6 +992,11 @@ public final class ResearchPilot implements AutoCloseable {
             material = "上次交付因隐私检查未通过，原文未带入本轮。";
         }
         channel.remember(ctx.run().step(), request, ctx.revision(), material, issue);
+        return retry(ctx, issue);
+    }
+
+    private static Result retry(Stage.Context ctx, String issue) throws IOException {
+        ctx.ensureCurrent();
         return Result.reply(new StepReport(ctx.revision(), issue, StepReport.Meaning.INCOMPLETE,
                 issue, List.of(issue), List.of(), 1));
     }
