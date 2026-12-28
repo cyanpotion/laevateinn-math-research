@@ -101,7 +101,18 @@ public final class PaperPdf {
      * @throws IOException if the document fails validation
      */
     public static void validate(byte[] bytes) throws IOException {
-        read(bytes, PDDocument::getNumberOfPages);
+        read(bytes, false, PDDocument::getNumberOfPages);
+    }
+
+    /**
+     * Check the local article compiler's output, including every branch of the page tree.
+     * Imports, attachments and other untrusted files must use {@link #validate(byte[])}.
+     * @param bytes a fresh build or a snapshot matched to its registered source and build receipt
+     * @return the number of validated pages
+     * @throws IOException if the document fails validation
+     */
+    public static int validateCompiled(byte[] bytes) throws IOException {
+        return read(bytes, true, PDDocument::getNumberOfPages);
     }
 
     /**
@@ -112,7 +123,7 @@ public final class PaperPdf {
      * @throws IOException if the file cannot be read or fails validation
      */
     public static int pageCount(Path file) throws IOException {
-        return read(load(file), PDDocument::getNumberOfPages);
+        return read(load(file), false, PDDocument::getNumberOfPages);
     }
 
     /**
@@ -138,10 +149,26 @@ public final class PaperPdf {
      * @throws IOException if the PDF is invalid or the requested preview cannot be rendered
      */
     public static Preview preview(byte[] bytes, int pageIndex, int width) throws IOException {
+        return preview(bytes, pageIndex, width, false);
+    }
+
+    /**
+     * Preview one page of a local build under the same raster limits as an imported file.
+     * @param bytes compiler output with the provenance required by {@link #validateCompiled(byte[])}
+     * @param pageIndex zero-based page index
+     * @param width preview width in pixels, from 1 to 4096
+     * @return the selected image and full verified page count
+     * @throws IOException if the snapshot is invalid or the image cannot be rendered
+     */
+    public static Preview previewCompiled(byte[] bytes, int pageIndex, int width) throws IOException {
+        return preview(bytes, pageIndex, width, true);
+    }
+
+    private static Preview preview(byte[] bytes, int pageIndex, int width, boolean compiled) throws IOException {
         if (width < 1 || width > 4096) {
             throw new IOException("PDF preview width must be between 1 and 4096 pixels.");
         }
-        return read(bytes, document -> {
+        return read(bytes, compiled, document -> {
             int count = document.getNumberOfPages();
             if (pageIndex < 0 || pageIndex >= count) {
                 throw new IOException("Page outside the document.");
@@ -178,8 +205,9 @@ public final class PaperPdf {
         return bytes;
     }
 
-    private static <T> T read(byte[] bytes, Reader<T> reader) throws IOException {
-        if (bytes == null || bytes.length < 8 || bytes.length > MAX_BYTES) {
+    private static <T> T read(byte[] bytes, boolean compiled, Reader<T> reader) throws IOException {
+        if (bytes == null || bytes.length < 8) throw new IOException("Missing PDF header.");
+        if (!compiled && bytes.length > MAX_BYTES) {
             throw new IOException("Expected a PDF of at most 32 MiB.");
         }
         if (!new String(bytes, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
@@ -191,15 +219,16 @@ public final class PaperPdf {
                 throw new IOException("Encrypted PDF files are unsupported.");
             }
             int count = document.getNumberOfPages();
-            if (count < 1 || count > MAX_PAGES) {
+            if (count < 1) throw new IOException("Invalid PDF page count.");
+            if (!compiled && count > MAX_PAGES) {
                 // A malformed 64-bit Count can wrap to a plausible page count in PDFBox.
                 var declared = document.getPages().getCOSObject().getDictionaryObject(COSName.COUNT);
-                if (count > MAX_PAGES && declared instanceof COSInteger pages && pages.longValue() == count) {
+                if (declared instanceof COSInteger pages && pages.longValue() == count) {
                     throw new PageLimitExceeded(count);
                 }
                 throw new IOException("PDF must contain 1 to " + MAX_PAGES + " pages.");
             }
-            checkPageCounts(document.getPages().getCOSObject());
+            checkPageCounts(document.getPages().getCOSObject(), count);
             int actual = 0;
             for (PDPage page : document.getPages()) {
                 PDRectangle crop = page.getCropBox();
@@ -222,7 +251,7 @@ public final class PaperPdf {
 
     // PDFBox iterates all leaves for text extraction, but uses each subtree's Count to locate a preview.
     // Check every branch even when the root count agrees with the number of leaves.
-    private static void checkPageCounts(COSDictionary root) throws IOException {
+    private static void checkPageCounts(COSDictionary root, int pages) throws IOException {
         var pending = new ArrayDeque<COSDictionary>();
         var seen = Collections.newSetFromMap(new IdentityHashMap<COSDictionary, Boolean>());
         pending.add(root);
@@ -231,13 +260,13 @@ public final class PaperPdf {
             var branch = pending.removeLast();
             var kids = branch.getCOSArray(COSName.KIDS);
             if (kids == null) throw new IOException("Invalid PDF page tree.");
-            int remaining = checkedCount(branch);
+            int remaining = checkedCount(branch, pages);
             for (int i = 0; i < kids.size(); i++) {
                 if (!(kids.getObject(i) instanceof COSDictionary child) || !seen.add(child)) {
                     throw new IOException("Invalid PDF page tree.");
                 }
                 if (child.containsKey(COSName.KIDS) || COSName.PAGES.equals(child.getCOSName(COSName.TYPE))) {
-                    remaining -= checkedCount(child);
+                    remaining -= checkedCount(child, pages);
                     pending.add(child);
                 } else {
                     remaining--;
@@ -248,9 +277,9 @@ public final class PaperPdf {
         }
     }
 
-    private static int checkedCount(COSDictionary branch) throws IOException {
+    private static int checkedCount(COSDictionary branch, int pages) throws IOException {
         if (!(branch.getDictionaryObject(COSName.COUNT) instanceof COSInteger count)
-                || count.longValue() < 0 || count.longValue() > MAX_PAGES) {
+                || count.longValue() < 0 || count.longValue() > pages) {
             throw new IOException("Invalid PDF page count.");
         }
         return count.intValue();

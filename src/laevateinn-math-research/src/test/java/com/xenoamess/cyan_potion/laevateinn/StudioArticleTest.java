@@ -151,17 +151,19 @@ class StudioArticleTest {
         assertTrue(s.notebook.articleBuildVerified(id, 2));
     }
 
-    @Test void oversizedTypesetPdfReportsThePageLimitAndKeepsTheUnsavedText() throws Exception {
+    @Test void formalArticleBeyondTheImportPageLimitOpensAndSearchesThroughTheLastPage() throws Exception {
         assumeTrue(TexCompiler.available(), "Local pdfLaTeX required");
-        display(s.notebook.saveDraft(id, 0, "Pairing", "We pair the terms."));
-        String oversized = "Pairing\n" + "Private term $1+1=2$.\n\n".repeat(20_000).stripTrailing();
-        confirm(request(true), oversized);
-        assertTrue(s.message.contains("超过单卷 300 页上限"), () -> s.message);
+        String body = "Private term $1+1=2$.\n\n".repeat(20_000) + "Concluding tally.";
+        confirm(click("compile_article"), "Pairing\n" + body);
+        assertTrue(s.formalArticle && s.pages > 300, () -> s.message);
         assertFalse(s.message.contains("Private") || s.message.contains(home.toString()));
-        assertEquals(0, opened);
-        assertEquals(s.paper, s.notebook.store().open(id));
-        assertEquals("We pair the terms.", s.notebook.draft(id).orElseThrow().body());
-        assertEquals(oversized, request(true).initial);
+        assertEquals(body, s.notebook.draft(id).orElseThrow().body());
+        assertTrue(s.notebook.articleBuildVerified(id, 1));
+        assertTrue(s.execute("press", JSON.createObjectNode().put("id", "reader")).path("ok").asBoolean());
+        confirm(click("reader_find"), "Concluding tally");
+        assertEquals(1, s.state().path("matchingPages").asInt(), () -> s.message);
+        assertEquals(s.pages - 1, s.page);
+        assertNotNull(s.pdf);
     }
 
     @Test void failedComparisonIsOnlyInThePrivateFormAndPagingDoesNotSaveOrChangeItsText() throws Exception {

@@ -104,10 +104,10 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     record ArchivedFiles(String manifest, String pdfHash, byte[] pdf) {}
 
     static ArchivedFiles archived(Notebook notebook, String id, int edition, String revision) throws IOException {
-        byte[] pdf = notebook.store().readPdf(id, edition, 32 * 1024 * 1024);
-        byte[] source = notebook.store().readVersion(id, edition).getBytes(UTF_8);
         var built = notebook.store().readBuildRecord(id, edition, 1024 * 1024);
         require(built.isPresent(), "缺少本版构建记录。");
+        byte[] pdf = notebook.store().readPdf(id, edition);
+        byte[] source = notebook.store().readVersion(id, edition).getBytes(UTF_8);
         String digest = sha(pdf);
         String manifest = sha((id + "\n" + revision + "\n" + sha(source) + "\n" + digest
                 + "\n" + sha(built.orElseThrow())).getBytes(UTF_8));
@@ -119,7 +119,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         var article = notebook.draft(id, edition).orElseThrow(UnavailableBuild::new);
         var files = archived(notebook, id, edition, revision);
         try (var input = new RandomAccessReadBuffer(files.pdf()); var document = new PDFParser(input).parse(false)) {
-            require(!document.isEncrypted() && document.getNumberOfPages() <= 500, "无法逐页核对本版 PDF。");
+            require(!document.isEncrypted() && document.getNumberOfPages() > 0, "无法逐页核对本版 PDF。");
             String body = article.body().replace("\r\n", "\n");
             var pages = new Pages(body);
             var buffer = new StringWriter();

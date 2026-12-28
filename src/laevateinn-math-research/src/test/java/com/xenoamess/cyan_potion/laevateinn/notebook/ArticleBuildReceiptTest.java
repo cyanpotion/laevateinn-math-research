@@ -38,13 +38,14 @@ class ArticleBuildReceiptTest {
         }
     }
 
-    @Test void checksTheReaderLimitEvenWhenTheReceiptMatchesThePdf() throws Exception {
-        byte[] allowed = pdf(300);
-        String receipt = log(allowed, 300);
-        assertEquals(receipt, ArticleBuild.checked("trees", 1, SOURCE, allowed, receipt).log());
-        byte[] oversized = pdf(301);
-        String invalid = log(oversized, 301);
-        assertThrows(IOException.class, () -> ArticleBuild.checked("trees", 1, SOURCE, oversized, invalid));
+    @Test void checksTheActualPageCountAcrossTheImportBoundary() throws Exception {
+        for (int pages : List.of(300, 301, 501)) {
+            byte[] document = pdf(pages);
+            String receipt = log(document, pages);
+            assertEquals(receipt, ArticleBuild.checked("trees", 1, SOURCE, document, receipt).log());
+            String invalid = log(document, pages - 1);
+            assertThrows(IOException.class, () -> ArticleBuild.checked("trees", 1, SOURCE, document, invalid));
+        }
     }
 
     @Test void rejectsAdditionalCompilerOutputWithoutEchoingIt() throws Exception {

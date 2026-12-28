@@ -87,9 +87,10 @@ public final class OpeningStage implements Stage {
                     "正文与书目未对齐。请合并重复条目，逐条核对引用编号和对应主张。";
             case FORMAT, "请检查数学公式起止符。标题和行内公式不能跨行或放置独立公式。",
                     "请将数学命令放入公式，正文只允许普通文字和分节标题。", "公式含未支持的命令，请使用基础数学语法。",
-                    "请检查公式分组、特殊字符或过深嵌套。", "公式中的花括号不成对。" -> FORMAT;
+                    "请检查公式分组、特殊字符或过深嵌套。", "请检查公式中的特殊字符。", "公式中的花括号不成对。" -> FORMAT;
             case PRIVATE, "本轮资料可能含私人信息、凭据或未匿名的盲核材料，请核对后重新授权。" -> PRIVATE;
             case TOO_LONG, "排版后的源码超过 4 MiB，请缩短稿件。", "排版后的源码过长。" -> TOO_LONG;
+            case "本机可用内存不足，无法完整处理排版源码。请释放内存后重试。" -> "排版时可用内存不足。请释放内存后重试。";
             case UNSAVED -> UNSAVED;
             default -> "";
         };
@@ -241,7 +242,7 @@ public final class OpeningStage implements Stage {
         try {
             // Same local source/PDF citation inventory as step 6. This does not verify the references themselves.
             ReferenceStageInventory.read(frozen);
-            PaperPdf.preview(book.store().readPdf(context.id(), edition, 32 * 1024 * 1024), 0, 480);
+            PaperPdf.previewCompiled(book.store().readPdf(context.id(), edition), 0, 480);
         } catch (IOException unavailable) {
             return Evidence.missing(frozen, "请核对本版构建记录及 PDF 可读性，逐条对齐正文与 PDF 引用编号。");
         }

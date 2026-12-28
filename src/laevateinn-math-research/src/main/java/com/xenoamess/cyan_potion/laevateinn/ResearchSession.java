@@ -508,13 +508,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void open(Paper book, int version, int index) throws IOException {
         leaveReading();
         int v = version == 0 ? book.versions().size() : version;
-        byte[] bytes = v == 0 || book.versions().get(v - 1).pdf().isEmpty() ? null
-                : notebook.store().readPdf(book.id(), v, 32 * 1024 * 1024);
-        var preview = bytes == null ? null : PaperPdf.preview(bytes, index, 1080);
+        var snapshot = v == 0 || book.versions().get(v - 1).pdf().isEmpty() ? null
+                : notebook.readingPdf(book.id(), v);
+        var preview = snapshot == null ? null : snapshot.compiled()
+                ? PaperPdf.previewCompiled(snapshot.bytes(), index, 1080)
+                : PaperPdf.preview(snapshot.bytes(), index, 1080);
         var state = notebook.run(book.id()).orElse(null);
         var source = notebook.origin(book.id()).map(Card::question).orElse("");
         var selectedKind = notebook.kind(book.id());
-        articleArchive = selectedKind != Notebook.Kind.IMPORTED && StudioArticle.isArticle(notebook, book, v);
+        articleArchive = selectedKind != Notebook.Kind.IMPORTED
+                && (snapshot != null && snapshot.compiled() || StudioArticle.isArticle(notebook, book, v));
         formalArticle = articleArchive && selectedKind == Notebook.Kind.NOTES && v == book.versions().size();
         legacyText = selectedKind == Notebook.Kind.IMPORTED && v == 1 && notebook.legacySource(book.id()).isPresent();
         kind = selectedKind;
@@ -535,7 +538,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         edition = v;
         pdf = preview == null ? null : preview.image();
         pages = preview == null ? 0 : preview.pageCount();
-        readTools.opened(this, bytes == null ? null : StudioReadTools.hash(bytes));
+        readTools.opened(this, snapshot == null ? null : StudioReadTools.hash(snapshot.bytes()));
         question = source;
         handoff.opened(this);
         screen = Screen.DESK;

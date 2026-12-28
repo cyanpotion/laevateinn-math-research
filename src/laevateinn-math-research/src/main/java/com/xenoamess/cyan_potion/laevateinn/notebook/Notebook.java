@@ -788,7 +788,6 @@ public final class Notebook {
         var result = TexCompiler.compile(title, body, source);
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         byte[] pdf = result.pdf();
-        PaperPdf.validate(pdf);
         int number = expectedEdition + 1;
         var build = ArticleBuild.checked(id, number, source, pdf, result.log());
         byte[] record = JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(build);
@@ -813,16 +812,30 @@ public final class Notebook {
      * @throws IOException if the archive is damaged or unreadable
      */
     public boolean articleBuildVerified(String id, int edition) throws IOException {
-        if (edition < 1 || edition > store.open(id).versions().size()) return false;
+        return verifiedArticlePdf(id, edition).isPresent();
+    }
+
+    /** A single archived snapshot. Only a verified local build can bypass the import limits. */
+    public record ReadingPdf(byte[] bytes, boolean compiled) {}
+
+    /** Read an edition for display or local search without trusting its file name or source alone. */
+    public ReadingPdf readingPdf(String id, int edition) throws IOException {
+        var compiled = verifiedArticlePdf(id, edition);
+        if (compiled.isPresent()) return new ReadingPdf(compiled.get(), true);
+        return new ReadingPdf(store.readPdf(id, edition, 32 * 1024 * 1024), false);
+    }
+
+    private Optional<byte[]> verifiedArticlePdf(String id, int edition) throws IOException {
+        if (edition < 1 || edition > store.open(id).versions().size()) return Optional.empty();
         var record = store.readBuildRecord(id, edition, 64 * 1024);
-        if (record.isEmpty()) return false;
+        if (record.isEmpty() || state(id).map(State::imported).orElse(false)) return Optional.empty();
         ArticleBuild stored = JSON.readValue(record.get(), ArticleBuild.class);
-        if (stored == null || !id.equals(stored.paperId()) || edition != stored.edition()) return false;
-        String source = store.readVersion(id, edition, 4 * 1024 * 1024);
-        if (ArticleSource.read(source).isEmpty()) return false;
-        byte[] pdf = store.readPdf(id, edition, 32 * 1024 * 1024);
-        PaperPdf.validate(pdf);
-        return stored.equals(ArticleBuild.checked(id, edition, source, pdf, stored.log()));
+        if (stored == null || !id.equals(stored.paperId()) || edition != stored.edition()) return Optional.empty();
+        String source = store.readVersion(id, edition);
+        if (ArticleSource.read(source).isEmpty()) return Optional.empty();
+        byte[] pdf = store.readPdf(id, edition);
+        return stored.equals(ArticleBuild.checked(id, edition, source, pdf, stored.log()))
+                ? Optional.of(pdf) : Optional.empty();
     }
 
     /** Only verified current notes may prefill a discussion or editor. External edits remain available via the store. */

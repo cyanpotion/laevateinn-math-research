@@ -36,6 +36,10 @@ final class StudioReaderIndex {
     }
 
     static Result find(byte[] pdf, String query) throws IOException {
+        return find(pdf, query, false);
+    }
+
+    static Result find(byte[] pdf, String query, boolean compiled) throws IOException {
         checkCancelled();
         if (query == null || query.length() > 160 || query.codePointCount(0, query.length()) > 80
                 || query.codePoints().anyMatch(cp -> Character.getType(cp) == Character.SURROGATE
@@ -45,7 +49,8 @@ final class StudioReaderIndex {
         String term = normalize(query, false);
         if (term.isEmpty()) throw new IOException("请填写要查找的文字。");
         try {
-            PaperPdf.validate(pdf);
+            if (compiled) PaperPdf.validateCompiled(pdf);
+            else PaperPdf.validate(pdf);
             checkCancelled();
             try (var source = new RandomAccessReadBuffer(pdf); var document = new PDFParser(source).parse(false)) {
                 var reader = new Pages(term);

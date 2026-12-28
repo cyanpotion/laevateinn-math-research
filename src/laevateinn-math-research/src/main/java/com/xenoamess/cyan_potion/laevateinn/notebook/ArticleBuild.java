@@ -1,7 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.notebook;
 
-import org.apache.pdfbox.io.RandomAccessReadBuffer;
-import org.apache.pdfbox.pdfparser.PDFParser;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 
 import java.io.IOException;
 import java.security.MessageDigest;
@@ -41,10 +40,9 @@ record ArticleBuild(int schema, String paperId, int edition, String sourceSha256
     }
 
     private static boolean matchesPageCount(byte[] pdf, String pages) {
-        // Notebook has validated this snapshot's page tree. Read only its count, without rendering.
-        try (var input = new RandomAccessReadBuffer(pdf); var document = new PDFParser(input).parse(false)) {
-            int count = document.getNumberOfPages();
-            return !document.isEncrypted() && count >= 1 && count <= 300 && Integer.toString(count).equals(pages);
+        // Check the tree only after the receipt has matched both digests and the compiler settings.
+        try {
+            return Integer.toString(PaperPdf.validateCompiled(pdf)).equals(pages);
         } catch (IOException | RuntimeException invalid) {
             // Parser diagnostics may contain manuscript content.
             return false;

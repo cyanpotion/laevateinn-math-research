@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.texbuild;
 import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 
 import java.io.IOException;
@@ -170,7 +171,7 @@ public final class TexCompiler {
             } finally {
                 remove(work);
             }
-        } catch (ArticleSource.LineError | PaperPdf.PageLimitExceeded known) {
+        } catch (ArticleSource.LineError known) {
             throw known;
         } catch (IOException | RuntimeException failure) {
             // Native diagnostics may contain local identity, absolute paths or manuscript content.
@@ -202,8 +203,10 @@ public final class TexCompiler {
             throw failure;
         }
         verifyBuild(work, installation);
-        byte[] pdf = CompiledPdf.finish(PaperPdf.readValidated(work.resolve("main.pdf")));
-        int pages = PaperPdf.preview(pdf, 0, 128).pageCount();
+        var raw = RecoveryFiles.read(work.resolve("main.pdf"));
+        PaperPdf.validateCompiled(raw);
+        byte[] pdf = CompiledPdf.finish(raw);
+        int pages = PaperPdf.previewCompiled(pdf, 0, 128).pageCount();
         if (Thread.interrupted()) throw new InterruptedException();
         String log = "engine=" + installation.name() + "\nshellEscape=disabled\nsourceSha256=" + sha256(bytes)
                 + "\npdfSha256=" + sha256(pdf) + "\npages=" + pages + "\nexitCode=0\npasses=1\n";
@@ -233,7 +236,9 @@ public final class TexCompiler {
                 if (exited) break;
                 if (process.descendants().anyMatch(child -> !consoleHost(child) && child.isAlive())
                         || overLimit(work.resolve("main.log"), 4L << 20)
-                        || overLimit(work.resolve("main.pdf"), 32L << 20)) throw new IOException(FAILED);
+                        || overLimit(work.resolve("main.pdf"), Math.min(Integer.MAX_VALUE, Runtime.getRuntime().maxMemory()))) {
+                    throw new IOException(FAILED);
+                }
             }
             if (process.exitValue() != 0) throw new IOException(FAILED);
         } finally {

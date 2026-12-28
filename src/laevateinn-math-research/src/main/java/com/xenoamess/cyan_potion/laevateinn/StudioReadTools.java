@@ -106,7 +106,12 @@ final class StudioReadTools {
                 s.edit("跳至指定页  ·  输入 1 至 " + s.pages + " 的页码", Integer.toString(s.page + 1), value -> {
                     if (!reading(s) || opened != current) return;
                     String input = value.strip();
-                    int page = input.matches("[0-9０-９]{1,3}") ? Integer.parseInt(input) : 0;
+                    int page;
+                    try {
+                        page = input.matches("[0-9０-９]++") ? Integer.parseInt(input) : 0;
+                    } catch (NumberFormatException outOfRange) {
+                        page = 0;
+                    }
                     if (page < 1 || page > s.pages) {
                         s.message = "请输入 1 至 " + s.pages + " 之间的整数页码。";
                         return;
@@ -161,9 +166,9 @@ final class StudioReadTools {
         s.async("正在本机查找本版 PDF 的文字…", () -> {
             StudioReaderIndex.Result found;
             try {
-                var bytes = book.store().readPdf(key.paper(), key.edition(), 32 << 20);
-                if (!key.hash().equals(hash(bytes))) throw new IOException();
-                found = StudioReaderIndex.find(bytes, query);
+                var snapshot = book.readingPdf(key.paper(), key.edition());
+                if (!key.hash().equals(hash(snapshot.bytes()))) throw new IOException();
+                found = StudioReaderIndex.find(snapshot.bytes(), query, snapshot.compiled());
             } catch (InterruptedIOException cancelled) {
                 throw new InterruptedException();
             } catch (IOException | RuntimeException unavailable) {
