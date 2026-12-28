@@ -821,6 +821,12 @@ public final class Advisor implements AutoCloseable {
         SOCKET_INTERRUPTED("读取回复时连接异常。"),
         SOCKET_RESET("读取回复时连接被重置。"),
         SOCKET_CLOSED("读取回复时连接已关闭。"),
+        RESET_AFTER_COMPLETION("已收到完成事件，随后连接被重置。"),
+        RESET_AFTER_DONE("已收到完成事件和结束标记，随后连接被重置。"),
+        RESET_DONE_ONLY("仅收到结束标记，未收到完成事件，随后连接被重置。"),
+        INTERRUPTED_AFTER_COMPLETION("已收到完成事件，随后读取中断。"),
+        INTERRUPTED_AFTER_DONE("已收到完成事件和结束标记，随后读取中断。"),
+        INTERRUPTED_DONE_ONLY("仅收到结束标记，未收到完成事件，随后读取中断。"),
         MALFORMED_JSON("事件数据无法按 JSON 解析。"),
         CONFLICTING_EVENT("事件类型或出现顺序异常。"),
         MISSING_EVENT_DATA("事件缺少数据。"),
@@ -865,8 +871,31 @@ public final class Advisor implements AutoCloseable {
             };
         }
 
+        private static final java.util.regex.Pattern LATE_READ = java.util.regex.Pattern.compile(
+                "(stream_read_(?:reset|timeout|eof|socket|closed|io))_after_(completed|completed_done|done_only)");
+
         // Decode only local INTERRUPTED failures. Service errors may reuse any code or event type.
         static Diagnostic interrupted(int status, String code, String shape) {
+            if (status == 200 && code.equals("body_interrupted")) {
+                var read = LATE_READ.matcher(shape);
+                if (read.matches()) {
+                    boolean reset = read.group(1).equals("stream_read_reset");
+                    return switch (read.group(2)) {
+                        case "completed" -> reset ? RESET_AFTER_COMPLETION : INTERRUPTED_AFTER_COMPLETION;
+                        case "completed_done" -> reset ? RESET_AFTER_DONE : INTERRUPTED_AFTER_DONE;
+                        default -> reset ? RESET_DONE_ONLY : INTERRUPTED_DONE_ONLY;
+                    };
+                }
+            }
+            return cause(status, code, shape);
+        }
+
+        // Draw notices group failures by connection cause, independently of the last SSE frame.
+        private static Diagnostic cause(int status, String code, String shape) {
+            if (code.equals("body_interrupted")) {
+                var read = LATE_READ.matcher(shape);
+                if (read.matches()) shape = read.group(1);
+            }
             return switch (code) {
                 case "client_closed" -> DISCONNECTED;
                 case "headers_interrupted" -> status != 0 ? UNKNOWN : switch (shape) {
@@ -1421,7 +1450,7 @@ public final class Advisor implements AutoCloseable {
         }
         String code = Objects.toString(failure.code(), "");
         return switch (failure.kind()) {
-            case INTERRUPTED -> switch (Diagnostic.interrupted(failure.status(), code, failure.shape())) {
+            case INTERRUPTED -> switch (Diagnostic.cause(failure.status(), code, failure.shape())) {
                 case DISCONNECTED -> DrawProblem.INTERRUPTED_STREAM;
                 case HEADERS_IO -> DrawProblem.CONNECTION;
                 case DEADLINE, HEADERS_TIMEOUT, STREAM_READ_TIMEOUT, STREAM_SILENCE_TIMEOUT,

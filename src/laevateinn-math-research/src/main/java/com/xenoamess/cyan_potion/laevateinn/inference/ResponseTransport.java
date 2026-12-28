@@ -334,7 +334,7 @@ final class ResponseTransport implements AutoCloseable {
                 throw new InterruptedException();
             }
             if (readingStream && !closed) {
-                throw receipt.interrupted("body_interrupted", readShape(ex));
+                throw receipt.interrupted("body_interrupted", stream.end.readShape(ex));
             }
             throw receipt.failure(Kind.INTERRUPTED, "body_interrupted");
         } finally {
@@ -380,6 +380,17 @@ final class ResponseTransport implements AutoCloseable {
                 || item.has("status") && !"completed".equals(item.path("status").textValue());
     }
 
+    /** Whole SSE frames observed on this POST. None establishes clean HTTP termination. */
+    enum StreamEnd {
+        OPEN(""), COMPLETED("_after_completed"), COMPLETED_DONE("_after_completed_done"), DONE_ONLY("_after_done_only");
+
+        private final String suffix;
+
+        StreamEnd(String suffix) { this.suffix = suffix; }
+
+        String readShape(IOException error) { return ResponseTransport.readShape(error) + suffix; }
+    }
+
     /** One turn shares the preview budget across local tool continuations. */
     static final class Stream {
         private record Part(int output, int content) { }
@@ -417,6 +428,7 @@ final class ResponseTransport implements AutoCloseable {
         private int outputIndex;
         private int available = ResponseBounds.TEXT_CHARS;
         private Phase search;
+        private StreamEnd end;
 
         Stream(Consumer<String> delta, Consumer<Progress> progress) {
             this(delta, progress, false);
@@ -454,6 +466,7 @@ final class ResponseTransport implements AutoCloseable {
         }
 
         private void sending() {
+            end = StreamEnd.OPEN;
             search = null;
             parts.clear();
             withheld.clear();
@@ -602,6 +615,7 @@ final class ResponseTransport implements AutoCloseable {
                         throw receipt.protocol(ProtocolIssue.CONFLICTING_EVENT);
                     }
                     done = true;
+                    stream.end = completed == null ? StreamEnd.DONE_ONLY : StreamEnd.COMPLETED_DONE;
                     if (completed == null && body instanceof IdleBody watched) watched.progress(true);
                     continue;
                 }
@@ -708,6 +722,7 @@ final class ResponseTransport implements AutoCloseable {
                         }
                         calls.verify(response.path("output"), receipt);
                         completed = response;
+                        stream.end = StreamEnd.COMPLETED;
                     }
                     default -> {
                         // Unknown payloads and private reasoning may show liveness only.

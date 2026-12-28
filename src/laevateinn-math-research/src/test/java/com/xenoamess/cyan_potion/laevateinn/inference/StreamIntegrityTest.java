@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,12 +14,15 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.SocketException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -51,6 +55,7 @@ class StreamIntegrityTest {
     private HttpServer server;
     private ResponsesClient client;
     private volatile String stream;
+    private final AtomicInteger posts = new AtomicInteger();
     private final CountDownLatch endStream = new CountDownLatch(1);
     private volatile boolean holdOpen;
     private volatile boolean truncated;
@@ -60,6 +65,7 @@ class StreamIntegrityTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/responses", exchange -> {
             try (exchange) {
+                posts.incrementAndGet();
                 exchange.getRequestBody().readAllBytes();
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 byte[] data = stream.getBytes(StandardCharsets.UTF_8);
@@ -192,6 +198,75 @@ class StreamIntegrityTest {
         stream = SEARCHED + PREVIEW + COMPLETED;
         truncated = true;
         assertThrows(IOException.class, () -> send(ignored -> { }));
+    }
+
+    private ResponseActivity closeAfterComment() {
+        return new ResponseActivity() {
+            @Override public void accept(String value) { }
+            @Override public void activity(Phase phase) {
+                if (holdOpen && phase == Phase.HEARTBEAT) endStream.countDown();
+                assertNotEquals(Phase.COMPLETED, phase);
+            }
+        };
+    }
+
+    @ParameterizedTest
+    @CsvSource({"OPEN,stream_read_reset", "COMPLETED,stream_read_reset_after_completed",
+            "COMPLETED_DONE,stream_read_reset_after_completed_done", "DONE_ONLY,stream_read_reset_after_done_only"})
+    void readFailureNamesOnlyTheWholeFramesSeenBeforeDisconnect(ResponseTransport.StreamEnd end, String reset) {
+        assertEquals(reset, end.readShape(new IOException("private", new SocketException("Connection reset"))));
+        String tail = switch (end) {
+            case OPEN -> COMPLETED.stripTrailing() + "\n"; // No empty SSE line yet.
+            case COMPLETED -> COMPLETED;
+            case COMPLETED_DONE -> COMPLETED + DONE;
+            case DONE_ONLY -> DONE;
+        };
+        // Do not let HTTP truncate before the parser has consumed the last supplied line.
+        stream = PREVIEW + tail + ": checkpoint\n";
+        truncated = holdOpen = true;
+        var failure = assertThrows(Failure.class, () -> send(closeAfterComment()));
+        assertEquals(0, endStream.getCount());
+        assertEquals(Kind.INTERRUPTED, failure.kind());
+        assertEquals(200, failure.status());
+        assertEquals("body_interrupted", failure.code());
+        assertEquals(reset.replace("reset", "eof"), failure.shape());
+        assertNull(failure.getCause());
+        assertEquals(1, posts.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,stream_read_eof", "true,stream_read_eof_after_completed"})
+    void aToolContinuationHasItsOwnTerminalStateAndNeverExecutesAnUnconfirmedCall(boolean terminal,
+                                                                                 String shape) throws Exception {
+        String call = """
+                data: {"type":"response.completed","response":{"id":"resp_1","status":"completed",
+                data: "usage":{"input_tokens":7,"output_tokens":3},"output":[
+                data: {"type":"function_call","namespace":"research_tools","name":"check","call_id":"call_1",
+                data: "arguments":"{}","status":"completed"}]}}
+
+                """;
+        stream = call + DONE;
+        var schema = ResponseTransport.JSON.createObjectNode().put("type", "object");
+        var tools = new ResearchTools(List.of(new ResearchTools.Definition("check", "Check a proof", schema)),
+                (name, arguments) -> {
+                    assertEquals(1, posts.get());
+                    stream = (terminal ? call.replace("resp_1", "resp_2").replace("call_1", "call_2") : PREVIEW)
+                            + ": checkpoint\n";
+                    truncated = holdOpen = true;
+                    return "first result";
+                });
+        var progress = new ResponsesClient.RoundProgress() {
+            int metered;
+            @Override public void accept(ResponsesClient.Progress value) { }
+            @Override public void usage(long input, long output) { metered++; }
+        };
+        var failure = assertThrows(Failure.class, () -> client.respondWithTools(
+                "fixture", "chosen", "high", "rules", "question", tools, 3, closeAfterComment(), progress, null));
+        assertEquals(0, endStream.getCount());
+        assertEquals("body_interrupted", failure.code());
+        assertEquals(shape, failure.shape());
+        assertEquals(1, progress.metered);
+        assertEquals(2, posts.get());
     }
 
     @Test

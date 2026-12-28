@@ -316,13 +316,18 @@ class StudioReviewTest {
                 Issue.TRUNCATED_EVENT, Issue.TRUNCATED_BODY,
                 Issue.STREAM_EOF_TIMEOUT, Issue.TRAILING_EVENT, Issue.STREAM_SILENCE_TIMEOUT,
                 Issue.STREAM_PROGRESS_TIMEOUT, Issue.STREAM_READ_TIMEOUT, Issue.SOCKET_INTERRUPTED,
-                Issue.SOCKET_RESET, Issue.SOCKET_CLOSED)) {
+                Issue.SOCKET_RESET, Issue.SOCKET_CLOSED, Issue.RESET_AFTER_COMPLETION, Issue.RESET_AFTER_DONE,
+                Issue.RESET_DONE_ONLY, Issue.INTERRUPTED_AFTER_COMPLETION, Issue.INTERRUPTED_AFTER_DONE,
+                Issue.INTERRUPTED_DONE_ONLY)) {
             var failed = pending.interrupted(id, issue.acceptedGap());
             for (String view : both(failed)) {
                 assertTrue(view.contains("不能凭编号续接回复") && view.contains("已计次，不会自动重发"), issue.name());
                 assertFalse(view.contains("记录未说明断开的具体原因"));
-                assertEquals(issue == Issue.STREAM_EOF_TIMEOUT || issue == Issue.TRAILING_EVENT,
-                        view.contains("结束标记本身不能证明传输完整"), issue.name());
+                assertEquals(List.of(Issue.STREAM_EOF_TIMEOUT, Issue.TRAILING_EVENT, Issue.RESET_AFTER_DONE,
+                                Issue.INTERRUPTED_AFTER_DONE, Issue.RESET_DONE_ONLY, Issue.INTERRUPTED_DONE_ONLY)
+                                .contains(issue), view.contains("结束标记本身不能证明传输完整"), issue.name());
+                assertEquals(issue == Issue.RESET_AFTER_COMPLETION || issue == Issue.INTERRUPTED_AFTER_COMPLETION,
+                        view.contains("完成事件本身不能证明传输完整"), issue.name());
                 assertEquals(issue == Issue.MISSING_COMPLETION || issue == Issue.TRUNCATED_EVENT
                         || issue == Issue.TRUNCATED_BODY, view.contains("回复片段不能作为完整结果"), issue.name());
             }

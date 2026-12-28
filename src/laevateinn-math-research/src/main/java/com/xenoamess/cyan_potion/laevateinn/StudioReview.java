@@ -233,7 +233,10 @@ final class StudioReview {
                     SOCKET_RESET, SOCKET_CLOSED -> CHECK_CONNECTION;
             case MISSING_COMPLETION, TRUNCATED_EVENT, TRUNCATED_BODY, INVALID_DELTA, INVALID_MESSAGE,
                     INVALID_TEXT_PART -> "回复片段不能作为完整结果。" + CHECK_CONNECTION;
-            case STREAM_EOF_TIMEOUT, TRAILING_EVENT -> "结束标记本身不能证明传输完整。" + CHECK_CONNECTION;
+            case STREAM_EOF_TIMEOUT, TRAILING_EVENT, RESET_AFTER_DONE, RESET_DONE_ONLY,
+                    INTERRUPTED_AFTER_DONE, INTERRUPTED_DONE_ONLY -> "结束标记本身不能证明传输完整。" + CHECK_CONNECTION;
+            case RESET_AFTER_COMPLETION, INTERRUPTED_AFTER_COMPLETION ->
+                    "完成事件本身不能证明传输完整。" + CHECK_CONNECTION;
             case PROTOCOL -> "记录未说明格式异常的具体原因。" + CHECK_CONNECTION;
             case MALFORMED_JSON, CONFLICTING_EVENT, MISSING_EVENT_DATA -> "无法核对完整的回复事件。" + CHECK_CONNECTION;
             case CONFLICTING_RESPONSE -> "无法确认片段属于同一条回复。" + CHECK_CONNECTION;
