@@ -49,16 +49,25 @@ class OpeningFormulaFormatTest {
     @Test void syntaxGuidanceDoesNotPermitEnvironmentsNewCommandsOrUnsafeFormulaText() throws IOException {
         String prompt = new OpeningStage().format(false);
         assertTrue(prompt.contains("$...$") && prompt.contains("$$...$$"));
-        assertTrue(prompt.contains("64 层") && prompt.contains("^^") && prompt.contains("$%#&@"));
+        assertTrue(prompt.contains("花括号须配对") && prompt.contains("^^") && prompt.contains("$%#&@"));
+        assertFalse(prompt.contains("64 层"));
         String escapes = "{}|,;:! %&#_$";
         assertTrue(prompt.contains(escapes));
         for (char c : escapes.toCharArray()) ArticleSource.write("Test", "$x\\" + c + "y$");
-        ArticleSource.write("Test", "$" + "{".repeat(64) + "x" + "}".repeat(64) + "$");
-        for (String invalid : List.of("$" + "{".repeat(65) + "x" + "}".repeat(65) + "$",
+        ArticleSource.write("Test", "$" + "{".repeat(65) + "x" + "}".repeat(65) + "$");
+        for (String invalid : List.of("$" + "{".repeat(65) + "x" + "}".repeat(64) + "$",
                 "$x\ny$", "# $$x$$", "$x^\\boxed{2}$", "$\\Frac{1}{2}$", "$\\begin{cases}x\\end{cases}$",
                 "$\\input{file}$", "$\\def\\x{1}$", "$x%$", "$x#$", "$x&y$", "$x@$", "$x^^y$")) {
             assertThrows(IOException.class, () -> ArticleSource.write("Test", invalid), invalid);
         }
         assertThrows(IOException.class, () -> ArticleSource.write("$$x$$", "Text."));
+    }
+
+    @Test void renderingFailuresUseOnlyRecognizedLocalAdvice() {
+        var special = assertThrows(ArticleSource.LineError.class, () -> ArticleSource.write("Test", "$x^^y$"));
+        assertTrue(OpeningStage.failureAdvice(special.getMessage()).contains("稿件格式"));
+        String memory = "本机可用内存不足，无法完整处理排版源码。请释放内存后重试。";
+        assertTrue(OpeningStage.failureAdvice(memory).contains("释放内存"));
+        assertTrue(OpeningStage.failureAdvice(memory + " private").isEmpty());
     }
 }

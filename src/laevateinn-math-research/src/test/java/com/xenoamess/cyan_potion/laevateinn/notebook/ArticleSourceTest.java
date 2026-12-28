@@ -4,8 +4,10 @@ import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.util.Base64;
 import java.util.List;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ArticleSourceTest {
@@ -66,16 +68,63 @@ class ArticleSourceTest {
         assertEquals(draft, DraftSource.read(manual).orElseThrow());
     }
 
+    @Test void longTitlesBodiesAndGeneratedSourcesRemainEditableToTheLastLine() throws IOException {
+        String title = "A result about ".repeat(300) + "sequences";
+        String body = "A complete proof.\r\n".repeat(100_000) + "The last claim is $x = 1$.";
+        String source = ArticleSource.write(title, body);
+        assertTrue(source.length() > 4 * 1024 * 1024);
+        assertEquals(new Notebook.Draft(title, body), ArticleSource.read(source).orElseThrow());
+        assertTrue(ArticleSource.read(source.replace("last claim", "lost claim")).isEmpty());
+        var failure = assertThrows(ArticleSource.LineError.class,
+                () -> ArticleSource.write(title, body + "\n$\\input{private}$"));
+        assertEquals(100_003, failure.editorLine());
+    }
+
+    @Test void archivedTrailerKeepsTheOriginalBytesAtLineAndEncoderBoundaries() throws IOException {
+        String prefix = """
+                % Mathematical Days article v1
+                \\documentclass[11pt]{article}
+                \\usepackage{amsmath,amssymb}
+                \\title{Title}
+                \\author{}
+                \\date{}
+                \\begin{document}
+                \\maketitle
+                """;
+        for (int bytes : List.of(55, 56, 57, 58, 59, 114, 115, 8191, 8192, 8193)) {
+            String body = "x".repeat(bytes - "Title\n".length());
+            String raw = Base64.getEncoder().encodeToString(("Title\n" + body).getBytes(UTF_8));
+            var archived = new StringBuilder(prefix).append(body).append("\n\\end{document}\n");
+            for (int i = 0; i < raw.length(); i += 76) {
+                archived.append("%!").append(raw, i, Math.min(i + 76, raw.length())).append('\n');
+            }
+            assertEquals(archived.toString(), ArticleSource.write("Title", body));
+            assertEquals(new Notebook.Draft("Title", body), ArticleSource.read(archived.toString()).orElseThrow());
+        }
+    }
+
+    @Test void deeplyNestedFormulasStillCheckBalanceAndCommandSafety() throws IOException {
+        String open = "$" + "{".repeat(10_000);
+        String close = "}".repeat(10_000) + "$";
+        String body = open + "\\frac{1}{2}" + close;
+        String source = ArticleSource.write("Title", body);
+        assertEquals(body, ArticleSource.read(source).orElseThrow().body());
+        for (var invalid : List.of(open + "x" + close.substring(1), open + "x}" + close,
+                open + "\\input{private}" + close, open + "x^^y" + close)) {
+            assertThrows(ArticleSource.LineError.class, () -> ArticleSource.write("Title", invalid));
+        }
+    }
+
     @Test void malformedInputAndExecutableTeXCannotBecomeArticleSource() {
         for (String body : List.of("", "\\input{private}", "\\end{document}", "x\u202ey", "x\uD801",
                 "$\\write18{private}$", "$\\csname private\\endcsname$", "$\\def\\a{b}$",
                 "$\\input{private}$", "$\\special{private}$", "$^^5cinput{private}$",
-                "$\\frac{1}{2$", "$x}$", "$x%$", "$x#", "$x\nx$", "\\[x", "# $$x$$",
-                "$" + "{".repeat(70) + "x" + "}".repeat(70) + "$")) {
+                "$\\frac{1}{2$", "$x}$", "$x%$", "$x#", "$x\nx$", "\\[x", "# $$x$$")) {
             var failure = assertThrows(IOException.class, () -> ArticleSource.write("Title", body));
             assertFalse(failure.getMessage().contains("private"));
         }
-        assertThrows(IOException.class, () -> ArticleSource.write("A\nB", "Text."));
-        assertThrows(IOException.class, () -> ArticleSource.write("A", "X".repeat(1_000_001)));
+        for (String title : List.of("", " ", "A\nB", "A\rB", "A\u2028B", "A\uD801")) {
+            assertThrows(IOException.class, () -> ArticleSource.write(title, "Text."));
+        }
     }
 }

@@ -86,6 +86,24 @@ final class ArticleLayoutTest {
         }
     }
 
+    @Test void fiveDigitReferencesKeepOldArchivesAndSelectV4OnlyWhenBreaksChange() throws Exception {
+        String body = "# References\n[9998] First.\n[9999] Second.\n[10000] Third.\n[10001] Fourth.\n[1] Last.";
+        var current = ArticleSource.write(TITLE, body);
+        assertTrue(current.startsWith("% Mathematical Days article v4\n"));
+        assertEquals(4, current.lines().filter(line -> line.endsWith("\\par\\noindent")).count());
+        assertEquals(body, ArticleSource.read(current).orElseThrow().body());
+        assertEquals(current, ArticleSource.regenerate(TITLE, body, current));
+        var relabeled = current.replace("article v4", "article v3");
+        assertTrue(ArticleSource.read(relabeled).isEmpty());
+        var old = relabeled.replace("\\par\\noindent\n[10000]", "\n[10000]")
+                .replace("\\par\\noindent\n[10001]", "\n[10001]")
+                .replace("\\par\\noindent\n[1]", "\n[1]");
+        assertEquals(body, ArticleSource.read(old).orElseThrow().body());
+        assertEquals(old, ArticleSource.regenerate(TITLE, body, old));
+        var isolated = ArticleSource.write(TITLE, "# References\n[1] First.\n[2] Second.\n\n[10000] Third.");
+        assertTrue(isolated.startsWith("% Mathematical Days article v3\n"));
+    }
+
     @Test void ordinaryBreaksBlankLinesAndMathStayOutsideTheReferenceLayout() throws Exception {
         String body = """
                 [1] A line in the introduction
@@ -112,12 +130,16 @@ final class ArticleLayoutTest {
         assumeTrue(TexCompiler.available(), "Local pdfLaTeX required");
         String first = "[1] A. Smith. Book. https://example.org/a";
         String second = "[2] B. Jones. Article. https://example.org/b";
-        String body = "See [1][2].\n# References\n" + first + "\n" + second;
-        String source = ArticleSource.write(TITLE, body);
-        try (var document = Loader.loadPDF(TexCompiler.compile(TITLE, body, source).pdf())) {
-            var rows = new PDFTextStripper().getText(document).lines().toList();
-            assertTrue(rows.contains("See [1][2]."));
-            assertEquals(List.of(first, second), rows.stream().filter(row -> row.startsWith("[")).toList());
+        for (String marker : List.of("[2]", "[10000]")) {
+            String last = second.replace("[2]", marker);
+            String claim = "See [1]" + marker + ".";
+            String body = claim + "\n# References\n" + first + "\n" + last;
+            String source = ArticleSource.write(TITLE, body);
+            try (var document = Loader.loadPDF(TexCompiler.compile(TITLE, body, source).pdf())) {
+                var rows = new PDFTextStripper().getText(document).lines().toList();
+                assertTrue(rows.contains(claim));
+                assertEquals(List.of(first, last), rows.stream().filter(row -> row.startsWith("[")).toList());
+            }
         }
     }
 

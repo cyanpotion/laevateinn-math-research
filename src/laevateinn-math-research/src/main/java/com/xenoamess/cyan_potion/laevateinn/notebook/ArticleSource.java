@@ -2,7 +2,10 @@ package com.xenoamess.cyan_potion.laevateinn.notebook;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook.Draft;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.util.Base64;
 import java.util.Optional;
 import java.util.Set;
@@ -26,7 +29,8 @@ public final class ArticleSource {
             \\emergencystretch=3em
             \\title{""";
     private enum Layout {
-        LEGACY(LEGACY_START), WRAPPED(WRAPPED_START), NUMBERED(WRAPPED_START.replace("article v2", "article v3"));
+        LEGACY(LEGACY_START), WRAPPED(WRAPPED_START), NUMBERED(WRAPPED_START.replace("article v2", "article v3")),
+        LONG_NUMBERS(WRAPPED_START.replace("article v2", "article v4"));
 
         final String prefix;
 
@@ -46,10 +50,12 @@ public final class ArticleSource {
             \\maketitle
             """;
     private static final String END = "\n\\end{document}\n";
-    private static final int MAX_SOURCE = 4 * 1024 * 1024;
+    // Keep the historical trailer spelling, including the first %! and the final newline.
+    private static final Base64.Encoder TRAILER = Base64.getMimeEncoder(76, new byte[]{'\n', '%', '!'});
+    private static final String MEMORY = "本机可用内存不足，无法完整处理排版源码。请释放内存后重试。";
     private static final String[] SECTIONS = {"", "\\section*{", "\\subsection*{", "\\subsubsection*{"};
     private static final Pattern REFERENCES = Pattern.compile("(?i)# References\\h*+(?=\\n|$)");
-    private static final Pattern ENTRY = Pattern.compile("\\h*+\\[[1-9][0-9]{0,3}]\\h++\\S");
+    private static final Pattern ENTRY = Pattern.compile("\\h*+\\[([1-9][0-9]*+)]\\h++\\S");
     private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}&&[^\\n\\r\\t]]");
     private static final Pattern WEB = Pattern.compile("(?i)https?://[a-z0-9](?:[a-z0-9._~:/?#@!&'()*+,;=%-]|\\\\[%&#_])*+");
     // Keep the command groups in a stable order for the authoring instructions.
@@ -78,9 +84,15 @@ public final class ArticleSource {
     private static final Set<String> MATH = Set.of(MATH_NAMES.split("\\s+"));
     private static final String MATH_ESCAPES = "{}|,;:! %&#_$";
     private static final String MATH_RESERVED = "$%#&@";
-    private static final int MAX_MATH_DEPTH = 64;
 
     private ArticleSource() { }
+
+    // Allow for a growing UTF-16 builder, the final string, and decoding or normalization buffers.
+    private static int sourceCapacity() {
+        Runtime vm = Runtime.getRuntime();
+        long available = vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
+        return (int) Math.min((Integer.MAX_VALUE - 8L) / Character.BYTES, available / 8);
+    }
 
     /** A position in the editable manuscript, counting the title as line one. No source or log text. */
     public static final class LineError extends IOException {
@@ -125,13 +137,13 @@ public final class ArticleSource {
         return Optional.of(new LineError(editorLine, "本机排版未通过，请检查报错行附近的公式和文字。"));
     }
 
-    /** Compact formula syntax for authors, derived from the same limits and names as the renderer. */
+    /** Compact formula syntax for authors, derived from the same names as the renderer. */
     public static String formulaSyntax() {
         return """
-                公式花括号须配对，最多嵌套 %s 层。禁用 ^^ 和裸字符「%s」。反斜杠只能接下列命令名或「%s」中的单个字符（含空格）。
+                公式花括号须配对。禁用 ^^ 和裸字符「%s」。反斜杠只能接下列命令名或「%s」中的单个字符（含空格）。
                 字母命令仅限以下名称，区分大小写，表中省略前导反斜杠。
                 %s
-                """.formatted(MAX_MATH_DEPTH, MATH_RESERVED, MATH_ESCAPES, MATH_NAMES);
+                """.formatted(MATH_RESERVED, MATH_ESCAPES, MATH_NAMES);
     }
 
     /**
@@ -140,10 +152,10 @@ public final class ArticleSource {
      * @param title one-line manuscript title
      * @param body paragraphs, optional Markdown headings and delimited mathematical expressions
      * @return the exact UTF-8 TeX source to compile and archive
-     * @throws IOException for unsafe, ambiguous or excessively large material
+     * @throws IOException for unsafe or ambiguous material, or insufficient memory for the full source
      */
     public static String write(String title, String body) throws IOException {
-        return write(title, body, Layout.NUMBERED);
+        return write(title, body, Layout.LONG_NUMBERS);
     }
 
     /** Regenerate an archived template from the manuscript, accepting only an exact match. */
@@ -157,26 +169,32 @@ public final class ArticleSource {
     }
 
     private static String write(String title, String body, Layout layout) throws IOException {
-        if (title == null || body == null || title.isBlank() || body.isBlank() || title.length() > 1024
-                || body.length() > 1_000_000 || title.contains("\n") || title.contains("\r")
+        if (title == null || body == null || title.isBlank() || body.isBlank() || title.contains("\n") || title.contains("\r")
                 || UNSAFE.matcher(title).find() || UNSAFE.matcher(body).find()) {
-            throw new IOException("请提供单行标题和非空英文正文，移除不可见字符并检查稿件长度。");
+            throw new IOException("请提供单行标题和非空英文正文，移除不可见字符。");
         }
+        int capacity = sourceCapacity();
+        if ((long) title.length() + 1 + body.length() > capacity) throw new IOException(MEMORY);
         var out = new StringBuilder(LEGACY_START);
-        render(out, title, false, Layout.LEGACY);
+        render(out, title, false, Layout.LEGACY, capacity);
         out.append(BODY);
         // Use the oldest applicable layout so unaffected manuscripts retain their exact bytes and receipts.
-        Layout used = render(out, body.replace("\r\n", "\n").replace('\r', '\n'), true, layout);
+        Layout used = render(out, body.replace("\r\n", "\n").replace('\r', '\n'), true, layout, capacity);
         out.replace(0, LEGACY_START.length(), used.prefix);
-        out.append(END);
-        String raw = Base64.getEncoder().encodeToString((title + "\n" + body).getBytes(UTF_8));
-        for (int i = 0; i < raw.length(); i += 76) {
-            out.append("%!").append(raw, i, Math.min(i + 76, raw.length())).append('\n');
+        out.append(END).append("%!");
+        // Stream the original line endings into the trailer without allocating a second manuscript.
+        var encoded = new OutputStream() {
+            @Override public void write(int value) throws IOException {
+                if (out.length() >= capacity - 1) throw new IOException(MEMORY);
+                out.append((char) value);
+            }
+        };
+        try (var raw = new BufferedWriter(new OutputStreamWriter(TRAILER.wrap(encoded), UTF_8))) {
+            raw.write(title);
+            raw.write('\n');
+            raw.write(body);
         }
-        if (out.length() > MAX_SOURCE || out.toString().getBytes(UTF_8).length > MAX_SOURCE) {
-            throw new IOException("排版后的源码超过 4 MiB，请缩短稿件。");
-        }
-        return out.toString();
+        return out.append('\n').toString();
     }
 
     /**
@@ -185,16 +203,17 @@ public final class ArticleSource {
      * @return the original title and body if a fresh encoding matches every character
      */
     public static Optional<Draft> read(String source) {
-        if (source.length() > MAX_SOURCE || Layout.of(source) == null) {
+        if (source == null || Layout.of(source) == null || source.length() > sourceCapacity()) {
             return Optional.empty();
         }
         int end = source.lastIndexOf(END);
         if (end < 0) return Optional.empty();
         var encoded = new StringBuilder();
-        for (var lines = source.substring(end + END.length()).lines().iterator(); lines.hasNext();) {
-            String line = lines.next();
-            if (!line.startsWith("%!") || line.length() > 78) return Optional.empty();
-            encoded.append(line, 2, line.length());
+        for (int i = end + END.length(); i < source.length();) {
+            int newline = source.indexOf('\n', i);
+            if (newline < 0 || newline - i > 78 || !source.startsWith("%!", i)) return Optional.empty();
+            encoded.append(source, i + 2, newline);
+            i = newline + 1;
         }
         try {
             String raw = new String(Base64.getDecoder().decode(encoded.toString()), UTF_8);
@@ -208,23 +227,26 @@ public final class ArticleSource {
         }
     }
 
-    private static Layout render(StringBuilder out, String text, boolean sections, Layout layout) throws IOException {
+    private static Layout render(StringBuilder out, String text, boolean sections, Layout layout, int capacity)
+            throws IOException {
         boolean heading = false;
         boolean wrap = layout != Layout.LEGACY;
         boolean wrapped = false;
         boolean references = false, entry = false, separated = false;
+        boolean longEntry = false, separatedLongEntry = false;
         var web = WEB.matcher(text);
         var bibliography = REFERENCES.matcher(text);
         var numbered = ENTRY.matcher(text);
         for (int i = 0; i < text.length();) {
-            if (out.length() > MAX_SOURCE) throw new IOException("排版后的源码过长。");
+            if (out.length() >= capacity) throw new IOException(MEMORY);
             char c = text.charAt(i);
             if (sections && c == '#' && (i == 0 || text.charAt(i - 1) == '\n')) {
                 int level = text.startsWith("### ", i) ? 3 : text.startsWith("## ", i) ? 2
                         : text.startsWith("# ", i) ? 1 : 0;
                 if (level > 0) {
                     heading = true;
-                    references = layout == Layout.NUMBERED && bibliography.region(i, text.length()).lookingAt();
+                    references = (layout == Layout.NUMBERED || layout == Layout.LONG_NUMBERS)
+                            && bibliography.region(i, text.length()).lookingAt();
                     entry = false;
                     out.append(SECTIONS[level]);
                     i += level + 1;
@@ -237,12 +259,18 @@ public final class ArticleSource {
             }
             if (c == '\n' && references) {
                 boolean next = numbered.region(i + 1, text.length()).lookingAt();
+                // v3 recognized at most four digits. Replay its exact line breaks when reopening
+                // an archive. New articles need v4 only where a longer number changes a break.
+                boolean longNext = next && numbered.end(1) - numbered.start(1) > 4;
+                if (longNext && layout == Layout.NUMBERED) next = false;
                 if (entry && next) {
                     // Keep the next marker at column one for the bibliography scanner.
                     out.append("\\par\\noindent");
                     separated = true;
+                    separatedLongEntry |= longEntry || longNext;
                 }
                 entry = next;
+                longEntry = longNext;
             }
             if (c == '\\' && i + 1 < text.length() && "%&$_#{}".indexOf(text.charAt(i + 1)) >= 0) {
                 out.append(c).append(text.charAt(i + 1));
@@ -265,7 +293,7 @@ public final class ArticleSource {
                     throw syntax(text, i, sections, "请检查数学公式起止符。标题和行内公式不能跨行或放置独立公式。");
                 }
                 out.append(display ? "\\[" : "\\(");
-                wrapped |= formula(out, text, start, end, sections, wrap && !display && !heading);
+                wrapped |= formula(out, text, start, end, sections, wrap && !display && !heading, capacity);
                 out.append(display ? "\\]" : "\\)");
                 i = end + closing.length();
                 continue;
@@ -274,7 +302,7 @@ public final class ArticleSource {
             if (wrap && !heading && (c == 'h' || c == 'H') && web.region(i, text.length()).lookingAt()) {
                 int end = web.end();
                 while (".,;:!?".indexOf(text.charAt(end - 1)) >= 0) end--;
-                url(out, text, i, end);
+                url(out, text, i, end, capacity);
                 wrapped = true;
                 i = end;
                 continue;
@@ -286,16 +314,17 @@ public final class ArticleSource {
             i++;
         }
         if (heading) out.append('}');
+        if (separatedLongEntry) return Layout.LONG_NUMBERS;
         return separated ? Layout.NUMBERED : wrapped ? Layout.WRAPPED : Layout.LEGACY;
     }
 
     // OT1 typewriter has real ASCII tilde and underscore glyphs. Keep line breaks discretionary
     // so copying a wrapped path never picks up an extra hyphen or a substituted text accent.
-    private static void url(StringBuilder out, String text, int start, int end) throws IOException {
+    private static void url(StringBuilder out, String text, int start, int end, int capacity) throws IOException {
         out.append("\\texttt{");
         int last = start + (text.charAt(start + 4) == ':' ? 7 : 8);
         for (int i = start; i < end; i++) {
-            if (out.length() > MAX_SOURCE) throw new IOException("排版后的源码过长。");
+            if (out.length() >= capacity) throw new IOException(MEMORY);
             char c = text.charAt(i);
             if (c == '\\') c = text.charAt(++i); // WEB accepts only the existing escaped punctuation.
             switch (c) {
@@ -314,11 +343,12 @@ public final class ArticleSource {
         out.append('}');
     }
 
-    private static boolean formula(StringBuilder out, String text, int start, int end, boolean body, boolean wrap)
-            throws IOException {
+    private static boolean formula(StringBuilder out, String text, int start, int end, boolean body, boolean wrap,
+                                   int capacity) throws IOException {
         int depth = 0;
         boolean wrapped = false;
         for (int i = start; i < end;) {
+            if (out.length() >= capacity) throw new IOException(MEMORY);
             char c = text.charAt(i++);
             if (c == '\\') {
                 if (i < end && MATH_ESCAPES.indexOf(text.charAt(i)) >= 0) {
@@ -334,9 +364,10 @@ public final class ArticleSource {
                 out.append(text, word - 1, i);
                 continue;
             }
-            if (c == '{' && ++depth > MAX_MATH_DEPTH || c == '}' && --depth < 0 || MATH_RESERVED.indexOf(c) >= 0
-                    || c == '^' && i < end && text.charAt(i) == '^') {
-                throw syntax(text, i - 1, body, "请检查公式分组、特殊字符或过深嵌套。");
+            if (c == '{') depth++;
+            if (c == '}' && --depth < 0) throw syntax(text, i - 1, body, "公式中的花括号不成对。");
+            if (MATH_RESERVED.indexOf(c) >= 0 || c == '^' && i < end && text.charAt(i) == '^') {
+                throw syntax(text, i - 1, body, "请检查公式中的特殊字符。");
             }
             String symbol = symbol(c);
             if (symbol != null) out.append('{').append(symbol).append('}');

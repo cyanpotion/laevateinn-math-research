@@ -2,10 +2,12 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -115,7 +117,7 @@ class ReferenceSubmissionTest {
         assertEquals(basis, ReferenceStageTable.field(item, "basis"));
         var packet = JSON.createObjectNode();
         packet.putArray("issues");
-        ReferenceStageIssues.collect(packet, 2, java.util.Set.of("C1"), data);
+        ReferenceStageIssues.collect(packet, 2, Set.of("C1"), data);
         assertTrue(ReferenceStageIssues.stored(packet.path("issues")).contains("I2-C1-MATHEMATICS"));
         item.put("basis", basis + "\nPrivateOnly");
         invalid(data, false, "data.rows[1].checks.MATHEMATICS.basis");
@@ -172,7 +174,9 @@ class ReferenceSubmissionTest {
             omissions.add(1);
         }
         text.append("# References\n");
-        for (int i = 1; i <= count; i++) text.append("[").append(i).append("] A. Trees 2025. https://example.org/").append(i).append('\n');
+        for (int i = 1; i <= count; i++) {
+            text.append("[").append(i).append("] A. Trees 2025. https://example.org/").append(i).append('\n');
+        }
         String body = text.toString();
         var inventory = ReferenceStageInventory.scan("", "", body, body);
         assertEquals(2 * count, inventory.sites().size());
@@ -188,5 +192,21 @@ class ReferenceSubmissionTest {
             var broken = body.replace("[10001].", "[" + invalid + "].");
             assertThrows(IOException.class, () -> ReferenceStageInventory.scan("", "", broken, broken));
         }
+    }
+
+    @Test void correctionSearchKeepsEveryWorkEvenAfterItStopsRepeatingUrls() throws IOException {
+        var data = audit();
+        var work = (ObjectNode) data.at("/rows/0");
+        var rows = data.putArray("rows");
+        for (int i = 1; i <= 10_001; i++) rows.add(work.deepCopy().put("id", "R" + i));
+        ReferenceSubmission.progress(data);
+        var run = ResearchRun.start("paper", 6).dispatch("revision", "rules");
+        var context = new Stage.Context(null, null, null, run, 1, 70, "revision");
+        var packet = ReferenceStageArchive.packet(context, new Stage.Answer(data, "initial", true), null, Set.of());
+        var checks = packet.at("/coordinator/correctionSearch/checks");
+        assertEquals(rows.size(), checks.size());
+        assertEquals("R10001", checks.get(10_000).path("id").asText());
+        assertTrue(checks.get(10_000).has("status"));
+        assertFalse(checks.get(10_000).has("page"));
     }
 }
