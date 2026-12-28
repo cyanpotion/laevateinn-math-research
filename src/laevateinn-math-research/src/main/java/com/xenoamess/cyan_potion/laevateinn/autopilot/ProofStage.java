@@ -49,6 +49,8 @@ public final class ProofStage implements Stage {
     private static final String UNFINISHED = "尚未明确完成全文形式化。请补齐漏项和证明并逐项核对，确实完成后再按指定原句报告。";
     private static final List<String> CONTINUE = List.of(FORMAT, BATCH_FORMAT, BATCH_CHANGED,
             BATCH_INCOMPLETE, EMPTY, MISSING, COUNT, INVALID, FIELDS, APPROVED, UNFINISHED);
+    private static final Pattern BATCH_PROGRESS = Pattern.compile(
+            "已暂存 ([1-9][0-9]{0,2}) 项声明，共 ([1-9][0-9]{0,2}|1000) 项。尚未验证，下轮从第 ([1-9][0-9]{0,2}|1000) 项继续。");
     private static final Pattern DECLARATION_NUMBER = Pattern.compile("第 ([1-9][0-9]{0,2}|" + MAX_DRAFT_TARGETS + ") 项");
     private static final String REJECTED = "未通过检查。";
     private static final String LEGACY_ADVICE = "请逐项核对 target、statement 和 proof 的语法与策略。";
@@ -182,6 +184,18 @@ public final class ProofStage implements Stage {
         }
         var saved = ProofBatchStore.load(c, rules(c), rows);
         return new Batch(saved.key().substring(0, 16), rows, saved.prefix());
+    }
+
+    /** Display only bounded progress and recognized local diagnostics from the current attempt. */
+    public static String batchHint(String gap) {
+        if (gap == null) return "";
+        if (BATCH_INCOMPLETE.equals(gap) || BATCH_BLOCKED.equals(gap) || BATCH_CHANGED.equals(gap)) return gap;
+        var progress = BATCH_PROGRESS.matcher(gap);
+        if (!progress.matches()) return "";
+        int saved = Integer.parseInt(progress.group(1));
+        int total = Integer.parseInt(progress.group(2));
+        int next = Integer.parseInt(progress.group(3));
+        return saved < total && next == saved + 1 ? "本机" + gap : "";
     }
 
     private static String lastCorrection(StepReport report) {

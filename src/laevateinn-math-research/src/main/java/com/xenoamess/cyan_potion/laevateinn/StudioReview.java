@@ -245,7 +245,9 @@ final class StudioReview {
     }
 
     static List<String> guidance(ResearchRun run) {
-        if (run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT) return List.of();
+        boolean betweenBatches = run.step() == 4 && run.phase() == ResearchRun.Status.READY;
+        if (!betweenBatches && run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT)
+            return List.of();
         var history = run.history();
         for (int i = history.size() - 1; i >= 0; i--) {
             var event = history.get(i);
@@ -278,8 +280,15 @@ final class StudioReview {
                 }
                 case BLOCK, RETRY -> {
                     if (event.report() == null || !event.gaps().equals(run.gaps())) return List.of();
+                    var local = event.report().localGaps();
+                    // A batch awaiting continuation emits one local gap without any verification receipts.
+                    if (event.step() == 4 && local.size() == 1 && event.report().receipts().isEmpty()) {
+                        String hint = ProofStage.batchHint(local.getFirst());
+                        if (!hint.isEmpty()) return List.of(hint);
+                    }
+                    if (betweenBatches) return List.of();
                     // The checklist cannot offer final approval until a declaration is available.
-                    return event.report().localGaps().stream()
+                    return local.stream()
                             .sorted(java.util.Comparator.comparing(gap -> !MISSING_CHALLENGE.equals(gap)))
                             .map(gap -> advice(event, gap))
                             .filter(hint -> !hint.isEmpty()).distinct().limit(6).toList();
