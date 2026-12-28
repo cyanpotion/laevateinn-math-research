@@ -271,7 +271,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             && kind == Notebook.Kind.NOTES && paper != null && edition == paper.versions().size() && worker == null; }
     boolean privateDraftReport() {
         return screen == Screen.REPORT && (StudioOpeningDraft.TITLE.equals(reportTitle)
-                || StudioJournalDraft.TITLE.equals(reportTitle) || knowledge.reading(this));
+                || StudioJournalDraft.TITLE.equals(reportTitle) || StudioProofCorrection.RESULT.equals(reportTitle)
+                || knowledge.reading(this));
     }
     private Screen returnTo = Screen.ROOM;
 
@@ -818,6 +819,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** Current visual revision, used to avoid redundant GPU uploads. */
     public long revision() { return revision; }
+
+    boolean renderedAfter(long previous) { return rendered > previous; }
 
     /** Client width only affects the reader footer. Page and input coordinates stay logical. */
     public void readerWindowWidth(int width) {
@@ -1855,8 +1858,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             StudioRuleLibrary.handle(this, home, id);
             return;
         }
-        if (id.equals(StudioProofCorrection.BUTTON)) {
-            StudioProofCorrection.open(this, home);
+        if (id.equals(StudioProofCorrection.BUTTON) || id.equals(StudioProofCorrection.TRIAL)) {
+            StudioProofCorrection.open(this, home, id.equals(StudioProofCorrection.TRIAL));
             return;
         }
         if (id.startsWith("edit_")) {

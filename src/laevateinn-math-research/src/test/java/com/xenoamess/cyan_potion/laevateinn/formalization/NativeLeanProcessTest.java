@@ -34,6 +34,7 @@ final class NativeLeanProcessTest {
                 }
                 case "invalid" -> System.out.write(new byte[]{(byte) 0xff});
                 case "empty" -> { }
+                case "trialExit" -> System.exit(1);
                 case "fail" -> {
                     System.err.println("PRIVATE");
                     System.exit(2);
@@ -76,7 +77,7 @@ final class NativeLeanProcessTest {
     }
 
     @Test void failuresAndIncompleteOrExcessiveOutputDoNotReturnObservations() throws Exception {
-        for (String mode : List.of("fail", "invalid", "excess", "warnings")) {
+        for (String mode : List.of("trialExit", "fail", "invalid", "excess", "warnings")) {
             var process = child(mode);
             var failure = assertThrows(IOException.class, () -> NativeLeanProcess.collect(process, null, LIMIT), mode);
             assertFalse(failure.toString().contains("PRIVATE"));

@@ -10,14 +10,19 @@ import java.nio.file.Path;
 /** Keep unverified declarations in the local editor, outside reports and assistant excerpts. */
 final class StudioProofCorrection {
     static final String BUTTON = "edit_proof_correction";
+    static final String TRIAL = "edit_proof_trial";
+    static final String RESULT = "暂存试编结果";
     private static final String REOPEN = "无法核对当前暂存，请重新打开「校对暂存」。";
+    private static final String RETRY = "未取得完整试编结果。请核对当前版本和暂存，重新打开「试编暂存」。";
     private final ResearchSession room;
     private final Notebook source;
     private final Paper paper;
     private final int edition;
+    private final boolean trial;
 
-    private StudioProofCorrection(ResearchSession room) {
+    private StudioProofCorrection(ResearchSession room, boolean trial) {
         this.room = room;
+        this.trial = trial;
         source = room.notebook;
         paper = room.paper;
         edition = room.edition;
@@ -34,8 +39,8 @@ final class StudioProofCorrection {
                 && room.notebook == source && room.paper == paper && room.edition == edition;
     }
 
-    static void open(ResearchSession room, Path home) {
-        var desk = new StudioProofCorrection(room);
+    static void open(ResearchSession room, Path home, boolean trial) {
+        var desk = new StudioProofCorrection(room, trial);
         if (!desk.selected() || !available(room)) throw new IllegalStateException();
         room.async("正在读取本机暂存证明…", () -> {
             try {
@@ -44,45 +49,89 @@ final class StudioProofCorrection {
             } catch (ProofCorrection.Unavailable unavailable) {
                 return () -> desk.notice(unavailable.getMessage());
             } catch (IOException | RuntimeException failure) {
-                return () -> desk.notice(REOPEN);
+                return () -> desk.notice(trial ? RETRY : REOPEN);
             }
         });
     }
 
     private void notice(String message) {
-        if (selected()) room.message = message;
+        if (!selected()) return;
+        if (trial) {
+            room.reportFromHere(message);
+            room.reportTitle = RESULT;
+            room.message = "本机试编不核定证明，不改稿，不外发。";
+        } else room.message = message;
     }
 
     private void choose(ProofCorrection draft, String initial, String warning) {
         if (!selected() || !available(room)) return;
-        room.edit("校对暂存  ·  " + warning + "请输入声明序号（1 至 " + draft.size() + "），确认后查看证明。",
-                initial, input -> {
-                    int number;
-                    try {
-                        number = Integer.parseInt(input.strip());
-                    } catch (NumberFormatException invalid) {
-                        number = 0;
-                    }
-                    if (number < 1 || number > draft.size()) {
-                        choose(draft, input, "序号无效。");
-                        return;
-                    }
-                    load(draft, number);
-                });
+        String range = "（1 至 " + draft.size() + "）";
+        String title = trial ? "试编暂存  ·  " + warning + "从首项开始，试编前几项" + range + "？确认后仅预览。"
+                : "校对暂存  ·  " + warning + "请输入声明序号" + range + "，确认后查看证明。";
+        room.edit(title, initial, input -> {
+            int number;
+            try {
+                number = Integer.parseInt(input.strip());
+            } catch (NumberFormatException invalid) {
+                number = 0;
+            }
+            if (number < 1 || number > draft.size()) {
+                choose(draft, input, trial ? "项数无效。" : "序号无效。");
+                return;
+            }
+            load(draft, number);
+        });
     }
 
     private void load(ProofCorrection draft, int number) {
         if (!selected() || !available(room)) {
-            notice(REOPEN);
+            notice(trial ? RETRY : REOPEN);
             return;
         }
-        room.async("正在读取第 " + number + " 项证明…", () -> {
+        room.async(trial ? "正在构建前 " + number + " 项的试编预览…" : "正在读取第 " + number + " 项证明…", () -> {
             try {
+                if (trial) {
+                    String preview = draft.trialPreview(number);
+                    if (preview == null || preview.isBlank() || preview.codePointCount(0, preview.length()) > 5_000_000)
+                        return () -> notice("无法完整显示试编预览，未运行。请减少项数后重试。");
+                    return () -> confirmTrial(draft, number, preview);
+                }
                 String text = draft.template(number);
                 return () -> edit(draft, number, text, "");
             } catch (IOException | RuntimeException failure) {
-                return () -> notice(REOPEN);
+                return () -> notice(trial ? RETRY : REOPEN);
             }
+        });
+    }
+
+    private void confirmTrial(ProofCorrection draft, int number, String preview) {
+        if (!selected() || !available(room)) return;
+        // Even a tiny solution needs the tall form so a double click on the count cannot start Lean.
+        String shown = preview.length() > 90 ? preview : preview + "\n\n—— Solution.lean 预览结束 ——\n";
+        long beforePreview = room.revision();
+        room.edit("试编暂存  ·  将用本机非隔离的 Lean 工具运行前 " + number + " 项受限证明。"
+                + "只试编，不核定、不改稿、不外发。\n请核对完整的 Solution.lean，保持原样后确认。"
+                + "若不信任本机环境，请取消。", shown, input -> {
+            if (!room.renderedAfter(beforePreview) || !selected() || !available(room) || !shown.equals(input)) {
+                notice("预览尚未显示或内容已变化，未试编。请重新打开「试编暂存」。");
+                return;
+            }
+            room.async("正在本机试编前 " + number + " 项暂存证明…", () -> {
+                try {
+                    // Revalidate the entire snapshot, including unselected items, before launching a local tool.
+                    if (!preview.equals(draft.trialPreview(number)))
+                        return () -> notice("暂存已变化，未试编。请重新打开「试编暂存」。");
+                    String result = draft.trial(number);
+                    return () -> notice(result == null || result.isBlank() ? RETRY : result);
+                } catch (ProofCorrection.Unavailable unavailable) {
+                    return () -> notice(unavailable.getMessage());
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                    return () -> notice("本次试编已中止。");
+                } catch (IOException | RuntimeException failure) {
+                    return () -> notice(RETRY);
+                }
+            });
         });
     }
 

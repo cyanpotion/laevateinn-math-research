@@ -75,7 +75,7 @@ final class NativeProofReplay {
         return runs;
     }
 
-    private static Path locate(Path paper, String lock) throws IOException {
+    static Path locate(Path paper, String lock) throws IOException {
         String property = System.getProperty(ROOT);
         String tag = LeanToolchains.choose(lock).version();
         try {

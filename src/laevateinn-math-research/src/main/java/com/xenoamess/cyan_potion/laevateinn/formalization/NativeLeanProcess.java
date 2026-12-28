@@ -109,6 +109,33 @@ final class NativeLeanProcess {
         }
     }
 
+    /** Run only the fixed version probes and Lean's type checker, never a paper project or a build script. */
+    static Observation trial(Path tools, ProofDraft draft, String lock) throws IOException, InterruptedException {
+        if (Thread.interrupted()) throw new InterruptedException();
+        var targets = draft.declarations().stream().map(ProofDraft.Declaration::target).toList();
+        var plan = NativeLeanCommands.plan(tools, targets, Formalization.AXIOMS);
+        Path temp = Path.of(System.getProperty("java.io.tmpdir"));
+        if (temp.toString().indexOf(File.pathSeparatorChar) >= 0 || !RecoveryFiles.attributes(temp).isDirectory())
+            throw new IOException();
+        Path work = Files.createTempDirectory(temp, "laevateinn-trial-");
+        try {
+            var env = environment(tools, work);
+            var probes = new ArrayList<Step>();
+            var compiler = runStep(plan.get(0), work, env, TIMEOUT, probes);
+            var lake = runStep(plan.get(1), work, env, TIMEOUT, probes);
+            LocalProofVerifier.versions(compiler, lake, lock);
+            if (Thread.interrupted()) throw new InterruptedException();
+            Files.write(work.resolve("Solution.lean"), draft.files().get("lean/Solution.lean"), CREATE_NEW);
+            var command = new ProcessBuilder(plan.getFirst().argv().getFirst(), "--json", "Solution.lean")
+                    .directory(work.toFile());
+            command.environment().clear();
+            command.environment().putAll(env);
+            return collect(command.start(), null, TIMEOUT, new Capture(), true);
+        } finally {
+            clean(work);
+        }
+    }
+
     static Attempt compare(NativeLeanCommands.Invocation action, Path work, Map<String, String> env,
                            List<Step> steps, List<Observation> completed) throws InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
@@ -213,6 +240,11 @@ final class NativeLeanProcess {
 
     private static Observation collect(Process process, Path output, Duration limit, Capture capture)
             throws IOException, InterruptedException {
+        return collect(process, output, limit, capture, false);
+    }
+
+    private static Observation collect(Process process, Path output, Duration limit, Capture capture,
+                                       boolean trialDiagnostics) throws IOException, InterruptedException {
         var stdout = new FutureTask<>(() -> {
             try (var source = process.getInputStream()) {
                 if (output != null) return export(source, output);
@@ -245,7 +277,8 @@ final class NativeLeanProcess {
             } while (!process.waitFor(50, TimeUnit.MILLISECONDS));
             capture.exitCode = process.exitValue();
             stderr.get(2, TimeUnit.SECONDS);
-            if (capture.exitCode != 0) throw new IOException();
+            if (trialDiagnostics && capture.stderr.size() != 0) throw new IOException();
+            if (capture.exitCode != 0 && !(trialDiagnostics && capture.exitCode == 1)) throw new IOException();
             return new Observation(capture.exitCode, false, stdout.get(2, TimeUnit.SECONDS));
         } catch (TimeoutException failure) {
             capture.timedOut = true;

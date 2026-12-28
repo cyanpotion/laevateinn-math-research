@@ -87,7 +87,8 @@ final class StudioAssistants {
                 continue;
             }
             if (item.key().equals("claims") && StudioProofCorrection.available(s)) {
-                c.lines("梳理数学结论，校对\n本机暂存的证明。", 294, y + 17, 216, 17, 2, INK);
+                c.lines("核对\n证明", 294, y + 17, 58, 17, 2, INK);
+                c.button(StudioProofCorrection.TRIAL, "试编暂存", 361, y, 144, 49, false, true);
                 c.button(StudioProofCorrection.BUTTON, "校对暂存", 519, y, 144, 49, false, true);
             } else if (item.key().equals("auditdesk") && reason == null && s.edition > 1 && s.editor != null) {
                 c.lines("当前审稿  第 " + s.edition + " 版\n重评对象  第 " + (s.edition - 1) + " 版",

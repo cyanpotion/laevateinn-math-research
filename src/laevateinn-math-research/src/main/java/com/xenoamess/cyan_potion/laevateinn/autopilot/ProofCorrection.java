@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofTrial;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -73,6 +74,38 @@ public final class ProofCorrection {
 
     public String template(int number) throws IOException {
         return header(number) + snapshot.prefix().get(number - 1).get("proof").textValue();
+    }
+
+    // Rebuild exactly the prefix the player selected. A declaration may depend on any earlier one.
+    private ProofDraft prefix(int number) throws IOException {
+        if (number < 1 || number > size()) throw new InvalidEdit("请选择已暂存的序号。");
+        var declarations = ProofStageInventory.JSON.createArrayNode();
+        for (int i = 0; i < number; i++) declarations.add(snapshot.prefix().get(i));
+        return ProofDraft.assemble(snapshot.draft().subList(0, number).stream().map(ClaimDesk.Row::target).toList(),
+                declarations);
+    }
+
+    private void checkTrial() throws IOException {
+        context.ensureCurrent();
+        if (!policy.equals(policy(context)) || !rows.equals(ClaimDesk.pendingCandidates(context.notebook(),
+                context.id(), context.edition(), context.profile()))
+                || !snapshot.equals(ProofBatchStore.load(context, policy, rows)))
+            throw new Unavailable("暂存证明、清单或规范有变化，请重新预览。");
+    }
+
+    public String trialPreview(int number) throws IOException {
+        checkTrial();
+        return new String(prefix(number).files().get("lean/Solution.lean"), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** A manual, local check of displayed text. Never activates a candidate or updates the run. */
+    public String trial(int number) throws IOException, InterruptedException {
+        var draft = prefix(number);
+        checkTrial();
+        var paper = context.notebook().store().open(context.id()).directory();
+        String result = ProofTrial.compile(context.profile(), paper, draft);
+        checkTrial();
+        return result;
     }
 
     public void save(int number, String form) throws IOException {
