@@ -146,9 +146,7 @@ final class StudioChatTransport {
                     agent.useChatContext(metadata == null ? 0 : metadata.contextWindow(),
                             metadata == null ? 0 : metadata.autoCompactTokenLimit());
                     if (grant.autoSearch()) agent.enableChatCitations();
-                    message = message(turns, question, grant.autoSearch() ? Advisor.CHAT_SEARCH
-                            + "若调用 web_search 检索，答复前须用 open_page 打开所依据的原文完整公开 URL，或用 find_in_page 查阅原文。"
-                            + "仅看到检索摘要不能当作已核对。普通闲聊和数学推导无需调用任何工具。" : Advisor.CHAT);
+                    message = message(turns, question, grant.autoSearch() ? Advisor.CHAT_SEARCH : Advisor.CHAT);
                 }
                 var reply = agent.executeChatTurn(message, ResearchAgent.UNTIL_COMPLETION, delta, () -> {
                     verify.run();

@@ -106,7 +106,7 @@ final class StudioChatSources {
     void paint(StudioCanvas c) {
         if (!open()) return;
         sheet(c);
-        c.text(notice.isEmpty() ? "请先核对网址。「打开网页」会使用系统浏览器。" : notice,
+        c.text(notice.isEmpty() ? "链接可能只来自搜索结果。请核对原文。「打开网页」会使用系统浏览器。" : notice,
                 72, 163, 18, notice.isEmpty() ? MUTE : WARM);
         for (int i = page * ROWS; i < Math.min(links.size(), (page + 1) * ROWS); i++) row(c, i);
         c.g.setColor(RULE);

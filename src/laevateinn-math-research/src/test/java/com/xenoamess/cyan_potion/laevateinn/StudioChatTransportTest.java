@@ -91,14 +91,18 @@ final class StudioChatTransportTest {
     }
 
     private String send(List<Turn> history, Consumer<String> listener) throws Exception {
+        return send(history, listener, false);
+    }
+
+    private String send(List<Turn> history, Consumer<String> listener, boolean expectedSearch) throws Exception {
         return StudioChatTransport.send(room, owner, history, QUESTION, CHOICE, listener,
                 (id, state, request, choice, search) -> {
-                    assertFalse(search);
+                    assertEquals(expectedSearch, search);
                     assertEquals(owner, id);
                     var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
                     accounts.select(id);
-                    return codex.bind(accounts, id, room.profile.resolve("unused"), state.resolve(id.toString()), request,
-                            new RuleLoader(room.profile.resolve("no-paper-rules")), choice.slug(), choice.effort(),
+                    return codex.bindRequest(accounts, id, room.profile.resolve("unused"), state.resolve(id.toString()), request,
+                            new RuleLoader(room.profile.resolve("no-paper-rules")), choice.slug(), choice.effort(), search,
                             ignored -> {});
                 }).text();
     }
@@ -184,6 +188,16 @@ final class StudioChatTransportTest {
         assertEquals(ANSWER, answer);
         assertEquals("turn/start", codex.pipe.sent(1).path("method").asText());
         assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(2));
+    }
+
+    @Test void autoSearchUsesTheSameEvidenceInstructionsAsDirectChatWithoutForcingAPageOpen() throws Exception {
+        room.chat.approved = new StudioChatTransport.Approval(
+                StudioConsent.previewAccount(room.advisor.profiles()), room.execution.mode(CHAT), true);
+        assertEquals(ANSWER, send(List.of(), preview::append, true));
+        String instructions = codex.pipe.sent(0).at("/params/baseInstructions").asText();
+        assertEquals(Advisor.CHAT_SEARCH, instructions);
+        assertTrue(instructions.contains("说明尚未核对原文"));
+        assertFalse(instructions.contains("答复前须用"));
     }
 
     @Test void aSearchEventStopsTheChatWithoutAdoptingTheRestOfTheReply() throws Exception {
