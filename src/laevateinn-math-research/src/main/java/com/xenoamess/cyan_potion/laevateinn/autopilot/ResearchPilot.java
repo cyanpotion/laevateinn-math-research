@@ -924,7 +924,11 @@ public final class ResearchPilot implements AutoCloseable {
             UUID approval = null;
             String opinionDigest = null;
             if (!held && (run.step() == 4 || run.step() == 6)) {
-                String diagnostics = String.join("\n", evidence.gaps());
+                // The first page must include the author's concrete next steps even if the local
+                // checker can say only that the submission is incomplete. Keep them untrusted.
+                var findings = new java.util.LinkedHashSet<>(parsed.gaps());
+                findings.addAll(evidence.gaps());
+                String diagnostics = String.join("\n", findings);
                 if (trial != null) diagnostics += "\n" + trial.feedback();
                 if (!independentReply.isBlank()) diagnostics += "\n独立报告\n" + independentReply;
                 if (!raw.searchSources().isEmpty()) diagnostics += "\n已检索来源\n" + String.join("\n", raw.searchSources());

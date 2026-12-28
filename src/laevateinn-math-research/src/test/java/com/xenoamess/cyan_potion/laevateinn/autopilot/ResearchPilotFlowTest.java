@@ -635,6 +635,27 @@ final class ResearchPilotFlowTest {
         }
     }
 
+    @Test void proofContinuationRetainsSpecificModelGapsAlongsideTheLocalFinding() throws Exception {
+        notebook.saveRun(id, ResearchRun.start(id, 4).instruct("proof", STEER));
+        var saved = new ArrayList<String>();
+        var channel = new LocalChannel() {
+            @Override String answer(int step, Message message) throws IOException {
+                if (!saved.isEmpty()) throw ResearchPilot.Unavailable.budget();
+                return """
+                        {"status":"INCOMPLETE","summary":"有待补证。","quote":"有待补证。",
+                         "gaps":["须独立枚举有序对。","核对全长加权求和。"],"data":{}}
+                        """;
+            }
+            @Override public void remember(int step, UUID request, String revision, String text, String diagnostics) {
+                saved.add(diagnostics);
+            }
+        };
+        try (var pilot = pilot(ignored -> {})) {
+            run(pilot, channel);
+            assertEquals(List.of("须独立枚举有序对。\n核对全长加权求和。\n待核对"), saved);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void proofBudgetOnlyConsumesATurnIfARequestWasAlreadyAccepted(boolean accepted) throws Exception {
