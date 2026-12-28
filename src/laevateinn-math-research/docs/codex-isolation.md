@@ -21,7 +21,9 @@
 | 用途 | 状态目录 | 令牌与请求 |
 | --- | --- | --- |
 | 设置里的本机检查 | `probes/<随机编号>` | 只用占位令牌，不发模型请求 |
-| 测试方案连接、和博士聊聊、选题抽卡 | 分别在 `codex-checks/`、`chat/`、`codex-draw/` 下按注册编号和请求编号分开 | 仅抽卡要求公开检索。方案测试和日常聊天都不启用检索 |
+| 测试方案连接 | `codex-checks/<注册编号>/<请求编号>` | 只发送固定例题，不启用检索 |
+| [和博士聊聊](manual/desk-and-chat.md#让博士接着上一轮回答) | `chat/<注册编号>/<请求编号>` | 新对话默认「自动搜索」，可按需查公开网页，也可直接回答。每段可单独关闭搜索。发送时固定本轮设置，不自动附论文，不开放本机工具 |
+| 选题抽卡 | `codex-draw/<注册编号>/<请求编号>` | 必须完成公开检索 |
 | 问博士 | `advice/<论文编号>/<注册编号>/<请求编号>` | 第 1 步开题和第 2 步[选刊](venues-desktop.md#在研究桌手动选刊)必须联网检索，第 3 至 7 步不开启检索 |
 | 论文讨论 | `discussions/<论文编号>/<注册编号>/<请求编号>` | 每次单独确认，不检索。送达不明时用讨论记录核对 |
 | 自动研究中的 Codex 请求 | `research-runs/<论文编号>/<注册编号>/<请求编号>` | 在本篇授权内逐次启动，独立复核和主请求分开。中断后按本篇记录核对 |
@@ -33,7 +35,7 @@
 
 ## 原版能限制什么
 
-- [该版本的沙箱策略](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L1296-L1332)中，`read-only` 默认禁网且不给写权限，仍允许读取系统权限可见的文件。空工作目录无法限定可读范围。[审批策略](https://learn.chatgpt.com/docs/agent-approvals-security)中的 `never` 关闭审批提问，沙箱允许的命令仍可运行。当前适配器另行禁用 Shell、统一执行、代码工具、插件和 MCP。仅在需要检索的请求中启用服务端网页搜索。
+- [该版本的沙箱策略](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L1296-L1332)中，`read-only` 默认禁网且不给写权限，仍允许读取系统权限可见的文件。空工作目录无法限定可读范围。[审批策略](https://learn.chatgpt.com/docs/agent-approvals-security)中的 `never` 关闭审批提问，沙箱允许的命令仍可运行。当前适配器另行禁用 Shell、统一执行、代码工具、插件和 MCP。只有本轮允许检索时才启用服务端网页搜索。
 - [Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)有 MXC、`elevated` 和 `unelevated`。MXC 依赖主机支持，优先选择 MXC 仍可能回退。`elevated` 需要管理员批准配置，命令使用低权限身份和防火墙规则。`unelevated` 网络隔离较弱，不能拒读指定路径。游戏应阻止降级到该模式。[就绪状态](https://learn.chatgpt.com/docs/app-server)中的 `ready` 也可能来自旧实现，不能单独用于放行。
 - 0.180.0 生成的 `v2/ThreadShellCommandParams.json` 明确说明 `thread/shellCommand` 在沙箱外以完整权限运行。游戏不向模型或游戏 MCP 透传此接口，也不转发任意 `command/exec`、进程启动或配置写入请求。收到命令与文件审批时返回 `decline`，追加权限返回空集合，未知请求拒绝。
 

@@ -40,6 +40,9 @@ final class StudioDialogue {
         String draft = "";
         double reading = -1;
         boolean includeHistory = true;
+        boolean autoSearch = true;
+        // Local references follow the visible transcript. Only text pairs enter the replay context.
+        final List<List<String>> sourcesByTurn = new ArrayList<>(VISIBLE);
         List<Turn> turns = List.of();
         List<Turn> context = List.of();
 
@@ -52,7 +55,7 @@ final class StudioDialogue {
             if (now.isAfter(updatedAt)) updatedAt = now;
         }
 
-        void append(Turn turn) {
+        void append(Turn turn, List<String> sources) {
             touch();
             if (turns.isEmpty()) {
                 String question = turn.question().strip().replaceAll("\\s+", " ");
@@ -60,8 +63,12 @@ final class StudioDialogue {
                         + "…" + question.substring(question.offsetByCodePoints(question.length(), -13));
             }
             var visible = new ArrayList<>(turns);
-            if (visible.size() == VISIBLE) visible.removeFirst();
+            if (visible.size() == VISIBLE) {
+                visible.removeFirst();
+                sourcesByTurn.removeFirst();
+            }
             visible.add(turn);
+            sourcesByTurn.add(sources);
             turns = List.copyOf(visible);
 
             // Only reuse a consecutive suffix. Never join a follow-up to an unrelated earlier
@@ -220,6 +227,12 @@ final class StudioDialogue {
         current.touch();
     }
 
+    boolean autoSearch() { return current.autoSearch; }
+    void toggleSearch() {
+        current.autoSearch = !current.autoSearch;
+        current.touch();
+    }
+
     Advisor.Choice choice() { return current.choice; }
 
     void choice(Advisor.Choice choice) {
@@ -238,6 +251,10 @@ final class StudioDialogue {
 
     List<Turn> turns() { return current.turns; }
     List<Turn> context() { return current.context; }
+    List<String> sources(int turnIndex) {
+        var sources = current.sourcesByTurn;
+        return turnIndex < 0 || turnIndex >= sources.size() ? List.of() : sources.get(turnIndex);
+    }
 
     /** The ticket carries no text and cannot be forged by repeating a question. */
     Object begin(ResearchSession s, String text) {
@@ -255,6 +272,10 @@ final class StudioDialogue {
 
     /** Call only with the final reply, never a streaming preview. */
     boolean completed(ResearchSession s, Object ticket, String answer) {
+        return completed(s, ticket, answer, List.of());
+    }
+
+    boolean completed(ResearchSession s, Object ticket, String answer, List<String> sources) {
         var selected = selected(s);
         sync(selected);
         if (!pending(ticket)) return false;
@@ -265,7 +286,7 @@ final class StudioDialogue {
         // A turn sent with history off shares only its own pair. Earlier turns may still
         // need consent when history is turned back on, until they age out of the suffix.
         int known = current.lastLogin != null && current.lastLogin.matches(selected) ? current.knownSuffix : 0;
-        current.append(new Turn(sent, answer));
+        current.append(new Turn(sent, answer), List.copyOf(sources));
         current.lastLogin = login;
         current.knownSuffix = included ? current.context.size() : Math.min(known + 1, current.context.size());
         return true;

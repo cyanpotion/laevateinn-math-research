@@ -95,6 +95,75 @@ final class StudioDialogueTest {
         return calls.remove();
     }
 
+    @Test void automaticSearchShowsOnlyThisTurnsPagesAndCanBeDisabledWithoutLosingContext() throws Exception {
+        var release = new java.util.concurrent.CountDownLatch(1);
+        server.createContext("/v1/responses", exchange -> {
+            try (exchange) {
+                var request = JSON.readTree(exchange.getRequestBody());
+                calls.add(request);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, 0);
+                var output = exchange.getResponseBody();
+                if (request.has("tools")) {
+                    output.write("data: {\"type\":\"response.web_search_call.searching\",\"item_id\":\"ws_1\"}\n\n"
+                            .getBytes(StandardCharsets.UTF_8));
+                    output.flush();
+                    try {
+                        if (!release.await(15, java.util.concurrent.TimeUnit.SECONDS)) return;
+                    } catch (InterruptedException stop) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    String item = """
+                            {"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","sources":[
+                            {"type":"url","url":"https://example.test/graph?tracking=discard"},
+                            {"type":"url","url":"https://example.test/graph"},
+                            {"type":"url","url":"http://localhost/private"}]}},""".replace("\n", "");
+                    output.write(("data: {\"type\":\"response.web_search_call.completed\",\"item_id\":\"ws_1\"}\n\n"
+                            + RESPONSE.replace("\"output\":[", "\"output\":[" + item)).getBytes(StandardCharsets.UTF_8));
+                } else output.write(RESPONSE.getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        click("chat");
+        type("查一下图论的公开参考资料");
+        click("chat_send");
+        try {
+            long end = System.nanoTime() + 10_000_000_000L;
+            while (!room.chat.searching && System.nanoTime() < end) {
+                room.tick();
+                Thread.sleep(10);
+            }
+            assertTrue(room.state().path("chatSearching").asBoolean());
+            assertTrue(room.state().path("controls").valueStream()
+                    .noneMatch(item -> "chat_search".equals(item.path("id").textValue())));
+        } finally {
+            release.countDown();
+        }
+        var first = awaitReply();
+        assertEquals("web_search", first.at("/tools/0/type").textValue());
+        assertFalse(room.chat.searching);
+        assertEquals(List.of("https://example.test/graph"), room.chat.dialogue.sources(0));
+        type("这条结论怎么推出来的？");
+        click("chat_sources_0");
+        assertTrue(room.chat.sources.open());
+        assertEquals(0, room.chatInputScope());
+        assertFalse(room.state().toString().contains("example.test"));
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertFalse(room.chat.busy());
+        click("chat_sources_back");
+        assertFalse(room.chat.sources.open());
+        assertTrue(room.chatInputScope() > 0);
+        click("chat_search");
+        assertEquals("这条结论怎么推出来的？", room.chat.input.text());
+        click("chat_send");
+        var follow = awaitReply();
+        assertFalse(follow.has("tools"));
+        assertFalse(follow.toString().contains("example.test"));
+        assertEquals(3, follow.path("input").size());
+        assertEquals(1, room.chat.dialogue.sources(0).size());
+        assertTrue(room.chat.dialogue.sources(1).isEmpty());
+    }
+
     @Test void oneCommittedPhraseReplacesAndRestoresTheSelectionInOneUndo() throws Exception {
         click("chat");
         room.chatText("讨论旧题");
@@ -120,6 +189,8 @@ final class StudioDialogueTest {
         room.question = "Hidden question";
         room.reply = "PRIVATE PAPER REPLY";
         click("chat");
+        click("chat_search");
+        assertFalse(room.chat.dialogue.autoSearch());
         int scope = room.chatInputScope();
         assertTrue(scope > 0);
         type("  How many edges?");
@@ -135,6 +206,7 @@ final class StudioDialogueTest {
         type("那两个呢？");
         var first = awaitReply();
         assertEquals(initial, first.at("/input/0/content").textValue());
+        assertFalse(first.has("tools"));
         assertEquals("那两个呢？", room.chat.input.text());
         assertEquals(1, room.state().path("chatContext").intValue());
         click("chat_close");

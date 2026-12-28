@@ -30,7 +30,8 @@ final class StudioChat {
     volatile StudioChatTransport.Approval approved;
     private long blink;
     private boolean stopped;
-    boolean history, confirm, caret = true;
+    boolean history, confirm, searching, caret = true;
+    final StudioChatSources sources = new StudioChatSources();
     String question = "", hint = "";
     final StringBuilder partial = new StringBuilder();
 
@@ -94,7 +95,8 @@ final class StudioChat {
         cancelDrag();
         ticket = null;
         approved = null;
-        history = confirm = stopped = false;
+        history = confirm = stopped = searching = false;
+        sources.close();
         question = hint = "";
         partial.setLength(0);
         transcript.clear();
@@ -110,11 +112,12 @@ final class StudioChat {
 
     void state(ObjectNode state) {
         state.put("chatTurns", dialogue.turns().size()).put("chatSessions", dialogue.threads().size())
-                .put("chatContext", dialogue.includeHistory() ? dialogue.context().size() : 0).put("chatHistory", history);
+                .put("chatContext", dialogue.includeHistory() ? dialogue.context().size() : 0).put("chatHistory", history)
+                .put("chatAutoSearch", dialogue.autoSearch()).put("chatSearching", searching);
     }
 
     boolean blink(boolean active) {
-        if (!active || history || System.nanoTime() < blink) return false;
+        if (!active || history || sources.open() || System.nanoTime() < blink) return false;
         blink = System.nanoTime() + 550_000_000L;
         caret = !caret;
         return true;
@@ -127,18 +130,20 @@ final class StudioChat {
 
     void escape(ResearchSession s) {
         deselect();
-        if (history) history = confirm = false;
+        if (sources.open()) sources.close();
+        else if (history) history = confirm = false;
         else s.screen = origin;
     }
 
     void scroll(double offset) {
+        if (sources.open()) { sources.scroll(offset); return; }
         if (history) return;
         transcript.scroll(offset);
         if (drag == Drag.REPLY) transcript.drag(pointerX, pointerY);
     }
 
     void click(boolean draft, int x, int y) {
-        if (history) return;
+        if (history || sources.open()) return;
         deselect();
         pointerX = x;
         pointerY = y;
@@ -172,7 +177,7 @@ final class StudioChat {
     }
 
     void type(ResearchSession s, String committed) {
-        if (history || sync(s)) return;
+        if (history || sources.open() || sync(s)) return;
         cancelDrag();
         transcript.deselect();
         input.type(committed);
@@ -188,6 +193,11 @@ final class StudioChat {
     void key(ResearchSession s, int key, int mods) {
         if (key == GLFW_KEY_ESCAPE) { escape(s); return; }
         if (sync(s)) return;
+        if (sources.open()) {
+            if (key == GLFW_KEY_UP || key == GLFW_KEY_PAGE_UP) sources.scroll(1);
+            if (key == GLFW_KEY_DOWN || key == GLFW_KEY_PAGE_DOWN) sources.scroll(-1);
+            return;
+        }
         int modifiers = mods & (GLFW_MOD_CONTROL | GLFW_MOD_SHIFT | GLFW_MOD_ALT | GLFW_MOD_SUPER);
         if (history) {
             if (modifiers != 0) return;
@@ -223,12 +233,16 @@ final class StudioChat {
     void press(ResearchSession s, String id) {
         if (sync(s)) return;
         deselect();
+        if (sources.open()) { sources.press(id); return; }
         switch (id) {
             case "chat_input" -> wake();
             case "chat_bottom" -> transcript.bottom();
             case "chat_close" -> s.screen = origin;
             case "chat_history" -> { historyKeys.reset(); history = !history; confirm = false; }
             case "chat_context" -> dialogue.toggleHistory();
+            case "chat_search" -> {
+                if (!busy() && !history) dialogue.toggleSearch();
+            }
             case "chat_send" -> send(s);
             case "chat_new" -> {
                 if (dialogue.threads().size() == dialogue.limit()) {
@@ -250,6 +264,7 @@ final class StudioChat {
                 if (id.startsWith("chat_pick_")) select(index);
                 else if (id.startsWith("chat_example_")) replace(EXAMPLES.get(index));
                 else if (id.startsWith("chat_edit_")) replace(dialogue.turns().get(index).question());
+                else if (id.startsWith("chat_sources_")) sources.show(dialogue.sources(index));
                 else if (id.startsWith("chat_copy_")) copy(dialogue.turns().get(index).answer(), "已复制这条回复。");
                 else throw new IllegalArgumentException();
             }
@@ -318,11 +333,13 @@ final class StudioChat {
             var model = s.advisor.resolveChoice(dialogue.choice());
             dialogue.choice(model);
             var account = StudioConsent.previewAccount(s.advisor.profiles());
-            var approval = new StudioChatTransport.Approval(account, s.execution.mode(StudioExecution.Feature.CHAT));
+            var approval = new StudioChatTransport.Approval(account, s.execution.mode(StudioExecution.Feature.CHAT),
+                    dialogue.autoSearch());
             if (dialogue.needsConsent(s)) {
                 var history = dialogue.context();
                 int original = thread;
                 var preview = new StringBuilder("本次将把以下 ").append(history.size()).append(" 轮聊天和新消息发给新账号。")
+                        .append(approval.autoSearch() ? "本段允许按需搜索公开资料。" : "本段已关闭搜索。")
                         .append("\n如只想发新消息，请取消并关闭「带上前文」。\n");
                 for (var turn : history) {
                     preview.append("\n你\n").append(turn.question()).append("\n莱雯婷\n").append(turn.answer()).append('\n');
@@ -333,6 +350,7 @@ final class StudioChat {
                         + "  ·  可能消耗 ChatGPT 方案用量", preview.toString(), true, ignored -> {
                     try {
                         if (!s.chatOpen() || original != dialogue.current() || !text.equals(input.text())
+                                || approval.autoSearch() != dialogue.autoSearch()
                                 || !dialogue.includeHistory() || !history.equals(dialogue.context())
                                 || approval.mode() != s.execution.mode(StudioExecution.Feature.CHAT) || !s.execution.current()
                                 || !StudioAccountActions.sameProfile(account, StudioConsent.previewAccount(s.advisor.profiles()))
@@ -362,7 +380,7 @@ final class StudioChat {
             s.sendChat(ticket, dialogue.includeHistory() ? dialogue.context() : List.of(), text, model);
             question = text;
             partial.setLength(0);
-            stopped = false;
+            stopped = searching = false;
             deselect();
             input.replace("");
             edited();
@@ -386,10 +404,15 @@ final class StudioChat {
             }
 
             @Override public void activity(Phase phase) {
-                if (phase != Phase.RETRYING) return;
+                if (phase != Phase.RETRYING && phase != Phase.SEARCHING && phase != Phase.SEARCHED
+                        && phase != Phase.GENERATING && phase != Phase.COMPLETED) return;
                 post.accept(() -> {
-                    if (!acceptsPreview(expected) || partial.isEmpty()) return;
-                    partial.setLength(0);
+                    if (!acceptsPreview(expected)) return;
+                    boolean active = phase == Phase.SEARCHING && approved != null && approved.autoSearch();
+                    boolean clear = phase == Phase.RETRYING && !partial.isEmpty();
+                    if (clear) partial.setLength(0);
+                    if (!clear && active == searching) return;
+                    searching = active;
                     refresh.run();
                 });
             }
@@ -410,14 +433,17 @@ final class StudioChat {
     void stop(ResearchSession s, Thread reader) {
         if (!busy() || stopped) return;
         stopped = true;
+        searching = false;
         s.progress = "正在停止回复…";
         hint = s.progress;
         reader.interrupt();
     }
 
-    void complete(ResearchSession s, Object expected, String answer) {
+    void complete(ResearchSession s, Object expected, String answer, List<String> pages) {
         if (ticket != expected || stopped || sync(s)) return;
-        if (!dialogue.completed(s, expected, answer)) {
+        searching = false;
+        var visible = approved != null && approved.autoSearch() ? pages : List.<String>of();
+        if (!dialogue.completed(s, expected, answer, visible)) {
             failed("没有收到完整回复。");
             return;
         }
@@ -429,6 +455,7 @@ final class StudioChat {
     }
 
     void failed(String message) {
+        searching = false;
         dialogue.cancel();
         ticket = null;
         approved = null;
@@ -440,6 +467,7 @@ final class StudioChat {
     }
 
     void paint(StudioCanvas c, ResearchSession s, String hover) {
-        StudioChatPage.paint(c, s, this, hover);
+        if (sources.open()) sources.paint(c);
+        else StudioChatPage.paint(c, s, this, hover);
     }
 }

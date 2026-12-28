@@ -152,7 +152,7 @@ final class StudioCommandsTest {
             assertTrue(login.get("nativeOnly").booleanValue());
             var point = JSON.createObjectNode().put("x", login.get("x").intValue()).put("y", login.get("y").intValue());
             assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", point));
-            for (String id : List.of("chat_login", "chat_send", "chat_copy_0")) {
+            for (String id : List.of("chat_login", "chat_send", "chat_copy_0", "chat_search", "chat_sources_0")) {
                 assertThrows(IllegalArgumentException.class, () -> room.execute("press",
                         JSON.createObjectNode().put("id", id)), id);
             }
@@ -195,7 +195,9 @@ final class StudioCommandsTest {
         var state = room.state();
         assertEquals("CHAT", state.get("screen").textValue());
         assertTrue(state.get("shortcuts").isEmpty());
-        assertEquals(List.of("chatContext", "chatHistory", "chatSessions", "chatTurns"),
+        assertTrue(state.path("chatAutoSearch").asBoolean());
+        assertFalse(state.path("chatSearching").asBoolean(true));
+        assertEquals(List.of("chatAutoSearch", "chatContext", "chatHistory", "chatSearching", "chatSessions", "chatTurns"),
                 state.properties().stream().map(java.util.Map.Entry::getKey)
                         .filter(key -> key.startsWith("chat")).sorted().toList());
         assertEquals(0, state.get("chatTurns").intValue());

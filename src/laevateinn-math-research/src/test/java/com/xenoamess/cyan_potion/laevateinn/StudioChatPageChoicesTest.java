@@ -76,9 +76,13 @@ final class StudioChatPageChoicesTest {
         chat.dialogue.choice(room.advisor.resolveChoice(new Advisor.Choice(LONG_MODEL, "xhigh")));
         chat.type(room, "保留草稿");
         chat.hint = "已复制所选回复。";
-        assertHeader("ChatGPT 方案  ·  原版 Codex  ·  无工具  ·  不联网检索");
+        assertHeader("ChatGPT 方案  ·  原版 Codex  ·  按需搜索公开资料");
+        click("chat_search");
+        assertHeader("ChatGPT 方案  ·  原版 Codex  ·  已关闭搜索");
         room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);
-        assertHeader("ChatGPT 方案  ·  Responses 直连  ·  不经 Codex  ·  不联网检索");
+        assertHeader("ChatGPT 方案  ·  Responses 直连  ·  不经 Codex  ·  已关闭搜索");
+        click("chat_search");
+        assertHeader("ChatGPT 方案  ·  Responses 直连  ·  不经 Codex  ·  按需搜索公开资料");
         assertFalse(button("chat_model").intersects(button("chat_effort")));
         click("chat_history");
         assertHeader("");

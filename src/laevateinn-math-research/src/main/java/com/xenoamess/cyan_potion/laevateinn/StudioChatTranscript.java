@@ -16,12 +16,14 @@ import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.IntFunction;
 
 /** One scroll position and layout cache per open chat. Coordinates match the logical studio canvas. */
 final class StudioChatTranscript {
     private static final Rectangle VIEW = new Rectangle(60, 145, 768, 493);
     private static final Rectangle LATEST = new Rectangle(782, 594, 36, 36);
     private static final int RIGHT = 773, TEXT_X = 112, REPLY_WIDTH = RIGHT - TEXT_X;
+    private static final int COPY_X = TEXT_X - 5, ACTION_WIDTH = 76, ACTION_HEIGHT = 32;
     private static final Color INK = new Color(0x14443b), MUTED = new Color(0x526e63), GOLD = new Color(0xf3cd80);
     private static final Color SHADE = new Color(0x251e3020, true);
     private static final Font BODY = font();
@@ -214,6 +216,11 @@ final class StudioChatTranscript {
     }
 
     void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered) {
+        paint(c, turns, pendingQuestion, partial, busy, hovered, _ -> List.of());
+    }
+
+    void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered,
+               IntFunction<List<String>> sources) {
         layout(c, turns, pendingQuestion, partial);
         streaming = busy;
         if (selected != null && (selected != pending || busy) && !pairs.contains(selected)) deselect();
@@ -236,7 +243,11 @@ final class StudioChatTranscript {
                     int footer = top + pair.footerY();
                     if (done) {
                         action(c, hovered, i, false, RIGHT - pair.bubble.width - 88, top + pair.bubble.height - 42);
-                        action(c, hovered, i, true, TEXT_X - 5, footer);
+                        action(c, hovered, i, true, COPY_X, footer);
+                        if (footer >= VIEW.y && footer + ACTION_HEIGHT <= VIEW.y + VIEW.height) {
+                            var links = sources.apply(i);
+                            if (!links.isEmpty()) sourceAction(c, hovered, i, links.size(), COPY_X + ACTION_WIDTH + 8, footer);
+                        }
                     } else if (busy) {
                         c.text(pair.answer == null ? "正在思考…" : "正在回复…", TEXT_X, footer + 21, 18, MUTED);
                     } else {
@@ -279,17 +290,35 @@ final class StudioChatTranscript {
         c.title("莱雯婷", TEXT_X, y + 8, 22, INK);
     }
 
-    private static void action(StudioCanvas c, String hovered, int index, boolean copy, int x, int y) {
-        if (!c.g.getClipBounds().contains(x, y, 76, 32)) return;
-        String id = (copy ? "chat_copy_" : "chat_edit_") + index;
-        c.area(id, x, y, 76, 32, true);
+    private static boolean actionLabel(StudioCanvas c, String hovered, String id, String label, int x, int y, int width) {
+        if (!c.g.getClipBounds().contains(x, y, width, ACTION_HEIGHT)) return false;
+        c.area(id, x, y, width, ACTION_HEIGHT, true);
         var g = c.g;
         boolean hot = id.equals(hovered);
         if (hot) {
             g.setColor(new Color(0xd6e6d9));
-            g.fillRoundRect(x, y, 76, 32, 14, 14);
+            g.fillRoundRect(x, y, width, ACTION_HEIGHT, 14, 14);
         }
-        c.text(copy ? "复制" : "编辑", x + 32, y + 22, 17, hot ? INK : MUTED);
+        c.text(label, x + 32, y + 22, 17, hot ? INK : MUTED);
+        return true;
+    }
+
+    private static void sourceAction(StudioCanvas c, String hovered, int index, int count, int x, int y) {
+        String label = "来源 " + count;
+        if (!actionLabel(c, hovered, "chat_sources_" + index, label, x, y, 42 + c.width(label, 17))) return;
+        var g = c.g;
+        var previous = g.getStroke();
+        g.setStroke(new BasicStroke(1.5f));
+        g.drawOval(x + 9, y + 8, 16, 16);
+        g.drawOval(x + 13, y + 8, 8, 16);
+        g.drawLine(x + 9, y + 16, x + 25, y + 16);
+        g.setStroke(previous);
+    }
+
+    private static void action(StudioCanvas c, String hovered, int index, boolean copy, int x, int y) {
+        String id = (copy ? "chat_copy_" : "chat_edit_") + index;
+        if (!actionLabel(c, hovered, id, copy ? "复制" : "编辑", x, y, ACTION_WIDTH)) return;
+        var g = c.g;
         var previous = g.getStroke();
         g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
         if (copy) {

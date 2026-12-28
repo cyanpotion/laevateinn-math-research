@@ -83,7 +83,7 @@ final class StudioChatTransportTest {
 
     private void approve() throws IOException {
         room.chat.approved = new StudioChatTransport.Approval(
-                StudioConsent.previewAccount(room.advisor.profiles()), room.execution.mode(CHAT));
+                StudioConsent.previewAccount(room.advisor.profiles()), room.execution.mode(CHAT), false);
     }
 
     private String send(List<Turn> history) throws Exception {
@@ -92,14 +92,15 @@ final class StudioChatTransportTest {
 
     private String send(List<Turn> history, Consumer<String> listener) throws Exception {
         return StudioChatTransport.send(room, owner, history, QUESTION, CHOICE, listener,
-                (id, state, request, choice) -> {
+                (id, state, request, choice, search) -> {
+                    assertFalse(search);
                     assertEquals(owner, id);
                     var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
                     accounts.select(id);
                     return codex.bind(accounts, id, room.profile.resolve("unused"), state.resolve(id.toString()), request,
                             new RuleLoader(room.profile.resolve("no-paper-rules")), choice.slug(), choice.effort(),
                             ignored -> {});
-                });
+                }).text();
     }
 
     @Test void onlyApprovedCompletePairsAreSentToAFreshToolFreeThread() throws Exception {

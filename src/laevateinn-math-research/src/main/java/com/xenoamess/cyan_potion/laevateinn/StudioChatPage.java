@@ -38,7 +38,7 @@ final class StudioChatPage {
         else {
             if (chat.dialogue.turns().isEmpty() && chat.question.isEmpty()) page.welcome();
             else chat.transcript.paint(c, chat.dialogue.turns(), chat.question, chat.partial.toString(),
-                    chat.busy(), hover);
+                    chat.busy(), hover, chat.dialogue::sources);
             page.composer(s);
         }
         if (s.advisor.signedIn() || chat.dialogue.hasPrivateContent()) {
@@ -195,15 +195,44 @@ final class StudioChatPage {
         c.text("↑ ↓ 选择    Home / End 首尾    Enter 打开    Esc 返回", 80, 807, 18, MUTE);
     }
 
+    private void searchMode(boolean enabled) {
+        if (chat.busy()) {
+            String status = chat.searching ? "正在搜索公开资料…" : enabled ? "本轮自动搜索" : "本轮关闭搜索";
+            c.text(status, 244, 671, 17, chat.searching ? WARM : INK);
+            return;
+        }
+        c.area("chat_search", 240, 647, 156, 36, true);
+        boolean hot = hover.equals("chat_search");
+        g.setColor(enabled ? MINT : LIGHT);
+        g.fillRoundRect(240, 647, 156, 36, 20, 20);
+        g.setColor(hot ? INK : enabled ? new Color(0x98ab96) : RULE);
+        g.drawRoundRect(240, 647, 156, 36, 20, 20);
+        c.text("自动搜索", 252, 671, 17, INK);
+        g.setColor(enabled ? INK : MUTE);
+        g.fillRoundRect(333, 654, 50, 22, 22, 22);
+        g.setColor(LIGHT);
+        g.fillOval(enabled ? 363 : 335, 656, 18, 18);
+        c.text(enabled ? "开" : "关", enabled ? 341 : 361, 670, 14, LIGHT);
+    }
+
     private void composer(ResearchSession s) {
         int count = chat.dialogue.context().size();
         String label = chat.dialogue.includeHistory() && count > 0 ? "带上前文 · " + count + " 轮" : "仅发本条";
         if (count > 0 && !chat.busy()) chip("chat_context", label, 63, 647, 165, 36, false, true);
         else c.text(chat.busy() ? "可先写下一问" : label, 77, 672, 18, MUTE);
+        boolean autoSearch = chat.dialogue.autoSearch();
+        searchMode(autoSearch);
         boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.input.text().isBlank();
-        if (!chat.hint.isEmpty()) c.lines(chat.hint, 244, 672, retry ? 450 : 586, 18, 1, WARM);
-        else if (chat.transcript.hasSelection()) c.text("按 Ctrl+C 复制所选回复", 246, 672, 17, MUTE);
-        else c.text("对话仅暂存，发送不附论文", 246, 672, 17, MUTE);
+        String note = "对话仅暂存，不附论文，不操作本机";
+        if (!chat.hint.isEmpty()) note = chat.hint;
+        else if (chat.transcript.hasSelection()) note = "按 Ctrl+C 复制所选回复";
+        else if (!chat.busy() && hover.equals("chat_search")) {
+            note = autoSearch ? "关闭搜索，仅影响本段对话" : "开启后按需搜索公开资料";
+        }
+        int width = retry ? 288 : 414;
+        Color color = chat.hint.isEmpty() ? MUTE : WARM;
+        if (c.width(note, 17) <= width) c.text(note, 409, 671, 17, color);
+        else StudioPool.excerpt(g, note, 409, 659, width, 16, 2, color, false);
         if (retry) {
             chip("chat_retry", "取回问题", 711, 647, 112, 36, false, true);
         }
@@ -235,8 +264,8 @@ final class StudioChatPage {
         }
         boolean viaPlan = block.isEmpty() || chat.busy();
         String route = !viaPlan ? "本机预览  ·  可编辑草稿，暂不能发送"
-                : chat.viaCodex(s) ? "ChatGPT 方案  ·  原版 Codex  ·  无工具  ·  不联网检索"
-                : "ChatGPT 方案  ·  Responses 直连  ·  不经 Codex  ·  不联网检索";
+                : "ChatGPT 方案  ·  " + (chat.viaCodex(s) ? "原版 Codex" : "Responses 直连  ·  不经 Codex")
+                + "  ·  " + (autoSearch ? "按需搜索公开资料" : "已关闭搜索");
         c.text(route, 564 - c.width(route, 16) / 2, 113, 16, GOLD);
         if (viaPlan) {
             choice("chat_model", "模型", chat.modelLabel(s), 62, 279);

@@ -27,7 +27,7 @@
 
 **两条通道的区别。** 直连时由游戏组织请求、接收流式回复并处理取消。原版 Codex 支持向进行中的论文讨论和协调会话插话，游戏还需管理安装、进程退出和协议兼容。两条通道都使用玩家在游戏里授权的账号，不能据此推断有额外额度或性能收益。
 
-**检索证据。** Codex 仅为要求检索的请求启用实时网页工具。游戏要收到同轮打开公开网页或页内查找的工具完成事件和原始成功状态，只有搜索词或结果列表不够。自动研究使用直连时，游戏核对检索完成状态及工具来源或引用注记。详见[怎样认定检索证据](research-providers.md#怎样认定检索证据)。两条通道都须另行核对来源原文和论文主张。
+**研究任务的检索证据。** 对必须检索的研究请求，游戏要收到 Codex 在同轮打开公开网页或页内查找的工具完成事件和原始成功状态，只有搜索词或结果列表不够。自动研究使用直连时，游戏核对检索完成状态及工具来源或引用注记。详见[怎样认定检索证据](research-providers.md#怎样认定检索证据)。两条通道都须另行核对来源原文和论文主张。
 
 ## 哪些请求使用 Codex
 
@@ -37,7 +37,7 @@
 
 | 入口 | 模型请求 | 能否改变论文 |
 | --- | --- | --- |
-| [和博士聊聊](manual/desk-and-chat.md#让博士接着上一轮回答) | 按聊天设置，默认带上同一临时对话中最近可用的问答，可切到「仅发本条」。不附论文，不检索 | 只在聊天页显示，不写稿、不改变研究指令 |
+| [和博士聊聊](manual/desk-and-chat.md#让博士接着上一轮回答) | 默认带上同一临时对话中最近可用的问答，可切到「仅发本条」。新对话默认「自动搜索」，允许按需查公开网页。不自动附论文，不调用本机工具 | 只在聊天页显示，不写稿、不改变研究指令 |
 | [思维池抽题](thought-pool.md#确认一次抽卡请求) | 游戏每批只启动一次。Codex 只发一次 `turn/start`，允许[原版内部重试](#原版-codex-如何重试)。直连只发一次模型 POST。两条通道都须完成公开检索 | 本机收录全部合格题卡。有内容的落选题以 [F 废牌](thought-pool.md#查看和捞回-f-废牌)一同揭晓，不追加生成请求。玩家选卡后才能开题 |
 | 问博士 | 本篇通道，按预览发送资料，不可插话。第 1 步开题和第 2 步[选刊](venues-desktop.md#在研究桌手动选刊)必须联网检索，第 3 至 7 步不检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
 | 论文讨论 | 本篇通道，每次确认另开只读请求，不检索。仅 Codex 可插话 | 完整草稿可另行采纳，不计入自动轮次 |
@@ -50,6 +50,7 @@
 
 **普通聊天由游戏在内存中续接。** [StudioDialogue](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDialogue.java)按对话隔离草稿、可回看的问答和下轮可用的历史。开启连续追问时，游戏选取最近可用的完整问答和本次提问。直连由 [ChatTurns](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ChatTurns.java) 按角色和先后顺序组织消息，Codex 由游戏新开独立会话，不读取玩家个人 Codex 的对话历史。
 
+- **搜索与来源。** 两条通道都按发送时本段对话的「自动搜索」开关执行。开启后模型也可以直接回答，聊天无需提交研究任务要求的检索证据。点「来源 N」可查看本轮服务回传并经游戏筛选的公开网址。游戏不从回复正文提取来源，也不把来源列表自动附到下次请求。正文中的链接仍可能随前文发送。
 - **读长回复。** 用滚轮或 `Page Up`、`Page Down` 翻看。向上翻时，[聊天页](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChatTranscript.java)保留阅读位置。滚回末尾或点右下角的向下箭头，页面继续跟随新文字。回复收齐后，点「复制」取得原文，保留公式标记和反斜线。
 - **停止回复。** 「收起」后仍会接收回复。「停止」会中断本机等待，已显示的片段只供回看。若输入框里已有下一问，先处理草稿再点「取回问题」。游戏不会自动重发。
 - **切换对话或登录。** 各段对话保留自己的模型、推理强度、草稿和历史。调整模型只影响后续发送。切换论文集合、论文或版本不清空聊天。若本次登录尚未收到即将附带的旧问答，游戏先[展示待发的问答和新消息](manual/desk-and-chat.md#哪些内容会随追问发送)，由玩家点「确认续聊」。
@@ -148,7 +149,7 @@
 
 12 月 28 日在 Windows 用原版 0.180.0 连接本机合成服务。未指定上述模型配置时，关闭检索的 Astra 聊天也出现了额外开发工具说明。修复后，[原生请求测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRoundProbeTest.java)核对 `gpt-6-astra` 和 `gpt-6.3-astra` 只收到本轮指令和确认的输入。独立五轮聊天核对了前文、草稿、切段、换号取消与「仅发本条」。原版仍会列出提问工具，客户端拒绝此调用。开启检索的对照轮保留 `web_search`。
 
-**本机核对范围。** [配置测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexSearchConfigTest.java)核对 `web_search` 与功能开关是否符合本次授权。需要检索时只接受 `live`，其余请求须为 `disabled`，均拒绝 `cached`。[检索协议测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebSearchProbeTest.java)给原版进程提供本机合成响应，用于检查公开页面事件能否成为证据。[目录隔离测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexHomeIsolationProbeTest.java)核对合成的个人配置、缓存、请求目录和进程退出。以上均不能证明真实订阅可用或检索覆盖完整。
+**本机核对范围。** [配置测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexSearchConfigTest.java)核对 `web_search` 与功能开关是否符合本次授权。允许检索时只接受 `live`，其余请求须为 `disabled`，均拒绝 `cached`。[检索协议测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebSearchProbeTest.java)给原版进程提供本机合成响应，用于检查公开页面事件能否成为证据。[目录隔离测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexHomeIsolationProbeTest.java)核对合成的个人配置、缓存、请求目录和进程退出。以上均不能证明真实订阅可用或检索覆盖完整。
 
 以下为 2026 年 12 月 27 日 Windows x64 无账号验证记录，其中的握手使用禁用检索的配置。
 

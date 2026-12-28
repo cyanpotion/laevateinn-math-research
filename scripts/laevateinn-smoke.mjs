@@ -91,10 +91,10 @@ async function exercise(client, state, tag) {
     assert.ok(state.revision > before, 'Unchanged revision after ' + action);
     expect({ shellEnabled: false, busy: false, ...expected });
     const { screen, cards, trash, papers, kind, step, status, versions, edition, page, pages } = state;
-    const { chatTurns, chatContext, chatSessions, chatHistory } = state;
+    const { chatTurns, chatContext, chatSessions, chatHistory, chatAutoSearch, chatSearching } = state;
     const { badge, cardSkin, skinPreview, skinView } = state;
     transitions.push({ tag, command, action, screen, cards, trash, papers, kind, step, status, versions, edition, page, pages,
-      chatTurns, chatContext, chatSessions, chatHistory, badge, cardSkin, skinPreview, skinView });
+      chatTurns, chatContext, chatSessions, chatHistory, chatAutoSearch, chatSearching, badge, cardSkin, skinPreview, skinView });
   }
   function click(id, expected) {
     const { x, y, nativeOnly } = control(id);
@@ -267,7 +267,8 @@ async function exercise(client, state, tag) {
   await rejectDesktopPressAndClick('exit_game');
   expect(emptyRoom);
   passed(runtime + ' desktop-only exit leaves the room open');
-  const chat = { ...emptyRoom, screen: 'CHAT', chatTurns: 0, chatContext: 0, chatHistory: false };
+  const chat = { ...emptyRoom, screen: 'CHAT', chatTurns: 0, chatContext: 0, chatHistory: false,
+    chatAutoSearch: true, chatSearching: false };
   const initialChat = { ...chat, chatSessions: 0 };
   assert.equal(control('chat').nativeOnly, false);
   await press('chat', initialChat);
@@ -276,6 +277,7 @@ async function exercise(client, state, tag) {
   await key('DOWN', initialChat);
   await key('UP', initialChat);
   await rejectDesktopActions('chat_login');
+  await rejectDesktopPressAndClick('chat_search');
   for (const key of ['ENTER', 'CTRL+V']) {
     await assert.rejects(client.command('ui_key', { key }), /Research room action unavailable/);
   }
@@ -288,7 +290,7 @@ async function exercise(client, state, tag) {
   await press('chat_new', initialChat);
   await press('chat_history', { ...initialChat, chatHistory: true });
   assert.deepEqual(Object.keys(state).filter(name => name.startsWith('chat')).sort(),
-    ['chatContext', 'chatHistory', 'chatSessions', 'chatTurns']);
+    ['chatAutoSearch', 'chatContext', 'chatHistory', 'chatSearching', 'chatSessions', 'chatTurns']);
   await capture('01-chat-history');
   assert.equal(visible('chat_delete'), false);
   await assert.rejects(client.command('press', { id: 'chat_delete' }), /Research room action unavailable/);

@@ -909,7 +909,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     public void cancelChatDrag() { chat.cancelDrag(); accounts.alias.cancelDrag(); form.cancelDrag(); }
 
     /** Identify the editor that owned a queued key, including changes inside the history panel. */
-    public int chatInputScope() { return chatOpen() && !chat.history ? chat.dialogue.current() : 0; }
+    public int chatInputScope() { return chatOpen() && !chat.history && !chat.sources.open() ? chat.dialogue.current() : 0; }
 
     /** Desktop text never passes through the automation event log. */
     public void chatCodePoint(int codePoint) {
@@ -2628,9 +2628,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                   String question, Advisor.Choice choice) {
         UUID owner = advisor.selectedAccount().orElseThrow();
         async("莱雯婷正在思考…", () -> {
-            String answer = StudioChatTransport.send(this, owner, history, question, choice,
+            var answer = StudioChatTransport.send(this, owner, history, question, choice,
                     chat.preview(ticket, updates::add, () -> { if (chatOpen()) revision++; }));
-            return () -> chat.complete(this, ticket, answer);
+            return () -> chat.complete(this, ticket, answer.text(), answer.searchSources());
         });
     }
 
