@@ -130,7 +130,7 @@ public class JournalDraftTest {
         assertEquals(latest, JournalDraft.read(book, reopened, later).orElseThrow().report());
     }
 
-    @Test void contradictoryCompleteReplyRetainsOnlyTheDraftThroughThePilot() throws Exception {
+    @Test void aCostVetoRetainsOnlyTheDraftEvenAfterReopening() throws Exception {
         var ready = book.run(id).orElseThrow();
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
@@ -138,10 +138,12 @@ public class JournalDraftTest {
                 assertTrue(search);
                 assertFalse(independent);
                 assertEquals(2, step);
+                var data = sample();
+                data.putObject("selfCheck").put("policy", true).put("cost", false).put("fit", true);
                 return """
-                        {"status":"COMPLETE","summary":"选刊完成，但尚未核实收费政策。",
+                        {"status":"COMPLETE","summary":"选刊完成。",
                          "quote":"选刊完成","gaps":[],"data":%s}
-                        """.formatted(sample());
+                        """.formatted(data);
             }
         };
         try (var pilot = new ResearchPilot(book, HOME, profile, 1, Map.of(2, stage), ignored -> {})) {
@@ -149,14 +151,21 @@ public class JournalDraftTest {
             assertEquals(ResearchRun.Status.LIMIT, result.status());
             var event = result.history().getLast();
             assertEquals(ResearchRun.Action.RETRY, event.action());
-            assertEquals(Meaning.COMPLETE, event.report().meaning());
+            assertEquals(Meaning.INCOMPLETE, event.report().meaning());
+            assertTrue(event.gaps().stream().anyMatch(gap -> gap.contains("费用")));
             assertTrue(event.report().receipts().isEmpty());
+            assertNoPlan();
             int index = JournalDraft.latestIndex(result);
             assertEquals(result.history().size() - 1, index);
             var draft = JournalDraft.read(book, result, index).orElseThrow();
             assertTrue(draft.report().contains("Example 1"));
             assertTrue(draft.report().contains("分区来源 · 未列出"));
             assertFalse(draft.toString().contains("Example 1"));
+            book = new Notebook(HOME, profile, profile.resolve("collection"));
+            var reopened = book.run(id).orElseThrow();
+            assertEquals(result, reopened);
+            assertEquals(index, JournalDraft.latestIndex(reopened));
+            assertEquals(draft.report(), JournalDraft.read(book, reopened, index).orElseThrow().report());
         }
         assertNoPlan();
     }

@@ -29,7 +29,7 @@ public final class LessonsStage implements Stage {
 
     @Override public String format(boolean independent) {
         return """
-                data 只填六个字符串字段 binding、anchor、judgment、discovery、scope、nextCheck。
+                data 的六个经验字段均为字符串，分别为 binding、anchor、judgment、discovery、scope、nextCheck。
                 binding 原样抄录本次经验绑定码。anchor 可取当前英文正文同一行中含英文字母的连续原文。
                 全文只出现一次时直接摘录。重复时在原文前紧接【正文第N行】，N 从正文首行按 1 起算，空行也计入，
                 原文须在指定行内只出现一次。只供本机定位，不取标题、署名或私人原文。

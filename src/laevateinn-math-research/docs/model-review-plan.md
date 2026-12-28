@@ -27,14 +27,14 @@
 | 顺序 | 涉及步骤和改动位置 | 要修什么 | 验收条件 |
 | --- | --- | --- | --- |
 | 1 · 已接入，待实测模型判断质量 | 4、6 [ResearchPilot](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java) 和 [StepReport](../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java) | 正式形式化和引用对照取消中文句式否决。程序确认同版材料完整后，独立只读模型同时看原答、限定语和证据。两条通道共用 | 允许自由说明。否决和存疑返回具体问题，下一轮协调者能看见，重开仍在原步骤。材料过期或缺少本机凭据不能放行 |
-| 2 · 待改 | 3 稿件优化，重点为 [OptimizeStageProposal](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStageProposal.java) | 将修改价值、是否还有可行的改进、弱点是否消除交给能看到稿件和历次修改的模型。保留结构化目标、实际变更和编译凭据 | “并非仍需修改”与“仍需修改”不能因为共享四个字结论相同。仅写目标达成但评分证据不足须退回 |
+| 2 · 已接入，待真实验收 | 3 稿件优化，重点为 [OptimizeStageProposal](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStageProposal.java) | 将修改价值、是否还有可行的改进、弱点是否消除交给能看到稿件和历次修改的模型。保留结构化目标、实际变更和编译凭据 | “并非仍需修改”与“仍需修改”不能因为共享四个字结论相同。仅写目标达成但评分证据不足须退回 |
 | 2 · 新自动审稿已接入，待真实改稿复审 | 5 及第 6 步触发的补审，重点为 [ReviewDesk](../src/main/java/com/xenoamess/cyan_potion/laevateinn/auditdesk/ReviewDesk.java)、[ReviewIssues](../src/main/java/com/xenoamess/cyan_potion/laevateinn/auditdesk/ReviewIssues.java) 和审稿归档 | 由模型根据原意见、修改和新稿判断每条问题是否解决。保留独立性、同版、实际分数、连续审稿和影响复查 | 叙述“原稿尚未完成的论证本版已补齐”不得单因“尚未完成”被拒。两次同分但仍有实质问题也不能过 |
-| 3 · 待改 | 1 开题、2 选刊、7 总结及公共收件层 | 复查开题正文占位词、期刊政策说明、旧稿陈述和总结。优先复用读过材料的模型的显式分项裁决，避免每个动作重复收费。程序保留来源、时点、版次、字段和回读检查 | “上轮尚未核实，现已查明”要看本版证据。不存在的政策来源、过期稿件和未写入的总结仍要拦截 |
+| 3 · 已接入，待真实验收 | 1 开题、2 选刊、7 总结及公共收件层 | 复查开题正文占位词、期刊政策说明、旧稿陈述和总结。优先复用读过材料的模型的显式分项裁决，避免每个动作重复收费。程序保留来源、时点、版次、字段和回读检查 | “上轮尚未核实，现已查明”要看本版证据。不存在的政策来源、过期稿件和未写入的总结仍要拦截 |
 | 4 · 保持约定，回归 | 0 选题和双通道验收 | 抽卡另走 [TopicPool](../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java)，未发现本次的完成句式门槛。查重未定与已证实重复要分开 | 不发起额外抽卡。核对实际返回数、来源、待核和入池记录。真实抽卡测试仍按单抽、十连、三十连、一百连的先后做 |
 
 第 5 步和第 6 步补审自 `3f7723bab` 起沿用独立评审与协调者两次请求。协调者能读到独立评审的结构化状态、摘要、逐字摘句、缺口和表格。模型判断意见是否已经解决，程序复算分数、核对实际修订、归档和回执。独立评审未完成或明确列出缺口时，不能用同分代替完成。该判断仍可能有误，尤其要验证两位模型同时误读论文的情形。
 
-第 1、2、3、7 步和公共层仍需迁移，见[按步骤复现的反例](delivery/README.md#12-月-29-日仍须修正的判断)。旧存档没有本次模型回执，维持原判定以便回放，不能补写从未取得的批准。
+第 1、2、3、7 步使用[协调者分项判断](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/CoordinatorDecision.java)。模型在交付时同时报告三项判断，不增加独立请求。第 3 步允许在论证和改进已确认、收束未确认时保存中间版。新通过记录与对应请求、原始答复摘要值、实物证据及版本绑定。可对照[按步骤复现的反例](delivery/README.md#12-月-29-日仍须修正的判断)。旧存档没有本次模型回执，维持原判定以便回放，不能补写从未取得的批准。
 
 ## 模型和程序意见不一致时
 

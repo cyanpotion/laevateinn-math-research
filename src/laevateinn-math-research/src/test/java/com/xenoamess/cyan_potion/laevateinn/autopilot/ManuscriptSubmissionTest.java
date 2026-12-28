@@ -70,8 +70,8 @@ final class ManuscriptSubmissionTest {
         invalid(3, optimization().put("body", "$\\badcommand$ private-sample"), "data.body 第 1 行");
         invalid(3, optimization().put("stop", "private-sample"), "data.stop");
         invalid(3, optimization().putNull("after"), "data.after");
-        invalid(3, optimization().put("before", "a, b, c."), "data.before");
-        invalid(3, optimization().put("impact", "结论。"), "data.impact");
+        invalid(3, optimization().put("before", "  "), "data.before");
+        invalid(3, optimization().put("impact", " "), "data.impact");
         invalid(3, optimization().put("estimate", "private-sample"), "data.estimate");
         var data = optimization();
         ((ObjectNode) data.path("estimate")).put("high", 10);
@@ -79,6 +79,13 @@ final class ManuscriptSubmissionTest {
         data = optimization();
         data.putObject("sources").putArray("estimate").add(3);
         invalid(3, data, "data.sources.estimate");
+    }
+
+    @Test void theFormDoesNotChooseMathematicalHeadingsOrSetExcerptLengths() throws IOException {
+        var first = opening();
+        valid(1, first.put("body", first.path("body").textValue().replace("Theorem", "Fact")
+                .replace("Proof", "Justification")));
+        valid(3, optimization().put("before", "a, b, c.").put("impact", "结论。"));
     }
 
     @Test void closureFlagsMustBeBooleansButTheReviewDecidesWhetherTheySuffice() throws IOException {

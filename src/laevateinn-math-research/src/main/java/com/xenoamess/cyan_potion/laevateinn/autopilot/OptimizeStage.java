@@ -63,12 +63,12 @@ public final class OptimizeStage implements Stage {
                 若首投要求不设摘要，内部研究稿仍保留 Abstract，在 assessment 说明投稿前需另排版。
                 玩家跳过选刊且无人工首投时 firstChoice 为 null，journal、route 和 estimate 也填 null，只可继续或按主线收束。
                 先用中文写清主问题 question、暂缓旁支 deferred 和主线最关键的薄弱点 weakness。有可执行的实质改进就真实改稿。
-                title 为单行英文标题，body 为完整英文稿，用普通段落和 # 至 ### 节标题。保留原稿的 # Abstract、
-                # Introduction、Proof 和 # References。引文标记与主张同行同句，放在句末标点之前，编号范围展开如 [1][2]。
+                title 为单行英文标题，body 为完整英文稿，用普通段落和 # 至 ### 节标题。保留摘要、引言、完整论证和书目。
+                引文标记与主张同行同句，放在句末标点之前，编号范围展开如 [1][2]。
                 # References 下从 [1] 起连续编号，每条都要引用。每行一条，含作者、题名、四位年份，末尾附唯一公开 HTTPS 来源。
                 claim、support 分别逐字摘录新稿的核心结论和支撑证据，两者须不同。before 摘录原稿相关论证，
                 实际改稿时 after 摘录新稿新增或改写的论证，不能沿用原稿已有文字。四项各用一个字符串，取自书目前的连续英文正文，
-                不在原文外另加引号或省略号，去掉空白和标点后各至少 8 个字符。中文说明各写至少 4 个有效字符，勿填占位词。
+                不在原文外另加引号或省略号。摘录须足以定位相关论证，中文说明据实填写。
                 中文 impact 比较前后证据，assessment 解释估计变化或无法估计的原因，切勿将评分、全刊统计当成本篇概率。
                 estimate 无依据或首投资料无可核对的本稿估计时写 null，有依据写对象 low、high（0 至 100 整数百分比）、
                 basis（本篇对该刊的中文依据）、uncertainty（中文不确定性）。这些只是主观估计。
@@ -80,6 +80,14 @@ public final class OptimizeStage implements Stage {
                 correctness、originality、reproducibility、fit 逐项写中文排查结果，reason 写停止依据，risks 写剩余风险，
                 targetUnmet 和 noActionableChange 均为 true。其余情况 closure 写 null。
                 只有 target 或 exhausted 有充分证据且本步确无缺口时，才报告 COMPLETE 和 gaps=[]。
+                报告 COMPLETE 前，逐项核实 data.selfCheck 中的判断，全部通过才可确认完成。
+                需要继续优化时，若本轮确有可采纳的完整修订，用 INCOMPLETE 和 stop=continue。
+                此时也要交齐修订字段和 data.selfCheck，argument 与 impact 均通过、stopping 为 false 时可保存中间版。
+                仍有论证漏洞或无法确认修订价值时只保留工作区草稿和具体缺口，不将它作为正式新版。
+                argument 核对全文的假设、结论与证明是否相符，论证是否完整，摘录能否支持所述结论。
+                impact 对照原稿和本版，区分已解决的旧问题、暂缓的旁支和当前主线缺口，判断实改或同版复核的依据是否成立。
+                stopping 核对同刊同路线的本稿估计、数值变化及不确定性是否有依据，判断达标或主线收束的理由是否充分。
+                不把检索不到的全刊数据当成本稿证据，不靠调整数字达标。未知时如实保留未知。
                 exhausted 时如实记录未达目标，估计未知时写入 assessment 和 closure.risks，无可靠估计本身不阻止主线收束。
                 若当前稿已经满足结束条件，无需改稿时逐字保留当前 title 和 body，说明复核依据，不得虚构改动。
                 未改稿且 previous 为 null 时，before 和 after 逐字摘录同一段现有论证，impact 说明它如何解决所查疑点。
@@ -134,6 +142,7 @@ public final class OptimizeStage implements Stage {
                 || run.pending().instructionCount() != run.instructions().size()
                 || independent != null || coordinator == null || coordinator.blindReadOnly()
                 || coordinator.requestId() == null || coordinator.requestId().isBlank()
+                || coordinator.coordinatorApproved() && !coordinator.searched()
                 || (coordinator.meaning() != StepReport.Meaning.COMPLETE
                 && coordinator.meaning() != StepReport.Meaning.INCOMPLETE)) {
             return Evidence.missing(context, "请核对第 3 步的研究请求、当前稿件和最新指令。");
@@ -148,7 +157,8 @@ public final class OptimizeStage implements Stage {
         boolean replay;
         boolean initialReview;
         try {
-            proposal = OptimizeStageProposal.read(coordinator.data(), input.binding(), choice, context.targetPercent());
+            proposal = OptimizeStageProposal.read(coordinator.data(), input.binding(), choice, context.targetPercent(),
+                    coordinator.coordinatorApproved());
             replay = proposal.draft().equals(current.get());
             initialReview = replay && input.previous() == null;
             if (initialReview) {
@@ -201,8 +211,8 @@ public final class OptimizeStage implements Stage {
             saved.ensureCurrent();
             return Arrays.equals(bytes, store.readEvidence(saved.id(), location, bytes.length).orElse(null));
         });
-        if (!Arrays.equals(bytes, store.readEvidence(saved.id(), location, bytes.length).orElse(null))
-                || !Arrays.equals(search, store.readEvidence(saved.id(), searchLocation, search.length).orElse(null))) {
+        if (!Arrays.equals(bytes, store.readCommittedEvidence(saved.id(), location, bytes.length).orElse(null))
+                || !Arrays.equals(search, store.readCommittedEvidence(saved.id(), searchLocation, search.length).orElse(null))) {
             throw new IOException("修订报告与本机回读结果不符。");
         }
         checkCurrent(saved, choice);
@@ -230,12 +240,24 @@ public final class OptimizeStage implements Stage {
         if (receipts.size() != 1 || book.run(id).filter(run -> run.history().contains(event)).isEmpty())
             throw new IOException("本轮优化回执与本篇研究记录不符。");
         var receipt = receipts.getFirst();
+        Report saved = archived(book, id, event, receipt);
+        if (saved.searchDigest() == null) return Optional.empty();
+        String text = new String(pages(book, id, receipt, saved), UTF_8);
+        OutboundMaterial.check(text, true);
+        return Optional.of(text);
+    }
+
+    // The history viewer and the next coordinator must agree on the exact dispatch and committed bytes.
+    private static Report archived(Notebook book, String id, ResearchRun.Event event, Receipt receipt) throws IOException {
         String location = receipt.location();
-        if (!location.startsWith(DIRECTORY) || !location.substring(DIRECTORY.length()).matches("round-[1-9][0-9]*\\.json")
+        var attempt = event.attempt();
+        String prefix = id + "-attempt-";
+        if (attempt == null || attempt.step() != 3 || attempt.group() != event.group()
+                || !attempt.id().startsWith(prefix) || !attempt.id().substring(prefix.length()).matches("[1-9][0-9]*")
+                || !location.equals(DIRECTORY + "round-" + attempt.id().substring(prefix.length()) + ".json")
                 || !event.report().revision().equals(receipt.revision()))
             throw new IOException("优化回执版本或位置不符。");
-        var store = book.store();
-        var bytes = store.readCommittedEvidence(id, location)
+        var bytes = book.store().readCommittedEvidence(id, location)
                 .orElseThrow(() -> new IOException("本轮优化记录缺失。"));
         if (!receipt.source().equals("optimization-" + digest(bytes)))
             throw new IOException("本轮优化记录与回执不符。");
@@ -245,16 +267,17 @@ public final class OptimizeStage implements Stage {
         } catch (IOException malformed) {
             throw new IOException("优化报告格式无法核对。");
         }
-        if (saved == null || !receipt.revision().equals(saved.revision()) || !event.attempt().id().equals(saved.attempt())
-                || !event.attempt().rulesVersion().equals(saved.rulesVersion()))
+        if (saved == null || !receipt.revision().equals(saved.revision()) || !attempt.id().equals(saved.attempt())
+                || !attempt.rulesVersion().equals(saved.rulesVersion()))
             throw new IOException("优化报告与请求不符。");
-        if (saved.searchDigest() == null) return Optional.empty();
-        var pages = store.readCommittedEvidence(id, location.replace(".json", "-sources.md"))
+        return saved;
+    }
+
+    private static byte[] pages(Notebook book, String id, Receipt receipt, Report saved) throws IOException {
+        var pages = book.store().readCommittedEvidence(id, receipt.location().replace(".json", "-sources.md"))
                 .orElseThrow(() -> new IOException("本轮检索对照缺失。"));
         if (!digest(pages).equals(saved.searchDigest())) throw new IOException("检索对照与优化报告不符。");
-        String text = new String(pages, UTF_8);
-        OutboundMaterial.check(text, true);
-        return Optional.of(text);
+        return pages;
     }
 
     private static void checkCurrent(Context context, FirstChoice choice) throws IOException {
@@ -269,30 +292,27 @@ public final class OptimizeStage implements Stage {
             if (event.action() == ResearchRun.Action.DERIVE) break;
             var report = event.report();
             if (event.step() != 3 || report == null || !report.revision().equals(context.revision())) continue;
-            for (var receipt : report.receipts()) {
-                if (receipt.check() != Check.REVISIONS || !receipt.location().startsWith(DIRECTORY)
-                        || !receipt.revision().equals(context.revision())) continue;
-                if (!receipt.location().substring(DIRECTORY.length()).matches("round-[1-9][0-9]*\\.json")) {
-                    throw new IOException("上轮修订报告位置无效。");
-                }
-                var store = context.notebook().store();
-                byte[] bytes = store.readEvidence(context.id(), receipt.location())
-                        .orElseThrow(() -> new IOException("上轮修订报告缺失。"));
-                if (!receipt.source().equals("optimization-" + digest(bytes))) throw new IOException("上轮修订报告有变。");
-                var saved = JSON.readValue(bytes, Report.class);
-                boolean sameEdition = saved.revision().equals(saved.fromRevision());
-                int originalEdition = sameEdition ? context.edition() : context.edition() - 1;
-                if (!saved.revision().equals(context.revision()) || event.attempt() == null
-                        || !event.attempt().id().equals(saved.attempt())
-                        || !saved.fromRevision().equals(LessonBook.archivedRevision(store, context.id(), originalEdition))) {
-                    throw new IOException("上轮修订报告与稿件版次不符。");
-                }
-                // A same-edition review can be retried, but is never evidence of an earlier edit.
-                if (sameEdition) return null;
-                var comparison = saved.comparison();
-                if (comparison == null) return null;
-                return acceptsPrevious(saved.firstChoice(), choice, comparison.estimate()) ? comparison : null;
+            if (event.action() != ResearchRun.Action.PASS && event.action() != ResearchRun.Action.RETRY) continue;
+            var receipts = report.receipts().stream().filter(r -> r.check() == Check.REVISIONS).toList();
+            if (receipts.isEmpty()) continue;
+            if (receipts.size() != 1) throw new IOException("上轮修订回执重复。");
+            var receipt = receipts.getFirst();
+            var book = context.notebook();
+            var saved = archived(book, context.id(), event, receipt);
+            boolean sameEdition = saved.revision().equals(saved.fromRevision());
+            int originalEdition = sameEdition ? context.edition() : context.edition() - 1;
+            String dispatched = event.attempt().revision();
+            if (originalEdition < 1 || !dispatched.equals(saved.fromRevision()) && !dispatched.equals(saved.revision())
+                    || !LessonBook.archivedRevision(book.store(), context.id(), originalEdition).equals(saved.fromRevision())) {
+                throw new IOException("上轮修订报告与稿件版次不符。");
             }
+            // A same-edition review can be retried, but is never evidence of an earlier edit.
+            var comparison = saved.comparison();
+            if (sameEdition || comparison == null || !acceptsPrevious(saved.firstChoice(), choice, comparison.estimate())) {
+                return null;
+            }
+            if (saved.searchDigest() != null) pages(book, context.id(), receipt, saved);
+            return comparison;
         }
         return null;
     }

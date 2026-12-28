@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -32,15 +33,16 @@ class ResearchPilotJournalTest {
         return book.saveRun(id, ResearchRun.start(id, 2, limit).instruct("survey", "核查选刊政策"));
     }
 
-    private ResearchRun survey(ResearchRun ready, String summary, String gaps) throws Exception {
+    private ResearchRun survey(ResearchRun ready, ObjectNode data, String gaps) throws Exception {
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
                 assertTrue(search);
+                assertFalse(independent);
                 assertEquals(2, step);
                 return """
-                        {"status":"COMPLETE","summary":"%s","quote":"选刊完成","gaps":%s,"data":%s}
-                        """.formatted(summary, gaps, JournalStageTest.sample());
+                        {"status":"COMPLETE","summary":"选刊完成。","quote":"选刊完成","gaps":%s,"data":%s}
+                        """.formatted(gaps, data);
             }
         };
         try (var pilot = new ResearchPilot(book, HOME, profile, 1, Map.of(2, new JournalStage()), ignored -> {})) {
@@ -53,7 +55,7 @@ class ResearchPilotJournalTest {
     }
 
     @Test void declaredGapsPreventAnyFirstChoiceOrReservation() throws Exception {
-        var result = survey(open(1), "选刊完成", "[\"费用政策待核实\"]");
+        var result = survey(open(1), JournalStageTest.sample(), "[\"费用政策待核实\"]");
         assertTrue(result.gaps().contains("费用政策待核实"));
         var desk = new VenueAutomation(book, id, 1, HOME, profile);
         assertTrue(desk.registered().isEmpty());
@@ -63,7 +65,7 @@ class ResearchPilotJournalTest {
         assertTrue(result.history().getLast().report().receipts().isEmpty());
     }
 
-    @Test void contradictoryConclusionLeavesTheExistingSurveyAndSlotUntouched() throws Exception {
+    @Test void theModelsCostVetoLeavesTheExistingSurveyAndSlotUntouched() throws Exception {
         var ready = open(2);
         String rules = book.rules().snapshot(2, RuleLoader.Role.COORDINATOR).digest();
         var pending = book.saveRun(id, ready.dispatch(revision, rules));
@@ -75,13 +77,74 @@ class ResearchPilotJournalTest {
         var before = new VenueAutomation(book, id, 1, HOME, profile);
         var retry = book.saveRun(id, pending.finish(pending.pending().id(), StepReport.unverified(revision, "待复查")));
 
-        var result = survey(retry, "选刊完成，但尚未核实收费政策。", "[]");
-        assertTrue(result.gaps().contains("回复仍含条件或未完成事项，请核对全文"));
+        var data = JournalStageTest.sample();
+        data.putObject("selfCheck").put("policy", true).put("cost", false).put("fit", true);
+        var result = survey(retry, data, "[]");
+        assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("费用")));
+        assertEquals(StepReport.Meaning.INCOMPLETE, result.history().getLast().report().meaning());
+        book = new Notebook(HOME, profile, profile.resolve("collection"));
+        assertEquals(result, book.run(id).orElseThrow());
         assertArrayEquals(archive, book.store().readEvidence(id, JournalStage.FILE).orElseThrow());
         assertArrayEquals(report, book.store().readEvidence(id, JournalSearchReport.FILE).orElseThrow());
         var after = new VenueAutomation(book, id, 1, HOME, profile);
         assertEquals(before.registered().orElseThrow(), after.registered().orElseThrow());
         assertEquals(before.generation(), after.generation());
         assertTrue(result.history().getLast().report().receipts().isEmpty());
+    }
+
+    @Test void correctingAMissingCostCheckAllowsFutureAuthorDutiesInTheSummary() throws Exception {
+        var ready = open(1);
+        String summary = "选刊完成。作者投稿时仍需披露 AI 使用。";
+        var channel = new ResearchPilot.Channel() {
+            int surveys;
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                assertFalse(independent);
+                if (step == 3) return """
+                        {"status":"BLOCKED","summary":"暂停优化。","quote":"暂停优化。","gaps":["暂停优化"],"data":{}}
+                        """;
+                assertEquals(2, step);
+                var data = JournalStageTest.sample();
+                var checks = data.putObject("selfCheck").put("policy", true).put("fit", true);
+                if (++surveys == 1) {
+                    assertTrue(search);
+                } else {
+                    assertEquals(2, surveys);
+                    assertFalse(search);
+                    assertTrue(message.instructions().contains("selfCheck"));
+                    assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isEmpty());
+                    assertTrue(book.store().readEvidence(id, JournalStage.FILE).isEmpty());
+                    assertTrue(book.store().readEvidence(id, JournalSearchReport.FILE).isEmpty());
+                    checks.put("cost", true);
+                }
+                return """
+                        {"status":"COMPLETE","summary":"%s","quote":"选刊完成。","gaps":[],"data":%s}
+                        """.formatted(summary, data);
+            }
+        };
+        Stage stop = new Stage() {
+            @Override public String format(boolean independent) { return "暂停优化。"; }
+            @Override public Evidence apply(Context c, Answer main, Answer blind) {
+                return Evidence.awaiting(c, "暂停优化。");
+            }
+        };
+        try (var pilot = new ResearchPilot(book, HOME, profile, 1, Map.of(2, new JournalStage(), 3, stop), ignored -> {})) {
+            var result = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(60, TimeUnit.SECONDS);
+            assertEquals(2, channel.surveys);
+            assertEquals(3, result.step());
+            var decisions = result.history().stream().filter(e -> e.step() == 2 && e.report() != null).toList();
+            assertEquals(1, decisions.size());
+            var event = decisions.getFirst();
+            assertEquals(ResearchRun.Action.PASS, event.action());
+            assertEquals(summary, event.report().reply());
+            assertEquals(StepReport.Meaning.COMPLETE, event.report().meaning());
+            assertTrue(event.report().gaps(2).isEmpty());
+            book = new Notebook(HOME, profile, profile.resolve("collection"));
+            assertEquals(result, book.run(id).orElseThrow());
+            assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isPresent());
+            assertTrue(book.store().readEvidence(id, JournalStage.FILE).isPresent());
+            assertTrue(book.store().readEvidence(id, JournalSearchReport.FILE).isPresent());
+        }
     }
 }

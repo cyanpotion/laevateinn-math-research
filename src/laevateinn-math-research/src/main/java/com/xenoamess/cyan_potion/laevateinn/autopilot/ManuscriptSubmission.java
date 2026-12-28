@@ -20,7 +20,7 @@ final class ManuscriptSubmission {
         if (step == 1) {
             String references = references(data);
             try {
-                OpeningStage.manuscript(data, references);
+                OpeningStage.manuscript(data, references, true);
             } catch (ArticleSource.LineError invalid) {
                 throw lineError(invalid);
             } catch (IOException invalid) {
@@ -82,10 +82,7 @@ final class ManuscriptSubmission {
 
     private static void optimization(JsonNode data) throws IOException {
         text(data, "binding", "data");
-        for (var field : List.of("claim", "support", "before", "after")) {
-            if (!OptimizeStageProposal.quoteFormat(text(data, field, "data")))
-                throw new IOException("data." + field + " 请用单个英文摘录字符串，去掉空白和标点后至少 8 个字符。");
-        }
+        for (var field : List.of("claim", "support", "before", "after")) text(data, field, "data");
         for (var field : List.of("question", "deferred", "weakness", "impact", "assessment"))
             note(data, field, "data");
         if (!(data.path("journal").isNull() && data.path("route").isNull())) {
@@ -128,8 +125,8 @@ final class ManuscriptSubmission {
     }
 
     private static void note(JsonNode object, String field, String path) throws IOException {
-        if (!OptimizeStageProposal.noteFormat(text(object, field, path)))
-            throw new IOException(path + "." + field + " 请用中文说明，去掉空白和标点后至少 4 个字符。");
+        if (text(object, field, path).codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN))
+            throw new IOException(path + "." + field + " 请用中文说明。");
     }
 
     private static int percent(JsonNode object, String field, String path) throws IOException {

@@ -17,7 +17,10 @@ class JournalSubmissionTest {
     @Test void playerGuideContainsACompleteThreeRouteExample() throws IOException {
         String guide = Files.readString(Path.of("docs/delivery/02-journal.md"));
         String sample = guide.split("```json", 2)[1].split("```", 2)[0];
-        var data = new JsonMapper().readTree(sample);
+        var data = (ObjectNode) new JsonMapper().readTree(sample);
+        var checks = CoordinatorDecision.forStage(new JournalStage());
+        assertEquals(3, checks.size());
+        assertTrue(CoordinatorDecision.assess(checks, data.remove("selfCheck"), false).isEmpty());
         JournalSubmission.validate(data);
         assertEquals(3, JournalStage.routes(data, LocalDate.of(2026, 12, 28)).size());
     }

@@ -83,7 +83,7 @@ final class ReferenceStageAutoRetryTest {
                     assertTrue(code.find());
                     return """
                             {"status":"COMPLETE","summary":"已完成","quote":"已完成","gaps":[],
-                             "data":{"binding":"%s","anchor":"%s","judgment":"起初以为所有树都含至少一条边。",
+                             "data":{"selfCheck":{"evidence":true,"scope":true,"nextAction":true},"binding":"%s","anchor":"%s","judgment":"起初以为所有树都含至少一条边。",
                               "discovery":"单顶点树没有边，必须区分顶点数量。","scope":"适用于允许单顶点的有限树。",
                               "nextCheck":"先核对单顶点的边界情形。"}}
                             """.formatted(code.group(1), AuditJourneyTest.SECOND);

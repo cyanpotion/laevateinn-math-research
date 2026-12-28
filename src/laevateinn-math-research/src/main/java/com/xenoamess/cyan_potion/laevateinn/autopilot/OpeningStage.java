@@ -111,7 +111,7 @@ public final class OpeningStage implements Stage {
                 relation（covered 已解决核心问题，partial 部分重合，different 不同）。说明和对照用中文，不得伪造文献。
                 发现核心已被覆盖时，报告 COLLISION 并指出文献位置和覆盖证据，立即停止写稿，等玩家选择 A 或 C。
                 否则完整写出 title（英文题名）和 body（英文正文）。body 从单行 # Abstract 开始，另起段落写摘要，
-                再以 # Introduction 开始引言，后文给出定义、完整定理与论证。Proof 单独起行。
+                再以 # Introduction 开始引言，后文给出定义、完整的数学结果与论证。按内容组织小节，核对每个结果的证明。
                 引用标记须与所引主张同行同句，放在句末标点之前，不要另起一行。例如 Trees are connected [1].
                 从 1 开始按 prior 索引，每条都要引用，编号范围须展开如 [1][2]。不要再附书目，本机会追加 # References。
                 正文为普通段落，节标题用 # 至 ###。不用文档命令、环境、宏、程序或署名。核心缺口如实报告。
@@ -194,7 +194,7 @@ public final class OpeningStage implements Stage {
             }
             if (!collision && !blocked) {
                 if (deriving) derivative = OpeningStageSearch.field(data, "derivative");
-                article = manuscript(data, search.references());
+                article = manuscript(data, search.references(), coordinator.coordinatorApproved());
             }
         } catch (IOException invalid) {
             // Only the original, still-empty opening can keep a rejected candidate. Never use this
@@ -284,11 +284,19 @@ public final class OpeningStage implements Stage {
     }
 
     static Notebook.Draft manuscript(JsonNode data, String references) throws IOException {
+        return manuscript(data, references, false);
+    }
+
+    private static final Pattern INVALID_LAYOUT = Pattern.compile(
+            "(?i)\\x60{3}|~{3}|(?m:^#{1,3}\\h+(?:references|bibliography)\\b)|[\\p{Cf}\\p{Cc}&&[^\\n\\t]]");
+
+    static Notebook.Draft manuscript(JsonNode data, String references, boolean modelChecked) throws IOException {
         String title = OpeningStageSearch.field(data, "title");
         String body = data.path("body").isTextual() ? data.path("body").textValue().strip().replace("\r\n", "\n") : "";
         if (!english(title)) throw new IOException(TITLE);
         if (!english(body)) throw new IOException(BODY);
-        if (PLACEHOLDER.matcher(title).find() || PLACEHOLDER.matcher(body).find()) {
+        var invalid = modelChecked ? INVALID_LAYOUT : PLACEHOLDER;
+        if (invalid.matcher(title).find() || invalid.matcher(body).find()) {
             throw new IOException("请去掉占位、代码块和重复书目，补齐正文与证明。");
         }
         OutboundMaterial.check(body, true);
@@ -297,10 +305,14 @@ public final class OpeningStage implements Stage {
         if (!body.startsWith("# Abstract\n") || intro < 0 || !english(draft.abstractText())) {
             throw new IOException("请提供英文题名与完整英文正文，先写 # Abstract 和 # Introduction 两节。");
         }
-        var proof = PROOF.matcher(body);
-        if (!proof.find(intro) || !RESULT.matcher(body.substring(intro, proof.start())).find()
-                || !english(body.substring(proof.end()))) {
-            throw new IOException("请在引言之后给出明确的数学结果及完整证明，Proof 单独起行。");
+        if (modelChecked) {
+            if (!english(body.substring(intro + "\n# Introduction\n".length()))) throw new IOException(BODY);
+        } else {
+            var proof = PROOF.matcher(body);
+            if (!proof.find(intro) || !RESULT.matcher(body.substring(intro, proof.start())).find()
+                    || !english(body.substring(proof.end()))) {
+                throw new IOException("请在引言之后给出明确的数学结果及完整证明，Proof 单独起行。");
+            }
         }
         // Check the exact assembled draft before saving anything, using the same grammar as step 6.
         ArticleSource.write(draft.title(), draft.body());

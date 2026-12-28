@@ -1,0 +1,57 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** The coordinator evaluates the content. The application verifies the artifacts separately. */
+record CoordinatorDecision(String key, String requirement) {
+    static List<CoordinatorDecision> forStage(Stage stage) {
+        if (stage instanceof OpeningStage) return List.of(
+                new CoordinatorDecision("novelty", "已据前作原文核对条件和差异，核心问题没有被覆盖"),
+                new CoordinatorDecision("argument", "初稿确实解答本题，主要结论论证完整，没有把占位或猜想当成证明"),
+                new CoordinatorDecision("citations", "书目与引用相符且足以支持本版相关主张"));
+        if (stage instanceof JournalStage) return List.of(
+                new CoordinatorDecision("policy", "已核查候选刊投稿和 AI 政策，区分已核查的规则与作者将来的义务"),
+                new CoordinatorDecision("cost", "费用和可行路线有据，未将未知费用当作免费"),
+                new CoordinatorDecision("fit", "本版首投建议、估计依据及不确定性与候选刊的实际要求相符"));
+        if (stage instanceof OptimizeStage) return List.of(
+                new CoordinatorDecision("argument", "正文完整，结论与证明成立，旧稿问题没有遗留到本版"),
+                new CoordinatorDecision("impact", "已逐项核对改动和实际效果，估计依据及风险与本版一致"),
+                new CoordinatorDecision("stopping", "已达到同刊目标，或核对后确无可执行的实质改进，符合所选收束理由"));
+        if (stage instanceof LessonsStage) return List.of(
+                new CoordinatorDecision("evidence", "经验与本版原文或已核实的修订对照相符，没有编造经历"),
+                new CoordinatorDecision("scope", "适用边界准确，已区分猜想、已证结论和未验证事项"),
+                new CoordinatorDecision("nextAction", "已给出下一篇可执行的检查办法，未泄露稿件或私人信息"));
+        return List.of();
+    }
+
+    static String instruction(Stage stage) {
+        var checks = forStage(stage);
+        if (checks.isEmpty()) return "";
+        var text = new StringBuilder("""
+
+                提交前，结合本版实物、上轮意见和实际核查结果逐项作出判断，核对 summary 与交付物是否一致。
+                报告 COMPLETE 时，在上述业务字段之外另加 data.selfCheck 对象。每项填 JSON 布尔值。
+                只有当前已经核实的事项才填 true。未通过或不确定的填 false，说明具体缺口和下一步，填入 gaps，改报 INCOMPLETE。
+                """);
+        for (var check : checks) text.append(check.key).append(" — ").append(check.requirement).append("。\n");
+        return text.toString();
+    }
+
+    static List<String> assess(List<CoordinatorDecision> checks, JsonNode answer, boolean progress) throws StageReply.Invalid {
+        if (answer == null || !answer.isObject())
+            throw new StageReply.Invalid("请在 data.selfCheck 中按本步要求逐项填写判断，无法确认时说明缺口并改报 INCOMPLETE。");
+        var gaps = new ArrayList<String>();
+        for (var check : checks) {
+            var verdict = answer.path(check.key);
+            if (!verdict.isBoolean()) throw new StageReply.Invalid("data.selfCheck." + check.key
+                    + " 须填 JSON 布尔值，请核对以下要求。" + check.requirement + "。");
+            if (progress && check.key.equals("stopping")) {
+                if (verdict.booleanValue()) gaps.add("继续优化时不能同时确认收束，请核对本轮目标。");
+            } else if (!verdict.booleanValue()) gaps.add("模型未确认以下事项。" + check.requirement + "。");
+        }
+        return List.copyOf(gaps);
+    }
+}

@@ -70,7 +70,14 @@ public interface Stage {
     /** The transport certifies a completed search and allocates a fresh local request ID. */
     record Answer(JsonNode data, String requestId, boolean searched, Instant started, Instant submitted,
                   boolean blindReadOnly, StepReport.Meaning meaning, List<String> searchSources, ProofSources sources,
-                  String reviewDigest) {
+                  String reviewDigest, boolean coordinatorApproved) {
+        public Answer(JsonNode data, String requestId, boolean searched, Instant started, Instant submitted,
+                      boolean blindReadOnly, StepReport.Meaning meaning, List<String> searchSources, ProofSources sources,
+                      String reviewDigest) {
+            this(data, requestId, searched, started, submitted, blindReadOnly, meaning, searchSources, sources,
+                    reviewDigest, false);
+        }
+
         public Answer(JsonNode data, String requestId, boolean searched, Instant started, Instant submitted,
                       boolean blindReadOnly, StepReport.Meaning meaning, List<String> searchSources, ProofSources sources) {
             this(data, requestId, searched, started, submitted, blindReadOnly, meaning, searchSources, sources, null);
@@ -83,6 +90,9 @@ public interface Stage {
 
         public Answer {
             if (blindReadOnly && sources != null) throw new IllegalArgumentException("Independent review is read-only");
+            if (coordinatorApproved && (blindReadOnly || meaning != StepReport.Meaning.COMPLETE
+                    && (meaning != StepReport.Meaning.INCOMPLETE || !"continue".equals(data.path("stop").textValue()))))
+                throw new IllegalArgumentException("只有协调者可确认本步交付或明确继续的阶段修订。");
             searchSources = searched ? List.copyOf(searchSources) : List.of();
         }
 

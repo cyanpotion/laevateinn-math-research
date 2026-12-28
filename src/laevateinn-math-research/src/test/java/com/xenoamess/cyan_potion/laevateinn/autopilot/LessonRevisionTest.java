@@ -149,6 +149,7 @@ final class LessonRevisionTest {
     @Test void pilotUsesOnlyCommittedExcerptsAndStoresOnlyTheTwoVerifiedLocations() throws Exception {
         var ready = ready("valid");
         copyRules(7);
+        String summary = "研究经验整理完成。如果下次要证明一棵树至少有一条边，先检查单顶点情形。";
         var calls = new AtomicInteger();
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
@@ -160,9 +161,11 @@ final class LessonRevisionTest {
                 assertTrue(message.input().contains("【第2版正文第2行】" + AFTER));
                 assertFalse(message.input().contains(PRIVATE));
                 assertFalse(message.input().contains(PATH));
+                var fields = data(message.input());
+                fields.putObject("selfCheck").put("evidence", true).put("scope", true).put("nextAction", true);
                 return """
-                        {"status":"COMPLETE","summary":"研究经验整理完成","quote":"整理完成","gaps":[],"data":%s}
-                        """.formatted(data(message.input()));
+                        {"status":"COMPLETE","summary":"%s","quote":"整理完成","gaps":[],"data":%s}
+                        """.formatted(summary, fields);
             }
         };
         try (var pilot = new ResearchPilot(ready.notebook(), home, ready.profile(), 1, Map.of(7, stage), ignored -> {})) {
@@ -172,7 +175,12 @@ final class LessonRevisionTest {
             assertEquals(3, done.history().getLast().report().receipts().size());
         }
         var reopened = new Notebook(home, ready.profile());
-        assertEquals(ResearchRun.Status.SHELVED, reopened.run(ready.id()).orElseThrow().status());
+        var saved = reopened.run(ready.id()).orElseThrow();
+        assertEquals(ResearchRun.Status.SHELVED, saved.status());
+        var last = saved.history().getLast();
+        assertEquals(ResearchRun.Action.PASS, last.action());
+        assertEquals(summary, last.report().reply());
+        assertTrue(last.report().gaps(7).isEmpty());
         var lesson = new LessonBook(home).inspect(reopened.store(), ready.id(), 3).lessons().getFirst();
         assertEquals("第 1 版正文第 3 行，修订后第 2 版正文第 2 行", lesson.evidence());
         for (String file : List.of(ready.id() + ".md", "README.md", "paper_checklist.md")) {

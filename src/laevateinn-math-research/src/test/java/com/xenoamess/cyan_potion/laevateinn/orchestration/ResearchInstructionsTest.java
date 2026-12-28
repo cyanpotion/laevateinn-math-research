@@ -298,12 +298,16 @@ class ResearchInstructionsTest {
     @Test
     void everyIntentIncludesTheActualSelectedRulesAndApprovedMaterial() throws Exception {
         var expected = List.of("二区、三区、四区", "公开论文、预印本", "冷却期起算点", "70% 录用目标",
-                "按编号交集", "连续两次独立可比", "持续循环直到全部验收标准通过", "paper_lessons_learned/<paper_id>.md");
+                "按编号交集", "连续两次独立可比", "持续循环直到全部验收标准通过", "你只提交本篇经验提案");
         for (int step = 0; step <= 7; step++) {
             var round = assembly.prepare(ResearchRun.start("p", step),
                     step == 0 ? new Batch("p", "b", 10, 0, "本批领域及输出约束") : PAPER);
             var message = round.coordinator();
             assertTrue(message.instructions().contains(expected.get(step)));
+            if (step == 7) {
+                assertTrue(message.instructions().contains("不要代报写入、回读或上架成功"));
+                assertTrue(message.instructions().contains("逐处回读后再登记上架"));
+            }
             String local = message.instructions().split("本轮规范原文", 2)[0];
             for (var check : StepReport.required(step)) {
                 assertTrue(local.contains(check.description()), check::description);

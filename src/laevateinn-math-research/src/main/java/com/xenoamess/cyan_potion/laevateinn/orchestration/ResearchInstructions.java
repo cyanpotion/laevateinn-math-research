@@ -351,8 +351,8 @@ public final class ResearchInstructions {
                     """;
             case 7 -> """
                     梳理编写过程中的经验与教训，回读关键取舍、失败尝试、审稿意见、修正证据及风险。说明判断、发现、证据位置、边界和下次先查什么。
-                    合并更新游戏根目录下 paper_lessons_learned/<paper_id>.md、README.md 和 paper_checklist.md。检查并发版本并逐处回读。
-                    缺件、跳过项和未验证结论须保留，由本机单独登记上架。
+                    你只提交本篇经验提案。确认有证据支持且没有缺口，才报告 COMPLETE。不要代报写入、回读或上架成功。
+                    缺件、跳过项和未验证结论须保留。本机会核对版本，合并写入本篇经验、索引和下一篇检查表，逐处回读后再登记上架。
                     """;
             default -> throw new IllegalArgumentException("研究步骤无效");
         };

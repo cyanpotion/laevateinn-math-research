@@ -762,7 +762,9 @@ class ReferenceStageTest {
     private static String lessonReply(String input, String anchor) {
         var binding = java.util.regex.Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(input);
         assertTrue(binding.find());
-        return journeyReply("本轮经验整理已完成。", JSON.createObjectNode().put("binding", binding.group(1)).put("anchor", anchor)
+        var fields = JSON.createObjectNode().put("binding", binding.group(1)).put("anchor", anchor);
+        fields.putObject("selfCheck").put("evidence", true).put("scope", true).put("nextAction", true);
+        return journeyReply("本轮经验整理已完成。", fields
                 .put("judgment", "起初以为所有树都含至少一条边。")
                 .put("discovery", "单顶点树没有边，必须区分顶点数量。")
                 .put("scope", "适用于允许单顶点的有限树。").put("nextCheck", "先核对单顶点的边界情形。"));

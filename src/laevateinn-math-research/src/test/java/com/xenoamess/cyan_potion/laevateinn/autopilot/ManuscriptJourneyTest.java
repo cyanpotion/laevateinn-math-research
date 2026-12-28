@@ -149,17 +149,20 @@ final class ManuscriptJourneyTest {
             if (run.step() == 1) {
                 assertTrue(book.draft(id).isEmpty());
                 data = article.opening().deepCopy();
+                data.putObject("selfCheck").put("novelty", true).put("argument", true).put("citations", true);
             } else {
                 assertEquals(1, book.store().open(id).versions().size());
                 assertTrue(context.contains(article.first()));
                 if (run.step() == 2) {
                     data = JournalStageTest.sample();
+                    data.putObject("selfCheck").put("policy", true).put("cost", true).put("fit", true);
                 } else {
                     assertEquals(35, input.path("目标录用概率百分比").asInt());
                     assertTrue(context.contains("Example 1"));
                     var binding = Pattern.compile("本轮绑定码 ([0-9a-f]{64})").matcher(context);
                     assertTrue(binding.find());
                     data = article.optimization().deepCopy().put("binding", binding.group(1));
+                    data.putObject("selfCheck").put("argument", true).put("impact", true).put("stopping", true);
                     // A positive reply with a quote absent from the draft cannot create an edition.
                     if (run.used() == 0) data.put("before", "This text never appeared in the paper.");
                     else assertTrue(message.input().contains("验收未通过"));
@@ -170,6 +173,60 @@ final class ManuscriptJourneyTest {
             envelope.putArray("gaps");
             envelope.set("data", data);
             return envelope.toString();
+        }
+    }
+
+    @Test void anUnapprovedRevisionCannotReplaceTheArticleButAnAcceptedIntermediateVersionCan() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a local MiKTeX or TeX Live installation");
+        var collection = profile.resolve("researches");
+        var book = new Notebook(HOME, profile, collection);
+        String id = book.start(book.topics().add(TITLE, QUESTION).id(), "stable", 2).id();
+        var script = new Script(book, id, HOME);
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                assertTrue(message.instructions().contains("selfCheck"));
+                var reply = (ObjectNode) JSON.readTree(script.send(request, message, search, independent, step));
+                var data = (ObjectNode) reply.get("data");
+                if (step == 1) {
+                    reply.put("summary", "本轮核对完成。如果路径只有一个点，则没有边。前作未覆盖本题。");
+                } else if (step == 3) {
+                    data.put("before", BEFORE);
+                    var checks = (ObjectNode) data.get("selfCheck");
+                    if (script.steps.size() == 3) {
+                        checks.put("argument", false);
+                    } else {
+                        assertEquals(1, book.store().open(id).versions().size());
+                        var last = book.run(id).orElseThrow().history().reversed().stream()
+                                .filter(e -> e.step() == 3 && e.report() != null).findFirst().orElseThrow();
+                        assertEquals(Action.RETRY, last.action());
+                        assertTrue(last.gaps().stream().anyMatch(g -> g.contains("论证")));
+                        assertTrue(last.report().receipts().isEmpty());
+                        data.put("stop", "continue");
+                        checks.put("stopping", false);
+                        reply.put("status", "INCOMPLETE").putArray("gaps").add("还可精简推导。");
+                    }
+                }
+                return reply.toString();
+            }
+        };
+        try (var pilot = new ResearchPilot(book, HOME, profile, 1, Map.of(
+                1, new OpeningStage(), 2, new JournalStage(), 3, new OptimizeStage()), ignored -> {})) {
+            var result = pilot.start(book.run(id).orElseThrow(), 35, Stage.revisionOf(book, id), channel)
+                    .toCompletableFuture().get(150, TimeUnit.SECONDS);
+            assertEquals(List.of(1, 2, 3, 3), script.steps, result.gaps()::toString);
+            assertEquals(Status.LIMIT, result.status());
+            assertEquals(3, result.step());
+            var last = result.history().getLast();
+            assertEquals(Action.RETRY, last.action());
+            assertTrue(last.gaps().contains("还可精简推导。"));
+            assertEquals(StepReport.required(3), last.report().receipts().stream()
+                    .map(StepReport.Receipt::check).collect(Collectors.toSet()));
+            var reopened = new Notebook(HOME, profile, collection);
+            assertEquals(result, reopened.run(id).orElseThrow());
+            assertEquals(2, reopened.store().open(id).versions().size());
+            assertEquals(REVISED, reopened.draft(id).orElseThrow().body());
         }
     }
 

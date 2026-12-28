@@ -301,6 +301,7 @@ class LessonsStageTest {
                 assertEquals(7, step);
                 var running = book.run(id).orElseThrow();
                 var fields = proposal(new Context(book, home, fixture.profile(), running, 1, 50, fixture.revision()));
+                fields.putObject("selfCheck").put("evidence", true).put("scope", true).put("nextAction", true);
                 // The bundled table is also linked by step seven. Change only the audit prompt,
                 // so the ordinary same-step policy guard cannot be responsible for the refusal.
                 Path prompt = home.resolve(RULES).resolve("docs/research/REFERENCE_AUDIT_PROMPT.md");

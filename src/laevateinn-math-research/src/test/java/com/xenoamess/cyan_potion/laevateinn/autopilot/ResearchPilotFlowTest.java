@@ -172,7 +172,7 @@ final class ResearchPilotFlowTest {
             var binding = Pattern.compile("经验绑定码 ([0-9a-f-]{36})").matcher(message.input());
             assertTrue(binding.find());
             return completed("""
-                    {"binding":"%s","anchor":"%s","judgment":"起初认为所有树都有边。",
+                    {"selfCheck":{"evidence":true,"scope":true,"nextAction":true},"binding":"%s","anchor":"%s","judgment":"起初认为所有树都有边。",
                      "discovery":"单顶点树没有边，原说法缺少条件。","scope":"允许只有一个顶点的有限树。",
                      "nextCheck":"先检查只有一个顶点的边界情形。"}
                     """.formatted(binding.group(1), BODY));
@@ -216,9 +216,11 @@ final class ResearchPilotFlowTest {
             @Override String answer(int step, Message message) {
                 if (main.size() > 1) return BLOCKED; // Stop on the next dispatch, whether retry or advance.
                 assertEquals(2, step);
+                var survey = JournalStageTest.sample();
+                survey.putObject("selfCheck").put("policy", !unchecked).put("cost", true).put("fit", true);
                 return """
                         {"status":"COMPLETE","summary":"%s","quote":"选刊完成。","gaps":[],"data":%s}
-                        """.formatted(summary, JournalStageTest.sample());
+                        """.formatted(summary, survey);
             }
 
             @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,

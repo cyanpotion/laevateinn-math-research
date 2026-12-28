@@ -204,6 +204,7 @@ final class AuditJourneyTest {
         private String execution;
         boolean closed;
         private boolean firstLessonIncomplete;
+        private boolean wrappedLesson;
         private boolean quoteReviewHistory;
 
         Script(Notebook book, String id, int edition, Path home, Path profile) {
@@ -326,6 +327,9 @@ final class AuditJourneyTest {
                     }
                     assertTrue(material.contains(verified ? "已跳过的步骤 []" : "已跳过的步骤 [4]"));
                     data = lesson(material, verified);
+                    if (!wrappedLesson) {
+                        data.putObject("selfCheck").put("evidence", true).put("scope", true).put("nextAction", true);
+                    }
                     summary = "本轮经验整理已完成。";
                 }
                 default -> throw new AssertionError(role + "  " + run.gaps());
@@ -361,6 +365,8 @@ final class AuditJourneyTest {
         var ready = prepare(2);
         var script = new Script(book, id, 1, home, profile);
         script.firstLessonIncomplete = paused;
+        // The boundary wrapper calls LessonsStage.apply directly with the six validated lesson fields.
+        script.wrappedLesson = true;
         String revision = Stage.revisionOf(book, id);
         var boundary = new Stage() {
             private final LessonsStage lessons = new LessonsStage();

@@ -213,6 +213,67 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
                 : new ReviewBinding(check.source, "", "");
     }
 
+    // Bind a locally read set of artifacts to the original self-assessment without
+    // changing the checklist, the Git path, or the meaning of legacy receipts.
+    private static final String COORDINATOR = "#coordinator-v1:";
+    private static final Pattern COORDINATOR_LINK = Pattern.compile(
+            "([1237]):([0-9a-f-]{36}):([0-9a-f]{64}):[0-9a-f]{64}");
+
+    public StepReport withCoordinatorDecision(int step, UUID request, String answerDigest) {
+        if (!canSeal(step) || request == null || hasCoordinatorDecision()
+                || answerDigest == null || !answerDigest.matches("[0-9a-f]{64}"))
+            throw new IllegalArgumentException("本轮协调者判断或同版回执不完整。");
+        var verified = new ArrayList<>(receipts);
+        verified.set(verified.size() - 1, coordinatorReceipt(step, request, answerDigest, receipts));
+        var result = new StepReport(revision, reply, meaning, quote, unresolved, verified, localGapCount);
+        if (!result.gaps(step).isEmpty()) throw new IllegalArgumentException("协调者判断未能与本版核验一致。");
+        return result;
+    }
+
+    private boolean hasCoordinatorDecision() {
+        return receipts.stream().anyMatch(r -> r.location.contains(COORDINATOR));
+    }
+
+    private boolean canSeal(int step) {
+        if (meaning != Meaning.COMPLETE || !unresolved.isEmpty() || !reply.contains(quote)
+                || quote.codePoints().noneMatch(Character::isLetter) || receipts.isEmpty()
+                || hasOpinion() || hasReviewDecision()) return false;
+        var allowed = EnumSet.copyOf(required(step));
+        if (step == 1) allowed.add(Check.DERIVATIVE);
+        if (step == 3) {
+            boolean target = uniqueCurrent(Check.TARGET) != null;
+            if (target == (uniqueCurrent(Check.EXHAUSTED) != null)) return false;
+            allowed.add(target ? Check.TARGET : Check.EXHAUSTED);
+        }
+        return (step == 1 || step == 2 || step == 3 || step == 7)
+                && receipts.stream().allMatch(r -> allowed.contains(r.check))
+                && required(step).stream().allMatch(check -> uniqueCurrent(check) != null);
+    }
+
+    private Receipt coordinatorReceipt(int step, UUID request, String answerDigest, List<Receipt> local) {
+        var last = local.getLast();
+        String prefix = COORDINATOR + step + ":" + request + ":" + answerDigest + ":";
+        return new Receipt(last.check, revision, last.source,
+                last.location + prefix + digest(prefix, request.toString(), local));
+    }
+
+    private boolean validCoordinatorDecision(int step) {
+        if (!canSeal(step)) return false;
+        var last = receipts.getLast();
+        int offset = last.location.indexOf(COORDINATOR);
+        if (offset < 1 || last.location.substring(0, offset).isBlank()) return false;
+        var match = COORDINATOR_LINK.matcher(last.location.substring(offset + COORDINATOR.length()));
+        if (!match.matches() || !match.group(1).equals(Integer.toString(step))) return false;
+        var local = new ArrayList<>(receipts);
+        local.set(local.size() - 1, new Receipt(last.check, revision, last.source, last.location.substring(0, offset)));
+        if (local.stream().anyMatch(r -> r.location.contains(COORDINATOR))) return false;
+        try {
+            return last.equals(coordinatorReceipt(step, UUID.fromString(match.group(2)), match.group(3), local));
+        } catch (IllegalArgumentException invalidRequest) {
+            return false;
+        }
+    }
+
     private String digest(String prefix, String source, List<Receipt> local) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
@@ -374,7 +435,8 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
     }
 
     boolean confirmedCollision() {
-        return meaning == Meaning.COLLISION && hasQuote() && uniqueCurrent(Check.OVERLAP) != null;
+        return meaning == Meaning.COLLISION && reply.contains(quote)
+                && quote.codePoints().anyMatch(Character::isLetter) && uniqueCurrent(Check.OVERLAP) != null;
     }
 
     private boolean hasQuote() {
@@ -395,7 +457,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
     }
 
     private boolean positiveConclusion(int step, boolean independent) {
-        if (hasOpinion() || hasReviewDecision()) return !independent && gaps(step).isEmpty();
+        if (hasOpinion() || hasReviewDecision() || hasCoordinatorDecision()) return !independent && gaps(step).isEmpty();
         return meaning == Meaning.COMPLETE && unresolved.isEmpty() && hasQuote()
                 && completionConflict(step, independent) == null;
     }
@@ -403,7 +465,9 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
     /** Return actionable gaps for the next dispatch. Empty only when both gates pass. */
     public List<String> gaps(int step) {
         var gaps = new ArrayList<>(unresolved);
-        if (hasOpinion()) {
+        if (hasCoordinatorDecision()) {
+            if (!validCoordinatorDecision(step)) gaps.add("协调者判断与本轮答复或本版实物不符，请重新核对。");
+        } else if (hasOpinion()) {
             if (!validOpinion(step)) gaps.add("独立模型复核回执与本版结论或凭据不符，请重新复核");
         } else if (hasReviewDecision()) {
             if (!validReviewDecision()) gaps.add("审稿结论与双方答复或同版补验不一致，请复核。");

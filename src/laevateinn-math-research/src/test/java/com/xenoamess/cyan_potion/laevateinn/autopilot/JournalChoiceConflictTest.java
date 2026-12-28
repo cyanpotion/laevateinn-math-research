@@ -43,10 +43,20 @@ class JournalChoiceConflictTest {
             int calls;
             @Override public boolean valid() { return true; }
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                assertTrue(search);
+                assertFalse(independent);
+                assertEquals(2, step);
                 var data = JournalStageTest.sample();
                 var chosen = (ObjectNode) data.at("/routes/1");
-                if (++calls == 1) chosen.remove("名额来源");
-                else chosen.put("名额", "0");
+                if (++calls == 1) {
+                    chosen.remove("名额来源");
+                    return """
+                            {"status":"INCOMPLETE","summary":"名额来源待查","quote":"名额来源待查",
+                             "gaps":["名额来源待查"],"data":%s}
+                            """.formatted(data);
+                }
+                chosen.put("名额", "0");
+                data.putObject("selfCheck").put("policy", true).put("cost", true).put("fit", true);
                 return """
                         {"status":"COMPLETE","summary":"选刊完成","quote":"选刊完成","gaps":[],"data":%s}
                         """.formatted(data);
@@ -56,6 +66,8 @@ class JournalChoiceConflictTest {
             var result = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(60, TimeUnit.SECONDS);
             assertEquals(2, channel.calls, () -> result.status() + " " + result.gaps());
             assertEquals(2, result.used());
+            assertEquals(List.of(ResearchRun.Action.RETRY, ResearchRun.Action.BLOCK), result.history().stream()
+                    .filter(event -> event.step() == 2 && event.report() != null).map(ResearchRun.Event::action).toList());
             assertEquals(ResearchRun.Status.BLOCKED, result.status());
             assertEquals(ResearchRun.Action.BLOCK, result.history().getLast().action());
             assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("指定")));
@@ -63,5 +75,6 @@ class JournalChoiceConflictTest {
         }
         assertEquals(slot, new VenueAutomation(book, id, 1, home, profile).registered().orElseThrow());
         assertTrue(book.store().readEvidence(id, JournalStage.FILE).isEmpty());
+        assertTrue(book.store().readEvidence(id, JournalSearchReport.FILE).isEmpty());
     }
 }

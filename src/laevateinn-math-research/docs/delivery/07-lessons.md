@@ -4,7 +4,15 @@
 
 ## 交付哪些字段
 
-[第 7 步](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/LessonsStage.java)只接收一个平铺的 `data` 对象。下表六项全部必填，各为非空单行字符串，字段名区分大小写。不要插入制表符、换行或隐藏字符。不要嵌套对象、提交数组或增添 `mode`、`evidence`、行号、文件路径和回执。
+标准自动研究中，协调者在同一份[完成答复](README.md#第-1-至-7-步的共同格式)的 `data` 中提交六项经验字段和一个 `selfCheck` 对象，无需另发请求。按本篇材料逐项[自评](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/CoordinatorDecision.java)。
+
+- `evidence`　经验与本版原文或核实过的修订对照相符，没有编造经历。
+- `scope`　已准确说明适用边界，区分猜想、已证结论和未验证事项。
+- `nextAction`　给出了下一篇能执行的检查办法，没有泄露稿件或私人信息。
+
+三项均为 JSON 布尔值 `true`，且外层 `gaps` 为空，才可报 `COMPLETE`。不能确认的项填 `false`，改报 `INCOMPLETE`，在 `gaps` 写明缺口和下一步。`data.scope` 和 `data.nextCheck` 仍须填写具体中文内容。
+
+程序取出 `selfCheck` 后，[第 7 步](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/LessonsStage.java)检查下表六项。它们全部必填，各为非空单行字符串，字段名区分大小写。不要插入制表符、换行或隐藏字符。不要另加 `data.mode`、`data.evidence`、行号字段、文件路径或回执。
 
 | 字段 | 该填什么 |
 | --- | --- |
@@ -25,6 +33,7 @@
 
 ```json
 {
+  "selfCheck": {"evidence": true, "scope": true, "nextAction": true},
   "binding": "ed0e23bd-1241-3746-ab12-d68f13e91bf6",
   "anchor": "A singleton tree has no edges.",
   "judgment": "起初把每棵树都视为至少有一条边。",
@@ -33,6 +42,8 @@
   "nextCheck": "先代入只有一个顶点的退化情形。"
 }
 ```
+
+外层 `summary` 可以写「本篇经验已整理完成。如果下次要断言树必有边，先检查单顶点情形。」`quote` 可取「本篇经验已整理完成。」核对通过的本轮答复可以给出有条件的下次建议，实际未解决的问题仍须写进 `gaps`。
 
 游戏把定位结果记作「第 1 版正文第 2 行」。英文片段、绑定码和原始请求编号不会写进这三份共享记录。可对照[本机回读与重开测试](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/LessonsStageTest.java)。
 
@@ -62,6 +73,8 @@
 - **仍有待办或需要人工决定**　留在第 7 步继续核对或等待处理。达到本组轮次上限后，玩家可在「处理研究」里填 `选择=续组`、`选择=停下` 或 `选择=跳过`。[明确跳过](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/ResearchRun.java)会直接上架，保留跳过和未核验项。上架本身不表示论文已发表、证明已完成或已获录用。
 
 ## 基线与工作区的差异
+
+新自评与本轮答复和本版回执一起核对。旧报告仍按原有依据判读。手动笔记无需自评，也不能替代自动上架所需的三份回执。
 
 | 核对项 | 基线 `23a94666a` | 当前工作区（开发中） |
 | --- | --- | --- |

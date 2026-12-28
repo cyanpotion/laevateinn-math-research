@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.SelectionChanged;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Slot;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Tier;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
@@ -82,7 +83,7 @@ public final class JournalStage implements Stage {
                 实际联网检索并打开各刊当前作者指南、AI 政策、收费页、分区依据及同类工作。仅查公开资料，
                 不发送稿件，不投稿，不付费。优先核对玩家指定路线。按玩家偏好、学术适配度和核查证据排列 routes。
                 冲刺、主投、备选三档各选一本不同期刊。同刊的别名、不同发表路线只算一本。
-                data 仅含 routes 数组，至少 3 个期刊路线对象。每条路线的字段值均为单行字符串，数字也要加引号。每条必填字段如下。
+                data 的业务字段为 routes 数组，至少 3 个期刊路线对象。每条路线的字段值均为单行字符串，数字也要加引号。每条必填字段如下。
                 %s
                 级别填冲刺、主投或备选，匹配与开放获取填是或否。理由须结合本稿贡献和近期同类成果，列入一区时注明例外理由。
                 期刊只填正式刊名，路线只填路线名（如普通讲解文章），分区只填一区、二区、三区、四区等分区标签。
@@ -160,7 +161,13 @@ public final class JournalStage implements Stage {
         if (!proposal.plan().decision().rulesDigest().equals(run.pending().rulesVersion()))
             return Evidence.missing(context, "公共选刊规范在本轮发生变化，请重新检索。");
         boolean generated = !desk.hasRecord() || prior.isPresent() && generatedByStage(prior.get(), desk);
-        var reservation = desk.reserve(proposal.plan(), run.pending().rulesVersion(), generated);
+        VenueAutomation.Reservation reservation;
+        try {
+            reservation = desk.reserve(proposal.plan(), run.pending().rulesVersion(), generated);
+        } catch (SelectionChanged changed) {
+            return JournalDraft.keep(context, coordinator, Evidence.missing(context,
+                    "登记期间名额、费用或路线发生变化。请重新核对本版候选。未自动改投其他期刊。"));
+        }
         var chosen = reservation.plan();
         var assessment = chosen.selected();
         var choice = choice(chosen, context.revision(), coordinator.data());

@@ -617,11 +617,42 @@ public final class ResearchPilot implements AutoCloseable {
         var data = (ObjectNode) reply.data();
         int task = policies.supplementary() ? 5 : round.step();
         boolean scorecard = stage instanceof ReviewStage || policies.supplementary();
+        var checks = independent ? List.<CoordinatorDecision>of() : CoordinatorDecision.forStage(stage);
+        var verdict = checks.isEmpty() ? null : data.remove("selfCheck");
+        boolean approved = false;
+        if (!checks.isEmpty() && meaning == StepReport.Meaning.COMPLETE && !reply.gaps().isEmpty()) {
+            meaning = StepReport.Meaning.INCOMPLETE;
+            reply = new StageReply(meaning, reply.summary(), reply.quote(), reply.gaps(), data);
+        }
         submission(stage, reply, data, task, independent, raw, optionalScores);
+        boolean progress = stage instanceof OptimizeStage && !independent
+                && "continue".equals(data.path("stop").textValue()) && data.hasNonNull("body") && verdict != null
+                && (meaning == StepReport.Meaning.INCOMPLETE || meaning == StepReport.Meaning.COMPLETE);
+        if (progress) {
+            if (meaning == StepReport.Meaning.INCOMPLETE) {
+                try {
+                    ManuscriptSubmission.validate(3, data);
+                } catch (IOException field) {
+                    throw new StageReply.Invalid(field.getMessage());
+                }
+            }
+            meaning = StepReport.Meaning.INCOMPLETE;
+        }
+        if (!checks.isEmpty() && (meaning == StepReport.Meaning.COMPLETE || progress)) {
+            var gaps = CoordinatorDecision.assess(checks, verdict, progress);
+            if (gaps.isEmpty()) {
+                approved = true;
+            } else {
+                var issues = new ArrayList<>(reply.gaps());
+                issues.addAll(gaps);
+                meaning = StepReport.Meaning.INCOMPLETE;
+                reply = new StageReply(meaning, reply.summary(), reply.quote(), issues, data);
+            }
+        }
         if (round.rules().privateSource()) policies.bindPrivate(data, independent);
         // COMPLETE only nominates a proof or citation comparison for independent review.
         // A verbatim quote ties the claim to the answer, without constraining its phrasing.
-        if ((scorecard || independent || round.step() == 2 || round.step() == 4 || round.step() == 6)
+        if (checks.isEmpty() && (scorecard || independent || round.step() == 2 || round.step() == 4 || round.step() == 6)
                 && meaning == StepReport.Meaning.COMPLETE) {
             var conclusion = new StepReport(round.revision(), reply.summary(), meaning, reply.quote(),
                     reply.gaps(), List.of());
@@ -636,7 +667,8 @@ public final class ResearchPilot implements AutoCloseable {
         return new Received(reply, new Stage.Answer(data, request.toString(), search,
                 start, end, independent, meaning, raw.searchSources(),
                 round.step() == 4 && !independent ? raw.sources() : null,
-                scorecard ? ProofStageInventory.hash(raw.text().getBytes(java.nio.charset.StandardCharsets.UTF_8)) : null));
+                scorecard ? ProofStageInventory.hash(raw.text().getBytes(java.nio.charset.StandardCharsets.UTF_8)) : null,
+                approved));
     }
 
     private static boolean useSources(Stage stage, Stage.Context context, Grant grant) throws IOException {
@@ -686,6 +718,7 @@ public final class ResearchPilot implements AutoCloseable {
                       裁决依据、修正结果和是否还有遗留问题。
                       """;
         }
+        if (!blind) contract += CoordinatorDecision.instruction(stage);
         return new Message(source.instructions() + FormatRepair.POLICY + "\n" + StageReply.instruction(contract), input);
     }
 
@@ -877,6 +910,9 @@ public final class ResearchPilot implements AutoCloseable {
             } else if (trial != null && trial.ran() && !trial.clean()) {
                 // A broken draft must stay editable, without locking the player into approval.
                 evidence = Stage.Evidence.missing(ctx, "解答未通过隔离试编。请按本机诊断继续修正并重新检查全文。");
+            } else if (stage instanceof OptimizeStage && response.answer().meaning() == StepReport.Meaning.INCOMPLETE
+                    && !response.answer().coordinatorApproved()) {
+                evidence = Stage.Evidence.missing(ctx, "本版未替换。请核对论证和修订依据，继续优化。");
             } else if (stage instanceof ProofStage proof && second == null) {
                 var prior = retry != null && retry.instructions() == run.instructions().size()
                         ? retry.receipts() : List.<StepReport.Receipt>of();
@@ -962,7 +998,8 @@ public final class ResearchPilot implements AutoCloseable {
             if (!blindGaps.isEmpty()) gaps.add(INDEPENDENT_INCOMPLETE);
             checkRules(round, grant, policies);
             var meaning = evidence.requiresPlayer() ? StepReport.Meaning.BLOCKED
-                    : run.step() == 4 || run.step() == 6 ? response.answer().meaning() : parsed.meaning();
+                    : run.step() == 4 || run.step() == 6 || !CoordinatorDecision.forStage(stage).isEmpty()
+                    ? response.answer().meaning() : parsed.meaning();
             // A model asking for another pass cannot stop a repairable audit. Local prerequisites,
             // player controls, actual delivery failures and the existing authorization limit still apply.
             if (!evidence.requiresPlayer() && (run.step() == 4 || run.step() == 6)
@@ -974,6 +1011,11 @@ public final class ResearchPilot implements AutoCloseable {
                     .filter(receipt -> receipt.check() == StepReport.Check.COMMIT).toList();
             var report = new StepReport(evidence.revision(), parsed.summary(), meaning, parsed.quote(),
                     gaps, receipts, gaps.size() - modelGaps);
+            if (response.answer().coordinatorApproved() && gaps.isEmpty() && meaning == StepReport.Meaning.COMPLETE
+                    && receipts.stream().map(StepReport.Receipt::check).toList().containsAll(StepReport.required(run.step()))) {
+                report = report.withCoordinatorDecision(run.step(), request,
+                        ProofStageInventory.hash(raw.text().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            }
             if (approval != null) report = report.withOpinion(run.step(), approval, opinionDigest);
             if (second != null && response.answer().reviewDigest() != null && second.answer().reviewDigest() != null
                     && meaning == StepReport.Meaning.COMPLETE && gaps.isEmpty()

@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -103,6 +104,8 @@ class OptimizeStageTest {
 
     @Test void distinguishRealProofGapsFromLocalChecksAndAnUnquantifiableTarget() {
         var prompt = StageReply.instruction(stage.format(false));
+        for (String key : List.of("selfCheck", "argument", "impact", "stopping")) assertTrue(prompt.contains(key));
+        assertFalse(prompt.contains("至少 8 个字符") || prompt.contains("至少 4 个有效字符"));
         assertTrue(prompt.contains("未解决的证明漏洞、影响结论的来源疑点、仍可执行的实质改进都必须列入 gaps"));
         assertTrue(prompt.contains("不把这些后续操作列为本轮缺口"));
         assertTrue(prompt.contains("数量本身不列为缺口"));
@@ -215,6 +218,85 @@ class OptimizeStageTest {
         assertEquals(35, old.comparison().estimate().low());
     }
 
+    private static OptimizeStageProposal approved(ObjectNode data) throws IOException {
+        return OptimizeStageProposal.read(data, "bound", CHOICE, 35, true);
+    }
+
+    @Test void approvedArgumentAndImpactUseTheActualExcerptsWithoutKeywordVetoes() throws IOException {
+        var data = sample("bound").put("body", LINKED.replace(BEFORE, AFTER).replace("# Proof", "# Argument"))
+                .put("deferred", "无").put("before", "cycle").put("support", "acyclicity")
+                .put("assessment", "旧调查中本稿无法可靠估计。本轮已核对同刊同类短文，下界达到目标。")
+                .put("impact", "评语中的“仍需补充共享情形”已由首次分歧和重合点之间的论证解决。");
+        ((ObjectNode) data.get("estimate")).put("basis", "全刊录用率未知，本稿依据同刊已发表的树论短文作比较。");
+        var original = new Notebook.Draft(TITLE, LINKED);
+        var proposal = approved(data);
+        proposal.verifyChange(original, null);
+        assertEquals(Check.TARGET, proposal.ending(35));
+        assertThrows(IllegalArgumentException.class, () -> read(data));
+        assertThrows(IllegalArgumentException.class, () -> approved(data.deepCopy().put("claim", "Absent excerpt")));
+        var fromReferences = data.deepCopy().put("body", data.path("body").textValue().replace("# References", "# references"))
+                .put("support", "Synthetic example");
+        assertThrows(IllegalArgumentException.class, () -> approved(fromReferences));
+        assertThrows(IllegalArgumentException.class, () -> approved(data.deepCopy().put("support", CLAIM)));
+        assertThrows(IllegalArgumentException.class, () -> approved(data.deepCopy().put("before", "Absent excerpt"))
+                .verifyChange(original, null));
+        assertThrows(IllegalArgumentException.class, () -> approved(data.deepCopy().put("after", CLAIM))
+                .verifyChange(original, null));
+        assertThrows(IOException.class, () -> approved(data.deepCopy().put("impact", "私人记录 /home/player/draft")));
+    }
+
+    @Test void aDecimalPointCanChangeTheClaimButSpacesAloneCannot() throws IOException {
+        var original = new Notebook.Draft(TITLE, LINKED.replace(BEFORE, "The bound is 15."));
+        var proposal = sample("bound").put("before", "The bound is 15.").put("support", "Connectivity gives existence.");
+        for (String after : List.of("The bound is 1.5.", "The bound is  15.")) {
+            var edit = approved(proposal.put("after", after).put("body", LINKED.replace(BEFORE, after)));
+            if (after.contains("1.5")) edit.verifyChange(original, null);
+            else assertThrows(IllegalArgumentException.class, () -> edit.verifyChange(original, null));
+        }
+    }
+
+    @Test void approvedEstimatesStillRequireTheBoundJournalSourceAndAnOrderedInterval() throws IOException {
+        var data = sample("bound");
+        for (var invalid : List.of(data.deepCopy().put("journal", "Other"), data.deepCopy().put("route", "open"),
+                data.deepCopy().put("binding", "foreign"), data.deepCopy().put("targetPercent", 34))) {
+            assertThrows(IllegalArgumentException.class, () -> approved(invalid));
+        }
+        var unknown = JournalStage.FirstChoice.unverified(CHOICE.journal(), CHOICE.route(), CHOICE.division(), "synthetic");
+        assertThrows(IllegalArgumentException.class, () -> OptimizeStageProposal.read(data, "bound", unknown, 35, true));
+        var estimate = (ObjectNode) data.get("estimate");
+        var original = approved(data);
+        estimate.put("low", 36);
+        assertThrows(IllegalArgumentException.class, () -> approved(data)
+                .verifyChange(new Notebook.Draft(TITLE, BODY), original.comparison()));
+        estimate.put("low", 34);
+        assertNull(approved(data).ending(35));
+        estimate.put("low", 45);
+        assertThrows(IllegalArgumentException.class, () -> approved(data));
+        estimate.put("low", 35).put("basis", "https://example.org/trees");
+        assertThrows(IllegalArgumentException.class, () -> approved(data));
+        estimate.put("basis", "同刊树论短文").put("uncertainty", "同刊树论短文");
+        assertThrows(IllegalArgumentException.class, () -> approved(data));
+    }
+
+    @Test void approvedSameEditionReviewNeedsCompleteClosureAndCannotRaiseItsEstimate() throws IOException {
+        var data = exhausted(sample("bound").putNull("estimate")).put("before", AFTER)
+                .put("body", LINKED.replace(BEFORE, AFTER)).put("weakness", "曾经认为仍需修改证明，复查后排除。")
+                .put("impact", "无需改稿");
+        var closure = (ObjectNode) data.get("closure");
+        closure.put("risks", "后续投稿格式仍需修改，主线已无实质问题。");
+        var review = approved(data);
+        review.verifyReview(null, 35);
+        assertEquals(Check.EXHAUSTED, review.ending(35));
+        closure.put("noActionableChange", false);
+        assertThrows(IllegalArgumentException.class, () -> approved(data));
+        closure.put("noActionableChange", true).remove("fit");
+        assertThrows(IllegalArgumentException.class, () -> approved(data));
+        var claimed = approved(sample("bound").put("before", AFTER).put("body", LINKED.replace(BEFORE, AFTER)));
+        var baseline = new OptimizeStageProposal.Estimate(CHOICE.low(), CHOICE.high(), CHOICE.basis(), CHOICE.uncertainty());
+        assertThrows(IllegalArgumentException.class, () -> claimed.verifyReview(baseline, 35));
+        assertThrows(IllegalArgumentException.class, () -> claimed.verifyReview(null, 35));
+    }
+
     private Stage.Context start() throws IOException, InterruptedException {
         return start(JournalStageTest.sample());
     }
@@ -269,6 +351,39 @@ class OptimizeStageTest {
 
     private Stage.Evidence apply(Stage.Context context, ObjectNode data) throws Exception {
         return stage.apply(context, new Stage.Answer(data, "coordinator", false), null);
+    }
+
+    @Test void coordinatorApprovalFollowsTheCurrentAnswerAndBindsTheCommittedRevision() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var context = start(JournalStageTest.sample(), LINKED, false);
+        var data = bound(context).put("body", LINKED.replace(BEFORE, AFTER).replace("# Proof", "# Argument"))
+                .put("deferred", "无").put("impact", "原意见“仍需补充共享情形”已由本版证明解决。");
+        var book = context.notebook();
+        assertTrue(stage.apply(context, new Stage.Answer(data, "legacy", true), null).receipts().isEmpty());
+        assertEquals(1, book.store().open(context.id()).versions().size());
+        var now = Instant.now();
+        var request = UUID.randomUUID();
+        var answer = new Stage.Answer(data, request.toString(), true, now, now, false, StepReport.Meaning.COMPLETE,
+                List.of("https://example.org/trees"), null, null, true);
+        var verified = stage.apply(context, answer, null);
+        assertEquals(List.of(Check.REVISIONS, Check.BUILD, Check.TARGET),
+                verified.receipts().stream().map(StepReport.Receipt::check).toList(), verified.gaps().toString());
+        var receipt = verified.receipts().getFirst();
+        byte[] bytes = book.store().readCommittedEvidence(context.id(), receipt.location()).orElseThrow();
+        assertEquals("optimization-" + sha(bytes), receipt.source());
+        var report = JSON.readTree(bytes);
+        assertEquals(context.revision(), report.path("fromRevision").textValue());
+        assertEquals(verified.revision(), report.path("revision").textValue());
+        assertEquals(context.run().pending().id(), report.path("attempt").textValue());
+        assertEquals(data.get("estimate"), report.at("/comparison/estimate"));
+        assertEquals(data.get("impact"), report.at("/comparison/impact"));
+        var sealed = new StepReport(verified.revision(), "本轮达标。旧稿仍需补充的情形已解决。",
+                StepReport.Meaning.COMPLETE, "本轮达标。", verified.gaps(), verified.receipts())
+                .withCoordinatorDecision(3, request, sha(JSON.writeValueAsBytes(data)));
+        assertEquals(receipt, sealed.receipts().getFirst());
+        var saved = book.saveRun(context.id(), context.run().finish(context.run().pending().id(), verified.revision(), sealed));
+        assertEquals(4, saved.step());
+        assertTrue(OptimizeStage.searchReport(book, context.id(), saved.history().getLast()).isPresent());
     }
 
     private ObjectNode review(Stage.Context context) throws IOException {

@@ -11,6 +11,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -79,6 +81,18 @@ final class OptimizationContinuityTest {
     }
 
     @Test void retryUsesTheVerifiedLegacyComparisonButRejectsChangedBytes(@TempDir Path profile) throws Exception {
+        retry(profile, null);
+    }
+
+    private enum Mismatch { ROUND, RULES, DUPLICATE, SOURCES }
+
+    @ParameterizedTest
+    @EnumSource(Mismatch.class)
+    void historyAndContinuationRequireTheSameBoundComparison(Mismatch mismatch, @TempDir Path profile) throws Exception {
+        retry(profile, mismatch);
+    }
+
+    private static void retry(Path profile, Mismatch mismatch) throws Exception {
         var home = Path.of(".");
         var book = new Notebook(home, profile, profile.resolve("collection"));
         var id = book.start(book.topics().add("Finite trees", "Is a path unique?").id(), "stable").id();
@@ -110,16 +124,29 @@ final class OptimizationContinuityTest {
                 .put("targetPercent", 70).putNull("priorEstimate");
         report.set("firstChoice", JSON.valueToTree(legacy(original)));
         report.set("comparison", JSON.valueToTree(comparison));
+        if (mismatch == Mismatch.RULES) report.put("rulesVersion", "other-rules");
+        if (mismatch == Mismatch.SOURCES) report.put("searchDigest", "0".repeat(64));
         var bytes = JSON.writeValueAsBytes(report);
-        var location = "research/optimization/round-" + pending.history().size() + ".json";
+        int round = pending.history().size() + (mismatch == Mismatch.ROUND ? 1 : 0);
+        var location = "research/optimization/round-" + round + ".json";
         book.store().saveEvidence(id, location, bytes);
+        if (mismatch == Mismatch.SOURCES) {
+            book.store().saveEvidence(id, location.replace(".json", "-sources.md"), new byte[] { 1 });
+        }
         var hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         var receipt = new StepReport.Receipt(StepReport.Check.REVISIONS, revised, "optimization-" + hash, location);
+        var receipts = mismatch == Mismatch.DUPLICATE ? List.of(receipt, receipt) : List.of(receipt);
         var retry = book.saveRun(id, pending.finish(pending.pending().id(), revised, new StepReport(revised,
-                "需要复核", StepReport.Meaning.INCOMPLETE, "需要复核", List.of("复核主线"), List.of(receipt))));
+                "需要复核", StepReport.Meaning.INCOMPLETE, "需要复核", List.of("复核主线"), receipts)));
         assertEquals(ResearchRun.Action.RETRY, retry.history().getLast().action());
         var context = new Stage.Context(book, home, profile, retry, 2, 70, revised);
         var stage = new OptimizeStage();
+        if (mismatch != null) {
+            assertThrows(IOException.class, () -> stage.context(context));
+            assertThrows(IOException.class, () -> OptimizeStage.searchReport(book, id, retry.history().getLast()));
+            return;
+        }
+        assertTrue(OptimizeStage.searchReport(book, id, retry.history().getLast()).isEmpty());
         var request = JSON.readTree(stage.context(context).lines().toList().getLast());
         assertEquals(REASON, request.at("/firstChoice/uncertainty").textValue());
         assertEquals(original, request.at("/firstChoice/revision").textValue());
