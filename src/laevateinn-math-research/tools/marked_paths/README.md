@@ -4,6 +4,9 @@
 
 ## 定义与结果
 
+[FiniteCoefficients](FiniteCoefficients.lean) 把无色路径的几何级数写成有限和。长度为 $n$、共有 $j$ 步的词数是
+$\binom{2j}{n}\binom{n}{j}/\binom{2j}{j}$。分母始终为正。按 $j$ 求和时，超过 $n$ 的项都为零。`stable_count` 把任意截断上限 $N\ge n$ 的和与实际路径数对应，`geometric_inverse` 证明该级数乘以 $1-x-x^2$ 得 1。它只用于独立复算，不在游戏里预置这些结论。
+
 无色单步 $S$ 长 1，双步 $D$ 长 2。删去 $S$ 后双步颜色严格交替。没有双步的词只有一种着色。任选一个 $S$ 标记，权为 1 加上它之前的红色双步总数。同一个词中的不同标记要分别计数。以下记 $T=(1-x-x^2)^{-1}$，$U=(1-x)^{-1}$。第 $n$ 项为
 
 $$[x^n]\left(2xT^2-xU^2+x^3T^3\right)=n+\sum_{k=1}^{\lfloor n/2\rfloor}\binom{n-k}{k}(n-2k)(2+k/2).$$
@@ -72,13 +75,13 @@ V3C29 的具体反转和 V3C44 的任意互补前缀另有[游戏原生核对样
 
 本次使用 Lean 4.37.1 自带的 Init，无第三方库。请从本目录执行，先将 `TEMP`、`TMP` 和 `TMPDIR` 指向独立测试目录。
 
-对上述 13 个扩展模块运行[独立重放脚本](replay.py)，将路径换成可信工具链的实际位置。
+对上述 14 个扩展模块运行[独立重放脚本](replay.py)，将路径换成可信工具链的实际位置。
 
 ```powershell
 py -3.13 -I -B -X utf8 replay.py --toolchain 'F:\Lean\lean-4.37.1-windows'
 ```
 
-脚本在空目录编译依赖和 13 个模块，检查 `#print axioms`，用 `leanexport` 导出、按完整名称回读每条定理，再用 `leanchecker --silent --from-export` 重放。对 `FirstSum`、`ReversalSum` 和 `Substitution` 还检查导出中是否意外使用既有逆序数、有限和或生成函数结论。临时目录在退出时回收。Windows 实测 147 个声明全部通过，公理依赖仅涉及 `propext`、`Quot.sound`、`Classical.choice`。数量包含辅助引理。脚本没有执行论文 Comparator，也不写入游戏记录。
+脚本在空目录编译依赖和 14 个模块，检查 `#print axioms`，用 `leanexport` 导出、按完整名称回读每条定理，再用 `leanchecker --silent --from-export` 重放。对 `FirstSum`、`ReversalSum` 和 `Substitution` 还检查导出中是否意外使用既有逆序数、有限和或生成函数结论。临时目录在退出时回收。Windows 实测 154 个声明全部通过，公理依赖仅涉及 `propext`、`Quot.sound`、`Classical.choice`。数量包含辅助引理。脚本没有执行论文 Comparator，也不写入游戏记录。
 
 如需逐个编译全部模块，可运行以下 PowerShell。编译目录使用完毕后可回收。
 
@@ -87,7 +90,7 @@ $oldLeanPath = $env:LEAN_PATH
 $build = Join-Path $env:TEMP ("paths-" + [guid]::NewGuid().ToString("N"))
 $env:LEAN_PATH = (New-Item -ItemType Directory -Path $build).FullName
 try {
-    foreach ($module in @("Paths","Sum","Series","Alternation","Conflict","Agreement",
+    foreach ($module in @("Paths","Sum","Series","Alternation","Conflict","Agreement","FiniteCoefficients",
                           "Marking","Triple","Weights","MarkedSeries","Coefficient","Correspondence",
                           "Extras","ChoosePositions","RestorePositions","ProductCount","FirstSum",
                           "ReversalSum","Nonfixed","Bivariate","Substitution","Complementary","Gaps","GapExamples","Pointing")) {
