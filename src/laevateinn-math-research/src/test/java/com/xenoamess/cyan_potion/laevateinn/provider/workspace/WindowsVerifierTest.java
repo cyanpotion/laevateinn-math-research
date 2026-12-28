@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.LeanWorkspaceKit.Verifier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -35,6 +36,22 @@ class WindowsVerifierTest {
         return prepare(command, files, artifact).hashes();
     }
 
+    @Test void onlyExactInputFreeVersionCommandsGetTheReducedKits() throws Exception {
+        var lake = List.of("lake.exe", "--version");
+        assertEquals(Verifier.LEAN_VERSION, prepare(VERSION, Map.of(), "").kit());
+        assertEquals(Verifier.LAKE_VERSION, prepare(lake, Map.of(), "").kit());
+        for (var command : List.of(VERSION, lake)) {
+            assertThrows(IOException.class, () -> prepare(command, Map.of("Audit.lean", new byte[]{1}), ""));
+            assertThrows(IOException.class, () -> prepare(command, Map.of(), "Solution.olean"));
+            String program = command.getFirst();
+            assertThrows(IOException.class, () -> prepare(List.of(program, "--version", "extra"), Map.of(), ""));
+            assertThrows(IOException.class, () -> prepare(List.of(program, "--version "), Map.of(), ""));
+            assertThrows(IOException.class, () -> prepare(List.of("bin/" + program, "--version"), Map.of(), ""));
+        }
+        assertThrows(IOException.class, () -> prepare(List.of("leanchecker.exe", "--version"), Map.of(), ""));
+        assertEquals(Verifier.FULL, prepare(COMPILE, Map.of("Solution.lean", new byte[]{1}), "Solution.olean").kit());
+    }
+
     @Test void comparatorOnlyReceivesExportsAndFixedInputsRebuiltFromConfiguration() throws Exception {
         var config = """
                 {"challenge_module":"Challenge","solution_module":"Solution","theorem_names":["trial"],
@@ -45,6 +62,7 @@ class WindowsVerifierTest {
                 "comparator.json", config);
         var prepared = prepare(command, files, "");
         assertFalse(prepared.exporter());
+        assertEquals(Verifier.FULL, prepared.kit());
         assertEquals(Set.of("Driver.lean", "Theorems.txt", "Axioms.txt", "Solution.ndjson", "Challenge.ndjson"),
                 prepared.files().keySet());
         assertEquals(prepared.files().keySet(), prepared.hashes().keySet());
@@ -69,6 +87,7 @@ class WindowsVerifierTest {
             var files = Map.of(module + ".olean", new byte[]{1}, "Symbols.txt", symbols);
             var prepared = prepare(command, files, "");
             assertTrue(prepared.exporter());
+            assertEquals(Verifier.FULL, prepared.kit());
             String driver = "Export" + module + ".lean";
             assertEquals(Set.of(module + ".olean", "Symbols.txt", driver), prepared.files().keySet());
             assertEquals(prepared.files().keySet(), prepared.hashes().keySet());
@@ -148,6 +167,7 @@ class WindowsVerifierTest {
         var files = auditFiles(module);
         var prepared = prepare(AUDIT, files, "");
         assertFalse(prepared.exporter());
+        assertEquals(Verifier.FULL, prepared.kit());
         assertEquals(files.keySet(), prepared.files().keySet());
         assertEquals(files.keySet(), prepared.hashes().keySet());
         var digest = MessageDigest.getInstance("SHA-256");
@@ -200,6 +220,35 @@ class WindowsVerifierTest {
             assertNull(error.getCause());
             assertFalse(error.getMessage().contains("private-toolchain"));
             try (var files = Files.list(root)) { assertEquals(0, files.count()); }
+        } finally {
+            System.setProperty("java.io.tmpdir", previous);
+        }
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS) @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    void versionProbesMatchTheCompleteVerifierKit(@TempDir Path root) throws Exception {
+        String previous = System.setProperty("java.io.tmpdir", root.toString());
+        try {
+            var tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
+            var commands = List.of(VERSION, List.of("lake.exe", "--version"));
+            var expected = new HashMap<List<String>, WindowsResearchProcess.Result>();
+            try (var process = WindowsResearchProcess.create(root)) {
+                LeanWorkspaceKit.installVerifier(process.workspace(), tools);
+                for (var command : commands) expected.put(command, process.runVerifier(command, 30000, 4096));
+            }
+            for (var command : commands) {
+                var full = expected.get(command);
+                assertEquals(0, full.exitCode());
+                assertTrue(full.output().contains("4.37.1"));
+                var result = WindowsVerifier.run(tools, command, Map.of(), "", 30000, 4096);
+                assertEquals(full.exitCode(), result.exitCode());
+                assertEquals(full.output(), result.output());
+                assertEquals(full.stderr(), result.stderr());
+                assertFalse(result.timedOut() || result.truncated());
+                assertEquals(0, result.artifact().length);
+                try (var files = Files.list(root)) { assertEquals(0, files.count()); }
+            }
         } finally {
             System.setProperty("java.io.tmpdir", previous);
         }

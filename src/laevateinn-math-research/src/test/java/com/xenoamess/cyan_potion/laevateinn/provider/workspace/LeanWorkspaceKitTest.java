@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.LeanWorkspaceKit.Verifier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -13,7 +14,9 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
@@ -57,6 +60,50 @@ class LeanWorkspaceKitTest {
 
     private Path workspace() throws IOException {
         return Files.createTempDirectory(temp, "research-");
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void versionKitsHaveOnlyTheSelectedRuntimeAndExecutable() throws Exception {
+        Path root = fixture();
+        for (String name : List.of("libLake_shared.dll", "lake.exe", "leanexport.exe", "leanchecker.exe", "private.dll"))
+            Files.writeString(root.resolve("bin").resolve(name), PROGRAM);
+        // An unusable module is irrelevant to a version query but still blocks a full verifier installation.
+        Files.writeString(root.resolve("lib/lean/Init.olean"), "bad module");
+        for (var kit : List.of(Verifier.LEAN_VERSION, Verifier.LAKE_VERSION)) {
+            var work = workspace();
+            LeanWorkspaceKit.installVerifier(work, root, kit);
+            var tools = work.resolve("tools");
+            assertTrue(Files.notExists(tools.resolve("lib")));
+            var expected = new HashSet<>(Set.of("libInit_shared.dll", "libleanshared.dll", "libleanshared_1.dll",
+                    "libleanshared_2.dll", "libleanshared_3.dll"));
+            if (kit == Verifier.LEAN_VERSION) expected.add("lean.exe");
+            else expected.addAll(Set.of("lake.exe", "libLake_shared.dll"));
+            try (var entries = Files.list(tools.resolve("bin"))) {
+                for (var file : entries.toList()) {
+                    assertTrue(expected.remove(file.getFileName().toString()));
+                    var original = root.resolve(tools.relativize(file));
+                    assertEquals(-1, Files.mismatch(original, file));
+                    assertFalse(Files.isSameFile(original, file));
+                }
+            }
+            assertTrue(expected.isEmpty());
+        }
+        var work = workspace();
+        assertThrows(IOException.class, () -> LeanWorkspaceKit.installVerifier(work, root));
+        assertTrue(Files.notExists(work.resolve("tools")));
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void probesRejectInvalidRuntimeFilesAndRollBackPartialCopies() throws Exception {
+        Path root = fixture();
+        Path work = workspace();
+        Files.writeString(root.resolve("bin/libLake_shared.dll"), "bad DLL");
+        Files.writeString(root.resolve("bin/lake.exe"), PROGRAM);
+        assertThrows(IOException.class, () -> LeanWorkspaceKit.installVerifier(work, root, Verifier.LAKE_VERSION));
+        assertTrue(Files.notExists(work.resolve("tools")));
+        Files.createLink(temp.resolve("alias"), root.resolve("bin/libleanshared_3.dll"));
+        assertThrows(IOException.class, () -> LeanWorkspaceKit.installVerifier(work, root, Verifier.LEAN_VERSION));
+        assertTrue(Files.notExists(work.resolve("tools")));
     }
 
     @Test void copiesOnlyIndependentModulesAndRuntimeToFreshTools() throws Exception {

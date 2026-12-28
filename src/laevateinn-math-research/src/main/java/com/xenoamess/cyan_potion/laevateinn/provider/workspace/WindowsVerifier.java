@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.LeanWorkspaceKit.Verifier;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
@@ -44,7 +45,7 @@ public final class WindowsVerifier {
             try (var process = WindowsResearchProcess.create(parent)) {
                 Path work = process.workspace();
                 Object key = RecoveryFiles.fileKey(work);
-                LeanWorkspaceKit.installVerifier(work, toolchain);
+                LeanWorkspaceKit.installVerifier(work, toolchain, inputs.kit());
                 require(key.equals(RecoveryFiles.fileKey(work)));
                 stage(work, inputs);
                 var result = inputs.exporter()
@@ -74,13 +75,19 @@ public final class WindowsVerifier {
         }
     }
 
-    record Inputs(Map<String, byte[]> files, Map<String, byte[]> hashes, boolean exporter) {
+    record Inputs(Map<String, byte[]> files, Map<String, byte[]> hashes, boolean exporter, Verifier kit) {
         @Override public String toString() { return "Windows verifier inputs"; }
     }
 
     // WindowsResearchProcess checks the full command line. Keep all scripts fixed and separate from paper data.
     static Inputs prepare(List<String> command, Map<String, byte[]> files, String artifact) throws IOException {
         require(command.size() >= 2);
+        // Only exact, input-free version queries may omit the compiler modules.
+        if (command.equals(List.of("lean.exe", "--version")) || command.equals(List.of("lake.exe", "--version"))) {
+            require(files.isEmpty() && artifact.isEmpty());
+            return new Inputs(Map.of(), Map.of(), false,
+                    command.getFirst().equals("lean.exe") ? Verifier.LEAN_VERSION : Verifier.LAKE_VERSION);
+        }
         var stage = new HashMap<>(files);
         String module = exportModule(command);
         if (command.equals(WindowsLakeComparator.command())) {
@@ -107,7 +114,7 @@ public final class WindowsVerifier {
             hashes.put(name, digest.digest(bytes));
         }
         boolean exporter = !module.isEmpty() || command.getFirst().equals("leanexport.exe");
-        return new Inputs(Map.copyOf(stage), Map.copyOf(hashes), exporter);
+        return new Inputs(Map.copyOf(stage), Map.copyOf(hashes), exporter, Verifier.FULL);
     }
 
     private static String exportModule(List<String> command) {
@@ -161,8 +168,6 @@ public final class WindowsVerifier {
             throw new IOException(ERROR);
         }
         require(artifact.isEmpty());
-        if ((program.equals("lean.exe") || program.equals("lake.exe")) && argument.equals("--version"))
-            return Set.of();
         if (command.equals(List.of("lean.exe", "Audit.lean"))) return Set.of("Audit.lean", "Solution.olean");
         if (program.equals("leanexport.exe") && (argument.equals("Challenge") || argument.equals("Solution")))
             return Set.of(argument + ".olean");

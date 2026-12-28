@@ -21,6 +21,8 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 
 /** A disposable Lean type checker. Only the isolated process may execute the resulting files. */
 final class LeanWorkspaceKit implements AutoCloseable {
+    enum Verifier { FULL, LEAN_VERSION, LAKE_VERSION }
+
     private static final String RELEASE = "v4.37.1";
     private static final String ROOT = "laevateinn.proof.nativeRoot";
     private static final String INVALID = "需要已安装的本机 Lean 4.37.1 和独立的研究副本。";
@@ -45,16 +47,21 @@ final class LeanWorkspaceKit implements AutoCloseable {
 
     /** Call once before handing a fresh workspace to the shell. */
     static void install(Path workspace, String lock) throws IOException, InterruptedException {
-        install(workspace, lock, null);
+        install(workspace, lock, null, Verifier.FULL);
     }
 
     /** The verifier uses the very installation selected for its evidence, in a separate AppContainer. */
     static void installVerifier(Path workspace, Path toolchain) throws IOException, InterruptedException {
-        require(WINDOWS && toolchain != null);
-        install(workspace, RELEASE, toolchain);
+        installVerifier(workspace, toolchain, Verifier.FULL);
     }
 
-    private static void install(Path workspace, String lock, Path toolchain) throws IOException, InterruptedException {
+    static void installVerifier(Path workspace, Path toolchain, Verifier kit) throws IOException, InterruptedException {
+        require(WINDOWS && toolchain != null && kit != null);
+        install(workspace, RELEASE, toolchain, kit);
+    }
+
+    private static void install(Path workspace, String lock, Path toolchain, Verifier selection)
+            throws IOException, InterruptedException {
         try {
             interrupted();
             require(RELEASE.equals(LeanToolchains.choose(lock).version()));
@@ -65,7 +72,7 @@ final class LeanWorkspaceKit implements AutoCloseable {
             require(work.attributes().isDirectory());
             Object original = RecoveryFiles.fileKey(source);
             try (var kit = new LeanWorkspaceKit(workspace, toolchain != null)) {
-                kit.copy(source);
+                kit.copy(source, selection);
                 require(original.equals(RecoveryFiles.fileKey(source)) && work.key().equals(RecoveryFiles.fileKey(workspace)));
                 interrupted();
                 kit.created.clear();
@@ -105,19 +112,31 @@ final class LeanWorkspaceKit implements AutoCloseable {
                 .map(choice -> Path.of(choice.localRoot())).findFirst().orElseThrow(IOException::new);
     }
 
-    private void copy(Path root) throws IOException, InterruptedException {
-        Path bin = create(tools.resolve("bin"));
-        Path lib = create(tools.resolve("lib"));
-        Path modules = create(lib.resolve("lean"));
-        Path source = root.resolve("lib/lean");
-        // The command-line checker needs neither Lake nor the C/LLVM toolchain.
+    private void runtime(Path source, Path destination) throws IOException, InterruptedException {
         for (String name : List.of("libInit_shared", "libleanshared", "libleanshared_1", "libleanshared_2",
                 "libleanshared_3")) {
             String library = name + (WINDOWS ? ".dll" : ".so");
-            Path original = (WINDOWS ? root.resolve("bin") : source).resolve(library);
+            Path original = source.resolve(library);
             if (!WINDOWS && name.startsWith("libleanshared_") && Files.notExists(original, NOFOLLOW_LINKS)) continue;
-            file(original, (WINDOWS ? bin : modules).resolve(library), PROGRAM);
+            file(original, destination.resolve(library), PROGRAM);
         }
+    }
+
+    private void copy(Path root, Verifier selection) throws IOException, InterruptedException {
+        Path bin = create(tools.resolve("bin"));
+        if (selection != Verifier.FULL) {
+            // Both Windows 4.37.1 executables load the same five runtime DLLs. Neither query reads Lean modules.
+            Path source = root.resolve("bin");
+            runtime(source, bin);
+            var programs = selection == Verifier.LEAN_VERSION
+                    ? List.of("lean.exe") : List.of("libLake_shared.dll", "lake.exe");
+            for (String name : programs) file(source.resolve(name), bin.resolve(name), PROGRAM);
+            return;
+        }
+        Path lib = create(tools.resolve("lib"));
+        Path modules = create(lib.resolve("lean"));
+        Path source = root.resolve("lib/lean");
+        runtime(WINDOWS ? root.resolve("bin") : source, WINDOWS ? bin : modules);
         if (verifier) {
             for (String name : List.of("libLake_shared.dll", "leanexport.exe", "leanchecker.exe", "lake.exe"))
                 file(root.resolve("bin").resolve(name), bin.resolve(name), PROGRAM);
