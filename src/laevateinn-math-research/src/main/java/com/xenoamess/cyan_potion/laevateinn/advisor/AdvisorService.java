@@ -46,6 +46,13 @@ interface AdvisorService extends AutoCloseable {
         return reply(slug, effort, instructions, input, search, delta);
     }
 
+    /** Never substitute a required search or a plain reply that would drop history or sources. */
+    default ResponsesClient.Result chatWithSearch(String slug, String effort, String instructions, List<Turn> history,
+                                                  String input, Consumer<String> delta)
+            throws IOException, InterruptedException {
+        throw new IOException("当前连接不支持按需检索的多轮对话。");
+    }
+
     /** A sourced round cannot be downgraded to a plain text reply. */
     default ResponsesClient.Result round(String slug, String effort, String instructions, String input,
                                          boolean search, Consumer<String> delta, Consumer<ResponsesClient.Progress> progress)
@@ -86,6 +93,12 @@ interface AdvisorService extends AutoCloseable {
                 throws IOException, InterruptedException {
             return responses.respondOnce(auth.accessToken(), slug, effort, instructions, history, input,
                     search, delta, null).text();
+        }
+
+        @Override public ResponsesClient.Result chatWithSearch(String slug, String effort, String instructions,
+                                                               List<Turn> history, String input, Consumer<String> delta)
+                throws IOException, InterruptedException {
+            return responses.respondChat(auth.accessToken(), slug, effort, instructions, history, input, delta, null);
         }
 
         @Override public ResponsesClient.DrawResult draw(String slug, String effort, String instructions,
@@ -157,6 +170,14 @@ interface AdvisorService extends AutoCloseable {
             var observer = meter();
             return responses.respondOnce(accounts.accessToken(owner), slug, effort, instructions, history, input,
                     search, delta, observer).text();
+        }
+
+        @Override public ResponsesClient.Result chatWithSearch(String slug, String effort, String instructions,
+                                                               List<Turn> history, String input, Consumer<String> delta)
+                throws IOException, InterruptedException {
+            var observer = meter();
+            return responses.respondChat(accounts.accessToken(owner), slug, effort, instructions, history, input,
+                    delta, observer);
         }
 
         @Override public ResponsesClient.DrawResult draw(String slug, String effort, String instructions,

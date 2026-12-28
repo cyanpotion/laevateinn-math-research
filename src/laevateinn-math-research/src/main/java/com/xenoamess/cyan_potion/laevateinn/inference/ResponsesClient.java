@@ -61,7 +61,7 @@ public final class ResponsesClient implements AutoCloseable {
         }
     }
 
-    /** Final answer, usage (-1 if unknown) and public pages from this turn's required source metadata. */
+    /** Final answer, usage (-1 if unknown) and public pages from this turn's source metadata. */
     public record Result(String text, String responseId, int requests, long inputTokens,
                          long outputTokens, List<String> documentsRead, List<String> searchSources) {
         public Result {
@@ -275,6 +275,15 @@ public final class ResponsesClient implements AutoCloseable {
                 ignored -> { }, ignored -> { }, windows, null);
     }
 
+    /** One chat turn with optional server-side web search. An answer may have no search or sources. */
+    public Result respondChat(String token, String slug, String effort, String instructions,
+                              List<ChatTurns.Turn> history, String input,
+                              Consumer<String> delta, Consumer<UsageWindows> windows)
+            throws IOException, InterruptedException {
+        return respond(token, slug, effort, instructions, history, input, Search.CHAT, Map.of(), 1, delta,
+                ignored -> { }, ignored -> { }, windows, null);
+    }
+
     /** A search hit or citation is weaker evidence than a completed open or find on the page. */
     public record DrawResult(String text, List<String> opened, List<String> references) {
         public DrawResult {
@@ -324,7 +333,7 @@ public final class ResponsesClient implements AutoCloseable {
                 ignored -> { }, Objects.requireNonNull(progress), windows, null);
     }
 
-    private enum Search { DISABLED, OPTIONAL, REQUIRED, SOURCED }
+    private enum Search { DISABLED, OPTIONAL, CHAT, REQUIRED, SOURCED }
 
     private Result respond(String accessToken, String slug, String effort, String instructions,
                            List<ChatTurns.Turn> history, String prompt, Search search,
@@ -347,6 +356,7 @@ public final class ResponsesClient implements AutoCloseable {
         request.putObject("reasoning").put("effort", effort);
         ArrayNode input = request.putArray("input");
         ChatTurns.append(input, history, prompt, instructions.length());
+        boolean collectSources = search == Search.SOURCED || search == Search.CHAT;
         if (search != Search.DISABLED || !approved.isEmpty()) {
             ArrayNode tools = request.putArray("tools");
             if (search != Search.DISABLED) {
@@ -355,7 +365,7 @@ public final class ResponsesClient implements AutoCloseable {
             if (search == Search.REQUIRED || search == Search.SOURCED) {
                 request.put("tool_choice", "required");
             }
-            if (search == Search.SOURCED || opened != null) {
+            if (collectSources || opened != null) {
                 request.putArray("include").add("web_search_call.action.sources");
             }
             if (!approved.isEmpty()) {
@@ -415,7 +425,7 @@ public final class ResponsesClient implements AutoCloseable {
                             }
                             // Non-final phases can be replayed during a read, so validate those too.
                             if (phased && !"final_answer".equals(item.path("phase").textValue())) continue;
-                            if (search == Search.SOURCED || opened != null) {
+                            if (collectSources || opened != null) {
                                 collectPages(sources, part.path("annotations"), "url_citation");
                             }
                             String value = part.path("text").textValue();
@@ -429,10 +439,11 @@ public final class ResponsesClient implements AutoCloseable {
                         if (search == Search.DISABLED) {
                             throw new Failure(Kind.TOOL, "web_search_disabled");
                         }
-                        if (!item.has("status") || ResponseTransport.invalidItem(item)) {
+                        JsonNode action = item.path("action");
+                        if (!item.has("status") || ResponseTransport.invalidItem(item)
+                                || search == Search.CHAT && ResponseTransport.invalidItem(action)) {
                             throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
                         }
-                        JsonNode action = item.path("action");
                         if (opened != null && text.isEmpty() && !ResponseTransport.invalidItem(action)) {
                             String type = action.path("type").textValue();
                             if (("open_page".equals(type) || "find_in_page".equals(type)) && opened.size() < 128) {
@@ -441,11 +452,10 @@ public final class ResponsesClient implements AutoCloseable {
                                 collectPages(sources, action.path("sources"), "url");
                             }
                         }
-                        if (search != Search.SOURCED || "search".equals(action.path("type").textValue())
-                                && !ResponseTransport.invalidItem(action)) {
-                            searched = true;
-                            if (search == Search.SOURCED) collectPages(sources, action.path("sources"), "url");
-                        }
+                        boolean validSearch = "search".equals(action.path("type").textValue())
+                                && !ResponseTransport.invalidItem(action);
+                        if (search != Search.SOURCED || validSearch) searched = true;
+                        if (collectSources && validSearch) collectPages(sources, action.path("sources"), "url");
                     }
                     case "reasoning" -> {
                         if (ResponseTransport.invalidItem(item)) {
@@ -461,6 +471,8 @@ public final class ResponsesClient implements AutoCloseable {
             if (search == Search.SOURCED && sources.isEmpty()) {
                 throw new Failure(Kind.INCOMPLETE, "web_search_no_source");
             }
+            // A citation alone cannot establish that this chat turn used the search tool.
+            if (search == Search.CHAT && !searched) sources.clear();
             if (pending.isEmpty()) {
                 String answer = text.toString();
                 if (answer.isBlank()) {
