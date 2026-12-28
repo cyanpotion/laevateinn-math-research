@@ -458,7 +458,7 @@ public final class ResearchInstructions {
         data.put("玩家补充指令原始步骤号", notes.steps());
         data.put("人工跳过步骤与缺口", skipped);
         data.put("本步待处理项", OutboundMaterial.gaps(run.gaps()));
-        if (run.step() == 4 || run.step() == 6) {
+        if (run.step() == 1 || run.step() >= 3 && run.step() <= 6) {
             // The workspace may show just the first page. Put the player's instructions before the manuscript.
             for (String field : List.of("本篇获准资料", "冻结原始材料")) data.putLast(field, data.get(field));
         }
