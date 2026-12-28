@@ -11,8 +11,9 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,13 +39,23 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
     private static final Set<String> MANIFEST_KEYS = Set.of("version", "schemaVersion", "packages", "packagesDir", "name",
             "lakeDir", "fixedToolchain");
     private static final Pattern TARGET = Pattern.compile("[a-zA-Z_][a-zA-Z_0-9']*(?:\\.[a-zA-Z_][a-zA-Z_0-9']*)*");
+    private static final Pattern LINE = Pattern.compile("([^\\r\\n]*+)(?:\\r\\n?|\\n|\\z)");
+    private static final Set<String> PREAMBLE = Set.of("module", "import Init", "import Std", "public section",
+            "public import Init", "public import Std");
+    private static final int MAX_CHALLENGE = 100 * 1024;
+    private static final int MAX_SOLUTION = 1024 * 1024;
+    private static final int MAX_TARGET = 240;
+    private static final String THEOREM = "theorem ";
     private static final Pattern COMMAND = Pattern.compile(
             "(?U)\\b(?:axiom|sorry|admit|sorryAx|native_decide|run_tac|run_cmd|elab|macro|syntax|"
                     + "unsafe|implemented_by|initialize|builtin_initialize|set_option|def|example|import|"
                     + "partial|theorem|lemma|attribute|opaque|instance|structure|inductive)\\b|[#\"@\\x60]|/-|--");
     private static final String MISSING_PROOF = "Solution 中有定理只写了 by，请为每条声明补齐证明策略。";
-    private static final String UNSUPPORTED = "请逐项提供同名、同一行声明头的独立 Challenge 和 Solution，"
-            + "仅使用 Lean 核心库与普通 theorem 证明，不含额外命令或占位。";
+    private static final String UNSUPPORTED = "请逐项提供同名、声明头一致的独立 Challenge 和 Solution，"
+            + "声明续行和证明策略须缩进，仅使用普通 theorem 证明，不含额外命令或占位。";
+    private static final String MISMATCH = "定理与独立清单的目标、声明头或摘要不一致。";
+    private static final String COVERAGE = "Challenge 和 Solution 必须逐条覆盖本版独立清单。";
+    private static final String TOO_LARGE = "本机重放输入超出单次核验上限。";
 
     static ProofSource freeze(ProofInputs files, Inventory inventory) throws IOException {
         String lock;
@@ -57,16 +68,16 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
         byte[] challenge = required(files, "Challenge.lean");
         byte[] solution = required(files, "Solution.lean");
         byte[] config = required(files, "comparator.json");
-        require(challenge.length <= 100 * 1024 && solution.length <= 1024 * 1024
-                && manifest.length <= 65536 && config.length <= 65536, "本机重放输入超出单次核验上限。");
+        require(challenge.length <= MAX_CHALLENGE && solution.length <= MAX_SOLUTION
+                && manifest.length <= 65536 && config.length <= 65536, TOO_LARGE);
         var inputs = new Inputs(lock, sha256(manifest), "Challenge", sha256(challenge),
                 "Solution", sha256(solution), sha256(config));
         Map<String, Claim> claims = new HashMap<>();
         Map<String, String> statements = new HashMap<>();
         for (var claim : inventory.claims()) {
-            require(claim.target().length() <= 240 && TARGET.matcher(claim.target()).matches(), UNSUPPORTED);
-            claims.put(claim.id(), claim);
-            statements.put(claim.target(), claim.statementSha256());
+            require(claim.target().length() <= MAX_TARGET && TARGET.matcher(claim.target()).matches(), UNSUPPORTED);
+            require(claims.putIfAbsent(claim.id(), claim) == null
+                    && statements.putIfAbsent(claim.target(), claim.statementSha256()) == null, MISMATCH);
         }
         var deps = JSON.readTree(manifest);
         require(ProofInputs.compatibleManifest(deps), ProofInputs.VERSION_HINT + "。");
@@ -79,13 +90,10 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
                 && deps.path("packagesDir").asText(".lake/packages").equals(".lake/packages")
                 && deps.path("lakeDir").asText(".lake").equals(".lake"),
                 "当前本机重放仅支持无外部依赖、使用默认目录的本篇 Lake 清单。");
-        // Only declaration parsing skips the bundled definitions. Digests, audit and replay cover both full files.
-        byte[] challengeBody = ProofPrelude.body(challenge);
-        byte[] solutionBody = ProofPrelude.body(solution);
-        require(Arrays.equals(challenge, 0, challenge.length - challengeBody.length,
-                solution, 0, solution.length - solutionBody.length), UNSUPPORTED);
-        checkDeclarations(challengeBody, statements, true);
-        checkDeclarations(solutionBody, statements, false);
+        // Older reviewed solutions may order their proofs differently. Bind each digest by target as before.
+        var headers = matchingHeaders(challenge, solution, false);
+        require(headers.keySet().equals(statements.keySet()), COVERAGE);
+        require(headers.equals(statements), MISMATCH);
         var audit = new StringBuilder(new String(solution, UTF_8)).append('\n');
         for (var claim : inventory.claims()) audit.append("#print axioms ").append(claim.target()).append('\n');
         var bytes = new ByteArrayOutputStream();
@@ -110,43 +118,93 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
                 inputs.challengeModule(), inputs.challengeSha256(), inputs.solutionModule(), inputs.solutionSha256(), "");
     }
 
-    // This narrow textual check binds the trusted statement digest. Only the Lean kernel can judge proofs.
-    private static void checkDeclarations(byte[] bytes, Map<String, String> statements, boolean challenge)
-            throws IOException {
+    static Map<String, String> challengeHeaders(byte[] challenge) throws IOException {
+        require(challenge != null && challenge.length <= MAX_CHALLENGE, TOO_LARGE);
+        return headers(ProofPrelude.body(challenge), true);
+    }
+
+    static Map<String, String> matchingHeaders(byte[] challenge, byte[] solution, boolean sameOrder) throws IOException {
+        require(challenge != null && challenge.length <= MAX_CHALLENGE
+                && solution != null && solution.length <= MAX_SOLUTION, TOO_LARGE);
+        // Only declaration parsing skips bundled definitions. Digests, audit and replay cover both full files.
+        byte[] challengeBody = ProofPrelude.body(challenge);
+        byte[] solutionBody = ProofPrelude.body(solution);
+        require(Arrays.equals(challenge, 0, challenge.length - challengeBody.length,
+                solution, 0, solution.length - solutionBody.length), UNSUPPORTED);
+        var expected = headers(challengeBody, true);
+        var actual = headers(solutionBody, false);
+        require(expected.keySet().equals(actual.keySet()), COVERAGE);
+        if (sameOrder) require(List.copyOf(expected.keySet()).equals(List.copyOf(actual.keySet())), MISMATCH);
+        require(expected.equals(actual), MISMATCH);
+        return expected;
+    }
+
+    private enum Part { DECLARATION, HEADER, BY, TACTIC, PROOF }
+
+    // Slice the original text so internal line breaks, indentation and spaces all count toward the digest.
+    private static Map<String, String> headers(byte[] bytes, boolean challenge) throws IOException {
         String source = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-        var seen = new HashSet<String>();
-        boolean awaitingTactic = false;
+        var result = new LinkedHashMap<String, String>();
+        Part part = Part.DECLARATION;
+        int start = -1;
         int count = 0;
-        for (var lines = source.lines().iterator(); lines.hasNext();) {
-            String raw = lines.next();
+        var lines = LINE.matcher(source);
+        while (lines.find() && lines.start() < source.length()) {
             require(++count <= (challenge ? 1000 : 10000), UNSUPPORTED);
+            String raw = lines.group(1);
             String line = raw.strip();
             if (line.isEmpty() || line.startsWith("--")) continue;
-            if (seen.isEmpty() && Set.of("module", "import Init", "import Std", "public section",
-                    "public import Init", "public import Std").contains(line)) continue;
-            if (!challenge && !seen.isEmpty() && !raw.equals(raw.stripLeading())) {
-                require(!COMMAND.matcher(line).find(), UNSUPPORTED);
-                awaitingTactic = false;
+            boolean indented = !raw.equals(raw.stripLeading());
+            if (part == Part.TACTIC || (part == Part.PROOF && indented)) {
+                require(indented, challenge ? UNSUPPORTED : MISSING_PROOF);
+                require(challenge ? line.equals("sorry") : !COMMAND.matcher(line).find(), UNSUPPORTED);
+                part = challenge ? Part.DECLARATION : Part.PROOF;
                 continue;
             }
-            require(!awaitingTactic, MISSING_PROOF);
-            if (line.startsWith("public theorem ")) line = line.substring(7);
-            int separator = line.indexOf(":=");
-            require(separator > 8, UNSUPPORTED);
-            String header = line.substring(0, separator).stripTrailing();
-            require(header.startsWith("theorem "), UNSUPPORTED);
-            var name = TARGET.matcher(header.substring(8, Math.min(249, header.length())));
-            require(name.lookingAt() && seen.add(name.group()) && name.end() + 8 < header.length()
-                    && " :({[".indexOf(header.charAt(name.end() + 8)) >= 0 && !COMMAND.matcher(header.substring(8)).find()
-                    && sha256(header.getBytes(UTF_8)).equals(statements.get(name.group())),
-                    "定理与独立清单的目标、声明头或摘要不一致。");
-            String proof = line.substring(separator + 2).strip();
-            awaitingTactic = proof.equals("by");
-            require(challenge ? proof.equals("by sorry")
-                    : (awaitingTactic || proof.startsWith("by ")) && !COMMAND.matcher(proof).find(), UNSUPPORTED);
+            String proof = line;
+            if (part != Part.BY) {
+                if (part == Part.HEADER) {
+                    require(indented || line.startsWith(":="), UNSUPPORTED);
+                } else {
+                    if (result.isEmpty() && PREAMBLE.contains(line)) continue;
+                    require(line.startsWith(THEOREM) || line.startsWith("public " + THEOREM), UNSUPPORTED);
+                    start = lines.start() + raw.indexOf(THEOREM);
+                }
+                int separator = raw.indexOf(":=");
+                if (separator < 0) {
+                    part = Part.HEADER;
+                    continue;
+                }
+                String header = source.substring(start, lines.start() + separator).stripTrailing();
+                addHeader(result, header);
+                proof = raw.substring(separator + 2).strip();
+                if (proof.isEmpty()) {
+                    part = Part.BY;
+                    continue;
+                }
+            }
+            if (proof.equals("by")) {
+                part = Part.TACTIC;
+            } else {
+                require(challenge ? proof.equals("by sorry")
+                        : proof.startsWith("by ") && !COMMAND.matcher(proof).find(), UNSUPPORTED);
+                part = challenge ? Part.DECLARATION : Part.PROOF;
+            }
         }
-        require(!awaitingTactic, MISSING_PROOF);
-        require(seen.equals(statements.keySet()), "Challenge 和 Solution 必须逐条覆盖本版独立清单。");
+        if (!challenge) require(part != Part.TACTIC, MISSING_PROOF);
+        require(!result.isEmpty() && (part == Part.DECLARATION || part == Part.PROOF), UNSUPPORTED);
+        return Collections.unmodifiableMap(result);
+    }
+
+    private static void addHeader(Map<String, String> result, String header) throws IOException {
+        require(header.length() > THEOREM.length(), MISMATCH);
+        int limit = THEOREM.length() + MAX_TARGET;
+        var name = TARGET.matcher(header).region(THEOREM.length(), Math.min(limit + 1, header.length()));
+        require(name.lookingAt() && name.end() <= limit && name.end() < header.length()
+                && " :({[\r\n".indexOf(header.charAt(name.end())) >= 0
+                && header.indexOf(':', name.end()) >= 0 && !header.endsWith(":")
+                && !COMMAND.matcher(header.substring(THEOREM.length())).find()
+                && result.putIfAbsent(name.group(), sha256(header.getBytes(UTF_8))) == null, MISMATCH);
     }
 
     @Override public String toString() { return "Frozen local proof"; }

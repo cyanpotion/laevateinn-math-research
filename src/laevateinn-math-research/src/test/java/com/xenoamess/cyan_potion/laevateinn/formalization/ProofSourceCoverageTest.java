@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -20,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ProofSourceCoverageTest {
     private static final String FIRST = "theorem Trial.first : True";
     private static final String LAST = "theorem Trial.last (n : Nat) : n = n";
+    private static final String WRAPPED = "theorem Trial.last\r\n    (n : Nat) :\r\n    n = n";
 
     @TempDir Path root;
 
@@ -66,6 +68,83 @@ class ProofSourceCoverageTest {
         assertTrue(outcome.result().inventoryVerified());
         assertFalse(outcome.result().passed());
         assertTrue(outcome.result().report().contains("声明头"));
+    }
+
+    @Test void wrappedHeadersKeepExactBytesAndRequireAnIndependentReview() throws Exception {
+        var prior = reviewed();
+        String challenge = FIRST + " := by\n  sorry\n" + WRAPPED + "\n  :=\n  by sorry\n";
+        String solution = FIRST + " :=\n  by trivial\n" + WRAPPED + " := by\n"
+                + "  have h : n = n := by\n    rfl\n  -- use the local proof\n  exact h\n";
+        Files.writeString(root.resolve("lean/Challenge.lean"), challenge);
+        Files.writeString(root.resolve("lean/Solution.lean"), solution);
+        var headers = LocalProofVerifier.reviewHeaders(challenge.getBytes(UTF_8), solution.getBytes(UTF_8));
+        assertEquals(List.of("Trial.first", "Trial.last"), List.copyOf(headers.keySet()));
+        assertEquals(sha256(FIRST.getBytes(UTF_8)), headers.get("Trial.first"));
+        assertEquals(sha256(WRAPPED.getBytes(UTF_8)), headers.get("Trial.last"));
+        assertThrows(UnsupportedOperationException.class, headers::clear);
+        assertEquals(headers, LocalProofVerifier.challengeHeaders(("module\npublic import Init\npublic "
+                + challenge.replace(WRAPPED, "public " + WRAPPED)).getBytes(UTF_8)));
+        var stale = LocalProofVerifier.verify(root, prior, (cmd, bytes) -> fail("unreviewed header"));
+        assertFalse(stale.result().passed());
+        assertTrue(stale.result().both().isEmpty());
+        var updated = new Inventory(prior.revision(), prior.session(), prior.claimsSha256(), prior.manuscriptSha256(),
+                true, List.of(), List.of(prior.claims().getFirst(),
+                        new Claim("B", "Trial.last", sha256(WRAPPED.getBytes(UTF_8)), true)));
+        var source = ProofSource.freeze(new ProofInputs(root), updated);
+        var parts = new String(source.payload(), UTF_8).lines()
+                .map(line -> new String(Base64.getDecoder().decode(line), UTF_8)).toList();
+        assertEquals(challenge, parts.get(2));
+        assertEquals(solution, parts.get(3));
+        assertEquals(solution + "\n#print axioms Trial.first\n#print axioms Trial.last\n", parts.get(5));
+        assertThrows(IOException.class, () -> NativeProofInputs.freeze(source));
+    }
+
+    @Test void ordinaryTacticBlocksAndSplitProofMarkersDoNotRelaxNativeInputChecks() throws Exception {
+        var inventory = reviewed();
+        String challenge = FIRST + " := by sorry\n" + LAST + " := by sorry\n";
+        String proof = "  calc\n    n = n := by rfl\n";
+        for (String marker : List.of(" := by\n", " :=\n  by\n", "\n  := by\n")) {
+            String solution = FIRST + " := by trivial\n" + LAST + marker + proof;
+            Files.writeString(root.resolve("lean/Solution.lean"), solution);
+            var frozen = ProofSource.freeze(new ProofInputs(root), inventory);
+            assertEquals(sha256(challenge.getBytes(UTF_8)), frozen.inputs().challengeSha256());
+            assertThrows(IOException.class, () -> NativeProofInputs.freeze(frozen));
+        }
+    }
+
+    @Test void newCandidatesNeedMatchingOrderButLegacySolutionsStillBindByName() throws Exception {
+        var inventory = reviewed();
+        var challenge = Files.readAllBytes(root.resolve("lean/Challenge.lean"));
+        var solution = (LAST + " := by rfl\n" + FIRST + " := by trivial\n").getBytes(UTF_8);
+        assertThrows(IOException.class, () -> LocalProofVerifier.reviewHeaders(challenge, solution));
+        Files.write(root.resolve("lean/Solution.lean"), solution);
+        var legacy = ProofSource.freeze(new ProofInputs(root), inventory);
+        assertEquals(sha256(solution), legacy.inputs().solutionSha256());
+        assertThrows(IOException.class, () -> NativeProofInputs.freeze(legacy));
+    }
+
+    @Test void reviewRejectsMissingOrInjectedDeclarationsAndEveryHeaderChange() {
+        byte[] challenge = (WRAPPED + " := by sorry\n").getBytes(UTF_8);
+        String solution = WRAPPED + " := by\n  rfl\n";
+        for (String bad : List.of(solution.replace("\r\n", "\n"), solution.replace("    n", "  n"),
+                solution.replace("n = n", "n = 1"), solution.replace("Trial.last", "Trial.other"),
+                solution + solution, solution + FIRST + " := by trivial\n", WRAPPED, WRAPPED + " :=",
+                WRAPPED + " :=\n  by\n  -- no proof\n", WRAPPED + " :=\n  by sorry\n", WRAPPED + " := rfl",
+                WRAPPED + " := by\n  have h : n = n := by\n    admit\n  exact h",
+                solution + "  axiom Extra : False\n", solution + "  #eval 0\n", solution + "  run_tac skip\n",
+                solution + "  native_decide\n", solution + "  theorem Other : True := by trivial\n")) {
+            assertThrows(IOException.class, () -> LocalProofVerifier.reviewHeaders(challenge, bad.getBytes(UTF_8)));
+        }
+        for (String bad : List.of("", "-- only comments\n", WRAPPED + " := by", WRAPPED + " := by trivial",
+                "theorem Trial.first\n  : := by sorry", "theorem Trial.first\n  unfinished := by sorry",
+                "theorem Trial.last\n  axiom Extra : False\n  : True := by sorry", "import Other\n" + FIRST + " := by sorry",
+                "theorem Trial..last : True := by sorry", "theorem " + "x".repeat(241) + " : True := by sorry",
+                FIRST + " := by sorry\n" + FIRST + " := by sorry", "\n".repeat(1000) + FIRST + " := by sorry")) {
+            assertThrows(IOException.class, () -> LocalProofVerifier.challengeHeaders(bad.getBytes(UTF_8)));
+        }
+        assertThrows(IOException.class, () -> LocalProofVerifier.challengeHeaders(new byte[]{(byte) 0xff}));
+        assertThrows(IOException.class, () -> LocalProofVerifier.challengeHeaders(new byte[100 * 1024 + 1]));
+        assertThrows(IOException.class, () -> LocalProofVerifier.reviewHeaders(challenge, new byte[1024 * 1024 + 1]));
     }
 
     @Test void targetNamesCannotReuseKernelExports() {

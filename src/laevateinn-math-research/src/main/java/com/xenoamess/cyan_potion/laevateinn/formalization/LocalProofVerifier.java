@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
@@ -63,6 +64,16 @@ public final class LocalProofVerifier {
     @FunctionalInterface
     interface Runner {
         Observation invoke(List<String> command, byte[] input) throws IOException, InterruptedException;
+    }
+
+    /** Statement digests in Challenge order, for inventory review only. Never executes Lean. */
+    public static Map<String, String> challengeHeaders(byte[] challenge) throws IOException {
+        return ProofSource.challengeHeaders(challenge);
+    }
+
+    /** Check a new candidate's headers and target order before review. This never verifies the proofs. */
+    public static Map<String, String> reviewHeaders(byte[] challenge, byte[] solution) throws IOException {
+        return ProofSource.matchingHeaders(challenge, solution, true);
     }
 
     /**
