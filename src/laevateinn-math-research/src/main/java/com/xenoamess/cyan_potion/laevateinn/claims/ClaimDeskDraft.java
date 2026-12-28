@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.claims;
 
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -17,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.claims.ClaimStore.digest;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -29,6 +31,11 @@ final class ClaimDeskDraft {
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                     DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES).build();
     private static final int MAX = 2 * 1024 * 1024;
+    private static final int MAX_CHALLENGE = 100 * 1024;
+    private static final int MAX_SOLUTION = 1024 * 1024;
+    private static final String SOURCES = "lean-sources-v1";
+    private static final Pattern UNSAFE = Pattern.compile("(?!\\n|\\r\\n)[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
+    private static final String QUOTE = "# │ ";
     private static final String ENABLE = "# 启用候选=";
     private static final String CHALLENGE = "lean/Challenge.lean";
     // The declaration file that can be approved is installed last, after its companion inputs.
@@ -36,6 +43,46 @@ final class ClaimDeskDraft {
             "lean/Solution.lean", CHALLENGE);
 
     private record Candidate(String manuscript, String rows, List<ProofDraft.Declaration> declarations) { }
+
+    // Only the two module bodies come from the workspace. Never accept paths, a dependency
+    // manifest, an axiom list or a comparator configuration from an untrusted candidate.
+    private record Sources(String format, String manuscript, String rows, String challenge, String solution) {
+        private static final String MANIFEST = """
+                {"version":"1.2.0","name":"LocalReplay","lakeDir":".lake","packagesDir":".lake/packages","packages":[],"fixedToolchain":false}
+                """;
+
+        Map<String, byte[]> files(List<String> targets) throws IOException {
+            ProofDraft.validateTargets(targets);
+            byte[] question = module(challenge, MAX_CHALLENGE);
+            byte[] answer = module(solution, MAX_SOLUTION);
+            // Check the quoted bodies even when a conflict hides the preview or the Git
+            // candidate was edited externally. The desk also checks the complete player form.
+            if (rows.length() + quotedLength(challenge) + quotedLength(solution) > ClaimDesk.MAX_FORM)
+                throw new IOException("本版候选源码无法完整预览。");
+            var config = JSON.createObjectNode().put("challenge_module", "Challenge").put("solution_module", "Solution");
+            targets.forEach(config.putArray("theorem_names")::add);
+            config.putArray("definition_names");
+            config.putArray("permitted_axioms").add("Classical.choice").add("Quot.sound").add("propext");
+            byte[] comparator = JSON.writeValueAsBytes(config);
+            if (comparator.length > 65536) throw new IOException("本版比较配置过长。");
+            return Map.of(CHALLENGE, question, "lean/Solution.lean", answer,
+                    "lean/lake-manifest.json", MANIFEST.getBytes(UTF_8), "lean/comparator.json", comparator);
+        }
+
+        private static int quotedLength(String text) {
+            return text.lines().mapToInt(line -> QUOTE.length() + line.length() + 1).sum();
+        }
+
+        private static byte[] module(String text, int max) throws IOException {
+            if (text == null || text.length() > max || text.isBlank() || UNSAFE.matcher(text).find())
+                throw new IOException("候选源码为空、过长或含无法安全预览的字符。");
+            byte[] bytes = text.getBytes(UTF_8);
+            if (bytes.length > max) throw new IOException("本版候选源码过长。");
+            return bytes;
+        }
+
+        @Override public String toString() { return "Unverified Lean sources"; }
+    }
 
     private static final String CATEGORY = "proof-activations";
     private static final String CHANGED = "候选、原件或启用记录已变化，请重新打开核对。";
@@ -96,12 +143,12 @@ final class ClaimDeskDraft {
     private final Map<String, byte[]> original;
     private final State state;
 
-    private ClaimDeskDraft(String key, List<ClaimForm.Entry> rows, ProofDraft draft, String token,
+    private ClaimDeskDraft(String key, List<ClaimForm.Entry> rows, Map<String, byte[]> files, String token,
                            Journal journal, Activation before, Map<String, byte[]> original, int edition)
             throws IOException {
         this.key = key;
         this.rows = rows;
-        this.files = draft.files();
+        this.files = files;
         this.token = token;
         this.journal = journal;
         this.before = before;
@@ -138,11 +185,26 @@ final class ClaimDeskDraft {
         return INPUTS.stream().allMatch(name -> Arrays.equals(left.get(name), right.get(name)));
     }
 
-    static void stage(Notebook notebook, Path profile, String id, int edition, String key,
-                      String rows, ProofDraft draft, String record) throws IOException {
-        var candidate = new Candidate(digest(key), rows, draft.declarations());
+    static byte[] declarations(String key, String rows, ProofDraft draft) throws IOException {
+        return encode(new Candidate(digest(key), rows, draft.declarations()));
+    }
+
+    static byte[] sources(String key, String rows, String challenge, String solution) throws IOException {
+        var candidate = new Sources(SOURCES, digest(key), rows, challenge, solution);
+        // Check the original Java strings before serialization can replace an invalid surrogate.
+        Sources.module(challenge, MAX_CHALLENGE);
+        Sources.module(solution, MAX_SOLUTION);
+        return encode(candidate);
+    }
+
+    private static byte[] encode(Object candidate) throws IOException {
         byte[] bytes = JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(candidate);
         if (bytes.length > MAX) throw new IOException("本版候选证明过长。");
+        return bytes;
+    }
+
+    static void stage(Notebook notebook, Path profile, String id, int edition, String key,
+                      byte[] bytes, String record) throws IOException {
         var store = notebook.store();
         String path = location(edition);
         var previous = store.readCommittedEvidence(id, path, MAX);
@@ -172,24 +234,40 @@ final class ClaimDeskDraft {
         String path = location(edition);
         if (store.readEvidence(id, path, MAX).isEmpty()) return Optional.empty();
         byte[] source = store.readCommittedEvidence(id, path, MAX).orElseThrow(() -> new IOException(CHANGED));
+        return Optional.of(parse(notebook, profile, id, edition, key, lines, source));
+    }
+
+    static ClaimDeskDraft parse(Notebook notebook, Path profile, String id, int edition, String key, int lines,
+                                byte[] source) throws IOException {
         try {
-            var candidate = JSON.readValue(source, Candidate.class);
-            if (candidate == null || !digest(key).equals(candidate.manuscript())) throw new IOException();
-            var entries = ClaimForm.parse(candidate.rows(), lines);
-            var draft = ProofDraft.assemble(entries.stream().map(ClaimForm.Entry::lean).toList(),
-                    JSON.valueToTree(candidate.declarations()));
+            String text = decode(source);
+            var candidate = JSON.readTree(text);
+            if (!digest(key).equals(candidate.path("manuscript").textValue())) throw new IOException();
+            var entries = ClaimForm.parse(candidate.path("rows").textValue(), lines);
             var journal = Journal.of(notebook, profile, id);
-            return Optional.of(new ClaimDeskDraft(key, entries, draft, digest(decode(source)),
-                    journal, journal.read(), inputs(store, id, false), edition));
+            return new ClaimDeskDraft(key, entries, files(candidate, entries), digest(text),
+                    journal, journal.read(), inputs(notebook.store(), id, false), edition);
         } catch (IOException | RuntimeException invalid) {
             throw new IOException("本版候选证明与稿件不符或格式无效，请核对原记录。");
         }
     }
 
+    private static Map<String, byte[]> files(JsonNode candidate, List<ClaimForm.Entry> entries) throws IOException {
+        var targets = entries.stream().map(ClaimForm.Entry::lean).toList();
+        if (!candidate.has("format")) {
+            var legacy = JSON.treeToValue(candidate, Candidate.class);
+            return ProofDraft.assemble(targets, JSON.valueToTree(legacy.declarations())).files();
+        }
+        if (!SOURCES.equals(candidate.path("format").textValue())
+                || !candidate.path("challenge").isTextual() || !candidate.path("solution").isTextual()
+                || !ClaimForm.format(entries).equals(candidate.path("rows").textValue())) throw new IOException();
+        return JSON.treeToValue(candidate, Sources.class).files(targets);
+    }
+
     // An empty Optional blocks approval. An empty token denotes a manually managed declaration.
     // A moved approval can still require its original candidate. This never grants permission to
     // overwrite a file: only the journal for this exact profile and collection can do that.
-    static Optional<String> approvalToken(Notebook notebook, Path profile, String id, int edition,
+    static Optional<String> approvalToken(Notebook notebook, Path profile, String id, int edition, int lines,
                                           String challenge, String token) throws IOException {
         var active = Journal.of(notebook, profile, id).read();
         if (active.interrupted()) return Optional.empty();
@@ -199,7 +277,21 @@ final class ClaimDeskDraft {
         }
         if (token.isEmpty()) return Optional.of("");
         var source = notebook.store().readEvidence(id, location(edition), MAX);
-        return source.isPresent() && token.equals(digest(decode(source.get()))) ? Optional.of(token) : Optional.empty();
+        if (source.isEmpty()) return Optional.empty();
+        try {
+            String text = decode(source.get());
+            if (!token.equals(digest(text))) return Optional.empty();
+            var candidate = JSON.readTree(text);
+            // Approval of unrestricted modules covers the exact four files shown, even in a
+            // relocated collection without the activation journal of the original library.
+            if (candidate.has("format")) {
+                var entries = ClaimForm.parse(candidate.path("rows").textValue(), lines);
+                if (!identical(files(candidate, entries), inputs(notebook.store(), id, false))) return Optional.empty();
+            }
+            return Optional.of(token);
+        } catch (IOException | RuntimeException unavailable) {
+            return Optional.empty();
+        }
     }
 
     String token() { return token; }
@@ -251,7 +343,7 @@ final class ClaimDeskDraft {
                 .append(ENABLE).append(enabled ? "是 " : "否 ").append(binding).append('\n');
         for (String name : INPUTS) {
             out.append("# 文件 ").append(name).append('\n');
-            new String(files.get(name), UTF_8).lines().forEach(line -> out.append("# │ ").append(line).append('\n'));
+            new String(files.get(name), UTF_8).lines().forEach(line -> out.append(QUOTE).append(line).append('\n'));
         }
         return out.append("# 候选文件预览结束\n").toString();
     }

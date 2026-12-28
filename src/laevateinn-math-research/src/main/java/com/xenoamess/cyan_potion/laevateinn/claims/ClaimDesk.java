@@ -44,7 +44,7 @@ public final class ClaimDesk {
     private static final String GENERATION = "approval-v2:";
     private static final String APPROVED_CANDIDATE = GENERATION + "candidate:";
     private static final String EXCLUDED = "# 已核对误报行=";
-    private static final int MAX_FORM = 4 * 1024 * 1024;
+    static final int MAX_FORM = 4 * 1024 * 1024;
     private static final int MAX_LOCATIONS = 4096;
     private static final Pattern PROOF_LINE = Pattern.compile("正文第 ([1-9][0-9]{0,6}) 行");
     private static final String CANDIDATES = "claim-candidates";
@@ -107,10 +107,29 @@ public final class ClaimDesk {
         if (!rows.stream().map(Row::target).toList()
                 .equals(draft.declarations().stream().map(ProofDraft.Declaration::target).toList()))
             throw new IllegalArgumentException("证明候选与目标列表不一致。");
-        String text = candidateRows(page, rows);
+        byte[] bytes = ClaimDeskDraft.declarations(page.key, candidateRows(page, rows), draft);
         ClaimDeskFindings.observe(profile, page.key, page.lines, rows);
-        ClaimDeskDraft.stage(notebook, profile, id, edition, page.key, text, draft, page.record);
-        var proposal = ClaimDeskDraft.read(notebook, profile, id, edition, page.key, page.lines)
+        return stageProof(notebook, profile, page, bytes);
+    }
+
+    /** Keep both untrusted modules inert in Git until the player confirms their complete preview. */
+    public static boolean proposeProofSources(Notebook notebook, String id, int edition, Path profile,
+                                              List<Row> rows, String challenge, String solution) throws IOException {
+        var page = editable(notebook, id, edition, new ClaimStore(profile));
+        if (reviewed(notebook, id, edition, profile).isPresent()) return false;
+        rows = List.copyOf(rows);
+        byte[] bytes = ClaimDeskDraft.sources(page.key, candidateRows(page, rows), challenge, solution);
+        var draft = ClaimDeskDraft.parse(notebook, profile, id, edition, page.key, page.lines, bytes);
+        ClaimDeskFindings.observe(profile, page.key, page.lines, rows);
+        // The quoted preview, findings and inventory must fit together in the same editable form.
+        if (template(notebook, profile, page, draft).length() > MAX_FORM)
+            throw new IOException("本版清单与候选源码无法在表单中完整预览。");
+        return stageProof(notebook, profile, page, bytes);
+    }
+
+    private static boolean stageProof(Notebook notebook, Path profile, Page page, byte[] bytes) throws IOException {
+        ClaimDeskDraft.stage(notebook, profile, page.id, page.edition, page.key, bytes, page.record);
+        var proposal = ClaimDeskDraft.read(notebook, profile, page.id, page.edition, page.key, page.lines)
                 .orElseThrow(IOException::new);
         return proposal.state() == ClaimDeskDraft.State.READY;
     }
@@ -152,7 +171,7 @@ public final class ClaimDesk {
             if (end - start != 64) return Optional.empty();
             token = page.record.substring(start, end);
         }
-        return ClaimDeskDraft.approvalToken(notebook, profile, page.id, page.edition, sha, token);
+        return ClaimDeskDraft.approvalToken(notebook, profile, page.id, page.edition, page.lines, sha, token);
     }
 
     private static Optional<Review> approval(Page page, String challenge, Path profile) throws IOException {
@@ -403,6 +422,13 @@ public final class ClaimDesk {
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         var page = editable(notebook, paperId, edition, new ClaimStore(profile));
+        return template(notebook, profile, page, null);
+    }
+
+    private static String template(Notebook notebook, Path profile, Page page, ClaimDeskDraft proposal)
+            throws IOException {
+        String paperId = page.id;
+        int edition = page.edition;
         var rows = page.saved() || page.priorUnavailable ? page.entries : suggestions(page);
         String warning = page.priorUnavailable ? "# " + PRIOR_UNAVAILABLE + "\n" : "";
         if (edition > 1 && !page.saved()) warning += "# " + REVISED + "\n";
@@ -424,7 +450,9 @@ public final class ClaimDesk {
                     warning += "# 上次启用尚未完成，或现有声明仍属旧候选。不能沿用旧核定，请核对本版证明。\n";
                     sha = "";
                 }
-                var candidate = ClaimDeskDraft.read(notebook, profile, paperId, edition, page.key, page.lines);
+                var candidate = proposal == null
+                        ? ClaimDeskDraft.read(notebook, profile, paperId, edition, page.key, page.lines)
+                        : Optional.of(proposal);
                 if (candidate.isPresent()) {
                     var draft = candidate.get();
                     if (!page.saved() && !page.priorUnavailable) rows = draft.rows();
@@ -466,7 +494,7 @@ public final class ClaimDesk {
         var store = new ClaimStore(profile);
         var page = editable(notebook, paperId, edition, store);
         var findings = ClaimDeskFindings.read(profile, page.key, page.lines);
-        if (form == null || form.length() > 4 * 1024 * 1024
+        if (form == null || form.length() > MAX_FORM
                 || !form.replace("\r\n", "\n").startsWith(page.binding(profile, findings))) {
             throw new IOException("表单、清单或稿件已有变化，请重新打开后核对。");
         }
