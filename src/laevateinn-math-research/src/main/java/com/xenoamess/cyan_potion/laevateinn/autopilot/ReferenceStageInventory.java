@@ -35,8 +35,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** The editor uses one numbered reference per line and one bracketed marker per occurrence. */
 record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> works, List<String> origins,
                                List<Occurrence> uses, Map<String, Site> sites) {
-    static final String OVER_LIMIT = "单次核验清单过长，请人工复核。";
-    private static final String NUMBER = "[1-9][0-9]{0,3}";
+    static final String NUMBER = "[1-9][0-9]*+";
     static final Pattern MARKER = Pattern.compile("\\[(" + NUMBER + ")]");
     private static final Pattern ENTRY = Pattern.compile("^" + MARKER + "\\h++(.+)\\h(https://\\S+)$");
     private static final Pattern LINK = Pattern.compile("(?i)https?://");
@@ -185,7 +184,6 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                 if (current.strip().equalsIgnoreCase("# References")) return List.copyOf(positions);
                 end += current.length() + 1;
             }
-            require(positions.size() < 1000, OVER_LIMIT);
             positions.add(line);
         } while (marker.find());
         return List.copyOf(positions);
@@ -273,7 +271,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
             }
             if (bibliography) {
                 var row = ENTRY.matcher(line);
-                require(row.matches() && Integer.parseInt(row.group(1)) == works.size() + 1
+                require(row.matches() && row.group(1).equals(Integer.toString(works.size() + 1))
                         && YEAR.matcher(row.group(2)).find(), "书目须连续编号，每行一条，含作者、题名、年份及末尾的 HTTPS 来源。");
                 int start = lines[index].indexOf('[');
                 String description = masked[index].substring(start + row.start(2), start + row.end(2));
@@ -296,7 +294,6 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                 int end = breaks.find() ? breaks.end() : lines[index].length();
                 String sentence = null;
                 while (marker.find()) {
-                    require(uses.size() < 1000, OVER_LIMIT);
                     while (marker.start() >= end) {
                         from = end;
                         end = breaks.find() ? breaks.end() : lines[index].length();
@@ -306,10 +303,15 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                     String id = "C" + (uses.size() + 1);
                     var site = new Site(index + 1, marker.start() + 1, pages.getOrDefault(offset + marker.start(), 0));
                     sites.put(id, site);
-                    uses.add(new Occurrence(id, Integer.parseInt(marker.group(1)), site.line(), site.column(), sentence));
+                    int number;
+                    try {
+                        number = Integer.parseInt(marker.group(1));
+                    } catch (NumberFormatException invalid) {
+                        throw new Missing(id + " 缺少对应书目。");
+                    }
+                    uses.add(new Occurrence(id, number, site.line(), site.column(), sentence));
                 }
             }
-            require(works.size() + uses.size() <= 1000, OVER_LIMIT);
         }
         require(!works.isEmpty() && !uses.isEmpty(), "书目或正文引用为空，不能确认全量覆盖。");
         var cited = new HashSet<Integer>();

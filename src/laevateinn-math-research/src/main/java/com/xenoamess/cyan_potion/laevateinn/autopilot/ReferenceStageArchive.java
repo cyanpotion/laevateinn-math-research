@@ -27,7 +27,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** One immutable, locally committed evidence packet per dispatch. Reload only receipt-bound records. */
 final class ReferenceStageArchive {
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    private static final int LIMIT = 4 * 1024 * 1024;
     private static final String LOCAL = "reference-audit-git";
 
     private ReferenceStageArchive() {}
@@ -71,11 +70,7 @@ final class ReferenceStageArchive {
         var rows = answer.data().path("rows");
         if (rows.isArray()) for (var row : rows) {
             String id = row.path("id").asText("");
-            if (!id.matches("R[1-9][0-9]{0,3}")) continue;
-            if (checks.size() == 1000) {
-                report.put("incomplete", true);
-                break;
-            }
+            if (!id.startsWith("R") || !ReferenceStageIssues.subject(id)) continue;
             var detail = checks.addObject().put("id", id);
             var page = ResponsesClient.publicPage(row.path("corrections").textValue());
             if (page.isEmpty()) {
@@ -112,12 +107,11 @@ final class ReferenceStageArchive {
 
     static Receipt save(Context c, ObjectNode record) throws IOException {
         byte[] saved = JSON.writeValueAsBytes(record);
-        require(saved.length <= LIMIT, "核验记录过大，尚未提交，请分项简明记录。");
         String file = path(c.run().pending().id());
         var store = c.notebook().store();
         c.ensureCurrent();
         store.saveEvidence(c.id(), file, Optional.empty(), saved);
-        require(Arrays.equals(saved, store.readEvidence(c.id(), file, LIMIT).orElse(null)), "核验记录回读不符。");
+        require(Arrays.equals(saved, store.readEvidence(c.id(), file, saved.length).orElse(null)), "核验记录回读不符。");
         c.ensureCurrent();
         return new Receipt(Check.COMMIT, c.revision(), LOCAL, "sha256:" + sha(saved));
     }
@@ -127,7 +121,7 @@ final class ReferenceStageArchive {
                 .filter(r -> r.check() == Check.COMMIT && LOCAL.equals(r.source())).toList();
         require(event.attempt() != null && receipts.size() == 1, "缺少唯一的本轮本地提交回执。");
         String attempt = event.attempt().id();
-        var bytes = notebook.store().readEvidence(id, path(attempt), LIMIT).orElseThrow(() ->
+        var bytes = notebook.store().readEvidence(id, path(attempt)).orElseThrow(() ->
                 new IOException("缺少上一轮本机核验记录，请先恢复。"));
         require(receipts.getFirst().location().equals("sha256:" + sha(bytes)), "本机核验记录发生变化，请核对备份。");
         var record = JSON.readTree(bytes);

@@ -15,7 +15,7 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInven
 final class ReferenceOmissions {
     static final String INVALID = "omissions 须逐项填写本版正文行号，不能填写标题、空行或书目。";
     static final String OPEN = "本版仍有应引未引的主张，请查阅原文并用 revise 补齐正文引文和书目。";
-    private static final Pattern ISSUE = Pattern.compile("I([1-9][0-9]{0,9})-L[1-9][0-9]{0,6}-OMISSION[1-9][0-9]{0,3}");
+    private static final Pattern ISSUE = Pattern.compile("I([1-9][0-9]{0,9})-L[1-9][0-9]{0,6}-OMISSION" + ReferenceStageInventory.NUMBER);
     private static final Pattern PLACEHOLDER = Pattern.compile("正文第 [1-9][0-9]{0,6} 行有待补引用，请核对原文后补齐书目和编号。");
 
     private ReferenceOmissions() {}
@@ -28,7 +28,8 @@ final class ReferenceOmissions {
 
     static boolean mapsTo(int edition, String id, String now) {
         var match = ISSUE.matcher(id);
-        return match.matches() && Long.parseLong(match.group(1)) < edition && now.matches("C[1-9][0-9]{0,3}");
+        return match.matches() && Long.parseLong(match.group(1)) < edition && now.startsWith("C")
+                && ReferenceStageIssues.subject(now);
     }
 
     static boolean current(int edition, Set<String> issues) {
@@ -61,7 +62,7 @@ final class ReferenceOmissions {
         for (String role : List.of("blind", "coordinator")) {
             var list = packet.path(role).path("data").path("omissions");
             if (list.isMissingNode()) continue; // Older audit tables have no omissions field.
-            if (!list.isArray() || list.size() > 1000) {
+            if (!list.isArray()) {
                 valid = false;
                 continue;
             }

@@ -49,18 +49,21 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         return shared.stream().anyMatch(i -> Character.isLetterOrDigit(sentence.codePointAt(i)));
     }
 
+    static boolean validField(String value) {
+        return value != null && !value.isBlank() && value.codePoints().noneMatch(Character::isISOControl);
+    }
+
     static String field(JsonNode node, String key) throws IOException {
         String value = node.path(key).textValue();
-        require(value != null && !value.isBlank() && value.length() <= 2000
-                && value.codePoints().noneMatch(Character::isISOControl), "核验表缺少有效字段 " + key + "。");
+        require(validField(value), "核验表缺少有效字段 " + key + "。");
         return value.strip();
     }
 
     static Set<String> ids(JsonNode array) throws IOException {
-        require(array.isArray() && array.size() <= 1000, "请按编号逐项列出清单，确认无问题时使用空数组。");
+        require(array.isArray(), "请按编号逐项列出清单，确认无问题时使用空数组。");
         var ids = new HashSet<String>();
         for (var id : array) {
-            require(id.isTextual() && id.textValue().matches("[RC][1-9][0-9]{0,3}") && ids.add(id.textValue()),
+            require(id.isTextual() && ReferenceStageIssues.subject(id.textValue()) && ids.add(id.textValue()),
                     "清单编号无效或重复。");
         }
         return Set.copyOf(ids);
@@ -110,9 +113,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             String channel = field(row, "corrections");
             require(ReferenceStageInventory.https(channel), "请记录实际核对的撤稿和勘误渠道。");
             locations.put(work.id(), source(c, origin, row, work.id()));
-            addCells(work.id(), row, locations, findings, work.dois().isEmpty()
-                    ? List.of(Metric.AUTHENTICITY, Metric.METADATA, Metric.CORRESPONDENCE, Metric.CORRECTIONS)
-                    : List.of(Metric.AUTHENTICITY, Metric.METADATA, Metric.CORRESPONDENCE, Metric.CORRECTIONS, Metric.DOI));
+            addCells(work.id(), row, locations, findings, workMetrics(!work.dois().isEmpty()));
         }
         for (var site : index.uses()) {
             var row = rows.get(site.id());
@@ -126,11 +127,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             require(location.split("#")[0].equals(locations.get("R" + site.number()).split("#")[0]),
                     "引文与书目使用的来源版本不一致。");
             locations.put(site.id(), location);
-            addCells(site.id(), row, locations, findings, switch (use) {
-                case MATHEMATICAL -> List.of(Metric.CORRESPONDENCE, Metric.ORIGINAL_TEXT, Metric.MATHEMATICS);
-                case SUBSTANTIVE -> List.of(Metric.CORRESPONDENCE, Metric.ORIGINAL_TEXT);
-                case NAVIGATION -> List.of(Metric.CORRESPONDENCE);
-            });
+            addCells(site.id(), row, locations, findings, citationMetrics(use));
         }
         var faults = new EnumMap<Fault, Set<String>>(Fault.class);
         for (var fault : Fault.values()) {
@@ -144,6 +141,19 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         var pending = ids(data.path("pending"));
         return new ReferenceStageTable(new Table(freeze, answer.requestId(), digest, answer.started(), answer.submitted(),
                 answer.blindReadOnly(), findings, faults, List.copyOf(pending)), uses, locations, Map.copyOf(claims));
+    }
+
+    static List<Metric> workMetrics(boolean doi) {
+        return doi ? List.of(Metric.AUTHENTICITY, Metric.METADATA, Metric.CORRESPONDENCE, Metric.CORRECTIONS, Metric.DOI)
+                : List.of(Metric.AUTHENTICITY, Metric.METADATA, Metric.CORRESPONDENCE, Metric.CORRECTIONS);
+    }
+
+    static List<Metric> citationMetrics(Use use) {
+        return switch (use) {
+            case MATHEMATICAL -> List.of(Metric.CORRESPONDENCE, Metric.ORIGINAL_TEXT, Metric.MATHEMATICS);
+            case SUBSTANTIVE -> List.of(Metric.CORRESPONDENCE, Metric.ORIGINAL_TEXT);
+            case NAVIGATION -> List.of(Metric.CORRESPONDENCE);
+        };
     }
 
     private static void addCells(String id, JsonNode row, Map<String, String> locations, Map<Cell, Finding> findings,

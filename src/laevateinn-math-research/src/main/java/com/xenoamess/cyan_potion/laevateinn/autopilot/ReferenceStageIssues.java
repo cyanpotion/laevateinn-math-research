@@ -16,7 +16,7 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInven
 
 /** A citation number identifies a location in one edition, not every problem at that location. */
 final class ReferenceStageIssues {
-    private static final Pattern SUBJECT = Pattern.compile("[RC][1-9][0-9]{0,3}");
+    private static final Pattern SUBJECT = Pattern.compile("[RC]" + ReferenceStageInventory.NUMBER);
     private static final Pattern ISSUE = Pattern.compile("I[1-9][0-9]{0,9}-(" + SUBJECT + ")-([A-Z_]+)");
     private static final Set<String> KINDS = kinds();
     private static final Pattern ROW_GAP = Pattern.compile(SUBJECT + " (?:缺原文|待核|书目与核验来源不符。|引用来源不符。"
@@ -70,16 +70,20 @@ final class ReferenceStageIssues {
         return !key.startsWith("I" + edition + "-") || match.matches() && match.group(1).equals(now);
     }
 
+    static boolean subject(String id) { return SUBJECT.matcher(id).matches(); }
+
+    static boolean issue(String key) {
+        var match = ISSUE.matcher(key);
+        return subject(key) || ReferenceOmissions.issue(key) || match.matches() && KINDS.contains(match.group(2));
+    }
+
     // Read only receipt-bound local IDs. Keep legacy R/C identifiers exact for old recheck forms.
     static Set<String> stored(JsonNode array) throws IOException {
         require(array.isArray(), "旧问题清单缺失。");
         var result = new HashSet<String>();
         for (var value : array) {
             String key = value.asText("");
-            var match = ISSUE.matcher(key);
-            require(value.isTextual() && (SUBJECT.matcher(key).matches() || ReferenceOmissions.issue(key)
-                    || match.matches() && KINDS.contains(match.group(2))) && result.add(key),
-                    "旧问题编号无效或重复。");
+            require(value.isTextual() && issue(key) && result.add(key), "旧问题编号无效或重复。");
         }
         return Set.copyOf(result);
     }
@@ -122,7 +126,7 @@ final class ReferenceStageIssues {
         String verdict = check.path("result").asText("").strip();
         if (verdict.equals("FAIL") || verdict.equals("PENDING")) return true;
         String basis = check.path("basis").asText("");
-        return verdict.equals("PASS") && basis.length() <= 2000 && ReferenceBasis.contradictsPass(basis);
+        return verdict.equals("PASS") && ReferenceBasis.contradictsPass(basis);
     }
 
     private static void add(Set<String> issues, int edition, Set<String> subjects, JsonNode list, String kind) {
