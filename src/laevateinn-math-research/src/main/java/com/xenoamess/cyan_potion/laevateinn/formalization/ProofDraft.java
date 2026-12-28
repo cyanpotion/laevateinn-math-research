@@ -22,6 +22,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * The same generated header is used for both modules. Only the comparator question has a placeholder.
  */
 public final class ProofDraft {
+    private static final int MAX_LINES = 32;
+
     public record Declaration(String target, String statement, String proof) {
         @Override public String toString() { return "Unverified declaration"; }
     }
@@ -32,31 +34,55 @@ public final class ProofDraft {
         SIZE("statement 限 4096 字，proof 限 8192 字。"),
         STATEMENT("statement 的参数或命题超出支持的语法。请核对变量名、类型和运算。"),
         LINES("proof 展开分支后最多 32 行。"),
-        INDUCTION("proof 归纳须指定显式 Nat 或 List Bool 参数，按类型分别写出两支并使用新变量名。"),
-        TACTIC(" 行的策略或局部名称无效。请核对允许的策略和当前分支可用的名称。");
+        INDUCTION("proof 归纳须指定显式 Nat 或 List Bool 参数，按类型分别写出两支并使用新变量名。");
 
         private final String message;
         Issue(String message) { this.message = message; }
-        String detail(int line) { return (this == TACTIC ? "proof 展开后第 " + line : "") + message; }
+    }
+
+    private enum TacticIssue {
+        LEGACY("的策略或局部名称无效。请核对允许的策略和当前分支可用的名称。"),
+        UNSUPPORTED("的策略或行格式不受支持。每行只写一条允许的策略，去掉空行、注释和分支圆点。"),
+        INTRO_NAME("的 intro 名称无效。用单个小写字母或 h 后接一两个小写字母，末尾可加一两位数字。"),
+        INTRO_DUPLICATE("的 intro 名称重复。请用新名称，并同步修改本分支的后续引用。"),
+        REFERENCE("的 exact 或 apply 首项引用无效。先写当前可用名称、允许的引理或清单前项全名，再写参数。"),
+        EXPRESSION("的 exact 或 apply 表达式无效。请核对括号、运算符、参数名称及其作用域。"),
+        SIMP("的 simp 参数无效。可单写 simp，或在 simp、simp only 后加空格和方括号。括号内用逗号分隔有效引用，不带参数或反向箭头。"),
+        REWRITE("的 rw 参数无效。rw 后加空格和方括号，用逗号分隔有效引用，可前置 ←。只有获准引理和清单前项可带一至三个局部名称或非负整数。");
+
+        private final String message;
+        TacticIssue(String message) { this.message = message; }
+        String detail(int line) { return "proof 展开后第 " + line + " 行" + message; }
     }
 
     /** Only a bounded row, an optional normalized tactic line and fixed guidance may enter a later prompt. */
     public static final class InvalidDeclaration extends IOException {
-        private InvalidDeclaration(int row, Issue issue, int line) {
+        private static final Set<String> DETAILS = details();
+
+        private InvalidDeclaration(int row, Issue issue) {
+            super("第 " + row + " 项未通过检查。" + issue.message);
+        }
+
+        private InvalidDeclaration(int row, TacticIssue issue, int line) {
             super("第 " + row + " 项未通过检查。" + issue.detail(line));
         }
 
-        public static boolean knownDetail(String detail) {
-            for (var issue : Issue.values()) {
-                if (issue != Issue.TACTIC && detail.equals(issue.message)) return true;
+        private static Set<String> details() {
+            var details = new HashSet<String>();
+            for (var issue : Issue.values()) details.add(issue.message);
+            for (var issue : TacticIssue.values()) {
+                for (int line = 1; line <= MAX_LINES; line++) details.add(issue.detail(line));
             }
-            for (int i = 1; i <= 32; i++) if (detail.equals(Issue.TACTIC.detail(i))) return true;
-            return false;
+            return Set.copyOf(details);
+        }
+
+        public static boolean knownDetail(String detail) {
+            return detail != null && DETAILS.contains(detail);
         }
     }
 
     private static void check(boolean condition, int row, Issue issue) throws InvalidDeclaration {
-        if (!condition) throw new InvalidDeclaration(row, issue, 0);
+        if (!condition) throw new InvalidDeclaration(row, issue);
     }
 
     // This is the Lake manifest format, independent of the player's existing lean-toolchain lock.
@@ -135,6 +161,10 @@ public final class ProofDraft {
                 递归写法中，含加减的求和项须整体加括号。
                 proof 是逐行策略字符串，不含 by、占位、注释、导入、代码围栏或额外命令。最多 32 行。
                 可用 %s，或 intro h、exact h、apply h、rw [h, ← h2, Nat.succ_mul k k]、simp [h]、simp only [Nat.add_assoc]。
+                对 Bool 参数分情况可用 apply Or.elim (Bool.eq_false_or_eq_true b)。按引理的实际顺序逐支完成，
+                Lean 4.37.1 中先得到 b = true，再得到 b = false。两支各用不同的新名称引入等式，不写 cases、分支圆点或竖线。
+                例如 (b : Bool) : b = false ∨ b = true
+                "apply Or.elim (Bool.eq_false_or_eq_true b)\\nintro ht\\nright\\nexact ht\\nintro hf\\nleft\\nexact hf"
                 可对显式 Nat 或 List Bool 参数单次归纳。自然数用 induction n with，按 | zero => 和 | succ k ih => 分两支。
                 布尔列表用 induction w with，按 | nil => 和 | cons b t ih => 分两支，b 为表头，t 为表尾。
                 每支至少一行策略。仅第二支可用该支引入的变量和 ih。上面奇数和的递归写法等于 n * n 的示例
@@ -357,7 +387,7 @@ public final class ProofDraft {
                 line = line.substring(cut + 4);
             }
             lines.add(line);
-            check(lines.size() <= 32, row, Issue.LINES);
+            check(lines.size() <= MAX_LINES, row, Issue.LINES);
         }
         var start = INDUCTION.matcher(lines.getFirst());
         if (start.matches()) {
@@ -374,13 +404,12 @@ public final class ProofDraft {
             for (int i = 1; i <= step.groupCount(); i++) check(successor.add(step.group(i)), row, Issue.INDUCTION);
             for (int i = 2; i < lines.size(); i++) {
                 if (i == branch) continue;
-                if (!tactic(lines.get(i), i < branch ? locals : successor, earlier))
-                    throw new InvalidDeclaration(row, Issue.TACTIC, i + 1);
+                tactic(lines.get(i), i < branch ? locals : successor, earlier, row, i + 1);
                 lines.set(i, "  " + lines.get(i));
             }
         } else {
             for (int i = 0; i < lines.size(); i++) {
-                if (!tactic(lines.get(i), locals, earlier)) throw new InvalidDeclaration(row, Issue.TACTIC, i + 1);
+                tactic(lines.get(i), locals, earlier, row, i + 1);
             }
         }
         String canonical = String.join("\n", lines);
@@ -393,18 +422,27 @@ public final class ProofDraft {
                 || ref.endsWith(".symm") && locals.contains(ref.substring(0, ref.length() - 5));
     }
 
-    private static boolean tactic(String line, Set<String> locals, Predicate<String> earlier) {
-        if (SIMPLE.contains(line)) return true;
+    private static void tactic(String line, Set<String> locals, Predicate<String> earlier, int row, int number)
+            throws InvalidDeclaration {
+        var issue = tacticIssue(line, locals, earlier);
+        if (issue != null) throw new InvalidDeclaration(row, issue, number);
+    }
+
+    // Validate once. Intro extends the local context for the following lines.
+    private static TacticIssue tacticIssue(String line, Set<String> locals, Predicate<String> earlier) {
+        if (SIMPLE.contains(line)) return null;
         if (line.startsWith("intro ")) {
             for (String name : line.substring(6).split(" ")) {
-                if (!LOCAL.matcher(name).matches() || !locals.add(name)) return false;
+                if (!LOCAL.matcher(name).matches()) return TacticIssue.INTRO_NAME;
+                if (!locals.add(name)) return TacticIssue.INTRO_DUPLICATE;
             }
-            return true;
+            return null;
         }
         if (line.startsWith("exact ") || line.startsWith("apply ")) {
             var items = tokens(line.substring(6));
-            return !items.isEmpty() && reference(items.getFirst(), locals, earlier)
-                    && expression(items, locals, ref -> reference(ref, locals, earlier));
+            if (items.isEmpty()) return TacticIssue.EXPRESSION;
+            if (!reference(items.getFirst(), locals, earlier)) return TacticIssue.REFERENCE;
+            return expression(items, locals, ref -> reference(ref, locals, earlier)) ? null : TacticIssue.EXPRESSION;
         }
         boolean rewrite = line.startsWith("rw [");
         if ((rewrite || line.startsWith("simp [") || line.startsWith("simp only [")) && line.endsWith("]")) {
@@ -413,15 +451,21 @@ public final class ProofDraft {
                 if (rewrite && ref.startsWith("←")) ref = normalize(ref.substring(1));
                 if (reference(ref, locals, earlier)) continue;
                 String[] words = ref.split(" ", -1);
-                if (!rewrite || words.length < 2 || words.length > 4
-                        || !(LEMMAS.contains(words[0]) || earlier.test(words[0]))) return false;
+                if (!rewrite) return TacticIssue.SIMP;
+                if (words.length < 2 || words.length > 4 || !(LEMMAS.contains(words[0]) || earlier.test(words[0])))
+                    return TacticIssue.REWRITE;
                 for (int i = 1; i < words.length; i++) {
-                    if (!locals.contains(words[i]) && !NUMBER.matcher(words[i]).matches()) return false;
+                    if (!locals.contains(words[i]) && !NUMBER.matcher(words[i]).matches())
+                        return TacticIssue.REWRITE;
                 }
             }
-            return true;
+            return null;
         }
-        return false;
+        if (line.equals("intro")) return TacticIssue.INTRO_NAME;
+        if (line.equals("exact") || line.equals("apply")) return TacticIssue.REFERENCE;
+        if (line.startsWith("simp ") || line.startsWith("simp[")) return TacticIssue.SIMP;
+        if (line.equals("rw") || line.startsWith("rw ") || line.startsWith("rw[")) return TacticIssue.REWRITE;
+        return TacticIssue.UNSUPPORTED;
     }
 
     private static ProofDraft render(List<Declaration> declarations) throws IOException {
