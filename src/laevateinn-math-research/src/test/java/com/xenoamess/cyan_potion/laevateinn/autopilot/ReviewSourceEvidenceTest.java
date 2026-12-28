@@ -1,0 +1,83 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReviewSourceEvidence.evidence;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ReviewSourceEvidenceTest {
+    private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
+    private static final String PAGE = "https://publisher.test/Paper/changes";
+    private static final String OTHER = "https://index.test/123";
+    private static final String PRIVATE = "hidden-fixture";
+
+    private static String rejected(JsonNode urls, List<String> observed) {
+        var error = assertThrows(StageReply.Invalid.class, () -> evidence(urls, observed));
+        assertNull(error.getCause());
+        String message = error.getMessage();
+        assertTrue(message.contains("sourceUrls"));
+        assertFalse(message.contains(PRIVATE) || message.contains("://"));
+        return message;
+    }
+
+    @Test void recordsOnlySelectedPublicSearchPagesInSubmissionOrder() throws Exception {
+        String encoded = "https://index.test/%E6%96%87/A%2Fb";
+        var observed = List.of("https://publisher.test:443/Paper/changes", OTHER, PAGE, encoded);
+        var selected = JSON.arrayNode().add("HTTPS://Index.Test/文/A%2fb").add(PAGE);
+        assertEquals("本轮主笔公开检索记录 " + encoded + " " + PAGE, evidence(selected, observed));
+        assertEquals("HTTPS://Index.Test/文/A%2fb", selected.get(0).textValue());
+    }
+
+    @Test void needsANonemptyArrayOfUniquePageStrings() {
+        rejected(null, List.of(PAGE));
+        for (var invalid : List.of(JSON.nullNode(), JSON.textNode(PAGE), JSON.objectNode(), JSON.arrayNode())) {
+            rejected(invalid, List.of(PAGE));
+        }
+        var urls = JSON.arrayNode().add(PAGE);
+        for (var bad : List.of(JSON.nullNode(), JSON.numberNode(1), JSON.objectNode().put("url", OTHER),
+                JSON.arrayNode().add(OTHER), JSON.textNode(" "))) {
+            assertTrue(rejected(urls.deepCopy().add(bad), List.of(PAGE, OTHER)).contains("第 2 项"));
+        }
+        var repeated = urls.add(OTHER).add("https://Publisher.test.:443/Paper/changes");
+        String reason = rejected(repeated, List.of(OTHER, PAGE, PAGE));
+        assertTrue(reason.contains("第 3 项") && reason.contains("重复"));
+    }
+
+    @Test void everyClaimNeedsEvidenceFromThisResponse() {
+        var selected = JSON.arrayNode().add(PAGE);
+        rejected(selected, null);
+        rejected(selected, List.of());
+        for (String different : List.of(PAGE.toLowerCase(java.util.Locale.ROOT), PAGE + "/more",
+                PAGE.replace("Paper/", "Paper%2F"), PAGE + "?token=" + PRIVATE, OTHER)) {
+            assertTrue(rejected(selected, List.of(different)).contains("第 1 项"));
+        }
+        var partlyObserved = selected.add(OTHER + "/" + PRIVATE);
+        assertTrue(rejected(partlyObserved, List.of(PAGE, OTHER)).contains("第 2 项"));
+    }
+
+    @Test void evenMatchingMetadataCannotAuthorizeNonpublicOrRecordBreakingInput() {
+        for (String invalid : List.of("http://publisher.test/Paper/changes", "file:///tmp/" + PRIVATE,
+                "https://127.0.0.1/" + PRIVATE, "https://office.internal/" + PRIVATE,
+                "https://" + PRIVATE + "@publisher.test/Paper/changes", PAGE + "/%74oken/" + PRIVATE,
+                PAGE + "?id=2", PAGE + "?X-Amz-Signature=" + PRIVATE, PAGE + "#page=4",
+                PAGE + "|", PAGE + "%7c", PAGE + "｜", PAGE + "%EF%BD%9C",
+                PAGE + "\n" + PRIVATE, PAGE + "%0D%0A" + PRIVATE, PAGE + "%E2%80%A8", PAGE + "\ud800")) {
+            String message = rejected(JSON.arrayNode().add(OTHER).add(invalid), List.of(OTHER, PAGE, invalid));
+            assertTrue(message.contains("第 2 项"));
+        }
+    }
+
+    @Test void noPageCountOrPathTruncation() throws Exception {
+        var observed = new ArrayList<String>();
+        var pages = JSON.arrayNode();
+        for (int i = 0; i < 20_000; ++i) observed.add(OTHER + "/" + i);
+        observed.add(PAGE + "/" + "a".repeat(65_536));
+        observed.forEach(pages::add);
+        assertEquals("本轮主笔公开检索记录 " + String.join(" ", observed), evidence(pages, observed));
+    }
+}
