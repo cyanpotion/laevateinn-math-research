@@ -1,15 +1,18 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.ResponsesJourney.Call;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofSources;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Request;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
@@ -21,7 +24,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
@@ -36,21 +38,22 @@ public final class CodexJourney {
         Reply answer(Request request, int step) throws IOException;
     }
 
-    private record Call(String tool, Map<String, ?> arguments, Consumer<String> check) { }
     private record Turn(SyntheticCodexCheck server, Request request, int step, List<Call> calls) { }
     private final List<Turn> turns = new ArrayList<>();
     private final ResearchSession room;
     private final UUID owner;
     private final ChatGptAccounts accounts;
     private final String source;
+    private final String repairSource;
 
     public static ResearchSession open(Path home, Path profile) throws IOException {
         return new ResearchSession(home, profile, false, SyntheticAdvisor.open(home, profile, 0));
     }
 
-    public CodexJourney(ResearchSession room, String source) throws Exception {
+    public CodexJourney(ResearchSession room, String source, String repairSource) throws Exception {
         this.room = room;
         this.source = source;
+        this.repairSource = repairSource;
         room.accounts.refresh.close();
         owner = room.advisor.addAccount("合成研究账号");
         room.advisor.login(owner);
@@ -69,33 +72,17 @@ public final class CodexJourney {
                 """.formatted(url);
     }
 
-    private static List<Call> calls(Request request, int step, ProofSources files) {
+    private List<Call> calls(Request request, int step, ProofSources files, int attempt) {
         assertEquals(!request.independent(), request.tools() != null);
         if (request.independent()) {
             assertNull(files);
             return List.of();
         }
-        var calls = new ArrayList<Call>();
-        String input = request.message().input();
-        int length = Math.min(input.codePointCount(0, input.length()), 64);
-        int end = input.offsetByCodePoints(0, length);
-        String prefix = input.substring(0, end) + (end == input.length() ? "" : "\n[next offset=" + length + "]");
-        calls.add(new Call("read_file", Map.of("path", "request.txt", "length", length),
-                output -> assertEquals(prefix, output)));
+        assertEquals(step == 4, files != null);
         if (files != null) {
-            assertEquals(4, step);
             assertTrue(request.message().instructions().contains("research_tools.write_file"));
-            calls.add(new Call("run_shell", Map.of("command", "lean --version"),
-                    output -> assertTrue(output.startsWith("exit=0\nLean (version "
-                            + System.getProperty("laevateinn.test.nativeVersion", "4.37.1") + ","))));
-            calls.add(new Call("write_file", Map.of("path", "lean/Challenge.lean", "content", files.challenge()),
-                    output -> assertEquals("saved", output)));
-            calls.add(new Call("write_file", Map.of("path", "lean/Solution.lean", "content", files.solution()),
-                    output -> assertEquals("saved", output)));
-            calls.add(new Call("run_shell", Map.of("command", "lean lean/Solution.lean"),
-                    output -> assertEquals("exit=0", output.strip())));
         }
-        return calls;
+        return ResponsesJourney.workspace(request.message().input(), files, repairSource != null, attempt);
     }
 
     private ResearchAgent bind(SyntheticCodexCheck server, UUID id, boolean search, int step, String answer,
@@ -103,7 +90,7 @@ public final class CodexJourney {
             throws IOException {
         String url = switch (step) {
             case 2, 3 -> "https://synthetic.invalid/evidence";
-            case 6 -> source + "/history";
+            case 6 -> (repairSource == null ? source : repairSource) + "/history";
             default -> source;
         };
         String counts = """
@@ -112,7 +99,7 @@ public final class CodexJourney {
         for (int i = 0; i < calls.size(); i++) {
             var call = calls.get(i);
             var params = Map.of("threadId", "T", "turnId", "A", "namespace", "research_tools",
-                    "callId", "call_" + i, "tool", call.tool(), "arguments", call.arguments());
+                    "callId", "call_" + i, "tool", call.name(), "arguments", call.arguments());
             events.append(JSON.writeValueAsString(Map.of("method", "item/tool/call", "id", i, "params", params)))
                     .append('\n');
         }
@@ -193,14 +180,14 @@ public final class CodexJourney {
             int step = run.step();
             if (step == 6 && !request.search()) {
                 assertTrue(request.independent());
-                assertEquals(2, run.pending().number());
+                assertEquals(repairSource == null ? 2 : 4, run.pending().number());
                 assertNotEquals(run.pending().calls().coordinator(), request.id());
                 assertNotEquals(run.pending().calls().independent(), request.id());
                 assertTrue(request.message().input().lines()
                         .anyMatch(line -> line.matches("executionSha256=[0-9a-f]{64}")));
             }
             var answer = script.answer(request, step);
-            var calls = calls(request, step, answer.files());
+            var calls = calls(request, step, answer.files(), run.pending().number());
             turns.add(new Turn(server, request, step, calls));
             return bind(server, request.id(), request.search(), step, answer.text(), calls);
         }, room.network, true);
@@ -210,14 +197,19 @@ public final class CodexJourney {
         return channel;
     }
 
-    public void verifyTurns(String id) throws IOException {
+    public void verifyTurns(String id, ProofSources files) throws IOException {
+        boolean repair = repairSource != null;
+        var scratch = new ProofScratch(room.profile, id, Stage.revisionOf(room.notebook, id), owner.toString(), "CODEX");
+        assertEquals(new ProofScratch.Draft(files.challenge(), files.solution()), scratch.load().orElseThrow());
         var receipts = BudgetLog.load(room.profile).receipts();
-        assertEquals(List.of(1, 2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7), turns.stream().map(Turn::step).toList());
-        assertEquals(List.of(false, true), turns.stream().filter(turn -> turn.step() == 4)
+        assertEquals(ResponsesJourney.expectedTurns(repair), turns.stream().map(Turn::step).toList());
+        assertEquals(repair ? List.of(false, false, true) : List.of(false, true), turns.stream().filter(turn -> turn.step() == 4)
                 .map(turn -> turn.request().independent()).toList());
         var audit = turns.stream().filter(turn -> turn.step() == 6).map(Turn::request).toList();
-        assertEquals(List.of(false, true, false, true), audit.stream().map(Request::independent).toList());
-        assertEquals(List.of(true, true, true, false), audit.stream().map(Request::search).toList());
+        assertEquals(repair ? List.of(false, true, false, false, true, false, true) : List.of(false, true, false, true),
+                audit.stream().map(Request::independent).toList());
+        assertEquals(repair ? List.of(true, true, true, true, true, true, false) : List.of(true, true, true, false),
+                audit.stream().map(Request::search).toList());
         assertEquals(turns.size(), turns.stream().map(turn -> turn.request().id()).distinct().count());
         assertEquals(turns.size(), receipts.size());
         for (var turn : turns) {

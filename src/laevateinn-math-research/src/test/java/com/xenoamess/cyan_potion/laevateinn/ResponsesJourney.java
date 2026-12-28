@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.*;
 public final class ResponsesJourney implements AutoCloseable {
     private static final JsonMapper JSON = new JsonMapper();
     private static final String MODEL = "gpt-6-astra";
-    private record Call(String name, Map<String, ?> arguments, Consumer<String> check) {}
+    record Call(String name, Map<String, ?> arguments, Consumer<String> check) {}
     private record Post(UUID request, int step, boolean independent) {}
 
     private final HttpServer server;
@@ -41,6 +41,7 @@ public final class ResponsesJourney implements AutoCloseable {
     private final String id;
     private final UUID owner;
     private final String source;
+    private final String repairSource;
     private final ProofSources files;
     private final List<Post> posts = new ArrayList<>();
     private final List<Integer> turns = new ArrayList<>();
@@ -54,9 +55,11 @@ public final class ResponsesJourney implements AutoCloseable {
         new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
     }
 
-    public ResponsesJourney(Path home, Path profile, String id, String source, ProofSources files) throws Exception {
+    public ResponsesJourney(Path home, Path profile, String id, String source, ProofSources files, String repairSource)
+            throws Exception {
         this.id = id;
         this.source = source;
+        this.repairSource = repairSource;
         this.files = files;
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/responses", this::respond);
@@ -87,24 +90,49 @@ public final class ResponsesJourney implements AutoCloseable {
         return channel;
     }
 
-    private void read(String input) {
+    /** Both synthetic providers issue the same real workspace operations and inspect each tool's exact result. */
+    static List<Call> workspace(String input, ProofSources files, boolean repair, int attempt) {
+        var calls = new ArrayList<Call>();
         int length = Math.min(input.codePointCount(0, input.length()), 64);
         int end = input.offsetByCodePoints(0, length);
         String prefix = input.substring(0, end) + (end == input.length() ? "" : "\n[next offset=" + length + "]");
         calls.add(new Call("read_file", Map.of("path", "request.txt", "offset", 0, "length", length),
                 result -> assertEquals(prefix, result)));
-    }
-
-    private void prepareProof() {
+        if (files == null) return calls;
+        assertTrue(attempt == 1 || repair && attempt == 2);
         String version = System.getProperty("laevateinn.test.nativeVersion", "4.37.1");
         calls.add(new Call("run_shell", Map.of("command", "lean --version"),
                 result -> assertTrue(result.startsWith("exit=0\nLean (version " + version + ","), result)));
-        calls.add(new Call("write_file", Map.of("path", "lean/Challenge.lean", "content", files.challenge()),
-                result -> assertEquals("saved", result)));
-        calls.add(new Call("write_file", Map.of("path", "lean/Solution.lean", "content", files.solution()),
-                result -> assertEquals("saved", result)));
-        calls.add(new Call("run_shell", Map.of("command", "lean lean/Solution.lean"),
-                result -> assertEquals("exit=0", result.strip())));
+        String path = "lean/Solution.lean";
+        String tactic = "rw [Nat.add_mul, Nat.one_mul]";
+        String broken = files.solution().replace(tactic, "rfl");
+        boolean failFirst = repair && attempt == 1;
+        if (attempt == 1) {
+            calls.add(new Call("write_file", Map.of("path", "lean/Challenge.lean", "content", files.challenge()),
+                    result -> assertEquals("saved", result)));
+            calls.add(new Call("write_file", Map.of("path", path, "content", failFirst ? broken : files.solution()),
+                    result -> assertEquals("saved", result)));
+        } else {
+            calls.add(readBack("lean/Challenge.lean", files.challenge()));
+            calls.add(readBack(path, broken));
+            String header = files.solution().lines().findFirst().orElseThrow();
+            String patch = "*** Begin Patch\n*** Update File: " + path + "\n@@\n " + header
+                    + "\n-  rfl\n+  " + tactic + "\n*** End Patch";
+            calls.add(new Call("apply_patch", Map.of("patch", patch), result -> assertEquals("patched", result)));
+            calls.add(readBack(path, files.solution()));
+        }
+        calls.add(new Call("run_shell", Map.of("command", "lean " + path), result -> {
+            if (failFirst) {
+                assertTrue(result.startsWith("exit=1\n"), result);
+                assertTrue(result.contains("Solution.lean:2:") && result.contains("rfl"), result);
+            } else assertEquals("exit=0", result.strip());
+        }));
+        return calls;
+    }
+
+    private static Call readBack(String path, String content) {
+        return new Call("read_file", Map.of("path", path, "offset", 0, "length", 1024),
+                result -> assertEquals(content, result));
     }
 
     private synchronized ObjectNode next(UUID request, JsonNode body) throws Exception {
@@ -130,16 +158,14 @@ public final class ResponsesJourney implements AutoCloseable {
             turns.add(step);
             var message = new Message(body.path("instructions").textValue(), input.at("/0/content").textValue());
             if (referenceOpinion || step == 4 && independent) {
-                assertEquals(referenceOpinion ? 2 : 1, run.pending().number());
+                assertEquals((referenceOpinion ? 2 : 1) * (repairSource == null ? 1 : 2), run.pending().number());
                 assertTrue(body.path("tools").isEmpty());
                 assertTrue(message.input().lines().anyMatch(line -> line.matches("executionSha256=[0-9a-f]{64}")));
             }
             if (!independent) {
-                read(message.input());
-                if (step == 4 && run.used() == 0) {
-                    assertTrue(message.instructions().contains("research_tools.write_file"));
-                    prepareProof();
-                }
+                if (step == 4) assertTrue(message.instructions().contains("research_tools.write_file"));
+                calls.addAll(workspace(message.input(), step == 4 ? files : null, repairSource != null,
+                        run.pending().number()));
             }
             answer = script.send(request, message, search, independent, step);
         } else {
@@ -169,7 +195,7 @@ public final class ResponsesJourney implements AutoCloseable {
             if (search) {
                 String url = switch (step) {
                     case 2, 3 -> "https://synthetic.invalid/evidence";
-                    case 6 -> source + "/history";
+                    case 6 -> (repairSource == null ? source : repairSource) + "/history";
                     default -> source;
                 };
                 output.addObject().put("type", "web_search_call").put("status", "completed")
@@ -206,13 +232,17 @@ public final class ResponsesJourney implements AutoCloseable {
         if (failure != null) throw failure;
         var scratch = new ProofScratch(room.profile, id, Stage.revisionOf(room.notebook, id), owner.toString(), "DIRECT");
         assertEquals(new ProofScratch.Draft(files.challenge(), files.solution()), scratch.load().orElseThrow());
-        assertEquals(List.of(1, 2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7), turns);
-        assertEquals(List.of(false, false, false, false, false, false, true), posts.stream()
+        boolean repair = repairSource != null;
+        assertEquals(expectedTurns(repair), turns);
+        assertEquals(repair ? List.of(false, false, false, false, false, false,
+                        false, false, false, false, false, false, false, false, true)
+                        : List.of(false, false, false, false, false, false, true), posts.stream()
                 .filter(post -> post.step() == 4).map(Post::independent).toList());
-        assertEquals(List.of(false, false, true, false, false, true), posts.stream()
+        assertEquals(repair ? List.of(false, false, true, false, false, false, false, true, false, false, true)
+                        : List.of(false, false, true, false, false, true), posts.stream()
                 .filter(post -> post.step() == 6).map(Post::independent).toList());
-        // Fifteen role calls, ten coordinator reads and four additional proof tools.
-        assertEquals(29, posts.size());
+        // Repairs add four role calls, three coordinator reads and six proof operations.
+        assertEquals(repair ? 42 : 29, posts.size());
         assertEquals(posts.size(), posts.stream().map(Post::request).distinct().count());
         var records = BudgetLog.load(room.profile).receipts();
         assertEquals(posts.size(), records.size());
@@ -223,6 +253,11 @@ public final class ResponsesJourney implements AutoCloseable {
             assertEquals(new ResearchBudget.Usage(ResearchBudget.Outcome.COMPLETED, i + 1, 2), receipt.usage());
             assertEquals("resp_" + (i + 1), BudgetLog.response(room.profile, post.request()).orElseThrow().responseId());
         }
+    }
+
+    static List<Integer> expectedTurns(boolean repair) {
+        return repair ? List.of(1, 2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7)
+                : List.of(1, 2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7);
     }
 
     @Override public void close() {

@@ -212,6 +212,14 @@ final class AuditJourneyTest {
         @Override public boolean valid() { return !closed; }
         @Override public void close() { closed = true; }
 
+        void verifyCalls() {
+            assertEquals(repairBlindQuote
+                    ? List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main", "6.1.main",
+                            "6.2.independent", "6.2.main", "6.3.main", "6.4.independent", "6.4.main", "7.1.main")
+                    : List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
+                            "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), calls);
+        }
+
         @Override public String send(UUID request, Message message, boolean search, boolean independent, int scheduledStep) throws IOException {
             var run = book.run(id).orElseThrow();
             assertEquals(Status.PENDING, run.status());

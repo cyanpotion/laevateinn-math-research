@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit;
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ManuscriptJourneyTest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** One synthetic Codex single draw and fifteen stdio turns. Git, TeX, the scorers and both proof tools run locally. */
+/** One synthetic Codex draw, then stdio research turns. Git, TeX, the scorers and both proof tools run locally. */
 @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
 @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
@@ -47,6 +47,7 @@ final class CodexFullJourneyTest {
     private Path profile;
     private Notebook book;
     private String id;
+    private boolean repairErrors;
     private ManuscriptJourneyTest.Script author;
     private AuditJourneyTest.Script audit;
     private FullJourneyTest.ProofRound proofRound;
@@ -89,25 +90,41 @@ final class CodexFullJourneyTest {
         if (step < 4) return new Reply(author.send(request.id(), request.message(), request.search(), request.independent(), step));
         if (step > 4) return new Reply(audit.send(request.id(), request.message(), request.search(), request.independent(), step));
         assertFalse(request.search());
-        var text = proofRound.send(request.id(), request.message(), request.independent(), true);
+        var text = proofRound.send(request.id(), request.message(), request.independent(), true, repairErrors);
         return new Reply(text, request.independent() ? null : FILES);
     }
 
     private ResearchRun run(ResearchPilot pilot, CodexJourney server) throws Exception {
         var ready = book.run(id).orElseThrow();
         var channel = server.channel(id, 35, ready.step(), this::answer);
-        var result = pilot.start(ready, 35, Stage.revisionOf(book, id), channel)
-                .toCompletableFuture().get(240, TimeUnit.SECONDS);
+        var offline = repairErrors ? new FullJourneyTest.OfflineSources(channel) : null;
+        var result = pilot.start(ready, 35, Stage.revisionOf(book, id), offline == null ? channel : offline)
+                .toCompletableFuture().get(repairErrors ? 420 : 240, TimeUnit.SECONDS);
         assertFalse(channel.valid());
         assertEquals(result, book.run(id).orElseThrow());
+        if (offline != null) offline.verify();
         return result;
     }
 
     @Test void defaultCodexFromSingleDrawThroughNativeProofAndReopenedShelf() throws Exception {
+        journey();
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
+    void codexRepairsWorkspaceProofAndUnsupportedBlindQuoteThroughReopenedShelf() throws Exception {
+        repairErrors = true;
+        journey();
+    }
+
+    private void journey() throws Exception {
         assertTrue(TexCompiler.available());
         var tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
         assertTrue(tools.isAbsolute() && Files.isDirectory(tools.resolve("bin")));
         var plan = article();
+        if (repairErrors) {
+            plan.optimization().put("body", plan.revised().replace(AuditJourneyTest.ORIGIN, AuditJourneyTest.PREPRINT));
+        }
         AuditJourneyTest.copyRules(home, 0);
         profile = home.resolve("profile");
         book = new Notebook(home, profile);
@@ -117,8 +134,8 @@ final class CodexFullJourneyTest {
         String previous = System.setProperty(NATIVE_ROOT, tools.toString());
         try (var room = CodexJourney.open(home, profile);
              var pilot = new ResearchPilot(book, home, profile, 1, stages,
-                     FullJourneyTest.citationFixture(book, home, profile))) {
-            var server = new CodexJourney(room, AuditJourneyTest.ORIGIN);
+                     repairErrors ? ignored -> {} : FullJourneyTest.citationFixture(book, home, profile))) {
+            var server = new CodexJourney(room, AuditJourneyTest.ORIGIN, repairErrors ? AuditJourneyTest.PREPRINT : null);
             id = server.drawAndStart(plan.title(), plan.question());
             var draw = book.topics().latestReveal().orElseThrow();
             assertEquals(List.of(draw), book.topics().batches());
@@ -133,15 +150,14 @@ final class CodexFullJourneyTest {
             assertEquals(card, book.origin(id).orElseThrow());
             assertEquals(Notebook.Harness.CODEX, book.harness(id).orElseThrow());
             author = new ManuscriptJourneyTest.Script(book, id, home, plan);
-            audit = new AuditJourneyTest.Script(book, id, 2, home, profile);
+            audit = new AuditJourneyTest.Script(book, id, 2, home, profile, repairErrors);
             proofRound = new FullJourneyTest.ProofRound(book, id, home, profile, TOTAL, List.of(BASE, ZERO), FILES);
             var finished = run(pilot, server);
             assertEquals(ResearchRun.Status.SHELVED, finished.status(), () -> finished.step() + " " + finished.gaps());
-            assertEquals(10, finished.total());
+            assertEquals(repairErrors ? 13 : 10, finished.total());
             opinions.verify(finished, audit);
-            assertEquals(List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
-                    "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), audit.calls);
-            server.verifyTurns(id);
+            audit.verifyCalls();
+            server.verifyTurns(id, FILES);
             verifyReopened(plan, finished);
         } finally {
             if (previous == null) System.clearProperty(NATIVE_ROOT);
@@ -170,6 +186,7 @@ final class CodexFullJourneyTest {
         assertTrue(Files.readString(root.resolve(JournalSearchReport.FILE)).contains("另有 0 栏需补核"));
         var context = new Stage.Context(reopened, home, profile, finished, 2, 35, Stage.revisionOf(reopened, id));
         proofRound.verifyReopened(context);
+        if (repairErrors) FullJourneyTest.verifyRepairedAudit(context);
         assertTrue(ReviewStage.current(context));
         ReferenceStage.verifyPublication(reopened, id, passed.get(5));
         assertTrue(LessonsStage.matchesAudit(context));
