@@ -129,6 +129,8 @@ final class StudioChannelAuthorizationTest {
                         assertFalse(page.contains("L10001"));
                         assertTrue(request.message().instructions().contains("request.txt"));
                         assertTrue(request.message().instructions().contains("offset"));
+                        assertTrue(request.message().instructions().contains("旧轮次记录按需查阅"));
+                        assertFalse(request.message().instructions().contains("未读完时填 INCOMPLETE"));
                         assertEquals(step == 6, request.search());
                         assertTrue(request.tools().proofInventory());
                         var complete = new StringBuilder();

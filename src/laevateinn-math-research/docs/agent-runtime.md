@@ -127,7 +127,9 @@
 | `search_files` | 按字面量查找文本 | 路径、行号和匹配片段 |
 | `run_shell` | 在隔离环境中运行命令，Windows 使用 `cmd.exe`，Linux 使用 `/bin/sh` | 退出码、命令输出以及超时或截断标记。无法运行时返回提示 |
 
-[PaperWorkspace](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java)为本轮准备独立目录。工具输出会经过外发检查，被拦下时只回传提示。请勿把凭据、个人信息或无权外发的材料放入委托。命令产生的文件不会整目录合并到论文库。游戏另行检查候选材料，命令成功也不能代替正式的编译、证明重放或引用核验。
+[PaperWorkspace](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java)为本轮准备独立目录。第 4 步、第 6 步续做时，`request.txt` 保留当前材料和所有获准的同一步记录。游戏从本地记录边界计算最近一轮的起点，以 Unicode 码点给出 `offset`。模型可直接跳到最近的答复和核验意见，再查阅相关旧记录，无须为了翻完旧页而消耗一轮。核定全文仍需核对当前稿件及本步要求的全部证据。
+
+工具输出会经过外发检查，被拦下时只回传提示。请勿把凭据、个人信息或无权外发的材料放入委托。命令产生的文件不会整目录合并到论文库。游戏另行检查候选材料，命令成功也不能代替正式的编译、证明重放或引用核验。
 
 - **原版 Codex** 通过[动态工具](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexResearchTools.java)在 `thread/start` 注册 `research_tools`，游戏处理 `item/tool/call` 并回传结果。App Server 自带的 Shell 和统一执行仍关闭。原版工具的对照见[工具差异](codex-tool-parity.md)。
 - **Responses 直连** 通过[函数调用](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java)使用同一组工具。游戏把工具结果作为 `function_call_output` 放在后续请求中发送给模型。

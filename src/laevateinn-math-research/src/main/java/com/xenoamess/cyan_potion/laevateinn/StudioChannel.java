@@ -201,9 +201,13 @@ final class StudioChannel implements ResearchPilot.Channel {
     }
 
     @Override public String previousAttempts(int step) throws IOException {
-        if (step != 4 && step != 6) return "";
+        return priorContext(step).text();
+    }
+
+    @Override public StageHistory.Transcript priorContext(int step) throws IOException {
+        if (step != 4 && step != 6) return new StageHistory.Transcript("", 0);
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
-        return StageHistory.read(profile, id, step, owner.id().toString(), mode.name());
+        return StageHistory.indexed(profile, id, step, owner.id().toString(), mode.name());
     }
 
     @Override public void remember(int step, UUID request, String revision, String text, String evidence)
@@ -297,7 +301,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                     previous = store.load().orElse(null);
                     if (previous != null) {
                         work.restore(previous);
-                        help += "已恢复上轮未核定草稿，请先读取已有文件再续写。\n";
+                        help += "已恢复上轮未核定草稿。按上轮进度定位并核对相关声明后续写。\n";
                     } else {
                         var approved = priorProof;
                         if (approved != null && revision.equals(approved.revision())) {
@@ -318,10 +322,10 @@ final class StudioChannel implements ResearchPilot.Channel {
                 if (!input.equals(message.input())) {
                     help += """
                             本轮输入仅展示 request.txt 首段。文件共 %d 个 Unicode 码点，offset 从 0 起。
-                            按每段末尾的 [next offset=N] 提示用 research_tools.read_file 继续读取，
-                            path 填 request.txt，offset 填 N，length 可填 null。拼接时去掉分页提示，保留跨页的行和字段。
-                            先核对玩家补充指令和待处理项，再读至文件末尾，包括稿件末行和随附资料。未读完时填 INCOMPLETE，
-                            在 gaps 说明已核对的位置和剩余范围，不得据局部材料判定全文完成。
+                            先核对玩家补充指令和待处理项。可用 research_tools.search_files 定位，再用 research_tools.read_file 读取。
+                            path 填 request.txt，offset 填目标位置，length 可填 null。跨页时可用 [next offset=N] 接着读。
+                            旧轮次记录按需查阅，无须从头通读。分页位置本身不构成未完成项。
+                            必须核实当前稿件和本步要求的全部证据，不得据局部材料判定全文完成。
                             """.formatted(message.input().codePointCount(0, message.input().length()));
                 }
                 var instructions = new Message(message.instructions() + "\n" + help, input);

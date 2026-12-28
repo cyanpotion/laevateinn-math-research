@@ -71,14 +71,28 @@ public final class StageHistory {
         }
     }
 
+    /** An exact location in the rendered conversation, derived from the stored record boundaries. */
+    public record Transcript(String text, int latestOffset) {
+        @Override public String toString() { return "Transcript[private]"; }
+    }
+
+    private static final class Rendered {
+        final StringBuilder text = new StringBuilder();
+        int last;
+    }
+
     /** Return all complete rounds in append order, or empty text if this binding has no history. */
     public static String read(Path profile, String id, int step, String account, String harness) throws IOException {
+        return indexed(profile, id, step, account, harness).text();
+    }
+
+    public static Transcript indexed(Path profile, String id, int step, String account, String harness) throws IOException {
         var store = new StageHistory(profile, id, step, account, harness);
         var data = ProfileFiles.readFormalization(store.profile, CATEGORY, store.key + ".bin");
-        if (data.isEmpty()) return "";
-        var history = new StringBuilder();
+        if (data.isEmpty()) return new Transcript("", 0);
+        var history = new Rendered();
         store.verify(data.get(), null, history);
-        return history.toString();
+        return new Transcript(history.text.toString(), history.text.codePointCount(0, history.last));
     }
 
     // Length-prefixed UTF-8 keeps arbitrary multiline responses independent of our display labels.
@@ -98,7 +112,7 @@ public final class StageHistory {
     }
 
     // Check the whole record even on a replay of the first round. Never repair by dropping a tail.
-    private boolean verify(byte[] data, Round replay, StringBuilder history) throws IOException {
+    private boolean verify(byte[] data, Round replay, Rendered history) throws IOException {
         if (data.length <= HEADER || !Arrays.equals(data, 0, HEADER, header(data), 0, HEADER)) {
             throw new IOException(DAMAGED);
         }
@@ -113,7 +127,8 @@ public final class StageHistory {
                 found = true;
             }
             if (history != null) {
-                history.append("第 ").append(step).append(" 步 · 第 ").append(seen.size()).append(" 轮\n")
+                history.last = history.text.length();
+                history.text.append("第 ").append(step).append(" 步 · 第 ").append(seen.size()).append(" 轮\n")
                         .append("稿件版本　").append(round.revision).append('\n')
                         .append("本轮答复\n").append(round.answer).append('\n')
                         .append("诊断与复核意见\n").append(round.diagnostics).append("\n\n");

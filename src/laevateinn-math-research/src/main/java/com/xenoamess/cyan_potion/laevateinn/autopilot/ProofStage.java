@@ -111,7 +111,7 @@ public final class ProofStage implements Stage {
                 报 COMPLETE 时必须一次提交本版全文的非空 claims，按两份源码中的声明顺序逐项对应。
                 源码保存在 lean/Challenge.lean 和 lean/Solution.lean，
                 不要将源码或策略放进答复 JSON。先用 research_tools.read_file(path, offset, length) 读取已有草稿，
-                对照 request.txt 中的本版原文和试编结果核实进度。遇到 [next offset=N] 时从 N 继续读。
+                对照 request.txt 中的本版原文和试编结果核实进度。需跨页时可用 [next offset=N] 继续读。
                 缺文件时用 research_tools.write_file(path, content) 创建。此操作会整体覆盖，不要反复重写长稿。
                 续写用 research_tools.apply_patch(patch)，每次修改一个文件。补丁起始各行依次写
                 *** Begin Patch
