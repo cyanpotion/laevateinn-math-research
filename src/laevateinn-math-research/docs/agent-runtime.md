@@ -144,6 +144,10 @@
 - **使用 Codex 讨论时**，「插话」仅补充当前轮，送达不保证采纳。发送稿件或插话前会重新核对原登录和其他窗口记录的用量暂停状态。点「取消」会尝试中断当前轮并关闭本机进程。若插话还在等待确认，游戏直接关闭该进程，无法确认服务端是否已中断。取消或断线留下的片段只能预览。若重新打开讨论时提示上轮送达不明，按[桌面说明](desktop.md)填写 `已核对` 只会解除该讨论的阻塞，不影响自动研究的请求记录。
 - **采纳手动讨论的草稿。** 只有从最新可编辑笔记发起并收到完整回信，才能点「核对英文草稿」。玩家编辑确认时[复查稿件和研究记录](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProposal.java)，通过后另存新版本，阶段不变。
 
+**每轮的模型和工具。** 对带有本轮指令的临时会话，游戏在隔离的 `CODEX_HOME` 创建只含所选模型的[临时目录文件](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexModelCatalog.java)，在 `thread/start` 返回或报错后清理。`tool_mode=direct` 控制原版 Codex 怎样描述工具，推理仍由原版 Codex 执行。是否允许托管搜索另按本轮授权决定。
+
+12 月 28 日在 Windows 用原版 0.180.0 连接本机合成服务。未指定上述模型配置时，关闭检索的 Astra 聊天也出现了额外开发工具说明。修复后，[原生请求测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRoundProbeTest.java)核对 `gpt-6-astra` 和 `gpt-6.3-astra` 只收到本轮指令和确认的输入。独立五轮聊天核对了前文、草稿、切段、换号取消与「仅发本条」。原版仍会列出提问工具，客户端拒绝此调用。开启检索的对照轮保留 `web_search`。
+
 **本机核对范围。** [配置测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexSearchConfigTest.java)核对 `web_search` 与功能开关是否符合本次授权。需要检索时只接受 `live`，其余请求须为 `disabled`，均拒绝 `cached`。[检索协议测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebSearchProbeTest.java)给原版进程提供本机合成响应，用于检查公开页面事件能否成为证据。[目录隔离测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexHomeIsolationProbeTest.java)核对合成的个人配置、缓存、请求目录和进程退出。以上均不能证明真实订阅可用或检索覆盖完整。
 
 以下为 2026 年 12 月 27 日 Windows x64 无账号验证记录，其中的握手使用禁用检索的配置。

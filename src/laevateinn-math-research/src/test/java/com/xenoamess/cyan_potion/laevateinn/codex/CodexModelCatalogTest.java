@@ -63,12 +63,9 @@ final class CodexModelCatalogTest {
                 pipe.send("{\"id\":1,\"result\":{}}\n");
                 assertThrows(IOException.class, () -> server.startRoundThread("chosen", "Approved."));
                 var config = pipe.sent(0).at("/params/config");
-                var path = config.path("model_catalog_json");
-                if (search) {
-                    assertEquals(home.resolve("research-model.json"), Path.of(path.textValue()));
-                } else {
-                    assertTrue(path.isMissingNode());
-                }
+                var path = config.required("model_catalog_json");
+                assertEquals(home.resolve("research-model.json"), Path.of(path.textValue()));
+                assertEquals(search, pipe.sent(0).at("/params/experimentalRawEvents").asBoolean());
                 assertFalse(config.required("include_permissions_instructions").asBoolean(true));
             }
             assertFalse(Files.exists(home.resolve("research-model.json")));

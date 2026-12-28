@@ -11,7 +11,7 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
 import static java.nio.file.StandardOpenOption.WRITE;
 
-/** One thread's native model metadata. Codex 0.180.0 omits hosted web_search in Responses Lite. */
+/** Per-round native metadata keeps tool selection explicit and permits approved hosted searches. */
 record CodexModelCatalog(Path path, Object key) implements AutoCloseable {
     static CodexModelCatalog create(Path home, String model) throws IOException {
         if (model == null || model.isBlank() || !RecoveryFiles.attributes(home).isDirectory()) {

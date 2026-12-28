@@ -162,8 +162,9 @@ public final class CodexAppServer implements AutoCloseable {
         }
         try {
             JsonNode result;
-            // Codex loads this catalog during thread/start. Keep it out of the working directory.
-            try (var catalog = webSearch && home != null ? CodexModelCatalog.create(home, model) : null) {
+            // Astra may inject development tools even with search disabled. Pin the tool mode for every
+            // approved round. Native thread/start reads the catalog outside the working directory.
+            try (var catalog = instructions != null && home != null ? CodexModelCatalog.create(home, model) : null) {
                 if (instructions != null) {
                     // Avoid a second developer message. The native sandbox remains enforced and checked.
                     var config = new HashMap<String, Object>();

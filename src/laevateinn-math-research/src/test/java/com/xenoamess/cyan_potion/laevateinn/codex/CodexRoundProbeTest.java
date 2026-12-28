@@ -167,11 +167,19 @@ public class CodexRoundProbeTest {
     }
 
     @Test void astraReceivesHostedSearchWithoutCodeModeOrAdditionalInstructions(@TempDir Path root) throws Exception {
-        String model = "gpt-6.3-astra";
-        String instructions = "Check a public reference.";
-        String input = "Compare HTTP specifications.";
+        checkAstraRound(root, "gpt-6.3-astra", true);
+    }
+
+    @Test void astraChatOnlyReceivesTheApprovedMessagesWithoutHostedSearch(@TempDir Path root) throws Exception {
+        checkAstraRound(Files.createDirectory(root.resolve("first-probe")), "gpt-6-astra", false);
+        checkAstraRound(Files.createDirectory(root.resolve("second-probe")), "gpt-6.3-astra", false);
+    }
+
+    private static void checkAstraRound(Path root, String model, boolean webSearch) throws Exception {
+        String instructions = webSearch ? "Check a public reference." : "Answer the question.";
+        String input = webSearch ? "Compare HTTP specifications." : "How many squares in three rows of four?";
         var requests = new ConcurrentLinkedQueue<JsonNode>();
-        runLocal(root, true, exchange -> {
+        runLocal(root, webSearch, exchange -> {
             try (exchange) {
                 requests.add(JSON.readTree(exchange.getRequestBody()));
                 stream(exchange, STREAM);
@@ -191,7 +199,7 @@ public class CodexRoundProbeTest {
         assertEquals(1, requests.size());
         var request = requests.remove();
         assertEquals("auto", request.path("tool_choice").textValue());
-        checkSelectedRequest(root, request, model, "xhigh", true, instructions, input);
+        checkSelectedRequest(root, request, model, "xhigh", webSearch, instructions, input);
     }
 
     @Test void journalSelectionSendsEntireBundledPoolInOriginalOrder(@TempDir Path root) throws Exception {
