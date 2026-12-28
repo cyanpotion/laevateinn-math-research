@@ -605,6 +605,40 @@ class ReviewStageTest {
         assertFalse(stage.context(c).contains(ISSUE));
     }
 
+    @Test void returningTheFrozenDraftVerbatimRetriesWithoutCountingAReviewOrReopeningProofs() throws Exception {
+        var book = new Notebook(root, root);
+        var id = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable").id();
+        book.saveDraft(id, TITLE, BODY);
+        var c = reserve(book, ResearchRun.start(id, 5));
+        assertFalse(c.run().skipped().contains(4));
+        var main = coordination(SENTENCE).put("clear", false);
+        main.putObject("replacement").put("title", TITLE).put("body", BODY);
+        ReviewSubmission.validate(main, false);
+        var rejected = submit(c, review(c, SECOND), main);
+        assertFalse(rejected.requiresPlayer());
+        assertTrue(rejected.receipts().isEmpty());
+        assertFalse(Files.exists(root.resolve("reviews")));
+        assertEquals(1, rejected.gaps().size());
+        String reason = rejected.gaps().getFirst();
+        assertTrue(reason.contains("data.replacement") && reason.contains("null") && reason.contains("data.impact"));
+        assertTrue(ReviewStage.revisionNotice(reason));
+        assertFalse(reason.contains(TITLE) || reason.contains(SENTENCE));
+
+        var retry = next(c, rejected);
+        assertEquals(5, retry.run().step());
+        assertEquals(c.revision(), retry.revision());
+        assertTrue(stage.context(retry).contains(reason));
+        var corrected = coordination(SENTENCE).put("impact", "核对了首段及末段，无需改动正文。");
+        var first = submit(retry, review(retry, SENTENCE), corrected);
+        assertEquals(Set.of(Check.REVIEW, Check.NO_IMPROVEMENTS), checks(first));
+        var second = next(retry, first);
+        corrected.put("impact", "补充核对两端点的定义，结论适用范围不变。");
+        var pair = submit(second, review(second, SECOND), corrected);
+        assertTrue(checks(pair).contains(Check.EQUAL_REVIEWS));
+        assertEquals(c.revision(), pair.revision());
+        assertEquals(5, finish(second, pair).step()); // The unchanged draft still lacks a verified build.
+    }
+
     @Test void whitespaceOnlyEditsCannotTurnATitleChangeIntoARevision() throws Exception {
         var c = start();
         var main = coordination(SENTENCE).put("clear", false);

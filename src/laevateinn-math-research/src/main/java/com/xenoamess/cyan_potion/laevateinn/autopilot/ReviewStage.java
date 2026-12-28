@@ -68,6 +68,8 @@ public final class ReviewStage implements Stage {
     private static final String RESOLUTION_INVALID = "请核对 data.resolutions。新增内容用 excerpt 摘录本版新原文。"
             + "删除或改写时用 before 和 excerpt 定位同一处对照，旧文须已消失。尚未核实的意见保留待修。";
     private static final String SOURCE_INVALID = "修订稿未通过排版格式检查，本轮审稿表未保存。请核对题名、篇幅、公式分组及未支持的命令。";
+    private static final String UNCHANGED_DRAFT = "data.replacement 的题名和正文均与冻结稿相同，本轮审稿表未保存。"
+            + "无需改稿时请将 data.replacement 填为 null，复核说明写入 data.impact。仍有待修项时请保留缺口并将 data.clear 填为 false。";
     private static final String REVISION_FAILED = "审稿表已保存，修订稿未能编译或归档，原稿未变。本轮已暂停，不会自动重发。";
     private static final String PREFLIGHT_REJECTION = "仅可编译本程序生成且通过预检的独立英文稿，请移除外部路径和自定义命令。";
     private static final String PREFLIGHT_FAILED = "修订稿未通过本机排版预检，请核对公式定界符、命令和外部路径。";
@@ -121,7 +123,7 @@ public final class ReviewStage implements Stage {
 
     private static boolean correctionNotice(String gap) {
         return EXCERPT_INVALID.equals(gap) || RESOLUTION_INVALID.equals(gap) || SOURCE_INVALID.equals(gap)
-                || referenceCorrectionNotice(gap);
+                || UNCHANGED_DRAFT.equals(gap) || referenceCorrectionNotice(gap);
     }
 
     /** Only coordinator proposal defects, never archive, identity or local environment errors. */
@@ -742,7 +744,11 @@ public final class ReviewStage implements Stage {
     private static Notebook.Draft revised(JsonNode edit, Notebook.Draft prior) throws IOException {
         String title = text(edit.path("title"));
         String body = body(edit.path("body"));
-        require(edit.size() == 2 && !withoutWhitespace(body).equals(withoutWhitespace(prior.body()))
+        require(edit.size() == 2);
+        if (prior.title().equals(edit.get("title").textValue()) && prior.body().equals(edit.get("body").textValue())) {
+            throw new Correction(UNCHANGED_DRAFT);
+        }
+        require(!withoutWhitespace(body).equals(withoutWhitespace(prior.body()))
                 && title.matches(".*[a-zA-Z]{2}.*")
                 && body.codePoints().anyMatch(Character::isLetter)
                 && (title + body).codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)
