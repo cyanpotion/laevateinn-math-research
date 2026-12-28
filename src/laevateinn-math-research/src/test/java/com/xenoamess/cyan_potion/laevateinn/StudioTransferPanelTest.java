@@ -15,6 +15,23 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioTransferPanelTest {
+    @Test void researchHandoffKeepsToolDisclosureAndProgressVisibleOnBothChannels() throws IOException {
+        var c = new StudioCanvas();
+        c.g = c.frame.createGraphics();
+        try {
+            for (var mode : StudioExecution.Mode.values()) {
+                String summary = StudioHandoff.researchSummary(mode, 6);
+                var rows = StudioTransferPanel.wrap(c.metrics(18), summary);
+                assertEquals(2, rows.size(), summary);
+                assertTrue(rows.getFirst().contains(StudioDesk.paperChannel(mode)));
+                assertTrue(rows.getFirst().contains("工具结果会通过新账号发送给模型"));
+                assertTrue(rows.getLast().contains("从第 6 步继续") && rows.getLast().contains("盲核独立重做"));
+            }
+        } finally {
+            c.g.dispose();
+        }
+    }
+
     @Test void nativeControlsReplaceTheUnderlyingScreenAndFollowEachPage() throws IOException {
         var c = new StudioCanvas();
         c.area("underneath", 0, 0, 1440, 900, false);

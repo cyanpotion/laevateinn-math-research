@@ -237,7 +237,9 @@ final class StudioQueueJourneyTest {
         assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));
         var cancelled = preview();
         assertTrue(cancelled.title().contains("合成队列账号"));
-        for (String field : List.of(FIRST, SECOND, "gpt-6-astra", "xhigh", "Responses 直连")) {
+        for (String field : List.of(FIRST, SECOND, "gpt-6-astra", "xhigh", "Responses 直连",
+                "自动研究协调轮", "隔离副本中读写文件", "执行 Shell 命令", "工具结果会发送给模型",
+                "每次回传工具结果另计一次请求", "盲核不使用本机工具")) {
             assertTrue(cancelled.text().contains(field), field);
         }
         assertTrue(cancelled.text().indexOf(FIRST) < cancelled.text().indexOf(SECOND));

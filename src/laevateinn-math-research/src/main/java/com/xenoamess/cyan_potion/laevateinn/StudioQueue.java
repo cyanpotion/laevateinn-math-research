@@ -288,7 +288,9 @@ final class StudioQueue implements AutoCloseable {
                 研究指令与证据、审稿和引用材料、经验以及每轮重读的所选规范。不会发送本机身份卡。
                 公开检索、写作、独立审稿与盲核可能多次消耗 ChatGPT 方案用量。允许在各自目录保存修订、
                 编译 PDF、准备证明并对经核定的材料进行受限的本机检查。允许记录本机经验并上架。
-                不授予任意 Shell 权限，不投稿或发布预印本。暂停递补只会停止尚未委托的论文。
+                确认后，自动研究协调轮可在各篇的隔离副本中读写文件、执行 Shell 命令。
+                工具结果会发送给模型。使用直连时，每次回传工具结果另计一次请求。
+                盲核不使用本机工具。不投稿或发布预印本。暂停递补只会停止尚未委托的论文。
                 已委托的论文可单独插话或暂停。退出后待开题项须重新授权。请逐篇核对题目，原样确认。"""
                 .formatted(list.size(), schedule.parallel(), schedule.attempts(), skipped, budgets.apply(null), lean)
                 + preview;

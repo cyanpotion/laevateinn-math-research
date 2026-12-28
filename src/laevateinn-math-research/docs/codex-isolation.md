@@ -2,7 +2,9 @@
 
 [执行方案](agent-runtime.md) · [权限](research-desk.md) · [订阅](client.md)
 
-**手动讨论和自动研究都不向 Codex 开放 Shell。** 2026 年 12 月 27 日在 Windows x64、系统构建 22631 上，用[官方 0.180.0 正式版](https://github.com/openai/codex/releases/tag/rust-v0.180.0)、独立空目录和占位令牌复核。配置回读为 `read-only`、`never`、`windows=null`，另发 `windowsSandbox/readiness` 得到 `notConfigured`。该结果只描述此次隔离实例。未安装或调整系统沙箱，未登录、推理或执行工具命令。
+**App Server 的原生 Shell 与游戏的动态研究工具分开配置。** 手动讨论没有本机工具。自动研究只有经授权的协调轮可以通过游戏在[隔离副本](agent-runtime.md#协调轮怎样使用本机工具)中执行命令和读写文件。下文的历史探测只针对 App Server 的原生配置。
+
+2026 年 12 月 27 日在 Windows x64、系统构建 22631 上，用[官方 0.180.0 正式版](https://github.com/openai/codex/releases/tag/rust-v0.180.0)、独立空目录和占位令牌复核。配置回读为 `read-only`、`never`、`windows=null`，另发 `windowsSandbox/readiness` 得到 `notConfigured`。该结果只描述此次隔离实例。未安装或调整系统沙箱，未登录、推理或执行工具命令。
 
 ## 桌面端实际检查的内容
 
@@ -16,7 +18,7 @@
 
 ## 真实请求的边界
 
-[自动研究](automatic-research.md)调用 Codex 时，与「论文讨论」的 Codex 通道共用上述主程序校验和只读约束。公开检索按本轮任务单独配置。实际推理使用玩家授权给游戏的注册账号。每次请求有自己的状态目录，目录下分别使用 `codex-home`、`profile`、`work` 和 `tmp`。以下路径相对于玩家档案，可能留下稿件、研究资料和敏感对话，请勿随报告分享。
+[自动研究](automatic-research.md)调用 Codex 时，与「论文讨论」共用主程序校验和原生只读配置。只有获准的协调请求会附加动态研究工具。公开检索按本轮任务单独配置。实际推理使用玩家授权给游戏的注册账号。每次请求有自己的状态目录，目录下分别使用 `codex-home`、`profile`、`work` 和 `tmp`。以下路径相对于玩家档案，可能留下稿件、研究资料和敏感对话，请勿随报告分享。
 
 | 用途 | 状态目录 | 令牌与请求 |
 | --- | --- | --- |
@@ -30,14 +32,23 @@
 
 - [StudioProviders](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProviders.java)按开题时固定的通道只装配一种研究服务。默认使用原版 Codex 0.180.0，每次启动前再校验程序。程序缺失、校验失败或检索凭据不足时不会改走直连。主动选择 Responses 直连开题的论文不启动 App Server。
 - [StudioChannel](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)按[步骤和角色](workflow.md#自动研究的执行顺序)为每次请求设置检索权限。需要检索时，Codex 还须在本轮回答前取得打开公开网页或页内查找的[工具回执](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebEvidence.java)。回复中的网址不能代替回执。
-- **只读约束作用于 Codex 会话。** [研究调度器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)另行核对结构化答复，交由游戏的本机服务保存、编译、评分和检查。稿件及规则作为请求内容传入，真实论文仓库不会成为 Codex 的工作目录。游戏在本地提交稿件不需要向 Codex 提供 Git、TeX 或 Python 命令行。第 4 步的[本机证明检查](local-proof-checks.md)由游戏单独执行。选择原生核对不会向 Codex 开放命令执行权限。
+- **原生只读配置与游戏工具分开核对。** 游戏在 `thread/start` 提供 `dynamicTools`，仅处理与本轮授权匹配的 `research_tools` 调用。工具输出经检查后发给模型。真实论文库不作为 App Server 的工作目录。游戏另行保存稿件、编译并核验。第 4 步在副本里试编 Lean 不等于完成[正式证明检查](local-proof-checks.md)。
 - 即使本轮关闭检索，访问推理服务仍需要网络。「检查 Codex」不会登录玩家日常使用的 CLI，也不会读取订阅余量。[原生用量读取接口](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRateLimits.java)要求另行授权的原生登录和可核对的账号身份，不能把游戏传入的 `ACCESS_TOKEN` 当作该登录。用量读数本身不能授权切号、续发或恢复委托。
 
 ## 原版能限制什么
 
-- [该版本的沙箱策略](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L1296-L1332)中，`read-only` 默认禁网且不给写权限，仍允许读取系统权限可见的文件。空工作目录无法限定可读范围。[审批策略](https://learn.chatgpt.com/docs/agent-approvals-security)中的 `never` 关闭审批提问，沙箱允许的命令仍可运行。当前适配器另行禁用 Shell、统一执行、代码工具、插件和 MCP。只有本轮允许检索时才启用服务端网页搜索。
+- [该版本的沙箱策略](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L1296-L1332)中，`read-only` 默认禁网且不给写权限，仍允许读取系统权限可见的文件。空工作目录无法限定可读范围。[审批策略](https://learn.chatgpt.com/docs/agent-approvals-security)中的 `never` 关闭审批提问，沙箱允许的命令仍可运行。当前适配器另行禁用原生 Shell、统一执行、代码工具、插件和 MCP。只有本轮允许检索时才启用服务端网页搜索。
 - [Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)有 MXC、`elevated` 和 `unelevated`。MXC 依赖主机支持，优先选择 MXC 仍可能回退。`elevated` 需要管理员批准配置，命令使用低权限身份和防火墙规则。`unelevated` 网络隔离较弱，不能拒读指定路径。游戏应阻止降级到该模式。[就绪状态](https://learn.chatgpt.com/docs/app-server)中的 `ready` 也可能来自旧实现，不能单独用于放行。
 - 0.180.0 生成的 `v2/ThreadShellCommandParams.json` 明确说明 `thread/shellCommand` 在沙箱外以完整权限运行。游戏不向模型或游戏 MCP 透传此接口，也不转发任意 `command/exec`、进程启动或配置写入请求。收到命令与文件审批时返回 `decline`，追加权限返回空集合，未知请求拒绝。
+
+## 游戏如何运行研究命令
+
+两条通道都通过 [PaperWorkspace](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java) 提供 `list_files`、`search_files`、`read_file`、`write_file`、`apply_patch`、`run_shell`。工作副本包含本轮材料，工具只接收相对文件路径。命令另由平台进程执行，不调用 `thread/shellCommand`。下表说明代码如何配置进程，完整隔离效果仍需逐项实测。
+
+| 平台 | 命令执行与隔离配置 |
+| --- | --- |
+| [Windows](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsResearchProcess.java) | 用独立 AppContainer 启动 `cmd.exe`，不授予网络能力。用 Job Object 管理子进程 |
+| [Linux](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/LinuxResearchProcess.java) | 通过 `bubblewrap` 启动 `/bin/sh`，隔离网络与进程，清空继承环境，挂载系统工具与本轮可写目录 |
 
 ## 开放通用工具前的隔离要求
 
@@ -72,4 +83,4 @@
 
 这次记录证明原版进程能在同一轮内重新发送 HTTP 请求。首段文字重复出现，不能据此认定能从断点逐字续写。也不能凭相同的客户端请求编号推断服务端会去重或只计费一次。真实计费情况未知。[真实订阅十连记录](release-scope.md#十连实收与直连中断)来自恢复默认重试参数之前。
 
-**仍待验证。** 以上测试覆盖协议、配置、模拟拒绝和本机断流重试。尚未在真实工具进程及其后代中验证凭据不可见、越界读写和网络被阻断、拒绝后无副作用、取消后无残留进程。开放前须在专用隔离环境中用合成样稿和无价值标记逐项验证，另行验收真实订阅推理和断线行为。
+**验证范围。** 以上历史测试覆盖协议、配置、模拟拒绝和本机断流重试。要核实当前研究工具的隔离效果，须另用合成样稿和无价值标记检查进程及其后代能否接触凭据、越界读写或联网，以及拒绝后的副作用和取消后的进程残留。真实订阅推理和断线行为也要单独验收。

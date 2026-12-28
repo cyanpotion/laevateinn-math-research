@@ -651,7 +651,7 @@ public final class ResearchAgent implements AutoCloseable {
             }
             throw new IOException(attempted
                     ? "Codex 请求可能已送达，未确认完整结果。请核对记录，未自动重投。"
-                    : "无法启动只读研究，请检查 ChatGPT 方案授权和 Codex 配置。");
+                    : "无法启动研究会话，请检查 ChatGPT 方案授权和 Codex 配置。");
         }
     }
 

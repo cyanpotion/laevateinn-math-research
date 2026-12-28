@@ -2,7 +2,9 @@
 
 [运行方式](agent-runtime.md) · [Windows 隔离验收](codex-isolation.md) · [官方 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0)
 
-**原版只读模式仍可向模型提供命令工具。** 游戏另行关闭 Shell，按轮次提供检索或限定的研究工具。同样显示「只读」，模型收到的工具清单和能读到的文件仍可能不同。判断一次委托的权限，需要同时看线程实际策略、发出的工具定义、工具执行方和返回的证据。
+**原版只读模式仍可向模型提供命令工具。** 游戏关闭 App Server 的原生 Shell。当前实现可在授权协调轮通过[游戏提供的动态工具](agent-runtime.md#协调轮怎样使用本机工具)读写隔离副本、执行 Shell 并回传结果。同样显示「只读」，模型收到的工具清单和能读到的文件仍可能不同。判断一次委托的权限，需要同时看线程实际策略、发出的工具定义、工具执行方和返回的证据。
+
+**当前实现与对照基线的差别。** 下表的游戏配置取自 `c7593978e`。后续代码用 `research_tools` 注册 `list_files`、`search_files`、`read_file`、`write_file`、`apply_patch` 和 `run_shell`，由游戏管理副本和进程。它们不提供原版 `exec_command` 与 `write_stdin` 的交互式进程会话。Responses 直连通过函数调用提供相同的研究工具，回传结果的 POST 单独计入本机预算。这里的实现说明不代表已用真实订阅完成验证。
 
 ## 这次核对了什么
 

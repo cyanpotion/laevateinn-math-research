@@ -15,10 +15,12 @@
 
 | 执行路径 | 何时使用 | 能力与限制 |
 | --- | --- | --- |
-| [原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProvider.java) `openai.codex` | 本篇固定为 Codex，须安装指定版本 | 独立只读会话。按请求启用 `WEB_SEARCH`。运行中的协调会话可尝试即时接收插话（`LIVE_STEER`） |
-| [Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java) `openai.responses` | 本篇固定为直连 | 游戏按请求启用 `WEB_SEARCH`。插话留到后续轮次读取 |
+| [原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProvider.java) `openai.codex` | 本篇固定为 Codex，须安装指定版本 | 独立会话。授权协调轮通过 `dynamicTools` 调用游戏工具，原生 Shell 保持关闭。按请求启用 `WEB_SEARCH`。运行中的协调会话可尝试即时接收插话（`LIVE_STEER`） |
+| [Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java) `openai.responses` | 本篇固定为直连 | 游戏按请求启用 `WEB_SEARCH`。授权协调轮可使用函数调用，回传结果的每个 POST 单独记账。插话留到后续轮次读取 |
 
-例如，第 5 步先由独立评审检索，再由协调者在禁用检索的请求中修稿。两次请求使用本篇同一通道，各有会话和用量记录。独立评审不接收插话。**缺少固定版 Codex、启动失败、检索证据不足或请求中断时都不会自动改道。**
+两条通道都把[本机工具](agent-runtime.md#协调轮怎样使用本机工具)交给游戏执行。协调者可读写隔离副本和执行 Shell 命令，模型会收到工具结果。独立评审和盲核不使用这些工具。
+
+例如，第 5 步先由独立评审检索，再由协调者在禁用检索的请求中修稿。两个角色使用本篇同一通道，各有会话和用量记录。独立评审不接收插话。**缺少固定版 Codex、启动失败、检索证据不足或请求中断时都不会自动改道。**
 
 ## 怎样认定检索证据
 

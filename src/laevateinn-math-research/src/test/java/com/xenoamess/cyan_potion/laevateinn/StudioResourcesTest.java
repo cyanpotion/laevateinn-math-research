@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.Rectangle;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -150,7 +151,7 @@ final class StudioResourcesTest {
         }
     }
 
-    @Test void codexPresenceDoesNotClaimThatTheRequiredVersionWasVerified() {
+    @Test void codexPresenceDoesNotClaimThatTheRequiredVersionWasVerified() throws IOException {
         String missing = StudioResources.runtime(false);
         assertTrue(missing.contains("缺少 Codex 0.180.0"));
         assertTrue(missing.contains("发行包见 README.txt"));
@@ -159,7 +160,14 @@ final class StudioResourcesTest {
         String present = StudioResources.runtime(true);
         assertTrue(present.contains("已找到文件"));
         assertTrue(present.contains("检查 Codex"));
-        assertTrue(present.contains("Shell 关闭"));
+        assertTrue(present.contains("授权协调轮") && present.contains("隔离副本") && present.contains("Shell"));
+        var canvas = new StudioCanvas();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            assertTrue(canvas.width(present, 17) <= 740, present);
+        } finally {
+            canvas.g.dispose();
+        }
         assertFalse(present.contains("install_codex"));
     }
 

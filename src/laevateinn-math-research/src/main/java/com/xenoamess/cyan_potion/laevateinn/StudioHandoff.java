@@ -90,6 +90,11 @@ final class StudioHandoff {
     static final String DIRECT_SUMMARY = "新账号用 Responses 直连，不联网检索。向 ChatGPT 发送下文和本步所选规范。\n"
             + "只读，不可插话。本机登记请求，不复制原账号记录，不自动采纳中断前的回答。";
 
+    static String researchSummary(StudioExecution.Mode mode, int step) {
+        return StudioDesk.paperChannel(mode) + "。后续协调轮的工具结果会通过新账号发送给模型。\n"
+                + "仅交接本篇，保留稿件、指令和计数。从第 " + step + " 步继续，未完轮次重做，盲核独立重做。";
+    }
+
     boolean needsUsageCheck(ResearchSession s) {
         if (!eligible(s)) return false;
         Profile prior = original(s);
@@ -217,8 +222,7 @@ final class StudioHandoff {
             if (channel.mode() != mode) throw new IOException();
             accepted = researchStop(run) == ResearchRun.Action.INTERRUPT;
             title = "交接研究";
-            summary = StudioDesk.paperChannel(mode) + "。从第 " + run.step() + " 步的本机记录继续。\n"
-                    + "保留稿件、指令与已计次数。未完成的轮次重新执行，盲核独立重做。仅交接本篇。";
+            summary = researchSummary(mode, run.step());
             content = s.authorizationText(run, goal, channel);
             start = () -> {
                 if (!channel.valid() || !content.equals(s.authorizationText(run, goal, channel))) throw new IOException();
