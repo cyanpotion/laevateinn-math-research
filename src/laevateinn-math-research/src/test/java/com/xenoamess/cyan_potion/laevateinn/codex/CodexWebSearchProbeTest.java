@@ -2,8 +2,13 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticDiscussion;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
@@ -15,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -39,6 +45,58 @@ final class CodexWebSearchProbeTest {
     private static final Call OPEN = new Call("completed", Map.of("type", "open_page", "url", OPENED));
     private static final Call FIND = new Call("completed", Map.of("type", "find_in_page", "url", FOUND,
             "pattern", "HTTP"));
+
+    @Test void optionalChatSearchReportsOnlyThisTurnsActivityAndConfirmedPages(@TempDir Path root) throws Exception {
+        var accounts = SyntheticAccounts.open(root.resolve("profile"));
+        var owner = accounts.add("合成聊天");
+        accounts.login(owner);
+        accounts.select(owner);
+        var history = JSON.createArrayNode();
+        var requests = new ConcurrentLinkedQueue<JsonNode>();
+        var attempts = List.of(new Attempt(true, "HTTP 是应用层协议。"),
+                new Attempt(true, "可以参看 RFC 9110。", OPEN), new Attempt(true, "它定义了 HTTP 语义。"));
+        var questions = List.of("什么是 HTTP？", "请查阅相关规范。", "它定义了什么？");
+        for (int i = 0; i < attempts.size(); i++) {
+            var attempt = attempts.get(i);
+            var question = questions.get(i);
+            String input = history.isEmpty() ? question : JSON.createObjectNode()
+                    .put("question", question).set("history", history).toString();
+            var message = new Message("请回答本条消息，必要时查阅公开网页。", input);
+            var expected = attempt.calls().length == 0 ? List.of(Phase.CONNECTED, Phase.ACCEPTED)
+                    : List.of(Phase.CONNECTED, Phase.ACCEPTED, Phase.SEARCHING, Phase.SEARCHED);
+            var phases = new ArrayList<Phase>();
+            var preview = new StringBuilder();
+            var directory = root.resolve("chat-turn-" + i);
+            CodexRoundProbeTest.runLocal(directory, accounts.accessToken(owner), true, exchange -> {
+                try (exchange) {
+                    requests.add(JSON.readTree(exchange.getRequestBody()));
+                    CodexRoundProbeTest.stream(exchange, response(attempt).sse());
+                }
+            }, server -> {
+                try (var agent = SyntheticDiscussion.bind(accounts, owner, root.resolve("chat"), UUID.randomUUID(),
+                        new RuleLoader(root.resolve("unused")), server, true)) {
+                    var result = agent.executeMeteredRound(message, Duration.ofSeconds(30), new ResponseActivity() {
+                        @Override public void activity(Phase phase) { phases.add(phase); }
+                        @Override public void accept(String text) {
+                            assertEquals(expected, phases);
+                            preview.append(text);
+                        }
+                    });
+                    assertEquals(expected, phases);
+                    assertEquals(attempt.answer(), preview.toString());
+                    var pages = attempt.calls().length == 0 ? List.<String>of() : List.of(OPENED);
+                    assertEquals(new ResearchAgent.MeteredRound(attempt.answer(), 11, 7, pages), result);
+                    history.addObject().put("user", question).put("assistant", result.text());
+                }
+            });
+            assertEquals(1, requests.size());
+            var request = requests.remove();
+            assertEquals("auto", request.path("tool_choice").textValue());
+            assertFalse(request.hasNonNull("previous_response_id") || request.hasNonNull("conversation"));
+            assertFalse(request.toString().contains(OPENED));
+            CodexRoundProbeTest.checkRequest(directory, request, true, message.instructions(), input);
+        }
+    }
 
     @Test void confirmedPageActionsReachTheFinalAnswer(@TempDir Path root) throws Exception {
         var result = run(root, List.of(new Attempt(true, ANSWER, SEARCH, OPEN, FIND)));

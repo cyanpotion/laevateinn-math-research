@@ -366,6 +366,24 @@ final class CodexWebEvidenceTest {
         }
     }
 
+    @Test void confirmedWebSearchNeverAuthorizesLocalTools(@TempDir Path root) throws Exception {
+        for (String type : List.of("commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall")) {
+            var tool = JsonNodeFactory.instance.objectNode().put("type", type).put("id", "local");
+            var events = TURN + frames("page", FIRST) + frame(START, tool) + PENDING_ANSWER + SUMMARY;
+            try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, events, true)) {
+                server.startRoundThread("chosen", "Only public web search is available.");
+                server.startTurn("Check a reference.", "high");
+                var progress = new Progress();
+                var result = server.awaitCompletion(Duration.ofSeconds(5), progress);
+                assertEquals(CodexAppServer.FailureKind.RESTRICTED, result.failureKind(), type);
+                assertTrue(result.searchSources().isEmpty());
+                assertTrue(result.text().isEmpty());
+                assertTrue(progress.text.isEmpty());
+                assertFalse(pipe.isAlive());
+            }
+        }
+    }
+
     @Test void disabledSearchRejectsToolEventsWithoutProgressOrText(@TempDir Path root) throws Exception {
         try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, TURN + frames("tool", FIRST))) {
             server.startRoundThread("chosen", "No tools.");
