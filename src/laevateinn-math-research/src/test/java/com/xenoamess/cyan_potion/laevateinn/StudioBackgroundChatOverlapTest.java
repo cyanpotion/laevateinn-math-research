@@ -75,7 +75,8 @@ final class StudioBackgroundChatOverlapTest {
         try (exchange) {
             var request = JSON.readTree(exchange.getRequestBody());
             calls.add(new Call(exchange.getRequestHeaders().getFirst("Authorization"), request));
-            boolean draw = request.has("tools");
+            // Both requests offer web search. Only the draw carries the selected research topic.
+            boolean draw = request.at("/input/0/content").asText().contains(FOCUS);
             String text = draw ? DRAW : ANSWER;
             int split = draw ? DRAW.indexOf("\"question\"") : PREFIX.length();
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
@@ -169,13 +170,14 @@ final class StudioBackgroundChatOverlapTest {
         var prefix = transcript();
         click("draw_background");
         click("chat");
+        assertTrue(room.state().required("chatAutoSearch").asBoolean());
         room.chatText(QUESTION);
         click("chat_send");
         await(() -> PREFIX.contentEquals(room.chat.partial));
         assertEquals(2, calls.size());
         for (var call : calls) assertEquals("Bearer synthetic-" + owner, call.authorization());
         assertEquals(QUESTION, calls.getLast().body().at("/input/0/content").asText());
-        assertFalse(calls.getLast().body().has("tools"));
+        assertEquals("web_search", calls.getLast().body().at("/tools/0/type").asText());
         assertFalse(calls.getLast().body().toString().contains(FOCUS));
         room.chatText(DRAFT);
         click("chat_close");
@@ -218,6 +220,8 @@ final class StudioBackgroundChatOverlapTest {
         click("chat");
         assertEquals(history, room.chat.dialogue.turns());
         assertEquals(history, room.chat.dialogue.context());
+        assertFalse(room.chat.dialogue.searched(0));
+        assertTrue(room.chat.dialogue.sources(0).isEmpty());
         assertEquals(DRAFT, room.chat.input.text());
         assertEquals(2, calls.size());
     }
