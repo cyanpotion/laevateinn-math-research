@@ -68,7 +68,9 @@ final class TextSearch {
     }
 
     void pdf(byte[] bytes) throws IOException {
-        partial |= scanPdf(bytes, (content, page) -> lines(content, page, false));
+        // The line visitor may itself set partial when it skips an oversized row.
+        boolean skippedPages = scanPdf(bytes, (content, page) -> lines(content, page, false));
+        partial |= skippedPages;
     }
 
     // The viewer must use exactly the same PDF extraction settings and page limits as the lookup.
@@ -91,8 +93,9 @@ final class TextSearch {
             pages.setEndPage(60);
             pages.setShouldSeparateByBeads(false);
             pages.writeText(document, pages.text);
-            if (!pages.searchable) throw new IOException();
-            return pages.partial || document.getNumberOfPages() > 60;
+            if (pages.searchable == 0) throw new IOException();
+            // PDFBox omits endPage for pages without a content stream.
+            return pages.searchable < document.getNumberOfPages();
         } catch (CancellationException cancelled) {
             throw cancelled;
         } catch (RuntimeException malformed) {
@@ -103,8 +106,7 @@ final class TextSearch {
     private static final class Pages extends PDFTextStripper {
         private final StringWriter text = new StringWriter();
         private final BiPredicate<String, Integer> visit;
-        private int total;
-        private boolean searchable, partial;
+        private int total, searchable;
 
         Pages(BiPredicate<String, Integer> visit) {
             this.visit = visit;
@@ -121,11 +123,8 @@ final class TextSearch {
             super.endPage(page);
             String content = text.toString();
             text.getBuffer().setLength(0);
-            if (content.isBlank()) {
-                partial = true;
-                return;
-            }
-            searchable = true;
+            if (content.isBlank()) return;
+            searchable++;
             if (!visit.test(content, getCurrentPageNo())) setEndPage(getCurrentPageNo());
         }
     }

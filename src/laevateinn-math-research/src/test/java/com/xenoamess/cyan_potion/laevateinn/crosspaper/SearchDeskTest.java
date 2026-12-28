@@ -5,10 +5,18 @@ import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -188,13 +196,69 @@ class SearchDeskTest {
     }
 
     private Path importedPdf() throws Exception {
+        return importedPdf(PaperPdf.draft("Tree", "One path per pair."));
+    }
+
+    private Path importedPdf(byte[] pdf) throws Exception {
         var path = paper("C", "Imported", "% Read-only PDF import. No manuscript source was provided.\n");
-        var pdf = PaperPdf.draft("Tree", "One path per pair.");
         Files.write(path.resolve("editions/v001/main.pdf"), pdf);
         var manifest = JSON.readTree(Files.readAllBytes(path.resolve("paper.json")));
         ((com.fasterxml.jackson.databind.node.ObjectNode) manifest.path("versions").get(0)).put("pdfSha256", sha(pdf));
         Files.write(path.resolve("paper.json"), JSON.writeValueAsBytes(manifest));
         return path.resolve("editions/v001/main.pdf");
+    }
+
+    private static byte[] pdfPages(String... pages) throws IOException {
+        try (var doc = new PDDocument()) {
+            doc.getDocumentInformation().setTitle("Path segments");
+            for (String line : pages) {
+                var page = new PDPage();
+                doc.addPage(page);
+                if (line == null) continue; // A blank page without a content stream.
+                try (var out = new PDPageContentStream(doc, page)) {
+                    if (line.isEmpty()) {
+                        var scan = new BufferedImage(12, 12, BufferedImage.TYPE_INT_RGB);
+                        out.drawImage(LosslessFactory.createFromImage(doc, scan), 10, 10);
+                        continue;
+                    }
+                    out.beginText();
+                    out.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 10);
+                    out.newLineAtOffset(45, 750);
+                    out.showText(line);
+                    out.endText();
+                }
+            }
+            var bytes = new ByteArrayOutputStream();
+            doc.save(bytes);
+            return bytes.toByteArray();
+        }
+    }
+
+    @Test void matchingMetadataOnAnImageOnlyPdfCannotSupplyASecondSource() throws Exception {
+        var scan = pdfPages("");
+        var archived = importedPdf(scan);
+        var view = SearchDesk.shelfResults(notebook, notebook.store().list(), "词句=path segments\n范围=B,C");
+        assertTrue(view.report().contains("已查 1 版，命中 1 处") && view.report().contains("跳过 1 版"), view.report());
+        assertTrue(view.read(0).contains("Lemma 3. Path segments."));
+        assertFalse(view.multiplePapers());
+        assertTrue(view.otherPapers(0).isEmpty());
+        assertEquals("", SearchDesk.excerpt(notebook, "C", 1, GAME, root));
+        assertFalse(Files.exists(root.resolve("papers/C/research/claims.json")));
+        assertArrayEquals(scan, Files.readAllBytes(archived));
+    }
+
+    @Test void skippedPdfPagesOrLinesKeepTheOriginalPageNumberAndReportPartialCoverage() throws Exception {
+        for (String first : new String[]{null, "", "x".repeat(8193)}) {
+            importedPdf(pdfPages(first, "Path segments in the text layer."));
+            var papers = List.of(notebook.store().open("B"), notebook.store().open("C"));
+            var view = SearchDesk.shelfResults(notebook, papers, "词句=path segments\n范围=书架");
+            assertTrue(view.report().contains("已查 2 版，命中 2 处") && view.report().contains("部分范围"), view.report());
+            assertTrue(view.multiplePapers());
+            assertEquals(List.of(1), view.otherPapers(0));
+            assertTrue(view.labels().get(1).contains("PDF 第 2 页 第 1 行"), view.report());
+            assertTrue(view.read(1).contains("Path segments in the text layer."));
+            assertTrue(view.read(0).contains("Lemma 3. Path segments."));
+        }
     }
 
     @Test void reportsImportedPdfByPage() throws Exception {
