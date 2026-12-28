@@ -10,11 +10,13 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.M
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -119,12 +121,36 @@ class ReviewPostSaveFailureTest {
         assertEquals(ResearchRun.Action.BLOCK, event.action());
         var report = event.report();
         assertEquals(StepReport.Meaning.BLOCKED, report.meaning());
-        assertTrue(report.localGapCount() > 0);
+        var notices = report.localGaps().stream().filter(ReviewStage::revisionNotice).toList();
+        assertEquals(3, notices.size());
+        assertTrue(notices.getFirst().contains("审稿表已保存"));
+        assertTrue(notices.get(1).contains("未通过本机排版预检"));
+        assertTrue(notices.getLast().contains("已保留待修稿"));
+        assertFalse(report.localGaps().toString().contains("simple graphs"));
+        assertFalse(ReviewStage.revisionNotice(notices.get(1) + edited));
         var receipt = new StepReport.Receipt(StepReport.Check.REVIEW, revision, reviewer, location);
         assertEquals(review == Review.COMPLETE ? List.of(receipt) : List.of(), report.receipts());
         for (var check : StepReport.required(5)) {
             boolean missing = check != StepReport.Check.REVIEW || review != Review.COMPLETE;
             assertEquals(missing, saved.gaps().contains("缺少核验 · " + check.description()), check::name);
+        }
+    }
+
+    @Test void fileErrorsAndCompilerFailuresHaveDistinctFixedNoticesWithoutRawDiagnostics() {
+        String secret = "private-manuscript-marker";
+        var files = ReviewStage.revisionGaps(new AccessDeniedException(secret), false);
+        assertTrue(files.get(1).contains("文件操作失败"));
+        assertTrue(files.getLast().contains("未能保留待修稿"));
+        assertFalse(files.toString().contains(secret));
+        assertTrue(files.stream().allMatch(ReviewStage::revisionNotice));
+
+        String compiler = "本机排版未通过，请检查公式、宏包、字体及临时目录权限。";
+        var failed = ReviewStage.revisionGaps(new IOException(compiler), false);
+        assertEquals(compiler, failed.get(1));
+        assertEquals(files.getFirst(), failed.getFirst());
+        assertTrue(failed.stream().allMatch(ReviewStage::revisionNotice));
+        for (var unknown : List.of(new IOException(compiler + secret), new IOException(), new IllegalArgumentException(secret))) {
+            assertEquals(List.of(files.getFirst(), files.getLast()), ReviewStage.revisionGaps(unknown, false));
         }
     }
 }

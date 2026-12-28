@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.RevisionRecovery;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -16,6 +17,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
 
 import java.io.IOException;
+import java.nio.file.FileSystemException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -61,12 +63,38 @@ public final class ReviewStage implements Stage {
     private static final Pattern PLACEHOLDER = Pattern.compile(
             "(?i)\\b(?:TODO|TBD|FIXME|proof (?:omitted|pending|to follow)|to be (?:completed|proved))\\b|待填|待补");
 
+    private static final String SOURCE_INVALID = "修订稿未通过排版格式检查，本轮审稿表未保存。请核对题名、篇幅、公式分组及未支持的命令。";
     private static final String REVISION_FAILED = "审稿表已保存，修订稿未能编译或归档，原稿未变。本轮已暂停，不会自动重发。";
+    private static final String PREFLIGHT_FAILED = "修订稿未通过本机排版预检，请核对公式定界符、命令和外部路径。";
+    private static final String TYPESETTING_FAILED = "本机排版未通过，请检查公式、宏包、字体及临时目录权限。";
+    private static final String PAGE_LIMIT = "修订稿 PDF 超过单卷页数上限，请精简稿件。";
+    private static final String FILE_FAILED = "本机文件操作失败，请核对本篇存档、可用空间和读写权限。";
     private static final String DRAFT_AVAILABLE = "本机已保留待修稿。打开本篇正式稿编辑器，选择「载入待修稿」核对后再编译。";
     private static final String DRAFT_LOST = "本机未能保留待修稿，请在审稿桌查看已保存的意见。";
 
     public static boolean revisionNotice(String gap) {
-        return REVISION_FAILED.equals(gap) || DRAFT_AVAILABLE.equals(gap) || DRAFT_LOST.equals(gap);
+        return switch (gap) {
+            case SOURCE_INVALID, REVISION_FAILED, PREFLIGHT_FAILED, TYPESETTING_FAILED, PAGE_LIMIT, FILE_FAILED,
+                    DRAFT_AVAILABLE, DRAFT_LOST -> true;
+            case null, default -> false;
+        };
+    }
+
+    // Keep the original veto for score replay. Only fixed categories may follow it, never native diagnostics.
+    static List<String> revisionGaps(Exception failure, boolean recovered) {
+        String recovery = recovered ? DRAFT_AVAILABLE : DRAFT_LOST;
+        String detail = switch (failure) {
+            case ArticleSource.LineError ignored -> TYPESETTING_FAILED;
+            case PaperPdf.PageLimitExceeded ignored -> PAGE_LIMIT;
+            case FileSystemException ignored -> FILE_FAILED;
+            case IOException io -> switch (io.getMessage()) {
+                case "仅可编译本程序生成且通过预检的独立英文稿，请移除外部路径和自定义命令。" -> PREFLIGHT_FAILED;
+                case TYPESETTING_FAILED -> TYPESETTING_FAILED;
+                case null, default -> null;
+            };
+            default -> null;
+        };
+        return detail == null ? List.of(REVISION_FAILED, recovery) : List.of(REVISION_FAILED, detail, recovery);
     }
 
     @Override public String material(Context c, boolean independent) throws IOException {
@@ -212,18 +240,18 @@ public final class ReviewStage implements Stage {
                 if ((step == 6 && !boundToReviewRules(c, main, blind))
                         || !ReviewStageArchive.stillSaved(c.notebook(), c.id(), c.edition(), c.home(), c.profile(),
                                 reviewer, form)) throw failed;
-                String recovery;
+                boolean recovered;
                 try {
                     RevisionRecovery.save(c.notebook(), c.id(), c.edition(), c.profile(), replacement);
-                    recovery = DRAFT_AVAILABLE;
+                    recovered = true;
                 } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
-                    recovery = DRAFT_LOST;
+                    recovered = false;
                 }
                 check(c);
                 var complete = round.complete() && blind.meaning() == StepReport.Meaning.COMPLETE;
                 return new Evidence(c.revision(), complete
                         ? List.of(new Receipt(Check.REVIEW, c.revision(), reviewer, round.location())) : List.of(),
-                        List.of(REVISION_FAILED, recovery), true);
+                        revisionGaps(failed, recovered), true);
             }
         }
         if (!round.complete() || blind.meaning() != StepReport.Meaning.COMPLETE) {
@@ -564,7 +592,11 @@ public final class ReviewStage implements Stage {
         }
         OutboundMaterial.check(title + "\n" + body, true);
         ReferenceStageInventory.preserveStructure(prior.body(), body);
-        ArticleSource.write(title, body);
+        try {
+            ArticleSource.write(title, body);
+        } catch (IOException invalid) {
+            throw new ReferenceStageInventory.Missing(SOURCE_INVALID);
+        }
         return new Notebook.Draft(title, body);
     }
 

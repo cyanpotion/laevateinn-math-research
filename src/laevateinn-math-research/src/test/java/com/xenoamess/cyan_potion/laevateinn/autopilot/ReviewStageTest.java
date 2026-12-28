@@ -245,8 +245,16 @@ class ReviewStageTest {
         main.putObject("replacement").put("title", TITLE)
                 .put("body", CITED.replace(SECOND, SECOND + " Assign weight $\\boxed{x}$."));
         var blind = review(c, SENTENCE);
-        var error = assertThrows(IOException.class, () -> submit(c, blind, main));
-        assertTrue(error.getMessage().contains("未支持的命令"));
+        var rejected = submit(c, blind, main);
+        assertTrue(rejected.requiresPlayer());
+        assertTrue(rejected.receipts().isEmpty());
+        assertEquals(ResearchRun.Status.BLOCKED, finish(c, rejected).status());
+        assertEquals(1, rejected.gaps().size());
+        String reason = rejected.gaps().getFirst();
+        assertTrue(ReviewStage.revisionNotice(reason));
+        assertTrue(reason.contains("未支持的命令"));
+        assertTrue(reason.contains("审稿表未保存"));
+        assertFalse(reason.contains("boxed"));
         assertFalse(Files.exists(root.resolve("reviews")));
         assertEquals(CITED, c.notebook().draft(c.id()).orElseThrow().body());
     }
