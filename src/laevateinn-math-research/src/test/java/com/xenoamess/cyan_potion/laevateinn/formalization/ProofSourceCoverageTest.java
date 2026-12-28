@@ -76,6 +76,36 @@ class ProofSourceCoverageTest {
                 LocalProofVerifier.reviewHeaders(challenge, solution));
     }
 
+    @Test void explicitArgumentsRemainPartOfTheSignedHeaderAndWorkInBothProofForms() throws Exception {
+        String steps = "theorem Trial.steps (n : Nat) : List.range (n+3) = List.range (n+1) ++ [n+1] ++ [n+2]";
+        String explicit = "theorem Trial.explicit (α : Type) (a : α) : @Eq α a a";
+        String local = "theorem Trial.poly (α : Type) (x : α) (φ : α → α) : φ x = φ x";
+        String challenge = steps + " := by sorry\n" + explicit + " := by sorry\n" + local + " := by sorry\n";
+        String solution = steps + " := by\n    rw [@List.range_succ (n+2), @List.range_succ (n+1)]\n"
+                + explicit + " := by exact @Eq.refl α a\n" + local + " := by exact @_root_.Eq.refl α (@φ x)\n";
+        var expected = Map.of("Trial.steps", sha256(steps.getBytes(UTF_8)),
+                "Trial.explicit", sha256(explicit.getBytes(UTF_8)), "Trial.poly", sha256(local.getBytes(UTF_8)));
+        assertEquals(expected, LocalProofVerifier.challengeHeaders(challenge.getBytes(UTF_8)));
+        assertEquals(expected, LocalProofVerifier.reviewHeaders(challenge.getBytes(UTF_8), solution.getBytes(UTF_8)));
+        assertThrows(IOException.class, () -> LocalProofVerifier.reviewHeaders(challenge.getBytes(UTF_8),
+                solution.replace("@Eq α a a", "a = a").getBytes(UTF_8)));
+    }
+
+    @Test void explicitArgumentsDoNotHideAttributesPlaceholdersOrCommands() {
+        byte[] challenge = (FIRST + " := by sorry").getBytes(UTF_8);
+        for (String blocked : List.of("@[simp]", "@ [simp]", "@", "@@foo", "@#eval", "@sorry", "@admit",
+                "@_root_.sorryAx", "@native_decide", "@macro", "@macro_rules", "@elab", "@elab_rules",
+                "@unsafe", "@run_tac", "@run_cmd",
+                "@Eq.refl Nat 0; @[extern]", "@Eq.refl Nat 0; sorry")) {
+            for (String prefix : List.of(" := by exact ", " := by\n  exact ")) {
+                assertThrows(IOException.class, () -> LocalProofVerifier.reviewHeaders(challenge,
+                        (FIRST + prefix + blocked).getBytes(UTF_8)), blocked);
+            }
+            assertThrows(IOException.class, () -> LocalProofVerifier.challengeHeaders(
+                    ("theorem Trial.bad : " + blocked + " := by sorry").getBytes(UTF_8)), blocked);
+        }
+    }
+
     @Test void everySolutionNeedsItsOwnProofBeforeReplay() throws Exception {
         var inventory = reviewed();
         var frozen = ProofSource.freeze(new ProofInputs(root), inventory);

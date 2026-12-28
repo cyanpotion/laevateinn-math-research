@@ -44,10 +44,13 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
             "public import Init", "public import Std");
     private static final int MAX_TARGET = 240;
     private static final String THEOREM = "theorem ";
+    // Permit @name for explicit arguments. Check only its first character so the full name
+    // still passes through the forbidden-word scan, including @sorryAx and qualified names.
     private static final Pattern COMMAND = Pattern.compile(
-            "(?U)\\b(?:axiom|sorry|admit|sorryAx|native_decide|run_tac|run_cmd|elab|macro|syntax|"
+            "(?U)\\b(?:axiom|sorry|admit|sorryAx|native_decide|run_tac|run_cmd|elab|elab_rules|macro|macro_rules|syntax|"
                     + "unsafe|implemented_by|initialize|builtin_initialize|set_option|def|example|import|"
-                    + "partial|theorem|lemma|attribute|opaque|instance|structure|inductive)\\b|[#\"@\\x60]|/-|--");
+                    + "partial|theorem|lemma|attribute|opaque|instance|structure|inductive)\\b"
+                    + "|@(?![\\p{L}_])|[#\"\\x60]|/-|--");
     private static final String MISSING_PROOF = "Solution 中有定理只写了 by，请为每条声明补齐证明策略。";
     private static final String UNSUPPORTED = "请逐项提供同名、声明头一致的独立 Challenge 和 Solution，"
             + "声明续行和证明策略须缩进，仅使用普通 theorem 证明，不含额外命令或占位。";
