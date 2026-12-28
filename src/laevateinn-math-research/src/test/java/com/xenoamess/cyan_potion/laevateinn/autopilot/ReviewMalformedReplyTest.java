@@ -110,9 +110,10 @@ class ReviewMalformedReplyTest {
             @Override public void remember(int step, UUID request, String current, String text, String evidence) {
                 assertEquals(5, step);
                 assertEquals(revision, current);
-                assertEquals(coordinated ? MALFORMED : blind, text);
+                assertTrue(coordinated, "无效的独立审稿表不能进入主笔历史");
+                assertEquals(MALFORMED, text);
                 assertTrue(evidence.startsWith("已尝试修正格式 10 次"));
-                assertTrue(evidence.contains(failure == Failure.INDEPENDENT_WITHOUT_SCORES ? "scores" : "JSON"));
+                assertTrue(evidence.contains("JSON"));
                 assertFalse(evidence.contains("broken-review-marker"));
                 remembered.add(request);
             }
@@ -129,10 +130,10 @@ class ReviewMalformedReplyTest {
             expected.addAll(Collections.nCopies(11, coordinated ? "coordinator" : "independent"));
             events.add(ResearchRun.Action.DISPATCH);
             events.add(ResearchRun.Action.RETRY);
-            assertEquals(requests.get(round * perRound + (coordinated ? 1 : 0)), remembered.get(round));
+            if (coordinated) assertEquals(requests.get(round * perRound + 1), remembered.get(round));
         }
         assertEquals(expected, calls);
-        assertEquals(ready.limit(), remembered.size());
+        assertEquals(coordinated ? ready.limit() : 0, remembered.size());
         assertEquals(ResearchRun.Status.LIMIT, stopped.status());
         assertEquals(5, stopped.step());
         assertEquals(ready.limit(), stopped.used());
@@ -144,6 +145,8 @@ class ReviewMalformedReplyTest {
             assertEquals(StepReport.Meaning.INCOMPLETE, event.report().meaning());
             assertTrue(event.report().receipts().isEmpty());
             assertTrue(event.report().quote().startsWith("已尝试修正格式 10 次"));
+            assertTrue(event.report().quote().contains(failure == Failure.INDEPENDENT_WITHOUT_SCORES ? "scores" : "JSON"));
+            assertFalse(event.report().quote().contains("broken-review-marker"));
         }
         assertEquals(stopped.history().getLast().report().quote(), stopped.gaps().getFirst());
         assertFalse(Files.exists(profile.resolve("reviews")));
