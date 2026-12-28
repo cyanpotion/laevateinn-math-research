@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 final class AuditJourneyTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String TITLE = "Small finite trees";
-    private static final String QUOTE = "Every tree is connected";
+    static final String QUOTE = "Every tree is connected";
     static final String FIRST = QUOTE + " by definition [1].";
     static final String SECOND = "A singleton tree has no edges.";
     static final String ZERO = "At zero edges the two counts are both zero.";
@@ -101,18 +101,24 @@ final class AuditJourneyTest {
     }
 
     static void registerSource(Notebook book, String id, int edition, Path home, Path profile) throws IOException {
-        var pdf = Files.write(home.resolve("local-source.pdf"), PaperPdf.draft("Trees", QUOTE));
+        registerSource(book, id, edition, home, profile, ORIGIN);
+    }
+
+    static void registerSource(Notebook book, String id, int edition, Path home, Path profile, String origin)
+            throws IOException {
+        var file = ORIGIN.equals(origin) ? "local-source.pdf" : "revised-source.pdf";
+        var pdf = Files.write(home.resolve(file), PaperPdf.draft("Trees", QUOTE));
         var form = SourceDesk.template(book, id, edition, home, profile)
                 .replace("\n编号=\n", "\n编号=S1\n").replace("\n题名=\n", "\n题名=Trees\n")
-                .replace("\n版本=\n", "\n版本=2025\n").replace("\n来源=\n", "\n来源=" + ORIGIN + "\n")
+                .replace("\n版本=\n", "\n版本=2025\n").replace("\n来源=\n", "\n来源=" + origin + "\n")
                 .replace("\n用途=\n", "\n用途=Definition\n").replace("\n页码=\n", "\n页码=1\n")
                 .replace("\nPDF=\n", "\nPDF=" + pdf + "\n");
         assertTrue(SourceDesk.save(book, id, edition, home, profile, form).contains("已登记"));
-        assertTrue(SourceDesk.matchQuote(book, id, edition, profile, ORIGIN, QUOTE).isPresent());
+        assertTrue(SourceDesk.matchQuote(book, id, edition, profile, origin, QUOTE).isPresent());
     }
 
-    private static ObjectNode review(Notebook book, String id, int edition, Path home, Path profile,
-                                     String excerpt, boolean verified) throws IOException {
+    static ObjectNode review(Notebook book, String id, int edition, Path home, Path profile,
+                             String excerpt, boolean verified) throws IOException {
         var review = JSON.createObjectNode().put("basis", "R1").put("excerpt", excerpt)
                 .put("review", verified ? "核对树的连通性定义、双计数恒等式和零值情形，本版已完成本机形式化。"
                         : "核对树的连通性定义和单顶点情形，未进行本机形式化。")
@@ -131,7 +137,7 @@ final class AuditJourneyTest {
         return review;
     }
 
-    private static ObjectNode respond(String excerpt, boolean verified) {
+    static ObjectNode respond(String excerpt, boolean verified) {
         var response = JSON.createObjectNode().put("clear", true).put("excerpt", excerpt)
                 .put("impact", verified ? "复核双计数和零值边界，两条结论与题面相符" : "复核了定义及单顶点情形，结论范围一致")
                 .putNull("replacement");
@@ -139,7 +145,7 @@ final class AuditJourneyTest {
         return response;
     }
 
-    private static ObjectNode audit(String note, String origin) {
+    static ObjectNode audit(String note, String origin) {
         var data = JSON.createObjectNode().put("mode", "audit");
         var rows = data.putArray("rows");
         var reference = rows.addObject().put("id", "R1").put("origin", origin).put("corrections", origin + "/history")
@@ -160,7 +166,7 @@ final class AuditJourneyTest {
         return data;
     }
 
-    private static ObjectNode compare() {
+    static ObjectNode compare() {
         var data = JSON.createObjectNode().put("mode", "compare");
         data.putArray("compared").add("R1").add("C1");
         data.putArray("rulings");

@@ -123,7 +123,7 @@ final class FullJourneyTest {
     }
 
     // The article states arithmetic identities. The cited tree definition supplies context.
-    private static Article counting() {
+    static Article counting() {
         String title = "Doubling an Edge Count";
         String before = "This follows by distributivity.";
         String support = "Distribute multiplication over the sum of two ones and use the multiplicative identity.";
@@ -442,6 +442,10 @@ final class FullJourneyTest {
         assertEquals(2, data.path("claims").size());
         reply.set("data", data);
         return reply.toString();
+    }
+
+    static String countingProof(String body) {
+        return declarations(body.lines().toList(), TOTAL, List.of(GENERAL, ZERO), false);
     }
 
     private static String declarations(List<String> lines, String total, List<String> targets, boolean workspace) {
