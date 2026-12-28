@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
@@ -1144,6 +1145,112 @@ class ReferenceStageTest {
             assertThrows(IOException.class, () -> ReferenceOmissions.collect(packet, 3, original, false), invalid);
             assertEquals(expected, ReferenceStageIssues.stored(packet.path("issues")));
         }
+    }
+
+    // Exercise journal routing and citation archives here. Native proof execution is covered by FullJourneyTest.
+    private Context afterSyntheticProof(Context previous, ResearchRun ready) throws Exception {
+        assertEquals(4, ready.step());
+        String revision = previous.currentRevision();
+        var pending = ready.dispatch(revision, "proof");
+        var receipts = StepReport.required(4).stream()
+                .map(check -> new StepReport.Receipt(check, revision, "fixture", check.name())).toList();
+        var report = new StepReport(revision, "本版证明已核验。", Meaning.COMPLETE, "证明已核验", List.of(), receipts)
+                .withOpinion(4, UUID.randomUUID(), "a".repeat(64));
+        var resumed = pending.finish(pending.pending().id(), report);
+        assertEquals(6, resumed.step());
+        previous.notebook().saveRun(previous.id(), resumed);
+        var reopened = new Notebook(root, previous.profile());
+        assertEquals(resumed, reopened.run(previous.id()).orElseThrow());
+        return pending(reopened, previous.profile(), resumed);
+    }
+
+    @Test void editedCitationRetainsOnlyItsCommittedIssuesAcrossProofAndExtension() throws Exception {
+        assumeTrue(TexCompiler.available());
+        var profile = root.resolve("profile");
+        var book = new Notebook(root, profile);
+        String id = book.start(book.topics().add("Trees", "Is it connected?").id(), "", 2).id();
+        book.saveArticle(id, 0, "Trees", BODY);
+        var run = ResearchRun.start(id, 5, 2);
+        String revision = Stage.revisionOf(book, id);
+        while (run.status() == ResearchRun.Status.READY) {
+            run = run.dispatch(revision, "review");
+            run = run.finish(run.pending().id(), StepReport.unverified(revision, "未审稿"));
+        }
+        var first = pending(book, profile, run.skip());
+        register(first);
+        var initial = table();
+        finding(initial, 1, "MATHEMATICS", "FAIL");
+        var sealed = stage.apply(first, answer(initial, "first", 10, false), null);
+        var second = pending(book, profile, finish(first, sealed));
+        assertTrue(stage.needsIndependent(second));
+        var blind = table();
+        finding(blind, 1, "ORIGINAL_TEXT", "PENDING");
+        var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
+                .put("body", BODY.replace("2025", "2024")).put("reason", "核对原文后修正书目年份并重查定义。");
+        edit.putArray("issues").add("R1");
+        var changed = stage.apply(second, answer(edit, "edit", 16, false), answer(blind, "blind", 14, true));
+        assertFalse(changed.requiresPlayer());
+        assertEquals(List.of(Check.COMMIT), changed.receipts().stream().map(StepReport.Receipt::check).toList());
+        var limit = finish(second, changed);
+        assertTrue(ResearchRun.requiresRevisionProof(limit.history().getLast()));
+        assertEquals(ResearchRun.Status.LIMIT, limit.status());
+        var current = afterSyntheticProof(second, limit.extend());
+        assertFalse(stage.needsIndependent(current));
+        var expected = Set.of("I1-C1-MATHEMATICS", "I1-C1-ORIGINAL_TEXT", "I1-R1-EDIT");
+        var prior = ReferenceStageArchive.previous(current);
+        assertEquals(ReferenceStageArchive.Previous.empty(expected), prior);
+        assertEquals(prior, ReferenceStageArchive.previous(current, ReferenceStageInventory.read(current)));
+        assertFalse(stage.context(current).contains("合成样例书目"));
+        register(current);
+        var resealed = stage.apply(current, answer(table(), "new-initial", 20, false), null);
+        var compare = pending(current.notebook(), profile, finish(current, resealed));
+        var fresh = ReferenceStageArchive.previous(compare);
+        assertEquals("new-initial", fresh.initial().requestId());
+        assertEquals(expected, fresh.issues());
+    }
+
+    @Test void supplementaryEditReturnsThroughProofWithoutDiscardingUnresolvedCitationFindings() throws Exception {
+        assumeTrue(TexCompiler.available());
+        var profile = root.resolve("profile");
+        var book = new Notebook(root, profile);
+        String id = book.start(book.topics().add("Trees", "Is it connected?").id(), "", 10).id();
+        book.saveArticle(id, 0, "Trees", BODY);
+        var initial = pending(book, profile, ResearchRun.start(id, 6));
+        var issues = Set.of("I1-C1-MATHEMATICS");
+        var findings = table();
+        finding(findings, 1, "MATHEMATICS", "FAIL");
+        var packet = ReferenceStageArchive.packet(initial, answer(findings, "earlier", 1, false), null, issues);
+        var commit = ReferenceStageArchive.save(initial, packet);
+        var retry = new Evidence(initial.revision(), List.of(commit), List.of("书目待复核"));
+        var review = pending(book, profile, finish(initial, retry));
+        assertTrue(ReferenceStage.reviewDue(review));
+        String rules = RuleLoader.selected(HOME, profile).scoringSnapshot(5, RuleLoader.Role.COORDINATOR).digest();
+        var blind = JSON.createObjectNode().put("reviewRules", rules)
+                .put("basis", ReviewBasis.read(review).orElseThrow().receiptId())
+                .put("excerpt", QUOTE).put("review", "请注明树的连通性来自定义。")
+                .put("noAdvice", false).put("exhausted", false);
+        blind.putArray("issues").add("请注明树的连通性来自定义。");
+        var scores = blind.putObject("scores");
+        for (var line : ReviewDesk.template(book, id, 1, HOME, profile).lines().toList()) {
+            if (line.startsWith("基础·") || line.startsWith("已验证贡献·")) {
+                scores.putObject(line.substring(0, line.length() - 1)).put("score", 4.5).put("at", "首句")
+                        .put("reason", "已核对树的定义及其出处").put("gap", "无").put("confidence", "高");
+            }
+        }
+        var main = JSON.createObjectNode().put("reviewRules", rules).put("clear", false)
+                .put("excerpt", QUOTE).put("impact", "明确连通性来自定义。");
+        main.putArray("resolutions");
+        main.putObject("replacement").put("title", "Trees").put("body", BODY.replace("[1].", "by definition [1]."));
+        var edit = stage.apply(review, answer(main, "edit", 6, false), answer(blind, "review", 4, true));
+        assertFalse(edit.requiresPlayer(), edit.gaps()::toString);
+        assertTrue(edit.receipts().isEmpty());
+        var proof = finish(review, edit);
+        assertTrue(ResearchRun.requiresRevisionProof(proof.history().getLast()), edit.gaps()::toString);
+        var current = afterSyntheticProof(review, proof);
+        assertTrue(ReferenceStage.reviewDue(current));
+        assertTrue(stage.needsIndependent(current));
+        assertTrue(stage.format(current, true).contains("仅补审"));
+        assertEquals(ReferenceStageArchive.Previous.empty(issues), ReferenceStageArchive.previous(current));
     }
 
     @Test void revisionCannotDropInitialOrBlindFindingsOrMergeDifferentProblemsAtOneCitation() throws Exception {

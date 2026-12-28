@@ -10,6 +10,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -53,14 +55,14 @@ final class ProofBatchJourneyTest {
             case 1, 2, 3 -> "BatchPrivate 本轮尚未完成。";
             case 4 -> "仅完成有限样例的核对。";
             case 5 -> COMPLETE;
-            default -> throw new AssertionError("Must stop for player approval");
+            default -> throw new AssertionError("Missing tools must stop retries");
         };
         var reply = JSON.createObjectNode().put("status", lastBatch ? "COMPLETE" : "INCOMPLETE")
                 .put("summary", summary).put("quote", summary);
         var gaps = reply.putArray("gaps");
         if (!lastBatch) gaps.add("BatchPrivate gap");
         // A declared open issue overrides COMPLETE. Free text is evaluated with the formal evidence,
-        // after player review, as exercised by ProofOpinionJourneyTest.
+        // in an independent review, as exercised by ProofOpinionJourneyTest.
         if (round == 4) gaps.add("一般情形尚未检查。");
         var data = reply.putObject("data");
         var claims = data.putArray("claims");
@@ -108,18 +110,20 @@ final class ProofBatchJourneyTest {
                 return response(previousRounds + requests, material).toString();
             }
         };
-        var stage = new ProofStage((_, _) -> { throw new AssertionError("No replay before approval"); });
+        var stage = new ProofStage();
         try (var pilot = new ResearchPilot(book, GAME, profile, 1, Map.of(4, stage), _ -> { })) {
             var stopped = pilot.start(ready, 70, Stage.revisionOf(book, ready.id()), channel)
                     .toCompletableFuture().get(90, TimeUnit.SECONDS);
             assertEquals(channel.requests, stopped.used());
             assertEquals(4, stopped.step());
-            assertTrue(stopped.history().stream().filter(e -> e.report() != null)
+            boolean submitted = previousRounds > 0;
+            assertTrue(stopped.history().stream().filter(e -> e.report() != null && e.action() == ResearchRun.Action.RETRY)
                     .allMatch(e -> e.report().receipts().isEmpty()));
+            assertEquals(submitted, ClaimDesk.automatic(book, ready.id(), 1, profile).isPresent());
             assertTrue(ClaimDesk.reviewed(book, ready.id(), 1, profile).isEmpty());
             for (String file : List.of("research/claims.json", "lean/Challenge.lean", "lean/Solution.lean",
                     "lean/lake-manifest.json", "lean/comparator.json")) {
-                assertTrue(book.store().readEvidence(ready.id(), file).isEmpty(), file);
+                assertEquals(submitted, book.store().readEvidence(ready.id(), file).isPresent(), file);
             }
             return stopped;
         }
@@ -353,6 +357,7 @@ final class ProofBatchJourneyTest {
         assertTrue(reopened.store().readEvidence(id, CANDIDATE).isEmpty());
     }
 
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
     @Test void resumeAfterRestartAndOnlyCommitTheCompleteMergedCandidate() throws Exception {
         var book = open();
         String id = book.start(book.topics().add("Identities", "Check the identities.").id(),
@@ -366,7 +371,15 @@ final class ProofBatchJourneyTest {
         assertEquals(first, reopened.run(id).orElseThrow());
         assertTrue(reopened.store().readEvidence(id, CANDIDATE).isEmpty());
         var ready = reopened.saveRun(id, reopened.run(id).orElseThrow().extend());
-        var stopped = group(reopened, ready, first.used());
+        String key = "laevateinn.proof.nativeRoot";
+        String before = System.setProperty(key, profile.resolve("missing-native-tools").toString());
+        ResearchRun stopped;
+        try {
+            stopped = group(reopened, ready, first.used());
+        } finally {
+            if (before == null) System.clearProperty(key);
+            else System.setProperty(key, before);
+        }
         assertEquals(ResearchRun.Status.BLOCKED, stopped.status());
         assertEquals(2, stopped.used());
         assertEquals(ResearchRun.Action.BLOCK, stopped.history().getLast().action());
@@ -379,7 +392,10 @@ final class ProofBatchJourneyTest {
         byte[] candidate = restored.store().readCommittedEvidence(id, CANDIDATE, 2 << 20).orElseThrow();
         assertEquals(JSON.valueToTree(PROOFS), JSON.readTree(candidate).path("declarations"));
         String form = ClaimDesk.template(restored, id, 1, GAME, profile);
-        assertTrue(form.contains("启用候选=否") && form.contains("全文核定=否"));
+        assertTrue(form.contains("自动研究已启用本版候选"));
+        assertTrue(ClaimDesk.reviewed(restored, id, 1, profile).isEmpty());
+        assertEquals(List.of(StepReport.Check.INVENTORY), stopped.history().getLast().report().receipts()
+                .stream().map(StepReport.Receipt::check).toList());
         assertEquals(PROOFS.stream().map(Declaration::target).toList(), form.lines().filter(line -> line.startsWith("V1C"))
                 .map(line -> line.substring(line.lastIndexOf('｜') + 1)).toList());
     }

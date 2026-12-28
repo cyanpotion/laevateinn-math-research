@@ -401,7 +401,7 @@ public final class ReviewStage implements Stage {
     static String proofInstructions(Context c) throws IOException {
         if (c.run().skipped().contains(4)) return "";
         var policy = proofRules(c);
-        return "\n仅在本轮改稿时，尽量为修订后的英文正文同步提供第 4 步候选。下列规范仅用于新稿证明草案。\n"
+        return "\n本轮改稿后将自动返回第 4 步复核新版。若已有完整证明，可随稿附上草案供下一轮使用。下列规范仅用于新稿证明草案。\n"
                 + policy.text() + "\n外层 data 可另加 proofDraft 对象，"
                 + (policy.privateSource() ? "仅含 data。" : "仅含 rulesVersion 和 data。rulesVersion 原样填 " + policy.digest() + "。")
                 + "以下 data 专指 proofDraft.data，行号按新正文计算。\n"
@@ -435,24 +435,18 @@ public final class ReviewStage implements Stage {
         }
         check(revised);
         if (run.skipped().contains(4)) return Evidence.missing(revised, reason);
-        var gaps = new ArrayList<String>();
-        gaps.add(reason);
         var data = proofDraft.path("data");
         if (proofDraft.isObject() && proofDraft.size() == 2 && data.isObject() && data.size() == 2
                 && data.path("claims").isArray() && data.path("declarations").isArray()
                 && proofRules(revised).digest().equals(proofDraft.path("rulesVersion").textValue())) {
             var rows = ProofStage.candidates(revised, data.get("claims"));
-            if (rows != null && !rows.isEmpty()) {
-                var candidate = ProofStage.propose(revised, rows, data.get("declarations"));
-                if (candidate.requiresPlayer()) gaps.addAll(candidate.gaps());
+            if (rows != null && !rows.isEmpty() && rows.stream().noneMatch(row ->
+                    row.target().isBlank() || row.premises().isBlank() || row.evidence().isBlank())) {
+                ProofStage.prepareRevision(revised, rows, data.get("declarations"));
             }
         }
         check(revised);
-        if (gaps.size() == 1) gaps.add("未取得与新稿和当前规范一致的完整 Lean 候选，请先核对本篇证明文件。");
-        String action = run.pending().number() == run.limit() ? "续组" : "已解除";
-        gaps.add("新版须重新形式化核验。请到「研究助手 → 数学结论 → 整理结论」核对新版并完成全文核定，"
-                + "再在「处理研究」选择「" + action + "」并继续自动研究。");
-        return new Evidence(revised.revision(), List.of(), gaps, true);
+        return new Evidence(revised.revision(), List.of(), List.of(reason, ResearchRun.REVISION_PROOF_GAP));
     }
 
     private static boolean identified(Answer answer) {

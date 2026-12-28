@@ -115,6 +115,10 @@ final class ClaimDeskAutomaticTest {
         book.saveDraft(id, "Revised", STATEMENT + "\nProof. Reflexivity again.");
         blocked(1);
         blocked(2);
+        assertTrue(ClaimDesk.earlierAutomaticInputs(book, id, 2, profile));
+        book.store().saveEvidence(id, SOLUTION, ANSWER.getBytes(UTF_8));
+        assertFalse(ClaimDesk.earlierAutomaticInputs(book, id, 2, profile));
+        book.store().saveEvidence(id, SOLUTION, corrected.getBytes(UTF_8));
         stage(2, corrected);
         assertNotEquals(fixed.approvalSha256(), activate(2).approvalSha256());
         assertArrayEquals(prior, committed(CANDIDATE));

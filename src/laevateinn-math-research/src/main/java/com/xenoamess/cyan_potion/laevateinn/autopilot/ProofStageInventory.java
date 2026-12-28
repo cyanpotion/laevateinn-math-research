@@ -68,7 +68,8 @@ final class ProofStageInventory {
             // Preserve only manuscript coordinates, never a private path typed in the proof-location field.
             rows.add(new KnowledgeIndex.Claim(row.id(), row.target(), "", row.statement(), premises,
                     KnowledgeIndex.Status.UNCHECKED, "", List.of(), row.lines().stream().map(n -> "L" + n).toList(),
-                    new KnowledgeIndex.Evidence("lean/Challenge.lean", "本版声明人工核对", review.challengeSha256()), List.of()));
+                    new KnowledgeIndex.Evidence("lean/Challenge.lean",
+                            ClaimDesk.automatic(review) ? "本版声明由模型提交" : "本版声明人工核对", review.challengeSha256()), List.of()));
         }
         if (headers.isEmpty() || headers.size() != claimsByTarget.size()) throw new IOException();
         // Keep the player's order in the register. The native audit must follow the declarations
@@ -144,7 +145,7 @@ final class ProofStageInventory {
     }
 
     private static boolean currentApproval(Context c, ClaimDesk.Review approval) throws IOException {
-        return ClaimDesk.reviewed(c.notebook(), c.id(), c.edition(), c.profile()).filter(approval::equals).isPresent();
+        return ProofStage.review(c).filter(approval::equals).isPresent();
     }
 
     private static boolean sameClaims(KnowledgeIndex.Manuscript expected, KnowledgeIndex.Manuscript actual) {

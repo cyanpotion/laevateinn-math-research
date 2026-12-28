@@ -12,6 +12,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -28,7 +30,8 @@ final class StudioClaimStatusBoundaryTest {
     private static final String PIN = "请在研究记录中固定本篇 Lean 版本。";
     private static final String MISSING_CHALLENGE = "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。";
 
-    @Test void equalCandidateCountsDistinguishExcerptsFromAnInertProofDraft(@TempDir Path profile) throws Exception {
+    @Test @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void equalCandidateCountsDistinguishExcerptsFromAnAutomaticallyInstalledDraft(@TempDir Path profile) throws Exception {
         var book = new Notebook(HOME, profile, profile.resolve("collection"));
         String id = book.start(book.topics().add("Identities", "Check equalities.").id(), "", 1).id();
         var reply = JsonNodeFactory.instance.objectNode().put("status", "INCOMPLETE")
@@ -91,7 +94,7 @@ final class StudioClaimStatusBoundaryTest {
             assertTrue(book.store().readEvidence(id, "research/claims.json").isEmpty());
             for (String view : List.of(StudioReview.template(stopped), StudioTimeline.report(stopped))) {
                 assertTrue(view.contains("固定 Lean") && view.contains("版本锁不会安装工具"), view);
-                assertTrue(view.contains("准备 Challenge") && view.contains("Solution.lean"), view);
+                assertTrue(view.contains("自动研究准备 Challenge") && view.contains("Solution.lean"), view);
                 assertFalse(view.contains("「全文核定」改为是"));
                 assertFalse(view.contains("启用候选") || view.contains("PRIVATE_MODEL_GAP"));
             }
@@ -114,24 +117,33 @@ final class StudioClaimStatusBoundaryTest {
 
             reply.put("status", "COMPLETE").put("summary", COMPLETE).put("quote", COMPLETE);
             var resumed = book.saveRun(id, incomplete.extend());
-            var preview = pilot.start(resumed, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            // Stop before any real process can start, regardless of the installed toolchains.
+            String previous = System.setProperty(StudioProofSettings.NATIVE_ROOT, profile.resolve("missing-tools").toString());
+            ResearchRun preview;
+            try {
+                preview = pilot.start(resumed, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            } finally {
+                if (previous == null) System.clearProperty(StudioProofSettings.NATIVE_ROOT);
+                else System.setProperty(StudioProofSettings.NATIVE_ROOT, previous);
+            }
             assertEquals(4, preview.step());
             assertEquals(ResearchRun.Status.LIMIT, preview.status());
             assertEquals(ResearchRun.Action.BLOCK, preview.history().getLast().action());
-            assertTrue(preview.history().getLast().report().receipts().isEmpty());
+            assertEquals(List.of(StepReport.Check.INVENTORY), preview.history().getLast().report().receipts()
+                    .stream().map(StepReport.Receipt::check).toList());
             assertTrue(book.store().readCommittedEvidence(id, PREVIEW, 1024 * 1024).isPresent());
-            assertFalse(StudioLean.report(book, id, LeanToolchains.latest(), profile, HOME)
-                    .contains("未附 Lean 证明草案"));
+            String installed = StudioLean.report(book, id, LeanToolchains.latest(), profile, HOME);
+            assertTrue(installed.contains("已登记 71 项") && installed.contains("暂无可核实的同版结果"), installed);
+            assertFalse(installed.contains("未附 Lean 证明草案") || installed.contains("Example.identity"));
             String proposed = ClaimDesk.report(book, id, 1, HOME, profile);
-            assertTrue(proposed.contains("自动研究待审 71 项"));
-            assertTrue(proposed.contains("包含 Lean 声明和证明草案"), proposed);
-            assertFalse(proposed.contains("没有 Lean 声明和证明草案"));
-            assertTrue(ClaimDesk.template(book, id, 1, HOME, profile).contains("# 启用候选=否"));
+            assertTrue(proposed.contains("自动研究已启用本版候选，共 71 项"), proposed);
+            assertTrue(proposed.contains("未记录人工核定"), proposed);
+            assertTrue(ClaimDesk.automatic(book, id, 1, profile).isPresent());
             assertTrue(ClaimDesk.reviewed(book, id, 1, profile).isEmpty());
-            assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
-            assertTrue(book.store().readEvidence(id, "lean/Solution.lean").isEmpty());
+            assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isPresent());
+            assertTrue(book.store().readEvidence(id, "lean/Solution.lean").isPresent());
             for (String view : List.of(StudioReview.template(preview), StudioTimeline.report(preview))) {
-                assertTrue(view.contains("「启用候选」改为是") && view.contains("仍需本机重放"), view);
+                assertFalse(view.contains("「启用候选」改为是") || view.contains("「全文核定」改为是"), view);
                 assertFalse(view.contains("PRIVATE_MODEL_GAP"));
             }
         }

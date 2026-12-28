@@ -766,9 +766,10 @@ public final class ResearchPilot implements AutoCloseable {
             } else if (trial != null && trial.ran() && !trial.clean()) {
                 // A broken draft must stay editable, without locking the player into approval.
                 evidence = Stage.Evidence.missing(ctx, "解答未通过隔离试编。请按本机诊断继续修正并重新检查全文。");
-            } else if (stage instanceof ProofStage proof && second == null && retry != null
-                    && retry.instructions() == run.instructions().size()) {
-                evidence = proof.apply(ctx, response.answer(), null, retry.receipts());
+            } else if (stage instanceof ProofStage proof && second == null) {
+                var prior = retry != null && retry.instructions() == run.instructions().size()
+                        ? retry.receipts() : List.<StepReport.Receipt>of();
+                evidence = proof.applyAutomatic(ctx, response.answer(), prior);
             } else {
                 evidence = stage.apply(ctx, response.answer(), second == null ? null : second.answer());
             }

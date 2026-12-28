@@ -11,7 +11,6 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget;
-import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -131,7 +130,7 @@ public final class ResponsesJourney implements AutoCloseable {
             turns.add(step);
             var message = new Message(body.path("instructions").textValue(), input.at("/0/content").textValue());
             if (referenceOpinion || step == 4 && independent) {
-                assertEquals(2, run.pending().number());
+                assertEquals(referenceOpinion ? 2 : 1, run.pending().number());
                 assertTrue(body.path("tools").isEmpty());
                 assertTrue(message.input().lines().anyMatch(line -> line.matches("executionSha256=[0-9a-f]{64}")));
             }
@@ -203,30 +202,17 @@ public final class ResponsesJourney implements AutoCloseable {
         }
     }
 
-    public void verifyDraft() throws IOException {
-        if (failure != null) throw failure;
-        var book = room.notebook;
-        assertTrue(ClaimDesk.reviewed(book, id, 2, room.profile).isEmpty());
-        assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
-        assertTrue(book.store().readEvidence(id, "lean/Solution.lean").isEmpty());
-        var scratch = new ProofScratch(room.profile, id, Stage.revisionOf(book, id), owner.toString(), "DIRECT");
-        assertEquals(new ProofScratch.Draft(files.challenge(), files.solution()), scratch.load().orElseThrow());
-    }
-
-    public void verifyApproved() throws IOException {
-        var papers = room.notebook.store();
-        assertArrayEquals(files.challenge().getBytes(UTF_8), papers.readEvidence(id, "lean/Challenge.lean").orElseThrow());
-        assertArrayEquals(files.solution().getBytes(UTF_8), papers.readEvidence(id, "lean/Solution.lean").orElseThrow());
-    }
-
     public synchronized void verifyTurns() throws IOException {
         if (failure != null) throw failure;
-        assertEquals(List.of(1, 2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7), turns);
-        assertEquals(1, posts.stream().filter(post -> post.step() == 4 && post.independent()).count());
+        var scratch = new ProofScratch(room.profile, id, Stage.revisionOf(room.notebook, id), owner.toString(), "DIRECT");
+        assertEquals(new ProofScratch.Draft(files.challenge(), files.solution()), scratch.load().orElseThrow());
+        assertEquals(List.of(1, 2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7), turns);
+        assertEquals(List.of(false, false, false, false, false, false, true), posts.stream()
+                .filter(post -> post.step() == 4).map(Post::independent).toList());
         assertEquals(List.of(false, false, true, false, false, true), posts.stream()
                 .filter(post -> post.step() == 6).map(Post::independent).toList());
-        // Sixteen role calls, eleven coordinator reads and four additional proof tools.
-        assertEquals(31, posts.size());
+        // Fifteen role calls, ten coordinator reads and four additional proof tools.
+        assertEquals(29, posts.size());
         assertEquals(posts.size(), posts.stream().map(Post::request).distinct().count());
         var records = BudgetLog.load(room.profile).receipts();
         assertEquals(posts.size(), records.size());

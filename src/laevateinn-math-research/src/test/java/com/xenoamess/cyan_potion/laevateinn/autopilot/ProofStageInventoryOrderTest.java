@@ -103,6 +103,42 @@ class ProofStageInventoryOrderTest {
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void independentReviewBindsAllRegisteredLocationsToExecutedTargetsWithoutSharingNotes() throws Exception {
+        var c = paper();
+        String form = ClaimDesk.template(c.notebook(), c.id(), 1, GAME, c.profile())
+                .replace("# 全文核定=否", "# 全文核定=是")
+                .replace("C2｜2｜", "C2｜2,3｜")
+                .replace("｜Proof｜" + B, "｜正文第 3 行｜" + B)
+                .replace("｜Proof｜" + A, "｜正文第 3 行 PRIVATE_NOTE｜" + A);
+        ClaimDesk.save(c.notebook(), c.id(), 1, GAME, c.profile(), form);
+        String prior = System.setProperty(NATIVE, System.getProperty("laevateinn.test.nativeLean"));
+        try {
+            var result = ProofStage.recheck(c);
+            assertTrue(result.gaps().isEmpty(), result.gaps()::toString);
+        } finally {
+            if (prior == null) System.clearProperty(NATIVE);
+            else System.setProperty(NATIVE, prior);
+        }
+        var material = ProofStage.materialForCheck(c);
+        String mappings = material.context().lines().filter(line -> line.startsWith("[")).findFirst().orElseThrow();
+        assertEquals(JSON.readTree("""
+                [{"id":"C1","target":"Example.zeta","lines":[1]},
+                 {"id":"C2","target":"Example.alpha","lines":[2,3],"evidenceLine":3}]
+                """), JSON.readTree(mappings));
+        assertFalse(material.context().contains("PRIVATE_NOTE"));
+        assertFalse(material.context().contains(reviewed(c).approvalSha256()));
+        assertFalse(material.execution().contains("PRIVATE_NOTE"));
+        assertTrue(material.context().contains("Challenge.lean"));
+        assertTrue(material.context().contains("Solution.lean"));
+
+        String changed = ClaimDesk.template(c.notebook(), c.id(), 1, GAME, c.profile())
+                .replace("# 全文核定=否", "# 全文核定=是").replace("C2｜2,3｜", "C2｜2｜");
+        ClaimDesk.save(c.notebook(), c.id(), 1, GAME, c.profile(), changed);
+        assertThrows(IOException.class, () -> ProofStage.materialForCheck(c));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
     void reversedPlayerListPassesNativeInputReconstructionAndBothLocalChecks() throws Exception {
         var c = paper();
         var inventory = read(c, reviewed(c), "native-order", true);

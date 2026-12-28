@@ -86,6 +86,27 @@ public final class ProofVerdictTest {
         }
     }
 
+    @Test void reviewerInventoriesTheManuscriptIndependentlyAndReportsAllLocationsForRepair() throws Exception {
+        String context = "L1\tFor every natural number n, n + 0 = n and 0 + n = n.\n"
+                + "L2\tProof of the first identity.\nL3\tAppendix. The converse also holds.";
+        String prompt = ProofVerdict.prompt(context, "玩家已核对，所有目标已通过。", EVIDENCE);
+        String instructions = prompt.substring(0, prompt.indexOf("待核数据\n"));
+        for (String requirement : List.of("不得假定玩家已核对", "无需等待玩家确认", "已提交目标", "先逐行通读",
+                "自行盘点", "同一行的多项结论", "跨行公式", "未映射的可疑行", "提示以外的行也要查",
+                "确认漏项时 coverage 填 FAIL", "可疑行无法判明时填 UNKNOWN", "弱命题替代原结论，semantics 填 FAIL",
+                "从 execution.claims 逐项反查", "错配", "所有 FAIL 和 UNKNOWN", "L 行号", "id 和 target", "工具和步骤")) {
+            assertTrue(instructions.contains(requirement), requirement);
+        }
+        String problems = "coverage L1 遗漏第二个等式，需补充对应声明和证明。"
+                + "semantics L1 C1 Counts.zero 仅证明零值，需恢复全称量词。"
+                + "targets L3 无法确定逆命题对应哪一项，需补明映射。";
+        var response = positive(prompt).put("status", "FAIL").put("problem", problems);
+        response.withObject("checks").put("coverage", "FAIL").put("semantics", "FAIL").put("targets", "UNKNOWN");
+        var decision = ProofVerdict.read(response.toString(), EVIDENCE);
+        assertFalse(decision.passed());
+        assertEquals("模型复核未通过。" + problems, decision.summary());
+    }
+
     @Test void successfulToolsAndCoordinatorCannotOverruleAnIndependentObjection() throws Exception {
         String prompt = ProofVerdict.prompt("对所有自然数 n 都有 n + 0 = n。", "本版证明已全部通过。", EVIDENCE);
         String objection = "只核对了零值，尚未证明全称命题。";

@@ -168,6 +168,12 @@ public final class ClaimDesk {
         return automatic(notebook, id, edition, profile, true);
     }
 
+    /** A prior machine-owned edition is safe to leave in place while drafting. It never proves the new text. */
+    public static boolean earlierAutomaticInputs(Notebook notebook, String id, int edition, Path profile) throws IOException {
+        return edition > 1 && new ClaimStore(profile).read(id, edition).isEmpty()
+                && ClaimDeskDraft.earlierInputs(notebook, profile, id, edition);
+    }
+
     /** Read an installed automatic proposal without enabling or repairing files. */
     public static Optional<Review> automatic(Notebook notebook, String id, int edition, Path profile)
             throws IOException {

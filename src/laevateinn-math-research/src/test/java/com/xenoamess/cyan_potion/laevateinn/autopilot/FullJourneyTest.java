@@ -40,9 +40,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ManuscriptJourneyTest.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -67,7 +70,7 @@ final class FullJourneyTest {
     private Article article;
     private boolean nativeProof;
     private boolean direct;
-    private String approvedForm;
+    private ProofRound proofRound;
     @TempDir Path home;
     private Path profile;
     private Notebook book;
@@ -158,24 +161,12 @@ final class FullJourneyTest {
             if (step > 4) return audit.send(request, message, search, independent, step);
             assertEquals(4, step);
             assertFalse(search);
-            if (independent) {
-                assertTrue(nativeProof);
-                assertEquals(2, proofRequests.size());
-                assertFalse(proofRequests.contains(request));
-                assertEquals(2, ClaimDesk.reviewed(book, id, 2, profile).orElseThrow().rows().size());
-                return proofVerdict(message, TOTAL);
-            }
+            if (nativeProof) return proofRound.send(request, message, independent, direct);
+            assertFalse(independent);
             assertTrue(proofRequests.add(request));
             var run = book.run(id).orElseThrow();
             assertEquals(Status.PENDING, run.status());
             assertEquals(proofRequests.size(), run.pending().number());
-            if (nativeProof) {
-                assertTrue(message.input().contains(TOTAL));
-                if (run.used() == 0) return declarations(book.draft(id).orElseThrow().body().lines().toList());
-                assertEquals(1, run.used(), run.gaps()::toString);
-                assertTrue(ClaimDesk.reviewed(book, id, 2, profile).isPresent());
-                return proofReply(JSON.createObjectNode());
-            }
             assertTrue(message.input().contains(CLAIM));
             var lines = book.draft(id).orElseThrow().body().lines().toList();
             int theorem = lines.indexOf("Theorem 1. " + CLAIM) + 1;
@@ -192,15 +183,133 @@ final class FullJourneyTest {
         }
     }
 
-    static String proofVerdict(Message message, String theorem) throws IOException {
+    /**
+     * Supply a synthetic local PDF for the saved second edition before the first review.
+     * This fixture does not exercise acquiring the cited original.
+     */
+    static Consumer<ResearchPilot.Progress> citationFixture(Notebook book, Path home, Path profile) {
+        var registered = new AtomicBoolean();
+        return progress -> {
+            if (progress.step() == 5 && registered.compareAndSet(false, true))
+                assertDoesNotThrow(() -> AuditJourneyTest.registerSource(book, progress.id(), 2, home, profile));
+        };
+    }
+
+    /** One coordinator submission and a distinct, read-only opinion on the very same attempt. */
+    static final class ProofRound {
+        private final Notebook book;
+        private final String id;
+        private final Path home;
+        private final Path profile;
+        private final String theorem;
+        private final List<String> targets;
+        private final ProofSources files;
+        private ResearchRun.Attempt attempt;
+        private UUID coordinator;
+        private String reply;
+        private ClaimDesk.Review automatic;
+        private String form;
+
+        ProofRound(Notebook book, String id, Path home, Path profile, String theorem, List<String> targets,
+                   ProofSources files) {
+            this.book = book;
+            this.id = id;
+            this.home = home;
+            this.profile = profile;
+            this.theorem = theorem;
+            this.targets = targets;
+            this.files = files;
+        }
+
+        String send(UUID request, Message message, boolean independent, boolean workspace) throws IOException {
+            var run = book.run(id).orElseThrow();
+            assertEquals(4, run.step());
+            assertEquals(Status.PENDING, run.status());
+            assertEquals(0, run.used(), run.gaps()::toString);
+            assertEquals(1, run.pending().number());
+            assertEquals(Stage.revisionOf(book, id), run.pending().revision());
+            assertTrue(ClaimDesk.reviewed(book, id, 2, profile).isEmpty());
+            if (!independent) {
+                assertNull(coordinator, "Unexpected second proof submission");
+                assertTrue(message.input().contains(theorem));
+                assertTrue(ClaimDesk.automatic(book, id, 2, profile).isEmpty());
+                assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
+                assertTrue(book.store().readEvidence(id, "lean/Solution.lean").isEmpty());
+                attempt = run.pending();
+                coordinator = request;
+                reply = declarations(book.draft(id, 2).orElseThrow().body().lines().toList(), theorem, targets, workspace);
+                return reply;
+            }
+            assertEquals(attempt, run.pending());
+            assertNotEquals(coordinator, request);
+            automatic = ClaimDesk.automatic(book, id, 2, profile).orElseThrow();
+            assertTrue(automatic.approvalSha256().matches("auto:[0-9a-f]{64}"));
+            assertEquals(targets, automatic.rows().stream().map(ClaimDesk.Row::target).toList());
+            assertEquals(ProofStageInventory.hash(files.challenge().getBytes(UTF_8)), automatic.challengeSha256());
+            verifyFiles(book);
+            form = ClaimDesk.template(book, id, 2, home, profile);
+            assertTrue(targets.stream().allMatch(form::contains));
+            assertFalse(form.contains("全文核定=是"));
+            return proofVerdict(message, automatic, reply, files);
+        }
+
+        private void verifyFiles(Notebook notebook) throws IOException {
+            assertArrayEquals(files.challenge().getBytes(UTF_8),
+                    notebook.store().readEvidence(id, "lean/Challenge.lean").orElseThrow());
+            assertArrayEquals(files.solution().getBytes(UTF_8),
+                    notebook.store().readEvidence(id, "lean/Solution.lean").orElseThrow());
+        }
+
+        void verifyReopened(Stage.Context c) throws IOException {
+            assertTrue(c.run().history().stream().allMatch(e ->
+                    e.action() == Action.DISPATCH || e.action() == Action.RETRY || e.action() == Action.PASS));
+            var events = c.run().history().stream().filter(e -> e.step() == 4).toList();
+            assertEquals(List.of(Action.DISPATCH, Action.PASS), events.stream().map(ResearchRun.Event::action).toList());
+            assertEquals(attempt, events.getLast().attempt());
+            assertEquals(c.revision(), attempt.revision());
+            assertEquals(c.revision(), events.getLast().report().revision());
+            var reopened = c.notebook();
+            verifyFiles(reopened);
+            assertEquals(automatic, ClaimDesk.automatic(reopened, id, 2, profile).orElseThrow());
+            assertThrows(IOException.class, () -> ClaimDesk.template(reopened, id, 2, home, profile));
+            assertThrows(IOException.class, () -> ClaimDesk.propose(reopened, id, 2, profile, automatic.rows()));
+            assertThrows(IOException.class, () -> ClaimDesk.save(reopened, id, 2, home, profile, form));
+            assertTrue(ClaimDesk.reviewed(reopened, id, 2, profile).isEmpty());
+            assertEquals(automatic, ClaimDesk.automatic(reopened, id, 2, profile).orElseThrow());
+            assertTrue(ProofStage.current(c), "上架后同版证明回执仍须可核对");
+            var receipt = events.getLast().report().receipts().stream()
+                    .filter(r -> r.check() == Check.LOCAL_PROOFS).findFirst().orElseThrow();
+            assertTrue(receipt.location().matches("sha256:[0-9a-f]{64}"));
+            String path = "research/proofs/" + receipt.location().substring("sha256:".length()) + ".json";
+            byte[] archive = reopened.store().readEvidence(id, path).orElseThrow();
+            assertEquals("sha256:" + ProofStageInventory.hash(archive), receipt.location());
+            var replay = JSON.readValue(archive, Formalization.Replay.class);
+            assertEquals(c.revision(), replay.revision());
+            assertEquals(receipt.source(), replay.session());
+            assertEquals(Set.of(Formalization.Tool.LEAN, Formalization.Tool.COMPARATOR), replay.runs().stream()
+                    .map(Formalization.Run::tool).collect(Collectors.toSet()));
+            for (var run : replay.runs()) {
+                assertTrue(run.local() && run.cleanBuild() && !run.isolated());
+                assertEquals(0, run.exitCode());
+                assertEquals(targets, run.targets().stream().map(Formalization.Target::target).toList());
+            }
+        }
+    }
+
+    private static String proofVerdict(Message message, ClaimDesk.Review review, String reply, ProofSources files)
+            throws IOException {
         assertEquals("独立复核本机形式化证据。只依据提供的材料按约定返回结果。", message.instructions());
         String prompt = message.input();
         var data = JSON.readTree(prompt.substring(prompt.lastIndexOf('\n') + 1));
-        assertTrue(data.path("context").asText().contains(theorem));
-        assertEquals(proofReply(JSON.createObjectNode()), data.path("originalReply").textValue());
+        String context = data.path("context").asText();
+        for (var row : review.rows()) assertTrue(context.contains(row.statement()));
+        assertTrue(context.contains(files.challenge()));
+        assertTrue(context.contains(files.solution()));
+        assertEquals(reply, data.path("originalReply").textValue());
         var execution = JSON.readTree(data.path("execution").textValue());
         assertEquals("native", execution.path("mode").textValue());
-        assertEquals(2, execution.path("claims").size());
+        assertEquals(review.rows().stream().map(ClaimDesk.Row::target).toList(),
+                execution.path("claims").valueStream().map(row -> row.path("target").textValue()).toList());
         var runs = execution.path("runs");
         assertEquals(2, runs.size());
         assertEquals(Set.of("LEAN", "COMPARATOR"), runs.valueStream()
@@ -214,26 +323,26 @@ final class FullJourneyTest {
         return ProofVerdictTest.pass(prompt);
     }
 
-    static String proofReply(ObjectNode data) {
+    private static String proofReply(ObjectNode data) {
         var reply = JSON.createObjectNode().put("status", "COMPLETE")
                 .put("summary", PROOF_SUMMARY).put("quote", PROOF_QUOTE);
         reply.putArray("gaps");
-        if (!data.has("claims")) data.putArray("claims");
+        assertEquals(2, data.path("claims").size());
         reply.set("data", data);
         return reply.toString();
     }
 
-    private String declarations(List<String> lines) {
+    private static String declarations(List<String> lines, String total, List<String> targets, boolean workspace) {
         var data = JSON.createObjectNode();
         var claims = data.putArray("claims");
-        for (String target : List.of(GENERAL, ZERO)) {
-            String theorem = target.equals(GENERAL) ? "Theorem 1. " + TOTAL : "Theorem 2. " + AuditJourneyTest.ZERO;
+        for (String target : targets) {
+            String theorem = target.equals(targets.getFirst()) ? "Theorem 1. " + total : "Theorem 2. " + AuditJourneyTest.ZERO;
             int line = lines.indexOf(theorem);
             assertTrue(line >= 0 && lines.get(line + 2).startsWith("Proof."));
             claims.addObject().put("line", line + 1).put("statement", theorem).put("target", target)
                     .put("premises", "无").put("evidenceLine", line + 3);
         }
-        if (direct) return proofReply(data); // The actual Lean files arrive through workspace tools.
+        if (workspace) return proofReply(data); // The actual Lean files arrive through workspace tools.
         var proofs = data.putArray("declarations");
         proofs.addObject().put("target", GENERAL).put("statement", "(m : Nat) : m + m = (1 + 1) * m")
                 .put("proof", "rw [Nat.add_mul, Nat.one_mul]");
@@ -253,21 +362,6 @@ final class FullJourneyTest {
         return settled;
     }
 
-    private void approve(ResearchPilot pilot, ResearchRun result) throws Exception {
-        assertEquals(Status.BLOCKED, result.status(), result.gaps()::toString);
-        assertEquals(1, result.used());
-        assertTrue(result.history().getLast().report().receipts().isEmpty());
-        String preview = ClaimDesk.template(book, id, 2, home, profile);
-        assertTrue(preview.contains(GENERAL) && preview.contains(ZERO) && preview.contains("Nat.add_mul"));
-        ClaimDesk.save(book, id, 2, home, profile, preview.replace("启用候选=否", "启用候选=是")
-                .replace("全文核定=否", "全文核定=是"));
-        assertEquals(2, ClaimDesk.reviewed(book, id, 2, profile).orElseThrow().rows().size());
-        approvedForm = ClaimDesk.template(book, id, 2, home, profile);
-        var resumed = pilot.change(id, ResearchRun::recover);
-        assertEquals(4, resumed.step());
-        assertTrue(resumed.skipped().isEmpty());
-    }
-
     private void restoreLegacyProofSkip(ResearchPilot pilot, ResearchRun result) throws Exception {
         for (int attempt = 1; attempt <= result.limit(); attempt++) {
             assertEquals(attempt, result.used());
@@ -285,6 +379,7 @@ final class FullJourneyTest {
         assertEquals(Status.LIMIT, result.status());
         assertTrue(ClaimDesk.template(book, id, 2, home, profile).contains(TARGET));
         assertTrue(ClaimDesk.reviewed(book, id, 2, profile).isEmpty());
+        assertTrue(ClaimDesk.automatic(book, id, 2, profile).isEmpty());
         assertEquals(Notebook.Kind.NOTES, book.kind(id));
         assertThrows(IllegalStateException.class, () -> pilot.change(id, ResearchRun::skip));
         assertEquals(result, book.run(id).orElseThrow());
@@ -310,7 +405,7 @@ final class FullJourneyTest {
     @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
-    void directResponsesFromSingleDrawThroughWorkspaceAndApprovalToReopenedShelf() throws Exception {
+    void directResponsesFromSingleDrawThroughWorkspaceAndAutomaticProofToReopenedShelf() throws Exception {
         direct = true;
         nativeJourney();
     }
@@ -326,30 +421,6 @@ final class FullJourneyTest {
         } finally {
             if (previous == null) System.clearProperty(NATIVE_ROOT);
             else System.setProperty(NATIVE_ROOT, previous);
-        }
-    }
-
-    private void checkNative(Stage.Context c, StepReport report) throws IOException {
-        var review = ClaimDesk.reviewed(c.notebook(), id, c.edition(), profile).orElseThrow();
-        assertThrows(IOException.class, () -> ClaimDesk.template(c.notebook(), id, 2, home, profile));
-        assertThrows(IOException.class, () -> ClaimDesk.propose(c.notebook(), id, 2, profile, review.rows()));
-        assertThrows(IOException.class, () -> ClaimDesk.save(c.notebook(), id, 2, home, profile, approvedForm));
-        assertEquals(review, ClaimDesk.reviewed(c.notebook(), id, 2, profile).orElseThrow());
-        assertTrue(ProofStage.current(c), "上架后同版证明回执仍须可核对");
-        assertEquals(2, proofRequests.size());
-        var receipt = report.receipts().stream().filter(r -> r.check() == Check.LOCAL_PROOFS).findFirst().orElseThrow();
-        assertTrue(receipt.location().matches("sha256:[0-9a-f]{64}"));
-        String path = "research/proofs/" + receipt.location().substring("sha256:".length()) + ".json";
-        byte[] archive = c.notebook().store().readEvidence(id, path).orElseThrow();
-        assertEquals("sha256:" + ProofStageInventory.hash(archive), receipt.location());
-        var replay = JSON.readValue(archive, Formalization.Replay.class);
-        assertEquals(c.revision(), replay.revision());
-        assertEquals(receipt.source(), replay.session());
-        assertEquals(Set.of(Formalization.Tool.LEAN, Formalization.Tool.COMPARATOR), replay.runs().stream()
-                .map(Formalization.Run::tool).collect(Collectors.toSet()));
-        for (var run : replay.runs()) {
-            assertTrue(run.local() && run.cleanBuild() && !run.isolated());
-            assertEquals(List.of(GENERAL, ZERO), run.targets().stream().map(Formalization.Target::target).toList());
         }
     }
 
@@ -406,28 +477,29 @@ final class FullJourneyTest {
                 4, new ProofStage(), 5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
         ResearchRun finished;
         try (var responses = direct ? new ResponsesJourney(home, profile, id, AuditJourneyTest.ORIGIN, FILES) : null;
-             var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> { })) {
-            var first = new ThroughProof();
-            var result = send(pilot, direct ? responses.channel(first) : first);
-            assertTrue(opinions.seen.isEmpty());
-            if (direct) responses.verifyDraft();
-            assertEquals(List.of(1, 2, 3, 3), first.author.steps);
-            assertEquals(revised, book.draft(id, 2).orElseThrow().body());
-            assertEquals(4, result.step(), result.gaps()::toString);
-            assertEquals(10, result.limit());
-            if (nativeProof) approve(pilot, result);
-            else restoreLegacyProofSkip(pilot, result);
-            if (direct) responses.verifyApproved();
-            AuditJourneyTest.registerSource(book, id, 2, home, profile);
-            var continuation = new ThroughProof();
-            finished = send(pilot, direct ? responses.channel(continuation) : continuation);
+             var pilot = new ResearchPilot(book, home, profile, 1, stages, citationFixture(book, home, profile))) {
+            if (nativeProof) proofRound = new ProofRound(book, id, home, profile, TOTAL, List.of(GENERAL, ZERO), FILES);
+            var script = new ThroughProof();
+            var result = send(pilot, direct ? responses.channel(script) : script);
             if (direct) responses.verifyTurns();
+            assertEquals(List.of(1, 2, 3, 3), script.author.steps);
+            assertEquals(revised, book.draft(id, 2).orElseThrow().body());
+            assertEquals(10, result.limit());
+            if (nativeProof) {
+                finished = result;
+            } else {
+                assertTrue(opinions.seen.isEmpty());
+                assertEquals(4, result.step(), result.gaps()::toString);
+                restoreLegacyProofSkip(pilot, result);
+                script = new ThroughProof();
+                finished = send(pilot, script);
+            }
             assertEquals(Status.SHELVED, finished.status(), () -> finished.step() + " " + finished.gaps());
-            opinions.verify(finished, continuation.audit);
+            opinions.verify(finished, script.audit);
             assertEquals(List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
-                    "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), continuation.audit.calls);
+                    "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), script.audit.calls);
         }
-        assertEquals(nativeProof ? 11 : 19, finished.total());
+        assertEquals(nativeProof ? 10 : 19, finished.total());
         assertEquals(nativeProof ? Set.of() : Set.of(4), finished.skipped());
         var passed = finished.history().stream().filter(e -> e.action() == Action.PASS).toList();
         assertEquals(nativeProof ? List.of(1, 2, 3, 4, 5, 6, 7) : List.of(1, 2, 3, 5, 6, 7),
@@ -466,7 +538,7 @@ final class FullJourneyTest {
         assertEquals(nativeProof ? Set.of(Achievement.FIRST_PAPER, Achievement.LOCAL_PROOFS)
                 : Set.of(Achievement.FIRST_PAPER), career.achievements());
         assertEquals(career, new Career(profile).refresh(reopened));
-        if (nativeProof) checkNative(context, passed.get(3).report());
+        if (nativeProof) proofRound.verifyReopened(context);
         var lessons = new LessonBook(home).inspect(reopened.store(), id, 2);
         assertTrue(lessons.indexed() && lessons.checklistReady());
         assertEquals(1, lessons.lessons().size());

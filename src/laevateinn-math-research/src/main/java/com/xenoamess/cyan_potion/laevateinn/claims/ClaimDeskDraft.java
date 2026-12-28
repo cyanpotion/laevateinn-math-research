@@ -259,6 +259,17 @@ final class ClaimDeskDraft {
         return Optional.of(parse(notebook, profile, id, edition, key, lines, source));
     }
 
+    static boolean earlierInputs(Notebook notebook, Path profile, String id, int edition) throws IOException {
+        var journal = Journal.of(notebook, profile, id);
+        var previous = journal.read();
+        if (!previous.active() || previous.interrupted() || previous.edition >= edition
+                || !journal.replaceable(notebook, id, previous)) return false;
+        var old = notebook.store().readCommittedEvidence(id, location(previous.edition));
+        return old.isPresent() && previous.candidate.equals(digest(decode(old.get())))
+                && previous.inputs.equals(hashes(inputs(notebook.store(), id, true)))
+                && previous.equals(journal.read());
+    }
+
     // A new Solution can keep both the same Challenge and the same rows. A player must
     // reopen the form before taking over that newer automatic candidate.
     static String automaticBinding(Notebook notebook, Path profile, String id, int edition) {

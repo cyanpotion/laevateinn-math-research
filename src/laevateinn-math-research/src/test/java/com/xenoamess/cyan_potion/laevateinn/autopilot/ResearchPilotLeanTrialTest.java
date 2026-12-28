@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit;
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Synthetic coordinator, real isolated compiler. Neither proposal has permission to start verification. */
+/** Synthetic coordinator, real isolated compiler. Only the corrected source may reach formal verification. */
 @EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
 final class ResearchPilotLeanTrialTest {
@@ -43,7 +43,7 @@ final class ResearchPilotLeanTrialTest {
         return reply.toString();
     }
 
-    @Test void exitZeroWithSorryReturnsDiagnosticsToTheNextRoundBeforeOfferingOnlyTheRepair(@TempDir Path home)
+    @Test void exitZeroWithSorryReturnsDiagnosticsAndOnlyTheRepairIsVerified(@TempDir Path home)
             throws Exception {
         Path profile = home.resolve("profile");
         Path collection = home.resolve("collection");
@@ -57,8 +57,13 @@ final class ResearchPilotLeanTrialTest {
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
             @Override public boolean workspaces() { return true; }
-            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
-                return fail("No search, external request or independent review is expected");
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) throws IOException {
+                if (step == 5) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+                assertFalse(search);
+                assertTrue(independent);
+                assertEquals(4, step);
+                assertEquals(2, requests.size());
+                return ProofVerdictTest.pass(message.input());
             }
 
             @Override public String previousAttempts(int step) {
@@ -92,7 +97,10 @@ final class ResearchPilotLeanTrialTest {
             @Override public void remember(int step, UUID request, String current, String text, String evidence)
                     throws IOException {
                 assertEquals(4, step);
-                assertEquals(requests.getLast(), request);
+                if (!request.equals(requests.getLast())) {
+                    assertEquals(2, feedback.size());
+                    return;
+                }
                 assertEquals(revision, current);
                 assertEquals(reply(), text);
                 OutboundMaterial.check(evidence, true);
@@ -100,29 +108,34 @@ final class ResearchPilotLeanTrialTest {
                 feedback.add(evidence);
             }
         };
-        var stage = new ProofStage((_, _) -> { throw new AssertionError("Unapproved proof replay"); });
+        var verified = new ArrayList<String>();
+        var stage = new ProofStage((root, inventory) -> {
+            assertEquals(2, requests.size());
+            verified.add(inventory.session());
+            return com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier.verifyForProfile(profile, root, inventory);
+        });
         ResearchRun stopped;
-        try (var pilot = new ResearchPilot(book, GAME, profile, 1, Map.of(4, stage), _ -> { })) {
+        try (var pilot = new ResearchPilot(book, GAME, profile, 1, Map.of(4, stage, 5, new ReviewStage()), _ -> { })) {
             stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(300, TimeUnit.SECONDS);
         }
         assertEquals(2, requests.size());
         assertEquals(2, feedback.size());
-        assertEquals(ResearchRun.Status.BLOCKED, stopped.status());
-        assertEquals(4, stopped.step());
-        assertEquals(2, stopped.used());
-        var reports = stopped.history().stream().filter(event -> event.report() != null).toList();
-        assertEquals(List.of(ResearchRun.Action.RETRY, ResearchRun.Action.BLOCK),
+        assertEquals(1, verified.size());
+        assertEquals(5, stopped.step(), stopped.gaps()::toString);
+        var reports = stopped.history().stream().filter(event -> event.step() == 4 && event.report() != null).toList();
+        assertEquals(List.of(ResearchRun.Action.RETRY, ResearchRun.Action.PASS),
                 reports.stream().map(ResearchRun.Event::action).toList());
-        assertTrue(reports.stream().allMatch(event -> event.report().receipts().isEmpty()));
+        assertTrue(reports.getFirst().report().receipts().isEmpty());
+        assertTrue(reports.getLast().report().gaps(4).isEmpty());
 
         var reopened = new Notebook(GAME, profile, collection);
         assertEquals(stopped, reopened.run(id).orElseThrow());
         var candidate = JSON.readTree(reopened.store().readCommittedEvidence(id, CANDIDATE, 1 << 20).orElseThrow());
         assertEquals(CHALLENGE, candidate.path("challenge").textValue());
         assertEquals(SOLUTION, candidate.path("solution").textValue());
-        assertTrue(ClaimDesk.template(reopened, id, 1, GAME, profile).contains("启用候选=否"));
+        assertTrue(ClaimDesk.automatic(reopened, id, 1, profile).isPresent());
         assertTrue(ClaimDesk.reviewed(reopened, id, 1, profile).isEmpty());
         for (String file : List.of("lean/Challenge.lean", "lean/Solution.lean", ProofStageInventory.CLAIMS))
-            assertTrue(reopened.store().readEvidence(id, file).isEmpty(), file);
+            assertTrue(reopened.store().readEvidence(id, file).isPresent(), file);
     }
 }

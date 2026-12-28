@@ -87,7 +87,7 @@ class ReviewStageTest {
         String answer = "本轮核对完毕";
         var meaning = evidence.requiresPlayer() ? StepReport.Meaning.BLOCKED : StepReport.Meaning.COMPLETE;
         var report = new StepReport(evidence.revision(), answer, meaning, answer,
-                evidence.gaps(), evidence.receipts());
+                evidence.gaps(), evidence.receipts(), evidence.gaps().size());
         return c.run().finish(c.run().pending().id(), c.currentRevision(), report);
     }
 
@@ -589,7 +589,7 @@ class ReviewStageTest {
     }
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
-    void revisionStagesOnlyTheNewCandidateAndWaitsForHumanReviewBeforeAnotherRound() throws Exception {
+    void revisionSeedsTheNewCandidateAndReturnsToFormalizationWithoutHumanApproval() throws Exception {
         var book = new Notebook(root, root);
         var title = "Reflexivity";
         var prior = "Theorem 1. One equals one.";
@@ -611,21 +611,22 @@ class ReviewStageTest {
         var edit = submit(c, blind, main);
         assertNotEquals(c.revision(), edit.revision());
         assertTrue(edit.receipts().isEmpty());
-        assertTrue(edit.requiresPlayer());
-        assertTrue(edit.gaps().stream().anyMatch(g -> g.contains("全文核定")));
+        assertFalse(edit.requiresPlayer());
+        assertTrue(edit.gaps().contains(ResearchRun.REVISION_PROOF_GAP));
         assertTrue(book.articleBuildVerified(id, 2));
         assertTrue(book.store().readEvidence(id, "research/proofs/candidates/v1.json").isEmpty());
         assertTrue(book.store().readEvidence(id, "research/proofs/candidates/v2.json").isPresent());
-        assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
+        assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isPresent());
+        assertTrue(ClaimDesk.automatic(book, id, 2, root).isPresent());
         assertTrue(ClaimDesk.reviewed(book, id, 2, root).isEmpty());
         var preview = ClaimDesk.template(book, id, 2, HOME, root);
         assertTrue(preview.contains(revised));
-        assertTrue(preview.contains("启用候选=否"));
-        var blocked = finish(c, edit);
-        assertEquals(ResearchRun.Status.BLOCKED, blocked.status());
-        assertEquals(1, blocked.used());
-        assertThrows(IllegalStateException.class, () -> blocked.dispatch(edit.revision(), "again"));
-        var resumed = reserve(book, blocked.recover());
+        assertTrue(preview.contains("自动研究已启用本版候选"));
+        var routed = finish(c, edit);
+        assertEquals(ResearchRun.Status.READY, routed.status());
+        assertEquals(4, routed.step());
+        assertEquals(0, routed.used());
+        var resumed = reserve(book, routed);
         assertFalse(ProofStage.current(resumed));
         assertFalse(ReviewStage.current(resumed));
     }
@@ -651,9 +652,9 @@ class ReviewStageTest {
             proposal.put("rulesVersion", staleRules ? "outdated" : policy);
             claim.put("statement", staleRules ? updated : old);
             var pending = ReviewStage.revisedEvidence(revised, proposal, "已重编");
-            assertTrue(pending.requiresPlayer());
+            assertFalse(pending.requiresPlayer());
             assertTrue(pending.receipts().isEmpty());
-            assertTrue(pending.gaps().stream().anyMatch(reason -> reason.contains("续组")));
+            assertTrue(pending.gaps().contains(ResearchRun.REVISION_PROOF_GAP));
             assertEquals(ResearchRun.Status.LIMIT, finish(c, pending).status());
             assertTrue(book.store().readEvidence(id, "research/proofs/candidates/v2.json").isEmpty());
         }

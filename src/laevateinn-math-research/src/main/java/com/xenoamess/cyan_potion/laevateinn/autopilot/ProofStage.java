@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Step 4 accepts only human-reviewed statements and local, source-bound replay artifacts. */
+/** Bind each proof submission to the manuscript and local replay. The pilot obtains an independent opinion. */
 public final class ProofStage implements Stage {
     private static final String REVIEW = "请在「整理结论」逐条核对全文与本篇 Lean 声明，逐项处理补项，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
     private static final String RULES_CHANGED = "第 4 步规范已变更，请重新冻结并核对。";
@@ -100,7 +100,7 @@ public final class ProofStage implements Stage {
                 """;
 
     public static boolean usesSources(Context c) throws IOException {
-        return c.run().step() == 4 && c.edition() > 0 && review(c).isEmpty();
+        return c.run().step() == 4 && c.edition() > 0 && manual(c).isEmpty();
     }
 
     public static String sourceFormat() {
@@ -116,7 +116,7 @@ public final class ProofStage implements Stage {
                 不写构建脚本、核验配置、证明回执或通过标记。不能因形式化困难而删减结论、弱化目标或添加假设。
                 未完成时标 INCOMPLETE，在 gaps 中说明剩余目标及具体障碍。只有全文全部结论的两份文件都完成时，
                 才标 COMPLETE，说明本版全文的形式化覆盖情况和实际依据，无须套用固定句式。
-                源码只作为候选。玩家确认并完成本机核验后才判定覆盖，不得代报核验结果。
+                提交后由本机核验并由独立模型对照全文复核。未通过时结合反馈继续修正，不得代报核验结果。
                 """;
     }
 
@@ -156,12 +156,12 @@ public final class ProofStage implements Stage {
                 只可引用已有完整限定名的前项，编号按整份清单计算。不可猜测声明名或前项的命题。
                 中间段标 INCOMPLETE，在 gaps 说明未完成项。末段也须复核全文，尚有疑点时不要宣称完成。
                 要替换前段或清单时，重交完整 claims 和全部 declarations。无法忠实表述时说明具体障碍。
-                玩家核定并在本机重放后才判定覆盖。不能宣称已执行官方核验。
+                本机重放与独立模型的全文复核都通过后才判定覆盖。不能宣称已执行官方核验。
                 """ + ProofDraft.instructions();
     }
 
     @Override public String format(Context c, boolean independent) throws IOException {
-        if (c.edition() < 1 || review(c).isEmpty()) return POSITIONS + format(independent);
+        if (c.edition() < 1 || manual(c).isEmpty()) return POSITIONS + format(independent);
         return POSITIONS + """
                 data 仅含 claims 数组。清点正文、附录、补编中的全部数学结论，含未编号结果、反例与构造。
                 每项只填 line（正文从 1 起的行号）、statement（该行原样摘录的英文结论，单行）、
@@ -175,14 +175,14 @@ public final class ProofStage implements Stage {
         if (c.edition() < 1) return "尚无可核验的英文稿。";
         var notes = ClaimDesk.excerpt(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
         String previous = continuation(c, notes.isEmpty());
-        if (current(c)) return "本版已回读通过全清单 Lean 和本机 Comparator 的同版交集，官方核验未执行。仍须复核漏项。\n" + previous + notes;
-        return (review(c).isPresent() ? "本版已有玩家核对的清单，本轮仅复核漏项。"
-                : "本版清单尚未获玩家核定，请清点结论并给出候选证明。")
+        if (manual(c).isPresent() && current(c)) return "本版已回读通过全清单 Lean 和本机 Comparator 的同版交集，官方核验未执行。仍须复核漏项。\n" + previous + notes;
+        return (manual(c).isPresent() ? "本版已有玩家核对的清单，本轮仅复核漏项。"
+                : "请清点本版全文，结合上轮反馈提交完整结论和证明。")
                 + "本机核验另行执行。\n" + previous + notes;
     }
 
     // A fresh delegation or a rejected dispatch does not supersede the last settled result.
-    // Never carry model gaps, proposed Lean code or raw verifier output into another request.
+    // This short hint only carries local diagnostics. Stage history and the workspace supply prior attempts.
     private static StepReport previousReport(Context c) throws IOException {
         if (c.run().step() != 4) return null;
         for (var event : c.run().history().reversed()) {
@@ -344,10 +344,39 @@ public final class ProofStage implements Stage {
     }
 
     @Override public Evidence apply(Context c, Answer coordinator, Answer independent) throws IOException, InterruptedException {
-        return apply(c, coordinator, independent, List.of());
+        return apply(c, coordinator, independent, List.of(), null);
     }
 
-    Evidence apply(Context c, Answer coordinator, Answer independent, List<StepReport.Receipt> priorChecks)
+    /** Only the authorized pilot may install a completed proposal and request an independent opinion. */
+    Evidence applyAutomatic(Context c, Answer coordinator, List<StepReport.Receipt> priorChecks)
+            throws IOException, InterruptedException {
+        return apply(c, coordinator, null, priorChecks, () -> {
+            guard(c);
+            if (!c.run().pending().rulesVersion().equals(rules(c))) return Evidence.awaiting(c, RULES_CHANGED);
+            var installed = ClaimDesk.activateAutomatic(c.notebook(), c.id(), c.edition(), c.profile());
+            guard(c);
+            if (installed.isEmpty() || !installed.equals(review(c)))
+                return Evidence.awaiting(c, "本版结论或证明文件已有其他改动，已保留原件。请在「整理结论」核对差异。");
+            return verifySubmission(c, priorChecks);
+        });
+    }
+
+    private Evidence verifySubmission(Context c, List<StepReport.Receipt> priorChecks)
+            throws IOException, InterruptedException {
+        // Only a retry after an independent objection can supply the previous local receipts.
+        // Revalidate every byte against the same observed session. Never reuse the model's decision.
+        if (!priorChecks.isEmpty()) {
+            var prior = currentResult(c).filter(result -> result.receipts().equals(priorChecks));
+            if (prior.isPresent()) {
+                guard(c);
+                return new Evidence(c.revision(), prior.get().receipts(), List.of());
+            }
+        }
+        return replay(c);
+    }
+
+    private Evidence apply(Context c, Answer coordinator, Answer independent,
+                           List<StepReport.Receipt> priorChecks, Submission submission)
             throws IOException, InterruptedException {
         guard(c);
         if (c.run().step() != 4 || c.edition() < 1) return Evidence.awaiting(c, "请先在第 4 步核对本版英文稿。");
@@ -362,34 +391,25 @@ public final class ProofStage implements Stage {
                     || !data.path("declarations").isArray() && !data.has("proofBatch")))
             return Evidence.missing(c, sources == null ? FORMAT : SOURCE_FORMAT);
         if (data.has("proofBatch")) {
-            if (review(c).isPresent()) return Evidence.missing(c, APPROVED);
+            if (manual(c).isPresent()) return Evidence.missing(c, APPROVED);
             if (!data.get("claims").isEmpty()) return Evidence.missing(c, BATCH_FORMAT);
-            return append(c, data.get("proofBatch"), coordinator.meaning());
+            return append(c, data.get("proofBatch"), coordinator.meaning(), submission);
         }
         var checked = checkCandidates(c, data.get("claims"));
         if (checked.error() != null) return Evidence.missing(c, checked.error());
         var rows = checked.rows();
-        var approved = review(c);
+        var approved = manual(c);
         if (approved.isPresent()) {
             if (!rows.isEmpty()) {
                 guard(c);
                 ClaimDesk.propose(c.notebook(), c.id(), c.edition(), c.profile(), rows);
-                if (!approved.equals(review(c))) {
+                if (!approved.equals(manual(c))) {
                     return Evidence.awaiting(c, "发现未登记的候选结论。请在「整理结论」逐项核对补项并重新全文核定。");
                 }
             }
             if (sources != null || data.has("declarations")) return Evidence.missing(c, APPROVED);
             if (coordinator.meaning() != StepReport.Meaning.COMPLETE) return Evidence.missing(c, UNFINISHED);
-            // Only a retry after an independent objection can supply the previous local receipts.
-            // Revalidate every byte against the same observed session. Never reuse the model's decision.
-            if (!priorChecks.isEmpty()) {
-                var prior = currentResult(c).filter(result -> result.receipts().equals(priorChecks));
-                if (prior.isPresent()) {
-                    guard(c);
-                    return new Evidence(c.revision(), prior.get().receipts(), List.of());
-                }
-            }
-            return replay(c);
+            return verifySubmission(c, priorChecks);
         }
         if (rows.isEmpty()) return pending(c, rows, EMPTY);
         for (int i = 0; i < rows.size(); i++) {
@@ -406,12 +426,13 @@ public final class ProofStage implements Stage {
             }
         }
         if (sources != null)
-            return proposeSources(c, rows, sources, coordinator.meaning() == StepReport.Meaning.COMPLETE);
+            return proposeSources(c, rows, sources, coordinator.meaning() == StepReport.Meaning.COMPLETE, submission);
         if (!data.has("declarations")) return pending(c, rows, MISSING);
-        return propose(c, rows, data.get("declarations"), coordinator.meaning() == StepReport.Meaning.COMPLETE);
+        return propose(c, rows, data.get("declarations"), coordinator.meaning() == StepReport.Meaning.COMPLETE, submission);
     }
 
-    private static Evidence append(Context c, JsonNode part, StepReport.Meaning meaning) throws IOException, InterruptedException {
+    private static Evidence append(Context c, JsonNode part, StepReport.Meaning meaning, Submission submission)
+            throws IOException, InterruptedException {
         if (!part.isObject() || part.size() != 3 || !part.path("key").isTextual()
                 || !part.path("start").isInt() || !part.path("items").isArray())
             return Evidence.missing(c, BATCH_FORMAT);
@@ -480,7 +501,7 @@ public final class ProofStage implements Stage {
             return Evidence.awaiting(c, BATCH_CHANGED);
         if (merged.size() == batch.rows.size()) {
             if (meaning != StepReport.Meaning.COMPLETE) return Evidence.missing(c, BATCH_INCOMPLETE);
-            return propose(c, batch.rows, merged, true);
+            return propose(c, batch.rows, merged, true, submission);
         }
         try {
             ProofBatchStore.save(c, policy, batch.original, merged);
@@ -507,9 +528,14 @@ public final class ProofStage implements Stage {
             }
         }
         var store = c.notebook().store();
-        if (store.readEvidence(c.id(), "research/proofs/candidates/v" + c.edition() + ".json").isPresent()
-                || store.readEvidence(c.id(), "lean/Challenge.lean").isPresent()
-                || store.readEvidence(c.id(), "lean/Solution.lean").isPresent()) return Evidence.awaiting(c, REVIEW);
+        if (store.readEvidence(c.id(), "research/proofs/candidates/v" + c.edition() + ".json").isPresent()) {
+            if (ClaimDesk.automatic(c.notebook(), c.id(), c.edition(), c.profile()).isEmpty())
+                return Evidence.awaiting(c, REVIEW);
+        } else if ((store.readEvidence(c.id(), "lean/Challenge.lean").isPresent()
+                || store.readEvidence(c.id(), "lean/Solution.lean").isPresent())
+                && !ClaimDesk.earlierAutomaticInputs(c.notebook(), c.id(), c.edition(), c.profile())) {
+            return Evidence.awaiting(c, REVIEW);
+        }
         if (LeanToolchains.readLock(store.open(c.id()).directory()).isEmpty()) {
             // Pause for the lock, but keep the draft correction first for the next authorized attempt.
             String correction = MISSING.equals(problem) ? MISSING_CHALLENGE : problem;
@@ -518,12 +544,18 @@ public final class ProofStage implements Stage {
         return Evidence.missing(c, problem);
     }
 
-    static Evidence propose(Context c, List<ClaimDesk.Row> rows, JsonNode declarations)
+    /** A revision may seed editable proof files, but cannot earn a receipt outside step four. */
+    static void prepareRevision(Context c, List<ClaimDesk.Row> rows, JsonNode declarations)
             throws IOException, InterruptedException {
-        return propose(c, rows, declarations, true);
+        propose(c, rows, declarations, true, () -> {
+            guard(c);
+            ClaimDesk.activateAutomatic(c.notebook(), c.id(), c.edition(), c.profile());
+            return Evidence.missing(c, ResearchRun.REVISION_PROOF_GAP);
+        });
     }
 
-    private static Evidence propose(Context c, List<ClaimDesk.Row> rows, JsonNode declarations, boolean complete)
+    private static Evidence propose(Context c, List<ClaimDesk.Row> rows, JsonNode declarations,
+                                    boolean complete, Submission submission)
             throws IOException, InterruptedException {
         ProofDraft draft;
         try {
@@ -533,12 +565,13 @@ public final class ProofStage implements Stage {
         } catch (IOException invalid) {
             return pending(c, rows, declarations.size() != rows.size() ? COUNT : INVALID);
         }
-        // A saved candidate is immutable until the player enables it. Do not freeze a partial reply.
+        // Do not freeze a partial reply.
         if (!complete) return pending(c, rows, UNFINISHED);
-        return stageDraft(c, () -> ClaimDesk.proposeProof(c.notebook(), c.id(), c.edition(), c.profile(), rows, draft));
+        return stageDraft(c, () -> ClaimDesk.proposeProof(c.notebook(), c.id(), c.edition(), c.profile(), rows, draft), submission);
     }
 
-    private static Evidence proposeSources(Context c, List<ClaimDesk.Row> rows, ProofSources sources, boolean complete)
+    private static Evidence proposeSources(Context c, List<ClaimDesk.Row> rows, ProofSources sources,
+                                           boolean complete, Submission submission)
             throws IOException, InterruptedException {
         if (!complete) return pending(c, rows, UNFINISHED);
         List<String> targets;
@@ -552,7 +585,7 @@ public final class ProofStage implements Stage {
         if (!targets.equals(rows.stream().map(ClaimDesk.Row::target).toList()))
             return pending(c, rows, SOURCE_MISMATCH);
         return stageDraft(c, () -> ClaimDesk.proposeProofSources(c.notebook(), c.id(), c.edition(), c.profile(),
-                rows, sources.challenge(), sources.solution()));
+                rows, sources.challenge(), sources.solution()), submission);
     }
 
     @FunctionalInterface
@@ -560,7 +593,13 @@ public final class ProofStage implements Stage {
         boolean write() throws IOException;
     }
 
-    private static Evidence stageDraft(Context c, CandidateWriter writer) throws IOException, InterruptedException {
+    @FunctionalInterface
+    private interface Submission {
+        Evidence verify() throws IOException, InterruptedException;
+    }
+
+    private static Evidence stageDraft(Context c, CandidateWriter writer, Submission submission)
+            throws IOException, InterruptedException {
         guard(c);
         if (c.run().step() == 4 && !c.run().pending().rulesVersion().equals(rules(c)))
             return Evidence.awaiting(c, RULES_CHANGED);
@@ -574,6 +613,7 @@ public final class ProofStage implements Stage {
             return Evidence.awaiting(c, "无法新增或回读本版 Lean 候选。请检查本篇 Git 和已有候选，在「整理结论」核对后继续。");
         }
         guard(c);
+        if (submission != null) return submission.verify();
         return Evidence.awaiting(c, available
                 ? "已将未验证的 Lean 候选保存到本篇 Git。在「整理结论」核对文件后可将「启用候选」改为是。"
                         + "全文核定可一并确认，保存后继续研究以执行本机重放。"
@@ -660,8 +700,13 @@ public final class ProofStage implements Stage {
         return new ProofStage().replay(c);
     }
 
-    private static Optional<ClaimDesk.Review> review(Context c) throws IOException {
+    private static Optional<ClaimDesk.Review> manual(Context c) throws IOException {
         return ClaimDesk.reviewed(c.notebook(), c.id(), c.edition(), c.profile());
+    }
+
+    static Optional<ClaimDesk.Review> review(Context c) throws IOException {
+        var approved = manual(c);
+        return approved.isPresent() ? approved : ClaimDesk.automatic(c.notebook(), c.id(), c.edition(), c.profile());
     }
 
     private static void guard(Context c) throws IOException, InterruptedException {
@@ -728,7 +773,9 @@ public final class ProofStage implements Stage {
                     JSON.writeValueAsBytes(pin));
             if (!current(c)) return Evidence.awaiting(c, "无法回读本版核验结果，请重新核对。");
         }
-        return new Evidence(c.revision(), checked.receipts(), List.copyOf(gaps), !gaps.isEmpty());
+        return new Evidence(c.revision(), checked.receipts(), List.copyOf(gaps),
+                !gaps.isEmpty() && (!ClaimDesk.automatic(approved.get()) || outcome.environmentUnavailable()
+                        || LeanToolchains.readLock(root).isEmpty()));
     }
 
     /** Render only known local stage failures. Never copy process output into the player guidance. */
@@ -822,22 +869,50 @@ public final class ProofStage implements Stage {
 
     /** Bind the exact reviewed modules to the same receipt before and after the independent opinion. */
     static ReviewMaterial materialForCheck(Context c) throws IOException {
-        if (!current(c)) throw new IOException("本版正式核验已失效。");
         var profile = c.profile().toAbsolutePath().normalize();
-        var pin = JSON.readValue(ProfileFiles.read(profile, "proof-checks", key(c) + ".json", 4096)
-                .orElseThrow(IOException::new), Pin.class);
+        String pinFile = key(c) + ".json";
+        byte[] pinned = ProfileFiles.read(profile, "proof-checks", pinFile, 4096)
+                .orElseThrow(() -> new IOException("本版正式核验已失效。"));
+        if (!current(c)) throw new IOException("本版正式核验已失效。");
+        var pin = JSON.readValue(pinned, Pin.class);
+        var registration = review(c).orElseThrow(() -> new IOException("本版结论清单已失效。"));
+        if (pin == null || !hash(JSON.writeValueAsBytes(registration)).equals(pin.review()))
+            throw new IOException("待复核清单与本机核验记录不一致。");
         byte[] inventory = load(c, pin.inventory());
         byte[] replay = load(c, pin.replay());
         String execution = com.xenoamess.cyan_potion.laevateinn.formalization.ProofExecution.evidence(inventory, replay);
-        var frozen = JSON.readTree(execution).path("runs").get(1).path("inputs");
+        var evidence = JSON.readTree(execution);
+        var frozen = evidence.path("runs").get(1).path("inputs");
+        // Registration order may differ from Challenge order. Only share identifiers already
+        // checked by ProofExecution and numeric coordinates, never free-form notes or paths.
+        var rows = new java.util.HashMap<String, ClaimDesk.Row>();
+        for (var row : registration.rows()) {
+            if (rows.put(row.id(), row) != null) throw new IOException("待复核清单的结论编号重复。");
+        }
+        var locations = JSON.createArrayNode();
+        var proofLine = Pattern.compile("正文第 ([1-9][0-9]{0,9}) 行");
+        for (var claim : evidence.path("claims")) {
+            var row = rows.remove(claim.path("id").textValue());
+            if (row == null || !row.target().equals(claim.path("target").textValue()))
+                throw new IOException("待复核清单与执行目标不一致。");
+            var location = locations.addObject().put("id", row.id()).put("target", row.target());
+            location.set("lines", JSON.valueToTree(row.lines()));
+            var proof = proofLine.matcher(row.evidence());
+            if (proof.matches()) location.put("evidenceLine", Long.parseLong(proof.group(1)));
+        }
+        if (!rows.isEmpty()) throw new IOException("待复核清单中有目标缺少执行记录。");
         var files = c.notebook().store();
-        var context = new StringBuilder();
+        var context = new StringBuilder("\n本版登记的结论映射。lines 对应正文 L 行号，evidenceLine 为已标注的论证起始行。\n")
+                .append(JSON.writeValueAsString(locations));
         for (String name : List.of("Challenge", "Solution")) {
             var bytes = files.readEvidence(c.id(), "lean/" + name + ".lean").orElseThrow(IOException::new);
             if (!hash(bytes).equals(frozen.path(name.toLowerCase(java.util.Locale.ROOT) + "Sha256").asText()))
                 throw new IOException("待复核源码与执行证据不一致。");
             context.append("\n").append(name).append(".lean\n").append(new String(bytes, UTF_8));
         }
+        if (!Arrays.equals(pinned, ProfileFiles.read(profile, "proof-checks", pinFile, 4096)
+                .orElseThrow(IOException::new)))
+            throw new IOException("提取复核材料期间本机核验记录已变化。");
         return new ReviewMaterial(context.toString(), execution);
     }
 

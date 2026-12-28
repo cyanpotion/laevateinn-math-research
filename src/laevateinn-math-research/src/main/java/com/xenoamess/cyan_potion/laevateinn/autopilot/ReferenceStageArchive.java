@@ -118,29 +118,34 @@ final class ReferenceStageArchive {
     }
 
     static JsonNode committed(Notebook notebook, String id, ResearchRun.Event event) throws IOException {
-        return load(notebook, id, event.attempt(), event.report().receipts(), false);
+        return load(notebook, id, event.attempt(), event.report().receipts(), null);
     }
 
     static JsonNode pending(Context c, List<Receipt> receipts) throws IOException {
-        return load(c.notebook(), c.id(), c.run().pending(), receipts, true);
+        require(c.run().pending() != null && c.revision().equals(c.run().pending().revision()), "核验记录不属于本版稿件。");
+        return load(c.notebook(), c.id(), c.run().pending(), receipts, c.revision());
     }
 
     private static JsonNode load(Notebook notebook, String id, ResearchRun.Attempt reservation,
-                                 List<Receipt> supplied, boolean verifyGit) throws IOException {
+                                 List<Receipt> supplied, String committedRevision) throws IOException {
         var receipts = supplied.stream()
                 .filter(r -> r.check() == Check.COMMIT && LOCAL.equals(r.source())).toList();
         require(reservation != null && receipts.size() == 1, "缺少唯一的本轮本地提交回执。");
         String attempt = reservation.id();
         var file = path(attempt);
-        var stored = verifyGit ? notebook.store().readCommittedEvidence(id, file)
+        var stored = committedRevision != null ? notebook.store().readCommittedEvidence(id, file)
                 : notebook.store().readEvidence(id, file);
         var bytes = stored.orElseThrow(() -> new IOException("缺少本机核验记录，请先恢复。"));
         require(receipts.getFirst().location().equals("sha256:" + sha(bytes)), "本机核验记录发生变化，请核对备份。");
         var record = JSON.readTree(bytes);
         require(record != null && attempt.equals(record.path("attempt").textValue())
                 && reservation.rulesVersion().equals(record.path("rules").textValue()), "本轮记录与申请不符。");
-        if (verifyGit) require(reservation.revision().equals(receipts.getFirst().revision())
-                && reservation.revision().equals(record.path("revision").textValue()), "核验记录不属于本版稿件。");
+        // A revision is dispatched on the old manuscript and committed against the newly built one.
+        if (committedRevision != null) {
+            String saved = record.has("revised") ? record.path("revised").textValue() : reservation.revision();
+            require(committedRevision.equals(receipts.getFirst().revision()) && committedRevision.equals(saved)
+                    && reservation.revision().equals(record.path("revision").textValue()), "核验记录不属于本版稿件。");
+        }
         return record;
     }
 
@@ -179,9 +184,11 @@ final class ReferenceStageArchive {
         String policy = currentAuditRules(c);
         boolean fresh = true;
         boolean reopened = false;
+        boolean crossingProof = false;
         for (var event : c.run().history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE) break;
             if (event.action() == ResearchRun.Action.REAUDIT) {
+                if (crossingProof) break;
                 // Reopening starts a new initial audit. Only a legacy skip leaves findings
                 // unresolved across the intervening lesson history. Never reuse its seal.
                 fresh = false;
@@ -193,7 +200,23 @@ final class ReferenceStageArchive {
                 if (event.action() != ResearchRun.Action.SKIP) break;
                 reopened = false;
             }
+            // Only a step-six edit can send this audit back through proof. Keep looking for the
+            // last citation commit across supplementary edits, but never reuse its initial table.
+            if (event.step() == 4) {
+                crossingProof = true;
+                fresh = false;
+                continue;
+            }
             if (event.step() != 6) break;
+            if (crossingProof) {
+                // An edit on the final attempt may have been extended before proof started.
+                switch (event.action()) {
+                    case EXTEND, PAUSE, STOP, RESUME, INSTRUCT -> { continue; }
+                    default -> { }
+                }
+                if (!ResearchRun.requiresRevisionProof(event)) break;
+                crossingProof = false;
+            }
             if (event.action() == ResearchRun.Action.INSTRUCT || event.action() == ResearchRun.Action.QUARANTINE) {
                 fresh = false;
             }
@@ -205,7 +228,7 @@ final class ReferenceStageArchive {
             }
             String attempt = event.attempt().id();
             JsonNode packet = checked == null ? committed(c.notebook(), c.id(), event)
-                    : load(c.notebook(), c.id(), event.attempt(), receipts, true);
+                    : load(c.notebook(), c.id(), event.attempt(), receipts, event.report().revision());
             var issues = ReferenceStageIssues.stored(packet.path("issues"));
             if (!fresh || event.action() != ResearchRun.Action.RETRY
                     || !c.revision().equals(event.attempt().revision()) || !c.revision().equals(event.report().revision())

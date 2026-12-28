@@ -3,7 +3,6 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageArchive.Previous;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.UnavailableBuild;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
@@ -175,6 +174,8 @@ public final class ReferenceStage implements Stage {
                     || !reviewPolicy(c, true).digest().equals(independent.data().path("reviewRules").textValue())) {
                 return Evidence.missing(c, "本版补审缺少一致的第 5 步规范标记，请按本轮规范重新补审。");
             }
+            // A supplementary edit can itself return to proof. Preserve its local routing
+            // marker without attaching a citation result or reusing the old review scores.
             return ReviewStage.recheck(c, coordinator, independent);
         }
         var previous = ReferenceStageArchive.previous(c);
@@ -497,8 +498,9 @@ public final class ReferenceStage implements Stage {
         packet.put("revised", revision);
         check(revised);
         var receipt = ReferenceStageArchive.save(revised, packet);
+        String review = c.run().skipped().contains(5) ? "" : "新稿须先完成两轮独立补审。";
         var followUp = ReviewStage.revisedEvidence(revised, edit.path("proofDraft"),
-                "修改已编译并保存，旧表失效。须对新稿重新初核、盲核、裁决和影响复查。");
+                "修改已编译并保存，旧表失效。" + review + "须对新稿重新初核、盲核、裁决和影响复查。");
         return new Evidence(revision, List.of(receipt), followUp.gaps(), followUp.requiresPlayer());
     }
 

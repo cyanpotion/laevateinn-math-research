@@ -511,9 +511,18 @@ class ProofStageTest {
         assertFalse(ProofStage.current(c));
     }
 
+    private static ProofStage missingRuntime() {
+        return new ProofStage((root, inventory) -> {
+            byte[] bytes = JSON.writeValueAsBytes(inventory);
+            byte[] replay = JSON.writeValueAsBytes(new Replay(inventory.revision(), inventory.session(), hash(bytes), List.of()));
+            return new LocalProofVerifier.Outcome(
+                    Formalization.verify(root, inventory.revision(), inventory.session(), bytes, replay), bytes, replay, true);
+        });
+    }
+
     @ParameterizedTest
     @CsvSource({"1000,true", "1001,true", "1001,false", "4096,false"})
-    void largeInventoriesKeepEveryClaimAndStopOnlyWhenProofsAreSubmitted(int count, boolean proofs) throws Exception {
+    void largeInventoriesReachTheVerifierOnlyWhenProofsAreSubmitted(int count, boolean proofs) throws Exception {
         var book = new Notebook(GAME, home, home.resolve("collection"));
         String id = book.start(book.topics().add("Identity", "Check equalities.").id(), LOCK, 2).id();
         book.saveDraft(id, "Identity", BODY);
@@ -538,7 +547,7 @@ class ProofStageTest {
                 return reply.toString();
             }
         };
-        try (var pilot = new ResearchPilot(book, GAME, home, 1, Map.of(4, noTools()), ignored -> { })) {
+        try (var pilot = new ResearchPilot(book, GAME, home, 1, Map.of(4, missingRuntime()), ignored -> { })) {
             pilot.start(ready, 80, Stage.revisionOf(book, id), channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
         }
         var reopened = new Notebook(GAME, home, home.resolve("collection"));
@@ -547,14 +556,16 @@ class ProofStageTest {
         assertEquals(proofs ? ResearchRun.Status.BLOCKED : ResearchRun.Status.LIMIT, run.status());
         assertEquals(4, run.step());
         var report = run.history().getLast().report();
-        assertTrue(report.receipts().isEmpty());
+        assertEquals(proofs ? List.of(StepReport.Check.INVENTORY) : List.of(),
+                report.receipts().stream().map(StepReport.Receipt::check).toList());
+        assertEquals(proofs, ClaimDesk.automatic(reopened, id, 1, home).isPresent());
         assertTrue(ClaimDesk.reviewed(reopened, id, 1, home).isEmpty());
         String form = ClaimDesk.template(reopened, id, 1, GAME, home);
         assertEquals(count, form.lines().filter(line -> line.startsWith("V1C")).count());
         assertEquals(proofs, reopened.store().readEvidence(id, CANDIDATE).isPresent());
     }
 
-    @Test void repairableSubmissionsCarryOnlyLocalDiagnosticsUntilThePreviewNeedsApproval() throws Exception {
+    @Test void onlyACompleteSubmissionAdvancesToLocalVerification() throws Exception {
         var book = new Notebook(GAME, home, home.resolve("collection"));
         String id = book.start(book.topics().add("Identity", "Check an equality.").id(), LOCK, 6).id();
         book.saveDraft(id, "Identity", BODY);
@@ -565,7 +576,7 @@ class ProofStageTest {
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
                 assertEquals(4, step);
-                assertTrue(message.instructions().contains(COMPLETE));
+                assertTrue(message.instructions().contains("用自己的话说明本版全文的形式化覆盖情况"));
                 assertTrue(book.store().readEvidence(id, CANDIDATE).isEmpty());
                 inputs.add(message.input());
                 var data = (ObjectNode) JSON.readTree(WITH_DRAFT);
@@ -574,7 +585,7 @@ class ProofStageTest {
                     case 2 -> data.putArray("declarations");
                     case 3 -> ((ObjectNode) data.get("declarations").get(0)).put("proof", "private-invalid-tactic");
                     case 4, 5 -> { }
-                    default -> fail("Must wait for human approval");
+                    default -> fail("Missing runtime must stop requests");
                 }
                 boolean claimsComplete = inputs.size() >= 4;
                 String summary = switch (inputs.size()) {
@@ -586,19 +597,22 @@ class ProofStageTest {
                         .put("summary", summary).put("quote", summary);
                 var gaps = reply.putArray("gaps");
                 if (!claimsComplete) gaps.add("private-gap");
+                if (inputs.size() == 4) gaps.add("尚未证明一般情形");
                 reply.set("data", data);
                 return reply.toString();
             }
         };
-        try (var pilot = new ResearchPilot(book, GAME, home, 1, Map.of(4, noTools()), ignored -> { })) {
+        try (var pilot = new ResearchPilot(book, GAME, home, 1, Map.of(4, missingRuntime()), ignored -> { })) {
             var stopped = pilot.start(ready, 80, Stage.revisionOf(book, id), channel)
                     .toCompletableFuture().get(90, TimeUnit.SECONDS);
             assertEquals(ResearchRun.Status.BLOCKED, stopped.status());
             assertEquals(4, stopped.step());
             assertEquals(5, stopped.used());
             assertEquals(ResearchRun.Action.BLOCK, stopped.history().getLast().action());
-            assertTrue(stopped.history().stream().filter(e -> e.report() != null)
+            assertTrue(stopped.history().stream().filter(e -> e.action() == ResearchRun.Action.RETRY)
                     .allMatch(e -> e.report().receipts().isEmpty()));
+            assertEquals(List.of(StepReport.Check.INVENTORY), stopped.history().getLast().report().receipts()
+                    .stream().map(StepReport.Receipt::check).toList());
         }
         assertEquals(5, inputs.size());
         assertTrue(inputs.get(1).contains("仅有结论清单"));
@@ -607,7 +621,8 @@ class ProofStageTest {
         assertTrue(inputs.get(4).contains("尚未明确完成全文形式化"));
         assertTrue(inputs.stream().noneMatch(input -> input.contains("private-")));
         assertTrue(book.store().readCommittedEvidence(id, CANDIDATE, 1 << 20).isPresent());
-        assertTrue(book.store().readEvidence(id, CLAIMS).isEmpty());
+        assertTrue(book.store().readEvidence(id, CLAIMS).isPresent());
+        assertTrue(ClaimDesk.automatic(book, id, 1, home).isPresent());
         assertTrue(ClaimDesk.reviewed(book, id, 1, home).isEmpty());
     }
 

@@ -212,8 +212,8 @@ public final class CodexJourney {
 
     public void verifyTurns(String id) throws IOException {
         var receipts = BudgetLog.load(room.profile).receipts();
-        assertEquals(List.of(1, 2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7), turns.stream().map(Turn::step).toList());
-        assertEquals(List.of(false, false, true), turns.stream().filter(turn -> turn.step() == 4)
+        assertEquals(List.of(1, 2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7), turns.stream().map(Turn::step).toList());
+        assertEquals(List.of(false, true), turns.stream().filter(turn -> turn.step() == 4)
                 .map(turn -> turn.request().independent()).toList());
         var audit = turns.stream().filter(turn -> turn.step() == 6).map(Turn::request).toList();
         assertEquals(List.of(false, true, false, true), audit.stream().map(Request::independent).toList());

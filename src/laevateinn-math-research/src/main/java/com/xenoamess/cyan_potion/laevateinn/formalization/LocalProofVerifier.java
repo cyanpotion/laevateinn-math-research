@@ -50,7 +50,11 @@ public final class LocalProofVerifier {
     }
 
     /** Preserve both byte sequences exactly. Raw replay logs are private local evidence. */
-    public record Outcome(Result result, byte[] inventoryBytes, byte[] replayBytes) {
+    public record Outcome(Result result, byte[] inventoryBytes, byte[] replayBytes, boolean environmentUnavailable) {
+        public Outcome(Result result, byte[] inventoryBytes, byte[] replayBytes) {
+            this(result, inventoryBytes, replayBytes, false);
+        }
+
         public Outcome {
             inventoryBytes = inventoryBytes.clone();
             replayBytes = replayBytes.clone();
@@ -105,17 +109,21 @@ public final class LocalProofVerifier {
         var runs = new ArrayList<Run>();
         var issues = new ArrayList<String>();
         NativeProofReplay nativeReplay = null;
+        boolean environmentUnavailable = false;
         var initial = Formalization.verify(root, inventory.revision(), inventory.session(), bytes, null);
         if (initial.inventoryVerified()) {
             try {
                 var frozen = JSON.readValue(bytes, Inventory.class);
                 var source = ProofSource.freeze(new ProofInputs(root), frozen);
+                // Failure to open the runtime cannot be remedied by generating more proofs.
+                environmentUnavailable = fixture == null;
                 if (fixture == null && NativeProofReplay.selected(profile, root)) {
                     nativeReplay = new NativeProofReplay();
                     runs.addAll(nativeReplay.replay(root, source, frozen, issues));
                 } else {
                     Runner runner = fixture == null
                             ? ProofSandbox.open(root, source.inputs().toolchain(), profile)::invoke : fixture;
+                    environmentUnavailable = false;
                     replay(runner, source, frozen, runs, issues);
                 }
             } catch (IOException | IllegalArgumentException | SecurityException failed) {
@@ -127,6 +135,10 @@ public final class LocalProofVerifier {
         byte[] evidence;
         if (nativeReplay != null) {
             var audit = nativeReplay.audit(initial.known().size(), issues.isEmpty() ? "" : issues.getFirst());
+            environmentUnavailable = audit.commands().stream().noneMatch(command -> switch (command.name()) {
+                case "solution", "challenge", "audit", "compare", "replay" -> true;
+                default -> false;
+            });
             if (!issues.isEmpty()) issues.add(audit.summary());
             evidence = JSON.writeValueAsBytes(new NativeReceipt(replay, audit));
         } else {
@@ -138,7 +150,7 @@ public final class LocalProofVerifier {
             result = new Result(result.inventoryVerified(), result.known(), result.lean(), result.comparator(),
                     result.both(), issues, result.receipts(), result.isolation());
         }
-        return new Outcome(result, bytes, evidence);
+        return new Outcome(result, bytes, evidence, environmentUnavailable && !result.passed());
     }
 
     private static void replay(Runner runner, ProofSource source, Inventory inventory, List<Run> runs,

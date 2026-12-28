@@ -1,11 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
-import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.CodexJourney;
 import com.xenoamess.cyan_potion.laevateinn.CodexJourney.Reply;
-import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
-import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Request;
@@ -25,21 +22,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ManuscriptJourneyTest.*;
-import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** One synthetic Codex single draw and sixteen stdio turns. Git, TeX, the scorers and both proof tools run locally. */
+/** One synthetic Codex single draw and fifteen stdio turns. Git, TeX, the scorers and both proof tools run locally. */
 @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
 @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
 @Timeout(480)
 final class CodexFullJourneyTest {
-    private static final JsonMapper JSON = new JsonMapper();
     private static final String NATIVE_ROOT = "laevateinn.proof.nativeRoot";
     private static final String TOTAL = "For each natural edge count $m$, $(1 + 1)m = m + m$.";
     private static final String BASE = "Tallies.sum";
@@ -56,6 +49,7 @@ final class CodexFullJourneyTest {
     private String id;
     private ManuscriptJourneyTest.Script author;
     private AuditJourneyTest.Script audit;
+    private FullJourneyTest.ProofRound proofRound;
     private final FullJourneyTest.Opinions opinions = new FullJourneyTest.Opinions();
 
     private static Article article() {
@@ -95,26 +89,8 @@ final class CodexFullJourneyTest {
         if (step < 4) return new Reply(author.send(request.id(), request.message(), request.search(), request.independent(), step));
         if (step > 4) return new Reply(audit.send(request.id(), request.message(), request.search(), request.independent(), step));
         assertFalse(request.search());
-        if (request.independent()) {
-            assertEquals(2, ClaimDesk.reviewed(book, id, 2, profile).orElseThrow().rows().size());
-            return new Reply(FullJourneyTest.proofVerdict(request.message(), TOTAL));
-        }
-        assertTrue(request.message().input().contains(TOTAL));
-        if (book.run(id).orElseThrow().used() == 1) {
-            assertEquals(2, ClaimDesk.reviewed(book, id, 2, profile).orElseThrow().rows().size());
-            return new Reply(FullJourneyTest.proofReply(JSON.createObjectNode()));
-        }
-        var data = JSON.createObjectNode();
-        var claims = data.putArray("claims");
-        var lines = book.draft(id, 2).orElseThrow().body().lines().toList();
-        for (String target : List.of(BASE, ZERO)) {
-            String statement = target.equals(BASE) ? "Theorem 1. " + TOTAL : "Theorem 2. " + AuditJourneyTest.ZERO;
-            int line = lines.indexOf(statement);
-            assertTrue(line >= 0 && lines.get(line + 2).startsWith("Proof."));
-            claims.addObject().put("target", target).put("statement", statement)
-                    .put("line", line + 1).put("evidenceLine", line + 3).put("premises", "无");
-        }
-        return new Reply(FullJourneyTest.proofReply(data), FILES);
+        var text = proofRound.send(request.id(), request.message(), request.independent(), true);
+        return new Reply(text, request.independent() ? null : FILES);
     }
 
     private ResearchRun run(ResearchPilot pilot, CodexJourney server) throws Exception {
@@ -140,7 +116,8 @@ final class CodexFullJourneyTest {
                 4, new ProofStage(), 5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
         String previous = System.setProperty(NATIVE_ROOT, tools.toString());
         try (var room = CodexJourney.open(home, profile);
-             var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> {})) {
+             var pilot = new ResearchPilot(book, home, profile, 1, stages,
+                     FullJourneyTest.citationFixture(book, home, profile))) {
             var server = new CodexJourney(room, AuditJourneyTest.ORIGIN);
             id = server.drawAndStart(plan.title(), plan.question());
             var draw = book.topics().latestReveal().orElseThrow();
@@ -157,23 +134,10 @@ final class CodexFullJourneyTest {
             assertEquals(Notebook.Harness.CODEX, book.harness(id).orElseThrow());
             author = new ManuscriptJourneyTest.Script(book, id, home, plan);
             audit = new AuditJourneyTest.Script(book, id, 2, home, profile);
-            var stopped = run(pilot, server);
-            assertEquals(ResearchRun.Status.BLOCKED, stopped.status(), stopped.gaps()::toString);
-            assertEquals(4, stopped.step());
-            assertTrue(stopped.history().getLast().report().receipts().isEmpty());
-            assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
-            assertTrue(book.store().readEvidence(id, "lean/Solution.lean").isEmpty());
-            var preview = ClaimDesk.template(book, id, 2, home, profile);
-            assertTrue(preview.contains(BASE) && preview.contains(ZERO) && preview.contains("Nat.add_mul"));
-            ClaimDesk.save(book, id, 2, home, profile, preview.replace("启用候选=否", "启用候选=是")
-                    .replace("全文核定=否", "全文核定=是"));
-            assertArrayEquals(FILES.challenge().getBytes(UTF_8), book.store().readEvidence(id, "lean/Challenge.lean").orElseThrow());
-            assertArrayEquals(FILES.solution().getBytes(UTF_8), book.store().readEvidence(id, "lean/Solution.lean").orElseThrow());
-            AuditJourneyTest.registerSource(book, id, 2, home, profile);
-            assertEquals(4, pilot.change(id, ResearchRun::recover).step());
+            proofRound = new FullJourneyTest.ProofRound(book, id, home, profile, TOTAL, List.of(BASE, ZERO), FILES);
             var finished = run(pilot, server);
             assertEquals(ResearchRun.Status.SHELVED, finished.status(), () -> finished.step() + " " + finished.gaps());
-            assertEquals(11, finished.total());
+            assertEquals(10, finished.total());
             opinions.verify(finished, audit);
             assertEquals(List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
                     "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), audit.calls);
@@ -197,30 +161,18 @@ final class CodexFullJourneyTest {
         var passed = finished.history().stream().filter(e -> e.action() == ResearchRun.Action.PASS).toList();
         assertEquals(List.of(1, 2, 3, 4, 5, 6, 7), passed.stream().map(ResearchRun.Event::step).toList());
         for (var event : passed) {
+            int edition = event.step() < 3 ? 1 : 2;
+            assertEquals(LessonBook.archivedRevision(reopened.store(), id, edition), event.report().revision());
             assertTrue(event.report().receipts().stream().map(StepReport.Receipt::check).toList()
                     .containsAll(StepReport.required(event.step())));
         }
         var root = reopened.store().open(id).directory();
         assertTrue(Files.readString(root.resolve(JournalSearchReport.FILE)).contains("另有 0 栏需补核"));
         var context = new Stage.Context(reopened, home, profile, finished, 2, 35, Stage.revisionOf(reopened, id));
-        assertTrue(ProofStage.current(context));
+        proofRound.verifyReopened(context);
         assertTrue(ReviewStage.current(context));
         ReferenceStage.verifyPublication(reopened, id, passed.get(5));
         assertTrue(LessonsStage.matchesAudit(context));
         assertTrue(new LessonBook(home).inspect(reopened.store(), id, 2).indexed());
-        var receipt = passed.get(3).report().receipts().stream()
-                .filter(r -> r.check() == StepReport.Check.LOCAL_PROOFS).findFirst().orElseThrow();
-        String path = "research/proofs/" + receipt.location().substring("sha256:".length()) + ".json";
-        byte[] archive = reopened.store().readEvidence(id, path).orElseThrow();
-        assertEquals("sha256:" + ProofStageInventory.hash(archive), receipt.location());
-        var replay = JSON.readValue(archive, Formalization.Replay.class);
-        assertEquals(context.revision(), replay.revision());
-        assertEquals(Set.of(Formalization.Tool.LEAN, Formalization.Tool.COMPARATOR),
-                replay.runs().stream().map(Formalization.Run::tool).collect(Collectors.toSet()));
-        for (var run : replay.runs()) {
-            assertTrue(run.local() && run.cleanBuild() && !run.isolated());
-            assertEquals(0, run.exitCode());
-            assertEquals(List.of(BASE, ZERO), run.targets().stream().map(Formalization.Target::target).toList());
-        }
     }
 }
