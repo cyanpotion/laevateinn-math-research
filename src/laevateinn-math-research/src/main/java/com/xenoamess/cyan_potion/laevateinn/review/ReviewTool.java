@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.review;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.core.util.DefaultPrettyPrinter;
 import com.fasterxml.jackson.core.util.Separators;
@@ -34,7 +35,9 @@ final class ReviewTool {
             .withObjectIndenter(null).withArrayIndenter(null))
             .with(JsonWriteFeature.ESCAPE_NON_ASCII).with(JsonWriteFeature.WRITE_NUMBERS_AS_STRINGS);
     private static final int LIMIT = 256 * 1024;
-    private record Request(String policy, ReviewScorer.Input current, ReviewScorer.Input previous) {}
+    // Only used to measure policy and scorecard bytes. Compare the full basis in ReviewMetrics below.
+    private record Request(String policy, @JsonIgnoreProperties("evidenceBasis") ReviewScorer.Input current,
+                           @JsonIgnoreProperties("evidenceBasis") ReviewScorer.Input previous) {}
     record Output(List<ReviewScorer.Score> scores, List<ReviewScorer.Score> priorScores, boolean sameScores) {}
 
     // Keep checking the pinned reference source as data. Never execute a bundled or selected script.

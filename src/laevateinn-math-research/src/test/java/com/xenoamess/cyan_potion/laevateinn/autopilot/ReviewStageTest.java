@@ -209,7 +209,8 @@ class ReviewStageTest {
     @Test void onlyTheCoordinatorReceivesTheRendererSyntaxForReplacements() throws Exception {
         var c = start(false, 10, CITED);
         String prompt = StageReply.instruction(stage.format(c, false));
-        assertTrue(prompt.contains("impact 和每项 change 分别限 2048"));
+        assertTrue(prompt.contains("impact 和每项 change 均需具体的单行中文说明"));
+        assertFalse(prompt.contains("2048"));
         assertTrue(prompt.contains("resolutions 填 []"));
         assertTrue(prompt.contains("不能只改题名"));
         String syntax = ArticleSource.formulaSyntax();
@@ -218,6 +219,7 @@ class ReviewStageTest {
         String blind = StageReply.instruction(stage.format(c, true));
         assertTrue(blind.contains("只读独立评审"));
         assertTrue(blind.contains("七个"));
+        assertFalse(blind.contains("64 KiB") || blind.contains("2048") || blind.contains("512 个字符"));
         assertTrue(blind.contains("noAdvice 与 exhausted 均填 false"));
         assertFalse(blind.contains(syntax));
         assertFalse(blind.contains("replacement"));
@@ -419,6 +421,27 @@ class ReviewStageTest {
             book.store().saveEvidence(c.id(), path, bytes);
             assertTrue(ReviewStage.current(replay));
         }
+    }
+
+    @Test void retainsEveryIssueAndTheCoordinatorsFullResponseInBothArchives() throws Exception {
+        var c = start();
+        var blind = review(c, SECOND).put("noAdvice", false).put("exhausted", false)
+                .put("basis", "R1-".repeat(300)).put("review", "核对首段的端点条件。".repeat(400));
+        String note = "请在第一段列出适用条件，解释有限树的端点为什么互不相同，并注明该条件如何用于证明。";
+        var issues = blind.withArray("issues");
+        for (int i = 1; i <= 10_000; i++) issues.add(note + i);
+        String impact = "复查端点定义及其在计数论证中的应用。".repeat(2_000);
+        var main = coordination(SECOND).put("clear", false).put("impact", impact);
+        ReviewStage.checkIndependent(c, answer(blind, "reader", true));
+        var evidence = submit(c, blind, main);
+        assertEquals(Set.of(Check.REVIEW), checks(evidence), evidence.gaps()::toString);
+        var committed = c.notebook().store().readCommittedEvidence(c.id(),
+                evidence.receipts().getFirst().location()).orElseThrow();
+        assertTrue(committed.length > 1024 * 1024);
+        assertTrue(JSON.readTree(committed).path("issues").asText().contains(impact));
+        var pending = ReviewStageArchive.outstanding(new Notebook(root, root), c.id(), root);
+        assertEquals(10_000, pending.size());
+        assertEquals(note + "10000", pending.get("1.10000").text());
     }
 
     @Test void reflowingAnOldSentenceCannotCloseItsReviewIssue() throws Exception {

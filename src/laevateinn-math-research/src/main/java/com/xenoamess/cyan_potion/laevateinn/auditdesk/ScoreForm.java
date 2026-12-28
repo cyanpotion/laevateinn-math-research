@@ -75,7 +75,7 @@ final class ScoreForm {
         }
         String basis = values.remove("证据基准");
         values.remove("本轮复核");
-        if (basis == null || basis.length() > 512 || basis.chars().anyMatch(Character::isISOControl)) {
+        if (basis == null || basis.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("请保留证据基准行，用简短的单行编号标记外部文献对照。");
         }
         var foundation = new LinkedHashMap<String, BigDecimal>();

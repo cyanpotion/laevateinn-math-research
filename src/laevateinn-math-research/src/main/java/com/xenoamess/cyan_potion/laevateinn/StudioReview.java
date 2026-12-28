@@ -220,7 +220,7 @@ final class StudioReview {
             + "再在「处理研究」选择「";
     private static final Pattern MISSING_SOURCE = Pattern.compile("([RC][1-9][0-9]{0,3}) 缺原文");
     private static final Pattern JOURNAL_LABEL = Pattern.compile(
-            "第 (?:[1-9]|1[0-2]) 条的(?:期刊|路线|分区)标签需先在本机核对。");
+            "第 [1-9][0-9]{0,8} 条的(?:期刊|路线|分区)标签需先在本机核对。");
 
     private static String acceptedCheck(Issue issue) {
         return switch (issue) {

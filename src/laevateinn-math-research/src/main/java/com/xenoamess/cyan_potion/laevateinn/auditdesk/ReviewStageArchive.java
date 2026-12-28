@@ -138,7 +138,7 @@ public final class ReviewStageArchive {
         String reviewId = entry.result().input().reviewId();
         if (!automatic(reviewId)) return false;
         var bytes = bytes(entry);
-        var copy = notebook.store().readCommittedEvidence(id, path(reviewId), 1024 * 1024);
+        var copy = notebook.store().readCommittedEvidence(id, path(reviewId), bytes.length);
         return copy.isPresent() && Arrays.equals(copy.get(), bytes);
     }
 

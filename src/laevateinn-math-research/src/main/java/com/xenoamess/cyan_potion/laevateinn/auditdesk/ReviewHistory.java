@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.auditdesk;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
@@ -7,6 +9,7 @@ import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.type.LogicalType;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
 
 import java.io.IOException;
@@ -35,8 +38,10 @@ import static java.nio.file.StandardOpenOption.WRITE;
 final class ReviewHistory {
     // On some systems, closing a second channel can release the first channel's process-wide lock.
     private static final Set<Path> WRITING = ConcurrentHashMap.newKeySet();
-    private static final int LIMIT = 16 * 1024 * 1024;
-    private static final JsonMapper JSON = JsonMapper.builder()
+    // Each archived comments field contains an entire review, including all dispositions.
+    private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE - 8).build())
+            .build())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
@@ -93,8 +98,8 @@ final class ReviewHistory {
         checkFile(file);
         try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
             byte[] expected = input.readNBytes(32);
-            byte[] bytes = input.readNBytes(LIMIT + 1);
-            if (bytes.length > LIMIT || !MessageDigest.isEqual(expected, checksum(bytes))) throw new IOException();
+            byte[] bytes = input.readNBytes(Formalization.readBudget());
+            if (input.read() != -1 || !MessageDigest.isEqual(expected, checksum(bytes))) throw new IOException();
             // Select a strict schema before decoding from the original bytes to preserve exact decimals.
             Header header = JSON.readerFor(Header.class).without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                     .readValue(bytes);
@@ -125,6 +130,8 @@ final class ReviewHistory {
             if (value == null || value.currentRound != entries.size()) {
                 throw new IOException("请按最新审稿轮次复评前版。");
             }
+            if (value.form == null || value.form.length() > ReviewDesk.Sheet.REASSESSMENT_CHARS)
+                throw new IOException("请核对前版重评表。");
             reassessments.add(value);
         });
     }
@@ -152,7 +159,7 @@ final class ReviewHistory {
             change.apply(entries, reassessments);
             validate(entries, reassessments);
             byte[] data = JSON.writeValueAsBytes(new Archive(2, entries, reassessments));
-            if (data.length > LIMIT) throw new IOException("本篇审稿记录超过 16 MiB，未保存。");
+            if (data.length > Formalization.readBudget()) throw new IOException("当前可用内存不足以回读本篇审稿记录，未保存。");
             Path temp = Files.createTempFile(folder, "review-", ".tmp");
             try {
                 try (var output = Files.newOutputStream(temp, WRITE, SYNC, NOFOLLOW_LINKS)) {

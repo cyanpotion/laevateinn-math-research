@@ -352,6 +352,7 @@ public final class ReviewDesk {
     }
 
     record Sheet(String binding, String id, String scores, String comments) {
+        static final int REASSESSMENT_CHARS = 65_536;
         // A score row starts with the reviewer's own location, not a manuscript quote.
         private static final Pattern SCORE_SEPARATOR = Pattern.compile(" · (?:缺口 |把握度 )?");
         // Check the archived explanations too. The top-level summary may contradict them.
@@ -384,9 +385,7 @@ public final class ReviewDesk {
         }
 
         static Sheet read(String form) {
-            if (form == null || form.length() > 65_536 || form.getBytes(UTF_8).length > 65_536) {
-                throw new IllegalArgumentException("请填写不超过 64 KiB 的审稿表。");
-            }
+            if (form == null) throw new IllegalArgumentException("请填写审稿表。");
             String[] sections = form.replace("\r\n", "\n").split(DIVIDER, -1);
             String[] header = sections[0].split("\n", 3);
             if (sections.length != 2 || header.length != 3 || !header[1].startsWith(ID)) {
@@ -400,7 +399,7 @@ public final class ReviewDesk {
         }
 
         static Sheet scoresOnly(String form) {
-            if (form == null || form.length() > 65_536) throw new IllegalArgumentException("请核对前版重评表。");
+            if (form == null || form.length() > REASSESSMENT_CHARS) throw new IllegalArgumentException("请核对前版重评表。");
             return read(form + DIVIDER);
         }
     }

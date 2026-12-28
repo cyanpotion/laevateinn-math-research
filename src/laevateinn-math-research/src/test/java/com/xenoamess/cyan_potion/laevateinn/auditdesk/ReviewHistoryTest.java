@@ -53,6 +53,20 @@ class ReviewHistoryTest {
     }
 
     @Test
+    void roundTripsACollectedReviewBeyondTheLegacyFileAndJsonStringLimits() throws IOException {
+        var history = new ReviewHistory(profile, "P");
+        var first = entry("P", "one");
+        var second = new Entry(2, entry("P", "two").result(), "Evidence at section 1. ".repeat(910_000));
+        assertTrue(second.comments().length() > 20_000_000);
+        history.append(0, first);
+        history.append(1, second);
+        var loaded = new ReviewHistory(profile, "P").read();
+        assertEquals(2, loaded.size());
+        assertEquals(first, loaded.getFirst());
+        assertTrue(second.equals(loaded.getLast()));
+    }
+
+    @Test
     void staleCountsDuplicateReviewsAndForeignEntriesNeverReplaceEarlierRounds() throws IOException {
         var history = new ReviewHistory(profile, "P");
         var first = entry("P", "one");

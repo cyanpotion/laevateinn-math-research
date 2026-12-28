@@ -145,14 +145,13 @@ public final class ReviewStage implements Stage {
                 若匿名稿件的定位资料含本版核对码，data.basis 原样填写 RV1- 开头的完整核对码。
                 否则 basis 填写实际使用的外部文献对照编号，按文献编号排序。定位资料只用于匹配，
                 不能当作已核实的证据。贡献分请逐项写明结果编号、外部文献、原文位置和核对出的差异。
-                外层 data 有七个通用审稿字段。basis 最多 512 个字符，另须给出以下六个字段，
+                外层 data 有七个通用审稿字段。basis 填单行编号，另须给出以下六个字段，
                 excerpt（原样摘录本轮复核的一处英文正文）、review（中文复核位置、理由及本轮实际验证范围）、
                 scores（对象）、issues（可执行的中文意见字符串数组，逐条写明位置、理由和建议）、
                 noAdvice 与 exhausted（分别表示无建设性意见、无实质提升空间的布尔值）。
                 有意见时 noAdvice 与 exhausted 均填 false。没有意见时 issues 填 []。
-                excerpt 取当前冻结稿连续单行原文，长度为 8 至 2048 个字符。
-                review、每条意见与各项评分说明均为单行，每段最多 2048 个字符，写出具体依据，不能只写“无”或“同上”。
-                本机汇总的审稿表最多 64 KiB（UTF-8）。请精简表述，为标签和协调说明预留空间。
+                excerpt 取当前冻结稿连续单行原文，至少 8 个字符。
+                review、每条意见与各项评分说明均为单行，写出具体依据，不能只写“无”或“同上”。
                 若尚有未审部分，标 INCOMPLETE，写明缺口。复核须有具体位置与独立依据，仅改标点不算新证据。
                 scores 按本轮 RESEARCH_REVIEW_V2.json 逐项给出。键为“基础·”加各项 label_zh，
                 另列“已验证贡献·”加 verified_contribution 各权重项对应的基础中文标签。
@@ -170,9 +169,9 @@ public final class ReviewStage implements Stage {
                 excerpt（当前冻结稿中能核实处理结果且在提出意见时的旧版里没有的英文原句）。
                 仅调整空白或换行不算改写，不能作为关闭旧意见的依据或另存新版的理由。
                 本版新增意见或本轮拟改的留到新版处理。尚未修完或未复核的意见保留原编号，不列入 resolutions。
-                没有已核实的旧意见时 resolutions 填 []。impact 和每项 change 分别限 2048 个字符，不能只写“无”或“同上”。
+                没有已核实的旧意见时 resolutions 填 []。impact 和每项 change 均需具体的单行中文说明，不能只写“无”或“同上”。
                 除后文明示的附加字段外，不要增加其他键。只有英文正文实质改动时才提供新稿，不能只改题名。
-                每个 excerpt 均取自当前冻结稿的连续单行原文，长度为 8 至 2048 个字符。
+                每个 excerpt 均取自当前冻结稿的连续单行原文，至少 8 个字符。
                 无需改稿时 replacement 为 null。修稿时 clear 必须为 false，replacement 对象只含 title（单行英文标题）
                 和 body（修改后的完整英文正文）。保留主线和必要证明，原稿已有的 # Abstract、# Introduction、
                 Proof 和 # References 不可删去。引文标记与主张同行同句，放在句末标点之前，编号范围展开如 [1][2]。
@@ -594,15 +593,15 @@ public final class ReviewStage implements Stage {
         return item.path(name).booleanValue();
     }
 
-    private static String text(JsonNode item) {
+    static String text(JsonNode item) {
         require(item.isTextual());
         String text = item.textValue().strip();
-        require(!text.isBlank() && text.length() <= 2048 && !UNSAFE.matcher(text).find());
+        require(!text.isBlank() && !UNSAFE.matcher(text).find());
         return text;
     }
 
     // Test each field before appending the fixed labels. Labels alone cannot supply missing evidence.
-    private static boolean detail(String value) {
+    static boolean detail(String value) {
         String compact = value.replaceAll("[\\p{Z}\\p{P}]", "");
         return switch (compact.toLowerCase(Locale.ROOT)) {
             case "无", "略", "同上", "不适用", "未提供", "待补", "待查", "未知", "na", "none", "null" -> false;
@@ -610,7 +609,7 @@ public final class ReviewStage implements Stage {
         };
     }
 
-    private static String judgment(JsonNode item) {
+    static String judgment(JsonNode item) {
         String result = text(item);
         require(detail(result) && result.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN));
         return result;
@@ -637,7 +636,7 @@ public final class ReviewStage implements Stage {
         return new Notebook.Draft(title, body);
     }
 
-    private static String body(JsonNode item) {
+    static String body(JsonNode item) {
         require(item.isTextual());
         String text = item.textValue().replace("\r\n", "\n").strip();
         require(!text.isBlank() && !text.contains("~~~") && !text.contains("```")

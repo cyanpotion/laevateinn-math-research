@@ -127,6 +127,21 @@ class ReviewToolTest {
     }
 
     @Test
+    void longBibliographicBasisDoesNotDisplaceRawScoresAndStillHasToMatch() throws IOException {
+        var approved = snapshot();
+        String basis = "R1-".repeat(100_000);
+        var foundation = Map.of("correctness", BigDecimal.ONE, "depth", BigDecimal.ONE,
+                "proof_completeness", BigDecimal.ONE, "lean_quality", BigDecimal.ONE,
+                "counterexamples", BigDecimal.ONE, "literature", BigDecimal.ONE, "reproducibility", BigDecimal.ONE);
+        var verified = Map.of("depth", BigDecimal.ONE, "novelty", BigDecimal.ONE);
+        var earlier = new ReviewScorer.Input("p", "r", "a", basis, foundation, verified, foundation.keySet());
+        var same = new ReviewScorer.Input("p", "r", "b", basis, foundation, verified, foundation.keySet());
+        var other = new ReviewScorer.Input("p", "r", "c", basis + "R2", foundation, verified, foundation.keySet());
+        assertTrue(ReviewTool.run(PUBLIC, approved, same, earlier).sameScores());
+        assertFalse(ReviewTool.run(PUBLIC, approved, other, earlier).sameScores());
+    }
+
+    @Test
     void oversizedPriorRecordFailsWithoutEchoingIt() throws IOException {
         var snapshot = snapshot();
         var prior = new ReviewScorer.Input("paper", "r", "private".repeat(40_000), "base",
