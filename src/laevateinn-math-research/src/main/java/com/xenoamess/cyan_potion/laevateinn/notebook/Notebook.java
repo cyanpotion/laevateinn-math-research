@@ -41,6 +41,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -924,7 +925,7 @@ public final class Notebook {
      * @throws IOException if the archive is damaged or unreadable
      */
     public boolean articleBuildVerified(String id, int edition) throws IOException {
-        return verifiedArticlePdf(id, edition).isPresent();
+        return verifiedArticle(id, edition).isPresent();
     }
 
     /** A single archived snapshot. Only a verified local build can bypass the import limits. */
@@ -932,22 +933,47 @@ public final class Notebook {
 
     /** Read an edition for display or local search without trusting its file name or source alone. */
     public ReadingPdf readingPdf(String id, int edition) throws IOException {
-        var compiled = verifiedArticlePdf(id, edition);
-        if (compiled.isPresent()) return new ReadingPdf(compiled.get(), true);
+        var compiled = verifiedArticle(id, edition);
+        if (compiled.isPresent()) return new ReadingPdf(compiled.get().pdf(), true);
         return new ReadingPdf(store.readPdf(id, edition, 32 * 1024 * 1024), false);
     }
 
-    private Optional<byte[]> verifiedArticlePdf(String id, int edition) throws IOException {
+    /**
+     * Local text views of a numbered, compiled article. The caller must still authorize this edition
+     * and screen all text before disclosure. An unverified edition contributes no review documents.
+     */
+    public Map<String, String> reviewDocuments(String id, int edition) throws IOException {
+        try {
+            var verified = verifiedArticle(id, edition);
+            if (verified.isEmpty()) return Map.of();
+            var article = verified.get();
+            var documents = ArticleReview.documents(article.draft(), article.pdf(), article.build());
+            // Extraction can take time. Recheck the registered source, PDF and receipt as one edition.
+            if (!Arrays.equals(article.receipt(), store.readBuildRecord(id, edition, 64 * 1024).orElse(null)))
+                throw new IOException();
+            return documents;
+        } catch (IOException | RuntimeException | StackOverflowError invalid) {
+            // Parser and filesystem diagnostics may contain manuscript text, identity or paths.
+            throw new IOException("无法核对本版稿件、PDF 和构建记录。");
+        }
+    }
+
+    private record VerifiedArticle(Draft draft, byte[] pdf, ArticleBuild build, byte[] receipt) {
+        @Override public String toString() { return "Verified article"; }
+    }
+
+    private Optional<VerifiedArticle> verifiedArticle(String id, int edition) throws IOException {
         if (edition < 1 || edition > store.open(id).versions().size()) return Optional.empty();
         var record = store.readBuildRecord(id, edition, 64 * 1024);
         if (record.isEmpty() || state(id).map(State::imported).orElse(false)) return Optional.empty();
         ArticleBuild stored = JSON.readValue(record.get(), ArticleBuild.class);
         if (stored == null || !id.equals(stored.paperId()) || edition != stored.edition()) return Optional.empty();
         String source = store.readVersion(id, edition);
-        if (ArticleSource.read(source).isEmpty()) return Optional.empty();
+        var draft = ArticleSource.read(source);
+        if (draft.isEmpty()) return Optional.empty();
         byte[] pdf = store.readPdf(id, edition);
         return stored.equals(ArticleBuild.checked(id, edition, source, pdf, stored.log()))
-                ? Optional.of(pdf) : Optional.empty();
+                ? Optional.of(new VerifiedArticle(draft.get(), pdf, stored, record.get())) : Optional.empty();
     }
 
     /** Only verified current notes may prefill a discussion or editor. External edits remain available via the store. */

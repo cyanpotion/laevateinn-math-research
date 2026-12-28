@@ -7,6 +7,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.Map;
 import java.util.Set;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -16,7 +17,7 @@ record ArticleBuild(int schema, String paperId, int edition, String sourceSha256
     private static final Set<String> LOG_FIELDS = Set.of("engine", "shellEscape", "sourceSha256",
             "pdfSha256", "pages", "exitCode", "passes");
 
-    static ArticleBuild checked(String id, int edition, String source, byte[] pdf, String log) throws IOException {
+    static Map<String, String> fields(String log) throws IOException {
         if (log == null || log.length() > 8192) throw new IOException("缺少可核对的本机排版记录。");
         var fields = new HashMap<String, String>();
         for (var lines = log.lines().iterator(); lines.hasNext();) {
@@ -27,6 +28,11 @@ record ArticleBuild(int schema, String paperId, int edition, String sourceSha256
             }
         }
         if (!LOG_FIELDS.equals(fields.keySet())) throw new IOException("本机排版记录字段不符。");
+        return fields;
+    }
+
+    static ArticleBuild checked(String id, int edition, String source, byte[] pdf, String log) throws IOException {
+        var fields = fields(log);
         var texHash = digest(source.getBytes(UTF_8));
         var pdfHash = digest(pdf);
         if (!texHash.equals(fields.get("sourceSha256")) || !pdfHash.equals(fields.get("pdfSha256"))
@@ -49,7 +55,7 @@ record ArticleBuild(int schema, String paperId, int edition, String sourceSha256
         }
     }
 
-    private static String digest(byte[] bytes) {
+    static String digest(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (NoSuchAlgorithmException unavailable) {
