@@ -75,6 +75,7 @@ final class ReferenceOpinionJourneyTest {
                 var pending = book.run(id).orElseThrow().pending();
                 assertEquals(pending.calls().coordinator(), request);
                 roles.add("main");
+                assertTrue(message.input().contains("PREVIOUS_REPLAY"));
                 if (pending.number() == 3) {
                     assertTrue(previousAttempts(step).contains(feedback));
                     assertTrue(message.input().contains(feedback));
@@ -107,6 +108,9 @@ final class ReferenceOpinionJourneyTest {
                 assertNotEquals(pending.calls().coordinator(), request);
                 assertNotEquals(pending.calls().independent(), request);
                 roles.add("opinion");
+                assertFalse(message.input().contains("以下为本篇同一步的历史"));
+                assertFalse(message.input().contains("PREVIOUS_REPLAY"));
+                assertTrue(message.input().contains(AuditJourneyTest.FIRST));
                 String reply = ReferenceVerdictTest.reject(message.input(), "sourceSupport", "FAIL", PROBLEM);
                 return new ResearchPilot.Response(reply, List.of());
             }
@@ -120,7 +124,7 @@ final class ReferenceOpinionJourneyTest {
             }
 
             @Override public String previousAttempts(int step) throws IOException {
-                return StageHistory.read(profile, id, step, "synthetic", "offline");
+                return "PREVIOUS_REPLAY\n" + StageHistory.read(profile, id, step, "synthetic", "offline");
             }
         };
         ResearchRun stopped;

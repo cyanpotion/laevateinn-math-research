@@ -823,6 +823,9 @@ public final class ResearchPilot implements AutoCloseable {
                 principal = new Message(principal.instructions() + "\n"
                         + ManuscriptDelivery.instruction(policies.supplementary() ? 5 : run.step()), principal.input());
             }
+            // A fresh verifier needs this edition and the final submission, never the writer's
+            // transcript of obsolete evidence and earlier verdicts. Keep all history for the writer.
+            String currentInput = principal.input();
             if (run.step() == 4 || run.step() == 6) {
                 principal = continueStage(principal, grant.channel.priorContext(run.step()), grant.channel.workspaces());
             }
@@ -949,8 +952,8 @@ public final class ResearchPilot implements AutoCloseable {
                     boolean proof = step == 4;
                     var material = ReviewPacket.freeze(ctx, evidence.receipts());
                     var prompt = proof
-                            ? ProofVerdict.prompt(principal.input() + material.context(), raw.text(), material.evidence())
-                            : ReferenceVerdict.prompt(principal.input(), raw.text(), independentReply, material.evidence());
+                            ? ProofVerdict.prompt(currentInput + material.context(), raw.text(), material.evidence())
+                            : ReferenceVerdict.prompt(currentInput, raw.text(), independentReply, material.evidence());
                     var confirm = new Message(proof
                             ? "独立复核本机形式化证据。只依据提供的材料按约定返回结果。"
                             : "独立复核全文引用与裁决。只依据提供的材料按约定返回结果。", prompt);

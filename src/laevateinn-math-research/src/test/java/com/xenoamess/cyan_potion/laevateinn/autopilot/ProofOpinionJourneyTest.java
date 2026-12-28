@@ -109,10 +109,15 @@ final class ProofOpinionJourneyTest {
                 assertTrue(ClaimDesk.reviewed(book, id, 1, profile).isEmpty());
                 String statement = round == 2 && next == Next.CORRECTED ? GENERAL : WEAK;
                 if (independent) {
+                    assertFalse(message.input().contains("以下为本篇同一步的历史"));
+                    assertFalse(message.input().contains("PREVIOUS_REPLAY"));
                     var submitted = ClaimDesk.automatic(book, id, 1, profile).orElseThrow();
                     return opinion(message.input(), statement, submitted);
                 }
-                if (round == 1) return complete(WEAK);
+                if (round == 1) {
+                    assertTrue(message.input().contains("PREVIOUS_REPLAY"));
+                    return complete(WEAK);
+                }
                 assertTrue(previousAttempts(4).contains(FEEDBACK));
                 assertTrue(message.input().contains(FEEDBACK));
                 if (next == Next.DAMAGED_RECEIPT) {
@@ -134,7 +139,8 @@ final class ProofOpinionJourneyTest {
             }
 
             @Override public String previousAttempts(int step) throws IOException {
-                return StageHistory.read(profile, id, step, "synthetic", "offline");
+                return "PREVIOUS_REPLAY\n" + (next == Next.CORRECTED ? "证".repeat(1_048_577) : "")
+                        + StageHistory.read(profile, id, step, "synthetic", "offline");
             }
         };
         String previous = System.setProperty(NATIVE_ROOT, System.getProperty("laevateinn.test.nativeLean"));
