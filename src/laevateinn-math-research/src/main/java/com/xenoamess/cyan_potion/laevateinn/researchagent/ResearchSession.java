@@ -17,7 +17,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-/** An isolated server for one proposal or one live chat. No resume or retry path. */
+/** An isolated server for one proposal, a live chat or one approved coordinator. No resume or retry path. */
 interface ResearchSession extends AutoCloseable {
     /** Separating token refresh from process creation permits a deadline check between them. */
     @FunctionalInterface
@@ -44,6 +44,13 @@ interface ResearchSession extends AutoCloseable {
     default void startChatThread(String model, String instructions, long contextWindow, long autoCompactTokenLimit)
             throws IOException {
         startRoundThread(model, instructions);
+    }
+    default void startCoordinatorThread(String model, long contextWindow, long autoCompactTokenLimit) throws IOException {
+        throw new IOException("此连接不支持主笔连续研究。");
+    }
+    default void startCoordinatorTurn(String instructions, String text, String effort, ResearchTools tools)
+            throws IOException {
+        throw new IOException("此连接不支持主笔连续研究。");
     }
     void startTurn(String text, String effort) throws IOException;
     default Optional<CodexAppServer.PendingTurn> pendingTurn() { return Optional.empty(); }
@@ -133,6 +140,16 @@ interface ResearchSession extends AutoCloseable {
         @Override public void startChatThread(String model, String instructions, long contextWindow,
                                               long autoCompactTokenLimit) throws IOException {
             server.startChatThread(model, instructions, contextWindow, autoCompactTokenLimit);
+        }
+
+        @Override public void startCoordinatorThread(String model, long contextWindow, long autoCompactTokenLimit)
+                throws IOException {
+            server.startCoordinatorThread(model, contextWindow, autoCompactTokenLimit);
+        }
+
+        @Override public void startCoordinatorTurn(String instructions, String text, String effort, ResearchTools tools)
+                throws IOException {
+            server.startCoordinatorTurn(instructions, text, effort, tools);
         }
 
         @Override public void startTurn(String text, String effort) throws IOException {

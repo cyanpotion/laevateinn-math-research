@@ -13,7 +13,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** An execution adapter bound to one approved connection. Never accepts credentials in a request. */
-public interface ResearchProvider {
+public interface ResearchProvider extends AutoCloseable {
     enum Capability { WEB_SEARCH, LIVE_STEER }
 
     String id();
@@ -22,6 +22,9 @@ public interface ResearchProvider {
 
     /** Create a new, isolated session. Do not dispatch a request before execute. */
     Session open(Request request) throws IOException;
+
+    /** End this delegation, including any idle native thread retained between coordinator requests. */
+    @Override default void close() { }
 
     /** A workspace grant belongs to one coordinator request. Independent reviewers see only their message. */
     record Request(UUID id, Message message, String model, String effort, boolean search, boolean independent,

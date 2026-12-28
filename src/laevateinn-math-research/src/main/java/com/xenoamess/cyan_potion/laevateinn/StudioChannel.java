@@ -152,6 +152,9 @@ final class StudioChannel implements ResearchPilot.Channel {
         if (mode == StudioExecution.Mode.CODEX && firstStep < 7) {
             text.append("\n每轮检索须由 Codex 搜索并打开公开来源网页，缺少访问记录时停下核对。");
         }
+        if (mode == StudioExecution.Mode.CODEX) {
+            text.append("\n本次授权内，同一篇论文的主笔可沿用当前 Codex 对话和工具记录。独立复核另开对话。");
+        }
         text.append("\n协调研究可在临时副本读写文件、运行隔离 Shell，工具结果会发回模型。独立复核无本机工具。");
         if (firstStep <= 6)
             text.append("\n写稿和修稿时可编辑正文。本机会暂存草稿，供同一账号在本篇同版、同通道、同一步骤续写。");
@@ -453,6 +456,10 @@ final class StudioChannel implements ResearchPilot.Channel {
             closed = true;
             current = active;
         }
-        if (current != null) current.opened().close();
+        try {
+            if (current != null) current.opened().close();
+        } finally {
+            routes.close();
+        }
     }
 }

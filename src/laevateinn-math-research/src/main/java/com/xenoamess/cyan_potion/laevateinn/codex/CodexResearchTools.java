@@ -16,22 +16,34 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-/** One ephemeral turn. Only application-provided functions have handlers. */
+/** Thread-wide definitions, with a separate workspace grant for each authorized coordinator turn. */
 final class CodexResearchTools {
     static final String CALL = "item/tool/call";
     private static final String NAMESPACE = "research_tools";
-    private final ResearchTools grant;
+    private final List<ResearchTools.Definition> definitions;
+    private final boolean proofInventory;
+    private ResearchTools grant;
     private volatile boolean cancelled;
     private FutureTask<String> running;
 
     CodexResearchTools(ResearchTools grant) {
         this.grant = Objects.requireNonNull(grant);
+        definitions = grant.definitions();
+        proofInventory = grant.proofInventory();
     }
 
-    boolean proofInventory() { return grant.proofInventory(); }
+    boolean proofInventory() { return proofInventory; }
+
+    synchronized void bind(ResearchTools next) throws IOException {
+        if (cancelled || grant != null || running != null || proofInventory != next.proofInventory()
+                || !definitions.equals(next.definitions())) throw new IOException("Workspace grant changed");
+        grant = next;
+    }
+
+    synchronized void release() { grant = null; }
 
     List<Map<String, Object>> definitions() {
-        var functions = grant.definitions().stream().map(tool -> Map.<String, Object>of("type", "function",
+        var functions = definitions.stream().map(tool -> Map.<String, Object>of("type", "function",
                 "name", tool.name(), "description", tool.description(), "inputSchema", tool.inputSchema())).toList();
         return List.of(Map.of("type", "namespace", "name", NAMESPACE,
                 "description", "Research functions approved for this turn.", "tools", functions));
@@ -45,13 +57,14 @@ final class CodexResearchTools {
         return NAMESPACE.equals(call.path("namespace").textValue())
                 && call.path(key).isTextual() && !call.path(key).textValue().isBlank()
                 && call.path("arguments").isObject()
-                && grant.definitions().stream().anyMatch(d -> d.name().equals(call.path("tool").textValue()));
+                && definitions.stream().anyMatch(d -> d.name().equals(call.path("tool").textValue()));
     }
 
     void cancel() {
         FutureTask<String> current;
         synchronized (this) {
             cancelled = true;
+            grant = null;
             current = running;
         }
         if (current != null) current.cancel(true);
@@ -63,12 +76,15 @@ final class CodexResearchTools {
         JsonNode params = request.path("params");
         if (!(id.isIntegralNumber() || id.isTextual() && !id.textValue().isBlank())
                 || !registered(params, "callId")) return false;
-        var job = new FutureTask<>(() -> grant.call(params.path("callId").textValue(),
-                params.path("tool").textValue(), params.get("arguments")));
+        FutureTask<String> job;
         synchronized (this) {
             if (!rpc.connected()) throw new CodexExchangeException(Stage.COMPLETION, Reason.DISCONNECTED);
             if (cancelled) return true;
             if (deadline - System.nanoTime() <= 0) throw new CodexExchangeException(Stage.COMPLETION, Reason.DEADLINE);
+            var current = grant;
+            if (current == null) return false;
+            job = new FutureTask<>(() -> current.call(params.path("callId").textValue(),
+                    params.path("tool").textValue(), params.get("arguments")));
             running = job;
             Thread.startVirtualThread(job);
         }

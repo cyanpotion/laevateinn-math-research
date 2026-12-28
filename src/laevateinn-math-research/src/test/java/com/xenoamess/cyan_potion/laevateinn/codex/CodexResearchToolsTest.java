@@ -197,6 +197,52 @@ final class CodexResearchToolsTest {
             """;
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
+    void nativeCoordinatorKeepsItsHistoryButCallsOnlyTheCurrentWorkspace() throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonNode>();
+        var handled = new CopyOnWriteArrayList<String>();
+        CodexRoundProbeTest.runLocal(root, exchange -> {
+            try (exchange) {
+                requests.add(JSON.readTree(exchange.getRequestBody()));
+                int n = requests.size();
+                String response = n % 2 == 1 ? FUNCTION.replace("call_1", "call_" + n).replace("fc_1", "fc_" + n)
+                        : MESSAGE.replace("msg_1", "msg_" + n).replace("finished", "reply-" + n);
+                CodexRoundProbeTest.stream(exchange, """
+                        data: {"type":"response.created","response":{"id":"resp_%d","status":"in_progress"}}
+
+                        %sdata: {"type":"response.completed","response":{"id":"resp_%d","status":"completed","output":[]}}
+
+                        """.formatted(n, response, n));
+            }
+        }, server -> {
+            server.enableResearchTools(grant((_, _) -> fail("Schema registration cannot dispatch tools")));
+            server.startCoordinatorThread("gpt-5.4", 128_000, 0);
+            for (String step : List.of("first", "next")) {
+                var workspace = grant((_, _) -> {
+                    handled.add(step);
+                    return "workspace-" + step;
+                });
+                assertThrows(IllegalStateException.class, () -> server.startTurn("unapproved", "high"));
+                server.startCoordinatorTurn("Rules " + step, "Input " + step, "high", workspace);
+                assertEquals(step.equals("first") ? "reply-2" : "reply-4",
+                        server.awaitCompletion(WAIT, _ -> {}).text());
+            }
+        });
+        assertEquals(List.of("first", "next"), handled);
+        assertEquals(4, requests.size());
+        assertTrue(requests.get(1).toString().contains("workspace-first"));
+        var followUp = requests.get(2);
+        assertTrue(followUp.toString().contains("reply-2"));
+        var input = followUp.path("input");
+        var rule = input.get(input.size() - 2);
+        assertEquals("developer", rule.path("role").textValue());
+        assertTrue(rule.at("/content/0/text").textValue().contains("Rules next"));
+        assertEquals("Input next", input.get(input.size() - 1).at("/content/0/text").textValue());
+        assertEquals("workspace-next", requests.getLast().path("input").valueStream()
+                .filter(item -> "function_call_output".equals(item.path("type").asText()))
+                .toList().getLast().path("output").textValue());
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
     void nativeToolAndHostedSearchCanCoexistInOneRoundWithoutAnyShell() throws Exception {
         var received = new CopyOnWriteArrayList<JsonNode>();
         var count = new AtomicInteger();

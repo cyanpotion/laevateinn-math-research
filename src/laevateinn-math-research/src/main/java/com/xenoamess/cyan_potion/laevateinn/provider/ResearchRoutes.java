@@ -13,9 +13,10 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /** Immutable, ordered adapters for one approved connection. No retry or discovery at dispatch time. */
-public final class ResearchRoutes {
+public final class ResearchRoutes implements AutoCloseable {
     private record Entry(ResearchProvider provider, String label, Set<Capability> features) { }
     private final List<Entry> entries;
+    private boolean closed;
 
     public ResearchRoutes(List<? extends ResearchProvider> approved) {
         if (approved.isEmpty()) throw new IllegalArgumentException("Missing approved research provider");
@@ -49,10 +50,28 @@ public final class ResearchRoutes {
         @Override public void close() { session.close(); }
     }
 
-    public Opened open(Request request) throws IOException {
+    public synchronized Opened open(Request request) throws IOException {
+        if (closed) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         var entry = select(request.search())
                 .orElseThrow(() -> new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED));
         boolean steerable = !request.independent() && entry.features().contains(Capability.LIVE_STEER);
         return new Opened(entry.provider().open(request), steerable);
+    }
+
+    @Override public void close() {
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+        }
+        RuntimeException failure = null;
+        for (var entry : entries) {
+            try {
+                entry.provider().close();
+            } catch (RuntimeException stopped) {
+                if (failure == null) failure = stopped;
+                else if (failure != stopped) failure.addSuppressed(stopped);
+            }
+        }
+        if (failure != null) throw failure;
     }
 }

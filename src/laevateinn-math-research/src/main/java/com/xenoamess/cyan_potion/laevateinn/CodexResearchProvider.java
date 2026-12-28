@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 
 import java.io.IOException;
@@ -17,7 +18,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 
-/** One pinned, read-only native process per approved research request. */
+/** One paper delegation. Only its coordinator may retain an ephemeral native thread. */
 final class CodexResearchProvider implements ResearchProvider {
 
     @FunctionalInterface
@@ -28,6 +29,15 @@ final class CodexResearchProvider implements ResearchProvider {
     private final Binding binding;
     private final NetworkProxy network;
     private final boolean webSearch;
+    private final String approvedRoute;
+    private volatile boolean ended;
+    private Turn writer;
+    private Idle idle;
+
+    // No workspace handlers, approval callbacks or player messages are retained here.
+    private record Scope(String model, String effort, boolean search, boolean proofInventory,
+                         List<ResearchTools.Definition> definitions) { }
+    private record Idle(Scope scope, ResearchAgent agent) { }
 
     CodexResearchProvider(Advisor advisor, UUID owner, CodexRuntime runtime, Path stateRoot, NetworkProxy network) {
         this(advisor, owner, runtime, stateRoot, network, false);
@@ -35,8 +45,20 @@ final class CodexResearchProvider implements ResearchProvider {
 
     CodexResearchProvider(Advisor advisor, UUID owner, CodexRuntime runtime, Path stateRoot, NetworkProxy network,
                           boolean webSearch) {
-        this(request -> advisor.codex(owner, runtime.verified(), stateRoot, request.id(),
-                new Advisor.Choice(request.model(), request.effort()), request.search()), network, webSearch);
+        this(request -> {
+            var model = advisor.modelInfo(owner, request.model()).orElse(null);
+            var agent = advisor.codex(owner, runtime.verified(), stateRoot, request.id(),
+                    new Advisor.Choice(request.model(), request.effort()), request.search());
+            if (model != null && request.tools() != null) {
+                try {
+                    agent.useChatContext(model.contextWindow(), model.autoCompactTokenLimit());
+                } catch (IllegalStateException revoked) {
+                    agent.close();
+                    throw new IOException("本篇研究授权已失效。");
+                }
+            }
+            return agent;
+        }, network, webSearch, true);
     }
 
     CodexResearchProvider(Binding binding, NetworkProxy network) {
@@ -44,9 +66,15 @@ final class CodexResearchProvider implements ResearchProvider {
     }
 
     CodexResearchProvider(Binding binding, NetworkProxy network, boolean webSearch) {
+        this(binding, network, webSearch, false);
+    }
+
+    /** A generic single-request binding has no paper identity and cannot retain a coordinator. */
+    CodexResearchProvider(Binding binding, NetworkProxy network, boolean webSearch, boolean paperDelegation) {
         this.binding = binding;
         this.network = network;
         this.webSearch = webSearch;
+        approvedRoute = paperDelegation ? network.setting() : null;
     }
 
     @Override public String id() { return "openai.codex"; }
@@ -56,8 +84,30 @@ final class CodexResearchProvider implements ResearchProvider {
     }
 
     @Override public Session open(Request request) throws Unavailable {
-        if (request.search() && !webSearch) throw new Unavailable(Delivery.REJECTED);
+        if (ended || request.search() && !webSearch) throw new Unavailable(Delivery.REJECTED);
         return new Turn(request);
+    }
+
+    private synchronized Idle take(Turn turn) throws Unavailable {
+        if (ended || writer != null) throw new Unavailable(Delivery.REJECTED);
+        writer = turn;
+        var previous = idle;
+        idle = null;
+        return previous;
+    }
+
+    @Override public void close() {
+        Turn running;
+        Idle previous;
+        synchronized (this) {
+            if (ended) return;
+            ended = true;
+            running = writer;
+            previous = idle;
+            idle = null;
+        }
+        if (running != null) running.close();
+        if (previous != null) previous.agent().close();
     }
 
     private static Issue issue(ResearchAgent.FailureDiagnostic diagnostic) {
@@ -87,16 +137,26 @@ final class CodexResearchProvider implements ResearchProvider {
 
     private final class Turn implements Session {
         private final Request request;
+        private final Scope scope;
         private volatile Active active;
         private volatile boolean closed;
         private Thread worker;
         private Unavailable denied;
 
-        Turn(Request request) { this.request = request; }
+        Turn(Request request) {
+            this.request = request;
+            var tools = request.tools();
+            scope = approvedRoute != null && !request.independent() && request.stageReply() && tools != null
+                    ? new Scope(request.model(), request.effort(), request.search(), tools.proofInventory(),
+                            tools.definitions()) : null;
+        }
 
         private Duration check(Control control) throws Unavailable {
             Duration remaining = control.check();
-            if (closed || Thread.currentThread().isInterrupted()) throw new Unavailable(Delivery.REJECTED);
+            if (ended || closed || Thread.currentThread().isInterrupted()
+                    || approvedRoute != null && (network.damaged() || !approvedRoute.equals(network.setting()))) {
+                throw new Unavailable(Delivery.REJECTED);
+            }
             return remaining;
         }
 
@@ -116,31 +176,12 @@ final class CodexResearchProvider implements ResearchProvider {
                 worker = Thread.currentThread();
             }
             try {
-                check(control);
-                try (var agent = binding.bind(request)) {
-                    agent.useNetwork(network);
-                    try {
-                        agent.verifyBeforeSend(() -> beforeSend(control));
-                    } catch (IllegalStateException revoked) {
-                        // Logout can close the registered handle before its first use.
-                        throw new Unavailable(Delivery.REJECTED);
-                    }
-                    synchronized (this) {
-                        if (closed) throw new Unavailable(Delivery.REJECTED);
-                        active = new Active(agent, control);
-                    }
-                    Duration remaining = check(control);
-                    var reply = agent.executeMeteredRound(request.message(),
-                            remaining.compareTo(ResearchAgent.UNTIL_COMPLETION) < 0 ? remaining : ResearchAgent.UNTIL_COMPLETION, ignored -> {}, request.tools(),
-                            request.stageReply());
-                    return new Result(reply.text(), request.search() ? reply.searchSources() : List.of(),
-                            reply.inputTokens(), reply.outputTokens());
-                }
+                return dispatch(control);
             } catch (Unavailable stopped) {
                 throw stopped;
             } catch (ResearchAgent.RoundFailure failure) {
-                if (denied != null) throw denied;
                 var delivery = Delivery.valueOf(failure.delivery().name());
+                if (denied != null && delivery == Delivery.REJECTED) throw denied;
                 if (failure.rateLimited()) throw Unavailable.rateLimited(delivery);
                 if (delivery == Delivery.UNKNOWN) throw Unavailable.unconfirmed(issue(failure.diagnostic()));
                 if (delivery == Delivery.ACCEPTED) {
@@ -162,6 +203,69 @@ final class CodexResearchProvider implements ResearchProvider {
             }
         }
 
+        private Result dispatch(Control control) throws IOException, InterruptedException {
+            var previous = scope == null ? null : take(this);
+            ResearchAgent agent = previous == null ? null : previous.agent();
+            boolean retain = false;
+            try {
+                check(control);
+                if (previous != null && (!scope.equals(previous.scope()) || !agent.canContinueCoordinator())) {
+                    agent.close();
+                    agent = null;
+                }
+                if (agent == null) {
+                    agent = binding.bind(request);
+                    agent.useNetwork(network);
+                }
+                if (scope == null) {
+                    try {
+                        agent.verifyBeforeSend(() -> beforeSend(control));
+                    } catch (IllegalStateException revoked) {
+                        throw new Unavailable(Delivery.REJECTED);
+                    }
+                }
+                synchronized (this) {
+                    if (closed) throw new Unavailable(Delivery.REJECTED);
+                    active = new Active(agent, control);
+                }
+                Duration remaining = check(control);
+                var limit = remaining.compareTo(ResearchAgent.UNTIL_COMPLETION) < 0
+                        ? remaining : ResearchAgent.UNTIL_COMPLETION;
+                var reply = scope == null
+                        ? agent.executeMeteredRound(request.message(), limit, ignored -> {}, request.tools(),
+                                request.stageReply())
+                        : agent.executeCoordinatorTurn(request.id(), request.message(), limit, request.tools(),
+                                () -> beforeSend(control));
+                var result = new Result(reply.text(), request.search() ? reply.searchSources() : List.of(),
+                        reply.inputTokens(), reply.outputTokens());
+                if (scope != null) {
+                    boolean reusable = (!request.search() || !result.searchSources().isEmpty())
+                            && agent.canContinueCoordinator();
+                    // Retire the old control before the next request can borrow this agent.
+                    synchronized (this) {
+                        if (closed || ended || Thread.currentThread().isInterrupted()) {
+                            if (reply.inputTokens() >= 0 && reply.outputTokens() >= 0)
+                                throw Unavailable.withheld(reply.inputTokens(), reply.outputTokens(), Issue.CANCELLED);
+                            throw Unavailable.accepted(Issue.CANCELLED);
+                        }
+                        active = null;
+                        closed = true;
+                        retain = reusable;
+                    }
+                }
+                return result;
+            } finally {
+                if (scope != null) {
+                    synchronized (CodexResearchProvider.this) {
+                        writer = null;
+                        retain &= !ended;
+                        if (retain) idle = new Idle(scope, agent);
+                    }
+                }
+                if (!retain && agent != null) agent.close();
+            }
+        }
+
         @Override public void steer(String text) throws IOException {
             steerConfirmed(text);
         }
@@ -172,7 +276,7 @@ final class CodexResearchProvider implements ResearchProvider {
             check(current.control());
             if (current != active || !current.agent().running()) return false;
             // ResearchAgent verifies the grant and the original turn's acknowledgement before returning.
-            current.agent().steer(text);
+            current.agent().steer(scope == null ? null : request.id(), text);
             return !closed && current == active;
         }
 

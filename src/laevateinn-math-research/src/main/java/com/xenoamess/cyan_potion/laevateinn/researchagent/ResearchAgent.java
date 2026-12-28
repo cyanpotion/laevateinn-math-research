@@ -30,7 +30,8 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * One read-only Codex proposal or a single live, ephemeral chat. Use a worker for run and another for steer or cancel.
+ * Isolated Codex requests, including a live chat or approved paper coordinator.
+ * Use a worker for run and another for steer or cancel.
  * Keep the request ID with the task across restarts. Never recreate it on a connection error.
  */
 public final class ResearchAgent implements AutoCloseable {
@@ -114,7 +115,8 @@ public final class ResearchAgent implements AutoCloseable {
         final long started;
         final ResearchTools tools;
         final boolean stageReply;
-        final Runnable chatApproval;
+        final Runnable turnApproval;
+        final UUID coordinatorRequest;
         final CountDownLatch finished = new CountDownLatch(1);
         Thread watchdog;
         volatile boolean interruptedByDeadline;
@@ -130,20 +132,26 @@ public final class ResearchAgent implements AutoCloseable {
         }
 
         RoundState(long started, ResearchTools tools, boolean stageReply) {
-            this(started, tools, stageReply, null);
+            this(started, tools, stageReply, null, null);
         }
 
-        RoundState(long started, ResearchTools tools, boolean stageReply, Runnable chatApproval) {
+        RoundState(long started, ResearchTools tools, boolean stageReply, Runnable turnApproval, UUID coordinatorRequest) {
             this.started = started;
             this.tools = tools;
             this.stageReply = stageReply;
-            this.chatApproval = chatApproval;
+            this.turnApproval = turnApproval;
+            this.coordinatorRequest = coordinatorRequest;
+        }
+
+        Stage idleStage() {
+            if (turnApproval == null) return null;
+            return coordinatorRequest == null ? Stage.CHAT_IDLE : Stage.COORDINATOR_IDLE;
         }
 
         // Join even on cancellation. A late timer must never interrupt the caller's next job.
         void stopWatchdog() {
-            if (watchdog == null) return;
             finished.countDown();
+            if (watchdog == null) return;
             boolean restore = false;
             while (watchdog.isAlive()) {
                 try {
@@ -182,7 +190,7 @@ public final class ResearchAgent implements AutoCloseable {
         }
     }
 
-    private enum Stage { NEW, STARTING, RUNNING, CANCELLING, FINISHED, CHAT_IDLE, CLOSED }
+    private enum Stage { NEW, STARTING, RUNNING, CANCELLING, FINISHED, CHAT_IDLE, COORDINATOR_IDLE, CLOSED }
 
     private final RuleLoader rules;
     private final Path stateRoot;
@@ -192,6 +200,7 @@ public final class ResearchAgent implements AutoCloseable {
     private final boolean webSearch;
     private boolean chatCitations;
     private String chatInstructions;
+    private UUID activeCoordinator;
     private long contextWindow;
     private long autoCompactTokenLimit;
     private final Function<CodexNetwork, ResearchSession.Provider> provider;
@@ -333,13 +342,21 @@ public final class ResearchAgent implements AutoCloseable {
 
     /** Local check only. Each new question still needs its own approval and a live grant. */
     public boolean canContinueChat() {
+        return canContinue(Stage.CHAT_IDLE);
+    }
+
+    public boolean canContinueCoordinator() {
+        return canContinue(Stage.COORDINATOR_IDLE);
+    }
+
+    private boolean canContinue(Stage idle) {
         ResearchSession opened;
         synchronized (this) {
-            if (stage != Stage.CHAT_IDLE || cancelRequested) return false;
+            if (stage != idle || cancelRequested) return false;
             opened = session;
         }
         try {
-            return opened.connected() && opened.authorized() && stage == Stage.CHAT_IDLE && !cancelRequested;
+            return opened.connected() && opened.authorized() && stage == idle && !cancelRequested;
         } catch (RuntimeException unavailable) {
             return false;
         }
@@ -444,28 +461,51 @@ public final class ResearchAgent implements AutoCloseable {
      */
     public MeteredRound executeChatTurn(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
                                         Runnable approval) throws IOException, InterruptedException {
-        var round = new RoundState(clock.nanoTime(), null, false, Objects.requireNonNull(approval));
+        var round = new RoundState(clock.nanoTime(), null, false, Objects.requireNonNull(approval), null);
+        return executeLiveTurn(message, timeout, delta, round);
+    }
+
+    /** Each approved coordinator turn retains its own durable claim, grant, receipt and steer destination. */
+    public MeteredRound executeCoordinatorTurn(UUID request, ResearchInstructions.Message message, Duration timeout,
+                                                ResearchTools tools, Runnable approval)
+            throws IOException, InterruptedException {
+        var round = new RoundState(clock.nanoTime(), Objects.requireNonNull(tools), true,
+                Objects.requireNonNull(approval), Objects.requireNonNull(request));
+        return executeLiveTurn(message, timeout, ignored -> {}, round);
+    }
+
+    private MeteredRound executeLiveTurn(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
+                                         RoundState round) throws IOException {
         begin(round);
         boolean idle = false;
         try {
-            if (message != null && chatInstructions != null && !chatInstructions.equals(message.instructions())) {
-                throw round.failure("聊天指令已变化，请重新开始聊天。");
+            if (round.coordinatorRequest == null && message != null) {
+                if (chatInstructions != null && !chatInstructions.equals(message.instructions())) {
+                    throw round.failure("聊天指令已变化，请重新开始聊天。");
+                }
+                chatInstructions = message.instructions();
             }
-            if (message != null) chatInstructions = message.instructions();
             var result = completeRound(message, timeout, delta, round);
             // completeRound has joined this turn's watchdog. Never let it interrupt the next question.
             synchronized (this) {
                 if (stage != Stage.FINISHED || cancelRequested || Thread.currentThread().isInterrupted()) {
-                    throw round.failure("本轮聊天已停止。");
+                    throw round.failure("本轮请求已停止。");
                 }
                 pendingTurn = null;
+                activeCoordinator = null;
                 worker = null;
-                stage = Stage.CHAT_IDLE;
+                stage = round.idleStage();
                 idle = true;
             }
             return result;
         } finally {
-            if (!idle) shutdown();
+            if (!idle) {
+                try {
+                    shutdown();
+                } catch (IOException cleanup) {
+                    throw round.failure(cleanup.getMessage());
+                }
+            }
         }
     }
 
@@ -520,7 +560,7 @@ public final class ResearchAgent implements AutoCloseable {
         beforeRequest();
         requireSendGrant(target);
         if (approvalCheck != null) approvalCheck.run();
-        if (round.chatApproval != null) round.chatApproval.run();
+        if (round.turnApproval != null) round.turnApproval.run();
         beforeRequest(); // Even a local grant lookup may have waited on a concurrent token refresh.
     }
 
@@ -538,16 +578,20 @@ public final class ResearchAgent implements AutoCloseable {
     }
 
     private synchronized void begin(RoundState round) throws RoundFailure {
-        if (stage != Stage.NEW && !(stage == Stage.CHAT_IDLE && round.chatApproval != null)) {
+        if (stage != Stage.NEW && stage != round.idleStage()) {
             if (invoked) round.delivery = Delivery.UNKNOWN;
             throw round.failure("本次研究请求已经使用或取消，不能重复提交。");
         }
         if (round.tools != null && chatCitations) throw round.failure("聊天不能使用论文工作区工具。");
+        if (stage == Stage.NEW && round.coordinatorRequest != null && !requestId.equals(round.coordinatorRequest)) {
+            throw round.failure("本次主笔授权与请求不符。");
+        }
         if (network == null) throw round.failure("请先修复本档案的网络设置。");
         invoked = true;
         // Only the invocation claiming this agent may report its outcome.
         round.failureObserver = failureObserver;
         failureObserver = null;
+        activeCoordinator = round.coordinatorRequest;
         worker = Thread.currentThread();
         stage = Stage.STARTING;
     }
@@ -558,7 +602,7 @@ public final class ResearchAgent implements AutoCloseable {
         if (!validInput(input, timeout, delta)) {
             throw new IllegalArgumentException("请提供研究资料、正数时限和回复接收器。");
         }
-        if (round.chatApproval == null) begin(round);
+        if (round.turnApproval == null) begin(round);
         String proposal;
         CodexAppServer.Completion result;
         ResearchSession completed;
@@ -620,11 +664,11 @@ public final class ResearchAgent implements AutoCloseable {
                         + discussion.prompt().header() + proposal;
             }
         } finally {
-            if (round.chatApproval == null) shutdown();
+            if (round.turnApproval == null) shutdown();
         }
         // Closing the process and releasing the advisor may race with logout or cancellation.
         requireGrant(completed);
-        if (round.chatApproval != null) round.chatApproval.run();
+        if (round.turnApproval != null) round.turnApproval.run();
         if (cancelRequested || Thread.currentThread().isInterrupted()) {
             throw new InterruptedException("本轮研究已停止。");
         }
@@ -632,7 +676,7 @@ public final class ResearchAgent implements AutoCloseable {
                 webSearch ? result.searchSources() : List.of());
     }
 
-    // A new private server home also serves as the durable claim, even if turn/start loses its reply.
+    // Follow-up coordinator requests each claim a fresh ID even though the original process stays live.
     private Path claimDirectory(RoundState round) throws IOException {
         try {
             // Validate existing ancestors before creating anything below a restored player profile.
@@ -642,7 +686,8 @@ public final class ResearchAgent implements AutoCloseable {
                 Files.createDirectories(stateRoot);
             }
             if (!RecoveryFiles.attributes(stateRoot).isDirectory()) throw new IOException();
-            Path claim = Files.createDirectory(stateRoot.resolve(requestId.toString()));
+            UUID request = round.coordinatorRequest == null ? requestId : round.coordinatorRequest;
+            Path claim = Files.createDirectory(stateRoot.resolve(request.toString()));
             if (!RecoveryFiles.attributes(claim).isDirectory()) throw new IOException();
             return claim;
         } catch (FileAlreadyExistsException duplicate) {
@@ -677,7 +722,9 @@ public final class ResearchAgent implements AutoCloseable {
         if (round.stageReply) opened.enableStageReply();
         if (round.tools != null) opened.enableResearchTools(round.tools);
         if (instructions == null) opened.startThread(model);
-        else if (round.chatApproval != null) {
+        else if (round.coordinatorRequest != null) {
+            opened.startCoordinatorThread(model, contextWindow, autoCompactTokenLimit);
+        } else if (round.turnApproval != null) {
             opened.startChatThread(model, instructions, contextWindow, autoCompactTokenLimit);
         } else opened.startRoundThread(model, instructions);
         return opened;
@@ -691,14 +738,15 @@ public final class ResearchAgent implements AutoCloseable {
             beforeRequest();
             opened = session;
         }
-        Path directory = opened == null ? claimDirectory(round) : null;
+        Path directory = opened == null || round.coordinatorRequest != null ? claimDirectory(round) : null;
         boolean attempted = false;
         try {
             if (opened == null) opened = openSession(directory, instructions, round);
             checkRequestGrant(opened, round);
             attempted = true;
             round.delivery = Delivery.UNKNOWN;
-            opened.startTurn(text, effort);
+            if (round.coordinatorRequest != null) opened.startCoordinatorTurn(instructions, text, effort, round.tools);
+            else opened.startTurn(text, effort);
             var pending = opened.pendingTurn().orElse(null);
             Duration remaining;
             synchronized (this) {
@@ -784,13 +832,18 @@ public final class ResearchAgent implements AutoCloseable {
 
     /** Send a separately approved instruction to this turn only. Delivery does not imply adoption. */
     public void steer(String approvedText) throws IOException {
+        steer(null, approvedText);
+    }
+
+    /** A delayed instruction from a previous request must never reach a newer turn on the same agent. */
+    public void steer(UUID request, String approvedText) throws IOException {
         if (approvedText == null || approvedText.isBlank()) {
             throw new IllegalArgumentException("补充说明不能为空。");
         }
         synchronized (controls) {
             ResearchSession target;
             synchronized (this) {
-                if (!running() || chatInstructions != null) {
+                if (!running() || chatInstructions != null || !Objects.equals(request, activeCoordinator)) {
                     throw new IOException("当前没有可补充说明的研究请求。");
                 }
                 if (Thread.currentThread().isInterrupted()) throw new IOException("本次补充说明已取消，未发送。");

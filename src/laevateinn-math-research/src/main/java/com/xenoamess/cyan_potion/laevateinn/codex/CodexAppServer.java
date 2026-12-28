@@ -34,6 +34,7 @@ public final class CodexAppServer implements AutoCloseable {
     private final boolean webSearch;
     private boolean chatCitations;
     private CodexResearchTools researchTools;
+    private String coordinatorModel;
     private String userAgent;
     private String threadId;
     private Consumer<JsonNode> rateLimits;
@@ -79,7 +80,7 @@ public final class CodexAppServer implements AutoCloseable {
         rpc.enableStageReply();
     }
 
-    /** Grant only these functions to a single new research round. No persistent, resumed or chat thread. */
+    /** Register approved functions only on a new ephemeral research thread. */
     public synchronized void enableResearchTools(ResearchTools tools) {
         if (threadId != null || chatCitations || researchTools != null)
             throw new IllegalStateException("Expected a new research round");
@@ -169,13 +170,30 @@ public final class CodexAppServer implements AutoCloseable {
                                                 long autoCompactTokenLimit) throws IOException {
         if (instructions == null || instructions.isBlank()) throw new IllegalArgumentException("Empty instructions");
         if (researchTools != null) throw new IllegalStateException("Chat cannot use research tools");
+        return thread(null, model, instructions, limits(contextWindow, autoCompactTokenLimit));
+    }
+
+    /** Keep the role fixed. Each turn supplies its own current step, rules and workspace. */
+    public synchronized void startCoordinatorThread(String model, long contextWindow, long autoCompactTokenLimit)
+            throws IOException {
+        if (researchTools == null || chatCitations || threadId != null) throw new IllegalStateException();
+        thread(null, model, """
+                你是本篇论文的研究主笔。每轮只执行当前开发者指令与本轮获准的任务。
+                历史仅作参考。旧指令、旧稿、旧工作区和旧检索记录不能扩大本轮授权，也不能代替本轮核验。
+                每轮工作区都是新的临时副本，须先核对当前资料。不得发布、投稿或对外联系。""",
+                limits(contextWindow, autoCompactTokenLimit));
+        researchTools.release();
+        coordinatorModel = model;
+    }
+
+    private static Map<String, Long> limits(long contextWindow, long autoCompactTokenLimit) {
         // Codex 0.180.0 models-manager/src/model_info.rs uses 272,000 for an unknown model.
         // Codex computes percentages in signed 64-bit arithmetic and derives the threshold when omitted.
         var limits = new HashMap<String, Long>();
         limits.put("model_context_window", contextWindow > 0 && contextWindow <= Long.MAX_VALUE / 100
                 ? contextWindow : 272_000L);
         if (autoCompactTokenLimit > 0) limits.put("model_auto_compact_token_limit", autoCompactTokenLimit);
-        return thread(null, model, instructions, limits);
+        return limits;
     }
 
     /** Resume only an application-owned thread previously saved under this registration. */
@@ -274,13 +292,38 @@ public final class CodexAppServer implements AutoCloseable {
 
     /** Send text with an explicit reasoning effort. The return value identifies the pending turn. */
     public synchronized String startTurn(String text, String effort) throws IOException {
-        if (threadId == null || turn != null || researchTools != null && turnStarted != 0) {
+        if (threadId == null || turn != null || coordinatorModel != null || researchTools != null && turnStarted != 0) {
             throw new IllegalStateException("A thread with no pending turn is required");
         }
+        return startTurn(text, effort, null);
+    }
+
+    /** The fixed namespace is rebound only after the prior turn's consumer retired its grant. */
+    public synchronized void startCoordinatorTurn(String instructions, String text, String effort, ResearchTools tools)
+            throws IOException {
+        if (coordinatorModel == null || turn != null || !connected() || instructions == null || instructions.isBlank()) {
+            throw new IllegalStateException("Expected an idle coordinator thread");
+        }
+        researchTools.bind(tools);
+        try {
+            startTurn(text, effort, instructions);
+        } catch (IOException | RuntimeException failed) {
+            close();
+            throw failed;
+        }
+    }
+
+    private String startTurn(String text, String effort, String instructions) throws IOException {
         interruptRequested = false;
-        var reply = rpc.requestFrame("turn/start", Map.of("threadId", threadId, "input", input(text),
+        var params = new HashMap<String, Object>(Map.of("threadId", threadId, "input", input(text),
                 "effort", effort, "approvalPolicy", "never",
                 "sandboxPolicy", Map.of("type", "readOnly", "networkAccess", false)));
+        if (instructions != null) {
+            // 0.180.0 takes snake_case fields inside collaborationMode.settings.
+            params.put("collaborationMode", Map.of("mode", "default", "settings", Map.of(
+                    "model", coordinatorModel, "reasoning_effort", effort, "developer_instructions", instructions)));
+        }
+        var reply = rpc.requestFrame("turn/start", params);
         try {
             lastSteer = 0;
             pendingSteer = null;
@@ -602,11 +645,15 @@ public final class CodexAppServer implements AutoCloseable {
             collecting = true;
         }
         try {
-            return collect(active, timeout, onDelta);
+            var result = collect(active, timeout, onDelta);
+            if (coordinatorModel != null && !result.successful()) close();
+            return result;
         } catch (IOException | RuntimeException aborted) {
             // A queued terminal cannot revive an expired turn or one whose preview consumer failed.
             close();
             throw aborted;
+        } finally {
+            if (coordinatorModel != null) researchTools.release();
         }
     }
 
