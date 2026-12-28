@@ -1081,7 +1081,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "save_draft" -> save(args.get("title").textValue(), args.get("body").textValue());
                 case "instruct" -> {
                     if (automating()) throw new IllegalStateException();
-                    instruct(args.get("text").textValue());
+                    instruct(args.get("text").textValue(), false);
                 }
                 case "quit" -> {
                     zenodoSettingsVisit = null;
@@ -1657,12 +1657,39 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         message = "已保存本次研究记录。";
     }
 
-    private void instruct(String text) throws IOException {
+    private void editInstruction(String initial, String warning) {
+        var source = notebook;
+        var selected = paper;
+        int version = edition;
+        boolean active = automating();
+        String title = active ? "插入指令  ·  确认后把这条指令交给本篇研究，旧答复将隔离。"
+                : "留下指令  ·  确认后仅存本机，不会自动发送。";
+        editor.request(title + warning, initial, text -> {
+            // Confirm closes the form before this callback. Only restore text on the same paper.
+            if (screen != Screen.DESK || notebook != source || paper == null || !paper.id().equals(selected.id())) {
+                message = "论文已切换，未提交指令。";
+            } else if (kind != Notebook.Kind.NOTES || run == null || run.phase() == ResearchRun.Status.SHELVED
+                    || run.phase() == ResearchRun.Status.POOL || run.phase() == ResearchRun.Status.FAILED) {
+                edit("研究已结束  ·  未提交指令，请先复制需要的文字再关闭。", text, ignored -> message = "未提交指令。");
+            } else if (paper != selected || edition != version || active != automating()) {
+                editInstruction(text, "研究状态或版次已变化，请重新核对后确认。");
+            } else {
+                try {
+                    instruct(text, active);
+                } catch (IOException | IllegalArgumentException | IllegalStateException unavailable) {
+                    editInstruction(text, "未能提交，请核对私人信息、研究状态和本机文件。");
+                }
+            }
+            revision++;
+        });
+    }
+
+    private void instruct(String text, boolean active) throws IOException {
         if (screen != Screen.DESK || paper == null || kind != Notebook.Kind.NOTES || run == null
                 || edition != paper.versions().size() || edition != notebook.store().open(paper.id()).versions().size()) {
             throw new IllegalStateException();
         }
-        if (automating()) {
+        if (active) {
             com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial.check(text, false);
             run = pilot.instruct(paper.id(), text);
             message = "指令已记入本篇。本轮结束后可到「研究历程」核对送达情况。";
@@ -1988,13 +2015,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         refresh();
                         open(saved, 0, 0);
                     });
-            case "note" -> {
-                boolean active = automating();
-                edit(active ? "确认后把这条指令交给本篇研究，旧答复将隔离" : "给本篇研究留一条指令  ·  仅存本机", "", text -> {
-                    if (active == automating()) instruct(text);
-                    else message = "研究状态已变化，请重新核对指令。";
-                });
-            }
+            case "note" -> editInstruction("", "");
             case "legacy_import" -> StudioLegacy.request(this, this::refresh);
             case "legacy_source" -> {
                 if (!legacyText || kind != Notebook.Kind.IMPORTED || edition != 1 || screen != Screen.DESK)
