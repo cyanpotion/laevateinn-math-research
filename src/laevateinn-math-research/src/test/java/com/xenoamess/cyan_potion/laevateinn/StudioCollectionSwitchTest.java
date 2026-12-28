@@ -129,7 +129,9 @@ final class StudioCollectionSwitchTest {
     public static final class HoldPreference {
         public static void main(String[] args) throws Exception {
             Path folder = Path.of(args[0]);
-            try (var file = FileChannel.open(folder.resolve("player/.profile.lock"), CREATE, WRITE);
+            Path path = folder.resolve(args[1].equals("pool") ? "player/topics/pool.lock" : "player/.profile.lock");
+            Files.createDirectories(path.getParent());
+            try (var file = FileChannel.open(path, CREATE, WRITE);
                  var lock = file.lock()) {
                 if (!lock.isValid()) throw new IOException();
                 Files.createFile(folder.resolve("locked"));
@@ -139,23 +141,61 @@ final class StudioCollectionSwitchTest {
         }
     }
 
+    private Process hold(String lock) throws Exception {
+        var classes = HoldPreference.class.getProtectionDomain().getCodeSource().getLocation().toURI();
+        var builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Djava.io.tmpdir=" + root, "-Duser.home=" + root, "-cp", Path.of(classes).toString(),
+                HoldPreference.class.getName(), root.toString(), lock);
+        for (String name : java.util.List.of("TEMP", "TMP", "TMPDIR")) builder.environment().put(name, root.toString());
+        return builder.start();
+    }
+
+    private void waitForLock(Process child) throws InterruptedException {
+        long start = System.nanoTime();
+        while (Files.notExists(root.resolve("locked"))) {
+            assertTrue(child.isAlive() && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(15));
+            Thread.sleep(10);
+        }
+    }
+
+    @Test void aCancelledPreviewFinishesBeforeAnotherProcessReleasesTheTopicLock() throws Exception {
+        Path target = Files.createDirectory(root.resolve("new"));
+        try (var room = open()) {
+            var original = room.notebook;
+            var child = hold("pool");
+            try {
+                waitForLock(child);
+                room.beginCollectionSwitch(target, null);
+                Thread.sleep(200);
+                room.tick();
+                assertTrue(room.switchingCollection());
+                assertFalse(room.committingCollection());
+                var cancel = room.state().path("controls").get(0);
+                assertEquals("cancel", cancel.path("id").asText());
+                assertTimeout(Duration.ofSeconds(5), () -> {
+                    assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", cancel.get("x").asInt())
+                            .put("y", cancel.get("y").asInt())).path("ok").asBoolean());
+                    await(room);
+                });
+                assertTrue(child.isAlive());
+                assertSame(original, room.notebook);
+                assertTrue(room.message.contains("已取消"), room.message);
+                assertTrue(Preference.COLLECTION.read(root.resolve("player")).isEmpty());
+            } finally {
+                Files.createFile(root.resolve("release"));
+                if (!child.waitFor(5, TimeUnit.SECONDS)) child.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
     @Test void aDriveLostWhileWaitingForTheProfileLockCannotBecomeTheNextShelf() throws Exception {
         Path target = Files.createDirectory(root.resolve("new"));
         Path profile = root.resolve("player");
         try (var room = open()) {
             var old = room.notebook;
-            var classes = HoldPreference.class.getProtectionDomain().getCodeSource().getLocation().toURI();
-            var builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                    "-Djava.io.tmpdir=" + root, "-Duser.home=" + root, "-cp", Path.of(classes).toString(),
-                    HoldPreference.class.getName(), root.toString());
-            for (String name : java.util.List.of("TEMP", "TMP", "TMPDIR")) builder.environment().put(name, root.toString());
-            var child = builder.start();
+            var child = hold("profile");
             try {
-                long start = System.nanoTime();
-                while (Files.notExists(root.resolve("locked"))) {
-                    assertTrue(child.isAlive() && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(15));
-                    Thread.sleep(10);
-                }
+                waitForLock(child);
                 room.beginCollectionSwitch(target, null);
                 while (!room.committingCollection()) {
                     room.tick();

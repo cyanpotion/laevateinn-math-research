@@ -174,7 +174,7 @@ public final class ProfileFiles {
             }
             RecoveryFiles.ordinary(lock, 0);
             try (var channel = FileChannel.open(lock, WRITE, NOFOLLOW_LINKS);
-                 var held = channel.lock()) {
+                 var held = RecoveryFiles.awaitLock(channel)) {
                 if (!held.isValid()) throw new IOException("档案锁不可用");
                 requireDirectory(directory, key);
                 var current = load(target, MAX_BYTES);

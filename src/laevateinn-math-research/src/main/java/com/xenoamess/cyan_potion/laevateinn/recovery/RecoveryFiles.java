@@ -2,6 +2,9 @@ package com.xenoamess.cyan_potion.laevateinn.recovery;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.FileLockInterruptionException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -17,6 +20,24 @@ public final class RecoveryFiles {
     private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
 
     private RecoveryFiles() {}
+
+    /**
+     * Wait for an exclusive lease without entering a blocking native lock. On Windows,
+     * interrupting a thread in FileChannel.lock can block the caller until the other
+     * process releases the file. Keep same-JVM overlap errors visible to callers.
+     */
+    public static FileLock awaitLock(FileChannel channel) throws IOException {
+        while (!Thread.currentThread().isInterrupted()) {
+            FileLock held = channel.tryLock();
+            if (held != null) return held;
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        throw new FileLockInterruptionException();
+    }
 
     static final class UnsafePath extends IOException {
         private static final long serialVersionUID = 1L;

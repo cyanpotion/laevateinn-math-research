@@ -1862,7 +1862,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "cancel" -> {
                 if (committingCollection()) return;
-                if (switchingCollection()) switchPhase = SwitchPhase.CANCELLED;
+                if (switchingCollection()) {
+                    if (switchPhase == SwitchPhase.CHECKING) {
+                        switchPhase = SwitchPhase.CANCELLED;
+                        progress = "正在取消切换…";
+                        // Interrupting native I/O may itself block. Capture only this preview's worker.
+                        Thread.startVirtualThread(worker::interrupt);
+                    }
+                    return;
+                }
                 if (openingReading) {
                     leaveReading();
                     message = "已取消本机伴读预览。";
@@ -2829,7 +2837,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         accounts.close();
         cancelWatch();
         queue.close();
-        if (worker != null) worker.interrupt();
+        if (worker != null) {
+            if (switchingCollection()) Thread.startVirtualThread(worker::interrupt);
+            else worker.interrupt();
+        }
         if (pilot != null) pilot.close();
         music.close();
         chat.clear();

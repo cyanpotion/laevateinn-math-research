@@ -1146,7 +1146,7 @@ public final class TopicPool {
             checkFolder();
             Path lock = folder.resolve("pool.lock");
             try (var channel = FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-                    LinkOption.NOFOLLOW_LINKS); var _ = channel.lock()) {
+                    LinkOption.NOFOLLOW_LINKS); var _ = RecoveryFiles.awaitLock(channel)) {
                 checkFolder();
                 RecoveryFiles.fileKey(lock);
                 T value = operation.run();
