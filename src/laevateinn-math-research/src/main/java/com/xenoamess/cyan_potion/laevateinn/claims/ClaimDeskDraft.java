@@ -1,14 +1,17 @@
 package com.xenoamess.cyan_potion.laevateinn.claims;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 
 import java.io.IOException;
@@ -25,7 +28,7 @@ import java.util.regex.Pattern;
 import static com.xenoamess.cyan_potion.laevateinn.claims.ClaimStore.digest;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Inert per-edition proposal. Activation requires an unchanged, explicitly confirmed preview. */
+/** Inert Git proposal. A confirmed preview or a matching local research run can install it. */
 final class ClaimDeskDraft {
     private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build()).build())
@@ -78,11 +81,19 @@ final class ClaimDeskDraft {
 
     // Keep only one small, private pointer per collection and paper. Git already keeps the old bytes.
     // An unfinished install may resume only on the exact prefix written in INPUTS order.
-    private record Activation(int edition, String candidate, List<String> inputs, int pendingEdition, String pending) {
-        private static final Activation EMPTY = new Activation(0, "", List.of(), 0, "");
+    // Keep the installed and proposed origins separate until every input has been committed.
+    // A manually started install drops the proposal's automatic origin, even across a crash.
+    private record Activation(int edition, String candidate, List<String> inputs, int pendingEdition, String pending,
+                              @JsonInclude(JsonInclude.Include.NON_EMPTY) String automatic,
+                              @JsonInclude(JsonInclude.Include.NON_EMPTY) String staged) {
+        private static final Activation EMPTY = new Activation(0, "", List.of(), 0, "", "", "");
 
         boolean active() { return edition > 0; }
         boolean interrupted() { return pendingEdition > 0; }
+
+        Activation stage(String origin) {
+            return new Activation(edition, candidate, inputs, 0, "", automatic, origin);
+        }
 
         byte[] encode(String name) throws IOException {
             if (equals(EMPTY)) return null;
@@ -98,16 +109,34 @@ final class ClaimDeskDraft {
             return new Journal(player, digest(key) + ".txt");
         }
 
+        String origin(Notebook notebook, String id, String token) throws IOException {
+            return digest(name + "\n" + RecoveryFiles.fileKey(profile) + "\n"
+                    + RecoveryFiles.fileKey(notebook.collection()) + "\n"
+                    + RecoveryFiles.fileKey(notebook.store().open(id).directory()) + "\n" + token);
+        }
+
+        boolean replaceable(Notebook notebook, String id, Activation prior) throws IOException {
+            return !prior.active() || !prior.automatic.isEmpty()
+                    && prior.automatic.equals(origin(notebook, id, prior.candidate))
+                    && new ClaimStore(profile).read(id, prior.edition).isEmpty();
+        }
+
         Activation read() throws IOException {
             var saved = ProfileFiles.read(profile, CATEGORY, name, 2048);
             if (saved.isEmpty()) return Activation.EMPTY;
             try {
                 String text = decode(saved.get());
-                Activation a = JSON.readValue(text.substring(65), Activation.class);
+                var json = (ObjectNode) JSON.readTree(text.substring(65));
+                // Legacy records contain only manual activations. Preserve their exact wire bytes.
+                if (!json.has("automatic")) json.put("automatic", "");
+                if (!json.has("staged")) json.put("staged", "");
+                Activation a = JSON.treeToValue(json, Activation.class);
                 if (a.edition >= 0 && a.pendingEdition >= 0
                         && (a.active() ? hash(a.candidate) && a.inputs.size() == INPUTS.size()
                         && a.inputs.stream().allMatch(ClaimDeskDraft::hash) : a.candidate.isEmpty() && a.inputs.isEmpty())
                         && (a.interrupted() ? hash(a.pending) && a.pendingEdition >= a.edition : a.pending.isEmpty())
+                        && (a.automatic.isEmpty() || a.active() && hash(a.automatic))
+                        && (a.staged.isEmpty() || hash(a.staged))
                         && Arrays.equals(saved.get(), a.encode(name))) return a;
             } catch (IOException | RuntimeException invalid) {
                 // Do not expose any malformed private record in the error.
@@ -209,8 +238,14 @@ final class ClaimDeskDraft {
                 throw new IOException("本版已有不同的证明候选。请核对原记录。");
             }
         }
+        // Record the exact bytes produced here before publishing them. Opening or re-submitting
+        // an existing Git file, including an identical file from another profile, grants no access.
+        boolean eligible = record.isEmpty() && journal.replaceable(notebook, id, active)
+                && (active.active() || inputs(store, id, false).isEmpty());
+        var staged = eligible ? active.stage(journal.origin(notebook, id, digest(decode(bytes)))) : active;
+        if (!staged.equals(active)) journal.replace(active, staged);
         store.saveEvidenceIf(id, path, previous, bytes, () ->
-                current(notebook, id, edition, key) && journal.read().equals(active)
+                current(notebook, id, edition, key) && journal.read().equals(staged)
                         && record.equals(new ClaimStore(profile).read(id, edition))
                         && (previous.isEmpty() || active.inputs.equals(hashes(inputs(store, id, false)))));
     }
@@ -222,6 +257,18 @@ final class ClaimDeskDraft {
         if (store.readEvidence(id, path).isEmpty()) return Optional.empty();
         byte[] source = store.readCommittedEvidence(id, path).orElseThrow(() -> new IOException(CHANGED));
         return Optional.of(parse(notebook, profile, id, edition, key, lines, source));
+    }
+
+    // A new Solution can keep both the same Challenge and the same rows. A player must
+    // reopen the form before taking over that newer automatic candidate.
+    static String automaticBinding(Notebook notebook, Path profile, String id, int edition) {
+        try {
+            var marker = Journal.of(notebook, profile, id).read();
+            return marker.edition == edition ? marker.automatic : "";
+        } catch (IOException unavailable) {
+            // Ordinary notes remain editable. Approval and installation check the journal separately.
+            return "";
+        }
     }
 
     static ClaimDeskDraft parse(Notebook notebook, Path profile, String id, int edition, String key, int lines,
@@ -372,10 +419,11 @@ final class ClaimDeskDraft {
                 && key.equals(id + "\n" + edition + "\n" + digest(notebook.store().readDraft(id)));
     }
 
-    private Activation pending(int edition) {
+    private Activation pending(int edition, boolean automatic) {
         // Filling gaps alongside pre-existing manual files never grants authority to replace those files.
         if (!before.active() && !before.interrupted() && !original.isEmpty()) return before;
-        return new Activation(before.edition, before.candidate, before.inputs, edition, token);
+        return new Activation(before.edition, before.candidate, before.inputs, edition, token,
+                before.automatic, automatic ? before.staged : "");
     }
 
     private boolean unchanged(Notebook notebook, String id, int edition, String record, Activation marker,
@@ -383,6 +431,9 @@ final class ClaimDeskDraft {
         var store = notebook.store();
         if (!current(notebook, id, edition, key) || !marker.equals(journal.read())
                 || !record.equals(new ClaimStore(journal.profile).read(id, edition))) return false;
+        if (marker.interrupted() && !marker.staged.isEmpty()
+                && (!marker.staged.equals(journal.origin(notebook, id, token))
+                || !journal.replaceable(notebook, id, marker))) return false;
         var source = committed ? store.readCommittedEvidence(id, location(edition))
                 : store.readEvidence(id, location(edition));
         return source.isPresent() && token.equals(digest(decode(source.get())))
@@ -390,10 +441,30 @@ final class ClaimDeskDraft {
     }
 
     void install(Notebook notebook, String id, int edition, String record) throws IOException {
+        install(notebook, id, edition, record, false);
+    }
+
+    boolean installAutomatic(Notebook notebook, String id, int edition) throws IOException {
+        if (state != State.READY || before.staged.isEmpty()
+                || !before.staged.equals(journal.origin(notebook, id, token))
+                || !journal.replaceable(notebook, id, before)
+                || !before.active() && !before.interrupted() && !original.isEmpty()) return false;
+        install(notebook, id, edition, "", true);
+        return true;
+    }
+
+    boolean automatic(Notebook notebook, String id, int edition) throws IOException {
+        return state == State.ACTIVE && before.automatic.equals(journal.origin(notebook, id, token))
+                && identical(files, inputs(notebook.store(), id, true))
+                && before.equals(journal.read()) && new ClaimStore(journal.profile).read(id, edition).isEmpty();
+    }
+
+    private void install(Notebook notebook, String id, int edition, String record, boolean automatic)
+            throws IOException {
         if (state != State.READY || !unchanged(notebook, id, edition, record, before, original, true)) {
             throw new IOException(CHANGED);
         }
-        var pending = pending(edition);
+        var pending = pending(edition, automatic);
         if (!pending.equals(before)) journal.replace(before, pending);
         var expected = new HashMap<>(original);
         for (String name : INPUTS) {
@@ -407,11 +478,21 @@ final class ClaimDeskDraft {
         if (!unchanged(notebook, id, edition, record, pending, files, true)) throw new IOException(CHANGED);
     }
 
-    // Publish ownership only after the player's new annotations and optional fresh approval were saved.
+    // A player's installation publishes only after saving their annotations. Research installs
+    // publish after the Git writes without creating an annotation or approving any exceptions.
     void finish(Notebook notebook, String id, int edition, String record) throws IOException {
-        var pending = pending(edition);
+        finish(notebook, id, edition, record, false);
+    }
+
+    void finishAutomatic(Notebook notebook, String id, int edition) throws IOException {
+        finish(notebook, id, edition, "", true);
+    }
+
+    private void finish(Notebook notebook, String id, int edition, String record, boolean automatic)
+            throws IOException {
+        var pending = pending(edition, automatic);
         if (!pending.interrupted()) return;
         if (!unchanged(notebook, id, edition, record, pending, files, false)) throw new IOException(CHANGED);
-        journal.replace(pending, new Activation(edition, token, hashes(files), 0, ""));
+        journal.replace(pending, new Activation(edition, token, hashes(files), 0, "", pending.staged, ""));
     }
 }

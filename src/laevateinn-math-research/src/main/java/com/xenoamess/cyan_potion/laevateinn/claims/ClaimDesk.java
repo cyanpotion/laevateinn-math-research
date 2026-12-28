@@ -26,7 +26,7 @@ import java.util.stream.Collectors;
 import static com.xenoamess.cyan_potion.laevateinn.claims.ClaimStore.digest;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Player annotations for an immutable edition. Does not issue any verification receipts. */
+/** Player annotations and separate research candidates for an immutable edition. Issues no verification receipts. */
 public final class ClaimDesk {
     private static final String PDF = "导入的 PDF 没有可核对的稿源。请在研究笔记中保存英文正文，再清点结论。";
     private static final String PRIOR_UNAVAILABLE = "上一版清单无法核对。已保留旧文件，本版不自动分配编号或对照差异，请手动核对。";
@@ -44,6 +44,7 @@ public final class ClaimDesk {
     private static final String APPROVAL = "# 全文核定=是 ";
     private static final String GENERATION = "approval-v2:";
     private static final String APPROVED_CANDIDATE = GENERATION + "candidate:";
+    private static final String AUTOMATIC = "auto:";
     private static final String EXCLUDED = "# 已核对误报行=";
     private static final int MAX_LOCATIONS = 4096;
     private static final Pattern PROOF_LINE = Pattern.compile("正文第 ([1-9][0-9]{0,9}) 行");
@@ -52,7 +53,7 @@ public final class ClaimDesk {
     private static final String CHANGED = "工作稿与本版存档不符，请先核对英文正文并重新打开最新稿件。";
     private static final String REVISED = "本版未沿用旧稿核定或证明结果。请逐项核对现有 Lean 文件与本版英文结论，重新核定并在本机重放。";
 
-    /** Hand-checked rows may supply inventory input only. These are never replay receipts. */
+    /** Rows may supply inventory input only. These are never replay receipts. */
     public record Row(String id, List<Integer> lines, String statement, String premises, String evidence,
                       String target, @JsonIgnore List<String> dependencies) {
         // Keep the historical Review digest. The pinned claims.json carries the dependency edges.
@@ -112,7 +113,7 @@ public final class ClaimDesk {
         return stageProof(notebook, profile, page, bytes);
     }
 
-    /** Keep both untrusted modules inert in Git until the player confirms their complete preview. */
+    /** Save both untrusted modules in Git without installing them or granting approval. */
     public static boolean proposeProofSources(Notebook notebook, String id, int edition, Path profile,
                                               List<Row> rows, String challenge, String solution) throws IOException {
         var page = editable(notebook, id, edition, new ClaimStore(profile));
@@ -154,6 +155,47 @@ public final class ClaimDesk {
         if (approvalToken(notebook, profile, page, sha).isEmpty()) return Optional.empty();
         var review = approval(page, sha, profile);
         return review.isPresent() && !page.record.equals(store.read(id, edition)) ? Optional.empty() : review;
+    }
+
+    /** A locally installed proposal is inventory input, independent of any player's approval. */
+    public static boolean automatic(Review review) {
+        return review.approvalSha256() != null && review.approvalSha256().startsWith(AUTOMATIC);
+    }
+
+    /** Install or resume only the exact complete proposal staged here. Never create a player record. */
+    public static Optional<Review> activateAutomatic(Notebook notebook, String id, int edition, Path profile)
+            throws IOException {
+        return automatic(notebook, id, edition, profile, true);
+    }
+
+    /** Read an installed automatic proposal without enabling or repairing files. */
+    public static Optional<Review> automatic(Notebook notebook, String id, int edition, Path profile)
+            throws IOException {
+        return automatic(notebook, id, edition, profile, false);
+    }
+
+    private static Optional<Review> automatic(Notebook notebook, String id, int edition, Path profile,
+                                              boolean install) throws IOException {
+        if (edition < 1 || notebook.store().open(id).versions().size() != edition
+                || notebook.kind(id) == Notebook.Kind.IMPORTED) return Optional.empty();
+        var page = load(notebook, id, edition, new ClaimStore(profile));
+        if (page.saved() || !matchesWorkingCopy(notebook, page)) return Optional.empty();
+        var candidate = ClaimDeskDraft.read(notebook, profile, id, edition, page.key, page.lines);
+        if (candidate.isEmpty()) return Optional.empty();
+        var draft = candidate.get();
+        var rows = draft.rows();
+        if (rows.isEmpty() || rows.stream().anyMatch(e -> e.premises().isBlank() || e.evidence().isBlank()
+                || e.lean().isBlank())) return Optional.empty();
+        var body = notebook.draft(id, edition).orElseThrow(IOException::new).body().lines().toList();
+        if (!ClaimDeskFindings.allExcerptsPresent(rows, body)) return Optional.empty();
+        if (install && draft.state() == ClaimDeskDraft.State.READY && notebook.kind(id) == Notebook.Kind.NOTES
+                && draft.installAutomatic(notebook, id, edition)) {
+            draft.finishAutomatic(notebook, id, edition);
+            return automatic(notebook, id, edition, profile)
+                    .filter(r -> r.approvalSha256().equals(AUTOMATIC + draft.token()));
+        }
+        if (!draft.automatic(notebook, id, edition) || !matchesWorkingCopy(notebook, page)) return Optional.empty();
+        return Optional.of(new Review(draft.challenge(), restoreRows(rows), List.of(), "", AUTOMATIC + draft.token()));
     }
 
     // Keep the candidate digest inside the signed-off generation, independently of the original
@@ -446,8 +488,15 @@ public final class ClaimDesk {
                             warning += draft.preview(false);
                             sha = draft.challenge();
                         }
-                        case ACTIVE -> warning += "# 本机文件与本版候选一致。仍需人工核定及实际重放。\n"
-                                + "# 同版重试若需新证明，请保留「全文核定」为否并保存，撤销原核定后继续研究。\n";
+                        case ACTIVE -> {
+                            if (!page.saved() && draft.automatic(notebook, paperId, edition)) {
+                                warning = "# 自动研究已启用本版候选。独立核对和本机重放的结果见研究记录。\n"
+                                        + "# 只查看请直接关闭。保存标注后将由你接手本版核定。\n";
+                            } else {
+                                warning += "# 本机文件与本版候选一致。仍需人工核定及实际重放。\n"
+                                        + "# 同版重试若需新证明，请保留「全文核定」为否并保存，撤销原核定后继续研究。\n";
+                            }
+                        }
                         case UNTRACKED -> warning += "# 文件与候选一致，但缺少本机启用记录，无法确认是否手写。"
                                 + "后续不会自动替换，请先备份并手动核对。\n";
                         case CONFLICT -> warning += "# 本篇已有不同的 Lean 文件，已保留原件。本版候选未启用。\n"
@@ -471,7 +520,7 @@ public final class ClaimDesk {
         }
         if (rows.isEmpty() && !page.saved() && !page.priorUnavailable) rows = suggestions(page);
         var findings = ClaimDeskFindings.read(profile, page.key, page.lines);
-        return page.binding(profile, findings) + warning + findings.template(rows) + GUIDE + ClaimForm.format(rows);
+        return page.binding(notebook, profile, findings) + warning + findings.template(rows) + GUIDE + ClaimForm.format(rows);
     }
 
     /** Save only the form confirmed by the player. A stale form must be reopened. */
@@ -480,7 +529,7 @@ public final class ClaimDesk {
         var store = new ClaimStore(profile);
         var page = editable(notebook, paperId, edition, store);
         var findings = ClaimDeskFindings.read(profile, page.key, page.lines);
-        if (form == null || !form.replace("\r\n", "\n").startsWith(page.binding(profile, findings))) {
+        if (form == null || !form.replace("\r\n", "\n").startsWith(page.binding(notebook, profile, findings))) {
             throw new IOException("表单、清单或稿件已有变化，请重新打开后核对。");
         }
         var entries = ClaimForm.parse(form, page.lines);
@@ -538,10 +587,12 @@ public final class ClaimDesk {
             return candidates.stream().map(Candidate::line).filter(line -> !marked.contains(line)).toList();
         }
 
-        String binding(Path profile, ClaimDeskFindings findings) {
+        String binding(Notebook notebook, Path profile, ClaimDeskFindings findings) {
+            String origin = saved() ? "" : ClaimDeskDraft.automaticBinding(notebook, profile, id, edition);
             return "# 结论清单 · 第 " + edition + " 版 · "
                     + digest(profile.toAbsolutePath().normalize() + "\n" + key + "\n" + record
-                            + (priorUnavailable ? "\nprior-unavailable" : "") + findings.binding()) + "\n";
+                            + (priorUnavailable ? "\nprior-unavailable" : "") + findings.binding()
+                            + (origin.isEmpty() ? "" : "\nauto:" + origin)) + "\n";
         }
     }
 
@@ -653,12 +704,18 @@ public final class ClaimDesk {
     }
 
     // Match the editor's precedence. A heading count cannot tell a player how many proposals arrived.
-    private static void pending(StringBuilder text, Notebook notebook, Path profile, Page page) {
-        if (page.saved() || page.priorUnavailable) return;
+    private static boolean pending(StringBuilder text, Notebook notebook, Path profile, Page page) {
+        if (page.saved() || page.priorUnavailable) return false;
         try {
             var proof = ClaimDeskDraft.read(notebook, profile, page.id, page.edition, page.key, page.lines);
             var rows = proof.isPresent() ? proof.get().rows() : proposedRows(notebook, profile, page).orElse(List.of());
-            if (rows.isEmpty()) return;
+            if (rows.isEmpty()) return false;
+            if (proof.isPresent() && proof.get().automatic(notebook, page.id, page.edition)
+                    && matchesWorkingCopy(notebook, page)) {
+                text.append("\n自动研究已启用本版候选，共 ").append(rows.size())
+                        .append(" 项。未记录人工核定。独立核对和本机重放的结果见研究记录。");
+                return true;
+            }
             text.append("\n自动研究待审 ").append(rows.size()).append(" 项，尚未核定。");
             text.append(proof.isPresent()
                     ? "本版候选包含 Lean 声明和证明草案，仍需逐项核对并在本机重放。"
@@ -669,6 +726,7 @@ public final class ClaimDesk {
         } catch (IOException | IllegalArgumentException unreadable) {
             text.append("\n无法读取待审候选。仍可查看本机扫描结果。");
         }
+        return false;
     }
 
     private static String describe(Notebook notebook, Path gameHome, Path profile, Page page) {
@@ -676,7 +734,7 @@ public final class ClaimDesk {
         var text = new StringBuilder("数学结论清单 · 第 " + page.edition + " 版 · 正文 " + page.lines + " 行\n");
         var missed = page.unmarked();
         text.append("本机扫描候选 ").append(page.candidates.size()).append(" 行，已标注 ").append(entries.size()).append(" 项。");
-        pending(text, notebook, profile, page);
+        if (pending(text, notebook, profile, page)) return text.toString();
         if (!missed.isEmpty()) {
             text.append("\n尚未标注的候选行 ").append(list(missed)).append("。");
         }
