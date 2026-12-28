@@ -169,6 +169,8 @@ public final class ReviewStage implements Stage {
                 issues 只列需修改稿件的具体问题或主线实质改进。只需补查的事项列入 gaps，未来方向放在 review。
                 未达到更高评分档的原因写入 scores 各项的 gap，不能据此强求满分或另写定理、反例和章节。
                 只有评审范围内的工作全部完成才能交完整评审。仍缺必要证据时继续核查或报告 INCOMPLETE。
+                status 只判断本轮独立评审是否完成。COMPLETE 要求顶层 gaps=[]，各评分项的 gap 另填。
+                后续同版复审及第 6 步的全量引用核验由系统另行安排，无须预先代做或列作本轮缺口。
                 若匿名稿件的定位资料含本版核对码，data.basis 原样填写 RV1- 开头的完整核对码。
                 否则 basis 填写实际使用的外部文献对照编号，按文献编号排序。定位资料只用于匹配，
                 不能当作已核实的证据。贡献分请逐项写明结果编号、外部文献、原文位置和核对出的差异。
@@ -177,6 +179,10 @@ public final class ReviewStage implements Stage {
                 scores（对象）、issues（可执行的中文意见字符串数组，逐条写明位置、理由和建议）、
                 noAdvice 与 exhausted（分别表示无建设性意见、无实质提升空间的布尔值）。
                 有意见时 noAdvice 与 exhausted 均填 false。没有意见时 issues 填 []。
+                noAdvice 与 exhausted 只判断本稿承诺范围内的建设性意见和实质提升空间。
+                例如，主张覆盖所有树却只证明了路径，必须列入 issues；若只主张路径上的结论，
+                推广到所有树本身可留作未来研究，不因尚未推广或评分低于满分就把这两项填为 false。
+                写入 issues 的每一项都将成为须对照新版实际改动复核的待办。
                 excerpt 逐字摘录当前冻结稿中能定位复核内容的连续单行原文。
                 review、每条意见与各项评分说明均为单行，写出具体依据，不能只写“无”或“同上”。
                 若尚有未审部分，标 INCOMPLETE，写明缺口。复核须有具体位置与独立依据，仅改标点不算新证据。
@@ -198,10 +204,14 @@ public final class ReviewStage implements Stage {
                 若原论证确有缺口则补足，不要为避免补验而保留错误。需修改时尽量在一版处理所有已知关联问题。
                 区分已修复的历史问题与本版仍需处理的事项。审阅不完整、依据矛盾或仍有待办时填 INCOMPLETE，
                 clear 填 false，将原因及待办写入 gaps。只有本版核对完成且无待办时才填 COMPLETE。
+                status 只判断本轮协调复核。COMPLETE 要求顶层 gaps=[]。说明审阅范围和限制请用 impact。
+                系统另行安排复审并核对相邻两轮原分。不能把尚待系统比较两轮评分列作本轮未办事项。
                 外层 data 必须填写以下五个审稿字段，不能复述独立评分表。
                 excerpt（原样摘录当前冻结稿中核对的英文正文）、
                 impact（单行中文说明受影响的陈述、证明、引用和实际复核，若修稿还须说明每项修改）、
-                clear（确实无待修意见及提升空间时为 true）、resolutions 数组和 replacement。
+                clear（本稿承诺范围内确实无待修意见及实质提升空间时为 true）、resolutions 数组和 replacement。
+                未来研究方向和评分差距本身不妨碍 clear 为 true。仍须逐项核对本轮意见与旧待办，
+                不得把本稿承诺的结论、必需的论证或尚未核实的事实改列为未来方向。
                 resolutions 仅处理上下文中有编号的旧意见。每项含 id、change（单行中文修改和复核说明）、
                 excerpt（当前冻结稿原文）。新增内容须摘录提出意见的旧版中没有的本版新原文。
                 删除或改写时可另填 before，逐字摘录提出意见的旧版中已从本版消失的原文。

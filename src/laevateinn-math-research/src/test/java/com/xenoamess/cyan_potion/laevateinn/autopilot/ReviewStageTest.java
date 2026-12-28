@@ -223,6 +223,10 @@ class ReviewStageTest {
         assertTrue(blind.contains("七个"));
         assertFalse(blind.contains("64 KiB") || blind.contains("2048") || blind.contains("512 个字符"));
         assertTrue(blind.contains("noAdvice 与 exhausted 均填 false"));
+        assertTrue(blind.contains("noAdvice 与 exhausted 只判断本稿承诺范围"));
+        assertTrue(blind.contains("须对照新版实际改动复核的待办"));
+        assertTrue(prompt.contains("未来研究方向和评分差距本身不妨碍 clear 为 true"));
+        assertTrue(prompt.contains("仍须逐项核对本轮意见与旧待办"));
         assertFalse(blind.contains(syntax));
         assertFalse(blind.contains("replacement"));
         assertFalse(blind.contains("resolutions"));

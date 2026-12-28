@@ -207,7 +207,7 @@ final class ReviewScoreContractTest {
     @ParameterizedTest
     @CsvSource({"5,4.5", "5,不适用", "5,错标签", "6,不适用", "5,错摘录", "6,错摘录",
             "5,错核对码", "6,错核对码", "6,错规范", "5,多余规范",
-            "5,漏摘录", "6,漏摘录", "5,意见类型", "6,意见类型"})
+            "5,漏摘录", "6,漏摘录", "5,意见类型", "6,意见类型", "5,范围", "6,范围"})
     void bothRolesCanRepairWithinOneRoundAndArchiveOnlyTheCorrectedSheet(int task, String invalid,
                                                                         @TempDir Path home) throws Exception {
         boolean wrongBasis = invalid.equals("错核对码");
@@ -240,6 +240,8 @@ final class ReviewScoreContractTest {
             review.put("reviewRules", policy);
             data.put("reviewRules", policy);
         }
+        boolean scope = invalid.equals("范围");
+        if (scope) review.put("review", "核对了单点树的边数。未重编 PDF，排版评估依据本版构建记录。");
         String corrected = blind.toString();
         String correctedData = review.toString();
         boolean wrongLabel = invalid.equals("错标签");
@@ -247,7 +249,12 @@ final class ReviewScoreContractTest {
         boolean missingExcerpt = invalid.equals("漏摘录");
         boolean wrongIssues = invalid.equals("意见类型");
         boolean extraRules = invalid.equals("多余规范");
-        if (missingExcerpt || wrongIssues) {
+        if (scope) {
+            ((ObjectNode) blind).putArray("gaps").add("未重编 PDF，排版评估依据本版构建记录。");
+            review.put("review", "核对了单点树的边数。");
+            main.putArray("gaps").add("等待系统比较两轮评分。");
+            data.put("impact", "本轮单点情形已核对。");
+        } else if (missingExcerpt || wrongIssues) {
             ((ObjectNode) blind).put("status", "INCOMPLETE");
             if (missingExcerpt) review.remove("excerpt");
             else review.put("issues", "[]");
@@ -267,7 +274,8 @@ final class ReviewScoreContractTest {
         } else {
             ((ObjectNode) review.at("/scores/基础·数学正确性")).put("score", invalid);
         }
-        String missingImpact = main.toString();
+        String originalMain = main.toString();
+        main.putArray("gaps");
         main.put("status", "COMPLETE");
         data.put("impact", "已复核单点树陈述与证明，定义排除自环。");
         var sent = new ArrayList<UUID>();
@@ -284,7 +292,8 @@ final class ReviewScoreContractTest {
                 if (index == 0) return blind.toString();
                 if (index == 1) {
                     assertTrue(message.input().endsWith(blind.toString()));
-                    assertTrue(message.instructions().contains(wrongBasis ? "data.basis 与本版核对码不符"
+                    if (scope) assertTrue(message.instructions().contains("写入 data.review"));
+                    assertTrue(message.instructions().contains(scope ? "顶层 gaps 非空相矛盾" : wrongBasis ? "data.basis 与本版核对码不符"
                             : missingExcerpt ? "缺少必填字段 excerpt"
                             : wrongIssues ? "data.issues 必须是"
                             : extraRules ? "第 5 步请省略 data.reviewRules"
@@ -298,10 +307,11 @@ final class ReviewScoreContractTest {
                 assertTrue(message.input().contains(correctedData));
                 assertFalse(message.input().contains("PRIVATE_EXCERPT"));
                 assertFalse(message.input().contains(blind.required("data").toString()));
-                if (index == 2) return missingImpact;
+                if (scope) assertFalse(message.input().contains("独立复核尚未完成"));
+                if (index == 2) return originalMain;
                 assertEquals(3, index);
-                assertTrue(message.input().endsWith(missingImpact));
-                assertTrue(message.instructions().contains("缺少必填字段 impact"));
+                assertTrue(message.input().endsWith(originalMain));
+                assertTrue(message.instructions().contains(scope ? "写入 data.impact" : "缺少必填字段 impact"));
                 return main.toString();
             }
 
@@ -352,6 +362,7 @@ final class ReviewScoreContractTest {
         var basis = ReviewBasis.read(context).orElseThrow().receiptId();
         var rules = RuleLoader.selected(home, profile);
         boolean complete = reader.equals("COMPLETE") && coordinator.equals("COMPLETE");
+        boolean conflict = reader.equals("GAP") || coordinator.equals("GAP");
         var calls = new ArrayList<Boolean>();
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
@@ -359,7 +370,12 @@ final class ReviewScoreContractTest {
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
                 assertEquals(task, step);
-                assertEquals(independent, search);
+                boolean repair = message.instructions().contains("顶层 gaps 非空相矛盾");
+                assertEquals(independent && !repair, search);
+                if (repair) {
+                    assertTrue(message.input().contains(ISSUE));
+                    assertTrue(message.instructions().contains("保留缺口并改报 INCOMPLETE"));
+                }
                 boolean second = calls.size() >= 2;
                 calls.add(independent);
                 var data = independent
@@ -382,7 +398,8 @@ final class ReviewScoreContractTest {
                 String summary = "本轮审稿已完成。";
                 if (second && complete) summary += independent ? "“仍有建设性意见”是旧稿记录，本版已解决。"
                         : "上轮“尚未解决”的单点情形已逐项核实，本版已补齐。";
-                var reply = JSON.createObjectNode().put("status", outcome.equals("GAP") ? "COMPLETE" : outcome)
+                var reply = JSON.createObjectNode().put("status", outcome.equals("GAP")
+                        ? (repair ? "INCOMPLETE" : "COMPLETE") : outcome)
                         .put("summary", summary).put("quote", "审稿已完成");
                 var gaps = reply.putArray("gaps");
                 if (outcome.equals("GAP")) gaps.add(ISSUE);
@@ -399,7 +416,8 @@ final class ReviewScoreContractTest {
         var reopened = new Notebook(home, profile);
         var saved = reopened.run(id).orElseThrow();
         assertEquals(stopped, saved);
-        assertEquals(List.of(true, false, true, false), calls, saved.gaps()::toString);
+        assertEquals(conflict ? List.of(true, false, true, reader.equals("GAP"), false)
+                : List.of(true, false, true, false), calls, saved.gaps()::toString);
         assertEquals(ResearchRun.Status.LIMIT, saved.status());
         assertEquals(task, saved.step());
         var last = saved.history().getLast();

@@ -614,6 +614,13 @@ public final class ResearchPilot implements AutoCloseable {
                     if (stage instanceof ReviewStage && data.has("reviewRules"))
                         throw new IOException("第 5 步请省略 data.reviewRules，仅公开规范的第 6 步补审需要填写。");
                     ReviewSubmission.validate(data, blind, optionalScores);
+                    if (reply.meaning() == StepReport.Meaning.COMPLETE && !reply.gaps().isEmpty()) {
+                        throw new IOException("审稿 status 为 COMPLETE 与顶层 gaps 非空相矛盾。"
+                                + "若本轮还有未决问题，保留缺口并改报 INCOMPLETE，不得删掉待核事实。"
+                                + "若只是审阅范围的说明且不影响本轮结论，将限制写入 "
+                                + (blind ? "data.review" : "data.impact")
+                                + "，核实本轮确已完成才填 COMPLETE 和 gaps=[]。不得声称完成未做的检查。");
+                    }
                 }
                 case 6 -> ReferenceSubmission.validate(data, blind);
                 case 7 -> LessonSubmission.validate(data);
