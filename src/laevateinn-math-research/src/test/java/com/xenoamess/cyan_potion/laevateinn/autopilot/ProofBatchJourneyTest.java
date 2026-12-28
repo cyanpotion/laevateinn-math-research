@@ -119,6 +119,48 @@ final class ProofBatchJourneyTest {
         }
     }
 
+    @Test void reservedSuggestionCanResumeWithoutChangingTheUnsavedInventory() throws Exception {
+        var book = open();
+        String id = book.start(book.topics().add("Identities", "Equalities.").id(), "leanprover/lean4:v4.37.1").id();
+        book.saveDraft(id, "Identities", "Claim A.\nClaim B.");
+        var rows = List.of(
+                new ClaimDesk.Row("V1C1", List.of(1), "Claim A.", "无", "正文第 1 行", "Enum.example"),
+                new ClaimDesk.Row("V1C2", List.of(2), "Claim B.", "无", "正文第 2 行", "DraftClaim.c1"));
+        ClaimDesk.propose(book, id, 1, profile, rows);
+        String policy = book.rules().snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+        String revision = Stage.revisionOf(book, id);
+        var first = ResearchRun.start(id, 4).dispatch(revision, policy);
+        var report = new StepReport(revision, "证明未完成。", StepReport.Meaning.INCOMPLETE, "未完成", List.of("缺少证明"), List.of());
+        var run = first.finish(first.pending().id(), report).dispatch(revision, policy);
+        book.saveRun(id, run);
+        var stage = new ProofStage((_, _) -> { throw new AssertionError("Candidate must remain inert"); });
+        for (int index = 1; index <= 2; index++) {
+            var reopened = open();
+            var context = new Stage.Context(reopened, GAME, profile, run, 1, 70, revision);
+            assertEquals(rows, ClaimDesk.pendingCandidates(reopened, id, 1, profile));
+            String material = stage.context(context);
+            assertTrue(material.contains("另拟名称"));
+            assertFalse(material.contains("Enum.example") || material.contains("DraftClaim"));
+            var position = POSITION.matcher(material);
+            assertTrue(position.find());
+            assertEquals(Integer.toString(index), position.group(2));
+            var data = JSON.createObjectNode();
+            data.putArray("claims");
+            data.putObject("proofBatch").put("key", position.group(1)).put("start", index)
+                    .putArray("items").addObject().put("statement", "(n : Nat) : n = n")
+                    .put("proof", index == 1 ? "rfl" : "exact DraftClaim.c1_2 n");
+            var result = stage.apply(context, new Stage.Answer(data, "reply", false), null);
+            assertEquals(index == 2, result.requiresPlayer(), result.gaps().toString());
+            assertTrue(result.receipts().isEmpty());
+            assertTrue(ClaimDesk.reviewed(reopened, id, 1, profile).isEmpty());
+            assertEquals(index == 2, reopened.store().readEvidence(id, CANDIDATE).isPresent());
+        }
+        var form = ClaimDesk.template(open(), id, 1, GAME, profile);
+        assertTrue(form.contains("启用候选=否") && form.contains("全文核定=否"));
+        assertEquals(List.of("DraftClaim.c1_2", "DraftClaim.c1"), form.lines().filter(line -> line.startsWith("V1C"))
+                .map(line -> line.substring(line.lastIndexOf('｜') + 1)).toList());
+    }
+
     @Test void staleOrMalformedRepliesCannotAlterAStoredPrefixOrApproveAnything() throws Exception {
         var book = open();
         String id = book.start(book.topics().add("Identities", "Equalities.").id(), "leanprover/lean4:v4.37.1").id();

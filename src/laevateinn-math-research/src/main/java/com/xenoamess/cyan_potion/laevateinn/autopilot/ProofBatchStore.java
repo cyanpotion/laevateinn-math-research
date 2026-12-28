@@ -23,16 +23,17 @@ final class ProofBatchStore {
 
     private ProofBatchStore() {}
 
-    record Snapshot(String key, ArrayNode prefix) {
+    record Snapshot(String key, List<ClaimDesk.Row> draft, ArrayNode prefix) {
         @Override public String toString() { return "ProofBatchStore.Snapshot"; }
     }
 
-    private record Binding(String key, Object collection, List<String> targets) {
+    private record Binding(String key, Object collection, List<ClaimDesk.Row> draft) {
         void check(Stage.Context c) throws IOException {
             if (!collection.equals(RecoveryFiles.fileKey(c.notebook().collection()))) throw new IOException(CHANGED);
         }
 
         ArrayNode validate(ArrayNode prefix) throws IOException {
+            var targets = draft.stream().map(ClaimDesk.Row::target).toList();
             if (prefix == null || prefix.isEmpty() || prefix.size() >= targets.size()) throw new IOException(DAMAGED);
             return ProofBatch.append(targets, JSON.createArrayNode(), prefix);
         }
@@ -49,8 +50,11 @@ final class ProofBatchStore {
         var dependencies = rows.stream().map(ClaimDesk.Row::dependencies).toList();
         var data = List.of("proof-batch-v1", collection.toString(), entry.key().toString(), c.id(),
                 c.edition(), c.revision(), rules, rows, dependencies);
-        var targets = rows.stream().map(ClaimDesk.Row::target).toList();
-        return new Binding(hash(JSON.writeValueAsBytes(data)), entry.key(), targets);
+        // Bind the original suggestions even if two different reserved words get the same local name.
+        // Preserve the existing key for inventories that needed no repair.
+        var draft = ProofBatch.draftRows(rows);
+        Object identity = draft.equals(rows) ? data : List.of(data, draft.stream().map(ClaimDesk.Row::target).toList());
+        return new Binding(hash(JSON.writeValueAsBytes(identity)), entry.key(), draft);
     }
 
     private static Path profile(Stage.Context c) throws IOException {
@@ -67,7 +71,7 @@ final class ProofBatchStore {
         var data = ProfileFiles.read(profile(c), CATEGORY, binding.key() + ".json", LIMIT);
         var prefix = data.isEmpty() ? JSON.createArrayNode() : decode(binding, data.get());
         binding.check(c);
-        return new Snapshot(binding.key(), prefix);
+        return new Snapshot(binding.key(), binding.draft(), prefix);
     }
 
     static void save(Stage.Context c, String rules, List<ClaimDesk.Row> rows, ArrayNode prefix) throws IOException {

@@ -108,6 +108,29 @@ class ProofBatchStoreTest {
         assertTrue(load(c, RULES, List.of(FIRST, SECOND)).prefix().isEmpty());
     }
 
+    @Test void differentReservedNamesCannotShareAnIdenticalRepairedPrefix() throws IOException {
+        var original = new Row("C1", List.of(1), "Claim", "none", "Proof", "Enum.example");
+        var renamed = new Row("C1", List.of(1), "Claim", "none", "Proof", "Enum.theorem");
+        var rows = List.of(original, SECOND, LAST);
+        var snapshot = load(c, RULES, rows);
+        assertEquals(List.of("DraftClaim.c1", SECOND.target(), LAST.target()),
+                snapshot.draft().stream().map(Row::target).toList());
+        var batch = prefix(1);
+        ((ObjectNode) batch.get(0)).put("target", "DraftClaim.c1");
+        save(c, RULES, rows, batch);
+        assertEquals(batch, load(c, RULES, rows).prefix());
+        for (var alternate : List.of(List.of(renamed, SECOND, LAST), snapshot.draft())) {
+            var changed = load(c, RULES, alternate);
+            assertEquals(snapshot.draft(), changed.draft());
+            assertNotEquals(snapshot.key(), changed.key());
+            assertTrue(changed.prefix().isEmpty());
+        }
+        for (String invalid : List.of("", "not a name", "bad..name", "A".repeat(241), SECOND.target())) {
+            var bad = new Row("C1", List.of(1), "Claim", "none", "Proof", invalid);
+            assertThrows(IOException.class, () -> load(c, RULES, List.of(bad, SECOND, LAST)));
+        }
+    }
+
     @Test void rejectsAnotherPaperEditionRevisionRuleSetOrReplacementAtTheSamePath() throws Exception {
         save(c, RULES, ROWS, prefix(1));
         for (var changed : List.of(

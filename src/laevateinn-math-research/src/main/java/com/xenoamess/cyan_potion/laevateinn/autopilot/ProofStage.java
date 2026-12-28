@@ -83,7 +83,7 @@ public final class ProofStage implements Stage {
                 含未编号结果、反例与构造。保留假设、量词和边界。每项 claims 只填 line（正文从 1 起的行号）、
                 statement（该行原样摘录的英文结论，单行）、target（Lean 声明名）、premises（单行前提，
                 多条用全角分号分隔，无前提写「无」）、evidenceLine（证明或构造在正文中的起始行号，从 1 起）。
-                每个独立断言单列一项，同一行可多项，声明名不重复。跨行时定位承载结论的原句或公式，
+                每个独立断言单列一项，同一行可多项，声明名不重复，各段避开 example、theorem 等关键字。跨行时定位承载结论的原句或公式，
                 在 premises 交代符号、适用范围和关联行号。不要只摘引导语，也不要强拆为无意义的公式片段。
                 逐项检查前提能否同时成立，勿将待证的最短性、唯一性或其他结论列作前提。若前提不可能成立，
                 在 gaps 中说明，不用空真命题替代一般结论。区分任意选择与相邻限制，双射应核对双向构造。
@@ -156,6 +156,7 @@ public final class ProofStage implements Stage {
             if (batch != null) {
                 int offset = batch.prefix.size();
                 return (report.localGaps().contains(MISSING) ? "上轮仅有结论清单，缺少证明。\n" : previous)
+                        + (batch.original.equals(batch.rows) ? "" : "本机将为不符合 Lean 规则的建议名另拟名称。不要填写目标名。\n")
                         + "分批续写可用。清单码 " + batch.key + "，start=" + (offset + 1)
                         + "。本机暂存 " + offset + " 项声明，未验证。\n"
                         + ClaimDesk.pendingLocations(c.notebook(), c.id(), c.edition(), c.profile(), offset);
@@ -167,7 +168,7 @@ public final class ProofStage implements Stage {
         }
     }
 
-    private record Batch(String key, List<ClaimDesk.Row> rows, ArrayNode prefix) {
+    private record Batch(String key, List<ClaimDesk.Row> original, List<ClaimDesk.Row> rows, ArrayNode prefix) {
         @Override public String toString() { return "ProofStage.Batch"; }
     }
 
@@ -177,13 +178,8 @@ public final class ProofStage implements Stage {
         for (var row : rows) {
             if (row.target().isBlank() || row.premises().isBlank() || row.evidence().isBlank()) return null;
         }
-        try {
-            ProofDraft.validateTargets(rows.stream().map(ClaimDesk.Row::target).toList());
-        } catch (IOException invalid) {
-            return null;
-        }
         var saved = ProofBatchStore.load(c, rules(c), rows);
-        return new Batch(saved.key().substring(0, 16), rows, saved.prefix());
+        return new Batch(saved.key().substring(0, 16), rows, saved.draft(), saved.prefix());
     }
 
     /** Display only bounded progress and recognized local diagnostics from the current attempt. */
@@ -284,14 +280,14 @@ public final class ProofStage implements Stage {
         guard(c);
         String policy = c.run().pending().rulesVersion();
         if (!policy.equals(rules(c))) return Evidence.awaiting(c, RULES_CHANGED);
-        if (!batch.rows.equals(ClaimDesk.pendingCandidates(c.notebook(), c.id(), c.edition(), c.profile())))
+        if (!batch.original.equals(ClaimDesk.pendingCandidates(c.notebook(), c.id(), c.edition(), c.profile())))
             return Evidence.awaiting(c, BATCH_CHANGED);
         if (merged.size() == batch.rows.size()) {
             if (!complete) return Evidence.missing(c, BATCH_INCOMPLETE);
             return propose(c, batch.rows, merged, true);
         }
         try {
-            ProofBatchStore.save(c, policy, batch.rows, merged);
+            ProofBatchStore.save(c, policy, batch.original, merged);
         } catch (IOException failure) {
             guard(c);
             return Evidence.awaiting(c, BATCH_BLOCKED);
