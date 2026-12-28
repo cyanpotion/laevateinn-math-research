@@ -138,8 +138,30 @@ final class ProofContinuationTest {
         var next = once(reopened, reopened.saveRun(id, blocked.extend()), data(0));
         assertTrue(next.contains(LOCATIONS + "2 项"));
         assertTrue(next.contains(local.getFirst()));
+        assertFalse(next.contains("items 只列这一项"));
         assertEquals(next.indexOf(local.getFirst()), next.lastIndexOf(local.getFirst()));
         assertFalse(next.contains("上轮本机未确认") || next.contains("intro h"));
+    }
+
+    @Test void aLocalRejectionAtTheStartOfTheBatchFocusesTheNextAttemptOnThatSingleItem() throws Exception {
+        var book = open();
+        String id = book.start(book.topics().add("Identities", "Check both identities.").id(), LOCK, 1).id();
+        book.saveDraft(id, "Identities", "Claim 1. Claim 2." + "\n".repeat(70) + "Proof.");
+        var invalid = data(2);
+        var declarations = invalid.putArray("declarations");
+        declarations.addObject().put("target", "Private.c1").put("statement", ": True")
+                .put("proof", "Private tactic");
+        declarations.addObject().put("target", "Private.c2").put("statement", ": True").put("proof", "trivial");
+        var first = book.saveRun(id, ResearchRun.start(id, 4, 1).instruct("all", "请检查全文。"));
+        assertFalse(once(book, first, invalid).contains("items 只列这一项"));
+        var reopened = open();
+        var ready = reopened.saveRun(id, reopened.run(id).orElseThrow().extend());
+        String retry = once(reopened, ready, data(0));
+        assertTrue(retry.contains("start=1") && retry.contains("只为第 1 项提交 proofBatch"));
+        assertTrue(retry.contains("items 只列这一项") && retry.contains("全文尚未完成时仍标 INCOMPLETE"));
+        assertFalse(retry.contains("Private tactic") || retry.contains("第 916 项"));
+        assertEquals(2, ClaimDesk.pendingCount(reopened, id, 1, profile));
+        assertTrue(ClaimDesk.reviewed(reopened, id, 1, profile).isEmpty());
     }
 
     @Test void legacyGapsCannotSupplyAdviceAndOnlyThisPapersUnsavedExactEditionIsUsed() throws Exception {

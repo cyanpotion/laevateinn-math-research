@@ -160,6 +160,7 @@ public final class ProofStage implements Stage {
                 int offset = batch.prefix.size();
                 return (report.localGaps().contains(MISSING) ? "上轮仅有结论清单，缺少证明。\n" : previous)
                         + (batch.original.equals(batch.rows) ? "" : "本机将为不符合 Lean 规则的建议名另拟名称。不要填写目标名。\n")
+                        + repairHint(report, offset + 1)
                         + "分批续写可用。清单码 " + batch.key + "，start=" + (offset + 1)
                         + "。本机暂存 " + offset + " 项声明，未验证。\n"
                         + ClaimDesk.pendingLocations(c.notebook(), c.id(), c.edition(), c.profile(), offset);
@@ -169,6 +170,19 @@ public final class ProofStage implements Stage {
             if (Thread.currentThread().isInterrupted()) throw badCandidate;
             return previous;
         }
+    }
+
+    // A rejected first declaration discards the entire proposed segment. Repair it before spending
+    // the next response on unrelated later proofs. Model-supplied gaps cannot trigger this guidance.
+    private static String repairHint(StepReport report, int start) {
+        String prefix = "declarations 第 " + start + " 项" + REJECTED;
+        for (String gap : report.localGaps()) {
+            if (gap.startsWith(prefix) && !nativeFailureAdvice(gap).isEmpty())
+                return "上次在本段首项即被拒绝，整段未保存。本轮请只为第 " + start
+                        + " 项提交 proofBatch，items 只列这一项。请按原文重新核对并写出完整声明与证明。"
+                        + "不能忠实表达时报告具体限制，不可改成较弱命题。全文尚未完成时仍标 INCOMPLETE。\n";
+        }
+        return "";
     }
 
     private record Batch(String key, List<ClaimDesk.Row> original, List<ClaimDesk.Row> rows, ArrayNode prefix) {
