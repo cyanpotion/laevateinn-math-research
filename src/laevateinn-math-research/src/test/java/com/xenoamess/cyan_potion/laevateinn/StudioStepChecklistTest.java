@@ -1,13 +1,18 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -36,9 +41,75 @@ class StudioStepChecklistTest {
 
     private static ResearchRun revise(ResearchRun run, boolean local) {
         var pending = run.dispatch(PRIVATE, PRIVATE);
-        var edit = new StepReport(PRIVATE + "-new", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
+        return revise(pending, PRIVATE + "-new", local);
+    }
+
+    private static ResearchRun revise(ResearchRun pending, String revision, boolean local) {
+        var edit = new StepReport(revision, PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
                 List.of(PRIVATE, ResearchRun.REVISION_PROOF_GAP), List.of(), local ? 1 : 0);
         return pending.finish(pending.pending().id(), edit.revision(), edit);
+    }
+
+    private static StepReport proof(String revision) {
+        return complete(4, "proof", revision).withOpinion(4, UUID.randomUUID(), "a".repeat(64));
+    }
+
+    @Test void theTimelineLinksTheLastVerifiedEditionToItsReviewEditAfterReopen(@TempDir Path home)
+            throws Exception {
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        var id = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable", 30).id();
+        book.saveDraft(id, 0, "Trees", "Consider a tree.");
+        var first = LessonBook.revision(book.store(), id);
+        var review = settle(ResearchRun.start(id, 4, 30), proof(first));
+        var pending = review.dispatch(first, PRIVATE);
+        book.saveDraft(id, 1, "Trees", "Consider a finite tree.");
+        var second = LessonBook.revision(book.store(), id);
+        var retry = revise(pending, second, true);
+        for (int i = 0; i < 13; i++) retry = settle(retry, StepReport.unverified(second, PRIVATE));
+        book.saveRun(id, retry.pause());
+        var reopened = new Notebook(home, profile).run(id).orElseThrow();
+        String text = StudioTimeline.report(reopened);
+        String link = "第 1 版已通过第 4 步全文核验。第 5 步修稿后，第 2 版待补验。";
+        assertTrue(text.contains(link) && text.indexOf(link) < text.indexOf("最近记录"));
+        assertFalse(text.contains(PRIVATE) || text.contains(first) || text.contains(second));
+        var verifying = reopened.resume().dispatch(second, PRIVATE);
+        assertTrue(StudioTimeline.report(verifying).contains(link));
+
+        var held = verifying.pause().finish(verifying.pending().id(), proof(second));
+        assertFalse(StudioStepChecklist.report(held).contains("修稿后补验新版"));
+        assertFalse(StudioTimeline.report(held).contains(link));
+        var back = held.resume();
+        assertEquals(5, back.step());
+        var noEdit = settle(back, StepReport.unverified(second, PRIVATE));
+        String resumed = StudioTimeline.report(noEdit);
+        assertTrue(resumed.contains("第 2 版已通过第 4 步全文核验。当前为第 5 步审稿。"));
+        assertFalse(resumed.contains(link));
+    }
+
+    @Test void aProofHistoryCaptionNeedsAnUnbrokenChainOfLocalRevisions() {
+        String first = "v7-" + "7".repeat(64);
+        String second = "v8-" + "8".repeat(64);
+        var initial = ResearchRun.start(PRIVATE, 4);
+        var review = settle(initial, proof(first));
+        var request = review.dispatch(first, PRIVATE);
+        var revised = revise(request, second, true);
+        String caption = "第 7 版已通过第 4 步全文核验。第 5 步修稿后，第 8 版待补验。";
+        assertTrue(StudioTimeline.report(revised).contains(caption));
+        var lastRound = settle(ResearchRun.start(PRIVATE, 4, 1), proof(first));
+        var capped = revise(lastRound.dispatch(first, PRIVATE), second, true);
+        assertEquals(5, capped.step());
+        assertTrue(StudioTimeline.report(capped).contains(caption));
+        assertTrue(StudioTimeline.report(capped.extend()).contains(caption));
+        for (var unsupported : List.of(
+                revise(ResearchRun.start(PRIVATE, 5).dispatch(first, PRIVATE), second, true),
+                revise(request, second, false), revise(request, "v7-" + "0".repeat(64), true),
+                revise(request, PRIVATE, true), revise(review.dispatch("v7-" + "1".repeat(64), PRIVATE), second, true),
+                revised.dispatch("v8-" + "9".repeat(64), PRIVATE),
+                settle(initial, complete(4, "legacy", first)), settle(initial, proof(PRIVATE)))) {
+            String text = StudioTimeline.report(unsupported);
+            assertFalse(text.contains("已通过第 4 步全文核验") || text.contains(PRIVATE));
+        }
     }
 
     @Test void importedRunDoesNotGrantCreditAndAlwaysShowsCurrentMaterialRequirements() {

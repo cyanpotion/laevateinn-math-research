@@ -46,6 +46,9 @@ final class StudioTimeline {
             text.append("先在最新版「研究记录」点「恢复研究」，再处理待办。\n");
         }
         text.append(status(run));
+        var target = currentTarget(run.history());
+        var skippedSteps = run.skipped();
+        if (!skippedSteps.contains(4)) appendProofHistory(text, run, target);
         if (run.step() > 0 && run.pending() != null) text.append('\n').append(StudioReview.REQUEST_ID_HINT);
         text.append("\n第 ").append(run.group()).append(" 组  ·  已用 ")
                 .append(run.used()).append(" / ").append(run.groupLimit()).append(" 轮");
@@ -56,14 +59,12 @@ final class StudioTimeline {
             text.append("\n未受理 ").append(rejected).append(" 次，不计入上限。受理后中断 ")
                     .append(interrupted).append(" 轮，计入上限。");
         }
-        var skippedSteps = run.skipped();
         String skipped = skippedSteps.stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
         text.append("\n本地指令 ").append(instructions).append(" 条  ·  本目标人工跳过")
                 .append(skipped.isEmpty() ? "  无" : "第 " + skipped + " 步，仍未核实");
         StudioInstructions.append(text, run, instructions);
         for (String hint : StudioReview.guidance(run)) text.append("\n· ").append(hint);
         if (run.phase() == ResearchRun.Status.SHELVED) appendShelfChecks(text, run);
-        var target = currentTarget(run.history());
         if (!skipped.isEmpty()) appendSkipped(text, target);
         if (!run.gaps().isEmpty() && !skippedSteps.contains(run.step())) {
             var gaps = summary(run.gaps(), target);
@@ -97,6 +98,49 @@ final class StudioTimeline {
         }
         if (size > EVENTS) text.append("\n另有 ").append(size - EVENTS).append(" 条更早的记录。");
         return text.toString();
+    }
+
+    // Only the edition number from a canonical archived revision is safe to show. Compare the full keys.
+    private static int edition(String revision) {
+        return revision.matches("v[1-9][0-9]{0,8}-[0-9a-f]{64}")
+                ? Integer.parseInt(revision, 1, revision.indexOf('-'), 10) : 0;
+    }
+
+    private static void appendProofHistory(StringBuilder text, ResearchRun run, List<ResearchRun.Event> target) {
+        if (run.step() != 4 && run.step() != 5 || run.phase() == ResearchRun.Status.COLLISION
+                || run.phase() == ResearchRun.Status.FAILED || run.phase() == ResearchRun.Status.PAUSED) return;
+        int i = target.size() - 1;
+        while (i >= 0 && target.get(i).action() != ResearchRun.Action.PASS) i--;
+        if (i < 0) return;
+        var pass = target.get(i);
+        var proof = pass.report();
+        if (pass.step() != 4 || proof == null || pass.attempt() == null || pass.attempt().step() != 4
+                || pass.attempt().group() != pass.group() || !pass.attempt().revision().equals(proof.revision())
+                || !pass.gaps().isEmpty() || !proof.gaps(4).isEmpty()
+                || proof.receipts().stream().noneMatch(r -> r.check() == StepReport.Check.MODEL_OPINION)) return;
+        String revision = proof.revision();
+        int passed = edition(revision);
+        if (passed == 0) return;
+
+        // The latest proof can be older than the visible event list. Follow the actual edit, never a quoted gap.
+        int revised = 0;
+        for (var event : target.subList(i + 1, target.size())) {
+            if (event.action() == ResearchRun.Action.QUARANTINE || event.action() == ResearchRun.Action.UNKNOWN
+                    || event.step() != 4 && event.step() != 5) return;
+            if (event.attempt() != null && !revision.equals(event.attempt().revision())) return;
+            if (event.report() == null || revision.equals(event.report().revision())) continue;
+            if (revised != 0 || event.step() != 5 || !ResearchRun.requiresRevisionProof(event)) return;
+            revision = event.report().revision();
+            revised = edition(revision);
+            if (revised <= passed) return;
+        }
+        if (run.pending() != null && !revision.equals(run.pending().revision())) return;
+        String previous = "\n按研究记录，第 " + passed + " 版已通过第 4 步全文核验。";
+        if (revised != 0) {
+            text.append(previous).append("第 5 步修稿后，第 ").append(revised).append(" 版待补验。");
+        } else if (run.step() == 5) {
+            text.append(previous).append("当前为第 5 步审稿。");
+        }
     }
 
     private static List<ResearchRun.Event> currentTarget(List<ResearchRun.Event> history) {

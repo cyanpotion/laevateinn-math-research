@@ -67,7 +67,8 @@ final class StudioStepChecklist {
                 out.append("  ·  ").append(StudioResearch.attempts(run));
                 // Collision gaps can be a private supporting quote. Ordinary work is suspended or finished.
                 if (run.phase() == ResearchRun.Status.COLLISION || run.phase() == ResearchRun.Status.FAILED) continue;
-                if (step == 4 && revisedAt != 0) out.append("  ·  第 ").append(revisedAt).append(" 步修稿后补验新版");
+                if (step == 4 && revisedAt != 0 && !passed[4])
+                    out.append("  ·  第 ").append(revisedAt).append(" 步修稿后补验新版");
             } else if (step == 0) {
                 out.append("抽题批次另记");
             } else if (step == 4 && revisedAt != 0) {
