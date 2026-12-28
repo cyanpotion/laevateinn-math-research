@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.claims;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimForm.Entry;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimLocator.Candidate;
@@ -46,8 +47,15 @@ public final class ClaimDesk {
 
     /** Hand-checked rows may supply inventory input only. These are never replay receipts. */
     public record Row(String id, List<Integer> lines, String statement, String premises, String evidence,
-                      String target) {
-        public Row { lines = List.copyOf(lines); }
+                      String target, @JsonIgnore List<String> dependencies) {
+        // Keep the historical Review digest. The pinned claims.json carries the dependency edges.
+        public Row {
+            lines = List.copyOf(lines);
+            dependencies = List.copyOf(dependencies);
+        }
+        public Row(String id, List<Integer> lines, String statement, String premises, String evidence, String target) {
+            this(id, lines, statement, premises, evidence, target, List.of());
+        }
         @Override public String toString() { return "ClaimDesk.Row"; }
     }
 
@@ -97,7 +105,7 @@ public final class ClaimDesk {
 
     private static String candidateRows(Page page, List<Row> rows) {
         var entries = rows.stream().map(row -> new Entry(row.id(), row.lines(), row.statement(), row.premises(),
-                List.of(), row.evidence(), row.target())).toList();
+                row.dependencies(), row.evidence(), row.target())).toList();
         String text = ClaimForm.format(entries);
         if (text.getBytes(UTF_8).length > MAX_FORM || !ClaimForm.parse(text, page.lines).equals(entries))
             throw new IllegalArgumentException("候选清单格式无效");
@@ -119,7 +127,7 @@ public final class ClaimDesk {
         if (challenge.isEmpty() || !page.record.lines().skip(2).findFirst().orElse("").equals(APPROVAL + challenge))
             return Optional.empty();
         var rows = page.entries.stream().map(e -> new Row(e.id(), e.lines(), e.statement(), e.premises(),
-                e.evidence(), e.lean())).toList();
+                e.evidence(), e.lean(), e.dependencies())).toList();
         var excluded = page.unmarked();
         if (!page.record.lines().skip(3).findFirst().orElse("").equals(exclusions(excluded))) return Optional.empty();
         // Bind each new approval to its unique save, even if the rows were restored verbatim.

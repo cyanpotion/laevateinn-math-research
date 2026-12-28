@@ -89,8 +89,34 @@ final class ProofStageInventory {
                 true, List.of(), claims);
     }
 
-    private static String registration(Context c, KnowledgeIndex.Manuscript reviewed, ClaimDesk.Review approval,
+    // Build pins before resolving references. Players can list a corollary before its lemma.
+    private static KnowledgeIndex.Manuscript link(KnowledgeIndex.Manuscript base, ClaimDesk.Review approval)
+            throws IOException {
+        if (approval.rows().stream().allMatch(row -> row.dependencies().isEmpty())) return base;
+        var pins = new HashMap<String, KnowledgeIndex.Pin>();
+        for (var claim : base.claims()) pins.put(claim.id(), claim.pin(base.paperId(), base.edition()));
+        var rows = new ArrayList<>(base.claims());
+        for (int i = 0; i < rows.size(); i++) {
+            var dependencies = approval.rows().get(i).dependencies();
+            if (dependencies.isEmpty()) continue;
+            var row = rows.get(i);
+            var uses = new ArrayList<KnowledgeIndex.Use>();
+            for (var id : dependencies) {
+                var pin = pins.get(id);
+                if (pin == null) throw new IOException("核定的依赖编号不在本版清单中。");
+                // A player-declared dependency does not certify the source or discharge its premises.
+                uses.add(new KnowledgeIndex.Use(pin, KnowledgeIndex.Purpose.RESULT,
+                        String.join(",", row.locations()), Map.of(), ""));
+            }
+            rows.set(i, new KnowledgeIndex.Claim(row.id(), row.target(), row.field(), row.statement(), row.premises(),
+                    row.status(), row.method(), row.aliases(), row.locations(), row.evidence(), uses));
+        }
+        return new KnowledgeIndex.Manuscript(base.paperId(), base.edition(), base.sourceSha256(), rows);
+    }
+
+    private static String registration(Context c, KnowledgeIndex.Manuscript base, ClaimDesk.Review approval,
                                        boolean register) throws IOException {
+        var reviewed = link(base, approval);
         var store = c.notebook().store();
         var prior = store.readEvidence(c.id(), CLAIMS, MAX);
         var profile = c.profile().toAbsolutePath().normalize();
@@ -107,6 +133,9 @@ final class ProofStageInventory {
                 if (sameClaims(reviewed, existing)) return hash(original);
                 throw new IOException();
             }
+            // Older automatic registrations had no links. Replay their exact inventory hash without
+            // rewriting the archived file. A fresh proof check registers the explicit links.
+            if (!register && base.equals(existing)) return hash(original);
         }
         if (!register) throw new IOException();
         byte[] data = JSON.writeValueAsBytes(reviewed);

@@ -108,6 +108,14 @@ public final class KnowledgeIndex {
                     && new HashSet<>(premises).size() == premises.size());
         }
 
+        /** Use the same content fingerprint for registration and a local dependency on this row. */
+        public Pin pin(String paperId, int edition) throws IOException {
+            // Moving a proof or changing a search alias does not change its mathematical content.
+            var content = JSON.writeValueAsBytes(List.of(statement, target, status,
+                    method, new TreeSet<>(premises), evidence.sha256));
+            return new Pin(new Key(paperId, id), edition, digest(content));
+        }
+
         /** Align by exact premise. An unmentioned condition is never silently satisfied. */
         public Map<String, Alignment> compare(Map<String, Alignment> assessed) {
             var result = new LinkedHashMap<String, Alignment>();
@@ -210,12 +218,8 @@ public final class KnowledgeIndex {
     private void register(Manuscript paper) throws IOException {
         var additions = new LinkedHashMap<Key, Entry>();
         for (var claim : paper.claims) {
-            var key = new Key(paper.paperId, claim.id);
-            // Moving a proof or changing a search alias does not change its mathematical content.
-            var content = JSON.writeValueAsBytes(List.of(claim.statement, claim.target, claim.status,
-                    claim.method, new TreeSet<>(claim.premises), claim.evidence.sha256));
-            var pin = new Pin(key, paper.edition, digest(content));
-            check(additions.put(key, new Entry(pin, claim)) == null);
+            var pin = claim.pin(paper.paperId, paper.edition);
+            check(additions.put(pin.key, new Entry(pin, claim)) == null);
         }
         entries.putAll(additions);
     }
