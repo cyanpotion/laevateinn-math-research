@@ -522,9 +522,23 @@ public final class ReviewStage implements Stage {
         return false;
     }
 
-    /** Correct a misquoted sentence with the original reviewer before disclosing any review to the coordinator. */
-    static void checkBlindExcerpt(Answer blind, String body) throws StageReply.Invalid {
-        if (!reviewConclusion(blind) || !blind.data().has("excerpt")) return;
+    static boolean unfinishedWithoutSheet(Answer blind) {
+        return blind.meaning() == StepReport.Meaning.INCOMPLETE && !blind.data().has("scores");
+    }
+
+    /** Only the original reviewer can correct a transcription. Recheck the live evidence before coordination. */
+    static void checkBlindDelivery(Answer blind, String body, String editionCode, String reviewRules)
+            throws StageReply.Invalid {
+        if (!reviewConclusion(blind) || unfinishedWithoutSheet(blind)) return;
+        if (editionCode != null && !editionCode.equals(blind.data().path("basis").textValue())) {
+            throw new StageReply.Invalid("data.basis 与本版核对码不符。请核对本轮匿名稿件和定位资料，"
+                    + "仅在核对的是同一稿件时原样填写 RV1- 开头的本版核对码。若审错版本，请如实说明，重新派审。");
+        }
+        if (reviewRules != null && !reviewRules.equals(blind.data().path("reviewRules").textValue())) {
+            throw new StageReply.Invalid("data.reviewRules 与本轮补审规范不符。请核对本轮采用的规范，"
+                    + "仅在使用同一规范时原样填写所给的补审规范摘要。若采用了其他规范，请如实说明，重新派审。");
+        }
+        if (!blind.data().has("excerpt")) return;
         try {
             quote(blind.data(), body);
         } catch (IllegalArgumentException invalid) {

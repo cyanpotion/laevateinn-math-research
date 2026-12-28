@@ -94,6 +94,49 @@ final class ReviewScoreContractTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {5, 6})
+    void unfinishedReviewWithoutScoresGetsAnotherSearchInsteadOfAFormatRepair(int task, @TempDir Path home)
+            throws Exception {
+        AuditJourneyTest.copyRules(home, 4);
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        var id = book.start(book.topics().add("Trees", "Count the edges.").id(), "", 2).id();
+        book.saveDraft(id, "Trees", SENTENCE);
+        String revision = Stage.revisionOf(book, id);
+        var ready = book.saveRun(id, ResearchRun.start(id, task, 2).instruct("boundary", "核对单点树。"));
+        var sent = new ArrayList<UUID>();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                assertEquals(task, step);
+                assertTrue(independent && search);
+                assertFalse(sent.contains(request));
+                assertFalse(message.input().contains("PRIVATE_PROGRESS"));
+                sent.add(request);
+                return """
+                        {"status":"INCOMPLETE","summary":"尚需核查 PRIVATE_PROGRESS","quote":"尚需核查",
+                         "gaps":["尚需核查"],"data":{}}
+                        """;
+            }
+        };
+        Stage stage = task == 5 ? new ReviewStage() : new ReferenceStage();
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(task, stage), ignored -> { })) {
+            var run = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(2, sent.size());
+            assertEquals(task, run.step());
+            assertEquals(ResearchRun.Status.LIMIT, run.status());
+            assertEquals(2, run.history().stream().filter(e -> e.action() == ResearchRun.Action.RETRY).count());
+            for (var event : run.history()) {
+                if (event.action() != ResearchRun.Action.RETRY) continue;
+                assertEquals(List.of(ResearchPilot.INDEPENDENT_INCOMPLETE), event.report().localGaps());
+                assertTrue(event.report().receipts().isEmpty());
+            }
+            assertFalse(Files.exists(profile.resolve("reviews")));
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({"5,4.75", "5,5.5", "5,'\"不适用\"'", "6,'\"不适用\"'"})
     void invalidRequiredScoreRetriesOnlyTheIndependentReview(int task, String score, @TempDir Path home) throws Exception {
         AuditJourneyTest.copyRules(home, 4);
@@ -153,15 +196,19 @@ final class ReviewScoreContractTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"5,4.5", "5,不适用", "5,错标签", "6,不适用", "5,错摘录", "6,错摘录"})
+    @CsvSource({"5,4.5", "5,不适用", "5,错标签", "6,不适用", "5,错摘录", "6,错摘录",
+            "5,错核对码", "6,错核对码", "6,错规范"})
     void bothRolesCanRepairWithinOneRoundAndArchiveOnlyTheCorrectedSheet(int task, String invalid,
                                                                         @TempDir Path home) throws Exception {
-        if (task == 6) assumeTrue(TexCompiler.available(), "Supplementary review requires a compiled article");
+        boolean wrongBasis = invalid.equals("错核对码");
+        boolean wrongRules = invalid.equals("错规范");
+        boolean article = task == 6 || wrongBasis;
+        if (article) assumeTrue(TexCompiler.available(), "Edition-bound review requires a compiled article");
         AuditJourneyTest.copyRules(home, 4);
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var id = book.start(book.topics().add("Trees", "Count the edges.").id(), "", 1).id();
-        if (task == 5) book.saveDraft(id, "Trees", SENTENCE);
+        if (!article) book.saveDraft(id, "Trees", SENTENCE);
         else book.saveArticle(id, 0, "Trees", "# Introduction\n" + AuditJourneyTest.FIRST + "\n\n# Boundary case\n"
                 + SENTENCE + "\n\n# References\n[1] " + AuditJourneyTest.CITATION + " " + AuditJourneyTest.ORIGIN);
         String revision = Stage.revisionOf(book, id);
@@ -174,17 +221,24 @@ final class ReviewScoreContractTest {
         main.putArray("gaps");
         var data = main.putObject("data").put("clear", true).put("excerpt", SENTENCE).putNull("replacement");
         data.putArray("resolutions");
-        if (task == 6) {
+        if (article) {
             var context = new Stage.Context(book, home, profile, ready, 1, 70, revision);
+            review.put("basis", ReviewBasis.read(context).orElseThrow().receiptId());
+        }
+        if (task == 6) {
             var policy = RuleLoader.selected(home, profile).scoringSnapshot(5, RuleLoader.Role.INDEPENDENT).digest();
-            review.put("reviewRules", policy).put("basis", ReviewBasis.read(context).orElseThrow().receiptId());
+            review.put("reviewRules", policy);
             data.put("reviewRules", policy);
         }
         String corrected = blind.toString();
         String correctedData = review.toString();
         boolean wrongLabel = invalid.equals("错标签");
         boolean wrongExcerpt = invalid.equals("错摘录");
-        if (wrongExcerpt) {
+        if (wrongBasis) {
+            review.put("basis", "EXT1-" + "1".repeat(64));
+        } else if (wrongRules) {
+            review.put("reviewRules", "2".repeat(64));
+        } else if (wrongExcerpt) {
             review.put("excerpt", "PRIVATE_EXCERPT not in this version.");
         } else if (wrongLabel) {
             ((ObjectNode) blind).put("status", "INCOMPLETE");
@@ -209,7 +263,9 @@ final class ReviewScoreContractTest {
                 if (index == 0) return blind.toString();
                 if (index == 1) {
                     assertTrue(message.input().endsWith(blind.toString()));
-                    assertTrue(message.instructions().contains(wrongExcerpt ? "data.excerpt 与本版不符"
+                    assertTrue(message.instructions().contains(wrongBasis ? "data.basis 与本版核对码不符"
+                            : wrongRules ? "data.reviewRules 与本轮补审规范不符"
+                            : wrongExcerpt ? "data.excerpt 与本版不符"
                             : wrongLabel ? "的键与本轮量表不符" : ".score 应为"));
                     assertFalse(message.instructions().contains("PRIVATE_EXCERPT"));
                     assertFalse(message.instructions().contains("旧版标签"));

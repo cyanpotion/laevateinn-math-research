@@ -702,6 +702,7 @@ public final class ResearchPilot implements AutoCloseable {
                         : Map.<String, Boolean>of();
                 String frozenBody = scorecard
                         ? ctx.notebook().draft(ctx.id(), ctx.edition()).orElseThrow(IOException::new).body() : "";
+                String editionCode = scorecard ? ReviewBasis.read(ctx).map(ReviewBasis::receiptId).orElse(null) : null;
                 UUID request = calls.independent();
                 check(ctx, round, grant, policies);
                 Instant started = Instant.now();
@@ -716,7 +717,8 @@ public final class ResearchPilot implements AutoCloseable {
                             text -> {
                                 var received = receive(stage, repaired(raw, text), request, started, true, true, round,
                                         policies, optionalScores);
-                                if (scorecard) ReviewStage.checkBlindExcerpt(received.answer(), frozenBody);
+                                if (scorecard) ReviewStage.checkBlindDelivery(received.answer(), frozenBody,
+                                        editionCode, policies.supplementary() ? policies.review() : null);
                                 return received;
                             },
                             corrector(ctx, round, grant, policies, true));
@@ -734,6 +736,8 @@ public final class ResearchPilot implements AutoCloseable {
                 }
                 check(ctx, round, grant, policies);
                 if (scorecard) {
+                    // A progress report without a sheet needs another review with search, not a formatting turn.
+                    if (ReviewStage.unfinishedWithoutSheet(second.answer())) return retry(ctx, INDEPENDENT_INCOMPLETE);
                     reviewFailure = Unavailable.Issue.INDEPENDENT_SHEET;
                     try {
                         ReviewStage.checkIndependent(ctx, second.answer());
