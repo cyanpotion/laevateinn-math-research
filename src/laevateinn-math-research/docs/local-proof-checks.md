@@ -26,6 +26,12 @@
 
 [两项标记权样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativePointingProofTest.java)使用独立合成稿。反转红双步、标记、蓝双步时，权从 2 变为 1。对任意长度为 $j$ 的双步颜色前缀，每个位置在两种互补着色中恰好一次为红，故合权为 $2+j$，无需颜色交替。Windows 无窗口实测使用 Lean 4.37.1，核定样例后两项都通过了 Lean 和 Comparator，记录为未隔离。[整条路径的独立数学证明](../tools/marked_paths/README.md)另行复算。
 
+### 引用同一份清单里的引理
+
+按结论清单顺序先列引理，再列使用它的推论。给要复用的引理起一个以大写字母开头、含点的完整声明名，例如 `Marked.partition`。后面的证明可写 `rw [Marked.partition]`、`exact Marked.partition w` 或 `apply Marked.partition`。模型返回声明的先后顺序不会改变清单顺序。不能引用自身、后面的目标或其他稿件的声明。该语法只用于证明，不能把前项目标名写进题面代替数学前提。
+
+[三条相依结论的合成稿](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativeDependentProofTest.java)先证明一个布尔列表及其逐位取反后的真值数之和等于列表长度，再求两种着色的标记权之和，最后证明两者同时反转时该总权不变。Windows 本机用 Lean 4.37.1 和 Comparator 逐项通过。在内存中只移除中间一条比对结果后，清单仍可核实，全文证明未通过。本次未隔离，未办理官方核验。
+
 候选声明未通过语法检查时，先按 `declarations` 项号查看目标、声明或证明提示。行号按展开后的证明计算，写在 `=>` 后的第一条策略单独占一行。提示不会回显模型提交的策略。通过这一步后仍需核定全文和实际重放。
 
 「研究记录 → 形式化准备」列出工具和配置。有可核实的同版结果时，页首显示稿次、Lean 和 Comparator 的覆盖数量、两项交集与实际隔离状态。切换下次运行的环境不会改写上次结果。盘点不执行论文代码，也不签发回执。即使在 `PATH` 中找到同名程序，运行时仍要核对所选工具链及实际版本。

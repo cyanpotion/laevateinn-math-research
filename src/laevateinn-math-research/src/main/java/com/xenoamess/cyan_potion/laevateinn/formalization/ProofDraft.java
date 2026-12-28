@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
@@ -75,7 +76,7 @@ public final class ProofDraft {
     private static final Pattern CONS = Pattern.compile("\\| cons (" + LOCAL + ") (" + LOCAL + ") (ih[0-9]{0,2}) =>");
     private static final Pattern NUMBER = Pattern.compile("[0-9]{1,18}");
     private static final Pattern TOKEN = Pattern.compile(
-            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)?|[0-9]{1,18}(?![0-9])|=>|[():+*/^%=<>≤≥≠∣→↔∧∨¬-]");
+            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*+|[0-9]{1,18}(?![0-9])|=>|[():+*/^%=<>≤≥≠∣→↔∧∨¬-]");
     private static final Set<String> ARITHMETIC = Set.of("+", "-", "*", "/", "^", "%");
     private static final Set<String> BINARY = Set.of("+", "-", "*", "/", "^", "%", "=", "<", ">",
             "≤", "≥", "≠", "∣", "→", "↔", "∧", "∨");
@@ -138,7 +139,9 @@ public final class ProofDraft {
                 布尔列表用 induction w with，按 | nil => 和 | cons b t ih => 分两支，b 为表头，t 为表尾。
                 每支至少一行策略。仅第二支可用该支引入的变量和 ih。上面奇数和的递归写法等于 n * n 的示例
                 "induction n with\\n| zero => rfl\\n| succ k ih =>\\n  rw [Nat.mul_succ, Nat.succ_mul k k, ← ih, Nat.add_assoc]\\n  rw [← Nat.add_assoc k k 1, ← Nat.two_mul k]"
-                引用仅限已绑定变量及 %s。无法忠实表达或证明时报告缺口，禁止弱化命题、增添假设或声称通过。
+                证明可引用已绑定变量及 %s。也可按本版清单顺序引用前项已证结论，先列引理再列推论。
+                前项目标名须以大写字母开头且含点，写全名，如 exact Example.identity n、rw [Example.identity n]。
+                不可在 statement 中引用清单目标。无法忠实表达或证明时报告缺口，禁止弱化命题、增添假设或声称通过。
                 """.formatted(String.join(" ", CONSTANTS), String.join(" ", SIMPLE), String.join(" ", LEMMAS));
     }
 
@@ -146,9 +149,10 @@ public final class ProofDraft {
         require(expectedTargets != null && !expectedTargets.isEmpty() && expectedTargets.size() <= 1000
                 && declarations != null && declarations.isArray() && declarations.size() == expectedTargets.size(),
                 "请按本版全部目标逐项提供声明候选，每批限 1 至 1000 项。");
-        var remaining = new HashSet<String>();
+        var positions = new HashMap<String, Integer>();
         for (String target : expectedTargets) {
-            require(target != null && target.length() <= 240 && remaining.add(target), "候选目标过长、缺失或重复。");
+            require(target != null && target.length() <= 240
+                    && positions.putIfAbsent(target, positions.size()) == null, "候选目标过长、缺失或重复。");
             require(!NativeLeanCommands.reservedTarget(target), "候选目标与 Lean 内核原语或公理同名，请更换声明名。");
             for (String part : target.split("\\.", -1)) {
                 require(SEGMENT.matcher(part).matches() && !RESERVED.contains(part), "请使用普通英文声明名，避开关键字。");
@@ -163,7 +167,8 @@ public final class ProofDraft {
                     && item.path("statement").isTextual() && item.path("proof").isTextual(),
                     index, Issue.FIELDS);
             String target = item.get("target").textValue();
-            check(remaining.remove(target), index, Issue.TARGET);
+            Integer position = positions.get(target);
+            check(position != null && !parsed.containsKey(target), index, Issue.TARGET);
             String statement = item.get("statement").textValue();
             String proof = item.get("proof").textValue();
             check(statement.length() <= 4096 && proof.length() <= 8192, index, Issue.SIZE);
@@ -173,7 +178,10 @@ public final class ProofDraft {
             var induction = new HashMap<String, Pattern>();
             statement = normalize(statement);
             check(statement(statement, locals, induction), index, Issue.STATEMENT);
-            parsed.put(target, new Declaration(target, statement, proof(proof, locals, induction, index)));
+            // Lean sees inventory order, even if the model supplied declarations out of order.
+            Predicate<String> earlier = ref -> ref.indexOf('.') > 0 && Character.isUpperCase(ref.charAt(0))
+                    && positions.getOrDefault(ref, Integer.MAX_VALUE) < position;
+            parsed.put(target, new Declaration(target, statement, proof(proof, locals, induction, index, earlier)));
         }
         return render(expectedTargets.stream().map(parsed::get).toList());
     }
@@ -228,7 +236,7 @@ public final class ProofDraft {
                 }
                 i++;
             }
-            if (i == items.size() || !expression(items.subList(first, i), locals, false)) return false;
+            if (i == items.size() || !expression(items.subList(first, i), locals, ref -> false)) return false;
             var type = items.subList(first, i);
             if (type.equals(List.of("Nat"))) names.forEach(name -> induction.put(name, SUCCESSOR));
             if (type.equals(List.of("List", "Bool"))) names.forEach(name -> induction.put(name, CONS));
@@ -236,11 +244,11 @@ public final class ProofDraft {
             i++;
         }
         return i < items.size() && items.get(i).equals(":")
-                && expression(items.subList(i + 1, items.size()), locals, false);
+                && expression(items.subList(i + 1, items.size()), locals, ref -> false);
     }
 
     // Restrict the vocabulary and nesting, leaving elaboration and proof checking to the local verifier.
-    private static boolean expression(List<String> items, Set<String> locals, boolean term) {
+    private static boolean expression(List<String> items, Set<String> locals, Predicate<String> proofReference) {
         int depth = 0;
         boolean operand = true;
         for (int i = 0; i < items.size(); i++) {
@@ -278,7 +286,7 @@ public final class ProofDraft {
                 operand = false;
             } else {
                 if (!Character.isDigit(item.charAt(0)) && !CONSTANTS.contains(item) && !locals.contains(item)
-                        && !(term && reference(item, locals))) return false;
+                        && !proofReference.test(item)) return false;
                 operand = false;
             }
         }
@@ -331,7 +339,8 @@ public final class ProofDraft {
     }
 
     // Rebuild branch layout deterministically. The two cases have disjoint local names.
-    private static String proof(String input, Set<String> locals, Map<String, Pattern> induction, int row) throws IOException {
+    private static String proof(String input, Set<String> locals, Map<String, Pattern> induction, int row,
+                                Predicate<String> earlier) throws IOException {
         var lines = new ArrayList<String>();
         for (String raw : input.replace("\r\n", "\n").split("\n", -1)) {
             String line = normalize(raw);
@@ -358,13 +367,13 @@ public final class ProofDraft {
             for (int i = 1; i <= step.groupCount(); i++) check(successor.add(step.group(i)), row, Issue.INDUCTION);
             for (int i = 2; i < lines.size(); i++) {
                 if (i == branch) continue;
-                if (!tactic(lines.get(i), i < branch ? locals : successor))
+                if (!tactic(lines.get(i), i < branch ? locals : successor, earlier))
                     throw new InvalidDeclaration(row, Issue.TACTIC, i + 1);
                 lines.set(i, "  " + lines.get(i));
             }
         } else {
             for (int i = 0; i < lines.size(); i++) {
-                if (!tactic(lines.get(i), locals)) throw new InvalidDeclaration(row, Issue.TACTIC, i + 1);
+                if (!tactic(lines.get(i), locals, earlier)) throw new InvalidDeclaration(row, Issue.TACTIC, i + 1);
             }
         }
         String canonical = String.join("\n", lines);
@@ -372,12 +381,12 @@ public final class ProofDraft {
         return canonical;
     }
 
-    private static boolean reference(String ref, Set<String> locals) {
-        return locals.contains(ref) || LEMMAS.contains(ref)
+    private static boolean reference(String ref, Set<String> locals, Predicate<String> earlier) {
+        return locals.contains(ref) || LEMMAS.contains(ref) || earlier.test(ref)
                 || ref.endsWith(".symm") && locals.contains(ref.substring(0, ref.length() - 5));
     }
 
-    private static boolean tactic(String line, Set<String> locals) {
+    private static boolean tactic(String line, Set<String> locals, Predicate<String> earlier) {
         if (SIMPLE.contains(line)) return true;
         if (line.startsWith("intro ")) {
             for (String name : line.substring(6).split(" ")) {
@@ -387,16 +396,18 @@ public final class ProofDraft {
         }
         if (line.startsWith("exact ") || line.startsWith("apply ")) {
             var items = tokens(line.substring(6));
-            return !items.isEmpty() && reference(items.getFirst(), locals) && expression(items, locals, true);
+            return !items.isEmpty() && reference(items.getFirst(), locals, earlier)
+                    && expression(items, locals, ref -> reference(ref, locals, earlier));
         }
         boolean rewrite = line.startsWith("rw [");
         if ((rewrite || line.startsWith("simp [") || line.startsWith("simp only [")) && line.endsWith("]")) {
             for (String item : line.substring(line.indexOf('[') + 1, line.length() - 1).split(",", -1)) {
                 String ref = normalize(item);
                 if (rewrite && ref.startsWith("←")) ref = normalize(ref.substring(1));
-                if (reference(ref, locals)) continue;
+                if (reference(ref, locals, earlier)) continue;
                 String[] words = ref.split(" ", -1);
-                if (!rewrite || words.length < 2 || words.length > 4 || !LEMMAS.contains(words[0])) return false;
+                if (!rewrite || words.length < 2 || words.length > 4
+                        || !(LEMMAS.contains(words[0]) || earlier.test(words[0]))) return false;
                 for (int i = 1; i < words.length; i++) {
                     if (!locals.contains(words[i]) && !NUMBER.matcher(words[i]).matches()) return false;
                 }

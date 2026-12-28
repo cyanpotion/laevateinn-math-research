@@ -78,6 +78,35 @@ class ProofDraftTest {
         assertThrows(IOException.class, () -> ProofSource.freeze(new ProofInputs(root), inventory));
     }
 
+    @Test void earlierLemmasFollowInventoryOrderEvenWithShuffledRows() throws IOException {
+        String lemma = "Paths.Count.pointed";
+        for (String proof : List.of("exact Paths.Count.pointed n", "apply Paths.Count.pointed",
+                "exact Eq.symm (Paths.Count.pointed n)", "rw [Paths.Count.pointed n]",
+                "simp only [Paths.Count.pointed]", "rw [← Paths.Count.pointed]")) {
+            var rows = JSON.createArrayNode().add(row(B, STATEMENT, proof)).add(row(lemma, STATEMENT, "rfl"));
+            var draft = ProofDraft.assemble(List.of(lemma, B), rows);
+            assertEquals(lemma, draft.declarations().getFirst().target());
+            assertEquals(proof, draft.declarations().getLast().proof());
+            assertThrows(ProofDraft.InvalidDeclaration.class, () -> ProofDraft.assemble(List.of(B, lemma), rows));
+        }
+    }
+
+    @Test void proofReferencesCannotIntroduceAssumptionsCyclesOrUnknownNames() {
+        for (String proof : List.of("exact Example.implies n", "rw [Example.unknown n]", "apply Example.identity.more",
+                "exact Example.identity n\n  sorry", "simp [Example.identity, Missing.target]")) {
+            var rows = one(STATEMENT, "rfl").add(row(B, STATEMENT, proof));
+            assertThrows(ProofDraft.InvalidDeclaration.class, () -> ProofDraft.assemble(List.of(A, B), rows), proof);
+        }
+        var cycle = one(STATEMENT, "exact Example.implies n").add(row(B, STATEMENT, "exact Example.identity n"));
+        assertThrows(ProofDraft.InvalidDeclaration.class, () -> ProofDraft.assemble(List.of(A, B), cycle));
+        var assumption = one(STATEMENT, "rfl").add(row(B, "(h : Example.identity) : True", "trivial"));
+        assertThrows(ProofDraft.InvalidDeclaration.class, () -> ProofDraft.assemble(List.of(A, B), assumption));
+        for (String name : List.of("SingleName", "x.symm", "other.target")) {
+            var rows = JSON.createArrayNode().add(row(name, STATEMENT, "rfl")).add(row(B, STATEMENT, "exact " + name + " n"));
+            assertThrows(ProofDraft.InvalidDeclaration.class, () -> ProofDraft.assemble(List.of(name, B), rows));
+        }
+    }
+
     @Test void parsedDeclarationsAndFileContentsAreDetachedFromInputsAndCallers() throws IOException {
         var input = one(STATEMENT, "rfl");
         var draft = ProofDraft.assemble(List.of(A), input);
