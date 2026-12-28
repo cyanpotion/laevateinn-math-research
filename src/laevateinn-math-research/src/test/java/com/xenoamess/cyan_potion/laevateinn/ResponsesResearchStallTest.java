@@ -4,10 +4,9 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
-import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
-import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Control;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Posts;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Request;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Session;
 import org.junit.jupiter.api.AfterEach;
@@ -21,16 +20,18 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ResponsesResearchStallTest {
-    private static final Control READY = new Control(() -> true, () -> Duration.ofMinutes(5));
+    private static final Control READY = new Control(() -> true, () -> Duration.ofMinutes(8));
     private static final String SEARCH = """
             data: {"type":"response.web_search_call.searching","item_id":"search"}
 
@@ -108,32 +109,55 @@ class ResponsesResearchStallTest {
         }
     }
 
-    // Use the production idle interval. The transport's short-clock tests cover the other deadlines.
-    @Test @Timeout(210)
+    private static final class Reconnect implements Posts {
+        final UUID id = UUID.randomUUID();
+        final AtomicReference<Boolean> admission = new AtomicReference<>();
+        final Control control = new Control(() -> true, () -> Duration.ofMinutes(8), this);
+
+        @Override public UUID reconnect(boolean accepted) {
+            assertTrue(admission.compareAndSet(null, accepted));
+            return id;
+        }
+        @Override public void beforeTool(long inputTokens, long outputTokens) { fail("unexpected tool"); }
+        @Override public UUID next() { return fail("unexpected tool continuation"); }
+    }
+
+    // Use the production 300 second interval and the real recovery path, without a subscription.
+    @Test @Timeout(390)
     @EnabledIfSystemProperty(named = "laevateinn.test.responsesStall", matches = "true")
-    void onlySilentStreamsExpireAndEachRetainsItsOwnAdmissionState() throws Exception {
+    void onlySilentStreamsReconnectAndEachRetainsItsOwnAdmissionState() throws Exception {
+        var quietGrant = new Reconnect();
+        var searchGrant = new Reconnect();
         try (var workers = Executors.newVirtualThreadPerTaskExecutor(); var unknown = open(); var admitted = open();
              var active = open()) {
-            var first = workers.submit(() -> assertThrows(Unavailable.class, () -> unknown.execute(READY)));
+            var first = workers.submit(() -> unknown.execute(quietGrant.control));
             try (var quiet = headers()) {
-                var second = workers.submit(() -> assertThrows(Unavailable.class, () -> admitted.execute(READY)));
+                var second = workers.submit(() -> admitted.execute(searchGrant.control));
                 try (var interrupted = headers()) {
                     emit(interrupted, SEARCH);
                     var answer = workers.submit(() -> active.execute(READY));
                     try (var working = headers()) {
                         long start = System.nanoTime();
-                        while (!first.isDone() || !second.isDone()) {
-                            assertFalse(answer.isDone());
+                        while (posts.size() < 2) {
+                            assertFalse(answer.isDone() || first.isDone() || second.isDone());
+                            assertTrue(System.nanoTime() - start < Duration.ofSeconds(345).toNanos());
                             emit(working, SEARCH);
                             Thread.sleep(Duration.ofSeconds(15));
                         }
-                        assertTrue(System.nanoTime() - start >= Duration.ofSeconds(140).toNanos());
-                        assertEquals(Delivery.UNKNOWN, first.get().delivery());
-                        assertEquals(Delivery.ACCEPTED, second.get().delivery());
-                        assertEquals(Unavailable.Issue.STREAM_SILENCE_TIMEOUT, first.get().issue());
-                        assertEquals(Unavailable.Issue.STREAM_SILENCE_TIMEOUT, second.get().issue());
+                        assertTrue(System.nanoTime() - start >= Duration.ofSeconds(290).toNanos());
+                        assertEquals(Boolean.FALSE, quietGrant.admission.get());
+                        assertEquals(Boolean.TRUE, searchGrant.admission.get());
+                        try (var retry = headers(); var other = headers()) {
+                            assertEquals(Set.of(quietGrant.id.toString(), searchGrant.id.toString()),
+                                    Set.of(retry.getRequestHeaders().getFirst("X-Client-Request-Id"),
+                                            other.getRequestHeaders().getFirst("X-Client-Request-Id")));
+                            emit(retry, COMPLETE);
+                            emit(other, COMPLETE);
+                        }
                         emit(working, COMPLETE);
                     }
+                    assertEquals("Answer", first.get(5, TimeUnit.SECONDS).text());
+                    assertEquals("Answer", second.get(5, TimeUnit.SECONDS).text());
                     assertEquals("Answer", answer.get(5, TimeUnit.SECONDS).text());
                     assertTrue(posts.isEmpty());
                 }
