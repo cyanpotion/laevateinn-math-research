@@ -238,6 +238,40 @@ class ResearchRunTest {
     }
 
     @Test
+    void journalRecommendationMayExcludeAnAlternativeWithUnconfirmedLengthOnlyInStepTwo() {
+        var run = ResearchRun.start("paper", 2, 1);
+        String summary = "建议首投 Elemente der Mathematik，采用普通讲解文章路线，不以尚未核定篇幅的 Short Note 路线为前提。";
+        for (String text : List.of(summary, "首投建议已完成。不以尚未确认篇幅上限的短文稿型为前提。",
+                "建议采用常规论文路线；不以篇幅尚未核定的 Brief Communication 路线为前提。")) {
+            var report = assessed(text, verified(2));
+            assertTrue(report.positiveConclusion(2), text);
+            assertEquals(3, send(run, report).step());
+            for (int step : List.of(0, 1, 3, 4, 5, 6, 7)) assertFalse(report.positiveConclusion(step), text);
+        }
+        for (var check : List.of(Check.JOURNAL, Check.POLICY, Check.CAPACITY, Check.COST, Check.ESTIMATE)) {
+            var partial = verified(2).stream().filter(r -> r.check() != check).toList();
+            var held = send(run, assessed(summary, partial));
+            assertEquals(2, held.step());
+            assertTrue(held.gaps().contains("缺少核验 · " + check.description()));
+        }
+    }
+
+    @Test
+    void rejectedFormatCannotHideOutstandingPolicyChecksOrAConditionalRecommendation() {
+        var run = ResearchRun.start("paper", 2, 1);
+        String excluded = "不以尚未核定篇幅的 Short Note 路线为前提";
+        for (String detail : List.of("以尚未核定篇幅的 Short Note 路线为前提。", "尚未核定所选稿型的篇幅。",
+                "不以尚未核定费用的 Short Note 路线为前提。", "不以尚未核定篇幅和 AI 政策的短文稿型为前提。",
+                "不以尚未核定篇幅的费用路线为前提。", "若" + excluded + "，才可选定首投。", excluded + "时才可完成。",
+                excluded + "？", "如果政策允许，" + excluded + "。", "费用尚未核实，" + excluded + "。",
+                excluded + "。AI 政策尚未核实。", excluded + "；仍需核查名额。", excluded + "。冷却期尚未查明。")) {
+            var report = assessed("选刊已完成。", detail, verified(2));
+            assertFalse(report.positiveConclusion(2), detail);
+            assertEquals(Status.LIMIT, send(run, report).status(), detail);
+        }
+    }
+
+    @Test
     void optionalOfficialVerificationDoesNotMaskLocalShortfalls() {
         var run = ResearchRun.start("paper", 4, 1);
         String report = "本机两项已完成，尚未进行 Palomar 官方核验。";

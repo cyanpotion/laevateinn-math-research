@@ -145,6 +145,13 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
             "(?:^|(?<=[。！？；，\\n]))\\h*(?:本轮|本报告|本次选刊)?(?:"
             + NO_ATTESTATION + "(?:人类)?作者" + FULFILLED + AUTHOR_DUTIES
             + "|" + AUTHOR_DUTIES + NO_ATTESTATION + "为?" + FULFILLED + ")\\h*(?=[。！？；，\\n]|$)");
+    // A recommendation can explicitly rule out reliance on a shorter format. Keep the
+    // format and clause boundaries narrow so policy gaps and conditional advice survive.
+    private static final String SHORT_FORMAT = "(?:(?:研究|技术)?(?:短文|简报|短报|快报|短篇(?:论文|文章|通讯))"
+            + "|(?i:(?:short|brief|rapid|research|technical)\\h+(?:note|communication|report|article|paper|letter)s?))";
+    private static final Pattern EXCLUDED_FORMAT_LENGTH = Pattern.compile(
+            "(?:^|(?<=[。！？；，,;\\n]))\\h*不以(?:尚未(?:核定|确认)篇幅(?:上限)?|篇幅(?:上限)?尚未(?:核定|确认))的\\h*"
+            + SHORT_FORMAT + "\\h*(?:路线|稿型)为前提\\h*(?=[。！；!;]|$)");
     // Match an asserted count as a whole clause, not a goal such as “待核项清零后即可结束”.
     private static final Pattern CITATION_ZERO = Pattern.compile(
             "(?m)(?:^|(?<=[，,。；;、]))\\h*(?:(?:三类错误[及和与])?待核项|未解决实质性引用错误(?:三类)?)"
@@ -189,7 +196,10 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
 
     private String completionConflict(int step, boolean independent) {
         String text = RESOLVED.matcher(reply.replaceAll("[*_~\\p{Cf}]", "")).replaceAll(" ");
-        if (step == 2) text = AUTHOR_DISCLAIMER.matcher(text).replaceAll(" ");
+        if (step == 2) {
+            text = EXCLUDED_FORMAT_LENGTH.matcher(text).replaceAll(" ");
+            text = AUTHOR_DISCLAIMER.matcher(text).replaceAll(" ");
+        }
         if (step == 3) {
             if (uniqueCurrent(Check.TARGET) != null) {
                 if (uniqueCurrent(Check.EXHAUSTED) != null || reportsMissedTarget(text)) return OPTIMIZATION_GAP;
