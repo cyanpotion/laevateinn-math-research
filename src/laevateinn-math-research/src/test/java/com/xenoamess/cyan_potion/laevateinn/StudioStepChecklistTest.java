@@ -234,6 +234,20 @@ class StudioStepChecklistTest {
         assertFalse(report.contains(PRIVATE));
     }
 
+    @Test void incompleteProofDistinguishesReportedIssuesFromLocalEvidenceWithoutQuotingTheDraft() {
+        var gaps = java.util.stream.IntStream.range(0, 9).mapToObj(i -> PRIVATE + i).toList();
+        var run = ResearchRun.start(PRIVATE, 4, 1);
+        var report = new StepReport(PRIVATE, PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE, gaps, List.of(), 1);
+        String text = StudioStepChecklist.report(settle(run, report));
+        assertTrue(text.contains("当前待核 12 项"), text);
+        assertTrue(text.contains("答复列出 8 项 · 本机反馈 1 项 · 验收条件 3 项"), text);
+        assertFalse(text.contains(PRIVATE));
+        var legacy = new StepReport(PRIVATE, PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE, gaps, List.of());
+        String old = StudioStepChecklist.report(settle(run, legacy));
+        assertTrue(old.contains("当前待核 12 项"));
+        assertFalse(old.contains("答复列出"));
+    }
+
     @Test void unresolvedTextCannotImpersonateACompositeCheck() {
         var complete = complete(6, "one");
         var receipts = new java.util.ArrayList<>(complete.receipts());

@@ -112,6 +112,14 @@ final class StudioStepChecklist {
         int end = decision.gaps().size();
         if (start > end || gaps.size() < end || !gaps.subList(0, end).equals(decision.gaps())) return;
         var checks = decision.gaps().subList(start, end);
+        // Only records with a local suffix distinguish model issues from diagnostics. Never infer
+        // that distinction from the wording of a free-form reason, especially in older journals.
+        int local = decision.report().localGapCount();
+        if (local > 0) {
+            out.append("\n  答复列出 ").append(start - local).append(" 项 · 本机反馈 ").append(local)
+                    .append(" 项 · 验收条件 ").append(checks.size()).append(" 项");
+            if (gaps.size() > end) out.append(" · 后续新增 ").append(gaps.size() - end).append(" 项");
+        }
         var affected = EnumSet.noneOf(Check.class);
         for (String kind : List.of("缺少核验", "回执版本不符", "回执重复")) {
             var names = new StringJoiner("、");
