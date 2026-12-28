@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.storage;
 
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -172,33 +173,37 @@ final class PaperCommit {
         require(previous != null);
         String object = blob(previous, relative);
         if (file == null) require(object == null);
-        else check(file, object, expected);
+        else check(relative, file, object, expected);
     }
 
     void stillPublished(String relative, Path prior, String expected) throws IOException {
         String object = blob(current, relative);
         if (prior == null) require(object == null);
-        else check(prior, object, expected);
+        else check(relative, prior, object, expected);
     }
 
     String after(String relative, String expected) throws IOException {
-        return check(PaperStore.inside(root, relative), blob(current, relative), expected);
+        return check(relative, PaperStore.inside(root, relative), blob(current, relative), expected);
     }
 
     // Match the exact bytes both to the Git blob referenced by its tree and to the game manifest.
-    private String check(Path file, String blob, String expected) throws IOException {
+    private String check(String relative, Path file, String blob, String expected) throws IOException {
         require(blob != null);
         Path object = objectPath(blob);
         Object objectKey = RecoveryFiles.fileKey(object);
         Object key = RecoveryFiles.fileKey(file);
         long length = Files.size(file);
-        require(length <= 64L << 20 && Files.size(object) <= (65L << 20));
+        // Bound compressed input by the actual file plus room for the Git header and zlib
+        // overhead. Compare the expanded bytes in blocks, never inflate a second full copy.
+        require(length <= PaperStore.committedLimit(relative)
+                && Files.size(object) <= length + Math.max(1L << 20, length >>> 6));
         var git = hash("SHA-1");
         var digest = hash("SHA-256");
         byte[] header = ("blob " + length + "\0").getBytes(UTF_8);
         git.update(header);
         long count = 0;
-        try (var stored = new InflaterInputStream(Files.newInputStream(object, NOFOLLOW_LINKS));
+        try (var stored = new InflaterInputStream(new BufferedInputStream(
+                     Files.newInputStream(object, NOFOLLOW_LINKS), 64 * 1024));
              var in = Files.newInputStream(file, NOFOLLOW_LINKS)) {
             require(Arrays.equals(header, stored.readNBytes(header.length)));
             byte[] block = new byte[16384];

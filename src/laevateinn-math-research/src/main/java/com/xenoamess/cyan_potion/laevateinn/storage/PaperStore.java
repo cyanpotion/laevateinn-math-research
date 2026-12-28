@@ -51,6 +51,9 @@ public final class PaperStore {
     private static final String HISTORY = "research/legacy";
     static final String HISTORY_INDEX = HISTORY + "/history.json";
     private static final String WORKFLOW = "research/workflow/state.json";
+    private static final Pattern PROOF_EVIDENCE = Pattern.compile(
+            "research/(?:claims|proofs/(?:[0-9a-f]{64}|candidates/v[1-9][0-9]*))\\.json"
+                    + "|lean/(?:(?:Challenge|Solution)\\.lean|comparator\\.json)");
     private static final List<String> BASELINE = List.of(".gitignore", METADATA, "manuscript", "editions", WORKFLOW, HISTORY);
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -850,7 +853,13 @@ public final class PaperStore {
     /** Evaluate related read-only preconditions under the same writer lock as the byte comparison. */
     public void saveEvidenceIf(String id, String relativePath, Optional<byte[]> expected, byte[] data,
                                EvidenceCondition check) throws IOException {
-        writeEvidence(id, relativePath, expected.map(byte[]::clone), data, check);
+        Optional<byte[]> snapshot;
+        try {
+            snapshot = expected.map(byte[]::clone);
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException("本机内存不足，无法保留待核对的原始证据。", unavailable);
+        }
+        writeEvidence(id, relativePath, snapshot, data, check);
     }
 
     private void writeEvidence(String id, String relativePath, Optional<byte[]> expected, byte[] data,
@@ -860,10 +869,15 @@ public final class PaperStore {
             Path file = evidence(root, relativePath);
             var paths = List.of(relativePath);
             git.checkClean(paths);
-            int limit = expected == null ? Integer.MAX_VALUE - 8 : expected.map(bytes -> bytes.length).orElse(0);
-            byte[] current = Files.notExists(file, LinkOption.NOFOLLOW_LINKS) ? null : RecoveryFiles.read(file, limit);
-            if (expected != null && !Arrays.equals(expected.orElse(null), current)) {
-                throw new IOException("研究记录已变化，请重新载入并核对修改");
+            boolean absent = Files.notExists(file, LinkOption.NOFOLLOW_LINKS);
+            byte[] current;
+            if (expected == null) {
+                current = absent ? null : RecoveryFiles.read(file);
+            } else {
+                // The private snapshot doubles as the recovery copy once every byte is verified.
+                current = expected.orElse(null);
+                if (current == null ? !absent : absent || !RecoveryFiles.matches(file, current))
+                    throw new IOException("研究记录已变化，请重新载入并核对修改");
             }
             if (!Arrays.equals(current, data)) {
                 // Keep the last committed evidence visible until Git accepts the replacement.
@@ -893,6 +907,18 @@ public final class PaperStore {
         return readEvidence(open(id).directory, relativePath, maxBytes);
     }
 
+    // A register or a replay is one blob for the whole manuscript. Its length depends on all
+    // declarations and their dependencies, including when a pending save left the prior bytes
+    // at .local/evidence-prior. Use the original logical name for both sides of that check.
+    static int committedLimit(String relative) {
+        return PROOF_EVIDENCE.matcher(relative).matches() ? Integer.MAX_VALUE - 8 : 64 << 20;
+    }
+
+    /** Check committed evidence using the storage budget for this kind of record. */
+    public Optional<byte[]> readCommittedEvidence(String id, String relative) throws IOException {
+        return readCommittedEvidence(id, relative, Integer.MAX_VALUE - 8);
+    }
+
     /**
      * Read a bounded evidence file only when its bytes match the current local master tree.
      * Absence also needs confirmation on both sides. Unverifiable histories, including packed
@@ -913,7 +939,7 @@ public final class PaperStore {
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
             commit.stillPublished(relative, null, null);
         } else {
-            bytes = RecoveryFiles.read(file, Math.min(limit, 64 << 20));
+            bytes = RecoveryFiles.read(file, Math.min(limit, committedLimit(relative)));
             commit.after(relative, digest(bytes));
         }
         commit.finish();
