@@ -63,13 +63,13 @@ class LeanWorkspaceKitTest {
     }
 
     @Test @EnabledOnOs(OS.WINDOWS)
-    void versionKitsHaveOnlyTheSelectedRuntimeAndExecutable() throws Exception {
+    void versionAndKernelKitsHaveOnlyTheSelectedRuntimeAndExecutable() throws Exception {
         Path root = fixture();
         for (String name : List.of("libLake_shared.dll", "lake.exe", "leanexport.exe", "leanchecker.exe", "private.dll"))
             Files.writeString(root.resolve("bin").resolve(name), PROGRAM);
-        // An unusable module is irrelevant to a version query but still blocks a full verifier installation.
+        // Version queries and standalone replay do not read modules. A full verifier still checks them.
         Files.writeString(root.resolve("lib/lean/Init.olean"), "bad module");
-        for (var kit : List.of(Verifier.LEAN_VERSION, Verifier.LAKE_VERSION)) {
+        for (var kit : List.of(Verifier.LEAN_VERSION, Verifier.LAKE_VERSION, Verifier.REPLAY)) {
             var work = workspace();
             LeanWorkspaceKit.installVerifier(work, root, kit);
             var tools = work.resolve("tools");
@@ -77,6 +77,7 @@ class LeanWorkspaceKitTest {
             var expected = new HashSet<>(Set.of("libInit_shared.dll", "libleanshared.dll", "libleanshared_1.dll",
                     "libleanshared_2.dll", "libleanshared_3.dll"));
             if (kit == Verifier.LEAN_VERSION) expected.add("lean.exe");
+            else if (kit == Verifier.REPLAY) expected.addAll(Set.of("leanchecker.exe", "libLake_shared.dll"));
             else expected.addAll(Set.of("lake.exe", "libLake_shared.dll"));
             try (var entries = Files.list(tools.resolve("bin"))) {
                 for (var file : entries.toList()) {
@@ -91,6 +92,35 @@ class LeanWorkspaceKitTest {
         var work = workspace();
         assertThrows(IOException.class, () -> LeanWorkspaceKit.installVerifier(work, root));
         assertTrue(Files.notExists(work.resolve("tools")));
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void onlyTheFixedComparisonDriverCanOmitStdAndModuleIr() throws Exception {
+        Path root = fixture();
+        var lib = root.resolve("lib/lean");
+        Files.writeString(root.resolve("bin/libLake_shared.dll"), PROGRAM);
+        module(lib, "Std");
+        module(Files.createDirectory(lib.resolve("Std")), "Internal");
+        for (var name : List.of("Init", "Init/Prelude", "Std", "Std/Internal"))
+            Files.writeString(lib.resolve(name + ".ir"), "olean\004\0014.37.1\0" + name);
+        for (var kit : List.of(Verifier.COMPILE, Verifier.EXPORT, Verifier.COMPARE)) {
+            var work = workspace();
+            LeanWorkspaceKit.installVerifier(work, root, kit);
+            var tools = work.resolve("tools");
+            assertTrue(Files.isRegularFile(tools.resolve("bin/lean.exe")));
+            assertEquals(kit != Verifier.COMPILE, Files.exists(tools.resolve("bin/libLake_shared.dll")));
+            for (var suffix : List.of(".olean", ".olean.server", ".olean.private"))
+                assertTrue(Files.isRegularFile(tools.resolve("lib/lean/Init/Prelude" + suffix)));
+            assertEquals(kit != Verifier.COMPARE, Files.exists(tools.resolve("lib/lean/Init/Prelude.ir")));
+            assertEquals(kit != Verifier.COMPARE, Files.exists(tools.resolve("lib/lean/Std")));
+            assertEquals(kit != Verifier.COMPARE, Files.exists(tools.resolve("lib/lean/Std/Internal.ir")));
+        }
+        Files.writeString(lib.resolve("Init/Prelude.ir"), "bad IR");
+        for (var kit : List.of(Verifier.COMPILE, Verifier.EXPORT)) {
+            var work = workspace();
+            assertThrows(IOException.class, () -> LeanWorkspaceKit.installVerifier(work, root, kit));
+            assertTrue(Files.notExists(work.resolve("tools")));
+        }
     }
 
     @Test @EnabledOnOs(OS.WINDOWS)

@@ -36,7 +36,7 @@ class WindowsVerifierTest {
         return prepare(command, files, artifact).hashes();
     }
 
-    @Test void onlyExactInputFreeVersionCommandsGetTheReducedKits() throws Exception {
+    @Test void onlyExactInputFreeVersionCommandsGetVersionKits() throws Exception {
         var lake = List.of("lake.exe", "--version");
         assertEquals(Verifier.LEAN_VERSION, prepare(VERSION, Map.of(), "").kit());
         assertEquals(Verifier.LAKE_VERSION, prepare(lake, Map.of(), "").kit());
@@ -49,7 +49,23 @@ class WindowsVerifierTest {
             assertThrows(IOException.class, () -> prepare(List.of("bin/" + program, "--version"), Map.of(), ""));
         }
         assertThrows(IOException.class, () -> prepare(List.of("leanchecker.exe", "--version"), Map.of(), ""));
-        assertEquals(Verifier.FULL, prepare(COMPILE, Map.of("Solution.lean", new byte[]{1}), "Solution.olean").kit());
+    }
+
+    @Test void onlyTheExactKernelReplayReadsAnExportWithoutModules() throws Exception {
+        var command = List.of("leanchecker.exe", "--silent", "--from-export", "Solution.ndjson");
+        var files = Map.of("Solution.ndjson", new byte[]{1});
+        assertEquals(Verifier.REPLAY, prepare(command, files, "").kit());
+        assertThrows(IOException.class, () -> prepare(command, files, "Solution.olean"));
+        assertThrows(IOException.class, () -> prepare(command, Map.of("Challenge.ndjson", new byte[]{1}), ""));
+        for (var bad : List.of(command.subList(0, 2),
+                List.of("leanchecker.exe", "--silent", "--from-export", "Challenge.ndjson"),
+                List.of("leanchecker.exe", "--silent", "--from-export", "Solution.ndjson", "extra")))
+            assertThrows(IOException.class, () -> prepare(bad, files, ""));
+        for (String module : List.of("Challenge", "Solution")) {
+            var compile = List.of("lean.exe", "-o", module + ".olean", module + ".lean");
+            var source = Map.of(module + ".lean", new byte[]{1});
+            assertEquals(Verifier.COMPILE, prepare(compile, source, module + ".olean").kit());
+        }
     }
 
     @Test void comparatorOnlyReceivesExportsAndFixedInputsRebuiltFromConfiguration() throws Exception {
@@ -62,7 +78,7 @@ class WindowsVerifierTest {
                 "comparator.json", config);
         var prepared = prepare(command, files, "");
         assertFalse(prepared.exporter());
-        assertEquals(Verifier.FULL, prepared.kit());
+        assertEquals(Verifier.COMPARE, prepared.kit());
         assertEquals(Set.of("Driver.lean", "Theorems.txt", "Axioms.txt", "Solution.ndjson", "Challenge.ndjson"),
                 prepared.files().keySet());
         assertEquals(prepared.files().keySet(), prepared.hashes().keySet());
@@ -87,7 +103,7 @@ class WindowsVerifierTest {
             var files = Map.of(module + ".olean", new byte[]{1}, "Symbols.txt", symbols);
             var prepared = prepare(command, files, "");
             assertTrue(prepared.exporter());
-            assertEquals(Verifier.FULL, prepared.kit());
+            assertEquals(Verifier.EXPORT, prepared.kit());
             String driver = "Export" + module + ".lean";
             assertEquals(Set.of(module + ".olean", "Symbols.txt", driver), prepared.files().keySet());
             assertEquals(prepared.files().keySet(), prepared.hashes().keySet());
@@ -147,11 +163,13 @@ class WindowsVerifierTest {
         }
         var export = List.of("leanexport.exe", "Solution", "--", "Example.identity");
         var module = Map.of("Solution.olean", data);
+        assertEquals(Verifier.FULL, prepare(export, module, "").kit());
         assertEquals(module.keySet(), fingerprints(export, module, "").keySet());
         assertThrows(IOException.class, () -> fingerprints(export, module, "Solution.olean"));
         assertThrows(IOException.class, () -> fingerprints(export, inputs, ""));
         var replay = List.of("leanchecker.exe", "--silent", "--from-export", "Solution.ndjson");
         var files = Map.of("Solution.ndjson", data, "Challenge.ndjson", data, "comparator.json", data);
+        assertEquals(Verifier.FULL, prepare(COMPARE, files, "").kit());
         assertEquals(files.keySet(), fingerprints(COMPARE, files, "").keySet());
         assertThrows(IOException.class, () -> fingerprints(replay, files, ""));
         assertThrows(IOException.class, () -> fingerprints(COMPARE, Map.of("Solution.ndjson", data), ""));
@@ -167,7 +185,7 @@ class WindowsVerifierTest {
         var files = auditFiles(module);
         var prepared = prepare(AUDIT, files, "");
         assertFalse(prepared.exporter());
-        assertEquals(Verifier.FULL, prepared.kit());
+        assertEquals(Verifier.COMPILE, prepared.kit());
         assertEquals(files.keySet(), prepared.files().keySet());
         assertEquals(files.keySet(), prepared.hashes().keySet());
         var digest = MessageDigest.getInstance("SHA-256");
@@ -297,6 +315,41 @@ class WindowsVerifierTest {
             assertTrue(valid.stderr().isEmpty());
             assertTrue(valid.output().contains("identity"));
             assertEquals(0, valid.artifact().length);
+            try (var files = Files.list(root)) { assertEquals(0, files.count()); }
+        } finally {
+            System.setProperty("java.io.tmpdir", previous);
+        }
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS) @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    void moduleCompilationPreservesTheFullKitsResultAndDiagnostic(@TempDir Path root) throws Exception {
+        String previous = System.setProperty("java.io.tmpdir", root.toString());
+        try {
+            var tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
+            var source = """
+                    module
+                    public import Init
+                    public section
+                    theorem Demo.identity (n : Nat) : n = n := by rfl
+                    """.getBytes(UTF_8);
+            // Some local 4.37.1 installations report missing module data even with the complete verifier kit.
+            WindowsResearchProcess.Result full;
+            String absolute;
+            try (var process = WindowsResearchProcess.create(root)) {
+                LeanWorkspaceKit.installVerifier(process.workspace(), tools);
+                absolute = Files.write(process.workspace().resolve("Solution.lean"), source).toString();
+                full = process.runVerifier(COMPILE, 30000, 4096);
+            }
+            assertFalse(full.timedOut() || full.truncated());
+            assertTrue(full.exitCode() == 0 || full.exitCode() == 1 && full.output().contains("missing data file for module"));
+            var result = WindowsVerifier.run(tools, COMPILE, Map.of("Solution.lean", source), "Solution.olean", 30000, 4096);
+            assertEquals(full.exitCode(), result.exitCode());
+            assertEquals(full.output().replace(absolute, "Solution.lean").replace(absolute.replace('\\', '/'),
+                    "Solution.lean"), result.output());
+            assertEquals(full.stderr(), result.stderr());
+            assertFalse(result.timedOut() || result.truncated());
+            assertEquals(full.exitCode() == 0, result.artifact().length > 0);
             try (var files = Files.list(root)) { assertEquals(0, files.count()); }
         } finally {
             System.setProperty("java.io.tmpdir", previous);

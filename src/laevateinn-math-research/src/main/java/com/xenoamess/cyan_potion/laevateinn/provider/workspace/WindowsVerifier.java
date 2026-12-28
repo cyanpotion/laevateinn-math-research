@@ -22,6 +22,7 @@ public final class WindowsVerifier {
     private static final int MODULE_LIMIT = 256 << 20;
     private static final int EXPORT_LIMIT = 128 << 20;
     private static final Set<String> COMPARISON = Set.of("Challenge.ndjson", "Solution.ndjson", "comparator.json");
+    private static final List<String> REPLAY = List.of("leanchecker.exe", "--silent", "--from-export", "Solution.ndjson");
 
     private WindowsVerifier() {}
 
@@ -90,18 +91,25 @@ public final class WindowsVerifier {
         }
         var stage = new HashMap<>(files);
         String module = exportModule(command);
+        Verifier kit;
         if (command.equals(WindowsLakeComparator.command())) {
             require(artifact.isEmpty() && stage.keySet().equals(COMPARISON));
+            kit = Verifier.COMPARE;
             var generated = WindowsLakeComparator.files(stage.remove("comparator.json").clone());
             require(generated.keySet().equals(Set.of("Driver.lean", "Theorems.txt", "Axioms.txt")));
             stage.putAll(generated);
         } else if (!module.isEmpty()) {
             require(artifact.isEmpty() && stage.keySet().equals(Set.of(module + ".olean", "Symbols.txt")));
+            kit = Verifier.EXPORT;
             var generated = WindowsLeanExporter.files(module, stage.remove("Symbols.txt").clone());
             require(generated.keySet().equals(Set.of("Export" + module + ".lean", "Symbols.txt")));
             stage.putAll(generated);
         } else {
             require(inputs(command, artifact).equals(stage.keySet()));
+            // inputs() accepts only the two exact -o commands and the audit script for lean.exe.
+            if (command.equals(REPLAY)) kit = Verifier.REPLAY;
+            else if (command.getFirst().equals("lean.exe")) kit = Verifier.COMPILE;
+            else kit = Verifier.FULL;
         }
         var hashes = new HashMap<String, byte[]>();
         var digest = sha256();
@@ -114,7 +122,7 @@ public final class WindowsVerifier {
             hashes.put(name, digest.digest(bytes));
         }
         boolean exporter = !module.isEmpty() || command.getFirst().equals("leanexport.exe");
-        return new Inputs(Map.copyOf(stage), Map.copyOf(hashes), exporter, Verifier.FULL);
+        return new Inputs(Map.copyOf(stage), Map.copyOf(hashes), exporter, kit);
     }
 
     private static String exportModule(List<String> command) {
@@ -171,8 +179,7 @@ public final class WindowsVerifier {
         if (command.equals(List.of("lean.exe", "Audit.lean"))) return Set.of("Audit.lean", "Solution.olean");
         if (program.equals("leanexport.exe") && (argument.equals("Challenge") || argument.equals("Solution")))
             return Set.of(argument + ".olean");
-        if (program.equals("leanchecker.exe") && argument.equals("--silent"))
-            return Set.of("Solution.ndjson");
+        if (command.equals(REPLAY)) return Set.of("Solution.ndjson");
         if (program.equals("lake.exe") && argument.equals("comparator"))
             return COMPARISON;
         throw new IOException(ERROR);

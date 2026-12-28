@@ -21,7 +21,7 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 
 /** A disposable Lean type checker. Only the isolated process may execute the resulting files. */
 final class LeanWorkspaceKit implements AutoCloseable {
-    enum Verifier { FULL, LEAN_VERSION, LAKE_VERSION }
+    enum Verifier { FULL, LEAN_VERSION, LAKE_VERSION, COMPILE, EXPORT, REPLAY, COMPARE }
 
     private static final String RELEASE = "v4.37.1";
     private static final String ROOT = "laevateinn.proof.nativeRoot";
@@ -34,20 +34,20 @@ final class LeanWorkspaceKit implements AutoCloseable {
     private final ArrayDeque<Path> created = new ArrayDeque<>();
     private final Path tools;
     private final Object key;
-    private final boolean verifier;
+    private final boolean includeIr;
     private final byte[] buffer = new byte[64 * 1024];
     private long remaining = 1536L * 1024 * 1024;
     private int entries = 12000;
 
-    private LeanWorkspaceKit(Path workspace, boolean verifier) throws IOException {
-        this.verifier = verifier;
+    private LeanWorkspaceKit(Path workspace, boolean includeIr) throws IOException {
+        this.includeIr = includeIr;
         tools = create(workspace.resolve("tools"));
         key = RecoveryFiles.fileKey(tools);
     }
 
     /** Call once before handing a fresh workspace to the shell. */
     static void install(Path workspace, String lock) throws IOException, InterruptedException {
-        install(workspace, lock, null, Verifier.FULL);
+        install(workspace, lock, null, Verifier.COMPILE);
     }
 
     /** The verifier uses the very installation selected for its evidence, in a separate AppContainer. */
@@ -71,7 +71,8 @@ final class LeanWorkspaceKit implements AutoCloseable {
             var work = RecoveryFiles.inspect(workspace);
             require(work.attributes().isDirectory());
             Object original = RecoveryFiles.fileKey(source);
-            try (var kit = new LeanWorkspaceKit(workspace, toolchain != null)) {
+            // Module-mode imports may need IR. The fixed comparison driver imports only the default Init.
+            try (var kit = new LeanWorkspaceKit(workspace, toolchain != null && selection != Verifier.COMPARE)) {
                 kit.copy(source, selection);
                 require(original.equals(RecoveryFiles.fileKey(source)) && work.key().equals(RecoveryFiles.fileKey(workspace)));
                 interrupted();
@@ -124,32 +125,36 @@ final class LeanWorkspaceKit implements AutoCloseable {
 
     private void copy(Path root, Verifier selection) throws IOException, InterruptedException {
         Path bin = create(tools.resolve("bin"));
-        if (selection != Verifier.FULL) {
-            // Both Windows 4.37.1 executables load the same five runtime DLLs. Neither query reads Lean modules.
+        if (WINDOWS) {
             Path source = root.resolve("bin");
             runtime(source, bin);
-            var programs = selection == Verifier.LEAN_VERSION
-                    ? List.of("lean.exe") : List.of("libLake_shared.dll", "lake.exe");
+            var programs = switch (selection) {
+                case LEAN_VERSION, COMPILE -> List.of("lean.exe");
+                case LAKE_VERSION -> List.of("libLake_shared.dll", "lake.exe");
+                case REPLAY -> List.of("libLake_shared.dll", "leanchecker.exe");
+                case EXPORT, COMPARE -> List.of("libLake_shared.dll", "lean.exe");
+                case FULL -> List.of("libLake_shared.dll", "leanexport.exe", "leanchecker.exe", "lake.exe", "lean.exe");
+            };
             for (String name : programs) file(source.resolve(name), bin.resolve(name), PROGRAM);
-            return;
+            // The standalone kernel checker replays the export directly, without importing Lean modules.
+            if (selection == Verifier.LEAN_VERSION || selection == Verifier.LAKE_VERSION || selection == Verifier.REPLAY)
+                return;
         }
         Path lib = create(tools.resolve("lib"));
         Path modules = create(lib.resolve("lean"));
         Path source = root.resolve("lib/lean");
-        runtime(WINDOWS ? root.resolve("bin") : source, WINDOWS ? bin : modules);
-        if (verifier) {
-            for (String name : List.of("libLake_shared.dll", "leanexport.exe", "leanchecker.exe", "lake.exe"))
-                file(root.resolve("bin").resolve(name), bin.resolve(name), PROGRAM);
-        }
-        for (String group : List.of("Init", "Std")) {
+        if (!WINDOWS) runtime(source, modules);
+        var groups = selection == Verifier.COMPARE ? List.of("Init") : List.of("Init", "Std");
+        for (String group : groups) {
             if (group.equals("Std") && Files.notExists(source.resolve("Std.olean"), NOFOLLOW_LINKS)) continue;
             module(source, modules, group);
             directory(source.resolve(group), modules.resolve(group), 0);
         }
-        Path exe = bin.resolve(EXE);
-        file(root.resolve("bin").resolve(EXE), exe, PROGRAM);
-        if (!WINDOWS) Files.setAttribute(exe, "posix:permissions", PosixFilePermissions.fromString("rwx------"),
-                NOFOLLOW_LINKS);
+        if (!WINDOWS) {
+            Path exe = bin.resolve(EXE);
+            file(root.resolve("bin").resolve(EXE), exe, PROGRAM);
+            Files.setAttribute(exe, "posix:permissions", PosixFilePermissions.fromString("rwx------"), NOFOLLOW_LINKS);
+        }
     }
 
     private void directory(Path source, Path destination, int depth) throws IOException, InterruptedException {
@@ -174,7 +179,7 @@ final class LeanWorkspaceKit implements AutoCloseable {
     private void module(Path source, Path destination, String name) throws IOException, InterruptedException {
         for (String suffix : List.of(".olean", ".olean.server", ".olean.private"))
             file(source.resolve(name + suffix), destination.resolve(name + suffix), MODULE);
-        if (verifier) file(source.resolve(name + ".ir"), destination.resolve(name + ".ir"), MODULE);
+        if (includeIr) file(source.resolve(name + ".ir"), destination.resolve(name + ".ir"), MODULE);
     }
 
     private void file(Path source, Path destination, byte[] header) throws IOException, InterruptedException {
