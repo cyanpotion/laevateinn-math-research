@@ -27,6 +27,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.channels.ClosedChannelException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.BitSet;
@@ -339,18 +340,31 @@ final class ResponseTransport implements AutoCloseable {
         return new Failure(Kind.INTERRUPTED, "headers_interrupted", "", 0, "", shape, "");
     }
 
-    // HttpClient may wrap a failed read several times. Never retain the exceptions or inspect
-    // their messages, which can contain request data. Bound the walk even for cyclic causes.
+    // HttpClient may wrap a failed read several times. Bound the walk even for cyclic causes.
     static String readShape(IOException error) {
         Throwable cause = error;
+        boolean socket = false;
         for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
             if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) {
                 return "stream_read_timeout";
             }
             if (cause instanceof EOFException) return "stream_read_eof";
-            if (cause instanceof SocketException) return "stream_read_socket";
+            if (cause instanceof ClosedChannelException) return "stream_read_closed";
+            if (cause instanceof SocketException) {
+                socket = true;
+                // JDK 25 SocketChannelImpl translates a reset to a plain SocketException.
+                // Match only complete, fixed socket diagnostics. Never forward exception text.
+                if (cause.getClass() != SocketException.class) continue;
+                String detail = cause.getMessage();
+                if ("Connection reset".equals(detail) || "Connection reset by peer".equals(detail)) {
+                    return "stream_read_reset";
+                }
+                if ("Socket closed".equals(detail) || "Socket is closed".equals(detail)) {
+                    return "stream_read_closed";
+                }
+            }
         }
-        return "stream_read_io";
+        return socket ? "stream_read_socket" : "stream_read_io";
     }
 
     // Optional status fields vary by output type. Explicit failure markers always take precedence.

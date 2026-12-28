@@ -51,6 +51,8 @@ public final class ResearchPilot implements AutoCloseable {
             TRAILING_EVENT("结束标记后仍有残缺事件"),
             TRUNCATED_BODY("HTTP 响应正文提前结束"),
             SOCKET_INTERRUPTED("读取回复时连接异常"),
+            SOCKET_RESET("读取回复时连接被重置"),
+            SOCKET_CLOSED("读取回复时连接已关闭"),
             PROTOCOL("回执格式异常"),
             MALFORMED_JSON("事件数据无法按 JSON 解析"),
             CONFLICTING_EVENT("事件类型或出现顺序异常"),

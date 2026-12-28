@@ -315,7 +315,8 @@ class StudioReviewTest {
         for (var issue : List.of(Issue.HEADERS_TIMEOUT, Issue.HEADERS_IO, Issue.MISSING_COMPLETION,
                 Issue.TRUNCATED_EVENT, Issue.TRUNCATED_BODY,
                 Issue.STREAM_EOF_TIMEOUT, Issue.TRAILING_EVENT, Issue.STREAM_SILENCE_TIMEOUT,
-                Issue.STREAM_PROGRESS_TIMEOUT, Issue.STREAM_READ_TIMEOUT, Issue.SOCKET_INTERRUPTED)) {
+                Issue.STREAM_PROGRESS_TIMEOUT, Issue.STREAM_READ_TIMEOUT, Issue.SOCKET_INTERRUPTED,
+                Issue.SOCKET_RESET, Issue.SOCKET_CLOSED)) {
             var failed = pending.interrupted(id, issue.acceptedGap());
             for (String view : both(failed)) {
                 assertTrue(view.contains("不能凭编号续接回复") && view.contains("已计次，不会自动重发"), issue.name());

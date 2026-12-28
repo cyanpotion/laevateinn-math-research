@@ -789,6 +789,8 @@ public final class Advisor implements AutoCloseable {
         TRAILING_EVENT("结束标记后仍有残缺事件。"),
         TRUNCATED_BODY("HTTP 响应正文提前结束。"),
         SOCKET_INTERRUPTED("读取回复时连接异常。"),
+        SOCKET_RESET("读取回复时连接被重置。"),
+        SOCKET_CLOSED("读取回复时连接已关闭。"),
         MALFORMED_JSON("事件数据无法按 JSON 解析。"),
         CONFLICTING_EVENT("事件类型或出现顺序异常。"),
         MISSING_EVENT_DATA("事件缺少数据。"),
@@ -846,6 +848,8 @@ public final class Advisor implements AutoCloseable {
                     case "stream_read_timeout" -> STREAM_READ_TIMEOUT;
                     case "stream_read_eof" -> TRUNCATED_BODY;
                     case "stream_read_socket" -> SOCKET_INTERRUPTED;
+                    case "stream_read_reset" -> SOCKET_RESET;
+                    case "stream_read_closed" -> SOCKET_CLOSED;
                     default -> DISCONNECTED;
                 };
                 case "stream_stalled" -> switch (shape) {
@@ -1293,6 +1297,8 @@ public final class Advisor implements AutoCloseable {
                         STREAM_PROGRESS_TIMEOUT, STREAM_EOF_TIMEOUT -> DrawProblem.TIMEOUT;
                 case TRUNCATED_BODY -> DrawProblem.TRUNCATED_BODY;
                 case SOCKET_INTERRUPTED -> DrawProblem.SOCKET_INTERRUPTED;
+                case SOCKET_RESET -> DrawProblem.SOCKET_RESET;
+                case SOCKET_CLOSED -> DrawProblem.SOCKET_CLOSED;
                 case MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT -> DrawProblem.MISSING_COMPLETION;
                 case PROTOCOL -> DrawProblem.INVALID_STREAM;
                 default -> DrawProblem.UNKNOWN;

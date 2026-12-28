@@ -15,6 +15,8 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
+import java.nio.channels.AsynchronousCloseException;
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -28,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(10)
 class ResponseReadFailureTest {
-    @Test void onlyTheExceptionTypeCanIdentifyAReadFailure() {
+    @Test void arbitraryExceptionTextCannotIdentifyAReadFailure() {
         String privateText = "private timeout EOF socket";
         assertEquals("stream_read_timeout", ResponseTransport.readShape(new HttpTimeoutException(privateText)));
         assertEquals("stream_read_timeout", ResponseTransport.readShape(
@@ -45,6 +47,36 @@ class ResponseReadFailureTest {
         assertEquals("headers_timeout", failure.shape());
         assertNull(failure.getCause());
         assertFalse(failure.toString().contains(privateText));
+    }
+
+    @Test void socketDiagnosticsMatchOnlyCompleteLocalMessages() {
+        for (String reset : List.of("Connection reset", "Connection reset by peer")) {
+            var wrapped = new IOException("private", new SocketException(reset));
+            assertEquals("stream_read_reset", ResponseTransport.readShape(wrapped));
+            assertEquals("headers_io", ResponseTransport.headersFailure(wrapped).shape());
+            assertEquals("stream_read_io", ResponseTransport.readShape(new IOException(reset)));
+            assertEquals("stream_read_socket", ResponseTransport.readShape(new SocketException(reset + ": private")));
+        }
+        for (String closed : List.of("Socket closed", "Socket is closed")) {
+            assertEquals("stream_read_closed", ResponseTransport.readShape(new SocketException(closed)));
+            assertEquals("stream_read_socket", ResponseTransport.readShape(new SocketException("private " + closed)));
+        }
+        assertEquals("stream_read_socket", ResponseTransport.readShape(new SocketException()));
+        assertEquals("stream_read_socket", ResponseTransport.readShape(new SocketException() {
+            @Override public String getMessage() { throw new AssertionError("unexpected diagnostic read"); }
+        }));
+    }
+
+    @Test void genericSocketWrappersDoNotHideTheUnderlyingReadFailure() {
+        for (var closed : List.of(new ClosedChannelException(), new AsynchronousCloseException())) {
+            assertEquals("stream_read_closed", ResponseTransport.readShape(new IOException("private", closed)));
+        }
+        var timeout = new SocketException("private");
+        timeout.initCause(new SocketTimeoutException("private"));
+        assertEquals("stream_read_timeout", ResponseTransport.readShape(timeout));
+        var reset = new SocketException();
+        reset.initCause(new SocketException("Connection reset"));
+        assertEquals("stream_read_reset", ResponseTransport.readShape(reset));
     }
 
     @ParameterizedTest

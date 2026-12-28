@@ -300,6 +300,8 @@ public final class TopicDraw {
         INTERRUPTED_STREAM("检索回复传输中断"),
         TRUNCATED_BODY("检索回复传输中断，数据提前结束"),
         SOCKET_INTERRUPTED("检索回复传输中断，读取时连接异常"),
+        SOCKET_RESET("检索回复传输中断，读取时连接被重置"),
+        SOCKET_CLOSED("检索回复传输中断，读取时连接已关闭"),
         MISSING_COMPLETION("检索连接已关闭，未收到完成信号"),
         INVALID_STREAM("检索回复的事件格式或顺序异常"),
         MALFORMED_JSON("检索回复的事件数据不是有效的 JSON"),
