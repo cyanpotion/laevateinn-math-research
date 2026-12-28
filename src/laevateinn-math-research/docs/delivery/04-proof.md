@@ -167,7 +167,7 @@
 | `runs[]` | 分别记录 `tool`、`inputs`、`toolVersion`、`lakeVersion`、`host`、`platform`、`local`、`isolated`、`cleanBuild`、`command`、`output`、`exitCode`、`timedOut`、`targets`。 |
 | `runs[].inputs` | `toolchain`、`manifestSha256`、`challengeModule`、`challengeSha256`、`solutionModule`、`solutionSha256`、`configSha256`。Lean 的比较配置摘要为空，Comparator 绑定实际配置。 |
 | `runs[].targets[]` | `id`、`target`、`statementSha256`、`accepted`、`replayedFromSource`、`statementMatches`、`dependenciesAudited`、`hasPlaceholders`、`missingDefinitions`、`axioms`。 |
-| 原生记录另带 `nativeAudit` | `reviewedDeclarations`、`toolSha256`、`commands`、`failure`。每条命令有 `name`、`elapsedMillis`、`exitCode`、`timedOut`、`oleanSha256`、`stderrSha256`、`diagnostics`。两项工具可共用原生日志。若比较器标为跳过构建或导出，须能在原生步骤和两份导出摘要中核实。 |
+| 原生记录另带 `nativeAudit` | `reviewedDeclarations`、`toolSha256`、`commands`、`failure`。每条命令有 `name`、`elapsedMillis`、`exitCode`、`timedOut`、`oleanSha256`、`stderrSha256`、`diagnostics`。本机对照两份记录，要求完整日志和逐项目标结果完全一致。提交给模型时保留 `runs[0]` 的原文，`runs[1]` 用 `outputRef=/runs/0/output` 和 `targetsRef=/runs/0/targets` 引用同一份日志和结果。两项工具各自的命令、退出码及输入仍单列。沙箱模式分别传送两份输出。若比较器标为跳过构建或导出，须能在原生步骤和两份导出摘要中核实。 |
 
 复核者只交下列四字段对象。示例展示证据不足时的填写方式，摘要需换成该轮 `execution` 字符串按 UTF-8 计算的 SHA-256 小写十六进制值。
 

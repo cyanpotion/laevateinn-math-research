@@ -439,8 +439,10 @@ final class FullJourneyTest {
         for (var run : runs) {
             assertEquals(0, run.path("exitCode").asInt(-1));
             assertFalse(run.path("timedOut").asBoolean(true));
-            assertEquals(2, run.path("targets").size());
-            assertFalse(run.path("output").asText().isBlank());
+            var targets = run.has("targets") ? run.get("targets") : execution.at(run.required("targetsRef").textValue());
+            var output = run.has("output") ? run.get("output") : execution.at(run.required("outputRef").textValue());
+            assertEquals(2, targets.size());
+            assertFalse(output.asText().isBlank());
         }
         return ProofVerdictTest.pass(prompt);
     }

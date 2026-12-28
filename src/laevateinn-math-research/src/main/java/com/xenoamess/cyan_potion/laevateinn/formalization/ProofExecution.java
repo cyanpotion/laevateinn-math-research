@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Claim;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Inputs;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Inventory;
@@ -82,6 +83,14 @@ public final class ProofExecution {
             if (nativeRun) {
                 var audit = document.path("nativeAudit");
                 nativeEvidence(inv, lean, comparison, audit);
+                // Native replay produces one transcript and one set of per-target results.
+                // Only the outbound copy uses references, after both originals were checked.
+                var second = (ObjectNode) result.at("/runs/1");
+                for (String field : List.of("output", "targets")) {
+                    String pointer = "/runs/0/" + field;
+                    require(result.at(pointer).equals(second.remove(field)));
+                    second.put(field + "Ref", pointer);
+                }
                 result.set("nativeAudit", audit);
             } else {
                 require(lean.command().size() == comparison.command().size()

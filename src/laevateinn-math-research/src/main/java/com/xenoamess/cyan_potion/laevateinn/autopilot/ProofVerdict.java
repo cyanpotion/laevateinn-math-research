@@ -64,7 +64,10 @@ final class ProofVerdict {
                 leanOutput 核对每次 Lean 运行的实际命令、完整输出、错误与警告，确认各目标由本版源码重放。
                 comparatorOutput 核对本机 Comparator 的完整输出和每项目标的声明匹配、依赖审计及接受结果。
                 exitCodes 核对每次运行的 exitCode、timedOut 和日志中逐条记录的退出码，必须全部正常退出且为 0。
-                两项工具可共用原生日志。原生模式可为 isolated=false。若比较器把依赖解析、构建或导出标为 skipped，
+                当 mode=native 时，两项工具共用一次执行的完整日志和逐项结果，原生模式可为 isolated=false。
+                runs[1] 的 outputRef=/runs/0/output 和 targetsRef=/runs/0/targets 分别指向本份 execution 内
+                runs[0] 的完整日志及目标数组。按命令边界和文件名核对两项工具，不能把题面警告算在解答中。
+                若引用失效、缺失内容或无法核实，不能通过。若比较器把依赖解析、构建或导出标为 skipped，
                 必须查看原生执行记录及两模块导出摘要，确认相应步骤已独立完成。不得猜测未记录的命令。
                 输出缺失、截断或矛盾不能通过。即使已发现问题，也要查完全文和两项工具的每次运行。
                 在 problem 中逐一说明所有 FAIL 和 UNKNOWN 涉及的检查项、问题位置、具体差异及下一轮需修正或补证之处。

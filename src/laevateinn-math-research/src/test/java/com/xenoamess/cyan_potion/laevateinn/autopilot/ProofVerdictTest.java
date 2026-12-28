@@ -73,7 +73,8 @@ public final class ProofVerdictTest {
         for (String field : CHECKS) assertTrue(prompt.contains(field), field);
         for (String instruction : List.of("不提供工具", "待查数据", "题面占位", "sorryAx", "isolated=false",
                 "允许不同句式", "语义冲突，semantics 填 FAIL", "只完成列表或部分证明，coverage 填 FAIL",
-                "skipped", "exitCode", "timedOut", "Comparator", "Lean")) assertTrue(prompt.contains(instruction));
+                "outputRef=/runs/0/output", "targetsRef=/runs/0/targets", "skipped", "exitCode",
+                "timedOut", "Comparator", "Lean")) assertTrue(prompt.contains(instruction));
         String response = pass(prompt);
         String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(EVIDENCE.getBytes(UTF_8)));
         assertEquals(digest, JSON.readTree(response).path("executionSha256").asText());

@@ -90,7 +90,17 @@ class ProofExecutionTest {
         var evidence = JSON.readTree(text);
         assertEquals(mode, evidence.path("mode").textValue());
         assertEquals(JSON.readTree(outcome.inventoryBytes()).path("claims"), evidence.path("claims"));
-        assertEquals(JSON.readTree(outcome.replayBytes()).path("runs"), evidence.path("runs"));
+        var expanded = evidence.path("runs").deepCopy();
+        if ("native".equals(mode)) {
+            var second = (ObjectNode) expanded.get(1);
+            for (String field : List.of("output", "targets")) {
+                assertFalse(second.has(field));
+                var pointer = second.remove(field + "Ref").textValue();
+                assertEquals("/runs/0/" + field, pointer);
+                second.set(field, evidence.at(pointer));
+            }
+        }
+        assertEquals(JSON.readTree(outcome.replayBytes()).path("runs"), expanded);
         return evidence;
     }
 
@@ -188,6 +198,8 @@ class ProofExecutionTest {
         rejected(attempt, doc -> ((ObjectNode) doc.at("/nativeAudit/commands/4")).put("exitCode", 1));
         rejected(attempt, doc -> ((ObjectNode) doc.at("/nativeAudit/commands/2")).put("timedOut", true));
         rejected(attempt, doc -> replace(doc.at("/runs/0"), "exit=0", "exit=3"));
+        rejected(attempt, doc -> replace(doc.at("/runs/1"), WARNING, "discrepant log"));
+        rejected(attempt, doc -> ((ObjectNode) doc.at("/runs/1/targets/0")).put("accepted", false));
         for (String diagnostic : List.of(WARNING, "Solution.lean:1:8: warning: declaration uses `sorry`",
                 "error: incomplete proof", "sorryAx", "username=PRIVATE", "API_KEY=PRIVATE")) {
             String marker = "Solution.lean [exit=0]\n";

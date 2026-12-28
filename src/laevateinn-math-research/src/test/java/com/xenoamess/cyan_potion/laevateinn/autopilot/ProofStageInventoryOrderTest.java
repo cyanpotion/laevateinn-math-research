@@ -139,6 +139,7 @@ class ProofStageInventoryOrderTest {
                 peer.documents().keySet());
         assertEquals(mappings, peer.documents().get("claims.json"));
         assertEquals(material.execution(), peer.documents().get("execution.json"));
+        assertTrue(peer.instructions().contains("outputRef 和 targetsRef"));
         assertTrue(peer.instructions().contains("research_tools.read_evidence"));
         for (String text : peer.documents().values()) assertFalse(text.contains("PRIVATE_NOTE"));
 
