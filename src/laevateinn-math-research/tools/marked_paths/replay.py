@@ -15,7 +15,7 @@ CONFIG = runpy.run_path(str(HERE.parent / "probe_native_lean.py"))
 ALLOWED = set(CONFIG["AXIOMS"])
 DEPENDENCIES = ("Sum", "Weights", "Series", "MarkedSeries", "Alternation", "Triple")
 MODULES = {"Extras": 9, "ChoosePositions": 3, "RestorePositions": 9,
-           "ProductCount": 9, "FirstSum": 9, "ReversalSum": 22, "Bivariate": 16,
+           "ProductCount": 9, "FirstSum": 9, "ReversalSum": 22, "Nonfixed": 4, "Bivariate": 16,
            "Substitution": 18, "Complementary": 8, "Gaps": 13, "GapExamples": 19,
            "Pointing": 8}
 AUDIT = re.compile(r"'([^']+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]+)\])")

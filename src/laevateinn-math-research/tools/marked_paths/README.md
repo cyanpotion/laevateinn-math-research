@@ -42,6 +42,7 @@ V3C20–25 要核对附加权的两种计数。先在每个词中标记一个单
 | 原稿候选 | 可独立复算的数学内容 |
 | --- | --- |
 | V3C26–28、30–36 | [ReversalSum](ReversalSum.lean) 用标记两侧的有色词表示路径。逐个红步跟踪镜像位置，证明反转是全体对象的置换。$k>0$ 时，首色在偶数个双步时翻转，无不动点。两种首色一起给出 $2sB$ 个标记对象和 $skB$ 个红步。由此得到 `fixedCountsReversalTotal` 和 `secondFiniteSumProof`，全程保留颜色。 |
+| 直连第 2 版 V2C31 | [Nonfixed.fixed_iff 与 fixedList](Nonfixed.lean) 在同一个带标记的有色词集合中分类所有反转不动点。仅当双步数为零、单步数为奇数时，存在唯一的中央标记，权为 1。正文取正双步数时没有不动点，不能把条件性推论当作存在性主张。 |
 | V3C3、37–40 | [Bivariate](Bivariate.lean) 以整数系数表表示二元形式级数。按总次数截断展开 $H=(1-y-z)^{-1}$。递推唯一性和逐项微分给出 $H_y=H^2$、$H_{yz}=2H^3$。`weighted` 用上行的反转求和结论，`evaluated` 扣除重复的全单步项，零指数也在范围内。 |
 | V3C41 | [Substitution](Substitution.lean) 对每个 $n$ 只加总 $s+2k=n$ 的有限对。证明截断稳定，$yz$ 使系数平移 3 位。由 `sub_W` 和 `coefficient` 得到任意长度的总权生成函数。 |
 | V3C3、29、31、42 | [Pointing](Pointing.lean) 证明按总长度标记时，每个双步比仅标单步多出两个可选位置。另核对反转算例、无双步的不动点和任意反转闭合有限族的求和条件。`sameObjects` 对齐两种证明在固定步数时的总权。 |
@@ -71,13 +72,13 @@ V3C29 的具体反转和 V3C44 的任意互补前缀另有[游戏原生核对样
 
 本次使用 Lean 4.37.1 自带的 Init，无第三方库。请从本目录执行，先将 `TEMP`、`TMP` 和 `TMPDIR` 指向独立测试目录。
 
-对上述 12 个扩展模块运行[独立重放脚本](replay.py)，将路径换成可信工具链的实际位置。
+对上述 13 个扩展模块运行[独立重放脚本](replay.py)，将路径换成可信工具链的实际位置。
 
 ```powershell
 py -3.13 -I -B -X utf8 replay.py --toolchain 'F:\Lean\lean-4.37.1-windows'
 ```
 
-脚本在空目录编译依赖和 12 个模块，检查 `#print axioms`，用 `leanexport` 导出、按完整名称回读每条定理，再用 `leanchecker --silent --from-export` 重放。对 `FirstSum`、`ReversalSum` 和 `Substitution` 还检查导出中是否意外使用既有逆序数、有限和或生成函数结论。临时目录在退出时回收。Windows 实测 143 个声明全部通过，公理依赖仅涉及 `propext`、`Quot.sound`、`Classical.choice`。数量包含辅助引理。脚本没有执行论文 Comparator，也不写入游戏记录。
+脚本在空目录编译依赖和 13 个模块，检查 `#print axioms`，用 `leanexport` 导出、按完整名称回读每条定理，再用 `leanchecker --silent --from-export` 重放。对 `FirstSum`、`ReversalSum` 和 `Substitution` 还检查导出中是否意外使用既有逆序数、有限和或生成函数结论。临时目录在退出时回收。Windows 实测 147 个声明全部通过，公理依赖仅涉及 `propext`、`Quot.sound`、`Classical.choice`。数量包含辅助引理。脚本没有执行论文 Comparator，也不写入游戏记录。
 
 如需逐个编译全部模块，可运行以下 PowerShell。编译目录使用完毕后可回收。
 
@@ -89,7 +90,7 @@ try {
     foreach ($module in @("Paths","Sum","Series","Alternation","Conflict","Agreement",
                           "Marking","Triple","Weights","MarkedSeries","Coefficient","Correspondence",
                           "Extras","ChoosePositions","RestorePositions","ProductCount","FirstSum",
-                          "ReversalSum","Bivariate","Substitution","Complementary","Gaps","GapExamples","Pointing")) {
+                          "ReversalSum","Nonfixed","Bivariate","Substitution","Complementary","Gaps","GapExamples","Pointing")) {
         & lean -j1 -o (Join-Path $build "$module.olean") "$module.lean"
         if ($LASTEXITCODE -ne 0) { throw "Lean failed in $module" }
     }
