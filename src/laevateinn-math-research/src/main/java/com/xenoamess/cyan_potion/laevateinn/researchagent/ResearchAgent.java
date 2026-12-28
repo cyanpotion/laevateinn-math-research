@@ -52,8 +52,12 @@ public final class ResearchAgent implements AutoCloseable {
     public sealed interface FailureDiagnostic extends java.io.Serializable {
         enum Local implements FailureDiagnostic { DEADLINE, CANCELLED, OTHER }
 
-        record Exchange(CodexExchangeException.Stage stage, CodexExchangeException.Reason reason)
-                implements FailureDiagnostic { }
+        record Exchange(CodexExchangeException.Stage stage, CodexExchangeException.Reason reason, boolean inputTooLong)
+                implements FailureDiagnostic {
+            public Exchange(CodexExchangeException.Stage stage, CodexExchangeException.Reason reason) {
+                this(stage, reason, false);
+            }
+        }
 
         record Turn(CodexAppServer.FailureKind kind, CodexAppServer.ConnectionFailure connection, int httpStatus)
                 implements FailureDiagnostic {
@@ -800,17 +804,21 @@ public final class ResearchAgent implements AutoCloseable {
         } catch (InterruptedException stopped) {
             throw new InterruptedException("本轮研究已停止。");
         } catch (IOException | RuntimeException error) {
-            if (error instanceof CodexExchangeException failure) {
-                round.diagnostic = new FailureDiagnostic.Exchange(failure.stage(), failure.reason());
+            var reply = error instanceof CodexExchangeException failure ? failure : null;
+            if (reply != null) {
+                round.diagnostic = new FailureDiagnostic.Exchange(reply.stage(), reply.reason(), reply.inputTooLong());
             }
-            boolean rejected = attempted && stage == Stage.STARTING && error instanceof CodexExchangeException reply
+            boolean rejected = attempted && stage == Stage.STARTING && reply != null
                     && reply.stage() == CodexExchangeException.Stage.REPLY
                     && reply.reason() == CodexExchangeException.Reason.REJECTED;
             if (rejected) round.delivery = Delivery.REJECTED;
             beforeRequest();
-            if (stage == Stage.RUNNING && (expired() || error instanceof CodexExchangeException failure
-                    && failure.reason() == CodexExchangeException.Reason.DEADLINE)) throw new RoundTimeout();
+            if (stage == Stage.RUNNING && (expired() || reply != null
+                    && reply.reason() == CodexExchangeException.Reason.DEADLINE)) throw new RoundTimeout();
             if (rejected) {
+                if (reply.inputTooLong()) {
+                    throw new Notice("本轮输入超过 Codex 可接收的长度，未发给模型。");
+                }
                 throw new Notice("Codex 已明确拒绝启动本轮讨论，未自动重投。请核对模型和请求设置。");
             }
             if (instructions != null && round.delivery == Delivery.ACCEPTED) {

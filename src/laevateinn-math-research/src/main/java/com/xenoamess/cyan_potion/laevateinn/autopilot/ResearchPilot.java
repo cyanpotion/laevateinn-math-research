@@ -44,6 +44,7 @@ public final class ResearchPilot implements AutoCloseable {
         // Only a fixed, payload-free category may reach the game. It never authorizes a retry.
         public enum Issue {
             UNKNOWN(""),
+            INPUT_TOO_LONG("本次输入超过通道可接收的长度，未发给模型"),
             DEADLINE("本机等待超时"),
             CONNECTION("连接失败"),
             DISCONNECTED("连接中断"),
@@ -143,6 +144,10 @@ public final class ResearchPilot implements AutoCloseable {
 
         public static Unavailable unconfirmed(Issue issue) {
             return new Unavailable(Delivery.UNKNOWN, Reason.OTHER, -1, -1, java.util.Objects.requireNonNull(issue));
+        }
+
+        public static Unavailable rejected(Issue issue) {
+            return new Unavailable(Delivery.REJECTED, Reason.OTHER, -1, -1, java.util.Objects.requireNonNull(issue));
         }
 
         public static Unavailable accepted(Issue issue) {
@@ -954,7 +959,16 @@ public final class ResearchPilot implements AutoCloseable {
                     grant.channel.remember(step, request, ctx.revision(), raw.text(), diagnostics + "\n" + material.evidence());
                     UUID opinionRequest = UUID.randomUUID();
                     sending = true;
-                    var opinion = grant.channel.sendObserved(opinionRequest, confirm, false, true, step);
+                    Response opinion;
+                    try {
+                        opinion = grant.channel.sendObserved(opinionRequest, confirm, false, true, step);
+                    } catch (Unavailable failure) {
+                        if (failure.delivery != Delivery.REJECTED || failure.reason != Unavailable.Reason.OTHER)
+                            throw failure;
+                        String reason = failure.issue == Unavailable.Issue.UNKNOWN ? "独立复核请求未获受理"
+                                : "独立复核请求未获受理，" + failure.issue.label();
+                        return Result.interrupted(distinctGap(run.gaps(), "本版已通过本机核验。" + reason + "，尚无复核结论。"));
+                    }
                     sending = false;
                     check(ctx, round, grant, policies);
                     if (!material.equals(ReviewPacket.freeze(ctx, evidence.receipts()))) throw new RulesChanged();
@@ -1048,6 +1062,8 @@ public final class ResearchPilot implements AutoCloseable {
                 return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(reason) : Result.rejected(reason);
             }
             if (e.delivery == Delivery.UNKNOWN) return Result.unknown();
+            if (e.delivery == Delivery.REJECTED && e.issue == Unavailable.Issue.INPUT_TOO_LONG)
+                return accepted ? Result.interrupted(e.issue.label() + "。") : Result.rejected(e.issue.label() + "。");
             if (e.reason == Unavailable.Reason.RATE_LIMIT) {
                 String reason = rateLimitGap(run.gaps());
                 return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(reason) : Result.rejected(reason);

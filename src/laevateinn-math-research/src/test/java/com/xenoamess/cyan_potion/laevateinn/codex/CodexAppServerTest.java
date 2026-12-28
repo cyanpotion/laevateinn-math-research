@@ -820,6 +820,19 @@ class CodexAppServerTest {
     }
 
     @Test
+    void otherRpcMethodsNeverReportTurnInputLength() throws Exception {
+        var wire = new FakeProcess();
+        try (var rpc = new CodexStdio(wire)) {
+            wire.send("""
+                    {"id":1,"error":{"code":-32602,"message":"Input exceeds the maximum length of 1048576 characters."}}
+                    """);
+            var error = assertThrows(CodexExchangeException.class, () -> rpc.request("thread/start", Map.of()));
+            assertEquals(Reason.REJECTED, error.reason());
+            assertFalse(error.inputTooLong());
+        }
+    }
+
+    @Test
     void missingAcknowledgementAndUnknownTerminalAreNeverARejection(@TempDir Path root) throws Exception {
         var beforeReply = new FakeProcess();
         try (var rpc = new CodexStdio(beforeReply)) {

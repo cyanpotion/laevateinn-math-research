@@ -18,11 +18,17 @@ public final class CodexExchangeException extends IOException {
 
     private final Stage stage;
     private final Reason reason;
+    private final boolean inputTooLong;
 
     CodexExchangeException(Stage stage, Reason reason) {
+        this(stage, reason, false);
+    }
+
+    CodexExchangeException(Stage stage, Reason reason, boolean inputTooLong) {
         super("Codex " + stage + " " + reason);
         this.stage = stage;
         this.reason = reason;
+        this.inputTooLong = inputTooLong;
     }
 
     /** Operation awaiting evidence. */
@@ -30,4 +36,7 @@ public final class CodexExchangeException extends IOException {
 
     /** Sanitized diagnostic category. */
     public Reason reason() { return reason; }
+
+    /** The native app-server explicitly refused an oversized turn/start input. */
+    public boolean inputTooLong() { return inputTooLong; }
 }

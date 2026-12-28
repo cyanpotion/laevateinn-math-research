@@ -122,7 +122,7 @@ final class CodexResearchProvider implements ResearchProvider {
                 case DISCONNECTED, CLOSED -> Issue.DISCONNECTED;
                 case WRITE_FAILED -> Issue.CONNECTION;
                 case MISMATCH, OVERFLOW, MALFORMED -> Issue.PROTOCOL;
-                case REJECTED -> Issue.UNKNOWN;
+                case REJECTED -> rpc.inputTooLong() ? Issue.INPUT_TOO_LONG : Issue.UNKNOWN;
             };
             case ResearchAgent.FailureDiagnostic.Turn turn -> switch (turn.connection()) {
                 case STREAM_DISCONNECTED -> Issue.DISCONNECTED;
@@ -191,6 +191,7 @@ final class CodexResearchProvider implements ResearchProvider {
                     }
                     throw Unavailable.accepted(issue);
                 }
+                if (issue(failure.diagnostic()) == Issue.INPUT_TOO_LONG) throw Unavailable.rejected(Issue.INPUT_TOO_LONG);
                 throw new Unavailable(delivery);
             } catch (IOException invalid) {
                 throw new Unavailable(Delivery.REJECTED);

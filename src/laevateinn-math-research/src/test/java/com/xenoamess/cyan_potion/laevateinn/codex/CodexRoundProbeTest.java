@@ -399,6 +399,30 @@ public class CodexRoundProbeTest {
         checkSelectedRequest(root, request, model, "xhigh", webSearch, instructions, input);
     }
 
+    @Test void nativeTurnStartReportsItsOwnCharacterLimitWithoutPostingTheRejectedTurn(@TempDir Path root)
+            throws Exception {
+        // The accepted text already exceeds 1 MiB and 1,048,576 UTF-16 units.
+        var input = "𐐀" + "文".repeat(1_048_575);
+        var requests = new ConcurrentLinkedQueue<JsonNode>();
+        runLocal(root, exchange -> {
+            try (exchange) {
+                requests.add(JSON.readTree(exchange.getRequestBody()));
+                stream(exchange, STREAM);
+            }
+        }, server -> {
+            server.startRoundThread("gpt-5.4", "Read the sample.");
+            server.startTurn(input, "high");
+            assertTrue(server.awaitCompletion(Duration.ofSeconds(15), ignored -> {}).successful());
+            var error = assertThrows(CodexExchangeException.class, () -> server.startTurn(input + "a", "high"));
+            assertEquals(CodexExchangeException.Stage.REPLY, error.stage());
+            assertEquals(CodexExchangeException.Reason.REJECTED, error.reason());
+            assertTrue(error.inputTooLong());
+            assertNull(error.getCause());
+        });
+        assertEquals(1, requests.size());
+        checkRequest(root, requests.remove(), "Read the sample.", input);
+    }
+
     @Test void journalSelectionSendsEntireBundledPoolInOriginalOrder(@TempDir Path root) throws Exception {
         var rules = Path.of("math_research_public");
         String path = "docs/research/JOURNAL_POOL.md";

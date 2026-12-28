@@ -224,7 +224,11 @@ final class CodexStdio implements AutoCloseable {
         JsonNode reply = frame.body();
         JsonNode error = reply.path("error");
         if (!reply.has("result") && error.path("code").isIntegralNumber() && error.path("message").isTextual()) {
-            throw new CodexExchangeException(Stage.REPLY, Reason.REJECTED);
+            // Recognize only 0.180.0's own turn/start rejection. Never pre-limit or retain input or error text.
+            boolean inputTooLong = "turn/start".equals(method) && error.path("code").canConvertToInt()
+                    && error.path("code").intValue() == -32602
+                    && "Input exceeds the maximum length of 1048576 characters.".equals(error.path("message").textValue());
+            throw new CodexExchangeException(Stage.REPLY, Reason.REJECTED, inputTooLong);
         }
         if (receipt.result == null) {
             close(Reason.MALFORMED);

@@ -355,6 +355,31 @@ class CodexResearchProviderTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"-32602,'',INPUT_TOO_LONG", "-32602,private,UNKNOWN", "-32601,'',UNKNOWN", "4294934694,'',UNKNOWN"})
+    void onlyTheNativeInputRejectionReachesThePilot(String code, String suffix, Unavailable.Issue expected)
+            throws Exception {
+        server.events = completed("ready") + """
+                {"id":3,"error":{"code":%s,"message":"Input exceeds the maximum length of 1048576 characters.%s"}}
+                """.formatted(code, suffix);
+        try (var paper = new CodexResearchProvider(binding, new NetworkProxy(home), true, true);
+             var first = paper.open(coordinator("first"))) {
+            first.execute(control);
+            try (var session = paper.open(coordinator("private"))) {
+                var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+                assertEquals(Delivery.REJECTED, failure.delivery());
+                assertEquals(expected, failure.issue());
+                assertEquals(-1, failure.inputTokens());
+                assertEquals(-1, failure.outputTokens());
+                assertNull(failure.getCause());
+                assertFalse(failure.getMessage().contains("private"));
+                assertEquals(1, bindings);
+                assertEquals("turn/start", server.pipe.sent(2).path("method").textValue());
+                assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(3));
+            }
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({"responseStreamDisconnected,DISCONNECTED", "httpConnectionFailed,CONNECTION",
             "responseStreamConnectionFailed,CONNECTION", "responseTooManyFailedAttempts,SERVICE"})
     void onlyAWhitelistedCauseSurvivesAnUnconfirmedFailure(String type, Unavailable.Issue expected)
