@@ -154,7 +154,8 @@ final class ResearchPilotFlowTest {
                 return review(step, request);
             }
             main.add(step);
-            assertEquals(step <= 3 || step == 6, search);
+            // The supplementary report uses the step-five writer policy even when scheduled at six.
+            assertEquals(step <= 3 || step == 6 && !message.instructions().contains("本轮仅补审"), search);
             if (step == 5 || step == 6) {
                 assertNotNull(lastReviewer);
                 assertTrue(message.input().contains(lastReviewer.toString()));

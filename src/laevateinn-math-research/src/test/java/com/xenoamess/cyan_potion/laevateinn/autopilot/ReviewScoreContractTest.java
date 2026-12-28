@@ -48,6 +48,10 @@ final class ReviewScoreContractTest {
         var c = new Stage.Context(book, home, profile, run, 1, 70, revision);
         Stage stage = step == 5 ? new ReviewStage() : new ReferenceStage();
         String format = stage.format(c, true);
+        assertTrue(format.contains("本稿缺陷、尚未查完的证据和可另行研究的方向"));
+        String author = stage.format(c, false);
+        assertTrue(author.contains("若仍缺证据且无需改文，保留原稿"));
+        assertTrue(author.contains("必要性和受影响的证明"));
         for (String token : List.of("基础·", "已验证贡献·", "score", "at", "reason", "gap", "confidence")) {
             assertTrue(format.contains(token), token);
         }
