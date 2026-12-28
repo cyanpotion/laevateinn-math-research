@@ -20,6 +20,7 @@ import java.net.URI;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -56,8 +57,30 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
 
     record Occurrence(String id, int number, int line, int column, String text) {
         boolean supportsClaim(String anchor) {
-            return anchor.length() >= 5 && text.contains(anchor)
-                    && MARKER.matcher(anchor).replaceAll("").codePoints().anyMatch(Character::isLetterOrDigit);
+            return hasOutsideMarker(positions(anchor));
+        }
+
+        boolean overlap(String first, String second) {
+            var shared = positions(first);
+            shared.and(positions(second));
+            return hasOutsideMarker(shared);
+        }
+
+        // Keep repeated and overlapping matches separate from gaps between them.
+        private BitSet positions(String excerpt) {
+            var covered = new BitSet();
+            if (excerpt.isEmpty()) return covered;
+            for (int i = text.indexOf(excerpt); i >= 0; i = text.indexOf(excerpt, i + 1)) {
+                covered.set(i, i + excerpt.length());
+            }
+            return covered;
+        }
+
+        private boolean hasOutsideMarker(BitSet covered) {
+            // Mask whole markers even for a short excerpt beginning or ending within a number.
+            var markers = MARKER.matcher(text);
+            while (markers.find()) covered.clear(markers.start(), markers.end());
+            return covered.stream().anyMatch(i -> Character.isLetterOrDigit(text.codePointAt(i)));
         }
     }
 

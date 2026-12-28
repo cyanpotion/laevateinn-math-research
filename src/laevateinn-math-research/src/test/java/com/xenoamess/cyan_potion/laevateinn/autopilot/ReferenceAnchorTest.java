@@ -10,6 +10,18 @@ import static org.junit.jupiter.api.Assertions.*;
 class ReferenceAnchorTest {
     private static final String REFERENCES = "\n# References\n[1] A. Example, Trees (2024) https://example.org/trees";
 
+    @Test void shortFormulasAreLocatedOutsideTheCitationNumber() throws IOException {
+        String body = "$x=0$ [1]." + REFERENCES;
+        ReferenceStageInventory.checkStructure(body);
+        var site = ReferenceStageInventory.scan("", "", body, body).uses().getFirst();
+        assertTrue(site.supportsClaim("x=0"));
+        assertTrue(site.overlap("x=0", "x"));
+        for (String fragment : List.of("", "[1]", "1", "1]", "=", "x=1")) {
+            assertFalse(site.supportsClaim(fragment), fragment);
+            assertFalse(site.overlap(site.text(), fragment), fragment);
+        }
+    }
+
     @Test void detachedMarkersFailBeforeSavingButRemainAddressableForRepair() throws IOException {
         for (String suffix : List.of(". [1]", ".\n[1]", ".\r\n[1][1].", "; [1]", ". [1]. Another result follows.")) {
             String body = "Paths are finite [1]. Trees are connected" + suffix + REFERENCES;

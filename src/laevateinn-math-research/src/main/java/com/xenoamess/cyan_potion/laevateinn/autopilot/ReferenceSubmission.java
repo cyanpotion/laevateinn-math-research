@@ -75,7 +75,7 @@ final class ReferenceSubmission {
                 metrics = ReferenceStageTable.workMetrics(checks.has("DOI"));
             } else {
                 require(subject(row, "ref", path).startsWith("R"), path + ".ref", "须填写书目编号，例如 R1。");
-                require(field(row, "claim", path).length() >= 5, path + ".claim", "须摘录同句的连续主张，至少 5 个字符。");
+                field(row, "claim", path);
                 metrics = ReferenceStageTable.citationMetrics(member(Use.class, row, "use", path));
             }
             for (var metric : metrics) decision(checks.path(metric.name()), path + ".checks." + metric.name());

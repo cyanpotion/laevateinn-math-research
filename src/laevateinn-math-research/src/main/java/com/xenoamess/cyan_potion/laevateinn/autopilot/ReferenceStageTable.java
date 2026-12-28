@@ -15,7 +15,6 @@ import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Verdict;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 
 import java.io.IOException;
-import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -29,25 +28,6 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInven
 record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, String> locations,
                            Map<String, String> claims) {
     @Override public String toString() { return "ReferenceStageTable[private]"; }
-
-    // Preserve every real occurrence of a repeated excerpt, including overlapping matches.
-    // The gap between two matches is not part of either reader's quotation.
-    private static BitSet positions(String sentence, String excerpt) {
-        var covered = new BitSet();
-        for (int i = sentence.indexOf(excerpt); i >= 0; i = sentence.indexOf(excerpt, i + 1)) {
-            covered.set(i, i + excerpt.length());
-        }
-        return covered;
-    }
-
-    private static boolean overlap(String sentence, String first, String second) {
-        var shared = positions(sentence, first);
-        shared.and(positions(sentence, second));
-        // Mask whole markers even if a reader's excerpt begins or ends inside a number.
-        var markers = ReferenceStageInventory.MARKER.matcher(sentence);
-        while (markers.find()) shared.clear(markers.start(), markers.end());
-        return shared.stream().anyMatch(i -> Character.isLetterOrDigit(sentence.codePointAt(i)));
-    }
 
     static boolean validField(String value) {
         return value != null && !value.isBlank() && value.codePoints().noneMatch(Character::isISOControl);
@@ -185,7 +165,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         require(uses.equals(blind.uses), "两份清单对引用性质的判断不一致，须对读原文后重核。");
         for (var site : index.uses()) {
             String id = site.id();
-            require(overlap(site.text(), claims.get(id), blind.claims.get(id)),
+            require(site.overlap(claims.get(id), blind.claims.get(id)),
                     id + " 两表摘录的主张不重叠，请对照原句重核。若有多个主张，请拆分引用标记。");
         }
         for (var id : locations.keySet()) {
