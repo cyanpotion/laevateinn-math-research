@@ -77,6 +77,12 @@ class PaperWorkspaceTest {
     @Test void slicesUseUnicodeCodePointsAndReturnTheExactResumePosition() throws Exception {
         try (var workspace = filesOnly()) {
             assertEquals(INPUT, read("request.txt"));
+            assertEquals(INPUT, call("read_file", path("request.txt").putNull("offset").putNull("length")));
+            for (var definition : grant.definitions()) {
+                var schema = definition.inputSchema();
+                assertEquals(schema.path("properties").size(), schema.path("required").size(), definition.name());
+                assertFalse(schema.path("additionalProperties").asBoolean(true));
+            }
             assertEquals("𝔸🙂\n[next offset=3]", call("read_file", path("request.txt").put("offset", 1).put("length", 2)));
             assertEquals("乙", call("read_file", path("request.txt").put("offset", 3).put("length", Integer.MAX_VALUE)));
             assertEquals("", call("read_file", path("request.txt").put("offset", 4)));
@@ -116,6 +122,12 @@ class PaperWorkspaceTest {
             assertTrue(write("request.txt", "\ud800").contains("无法访问"));
             assertTrue(write("request.txt", "🙂".repeat(2 * 1024 * 1024 + 1)).contains("无法访问"));
             assertEquals(INPUT, read("request.txt"));
+            assertEquals(INPUT, call("read_file", path("request.txt").putNull("offset").putNull("length")));
+            for (var definition : grant.definitions()) {
+                var schema = definition.inputSchema();
+                assertEquals(schema.path("properties").size(), schema.path("required").size(), definition.name());
+                assertFalse(schema.path("additionalProperties").asBoolean(true));
+            }
             Files.write(Files.createDirectory(root.resolve("lean")).resolve("Solution.lean"),
                     new byte[]{(byte) 0xc3, 0x28});
             assertTrue(read("lean/Solution.lean").contains("无法访问"));
@@ -133,6 +145,12 @@ class PaperWorkspaceTest {
                 denied(name);
             }
             assertEquals(INPUT, read("request.txt"));
+            assertEquals(INPUT, call("read_file", path("request.txt").putNull("offset").putNull("length")));
+            for (var definition : grant.definitions()) {
+                var schema = definition.inputSchema();
+                assertEquals(schema.path("properties").size(), schema.path("required").size(), definition.name());
+                assertFalse(schema.path("additionalProperties").asBoolean(true));
+            }
             assertEquals("untouched", Files.readString(outside));
         }
     }

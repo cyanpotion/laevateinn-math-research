@@ -96,12 +96,12 @@ public final class PaperWorkspace implements AutoCloseable {
         var properties = schema.putObject("properties");
         var required = schema.putArray("required");
         for (var key : fields) {
-            if (key.equals("offset") || key.equals("length"))
-                properties.putObject(key).put("type", "integer").put("minimum", key.equals("offset") ? 0 : 1);
-            else {
-                properties.putObject(key).put("type", "string");
-                required.add(key);
-            }
+            required.add(key);
+            if (key.equals("offset") || key.equals("length")) {
+                // Strict Responses schemas express optional values as required but nullable.
+                var value = properties.putObject(key).put("minimum", key.equals("offset") ? 0 : 1);
+                value.putArray("type").add("integer").add("null");
+            } else properties.putObject(key).put("type", "string");
         }
         return new ResearchTools.Definition(name, description, schema);
     }
@@ -127,7 +127,7 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     private static int integer(JsonNode args, String name, int fallback) throws IOException {
-        if (!args.has(name)) return fallback;
+        if (!args.hasNonNull(name)) return fallback;
         var value = args.get(name);
         if (!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue() < 0) throw new IOException();
         return value.intValue();
