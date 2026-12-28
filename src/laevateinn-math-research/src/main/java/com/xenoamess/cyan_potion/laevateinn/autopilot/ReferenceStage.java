@@ -1,9 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageArchive.Previous;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.UnavailableBuild;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
@@ -21,6 +24,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageArchive.digest;
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.require;
@@ -28,6 +32,9 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageTable
 
 /** Step 6. Seal the first inventory before requesting a fresh read-only audit of the same edition. */
 public final class ReferenceStage implements Stage {
+    private static final Pattern PRIVATE_FIELD = Pattern.compile(
+            "(?im)(?:^|[\\s(\"'=：，])(?:/[^/\\s]+/|\\\\\\\\[^\\\\\\s]+\\\\)"
+                    + "|(?<![\\w-])(?:account|(?:account|session|request|user)[ _-]?id|账号|帐号|请求号|会话号)[\"']?\\h*+[:=：]");
     private static final String AUDIT = """
             逐篇打开一手来源，全文核对漏引及每个主张。发现一标多主张时列为待核，修订时拆成多个标记。
             用冻结稿索引逐条回到正文和书目，自行复点并查漏引。索引的 P 是本稿页序，不能填作所引原文页码。
@@ -172,11 +179,7 @@ public final class ReferenceStage implements Stage {
         }
         var previous = ReferenceStageArchive.previous(c);
         if (!valid(coordinator, false)) return Evidence.missing(c, "本轮协调核验缺少有效的检索和提交记录。");
-        if (independent != null && (!valid(independent, true) || previous.initial() == null
-                || independent.requestId().equals(coordinator.requestId())
-                || independent.submitted().isAfter(coordinator.started())
-                || independent.started().isBefore(previous.initial().submitted())
-                || independent.requestId().equals(previous.initial().requestId()))) {
+        if (independent != null && !ordered(previous, independent, coordinator)) {
             return Evidence.missing(c, "请先封存初核表，再开独立只读盲核，交表后由协调者对照。");
         }
         if (previous.initial() != null && independent == null) return Evidence.missing(c, "尚缺同版独立只读盲核。");
@@ -240,6 +243,13 @@ public final class ReferenceStage implements Stage {
         return true;
     }
 
+    private static boolean ordered(Previous previous, Answer blind, Answer main) throws IOException {
+        return previous.initial() != null && valid(blind, true)
+                && !blind.requestId().equals(main.requestId()) && !blind.submitted().isAfter(main.started())
+                && !blind.started().isBefore(previous.initial().submitted())
+                && !blind.requestId().equals(previous.initial().requestId());
+    }
+
     private static Evidence seal(Context c, Answer main, Set<String> issues, ObjectNode packet,
                                  ReferenceStageInventory index) throws IOException, InterruptedException {
         // A complete initial table is an intermediate artifact, never a step-six decision.
@@ -263,8 +273,19 @@ public final class ReferenceStage implements Stage {
         return new Evidence(c.revision(), receipts, List.of("本版初核表已封存，等待另一会话只读全量盲核及逐项对照。"));
     }
 
-    private static Evidence compare(Context c, Answer main, Answer blind, Previous previous, ObjectNode packet,
-                                    ReferenceStageInventory index) throws IOException, InterruptedException {
+    private record Compared(ReferenceStageTable initial, ReferenceStageTable blind,
+                            ReferenceAudit.Comparison comparison, ReferenceAudit.Inventory inventory) {
+        ReferenceAudit.Result verify(List<Receipt> local) {
+            return ReferenceAudit.verify(inventory, initial.table(), blind.table(), comparison, local);
+        }
+
+        @Override public String toString() { return "Compared[private]"; }
+    }
+
+    // Both the original decision and its later read-only check must match the registered
+    // originals again. A valid table digest alone cannot establish that a source is still current.
+    private static Compared readComparison(Context c, Answer main, Answer blind, Previous previous, JsonNode packet,
+                                           ReferenceStageInventory index) throws IOException {
         require(blind.meaning() == Meaning.COMPLETE, "独立盲核未明确完成，请重新全量核对本版。");
         require(main.meaning() == Meaning.COMPLETE, "本版对照未明确完成，请逐项裁决并复查所有问题。");
         require(index.manifest().equals(previous.manifest()), "稿件或构建已变化，请重新初核。");
@@ -277,9 +298,15 @@ public final class ReferenceStage implements Stage {
         var review = ReferenceStageTable.read(c, index, freeze, blind, digest(packet.path("blind")));
         var comparison = initial.compare(c, index, review, main, digest(packet.path("coordinator")));
         var inventory = index.inventory(freeze, initial.uses(), previous.issues());
+        return new Compared(initial, review, comparison, inventory);
+    }
+
+    private static Evidence compare(Context c, Answer main, Answer blind, Previous previous, ObjectNode packet,
+                                    ReferenceStageInventory index) throws IOException, InterruptedException {
+        var tables = readComparison(c, main, blind, previous, packet, index);
         packet.put("initial", previous.digest()).put("initialAttempt", previous.attempt());
         var pages = packet.putObject("sourcePages");
-        review.locations().forEach(pages::put);
+        tables.blind().locations().forEach(pages::put);
         var local = new ArrayList<Receipt>();
         var gaps = new ArrayList<String>();
         boolean proofs = ReviewStage.proofs(c, gaps);
@@ -292,9 +319,137 @@ public final class ReferenceStage implements Stage {
         c.notebook().store().verifyArchivedPdf(c.id(), c.edition());
         check(c);
         local.add(new Receipt(Check.FINAL_FILES, c.revision(), "reference-files", "sha256:" + index.pdfHash()));
-        var result = ReferenceAudit.verify(inventory, initial.table(), review.table(), comparison, local);
+        var result = tables.verify(local);
         gaps.addAll(result.gaps());
         return new Evidence(c.revision(), result.receipts(), gaps, !proofs);
+    }
+
+    /** Rebuild the anonymous payload while the comparison is still pending, without running or saving any stage. */
+    static String materialForCheck(Context c, List<Receipt> receipts) throws IOException {
+        var run = c.run();
+        require(run.status() == ResearchRun.Status.PENDING && run.step() == 6 && run.pending() != null
+                && c.revision().equals(run.pending().revision()) && run.pending().instructionCount() == run.instructions().size()
+                && c.edition() > 0 && receipts != null, "本轮没有可复核的同版引用对照。");
+        c.ensureCurrent();
+        require(!reviewDue(c) && (run.skipped().contains(4) || ProofStage.current(c)),
+                "本版证明或审稿依据已变化，请重新核对。");
+        var index = ReferenceStageInventory.read(c);
+        var previous = ReferenceStageArchive.previous(c, index);
+        var packet = ReferenceStageArchive.pending(c, receipts);
+        require(previous.initial() != null && previous.attempt().equals(packet.path("initialAttempt").textValue())
+                && previous.digest().equals(packet.path("initial").textValue())
+                && index.manifest().equals(packet.path("manifest").textValue())
+                && index.pdfHash().equals(packet.path("pdf").textValue()) && !packet.has("gap")
+                && !ReferenceOmissions.reported((ObjectNode) packet), "本轮没有匹配的同版初核和完整对照。");
+        var blind = ReferenceStageArchive.restore(packet.path("blind"));
+        var main = ReferenceStageArchive.restore(packet.path("coordinator"));
+        require(valid(previous.initial(), false) && valid(main, false) && ordered(previous, blind, main),
+                "初核、盲核和对照的会话或顺序无法核实。");
+        var calls = run.pending().calls();
+        require(calls == null || calls.independent().toString().equals(blind.requestId())
+                && calls.coordinator().toString().equals(main.requestId()), "对照与本轮预留的请求不符。");
+        var tables = readComparison(c, main, blind, previous, packet, index);
+        for (var entry : tables.blind().locations().entrySet()) {
+            require(entry.getValue().equals(packet.path("sourcePages").path(entry.getKey()).textValue()),
+                    "盲核原件版本或页码已变化。");
+        }
+        var local = new ArrayList<Receipt>();
+        for (var receipt : receipts) if (receipt.check() == Check.COMMIT) local.add(receipt);
+        local.add(new Receipt(Check.RECHECKED, c.revision(), "reference-impact", "sha256:" + index.manifest()));
+        local.add(new Receipt(Check.FINAL_FILES, c.revision(), "reference-files", "sha256:" + index.pdfHash()));
+        var result = tables.verify(local);
+        require(result.passed() && result.receipts().size() == receipts.size() && receipts.containsAll(result.receipts()),
+                "引用核验未完整通过，或本轮回执与原件不符。");
+        var draft = c.notebook().draft(c.id(), c.edition()).orElseThrow(UnavailableBuild::new);
+        anonymous(draft.title());
+        anonymous(draft.body());
+        var material = JsonNodeFactory.instance.objectNode().put("title", draft.title()).put("body", draft.body());
+        material.set("initial", auditFields(previous.initial().data()));
+        material.set("blind", auditFields(blind.data()));
+        material.set("comparison", comparisonFields(main.data()));
+        var coverage = material.putObject("coverage").put("references", index.works().size())
+                .put("citations", index.uses().size()).put("initialMatched", tables.initial().locations().size())
+                .put("blindMatched", tables.blind().locations().size());
+        previous.issues().stream().sorted().forEach(coverage.putArray("priorIssues")::add);
+        var metrics = material.putObject("metrics");
+        for (var key : ReferenceAudit.Metric.values()) {
+            var rate = result.rates().get(key);
+            metrics.putObject(key.name()).put("passed", rate.passed()).put("counted", rate.counted())
+                    .put("complete", rate.complete()).put("basis", rate.basis());
+        }
+        var faults = material.putObject("openFaults");
+        for (var key : ReferenceAudit.Fault.values()) faults.put(key.name(), result.openFaults().get(key).size());
+        String text = material.toString();
+        require(!text.contains(previous.attempt()) && !text.contains(run.pending().id())
+                && (calls == null || !text.contains(calls.coordinator().toString())
+                && !text.contains(calls.independent().toString())), "复核材料含本机请求标识。");
+        OutboundMaterial.check(text, true);
+        c.notebook().store().verifyArchivedPdf(c.id(), c.edition());
+        ReferenceStageArchive.currentAuditRules(c);
+        c.ensureCurrent();
+        return text;
+    }
+
+    private static void anonymous(String value) throws IOException {
+        String normalized = StageReply.checkedText(value);
+        require(!PRIVATE_FIELD.matcher(normalized).find(), "复核材料可能含私人路径、账户或会话标识。");
+        OutboundMaterial.check(value, true);
+    }
+
+    // Copy only protocol fields at every depth. A caller can attach unrelated objects to valid
+    // rows and findings. Never forward these, local evidence metadata or source-file locators.
+    private static void fields(JsonNode from, ObjectNode to, String... names) throws IOException {
+        for (String name : names) {
+            String value = field(from, name);
+            anonymous(value);
+            if (name.equals("origin") || name.equals("corrections")) {
+                require(ResponsesClient.publicPage(value).isPresent(), "来源地址不适合匿名复核。");
+            }
+            to.put(name, value);
+        }
+    }
+
+    private static ObjectNode commonFields(JsonNode data) throws IOException {
+        ReferenceSubmission.validate(data, false);
+        var result = JsonNodeFactory.instance.objectNode().put("mode", field(data, "mode"));
+        result.set("pending", data.path("pending").deepCopy());
+        if (data.has("omissions")) result.set("omissions", data.path("omissions").deepCopy());
+        return result;
+    }
+
+    private static ObjectNode auditFields(JsonNode data) throws IOException {
+        var result = commonFields(data);
+        var rows = result.putArray("rows");
+        for (var row : data.path("rows")) {
+            var item = rows.addObject();
+            fields(row, item, "id", "quote", "locator");
+            if (item.path("id").asText().startsWith("R")) fields(row, item, "origin", "corrections");
+            else fields(row, item, "ref", "claim", "use");
+            var checks = item.putObject("checks");
+            for (var key : ReferenceAudit.Metric.values()) {
+                if (row.path("checks").has(key.name())) {
+                    fields(row.path("checks").path(key.name()), checks.putObject(key.name()), "result", "basis");
+                }
+            }
+        }
+        var faults = result.putObject("faults");
+        for (var key : ReferenceAudit.Fault.values()) {
+            faults.set(key.name(), data.path("faults").path(key.name()).deepCopy());
+        }
+        return result;
+    }
+
+    private static ObjectNode comparisonFields(JsonNode data) throws IOException {
+        var result = commonFields(data);
+        result.set("compared", data.path("compared").deepCopy());
+        for (String name : List.of("rulings", "rechecks")) {
+            var entries = result.putArray(name);
+            for (var row : data.path(name)) {
+                fields(row, entries.addObject(), "id", name.equals("rulings") ? "metric" : "now",
+                        "quote", "locator", "result", "basis");
+            }
+        }
+        return result;
     }
 
     private static Evidence revise(Context c, Answer main, ObjectNode packet)

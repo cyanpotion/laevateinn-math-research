@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -117,17 +118,43 @@ final class ReferenceStageArchive {
     }
 
     static JsonNode committed(Notebook notebook, String id, ResearchRun.Event event) throws IOException {
-        var receipts = event.report().receipts().stream()
+        return load(notebook, id, event.attempt(), event.report().receipts(), false);
+    }
+
+    static JsonNode pending(Context c, List<Receipt> receipts) throws IOException {
+        return load(c.notebook(), c.id(), c.run().pending(), receipts, true);
+    }
+
+    private static JsonNode load(Notebook notebook, String id, ResearchRun.Attempt reservation,
+                                 List<Receipt> supplied, boolean verifyGit) throws IOException {
+        var receipts = supplied.stream()
                 .filter(r -> r.check() == Check.COMMIT && LOCAL.equals(r.source())).toList();
-        require(event.attempt() != null && receipts.size() == 1, "缺少唯一的本轮本地提交回执。");
-        String attempt = event.attempt().id();
-        var bytes = notebook.store().readEvidence(id, path(attempt)).orElseThrow(() ->
-                new IOException("缺少上一轮本机核验记录，请先恢复。"));
+        require(reservation != null && receipts.size() == 1, "缺少唯一的本轮本地提交回执。");
+        String attempt = reservation.id();
+        var file = path(attempt);
+        var stored = verifyGit ? notebook.store().readCommittedEvidence(id, file)
+                : notebook.store().readEvidence(id, file);
+        var bytes = stored.orElseThrow(() -> new IOException("缺少本机核验记录，请先恢复。"));
         require(receipts.getFirst().location().equals("sha256:" + sha(bytes)), "本机核验记录发生变化，请核对备份。");
         var record = JSON.readTree(bytes);
         require(record != null && attempt.equals(record.path("attempt").textValue())
-                && event.attempt().rulesVersion().equals(record.path("rules").textValue()), "本轮记录与申请不符。");
+                && reservation.rulesVersion().equals(record.path("rules").textValue()), "本轮记录与申请不符。");
+        if (verifyGit) require(reservation.revision().equals(receipts.getFirst().revision())
+                && reservation.revision().equals(record.path("revision").textValue()), "核验记录不属于本版稿件。");
         return record;
+    }
+
+    static Answer restore(JsonNode entry) throws IOException {
+        require(entry.path("session").isTextual() && !entry.path("session").textValue().isBlank()
+                && entry.path("searched").isBoolean() && entry.path("blindReadOnly").isBoolean(),
+                "核验会话记录不完整。");
+        try {
+            return new Answer(entry.path("data"), entry.path("session").textValue(), entry.path("searched").asBoolean(),
+                    Instant.parse(entry.path("started").asText()), Instant.parse(entry.path("submitted").asText()),
+                    entry.path("blindReadOnly").asBoolean(), Meaning.valueOf(entry.path("meaning").asText()));
+        } catch (IllegalArgumentException | java.time.format.DateTimeParseException malformed) {
+            throw new IOException("核验记录的提交时间或结论无法核实。");
+        }
     }
 
     // After step six, pending.rulesVersion() belongs to the current stage, not the citation audit.
@@ -145,6 +172,10 @@ final class ReferenceStageArchive {
     }
 
     static Previous previous(Context c) throws IOException {
+        return previous(c, null);
+    }
+
+    static Previous previous(Context c, ReferenceStageInventory checked) throws IOException {
         String policy = currentAuditRules(c);
         boolean fresh = true;
         boolean reopened = false;
@@ -173,7 +204,8 @@ final class ReferenceStageArchive {
                 continue;
             }
             String attempt = event.attempt().id();
-            JsonNode packet = committed(c.notebook(), c.id(), event);
+            JsonNode packet = checked == null ? committed(c.notebook(), c.id(), event)
+                    : load(c.notebook(), c.id(), event.attempt(), receipts, true);
             var issues = ReferenceStageIssues.stored(packet.path("issues"));
             if (!fresh || event.action() != ResearchRun.Action.RETRY
                     || !c.revision().equals(event.attempt().revision()) || !c.revision().equals(event.report().revision())
@@ -184,12 +216,18 @@ final class ReferenceStageArchive {
             if (!packet.path("sealed").asBoolean()) {
                 return Previous.retry(issues, ReferenceStageIssues.followUp(packet, event.report()));
             }
+            if (checked != null) require(checked.pdfHash().equals(packet.path("pdf").textValue()),
+                    "初核封存的稿件 PDF 已变化。");
             var main = packet.path("coordinator");
-            var answer = new Answer(main.path("data"), main.path("session").asText(), main.path("searched").asBoolean(),
-                    Instant.parse(main.path("started").asText()), Instant.parse(main.path("submitted").asText()),
-                    main.path("blindReadOnly").asBoolean(), Meaning.valueOf(main.path("meaning").asText()));
+            var answer = restore(main);
             String digest = digest(main);
             var receipt = new Receipt(Check.INITIAL, c.revision(), answer.requestId(), "sha256:" + digest);
+            if (checked != null) {
+                var calls = event.attempt().calls();
+                require(receipts.stream().filter(r -> r.check() == Check.INITIAL).count() == 1
+                        && (calls == null || calls.coordinator().toString().equals(answer.requestId())),
+                        "初核记录与预留请求或回执不一致。");
+            }
             if (!receipts.contains(receipt) || answer.meaning() != Meaning.COMPLETE
                     && answer.meaning() != Meaning.INCOMPLETE) return Previous.empty(issues);
             var prior = packet.has("issuesBeforeSeal")

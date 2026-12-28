@@ -463,6 +463,99 @@ class ReferenceStageTest {
         assertThrows(IOException.class, () -> stage.format(c, true));
     }
 
+    private record CheckedRound(Context context, Evidence checked, Path source, Path seal, Path packet,
+                                Path branch, String beforeCompare) {
+        String material() throws IOException {
+            return ReferenceStage.materialForCheck(context, checked.receipts());
+        }
+    }
+
+    private CheckedRound checkedRound(String rationale) throws Exception {
+        var first = start();
+        Path source = register(first);
+        var initial = table().put("account", "PrivateAccountOnly");
+        ((ObjectNode) initial.at("/rows/1/checks/MATHEMATICS")).put("basis", rationale)
+                .put("session", "PrivateNestedSession");
+        var sealed = stage.apply(first, answer(initial, "initial-session", 10, false), null);
+        assertTrue(sealed.receipts().stream().anyMatch(r -> r.check() == Check.INITIAL));
+        assertThrows(IOException.class, () -> ReferenceStage.materialForCheck(first, sealed.receipts()));
+        var ready = finish(first, sealed);
+        var calls = ResearchRun.CallIds.random();
+        var run = ready.dispatch(first.revision(), first.run().pending().rulesVersion(), calls);
+        first.notebook().saveRun(first.id(), run);
+        var c = new Context(first.notebook(), HOME, first.profile(), run, 1, 70, first.revision());
+        Path dir = c.notebook().store().open(c.id()).directory();
+        Path branch = dir.resolve(".git/refs/heads/master");
+        String before = Files.readString(branch);
+        var blind = table();
+        ((ObjectNode) blind.at("/rows/1")).put("origin", "PrivateUnusedColumn");
+        finding(blind, 1, "MATHEMATICS", "FAIL");
+        ((ObjectNode) blind.path("faults")).withArray("SUBSTANTIVE_ERROR").add("C1");
+        var review = compare().put("instruction", "PrivateCoordinatorNote");
+        review.withArray("rulings").addObject().put("id", "C1").put("metric", "MATHEMATICS")
+                .put("quote", QUOTE).put("locator", "p.1").put("result", "PASS")
+                .put("basis", "原文的定义涵盖本稿所述情形。").put("account", "PrivateRulingAccount");
+        recheck(review, "I1-C1-SUBSTANTIVE_ERROR", "C1");
+        var checked = stage.apply(c, answer(review, calls.coordinator().toString(), 14, false),
+                answer(blind, calls.independent().toString(), 12, true));
+        assertTrue(checked.gaps().isEmpty(), checked.gaps().toString());
+        return new CheckedRound(c, checked, source,
+                dir.resolve(ReferenceStageArchive.path(first.run().pending().id())),
+                dir.resolve(ReferenceStageArchive.path(run.pending().id())), branch, before);
+    }
+
+    @Test void pendingComparisonReopensBothCommitsAndSharesOnlyProtocolFields() throws Exception {
+        var fixture = checkedRound("本版定义与所引原文一致");
+        var c = fixture.context();
+        String head = Files.readString(fixture.branch());
+        String material = fixture.material();
+        assertEquals(material, fixture.material());
+        assertEquals(head, Files.readString(fixture.branch()));
+        assertEquals(c.run(), c.notebook().run(c.id()).orElseThrow());
+        var data = JSON.readTree(material);
+        assertEquals(BODY, data.path("body").asText());
+        assertEquals("本版定义与所引原文一致", data.at("/initial/rows/1/checks/MATHEMATICS/basis").asText());
+        assertEquals(QUOTE, data.at("/blind/rows/1/claim").asText());
+        assertEquals("compare", data.at("/comparison/mode").asText());
+        assertEquals("MATHEMATICS", data.at("/comparison/rulings/0/metric").asText());
+        assertEquals("I1-C1-SUBSTANTIVE_ERROR", data.at("/comparison/rechecks/0/id").asText());
+        assertEquals(2, data.at("/coverage/blindMatched").asInt());
+        assertEquals(2, data.at("/metrics/CORRESPONDENCE/passed").asInt());
+        assertEquals(0, data.at("/openFaults/SUBSTANTIVE_ERROR").asInt(-1));
+        for (String local : List.of("Private", "initial-session", "local-example", "sha256:", c.id(),
+                c.run().pending().calls().coordinator().toString(), c.run().pending().calls().independent().toString(),
+                c.run().pending().rulesVersion(), "correctionSearch", "sourcePages")) {
+            assertFalse(material.contains(local));
+        }
+        var incomplete = fixture.checked().receipts().stream().filter(r -> r.check() != Check.METRICS).toList();
+        assertThrows(IOException.class, () -> ReferenceStage.materialForCheck(c, incomplete));
+        var bad = fixture.checked().receipts().stream().map(r -> r.check() != Check.FINAL_FILES ? r
+                : new StepReport.Receipt(r.check(), r.revision(), r.source(), "sha256:" + "0".repeat(64))).toList();
+        assertThrows(IOException.class, () -> ReferenceStage.materialForCheck(c, bad));
+        c.notebook().saveRun(c.id(), finish(c, fixture.checked()));
+        assertThrows(IOException.class, fixture::material);
+    }
+
+    @Test void referenceCheckRejectsUncommittedOrMissingTablesAndAReplacedRegisteredSource() throws Exception {
+        var fixture = checkedRound("本版定义与所引原文一致");
+        assertFalse(fixture.material().isBlank());
+        for (Path table : List.of(fixture.packet(), fixture.seal(), fixture.branch())) {
+            String saved = Files.readString(table);
+            Files.writeString(table, table.equals(fixture.branch()) ? fixture.beforeCompare() : "{}");
+            assertThrows(IOException.class, fixture::material);
+            Files.writeString(table, saved);
+        }
+        assertFalse(fixture.material().isBlank());
+        Files.write(fixture.source(), PaperPdf.draft("Replacement", QUOTE));
+        assertThrows(IOException.class, fixture::material);
+    }
+
+    @Test void referenceCheckChecksPlainTextBeforeEncodingItInJson() throws Exception {
+        var fixture = checkedRound("/home/player/private-source.pdf");
+        var problem = assertThrows(IOException.class, fixture::material);
+        assertFalse(problem.getMessage().contains("private-source"));
+    }
+
     @Test void commitsInitialThenRequiresFreshBlindReviewAndLocalPdfMatch() throws Exception {
         var c = start();
         assertFalse(stage.needsIndependent(c));
