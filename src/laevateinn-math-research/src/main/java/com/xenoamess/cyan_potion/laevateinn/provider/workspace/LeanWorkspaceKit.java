@@ -32,26 +32,39 @@ final class LeanWorkspaceKit implements AutoCloseable {
     private final ArrayDeque<Path> created = new ArrayDeque<>();
     private final Path tools;
     private final Object key;
+    private final boolean verifier;
     private final byte[] buffer = new byte[64 * 1024];
     private long remaining = 1536L * 1024 * 1024;
     private int entries = 12000;
 
-    private LeanWorkspaceKit(Path workspace) throws IOException {
+    private LeanWorkspaceKit(Path workspace, boolean verifier) throws IOException {
+        this.verifier = verifier;
         tools = create(workspace.resolve("tools"));
         key = RecoveryFiles.fileKey(tools);
     }
 
     /** Call once before handing a fresh workspace to the shell. */
     static void install(Path workspace, String lock) throws IOException, InterruptedException {
+        install(workspace, lock, null);
+    }
+
+    /** The verifier uses the very installation selected for its evidence, in a separate AppContainer. */
+    static void installVerifier(Path workspace, Path toolchain) throws IOException, InterruptedException {
+        require(WINDOWS && toolchain != null);
+        install(workspace, RELEASE, toolchain);
+    }
+
+    private static void install(Path workspace, String lock, Path toolchain) throws IOException, InterruptedException {
         try {
             interrupted();
             require(RELEASE.equals(LeanToolchains.choose(lock).version()));
-            Path source = source();
+            Path source = toolchain == null ? source() : toolchain;
+            validate(source);
             require(!source.startsWith(workspace) && !workspace.startsWith(source));
             var work = RecoveryFiles.inspect(workspace);
             require(work.attributes().isDirectory());
             Object original = RecoveryFiles.fileKey(source);
-            try (var kit = new LeanWorkspaceKit(workspace)) {
+            try (var kit = new LeanWorkspaceKit(workspace, toolchain != null)) {
                 kit.copy(source);
                 require(original.equals(RecoveryFiles.fileKey(source)) && work.key().equals(RecoveryFiles.fileKey(workspace)));
                 interrupted();
@@ -67,7 +80,10 @@ final class LeanWorkspaceKit implements AutoCloseable {
     // As for native proof replay, an explicit root takes precedence. Never run Elan or search PATH.
     private static Path source() throws IOException {
         String configured = System.getProperty(ROOT);
-        Path root = configured == null ? installed() : Path.of(configured);
+        return configured == null ? installed() : Path.of(configured);
+    }
+
+    private static void validate(Path root) throws IOException {
         require(root.getParent() != null && root.toString().indexOf(File.pathSeparatorChar) < 0
                 && RecoveryFiles.attributes(root).isDirectory());
         for (Path dir = root; dir != null; dir = dir.getParent())
@@ -78,7 +94,6 @@ final class LeanWorkspaceKit implements AutoCloseable {
         Path executable = root.resolve("bin").resolve(EXE);
         require(RecoveryFiles.attributes(executable).isRegularFile() && Files.isExecutable(executable)
                 && Files.notExists(root.resolve(WINDOWS ? "bin/elan.exe" : "bin/elan"), NOFOLLOW_LINKS));
-        return root;
     }
 
     private static Path installed() throws IOException {
@@ -102,6 +117,10 @@ final class LeanWorkspaceKit implements AutoCloseable {
             Path original = (WINDOWS ? root.resolve("bin") : source).resolve(library);
             if (!WINDOWS && name.startsWith("libleanshared_") && Files.notExists(original, NOFOLLOW_LINKS)) continue;
             file(original, (WINDOWS ? bin : modules).resolve(library), PROGRAM);
+        }
+        if (verifier) {
+            for (String name : List.of("libLake_shared.dll", "leanexport.exe", "leanchecker.exe", "lake.exe"))
+                file(root.resolve("bin").resolve(name), bin.resolve(name), PROGRAM);
         }
         for (String group : List.of("Init", "Std")) {
             if (group.equals("Std") && Files.notExists(source.resolve("Std.olean"), NOFOLLOW_LINKS)) continue;
@@ -136,6 +155,7 @@ final class LeanWorkspaceKit implements AutoCloseable {
     private void module(Path source, Path destination, String name) throws IOException, InterruptedException {
         for (String suffix : List.of(".olean", ".olean.server", ".olean.private"))
             file(source.resolve(name + suffix), destination.resolve(name + suffix), MODULE);
+        if (verifier) file(source.resolve(name + ".ir"), destination.resolve(name + ".ir"), MODULE);
     }
 
     private void file(Path source, Path destination, byte[] header) throws IOException, InterruptedException {

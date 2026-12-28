@@ -2,7 +2,6 @@ package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -12,14 +11,19 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import static java.lang.foreign.MemorySegment.NULL;
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -32,13 +36,25 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** One disposable, zero-capability Windows AppContainer per research workspace. */
 final class WindowsResearchProcess implements AutoCloseable {
     private static final String ERROR = "无法建立或安全回收 Windows 研究隔离环境。";
+    private static final int MAX_EXPORT = 128 * 1024 * 1024;
+    private static final Pattern SYMBOL = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*");
+    private static final Set<List<String>> VERIFIER = Set.of(
+            List.of("lean.exe", "--version"), List.of("lake.exe", "--version"),
+            List.of("lean.exe", "Audit.lean"),
+            List.of("lean.exe", "-o", "Challenge.olean", "Challenge.lean"),
+            List.of("lean.exe", "-o", "Solution.olean", "Solution.lean"),
+            List.of("leanchecker.exe", "--silent", "--from-export", "Solution.ndjson"),
+            List.of("lake.exe", "comparator", "--json", "--challenge-from-export", "Challenge.ndjson",
+                    "--solution-from-export", "Solution.ndjson", "--inadvisably-no-sandbox"));
+    private enum Use { SHELL, VERIFIER }
+    private Use use;
     private final Path workspace;
     private final String app;
     private Object key;
     private volatile boolean closed;
     private boolean registered;
 
-    record Result(int exitCode, String output, boolean timedOut, boolean truncated) {
+    record Result(int exitCode, String output, boolean timedOut, boolean truncated, String stderr) {
         @Override public String toString() { return "Research process result"; }
     }
 
@@ -114,14 +130,75 @@ final class WindowsResearchProcess implements AutoCloseable {
 
     synchronized Result run(String command, int timeoutMillis, int maxOutputBytes)
             throws IOException, InterruptedException {
-        if (closed || command == null || command.isBlank() || command.indexOf('\0') >= 0 || command.length() > 8000
-                || timeoutMillis <= 0 || maxOutputBytes < 0 || !key.equals(RecoveryFiles.fileKey(workspace)))
+        if (command == null || command.isBlank() || command.indexOf('\0') >= 0 || command.length() > 8000)
             throw new IOException(ERROR);
+        return execute(Use.SHELL, Native.SYSTEM.resolve("cmd.exe"), "/d /s /c \"" + command + "\"",
+                false, timeoutMillis, maxOutputBytes);
+    }
+
+    // Trusted replay only. No verifier may use a workspace that has ever hosted a shell.
+    synchronized Result runVerifier(List<String> argv, int timeoutMillis, int maxOutputBytes)
+            throws IOException, InterruptedException {
+        return replay(argv, false, timeoutMillis, maxOutputBytes);
+    }
+
+    synchronized Result runExporter(List<String> argv, int timeoutMillis, int maxOutputBytes)
+            throws IOException, InterruptedException {
+        return replay(argv, true, timeoutMillis, maxOutputBytes);
+    }
+
+    private Result replay(List<String> argv, boolean export, int timeoutMillis, int maxOutputBytes)
+            throws IOException, InterruptedException {
+        if (closed || use == Use.SHELL || export && maxOutputBytes > MAX_EXPORT) throw new IOException(ERROR);
+        var command = verification(workspace, argv, export);
+        if (!RecoveryFiles.inspect(command.executable()).attributes().isRegularFile()) throw new IOException(ERROR);
+        return execute(Use.VERIFIER, command.executable(), command.arguments(), export, timeoutMillis, maxOutputBytes);
+    }
+
+    record Verification(Path executable, String arguments) {
+        @Override public String toString() { return "Windows verification command"; }
+    }
+
+    static Verification verification(Path workspace, List<String> argv, boolean export) throws IOException {
+        if (argv == null || argv.isEmpty()) throw new IOException(ERROR);
+        try {
+            argv = List.copyOf(argv);
+        } catch (NullPointerException invalid) {
+            throw new IOException(ERROR);
+        }
+        if (export) {
+            if (argv.size() < 4 || !argv.getFirst().equals("leanexport.exe")
+                    || !Set.of("Challenge", "Solution").contains(argv.get(1)) || !argv.get(2).equals("--"))
+                throw new IOException(ERROR);
+            for (String symbol : argv.subList(3, argv.size()))
+                if (symbol.length() > 240 || !SYMBOL.matcher(symbol).matches()) throw new IOException(ERROR);
+        } else if (!VERIFIER.contains(argv)) throw new IOException(ERROR);
+        var executable = workspace.resolve("tools/bin").resolve(argv.getFirst());
+        // All following arguments are exact literals or dotted identifiers. No shell or PATH lookup.
+        // CreateProcessW limits the complete UTF-16 line, including terminator, to 32767 code units.
+        long units = executable.toString().length() + 3L;
+        for (String argument : argv.subList(1, argv.size())) {
+            units += 1L + argument.length();
+            if (units > 32767) throw new IOException(ERROR);
+        }
+        var arguments = String.join(" ", argv.subList(1, argv.size()));
+        // In an AppContainer Lean's realPath can leave a relative source name unresolved.
+        if (argv.get(1).equals("-o"))
+            arguments = "-o " + argv.get(2) + " \"" + workspace.resolve(argv.getLast()) + "\"";
+        if (executable.toString().length() + arguments.length() + 4L > 32767) throw new IOException(ERROR);
+        return new Verification(executable, arguments);
+    }
+
+    private Result execute(Use requested, Path executable, String arguments, boolean export, int timeoutMillis,
+                           int maxOutputBytes) throws IOException, InterruptedException {
+        if (closed || use != null && use != requested || timeoutMillis <= 0 || maxOutputBytes < 0
+                || !key.equals(RecoveryFiles.fileKey(workspace))) throw new IOException(ERROR);
+        use = requested;
         if (Thread.interrupted()) throw new InterruptedException();
         try (var arena = Arena.ofConfined()) {
             var sid = sid(arena);
-            try (var child = new Child(arena)) {
-                child.launch(sid, workspace, command);
+            try (var child = new Child(arena, export)) {
+                child.launch(sid, executable, arguments);
                 return child.collect(timeoutMillis, maxOutputBytes);
             } finally {
                 call(Native.FREE_SID, sid);
@@ -129,19 +206,73 @@ final class WindowsResearchProcess implements AutoCloseable {
         }
     }
 
+    // Grow once per power of two, without materializing an additional full-sized byte array or
+    // char array for a large NDJSON export. Only diagnostics may be truncated or use the OEM page.
+    static final class Capture {
+        private final int limit;
+        private final boolean strict;
+        private byte[] buffer;
+        private int size;
+        private boolean truncated;
+
+        Capture(int limit, boolean strict) throws IOException {
+            if (limit < 0 || strict && limit > MAX_EXPORT) throw new IOException(ERROR);
+            this.limit = limit;
+            this.strict = strict;
+            buffer = new byte[Math.min(8192, limit)];
+        }
+
+        void append(MemorySegment source, int length) throws IOException {
+            int kept = Math.min(limit - size, length);
+            if (kept < length) {
+                if (strict) throw new IOException(ERROR);
+                truncated = true;
+            }
+            if (size + kept > buffer.length) {
+                int capacity = (int) Math.min(limit, Math.max(size + kept, 2L * buffer.length));
+                buffer = Arrays.copyOf(buffer, capacity);
+            }
+            MemorySegment.copy(source, JAVA_BYTE, 0, buffer, size, kept);
+            size += kept;
+        }
+
+        String decode() throws IOException {
+            var input = ByteBuffer.wrap(buffer, 0, size);
+            if (strict) {
+                var decoder = UTF_8.newDecoder();
+                var block = CharBuffer.allocate(8192);
+                while (true) {
+                    var status = decoder.decode(input, block.clear(), true);
+                    if (status.isError()) throw new IOException(ERROR);
+                    if (!status.isOverflow()) break;
+                }
+                return new String(buffer, 0, size, UTF_8);
+            }
+            try {
+                return UTF_8.newDecoder().decode(input).toString();
+            } catch (CharacterCodingException malformed) {
+                return new String(buffer, 0, size, Charset.forName("cp" + number(Native.OEM), UTF_8));
+            }
+        }
+    }
+
     private final class Child implements AutoCloseable {
         private final Arena arena;
         private MemorySegment job = NULL, read = NULL, write = NULL, input = NULL, process = NULL, thread = NULL;
+        private MemorySegment errorRead = NULL, errorWrite = NULL;
         private final MemorySegment bytes, count;
+        private final boolean export;
+        private final boolean split = use == Use.VERIFIER;
         private boolean finished;
 
-        Child(Arena arena) {
+        Child(Arena arena, boolean export) {
+            this.export = export;
             this.arena = arena;
-            bytes = arena.allocate(8192, 8);
+            bytes = arena.allocate(export ? 256 * 1024 : 8192, 8);
             count = arena.allocate(JAVA_INT);
         }
 
-        void launch(MemorySegment sid, Path work, String command) throws IOException, InterruptedException {
+        void launch(MemorySegment sid, Path executable, String arguments) throws IOException, InterruptedException {
             job = handle(Native.JOB, NULL, NULL);
             // JOBOBJECT_EXTENDED_LIMIT_INFORMATION, kill descendants when the last job handle closes.
             var limits = arena.allocate(144, 8);
@@ -153,11 +284,17 @@ final class WindowsResearchProcess implements AutoCloseable {
             var sa = security(arena, NULL, 1);
             var r = arena.allocate(ADDRESS);
             var w = arena.allocate(ADDRESS);
-            check(Native.PIPE, r, w, sa, 8192);
+            check(Native.PIPE, r, w, sa, (int) bytes.byteSize());
             read = r.get(ADDRESS, 0);
             write = w.get(ADDRESS, 0);
             check(Native.HANDLE_FLAGS, read, 1, 0);
             input = handle(Native.OPEN, wide("NUL"), 0x80000000, 3, sa, 3, 0, NULL);
+            if (split) {
+                check(Native.PIPE, r, w, sa, 8192);
+                errorRead = r.get(ADDRESS, 0);
+                errorWrite = w.get(ADDRESS, 0);
+                check(Native.HANDLE_FLAGS, errorRead, 1, 0);
+            }
             var size = arena.allocate(JAVA_LONG);
             number(Native.INIT, NULL, 3, 0, size);
             var attributes = arena.allocate(size.get(JAVA_LONG, 0), 8);
@@ -167,29 +304,32 @@ final class WindowsResearchProcess implements AutoCloseable {
                 caps.set(ADDRESS, 0, sid);
                 attribute(attributes, 9, caps);
                 attribute(attributes, 13, arena.allocateFrom(ADDRESS, job));
-                var handles = arena.allocate(16, 8);
+                var handles = arena.allocate(split ? 24 : 16, 8);
                 handles.set(ADDRESS, 0, input);
                 handles.set(ADDRESS, 8, write);
+                if (split) handles.set(ADDRESS, 16, errorWrite);
                 attribute(attributes, 2, handles);
-                // STARTUPINFOEXW and PROCESS_INFORMATION, Win64 ABI. Whitelist only NUL and our output pipe.
+                // STARTUPINFOEXW and PROCESS_INFORMATION, Win64 ABI. Whitelist only NUL and our pipes.
                 var startup = arena.allocate(112, 8);
                 startup.set(JAVA_INT, 0, 112);
                 startup.set(JAVA_INT, 60, 0x100);
                 startup.set(ADDRESS, 80, input);
                 startup.set(ADDRESS, 88, write);
-                startup.set(ADDRESS, 96, write);
+                startup.set(ADDRESS, 96, split ? errorWrite : write);
                 startup.set(ADDRESS, 104, attributes);
                 var info = arena.allocate(24, 8);
-                String shell = Native.SYSTEM.resolve("cmd.exe").toString();
-                String line = "\"" + shell + "\" /d /s /c \"" + command + "\"";
-                String env = "APPDATA=" + work + "\0COMSPEC=" + shell + "\0HOME=" + work
-                        + "\0LOCALAPPDATA=" + work + "\0PATH=" + Native.SYSTEM + ";"
-                        + work.resolve("tools\\bin") + "\0SystemRoot=" + Native.SYSTEM.getParent()
-                        + "\0TEMP=" + work + "\0TMP=" + work + "\0TMPDIR=" + work
-                        + "\0USERPROFILE=" + work + "\0";
+                String line = "\"" + executable + "\" " + arguments;
+                String env = "APPDATA=" + workspace + "\0"
+                        + (use == Use.SHELL ? "COMSPEC=" + executable + "\0" : "")
+                        + "HOME=" + workspace + "\0" + (use == Use.VERIFIER
+                        ? "LEAN_PATH=.\0LEAN_SYSROOT=" + workspace.resolve("tools") + "\0" : "")
+                        + "LOCALAPPDATA=" + workspace + "\0PATH=" + (use == Use.SHELL ? Native.SYSTEM + ";" : "")
+                        + workspace.resolve("tools/bin") + "\0SystemRoot=" + Native.SYSTEM.getParent()
+                        + "\0TEMP=" + workspace + "\0TMP=" + workspace + "\0TMPDIR=" + workspace
+                        + "\0USERPROFILE=" + workspace + "\0";
                 // CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED
-                check(Native.CREATE, wide(shell), wide(line), NULL, NULL, 1, 0x08080404, wide(env),
-                        wide(work.toString()), startup, info);
+                check(Native.CREATE, wide(executable.toString()), wide(line), NULL, NULL, 1, 0x08080404, wide(env),
+                        wide(workspace.toString()), startup, info);
                 process = info.get(ADDRESS, 0);
                 thread = info.get(ADDRESS, 8);
             } finally {
@@ -197,6 +337,7 @@ final class WindowsResearchProcess implements AutoCloseable {
             }
             check(Native.HANDLE_FLAGS, write, 1, 0);
             check(Native.HANDLE_FLAGS, input, 1, 0);
+            if (split) check(Native.HANDLE_FLAGS, errorWrite, 1, 0);
             verify(sid);
             if (Thread.interrupted()) throw new InterruptedException();
             if (closed) throw new IOException(ERROR);
@@ -229,9 +370,10 @@ final class WindowsResearchProcess implements AutoCloseable {
         }
 
         Result collect(int timeoutMillis, int maxOutputBytes) throws IOException, InterruptedException {
-            var output = new ByteArrayOutputStream();
+            var output = new Capture(maxOutputBytes, export);
+            var errors = split ? new Capture(maxOutputBytes, export) : null;
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
-            boolean timedOut = false, truncated = false;
+            boolean timedOut = false;
             for (;;) {
                 if (Thread.interrupted()) throw new InterruptedException();
                 if (closed) throw new IOException(ERROR);
@@ -239,34 +381,29 @@ final class WindowsResearchProcess implements AutoCloseable {
                     timedOut = true;
                     terminate();
                 }
-                check(Native.PEEK, read, NULL, 0, NULL, count, NULL);
-                int available = count.get(JAVA_INT, 0);
-                if (available > 0) {
-                    check(Native.READ, read, bytes, Math.min(available, 8192), count, NULL);
-                    int length = count.get(JAVA_INT, 0);
-                    int kept = Math.min(length, maxOutputBytes - output.size());
-                    output.write(bytes.asSlice(0, kept).toArray(JAVA_BYTE), 0, kept);
-                    truncated |= kept < length;
-                    continue;
-                }
+                // Drain both pipes fairly. leanexport can emit a panic on stderr and still exit zero.
+                boolean progressed = drain(read, output);
+                if (split) progressed |= drain(errorRead, errors);
+                if (progressed) continue;
                 if (finished) break;
-                switch (number(Native.WAIT, process, 15)) {
+                switch (number(Native.WAIT, process, export ? 1 : 15)) {
                     case 0 -> terminate();
                     case 258 -> { }
                     default -> throw new IOException(ERROR);
                 }
             }
             check(Native.EXIT, process, count);
-            return new Result(timedOut ? -1 : count.get(JAVA_INT, 0), decode(output), timedOut, truncated);
+            return new Result(timedOut ? -1 : count.get(JAVA_INT, 0), output.decode(), timedOut,
+                    output.truncated || split && errors.truncated, split ? errors.decode() : "");
         }
 
-        private static String decode(ByteArrayOutputStream output) throws IOException {
-            // Lean emits UTF-8. The built-in console commands may instead use the Windows OEM code page.
-            try {
-                return UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString();
-            } catch (CharacterCodingException malformed) {
-                return output.toString(Charset.forName("cp" + number(Native.OEM), UTF_8));
-            }
+        private boolean drain(MemorySegment pipe, Capture target) throws IOException {
+            check(Native.PEEK, pipe, NULL, 0, NULL, count, NULL);
+            int available = count.get(JAVA_INT, 0);
+            if (available == 0) return false;
+            check(Native.READ, pipe, bytes, Math.min(available, (int) bytes.byteSize()), count, NULL);
+            target.append(bytes, count.get(JAVA_INT, 0));
+            return true;
         }
 
         private void terminate() throws IOException {
@@ -289,7 +426,7 @@ final class WindowsResearchProcess implements AutoCloseable {
                 if (!finished && !process.equals(NULL)) terminate();
             } finally {
                 boolean ok = true;
-                for (var h : new MemorySegment[]{job, thread, process, input, write, read})
+                for (var h : new MemorySegment[]{job, thread, process, input, errorWrite, errorRead, write, read})
                     if (!h.equals(NULL)) ok &= number(Native.CLOSE, h) != 0;
                 if (!ok) throw new IOException(ERROR);
             }
