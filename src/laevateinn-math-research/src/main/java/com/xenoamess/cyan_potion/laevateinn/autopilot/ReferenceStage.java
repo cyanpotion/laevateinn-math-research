@@ -367,10 +367,36 @@ public final class ReferenceStage implements Stage {
             throws IOException {
         String revision = Stage.revisionOf(notebook, id);
         var run = notebook.run(id).orElseThrow(() -> new IOException("缺少本篇核验历程。"));
+        require(run.step() > 6, "第 6 步未在本版完整通过。");
+        int edition = notebook.store().open(id).versions().size();
+        var index = ReferenceStageInventory.read(notebook, id, edition, revision);
+        var tables = checkedTables(notebook, run, passed, revision, index.manifest(), index.pdfHash());
+        require(revision.equals(Stage.revisionOf(notebook, id)) && notebook.run(id).filter(run::equals).isPresent(),
+                "检查期间稿件或研究记录已变化。");
+        return new VerifiedPublication(run, edition, revision, index, tables.seal(), tables.comparison());
+    }
+
+    /** Recheck local receipts against the candidate journal, including a pass held while paused. */
+    public static void verifyRecordedAudit(Notebook notebook, ResearchRun run, ResearchRun.Event passed) throws IOException {
+        // Earlier checkpoints without local audit packets retain their original revision and rule checks.
+        if (!ReferenceStageArchive.recorded(passed)) return;
+        String revision = Stage.revisionOf(notebook, run.id());
+        int edition = notebook.store().open(run.id()).versions().size();
+        var files = ReferenceStageInventory.archived(notebook, run.id(), edition, revision);
+        checkedTables(notebook, run, passed, revision, files.manifest(), files.pdfHash());
+    }
+
+    private record CheckedTables(JsonNode seal, JsonNode comparison) {
+        @Override public String toString() { return "CheckedTables[private]"; }
+    }
+
+    private static CheckedTables checkedTables(Notebook notebook, ResearchRun run, ResearchRun.Event passed,
+                                                String revision, String manifest, String pdfHash) throws IOException {
+        String id = run.id();
         require(passed != null && passed.step() == 6 && passed.action() == ResearchRun.Action.PASS
                 && passed.attempt() != null && passed.report() != null && passed.gaps().isEmpty()
                 && revision.equals(passed.report().revision()) && passed.report().gaps(6).isEmpty()
-                && run.step() > 6 && !run.skipped().contains(6), "第 6 步未在本版完整通过。");
+                && !run.skipped().contains(6), "第 6 步未在本版完整通过。");
         var finalRecord = ReferenceStageArchive.committed(notebook, id, passed);
         String firstId = finalRecord.path("initialAttempt").asText();
         boolean found = false;
@@ -389,16 +415,14 @@ public final class ReferenceStage implements Stage {
         require(first != null && first.attempt().rulesVersion().equals(passed.attempt().rulesVersion()),
                 "未找到先行封存的同版初核表。");
         var seal = ReferenceStageArchive.committed(notebook, id, first);
-        int edition = notebook.store().open(id).versions().size();
-        var index = ReferenceStageInventory.read(notebook, id, edition, revision);
         var receipts = passed.report().receipts();
         require(seal.path("sealed").asBoolean() && revision.equals(seal.path("revision").textValue())
                 && revision.equals(finalRecord.path("revision").textValue())
-                && index.manifest().equals(seal.path("manifest").textValue())
-                && index.manifest().equals(finalRecord.path("manifest").textValue())
+                && manifest.equals(seal.path("manifest").textValue())
+                && manifest.equals(finalRecord.path("manifest").textValue())
                 && digest(seal.path("coordinator")).equals(finalRecord.path("initial").textValue())
-                && receipts.contains(new Receipt(Check.FINAL_FILES, revision, "reference-files", "sha256:" + index.pdfHash()))
-                && receipts.contains(new Receipt(Check.RECHECKED, revision, "reference-impact", "sha256:" + index.manifest())),
+                && receipts.contains(new Receipt(Check.FINAL_FILES, revision, "reference-files", "sha256:" + pdfHash))
+                && receipts.contains(new Receipt(Check.RECHECKED, revision, "reference-impact", "sha256:" + manifest)),
                 "本版 PDF、构建记录或初核表与回执不一致。");
         for (Check check : List.of(Check.INITIAL, Check.BLIND, Check.ALIGNED, Check.METRICS, Check.ZERO_ERRORS)) {
             var role = check == Check.INITIAL ? seal.path("coordinator")
@@ -406,9 +430,7 @@ public final class ReferenceStage implements Stage {
             require(role.isObject() && receipts.contains(new Receipt(check, revision, role.path("session").asText(),
                     "sha256:" + digest(role))), "核验表或对照裁决与本轮回执不符。");
         }
-        require(revision.equals(Stage.revisionOf(notebook, id)) && notebook.run(id).filter(run::equals).isPresent(),
-                "检查期间稿件或研究记录已变化。");
-        return new VerifiedPublication(run, edition, revision, index, seal, finalRecord);
+        return new CheckedTables(seal, finalRecord);
     }
 
     private static void check(Context c) throws IOException, InterruptedException {

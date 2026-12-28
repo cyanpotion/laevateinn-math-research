@@ -541,6 +541,84 @@ class ReferenceStageTest {
         assertFalse(altered.contains("100%") || altered.contains("验收通过"));
     }
 
+    @Test void oldPdfOrAuditTablesCannotFollowARevisedManuscriptOntoTheShelf() throws Exception {
+        AuditJourneyTest.copyRules(root, 6);
+        String original = BODY.replace("Tree properties.", "Tree properties. "
+                + "Examples and boundary cases for finite connected trees. ".repeat(100));
+        var ready = ready(true, original);
+        var book = ready.notebook();
+        var id = ready.id();
+        var first = pending(book, ready.profile(), ready.run());
+        register(first);
+        var sealed = stage.apply(first, answer(table(), "first", 1, false), null);
+        var second = pending(book, ready.profile(), finish(first, sealed));
+        var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
+                .put("body", original.replace("Every tree", "Each tree")).put("reason", "按原文第 1 页修正引用措辞。");
+        edit.putArray("issues").add("C1");
+        var revised = stage.apply(second, answer(edit, "fix", 5, false), answer(table(), "blind", 3, true));
+        var current = pending(book, ready.profile(), finish(second, revised));
+        assertEquals(2, current.edition());
+        register(current, "S2", ORIGIN);
+        var fixed = table();
+        ((ObjectNode) fixed.at("/rows/1")).put("claim", "Each tree is connected");
+        var clean = stage.apply(current, answer(fixed, "new-initial", 7, false), null);
+        var last = pending(book, ready.profile(), finish(current, clean));
+        var decision = compare();
+        recheck(decision, "I1-C1-EDIT", "C1");
+        var result = stage.apply(last, answer(decision, "final", 11, false), answer(fixed, "reader", 9, true));
+        assertTrue(result.gaps().isEmpty(), result.gaps()::toString);
+        var audited = finish(last, result);
+        var paper = book.store().open(id).directory();
+        var seal = paper.resolve(ReferenceStageArchive.path(current.run().pending().id()));
+        var comparison = paper.resolve(ReferenceStageArchive.path(last.run().pending().id()));
+        var pdf = book.store().pdf(id, 2).orElseThrow();
+        byte[] oldSeal = Files.readAllBytes(paper.resolve(ReferenceStageArchive.path(first.run().pending().id())));
+        byte[] oldPdf = book.store().readPdf(id, 1, 32 * 1024 * 1024);
+        var stale = Map.of(pdf, oldPdf, seal, oldSeal, comparison, oldSeal);
+        var pending = audited.dispatch(current.revision(), book.rules().snapshot(7, RuleLoader.Role.COORDINATOR).digest());
+        // Replacing even one file after the readers finish must not commit a step-six pass.
+        for (var file : stale.entrySet()) {
+            var saved = Files.readAllBytes(file.getKey());
+            try {
+                Files.write(file.getKey(), file.getValue());
+                assertThrows(IOException.class, () -> book.saveRun(id, audited));
+                assertThrows(IOException.class, () -> book.saveRun(id, pending));
+                assertEquals(last.run(), book.run(id).orElseThrow());
+            } finally {
+                Files.write(file.getKey(), saved);
+            }
+        }
+        assertEquals(audited, book.saveRun(id, audited));
+        book.saveRun(id, pending);
+        var context = new Context(book, root, ready.profile(), pending, 2, 70, current.revision());
+        var lessons = new LessonsStage();
+        var binding = java.util.regex.Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(lessons.context(context));
+        assertTrue(binding.find());
+        var proposal = JSON.createObjectNode().put("binding", binding.group(1)).put("anchor", "Each tree is connected")
+                .put("judgment", "起初把每棵树都视为至少有一条边。")
+                .put("discovery", "只有一个顶点时没有边，原说法缺少顶点数限制。")
+                .put("scope", "适用于允许单顶点的非空有限树。").put("nextCheck", "先代入只有一个顶点的退化情形。");
+        var reply = new Answer(proposal, "lesson", false);
+        var savedPdf = Files.readAllBytes(pdf);
+        Files.write(pdf, oldPdf);
+        assertThrows(IOException.class, () -> lessons.context(context));
+        assertTrue(lessons.apply(context, reply, null).requiresPlayer());
+        Files.write(pdf, savedPdf);
+        var learned = lessons.apply(context, reply, null);
+        assertTrue(learned.gaps().isEmpty(), learned.gaps()::toString);
+        var complete = new StepReport(current.revision(), "研究经验整理完成", Meaning.COMPLETE, "整理完成",
+                learned.gaps(), learned.receipts());
+        var done = pending.finish(pending.pending().id(), complete);
+        assertEquals(ResearchRun.Status.SHELVED, done.status());
+        // Replace the initial table after the last lesson receipt, just before the shelf transaction.
+        Files.write(seal, oldSeal);
+        assertFalse(LessonsStage.matchesAudit(context));
+        var deferred = book.saveRun(id, done);
+        assertEquals(ResearchRun.Action.RECHECK, deferred.history().getLast().action());
+        assertTrue(deferred.canReaudit());
+        assertEquals(Notebook.Kind.NOTES, book.kind(id));
+    }
+
     @Test void missingRegistrationStopsAutomaticRequestsEvenIfAuditOmitsItsRows() throws Exception {
         var c = ready(true);
         var script = new ResearchPilot.Channel() {

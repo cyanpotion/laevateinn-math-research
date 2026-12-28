@@ -101,9 +101,10 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         return read(c.notebook(), c.id(), c.edition(), c.revision());
     }
 
-    static ReferenceStageInventory read(Notebook notebook, String id, int edition, String revision) throws IOException {
-        if (!compiled(notebook, id, edition)) throw new UnavailableBuild();
-        var article = notebook.draft(id, edition).orElseThrow(UnavailableBuild::new);
+    // At a checkpoint we only need to identify the exact files that were already parsed at audit time.
+    record ArchivedFiles(String manifest, String pdfHash, byte[] pdf) {}
+
+    static ArchivedFiles archived(Notebook notebook, String id, int edition, String revision) throws IOException {
         byte[] pdf = notebook.store().readPdf(id, edition, 32 * 1024 * 1024);
         byte[] source = notebook.store().readVersion(id, edition).getBytes(UTF_8);
         var built = notebook.store().readBuildRecord(id, edition, 1024 * 1024);
@@ -111,7 +112,14 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         String digest = sha(pdf);
         String manifest = sha((id + "\n" + revision + "\n" + sha(source) + "\n" + digest
                 + "\n" + sha(built.orElseThrow())).getBytes(UTF_8));
-        try (var input = new RandomAccessReadBuffer(pdf); var document = new PDFParser(input).parse(false)) {
+        return new ArchivedFiles(manifest, digest, pdf);
+    }
+
+    static ReferenceStageInventory read(Notebook notebook, String id, int edition, String revision) throws IOException {
+        if (!compiled(notebook, id, edition)) throw new UnavailableBuild();
+        var article = notebook.draft(id, edition).orElseThrow(UnavailableBuild::new);
+        var files = archived(notebook, id, edition, revision);
+        try (var input = new RandomAccessReadBuffer(files.pdf()); var document = new PDFParser(input).parse(false)) {
             require(!document.isEncrypted() && document.getNumberOfPages() <= 500, "无法逐页核对本版 PDF。");
             String body = article.body().replace("\r\n", "\n");
             var pages = new Pages(body);
@@ -123,7 +131,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                     buffer.getBuffer().setLength(0);
                 }
             }.writeText(document, buffer);
-            return parse(manifest, digest, body, pages.finish());
+            return parse(files.manifest(), files.pdfHash(), body, pages.finish());
         }
     }
 

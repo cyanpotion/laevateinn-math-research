@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyCopy;
@@ -619,14 +620,12 @@ public final class Notebook {
             throw new IOException("研究任务不符或记录已更新，请重新读取");
         }
         var updated = state.withRun(next);
-        // The transition from the reference audit enters step 7 with a step 6 PASS.
+        var last = next.history().getLast();
         // Only a successful lesson report (including one held for resume) belongs to the final edition.
-        boolean lessonsPassed = next.step() == 7 && !next.history().isEmpty()
-                && next.history().getLast().step() == 7
-                && next.history().getLast().action() == ResearchRun.Action.PASS;
+        boolean lessonsPassed = next.step() == 7 && last.step() == 7 && last.action() == ResearchRun.Action.PASS;
         if (next.phase() == ResearchRun.Status.SHELVED || lessonsPassed) {
             return withEditionLock(paperId, () -> {
-                if (next.history().getLast().action() == ResearchRun.Action.SKIP) {
+                if (last.action() == ResearchRun.Action.SKIP) {
                     write(updated, expected);
                     return next;
                 }
@@ -652,13 +651,25 @@ public final class Notebook {
                 }
             });
         }
+        // The audit may be held on pause or saved together with the next dispatch.
+        // Recheck its files under the paper writer lock before committing that pass.
+        for (var event : next.history().subList(size, next.history().size()).reversed()) {
+            if (event.action() == ResearchRun.Action.DERIVE || event.action() == ResearchRun.Action.REAUDIT) break;
+            if (event.step() != 6 || event.action() != ResearchRun.Action.PASS) continue;
+            store.saveEvidenceIf(paperId, STATE, expected,
+                    JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(updated), () -> {
+                        ReferenceStage.verifyRecordedAudit(this, next, event);
+                        return true;
+                    });
+            return next;
+        }
         write(updated, expected);
         return next;
     }
 
     private static final class StaleAudit extends IOException { }
 
-    /** A reference audit travels only with the same edition, target and currently selected rules. */
+    /** A reference audit travels only with the same edition, evidence, target and currently selected rules. */
     public boolean auditApplies(ResearchRun run, String revision) {
         for (var event : run.history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE || event.action() == ResearchRun.Action.REAUDIT) break;
@@ -669,6 +680,7 @@ public final class Notebook {
                         || !revision.equals(event.report().revision())
                         || !event.report().gaps(6).isEmpty()) return false;
                 try {
+                    ReferenceStage.verifyRecordedAudit(this, run, event);
                     return event.attempt().rulesVersion().equals(rules.snapshot(6, RuleLoader.Role.COORDINATOR).digest());
                 } catch (IOException | SecurityException unreadable) {
                     return false;
