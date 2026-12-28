@@ -91,10 +91,50 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     void previewSummary(String summary) { approvedSummary = summary; }
 
+    private record ProofTransfer(ProofScratch source, String revision, ProofScratch.Draft draft) {
+        @Override public String toString() { return "Private proof transfer"; }
+
+        ProofScratch.Draft checked(String version, ProofScratch target) throws IOException {
+            if (!revision.equals(version) || target.load().isPresent()
+                    || source.load().filter(draft::equals).isEmpty())
+                throw new IOException("证明草稿已变化，请重新预览交接材料。");
+            return draft;
+        }
+    }
+
+    private ProofTransfer offeredProof;
+    private volatile ProofTransfer includedProof;
+
+    /** Only the local handoff panel may offer another login's files. Never replace a recipient draft. */
+    boolean offerProofTransfer(UUID from, String revision) throws IOException {
+        includedProof = offeredProof = null;
+        if (firstStep != 4 || from == null || owner.id().equals(from)
+                || scratch(revision).load().isPresent()) return false;
+        var source = new ProofScratch(profile, id, revision, from.toString(), mode.name());
+        var draft = source.load();
+        if (draft.isEmpty()) return false;
+        offeredProof = new ProofTransfer(source, revision, draft.get());
+        return true;
+    }
+
+    void includeProofTransfer(boolean selected) throws IOException {
+        if (selected && offeredProof == null) throw new IOException("本次交接没有可用的证明草稿。");
+        includedProof = selected ? offeredProof : null;
+    }
+
     /** Legacy batches were stored outside the account's workspace. Show the exact proposed files
      * in this delegation, including on account handoff. A preview never writes a draft. */
     String previewPriorProof(Path home, String revision) throws IOException {
         priorProof = null;
+        var transfer = includedProof;
+        if (transfer != null) {
+            var draft = transfer.checked(revision, scratch(revision));
+            return "\n附带原账号在本版暂存的证明草稿。新账号可读取和续写，仍需核验。"
+                    + "不附原账号的对话、工具日志和登录信息。\n"
+                    + (draft.challenge().isEmpty() ? "" : "lean/Challenge.lean\n" + draft.challenge() + "\n")
+                    + (draft.solution().isEmpty() ? "" : "lean/Solution.lean\n" + draft.solution() + "\n")
+                    + (draft.claims().isEmpty() ? "" : "lean/claims.json\n" + draft.claims() + "\n");
+        }
         if (firstStep != 4 || scratch(revision).load().isPresent()) return "";
         var files = ProofStage.priorSources(room.notebook, home, profile, id, revision);
         if (files.isEmpty()) return "";
@@ -278,7 +318,7 @@ final class StudioChannel implements ResearchPilot.Channel {
             throws IOException {
         var draft = work.draft();
         if (!draft.equals(previous) && (!draft.challenge().isBlank() || !draft.solution().isBlank()
-                || !draft.claims().isBlank())) store.save(draft);
+                || !draft.claims().isBlank())) store.saveIfUnchanged(previous, draft);
         return new ProofSources(draft.challenge(), draft.solution(), draft.claims());
     }
 
@@ -306,8 +346,14 @@ final class StudioChannel implements ResearchPilot.Channel {
                 if (manuscript != null) help += manuscript.restore(work);
                 ProofScratch.Draft previous = null;
                 if (store != null) {
-                    previous = store.load().orElse(null);
-                    if (previous != null) {
+                    var transfer = includedProof;
+                    if (transfer != null) {
+                        // Check both endpoints again before the model can read any transferred file.
+                        work.restore(transfer.checked(revision, store));
+                        includedProof = null;
+                        help += "已带入原账号在本版保存的未核定证明草稿。先查看 lean 目录，"
+                                + "核对已有题面、解答和结论清单，试编后继续补全。不得假定草稿已经通过。\n";
+                    } else if ((previous = store.load().orElse(null)) != null) {
                         work.restore(previous);
                         help += "已恢复上轮未核定草稿。按上轮进度定位并核对相关声明后续写。\n";
                         if (!previous.claims().isBlank())

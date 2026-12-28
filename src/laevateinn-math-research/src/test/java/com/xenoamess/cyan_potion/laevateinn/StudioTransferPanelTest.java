@@ -32,6 +32,32 @@ final class StudioTransferPanelTest {
         }
     }
 
+    @Test void optionalProofOnlyChangesMaterialsOnAnExplicitLocalClickAndStartsAtPageOne() throws IOException {
+        var c = new StudioCanvas();
+        String ordinary = "论文材料\n".repeat(25);
+        String attached = "本版 Lean 证明与清单\n" + ordinary;
+        var preview = new StudioTransferPanel("交接研究", "原账号甲", "接手账号乙",
+                StudioHandoff.researchSummary(StudioExecution.Mode.DIRECT, 4), ordinary, true, attached);
+        paint(c, preview, "transfer_proof", "transfer_next");
+        assertFalse(preview.includesProof());
+        assertEquals(ordinary, preview.material());
+        var initial = pixels(c, 78, 287, 766, 315);
+        var consent = c.find("transfer_confirm");
+        preview.turn(1);
+        paint(c, preview, "transfer_proof", "transfer_back", "transfer_next");
+        preview.toggleProof();
+        paint(c, preview, "transfer_proof", "transfer_next");
+        assertEquals(consent, c.find("transfer_confirm"));
+        assertTrue(preview.includesProof());
+        assertEquals(attached, preview.material());
+        assertFalse(Arrays.equals(initial, pixels(c, 78, 287, 766, 315)));
+        preview.toggleProof();
+        paint(c, preview, "transfer_proof", "transfer_next");
+        assertArrayEquals(initial, pixels(c, 78, 287, 766, 315));
+        var plain = new StudioTransferPanel("交接讨论", "甲", "乙", "讨论", ordinary, false);
+        assertThrows(IllegalStateException.class, plain::toggleProof);
+    }
+
     @Test void nativeControlsReplaceTheUnderlyingScreenAndFollowEachPage() throws IOException {
         var c = new StudioCanvas();
         c.area("underneath", 0, 0, 1440, 900, false);

@@ -51,6 +51,15 @@ public final class ProofScratch {
     }
 
     public void save(Draft draft) throws IOException {
+        save(draft, null);
+    }
+
+    /** Compare and write within the same profile lock. A null previous draft expects an empty slot. */
+    public void saveIfUnchanged(Draft previous, Draft draft) throws IOException {
+        save(draft, Optional.ofNullable(previous));
+    }
+
+    private void save(Draft draft, Optional<Draft> expected) throws IOException {
         check(draft);
         // Preserve the v1 binding and exact two-file encoding when no inventory was written.
         // NUL is forbidden inside every field, so a second separator unambiguously adds the file.
@@ -59,7 +68,9 @@ public final class ProofScratch {
         byte[] bytes = (header(body) + body).getBytes(UTF_8);
         ProfileFiles.updateFormalization(profile, CATEGORY, key + ".bin", current -> {
             // Preserve a damaged or misplaced draft for local recovery.
-            if (current.isPresent()) decode(current.get());
+            var existing = current.isPresent() ? Optional.of(decode(current.get())) : Optional.<Draft>empty();
+            if (expected != null && !expected.equals(existing))
+                throw new IOException("另一窗口已保存本版证明草稿，未覆盖。");
             return bytes;
         });
     }

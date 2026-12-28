@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import org.junit.jupiter.api.AfterEach;
@@ -50,6 +51,10 @@ class StudioQuotaTransferTest {
     private void open(Action outcome, int limit) throws Exception { open(outcome, limit, false); }
 
     private void open(Action outcome, int limit, boolean ambiguous) throws Exception {
+        open(outcome, limit, ambiguous, outcome == Action.REJECT ? 1 : 5);
+    }
+
+    private void open(Action outcome, int limit, boolean ambiguous, int step) throws Exception {
         profile = home.resolve("profile");
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
@@ -73,7 +78,7 @@ class StudioQuotaTransferTest {
         consent.request(roster::profiles, (title, text, accept) -> dialogs.add(accept), reason -> fail(reason),
                 paper, "自动研究", draft, approved -> { });
         dialogs.remove().accept(draft);
-        var pending = ResearchRun.start(paper, outcome == Action.REJECT ? 1 : 5, limit)
+        var pending = ResearchRun.start(paper, step, limit)
                 .dispatch(Stage.revisionOf(book, paper), "initial-rules");
         String id = pending.pending().id();
         checkpoint = book.saveRun(paper, switch (outcome) {
@@ -99,6 +104,32 @@ class StudioQuotaTransferTest {
         for (String action : List.of("library", "book_0", "research_record")) {
             assertTrue(room.execute("press", JSON.createObjectNode().put("id", action)).path("ok").asBoolean());
         }
+        assertUnchanged();
+    }
+
+    @Test void proofAttachmentRequiresANativeChoiceAndStaleConfirmationRollsBackTheBinding() throws Exception {
+        open(Action.INTERRUPT, 10, false, 4);
+        String id = checkpoint.id(), revision = Stage.revisionOf(room.notebook, id);
+        var source = new ProofScratch(profile, id, revision, original.toString(), "DIRECT");
+        var recipient = new ProofScratch(profile, id, revision, backup.toString(), "DIRECT");
+        source.save(new ProofScratch.Draft("theorem localA : True := by sorry", "", "["));
+        click("transfer_open");
+        click("transfer_proof");
+        assertUnchanged();
+        assertTrue(recipient.load().isEmpty());
+        click("transfer_cancel");
+        assertUnchanged();
+        click("transfer_open");
+        click("transfer_proof");
+        source.save(new ProofScratch.Draft("theorem localA : True := by sorry", "", "[]"));
+        click("transfer_confirm");
+        assertNull(control("transfer_confirm"));
+        assertUnchanged();
+        assertTrue(recipient.load().isEmpty());
+        recipient.save(new ProofScratch.Draft("", "theorem localB : True := by trivial"));
+        click("transfer_open");
+        assertNull(control("transfer_proof"));
+        click("transfer_cancel");
         assertUnchanged();
     }
 

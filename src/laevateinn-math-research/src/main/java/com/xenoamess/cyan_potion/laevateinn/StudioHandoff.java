@@ -142,6 +142,7 @@ final class StudioHandoff {
         try {
             switch (id) {
                 case "transfer_open" -> open(s);
+                case "transfer_proof" -> preview.panel().toggleProof();
                 case "transfer_back" -> preview.panel().turn(-1);
                 case "transfer_next" -> preview.panel().turn(1);
                 case "transfer_cancel" -> {
@@ -190,8 +191,9 @@ final class StudioHandoff {
         String revision = Stage.revisionOf(source, id);
         String rules = source.rules().selectionRevision();
         StudioConsent.Transfer start;
-        String title, summary, content;
-        boolean accepted;
+        String prefix = prior.usageLimited() ? "" : "原账号已手动禁用。请确认已核对用量及接手账号权限。\n";
+        String from = label(prior, rows), to = label(next, rows);
+        StudioTransferPanel panel;
         if (discussion(s)) {
             var interrupted = interruptedDiscussions.get(id);
             if (s.unresolvedForTransfer(prior.id(), id) || s.unresolvedForTransfer(next.id(), id)) {
@@ -206,10 +208,9 @@ final class StudioHandoff {
                 s.message = "讨论材料可能含身份或凭据信息。未交接，请核对后另开讨论。";
                 return;
             }
-            accepted = interrupted.accepted();
-            title = "交接讨论";
-            summary = mode == StudioExecution.Mode.CODEX ? DISCUSSION_SUMMARY : DIRECT_SUMMARY;
-            content = "模型   " + choice.slug() + "  ·  " + choice.effort() + "\n" + material;
+            String summary = mode == StudioExecution.Mode.CODEX ? DISCUSSION_SUMMARY : DIRECT_SUMMARY;
+            String content = "模型   " + choice.slug() + "  ·  " + choice.effort() + "\n" + material;
+            panel = new StudioTransferPanel("交接讨论", from, to, prefix + summary, content, interrupted.accepted());
             start = () -> {
                 if (interruptedDiscussions.get(id) != interrupted || !choice.equals(s.advisor.resolveChoice(null))
                         || s.unresolvedForTransfer(prior.id(), id)
@@ -220,21 +221,32 @@ final class StudioHandoff {
             int goal = StudioGoal.target(s.profile, id);
             var channel = new StudioChannel(s, id, s.profile, goal, run.step());
             if (channel.mode() != mode) throw new IOException();
-            accepted = researchStop(run) == ResearchRun.Action.INTERRUPT;
-            title = "交接研究";
-            summary = researchSummary(mode, run.step());
-            content = s.authorizationText(run, goal, channel);
+            boolean accepted = researchStop(run) == ResearchRun.Action.INTERRUPT;
+            String summary = prefix + researchSummary(mode, run.step());
+            String content = s.authorizationText(run, goal, channel);
+            String withProof = null;
+            if (run.step() == 4) {
+                try {
+                    if (channel.offerProofTransfer(prior.id(), revision)) {
+                        channel.includeProofTransfer(true);
+                        withProof = s.authorizationText(run, goal, channel);
+                    }
+                } catch (IOException unavailable) {
+                    summary = "原账号的证明草稿无法核对，本次不附带。\n" + summary;
+                } finally {
+                    channel.includeProofTransfer(false);
+                }
+            }
+            panel = new StudioTransferPanel("交接研究", from, to, summary, content, accepted, withProof);
             start = () -> {
-                if (!channel.valid() || !content.equals(s.authorizationText(run, goal, channel))) throw new IOException();
+                channel.includeProofTransfer(panel.includesProof());
+                if (!channel.valid() || !panel.material().equals(s.authorizationText(run, goal, channel)))
+                    throw new IOException();
                 s.checkpoint(run.recover());
                 s.delegate(s.run, goal, revision, channel);
             };
         }
-        if (!prior.usageLimited()) {
-            summary = "原账号已手动禁用。请确认已核对用量及接手账号权限。\n" + summary;
-        }
-        preview = new Preview(prior, next, revision, rules, run, mode, new StudioTransferPanel(
-                title, label(prior, rows), label(next, rows), summary, content, accepted), start);
+        preview = new Preview(prior, next, revision, rules, run, mode, panel, start);
     }
 
     private void confirm(ResearchSession s) throws IOException {

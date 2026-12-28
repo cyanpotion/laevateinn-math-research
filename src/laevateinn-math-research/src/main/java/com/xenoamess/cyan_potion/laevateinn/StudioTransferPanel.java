@@ -15,12 +15,19 @@ final class StudioTransferPanel {
             MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), ALERT = new Color(0x963F2A);
     private static final int LEFT = 78, WIDTH = 766, TEXT_WIDTH = WIDTH - 32, TEXT = 18, ROWS = 10;
 
-    private final String title, from, to, summary, content;
+    private final String title, from, to, summary, content, withProof;
+    private boolean includeProof;
     private final boolean uncertain;
     private List<String> notes, rows;
     private int page, pages = 1;
 
     StudioTransferPanel(String title, String from, String to, String summary, String content, boolean uncertain) {
+        this(title, from, to, summary, content, uncertain, null);
+    }
+
+    StudioTransferPanel(String title, String from, String to, String summary, String content, boolean uncertain,
+                        String withProof) {
+        this.withProof = withProof;
         this.title = title;
         this.from = from;
         this.to = to;
@@ -28,6 +35,16 @@ final class StudioTransferPanel {
         this.content = content;
         this.uncertain = uncertain;
     }
+
+    void toggleProof() {
+        if (withProof == null) throw new IllegalStateException();
+        includeProof = !includeProof;
+        page = 0;
+        rows = null;
+    }
+
+    boolean includesProof() { return includeProof; }
+    String material() { return includeProof ? withProof : content; }
 
     void turn(int delta) {
         page = Math.clamp((long) page + delta, 0, pages - 1);
@@ -41,7 +58,7 @@ final class StudioTransferPanel {
             int pinned = Math.min(2, summaryRows.size());
             notes = summaryRows.subList(0, pinned);
             rows = new ArrayList<>(summaryRows.subList(pinned, summaryRows.size()));
-            rows.addAll(wrap(metrics, content));
+            rows.addAll(wrap(metrics, material()));
             pages = Math.max(1, Math.ceilDiv(rows.size(), ROWS));
         }
         var g = c.g;
@@ -68,7 +85,12 @@ final class StudioTransferPanel {
 
         c.title("交接材料与范围", LEFT, 318, 22, GOLD);
         g.setColor(RULE);
-        g.drawLine(248, 310, LEFT + WIDTH, 310);
+        g.drawLine(withProof == null ? 248 : 472, 310, withProof == null ? LEFT + WIDTH : 600, 310);
+        if (withProof != null) {
+            c.text(includeProof ? "已附原账号的证明草稿" : "未附原账号的证明草稿", 266, 316, 18, INK);
+            c.button("transfer_proof", includeProof ? "移除证明草稿" : "附带证明草稿",
+                    619, 290, 225, 36, includeProof, true);
+        }
         g.setColor(new Color(0xFFFCF2));
         g.fillRoundRect(LEFT, 332, WIDTH, 267, 14, 14);
         g.setColor(RULE);
