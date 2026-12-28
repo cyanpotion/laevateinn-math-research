@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -15,6 +16,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -52,7 +54,7 @@ class ReviewMalformedReplyTest {
 
     @ParameterizedTest
     @EnumSource(Failure.class)
-    void acceptedMalformedReplyStopsTheGroupWithoutAnotherSend(Failure failure) throws Exception {
+    void tenFailedRepairsConsumeOneRoundWithoutAdoptingTheReply(Failure failure) throws Exception {
         AuditJourneyTest.copyRules(home, 4);
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
@@ -63,7 +65,11 @@ class ReviewMalformedReplyTest {
         String blind = failure == Failure.INDEPENDENT_JSON ? MALFORMED
                 : review(book, id, home, profile, failure != Failure.INDEPENDENT_WITHOUT_SCORES);
         var stages = Map.<Integer, Stage>of(5, new ReviewStage());
+        boolean coordinated = failure == Failure.COORDINATOR_JSON;
+        int perRound = coordinated ? 12 : 11;
         var calls = new ArrayList<String>();
+        var requests = new ArrayList<UUID>();
+        var remembered = new ArrayList<UUID>();
         var owner = UUID.randomUUID();
         var meter = new ResearchBudget(BudgetLog.UNLIMITED);
         var channel = new ResearchPilot.Channel() {
@@ -72,7 +78,17 @@ class ReviewMalformedReplyTest {
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
                 assertEquals(5, step);
-                assertEquals(independent, search);
+                int offset = calls.size() % perRound;
+                assertEquals(offset == 0, search);
+                assertEquals(!coordinated || offset == 0, independent);
+                int repair = offset - (coordinated ? 1 : 0);
+                if (repair > 0) {
+                    assertTrue(message.instructions().contains("第 " + repair + " 次修正"));
+                    assertTrue(message.instructions().contains("本次没有执行或搜索权限"));
+                    assertTrue(message.input().endsWith(independent ? blind : MALFORMED));
+                }
+                assertFalse(requests.contains(request));
+                requests.add(request);
                 var entry = BudgetLog.request(owner, id, step, independent, "synthetic", request);
                 calls.add(entry.role());
                 meter.bind(id, entry.owner());
@@ -90,30 +106,49 @@ class ReviewMalformedReplyTest {
                 return new ResearchPilot.Response(send(request, message, search, independent, step),
                         search ? List.of("https://example.org/trees") : List.of());
             }
+
+            @Override public void remember(int step, UUID request, String current, String text, String evidence) {
+                assertEquals(5, step);
+                assertEquals(revision, current);
+                assertEquals(coordinated ? MALFORMED : blind, text);
+                assertTrue(evidence.startsWith("已尝试修正格式 10 次"));
+                assertTrue(evidence.contains(failure == Failure.INDEPENDENT_WITHOUT_SCORES ? "scores" : "JSON"));
+                assertFalse(evidence.contains("broken-review-marker"));
+                remembered.add(request);
+            }
         };
 
         ResearchRun stopped;
         try (var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> { })) {
             stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
         }
-        boolean coordinated = failure == Failure.COORDINATOR_JSON;
-        var expected = coordinated ? List.of("independent", "coordinator") : List.of("independent");
+        var expected = new ArrayList<String>();
+        var events = new ArrayList<>(List.of(ResearchRun.Action.INSTRUCT));
+        for (int round = 0; round < ready.limit(); round++) {
+            if (coordinated) expected.add("independent");
+            expected.addAll(Collections.nCopies(11, coordinated ? "coordinator" : "independent"));
+            events.add(ResearchRun.Action.DISPATCH);
+            events.add(ResearchRun.Action.RETRY);
+            assertEquals(requests.get(round * perRound + (coordinated ? 1 : 0)), remembered.get(round));
+        }
         assertEquals(expected, calls);
-        assertEquals(ResearchRun.Status.BLOCKED, stopped.status());
+        assertEquals(ready.limit(), remembered.size());
+        assertEquals(ResearchRun.Status.LIMIT, stopped.status());
         assertEquals(5, stopped.step());
-        assertEquals(1, stopped.used());
-        assertEquals(1, stopped.total());
+        assertEquals(ready.limit(), stopped.used());
+        assertEquals(ready.limit(), stopped.total());
         assertNull(stopped.pending());
-        assertEquals(List.of(ResearchRun.Action.INSTRUCT, ResearchRun.Action.DISPATCH, ResearchRun.Action.INTERRUPT),
-                stopped.history().stream().map(ResearchRun.Event::action).toList());
-        assertNull(stopped.history().getLast().report());
-        String reason = switch (failure) {
-            case INDEPENDENT_JSON -> "独立答复格式未通过检查，未发协调请求";
-            case INDEPENDENT_WITHOUT_SCORES -> "独立评分表或本版核对码不符，未发协调请求";
-            case COORDINATOR_JSON -> "协调答复格式未通过检查";
-        };
-        assertEquals(List.of("本轮已受理，" + reason + "，未采用结果。"), stopped.gaps());
+        assertEquals(events, stopped.history().stream().map(ResearchRun.Event::action).toList());
+        for (var event : stopped.history()) {
+            if (event.action() != ResearchRun.Action.RETRY) continue;
+            assertEquals(StepReport.Meaning.INCOMPLETE, event.report().meaning());
+            assertTrue(event.report().receipts().isEmpty());
+            assertTrue(event.report().quote().startsWith("已尝试修正格式 10 次"));
+        }
+        assertEquals(stopped.history().getLast().report().quote(), stopped.gaps().getFirst());
         assertFalse(Files.exists(profile.resolve("reviews")));
+        assertFalse(Files.exists(book.store().open(id).directory().resolve("research/reviews")));
+        assertEquals(revision, Stage.revisionOf(book, id));
 
         var reopened = new Notebook(home, profile);
         var saved = reopened.run(id).orElseThrow();
@@ -124,6 +159,9 @@ class ReviewMalformedReplyTest {
         assertEquals(expected, calls);
         var receipts = BudgetLog.load(profile).receipts();
         assertEquals(expected, receipts.stream().map(r -> r.request().role()).toList());
-        assertTrue(receipts.stream().allMatch(r -> r.usage().outcome() == ResearchBudget.Outcome.COMPLETED));
+        assertEquals(requests.stream().map(UUID::toString).toList(),
+                receipts.stream().map(r -> r.request().requestId()).toList());
+        var usage = new ResearchBudget.Usage(ResearchBudget.Outcome.COMPLETED, 10, 5);
+        assertTrue(receipts.stream().allMatch(r -> usage.equals(r.usage())));
     }
 }
