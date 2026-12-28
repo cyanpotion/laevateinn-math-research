@@ -62,7 +62,6 @@ record VenueForm(Request request, Target choice, boolean release) {
             String line = raw.strip();
             if (line.isEmpty() || line.startsWith("#")) continue;
             if (line.equals("[期刊]")) {
-                if (sections.size() == 50) throw new IllegalArgumentException("一次最多比较 50 条发表路线");
                 section = new HashMap<>();
                 sections.add(section);
                 continue;

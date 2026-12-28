@@ -331,6 +331,23 @@ class StudioSearchHistoryTest {
         assertTrue(view.contains("第 4 条【其他候选】备选 · 期刊「Example 1」 · 路线「regular（本轮首投）」 · ISSN 2434-561X"));
     }
 
+    @Test void largeSurveyRemainsReadableAndEditableAfterSelection() throws Exception {
+        var data = sample();
+        var rows = data.withArray("routes");
+        var prototype = (ObjectNode) rows.get(2);
+        while (rows.size() < 136) {
+            rows.add(prototype.deepCopy().put("期刊", "Example " + (rows.size() + 1))
+                    .put("理由", "数学演示".repeat(450)));
+        }
+        var saved = journal(List.of(), data);
+        String report = StudioSearchHistory.report(book, saved);
+        assertTrue(report.contains("第 136 条【其他候选】备选"));
+        assertTrue(report.contains("共 1496 栏"));
+        String form = VenueDesk.template(book, id, 1, HOME, profile);
+        assertTrue(form.contains("期刊=Example 136"));
+        assertTrue(VenueDesk.save(book, id, 1, HOME, profile, form).startsWith("已保存"));
+    }
+
     @Test void historicalChoiceSurvivesAReorderedTableAndManualSwitch() throws Exception {
         var saved = journal(List.of());
         var context = new Stage.Context(book, HOME, profile, saved, 1, 70, Stage.revisionOf(book, id));

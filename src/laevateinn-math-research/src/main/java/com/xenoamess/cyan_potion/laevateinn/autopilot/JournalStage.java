@@ -38,20 +38,22 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class JournalStage implements Stage {
     static final String FILE = "research/journal/first-choice.json";
     private static final String SOURCES_MARKER = "#sources=";
-    private static final int MAX_RECORD = 1_048_576;
+    // Keep archives and source reports within the store's committed-evidence budget.
+    static final int MAX_RECORD = 64 << 20;
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                     DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES).build();
-    private static final List<String> FIELDS = List.of("期刊", "路线", "级别", "分区体系", "学科", "分区版本",
+    static final List<String> FIELDS = List.of("期刊", "路线", "级别", "分区体系", "学科", "分区版本",
             "分区", "匹配", "理由", "AI研究", "AI写作", "AI披露", "AI署名", "AI代投", "名额", "冷却天数",
             "冷却适用", "触发条件", "开放获取", "费用", "币种", "本稿录用区间", "不确定性");
     static final List<String> SOURCES = List.of("分区来源", "同类成果来源", "AI研究来源", "AI写作来源",
             "AI披露来源", "AI署名来源", "AI代投来源", "名额来源", "冷却来源", "费用来源", "录用估计来源");
-    private static final Set<String> ROUTE_KEYS = java.util.stream.Stream.of(FIELDS, SOURCES, List.of("别名", "ISSN"))
+    static final Set<String> ROUTE_KEYS = java.util.stream.Stream.of(FIELDS, SOURCES, List.of("别名", "ISSN"))
             .flatMap(List::stream).collect(Collectors.toUnmodifiableSet());
-    private static final Pattern FIELD_WARNING = Pattern.compile("第 (?:[1-9]|1[0-2]) 条的(?:"
+    static final String ROW_PREFIX = "第 [1-9][0-9]{0,8} 条的";
+    private static final Pattern FIELD_WARNING = Pattern.compile(ROW_PREFIX + "(?:"
             + ROUTE_KEYS.stream().map(Pattern::quote).collect(Collectors.joining("|")) + ")含(?:"
             + Arrays.stream(VenueFieldIssue.values()).map(issue -> Pattern.quote(issue.label()))
                     .collect(Collectors.joining("|")) + ")。");
@@ -79,12 +81,12 @@ public final class JournalStage implements Stage {
                 实际联网检索并打开各刊当前作者指南、AI 政策、收费页、分区依据及同类工作。仅查公开资料，
                 不发送稿件，不投稿，不付费。优先核对玩家指定路线。按玩家偏好、学术适配度和核查证据排列 routes。
                 冲刺、主投、备选三档各选一本不同期刊。同刊的别名、不同发表路线只算一本。
-                data 仅含 routes 数组，3 至 12 个期刊路线对象。每条路线的字段值均为单行字符串，数字也要加引号。每条必填字段如下。
+                data 仅含 routes 数组，至少 3 个期刊路线对象。每条路线的字段值均为单行字符串，数字也要加引号。每条必填字段如下。
                 %s
                 级别填冲刺、主投或备选，匹配与开放获取填是或否。理由须结合本稿贡献和近期同类成果，列入一区时注明例外理由。
                 期刊只填正式刊名，路线只填简短路线名（如普通讲解文章），分区只填一区、二区、三区、四区等简短标签。
                 三个标签每项至多 128 字。不要在标签里放网址、费用、备注或出处。费用和来源须分别填入对应字段。
-                可另填别名、ISSN，以 | 分隔。
+                可另填别名、ISSN，多项以 | 分隔，不重复或留空项。未知时省略这两个可选字段。
                 五项 AI 政策分别填允许、要求、禁止或未知。实际使用 AI 研究和写作，禁止替玩家排除该事实。
                 核对期刊及适用的出版商政策原文，在「AI研究来源」和「AI写作来源」分别写明适用范围和限制。
                 若条款仅允许语言润色，不得推定允许 AI 辅助研究或实质写作。明文禁止本稿用法填「禁止」，未查明填「未知」。
@@ -95,7 +97,7 @@ public final class JournalStage implements Stage {
                 「名额」只填同刊同时在审的稿件数上限，不得用每位作者在滚动期内的投稿次数替代。
                 仅有滚动限额时，「名额」填「未知」，在「名额来源」写明适用对象、滚动周期和投稿次数上限。
                 若期刊规定拒稿后不得重投，在「冷却来源」写明禁令及适用条件，不得折算为冷却天数。
-                费用填新增必付费用上限或未知，币种用三位字母。免费填 0。不能替玩家填写起算日期、预算或更改首投。
+                费用填新增必付费用上限或未知，金额只填非负数，整数部分至多 12 位，小数至多 4 位。币种用三位字母。免费填 0。不能替玩家填写起算日期、预算或更改首投。
                 本稿录用区间填整数百分比区间如 20-35。无依据时本稿录用区间填「无法估计」。说明不确定性，不得由期刊总体录用率或评分换算。
                 将「未查明」写在来源的核查结果中。未查明的 AI 政策、名额、冷却天数、冷却适用、触发条件和费用填「未知」。
                 另逐项必填以下来源，不得以单个笼统来源替代。
@@ -198,7 +200,7 @@ public final class JournalStage implements Stage {
 
     static List<Map<String, String>> routes(JsonNode data, LocalDate checked) throws IOException {
         if (data == null || !data.isObject() || data.size() != 1 || !data.path("routes").isArray()
-                || data.path("routes").size() < 3 || data.path("routes").size() > 12)
+                || data.path("routes").size() < 3)
             throw new IOException("请按 routes 数组提交三档选刊记录。");
         var tiers = new HashSet<String>();
         var result = new ArrayList<Map<String, String>>();
@@ -207,8 +209,7 @@ public final class JournalStage implements Stage {
             var fields = new LinkedHashMap<String, String>();
             for (var entry : route.properties()) {
                 String key = entry.getKey();
-                if (!ROUTE_KEYS.contains(key)
-                        || !entry.getValue().isTextual() || entry.getValue().textValue().length() > 1_024)
+                if (!ROUTE_KEYS.contains(key) || !entry.getValue().isTextual())
                     throw new IOException("请仅填写模板规定的单行期刊字段。");
                 String raw = entry.getValue().textValue();
                 // New replies must pass before strip() hides trailing controls. Read old records as submitted.
@@ -279,7 +280,7 @@ public final class JournalStage implements Stage {
             }
             groups.add(new Group(keys, tiers, rows));
         }
-        // Up to twelve routes. Three groups alone are insufficient if two tiers share a sole candidate.
+        // Three groups alone are insufficient if two tiers share a sole candidate.
         for (var main : groups) {
             if (!main.tiers().contains(Tier.MAIN)) continue;
             for (var stretch : groups) {

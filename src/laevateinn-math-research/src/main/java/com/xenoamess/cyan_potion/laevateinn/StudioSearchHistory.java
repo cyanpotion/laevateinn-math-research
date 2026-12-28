@@ -239,7 +239,7 @@ final class StudioSearchHistory {
 
     private static String journal(Notebook book, String id, Event event, int edition, String location)
             throws IOException {
-        byte[] bytes = book.store().readCommittedEvidence(id, CHOICE, 1 << 20).orElseThrow(IOException::new);
+        byte[] bytes = book.store().readCommittedEvidence(id, CHOICE).orElseThrow(IOException::new);
         String hash = digest(bytes);
         var sourceDigest = JournalStage.sourceDigest(location, hash);
         var archive = JSON.readTree(bytes);
@@ -247,13 +247,15 @@ final class StudioSearchHistory {
                 && event.attempt().id().equals(archive.path("attempt").textValue())
                 && event.attempt().rulesVersion().equals(archive.path("rules").textValue())
                 && event.report().revision().equals(archive.path("revision").textValue()));
-        var companion = book.store().readCommittedEvidence(id, SURVEY, 1 << 20);
+        var companion = book.store().readCommittedEvidence(id, SURVEY);
         if (companion.isEmpty()) {
             require(sourceDigest.isEmpty());
             return "旧回执仅核对了选刊记录，未找到对应的来源对照表。";
         }
         if (sourceDigest.isPresent()) require(sourceDigest.get().equals(digest(companion.get())));
-        var lines = lines(companion.get());
+        // A complete comparison contains eleven source rows per route. Stream the verified report.
+        var lines = UTF_8.newDecoder().decode(ByteBuffer.wrap(companion.get())).toString().lines()
+                .filter(line -> !line.isBlank()).iterator();
         require(lines.next().equals("# 选刊来源对照"));
         var date = LocalDate.parse(value(lines, "第 " + edition + " 版 · "));
         require(lines.next().equals("对应选刊记录 `first-choice.json` 的 SHA-256 为 `" + hash + "`。"));
@@ -268,7 +270,7 @@ final class StudioSearchHistory {
                 .append(date).append('\n')
                 .append(hasPages ? pages.group() : "无可用回传");
         var routes = archive.path("data").path("routes");
-        require(routes.isArray() && routes.size() >= 3 && routes.size() <= 12);
+        require(routes.isArray() && routes.size() >= 3);
         int matched = 0;
         int selected = 0;
         int uncomparable = 0;

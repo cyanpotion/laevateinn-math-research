@@ -63,9 +63,9 @@ final class JournalDraftFieldsTest {
     @Test void onlyTemplateLabelsAndBoundedRouteNumbersCanAppearInANotice() {
         var row = last(JournalStageTest.sample()).put("别名", "Example").put("ISSN", "0012-3456");
         for (var key : row.properties()) {
-            assertTrue(JournalDraftFields.isDiagnostic("第 12 条的" + key.getKey() + "未通过字段检查。"));
+            assertTrue(JournalDraftFields.isDiagnostic("第 136 条的" + key.getKey() + "未通过字段检查。"));
         }
-        for (var detail : List.of("第 0 条的币种未通过字段检查。", "第 13 条的费用未通过字段检查。",
+        for (var detail : List.of("第 0 条的币种未通过字段检查。", "第 1234567890123456 条的费用未通过字段检查。",
                 "第 01 条的名额含控制字符。", "第 2 条的未知列未通过字段检查。", "第 3 条的费用含sensitive。",
                 "第 1 条的理由含身份或联系信息。\n", "第 1 条的费用未通过字段检查。https://synthetic.invalid")) {
             assertFalse(JournalDraftFields.isDiagnostic(detail));

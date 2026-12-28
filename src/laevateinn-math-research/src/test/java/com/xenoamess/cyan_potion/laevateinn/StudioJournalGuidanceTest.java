@@ -124,7 +124,7 @@ class StudioJournalGuidanceTest {
 
     @Test void labelGuidanceAcceptsLegacyAndIndexedLocalChecksInBothViews() {
         for (String reason : List.of("期刊或路线标签需先在本机核对。", "第 1 条的期刊标签需先在本机核对。",
-                "第 10 条的路线标签需先在本机核对。", "第 12 条的分区标签需先在本机核对。")) {
+                "第 10 条的路线标签需先在本机核对。", "第 136 条的分区标签需先在本机核对。")) {
             var run = finish(2, 1, StepReport.Meaning.COMPLETE, reason, 1);
             assertEquals(ResearchRun.Action.RETRY, run.history().getLast().action());
             for (String view : List.of(StudioReview.template(run), StudioTimeline.report(run))) {
@@ -140,7 +140,7 @@ class StudioJournalGuidanceTest {
 
     @Test void labelGuidanceRejectsOtherFieldsOutOfRangeNumbersAndExtraText() {
         String label = "第 1 条的期刊标签需先在本机核对。";
-        for (String reason : List.of(label.replace("1", "0"), label.replace("1", "01"), label.replace("1", "13"),
+        for (String reason : List.of(label.replace("1", "0"), label.replace("1", "01"), label.replace("1", "1234567890123456"),
                 label.replace("期刊", "费用"), PRIVATE + label, label + PRIVATE, "期刊或路线标签需先在本机核对。" + PRIVATE)) {
             assertTrue(StudioReview.guidance(finish(2, 1, StepReport.Meaning.COMPLETE, reason, 1)).isEmpty());
         }
@@ -151,7 +151,7 @@ class StudioJournalGuidanceTest {
                 "第 1 条的理由含控制字符。", "单行文字",
                 "第 3 条的同类成果来源含身份或联系信息。", "姓名、邮箱和电话",
                 "第 10 条的费用来源含私人路径。", "公开网页",
-                "第 12 条的AI研究来源含凭据标记。", "密钥、令牌");
+                "第 136 条的AI研究来源含凭据标记。", "密钥、令牌");
         examples.forEach((warning, advice) -> {
             var run = finish(2, 1, StepReport.Meaning.COMPLETE, warning, 1);
             var hints = StudioReview.guidance(run);
@@ -170,7 +170,7 @@ class StudioJournalGuidanceTest {
     @Test void fieldWarningsMustBeExactLocalChecksForTheCurrentSurvey() {
         String warning = "第 1 条的理由含控制字符。";
         for (String invalid : List.of("选刊结果包含异常字段或私人信息。" + PRIVATE,
-                warning.replace("1", "01"), warning.replace("1", "13"), warning.replace("理由", "其他"),
+                warning.replace("1", "01"), warning.replace("1", "1234567890123456"), warning.replace("理由", "其他"),
                 warning.replace("控制字符", "敏感内容"), warning + PRIVATE, PRIVATE + warning,
                 warning + "\n" + PRIVATE, warning.replace("理由", "理由\u200b"))) {
             var run = finish(2, 1, StepReport.Meaning.COMPLETE, invalid, 1);

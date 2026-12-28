@@ -171,8 +171,9 @@ public final class VenueAutomation {
                 body.append(field.getKey()).append('=').append(field.getValue()).append('\n');
             }
         }
-        if (body.length() > 250_000) throw new IOException("请精简选刊记录，保留各项原文出处。");
-        return body.toString();
+        String form = body.toString();
+        if (!VenueStore.fits(form)) throw new IOException("请精简选刊记录，保留各项原文出处。");
+        return form;
     }
 
     private Plan compare(String survey) throws IOException {

@@ -94,11 +94,11 @@ public final class VenueDesk {
     /** Validate and retain the manual policy record. Only this call may update the local plan. */
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile, String form)
             throws IOException {
-        if (form == null || form.length() > 262_144 || form.lines().limit(5001).count() > 5000)
-            return "未保存。请核对选刊表长度。";
+        if (form == null) return "未保存。请核对选刊表长度。";
         String[] parts = form.replace("\r\n", "\n").split("\n", 2);
         if (parts.length != 2 || !parts[0].matches("绑定=[0-9a-f]{64}"))
             return "未保存。请保留选刊表首行绑定。";
+        if (!VenueStore.fits(parts[1])) return "未保存。请核对选刊表长度。";
         String revision = revision(notebook, paperId, edition);
         var store = new VenueStore(profile, paperId, revision);
         String token = store.read().token();

@@ -19,10 +19,7 @@ import java.util.regex.Pattern;
 final class JournalDraftFields {
     private static final String REJECTED = "选刊草案含异常字段或非公开资料，未采用。";
     // Only these fixed labels may appear in a local notice. JournalStage still owns the actual route validation.
-    private static final List<String> REQUIRED = List.of("期刊", "路线", "级别", "分区体系", "学科", "分区版本",
-            "分区", "匹配", "理由", "AI研究", "AI写作", "AI披露", "AI署名", "AI代投", "名额", "冷却天数",
-            "冷却适用", "触发条件", "开放获取", "费用", "币种", "本稿录用区间", "不确定性");
-    private static final Pattern FIELD = Pattern.compile("第 (?:[1-9]|1[0-2]) 条的(.{1,16})未通过字段检查。");
+    private static final Pattern FIELD = Pattern.compile(JournalStage.ROW_PREFIX + "(.{1,16})未通过字段检查。");
     private static final Pattern HIDDEN = Pattern.compile(
             "[\\p{C}\\p{Zl}\\p{Zp}\\uFFFD\\u034F\\u115F\\u1160\\u2800\\u3164\\uFE00-\\uFE0F\\uFFA0\\x{E0100}-\\x{E01EF}]");
     private static final Pattern PRIVATE = Pattern.compile(
@@ -47,13 +44,13 @@ final class JournalDraftFields {
     }
 
     private static boolean known(String key) {
-        return REQUIRED.contains(key) || JournalStage.SOURCES.contains(key) || key.equals("别名") || key.equals("ISSN");
+        return JournalStage.ROUTE_KEYS.contains(key);
     }
 
     private static String diagnostic(int index, String key, JsonNode original) {
-        if (index < 0 || index >= 12 || !known(key)) return REJECTED;
+        if (index < 0 || !known(key)) return REJECTED;
         String prefix = "第 " + (index + 1) + " 条的" + key;
-        if (original.isTextual() && original.textValue().length() <= 1_024) {
+        if (original.isTextual()) {
             var issue = VenueFieldIssue.detect(original.textValue());
             if (issue.isPresent()) return prefix + "含" + issue.get().label() + "。";
         }
@@ -65,17 +62,17 @@ final class JournalDraftFields {
     private static String structuralDiagnostic(JsonNode data) {
         if (data == null || !data.isObject() || data.size() != 1) return REJECTED;
         var rows = data.path("routes");
-        if (!rows.isArray() || rows.size() < 3 || rows.size() > 12) return REJECTED;
+        if (!rows.isArray() || rows.size() < 3) return REJECTED;
         for (int i = 0; i < rows.size(); i++) {
             var row = rows.get(i);
             if (!row.isObject()) return REJECTED;
             for (var field : row.properties()) {
                 if (!known(field.getKey())) return REJECTED;
-                if (!field.getValue().isTextual() || field.getValue().textValue().length() > 1_024) {
+                if (!field.getValue().isTextual()) {
                     return diagnostic(i, field.getKey(), field.getValue());
                 }
             }
-            for (var key : REQUIRED) {
+            for (var key : JournalStage.FIELDS) {
                 if (row.path(key).asText().isBlank()) return diagnostic(i, key, row.path(key));
             }
             for (var key : JournalStage.SOURCES) {
@@ -112,7 +109,6 @@ final class JournalDraftFields {
                     String value = field.getValue();
                     if (JournalStage.SOURCES.contains(key)) value = source(value);
                     else checkField(key, value);
-                    require(value.length() <= 1_024);
                     row.put(key, value);
                 }
             }
@@ -153,31 +149,14 @@ final class JournalDraftFields {
             return;
         }
         checkText(value);
-        require(switch (key) {
-            case "匹配", "开放获取" -> value.matches("是|否");
-            case "AI研究", "AI写作", "AI披露", "AI署名", "AI代投" -> value.matches("允许|禁止|要求|未知");
-            case "冷却适用" -> value.matches("是|否|未知");
-            case "名额", "冷却天数" -> value.matches("[0-9]{1,9}|未知");
-            case "费用" -> value.matches("[0-9]{1,12}(\\.[0-9]{1,4})?|未知");
-            case "币种" -> value.matches("[a-zA-Z]{3}");
-            case "本稿录用区间" -> {
-                if (value.equals("无法估计")) yield true;
-                require(value.matches("[0-9]{1,3}-[0-9]{1,3}"));
-                String[] bounds = value.split("-");
-                int high = Integer.parseInt(bounds[1]);
-                yield Integer.parseInt(bounds[0]) <= high && high <= 100;
+        // Historical drafts permit duplicate aliases, but only display conventionally formatted ISSNs.
+        if (key.equals("别名") || key.equals("ISSN")) {
+            if (value.isEmpty()) return;
+            for (String item : value.split("\\|", -1)) {
+                require(!item.isBlank());
+                if (key.equals("ISSN")) require(item.strip().matches("[0-9]{4}-?[0-9]{3}[0-9Xx]"));
             }
-            case "别名", "ISSN" -> {
-                if (!value.isEmpty()) {
-                    for (String item : value.split("\\|", -1)) {
-                        require(!item.isBlank());
-                        if (key.equals("ISSN")) require(item.strip().matches("[0-9]{4}-?[0-9]{3}[0-9Xx]"));
-                    }
-                }
-                yield true;
-            }
-            default -> !value.contains("|");
-        });
+        } else require(!value.contains("|") && JournalSubmission.correction(key, value) == null);
     }
 
     private static void checkText(String value) throws IOException {

@@ -22,7 +22,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** A local reading copy only. Never use a rejected survey to reserve a slot or issue a receipt. */
 public record JournalDraft(String report) {
-    private static final int LIMIT = 1 << 20;
     private static final String REJECTED = "选刊草案未通过字段或隐私检查，未保存。";
     private static final String UNAVAILABLE = "选刊草案已通过字段检查，但本机保存或回读失败。";
     private static final String LABEL = "\n本轮另存选刊草案，未采纳。记录摘要 ";
@@ -80,12 +79,12 @@ public record JournalDraft(String report) {
         String file = path(dispatch);
         try {
             bytes = copy(data, answer.searchSources());
-            if (bytes.length > LIMIT) throw new IOException();
+            if (bytes.length > JournalStage.MAX_RECORD) throw new IOException();
             store.saveEvidenceIf(context.id(), file, Optional.empty(), bytes, () -> {
                 context.ensureCurrent();
                 return !Thread.currentThread().isInterrupted();
             });
-            if (!Arrays.equals(bytes, store.readCommittedEvidence(context.id(), file, LIMIT).orElse(null))) {
+            if (!Arrays.equals(bytes, store.readCommittedEvidence(context.id(), file).orElse(null))) {
                 throw new IOException();
             }
         } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
@@ -160,7 +159,7 @@ public record JournalDraft(String report) {
         var event = run.history().get(index);
         var store = book.store();
         store.readCommittedEvidence(run.id(), "research/workflow/state.json", 64 << 20).orElseThrow(IOException::new);
-        byte[] bytes = store.readCommittedEvidence(run.id(), path(index), LIMIT).orElseThrow(IOException::new);
+        byte[] bytes = store.readCommittedEvidence(run.id(), path(index)).orElseThrow(IOException::new);
         String gap = event.report().localGaps().getFirst();
         if (!gap.equals(mark(event.attempt(), bytes, gap.substring(0, gap.lastIndexOf(LABEL))))
                 || book.run(run.id()).filter(run::equals).isEmpty()) throw new IOException();

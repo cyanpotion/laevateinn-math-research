@@ -91,10 +91,14 @@ final class VenueStore {
         return save(expectedToken, form, () -> {}, after);
     }
 
+    static boolean fits(String form) {
+        return form != null && form.length() <= LIMIT && UTF_8.newEncoder().canEncode(form)
+                && form.getBytes(UTF_8).length <= LIMIT;
+    }
+
     // Check live inputs, replace the form and register the decision in one writer order.
     <T> T save(String expectedToken, String form, Before before, After<T> after) throws IOException {
-        if (form == null || form.length() > LIMIT || !UTF_8.newEncoder().canEncode(form)
-                || form.getBytes(UTF_8).length > LIMIT) throw new IOException("选刊表单内容无效或过长");
+        if (!fits(form)) throw new IOException("选刊表单内容无效或过长");
         // A fresh generation prevents a stale editor from succeeding after a change and a revert.
         String payload = UUID.randomUUID() + "\n" + form;
         synchronized (VenueStore.class) {
