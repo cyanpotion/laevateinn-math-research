@@ -648,7 +648,10 @@ public final class ResponsesClient implements AutoCloseable {
             "\\.(?:localhost|local|localdomain|lan|internal|intranet|corp|home|arpa|onion|[0-9]+|0x[0-9a-f]+)$");
     private static final Pattern PRIVATE_PAGE = Pattern.compile(
             "(?i)[@%?#\\\\\\p{C}\\p{Zl}\\p{Zp}\\uFFFD]|密码|口令|令牌|凭据|密钥|私钥|账号|帐号|邮箱|授权"
-            + "|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{6,}|eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+"
+            + "|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{6,}"
+            // Any later eyJ in the same run has the same dot separators. Check the first
+            // occurrence only, so repeated prefixes cannot cause quadratic rescanning.
+            + "|(?<![\\w-])(?>[\\w-]*?eyJ)[\\w-]++\\.[\\w-]++\\.[\\w-]++"
             + "|(?:token|password|passwd|secret|bearer|cookie|authorization|api[ _-]?key|private[ _-]?key|"
             + "signature|credential|session(?:id)?|(?<![a-z0-9])(?:auth|oauth2?|signed|login|sig|key|account|"
             + "user(?:s|name)?|e-?mail))(?=$|[^a-z0-9])");
@@ -667,7 +670,7 @@ public final class ResponsesClient implements AutoCloseable {
             URI url = URI.create(address);
             if (!"https".equalsIgnoreCase(url.getScheme()) && !"http".equalsIgnoreCase(url.getScheme())
                     || url.getHost() == null || url.getRawUserInfo() != null || url.getRawAuthority().endsWith(":")
-                    || url.getPort() == 0 || url.getPort() > 65535 || url.getRawPath().length() > 2048) {
+                    || url.getPort() == 0 || url.getPort() > 65535) {
                 return Optional.empty();
             }
             String host = url.getHost().toLowerCase(Locale.ROOT).replaceFirst("\\.$", "");
@@ -683,7 +686,6 @@ public final class ResponsesClient implements AutoCloseable {
             String port = url.getPort() < 0 || url.getPort() == standard ? "" : ":" + url.getPort();
             // Keep reserved escapes such as %2F intact. Match UTF-8 URLs with their display form.
             String page = URI.create(scheme + "://" + host + port + url.getRawPath()).toASCIIString();
-            if (page.length() > 2048) return Optional.empty();
             return Optional.of(ESCAPE.matcher(page).replaceAll(match -> match.group().toUpperCase(Locale.ROOT)));
         } catch (IllegalArgumentException malformed) {
             return Optional.empty();

@@ -5,9 +5,11 @@ import com.xenoamess.cyan_potion.laevateinn.StudioDialogue.Sources;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Choice;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -75,6 +77,25 @@ final class StudioChatArchiveTest {
                 Collections.nCopies(count, TURN), Collections.nCopies(count, NONE));
         var entries = List.of(longEntry, many);
         assertEquals(entries, decode(encode(entries)));
+    }
+
+    @Test void longPublicPathsSurviveReadbackAndLateCredentialsStillFailValidation(@TempDir Path profile)
+            throws Exception {
+        String prefix = PAGE + "/volumes".repeat(9000) + "/%E6%96%87/";
+        var entries = List.of(entry(null, TURN, new Sources(List.of(prefix + "paper"), true)));
+        byte[] bytes = encode(entries);
+        assertEquals(entries, decode(bytes));
+        try (var store = new StudioChatStore(profile)) {
+            store.save(entries);
+        }
+        try (var reopened = new StudioChatStore(profile)) {
+            assertEquals(entries, reopened.load());
+        }
+        var unsafe = entry(null, TURN, new Sources(List.of(prefix + "token"), true));
+        assertPrivate(assertThrows(IOException.class, () -> encode(List.of(unsafe))));
+        byte[] tail = "token".getBytes(US_ASCII);
+        System.arraycopy(tail, 0, bytes, bytes.length - tail.length, tail.length);
+        invalidBody(bytes);
     }
 
     @Test void emptyConversationsIncompleteSourcesAndMalformedFieldsAreNotWritten() {

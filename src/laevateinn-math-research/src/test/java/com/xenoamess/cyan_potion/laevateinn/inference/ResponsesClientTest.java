@@ -624,9 +624,34 @@ class ResponsesClientTest {
         assertTrue(ResponsesClient.publicPage(null).isEmpty());
         for (String suffix : List.of("?q=math&X-Amz-Signature=PRIVATE", "?%61ccess_token=PRIVATE",
                 "?API_KEY=PRIVATE", "?X-Goog-Credential=PRIVATE", "#sig=PRIVATE", "#令牌=PRIVATE",
-                "/%E4%BB%A4%E7%89%8C/PRIVATE", "/%EF%BC%A0name", "/%FF", "/" + "文".repeat(250))) {
+                "/%E4%BB%A4%E7%89%8C/PRIVATE", "/%EF%BC%A0name", "/%FF")) {
             assertTrue(ResponsesClient.publicPage("https://example.test/article" + suffix).isEmpty());
         }
+    }
+
+    @Test
+    void longPathsKeepTheirFullEscapesAndLateSecretsNeverBecomePublicPages() {
+        String base = "https://example.test/";
+        String unicode = "文".repeat(250);
+        assertEquals(base + "%E6%96%87".repeat(250), ResponsesClient.publicPage(base + unicode).orElseThrow());
+        String path = base + "eyJ".repeat(32_768) + "/end";
+        assertEquals(path, ResponsesClient.publicPage(path + "?q=" + "a".repeat(65536)).orElseThrow());
+        for (String tail : List.of("/%74oken/value", "/%FF", "/%E4%BB%A4%E7%89%8C/value", "/%2540",
+                "/prefixeyJab.cd.ef", "/%EF%BC%A0name", "/sk-abcdef", "?q=" + "x".repeat(65536) + "&sig=secret",
+                "?" + "x".repeat(65536) + "%74oken=secret", "#x-goog-signature=secret")) {
+            assertTrue(ResponsesClient.publicPage(path + tail).isEmpty());
+        }
+        assertTrue(ResponsesClient.publicPage(path.replace("example.test", "127.0.0.1")).isEmpty());
+        assertTrue(ResponsesClient.publicPage(path.replace("example.test", "example.local")).isEmpty());
+    }
+
+    @Test
+    void streamedSearchAndFinalCitationsKeepDistinctLongTailsAndDiscardSignedLinks() throws Exception {
+        String prefix = "https://example.test/" + "segment/".repeat(9_000);
+        String output = search(prefix + "first?query=ordinary", prefix + "bad?access_token=private",
+                prefix + "first#duplicate") + "," + cited("final_answer", prefix + "%e6%96%87%2ftail");
+        replies.add(new Reply(200, completed(output)));
+        assertEquals(List.of(prefix + "first", prefix + "%E6%96%87%2Ftail"), round().searchSources());
     }
 
     @Test
@@ -685,16 +710,17 @@ class ResponsesClientTest {
     @Test
     void manyDistinctPagesAndLateCitationsRetainTheirOrderWithoutTruncatingAnAddress() throws Exception {
         String base = "https://math.example.test/";
-        String longest = base + "a".repeat(2048 - base.length());
-        var pages = new ArrayList<>(List.of(longest + "b", longest, longest + "?query=duplicate"));
+        String prefix = base + "a".repeat(2048 - base.length());
+        var pages = new ArrayList<>(List.of(prefix + "b", prefix, prefix + "?query=duplicate"));
         for (int i = 0; i < 140; i++) pages.add(base + i);
         pages.add("https://localhost/private");
         replies.add(new Reply(200, completed(search(pages.toArray(String[]::new)) + ","
                 + cited("final_answer", base + "citation"))));
         var sources = round().searchSources();
-        assertEquals(142, sources.size());
-        assertEquals(longest, sources.getFirst());
-        assertEquals(base + "139", sources.get(140));
+        assertEquals(143, sources.size());
+        assertEquals(prefix + "b", sources.getFirst());
+        assertEquals(prefix, sources.get(1));
+        assertEquals(base + "139", sources.get(141));
         assertEquals(base + "citation", sources.getLast());
     }
 

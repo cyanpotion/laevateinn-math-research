@@ -92,10 +92,13 @@ final class StudioChatSourcesTest {
 
     @Test void longOriginsAndPathsKeepDistinctEndingsAndLeaveThePortraitAndButtonsClear() {
         String domain = "https://" + "subdomain.".repeat(15);
-        String path = "/papers/" + "volumes/".repeat(200);
+        String path = "/papers/" + "volumes/".repeat(1024);
         var links = List.of(domain + "first.test" + path + "a", domain + "second.test" + path + "b");
-        sources.show(links);
+        sources.show(List.of(links.getFirst() + "/%74oken/value", links.getLast() + "#X-Amz-Signature=private"));
+        assertFalse(sources.open());
+        sources.show(List.of(links.getFirst() + "?utm=tracking", links.getLast()));
         paint(sources);
+        assertEquals(5, canvas.controls.size());
         int top = canvas.find("chat_sources_copy_0").y();
         int other = canvas.find("chat_sources_copy_1").y();
         assertFalse(Arrays.equals(pixels(130, top - 8, 452, 23), pixels(130, other - 8, 452, 23)));
@@ -103,6 +106,8 @@ final class StudioChatSourcesTest {
         assertTrue(Arrays.stream(pixels(870, 0, 570, 900)).allMatch(pixel -> pixel == 0));
         sources.press("chat_sources_copy_0");
         assertEquals(links.getFirst(), copied.getFirst().toASCIIString());
+        sources.press("chat_sources_open_1");
+        assertEquals(links.getLast(), opened.getFirst().toASCIIString());
     }
 
     @Test void unavailableDesktopActionsShowFeedbackWithoutExposingNativeDiagnostics() {
