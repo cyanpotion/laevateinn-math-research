@@ -149,7 +149,9 @@ class ReferencePageScopeTest {
     @Test void printedAndImpossiblePagesKeepTheConfiguredRetryLimit() throws Exception {
         var run = ready(2);
         assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, QUOTE, 1).isEmpty());
-        assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, "invalid", 2).isEmpty());
+        assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, "p.2", 2).isEmpty());
+        assertThrows(SourceDesk.UnregisteredPage.class,
+                () -> SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, "connected", 2));
         for (String locator : List.of("p.2", "PDF p.99")) {
             var c = dispatch(run);
             var result = apply(c, locator);

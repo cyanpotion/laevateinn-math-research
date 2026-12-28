@@ -33,7 +33,8 @@ public final class ReferenceStage implements Stage {
             用冻结稿索引逐条回到正文和书目，自行复点并查漏引。索引的 P 是本稿页序，不能填作所引原文页码。
             登记的来源 PDF 仅在本机核对，不随请求发送。请依法查阅同版公开原文及上下文，不能以检索摘要替代。
             短引须能在登记范围内定位到唯一一页。遇到“缺原文”请核对版本、页码和逐字短引，不得编造。
-            data.mode="audit"，rows 数组每行含 id、quote（对应来源 PDF 一页内的 10 至 200 字符连续短引）、
+            data.mode="audit"，rows 数组每行含 id、quote（对应来源 PDF 同一页内的连续原文，只摘够核对并唯一定位的最短片段，
+            须有实质内容，不能只写页码或标点，另须遵守本轮来源与规范的引用要求）、
             locator（原文位置）、checks（键为适用的指标名，值为 {"result":"PASS|FAIL|PENDING","basis":"逐项依据"}）。
             确认所引原件的 PDF 实际页序时，locator 单独写作 PDF p.2（从 1 起），章节和版本写在依据中。
             若只知道印刷页码或章节，按实际所见记录，不得将其当作 PDF 页序。

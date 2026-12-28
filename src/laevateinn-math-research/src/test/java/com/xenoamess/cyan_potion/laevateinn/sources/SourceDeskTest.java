@@ -151,7 +151,11 @@ class SourceDeskTest {
                     content.beginText();
                     content.setFont(font, 12);
                     content.newLineAtOffset(72, 720);
-                    content.showText(line);
+                    content.setLeading(16);
+                    for (String part : line.split("\\R")) {
+                        content.showText(part);
+                        content.newLine();
+                    }
                     content.endText();
                 }
             }
@@ -215,7 +219,8 @@ class SourceDeskTest {
         assertTrue(quote(doi, "length 20. The tree").isEmpty());
         assertTrue(quote(doi, "The path p has length 20.").isEmpty());
         assertTrue(quote(doi, "The path P has length 2").isEmpty());
-        assertTrue(quote(doi, "The path").isEmpty());
+        assertEquals(Optional.of(locator), quote(doi, "The path"));
+        assertTrue(quote(doi, "The pat").isEmpty());
         assertTrue(quote("10.1234/Other", text).isEmpty());
         assertTrue(quote("https://doi.org.invalid/" + doi, text).isEmpty());
         assertTrue(quote(pdf.toString(), text).isEmpty());
@@ -224,6 +229,36 @@ class SourceDeskTest {
         manuscript(2);
         assertTrue(quote(doi, text).isEmpty());
         assertTrue(SourceDesk.matchQuote(book, "example", 2, profile, doi, text).isEmpty());
+    }
+
+    @Test void matchingUsesPageContentAndUniquenessInsteadOfQuotationLength() throws Exception {
+        String origin = "https://example.org/short";
+        String passage = "A tree on n vertices contains exactly n minus one edges.\n".repeat(8) + "This proves the claim.";
+        writeTextPdf("x > 0", "x > 0", passage);
+        save(form().replace("Publisher 2026", origin));
+        assertEquals(Availability.READY, probe(origin));
+        assertTrue(quote(origin, "x > 0").orElseThrow().endsWith("#page=2"));
+        assertTrue(quote(origin, passage.replace('\n', ' ')).orElseThrow().endsWith("#page=3"));
+        assertTrue(quote(origin, "x > 0 A tree").isEmpty());
+        assertTrue(quote(origin, "A tree proves the claim.").isEmpty());
+        assertTrue(quote(origin, "x\u200b > 0").isEmpty());
+    }
+
+    @Test void scannedPageLabelsAndPunctuationAloneAreNotEvidence() throws Exception {
+        String origin = "https://example.org/scans";
+        writeTextPdf("Actual content outside the registration.", "Page 2 of 3", "----");
+        save(form().replace("Publisher 2026", origin));
+        assertEquals(Availability.NO_TEXT, probe(origin));
+        assertTrue(quote(origin, "Page 2 of 3").isEmpty());
+    }
+
+    @Test void shortMatchesOnTwoRegisteredPagesAreAmbiguousEvenWithALocator() throws Exception {
+        String origin = "https://example.org/equations";
+        writeTextPdf("", "2+2=4", "2+2=4");
+        save(form().replace("Publisher 2026", origin));
+        assertEquals(Availability.READY, probe(origin));
+        assertTrue(quote(origin, "2+2=4").isEmpty());
+        assertTrue(SourceDesk.matchQuote(book, "example", 1, profile, origin, "2+2=4", 2).isEmpty());
     }
 
     @Test void quoteCannotCrossRegistrationGapsOrChooseAmongConflictingMatches() throws Exception {

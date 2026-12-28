@@ -17,11 +17,14 @@ import java.util.regex.Pattern;
 /** Search one verified snapshot in memory. Only page numbers leave this reader. */
 final class SourcePages extends PDFTextStripper {
     private static final Pattern SPACE = Pattern.compile("(?U)\\s+");
+    private static final Pattern PAGE_NUMBER = Pattern.compile(
+            "(?iU)(?:pdf\\h++)?(?:page\\h++|p\\.\\h*+|第\\h*+)?\\d++(?:\\h*+(?:of|/)\\h*+\\d++)?(?:\\h*+页)?\\.?");
     private final Pattern term;
     private final BitSet quotePages;
     private final StringWriter page = new StringWriter();
     private final StringJoiner hits = new StringJoiner("、");
-    private int extracted, characters, matchedPage;
+    private int extracted, matchedPage;
+    private long characters, capacity = 500_000;
     private boolean searchable;
 
     private SourcePages(int first, int last, String term, BitSet quotePages) {
@@ -39,6 +42,15 @@ final class SourcePages extends PDFTextStripper {
 
     static String normalize(String value) {
         return SPACE.matcher(Normalizer.normalize(value, Normalizer.Form.NFC)).replaceAll(" ").strip();
+    }
+
+    // A scan with only a page number has no usable text. Short prose and expressions such as
+    // "x>0" or "2+2=4" can still locate a passage. Its relevance is for the readers to assess.
+    static boolean hasContent(String text) {
+        if (PAGE_NUMBER.matcher(text).matches()) return false;
+        return text.codePoints().anyMatch(Character::isLetter)
+                || text.codePoints().anyMatch(Character::isDigit)
+                && text.codePoints().anyMatch(c -> Character.getType(c) == Character.MATH_SYMBOL);
     }
 
     // Don't turn "length 20" or "length 2.5" into evidence for "length 2".
@@ -86,12 +98,20 @@ final class SourcePages extends PDFTextStripper {
 
     @Override public void processPage(PDPage current) throws IOException {
         if (Thread.currentThread().isInterrupted()) throw new IOException();
-        if (quotePages == null || quotePages.get(getCurrentPageNo())) super.processPage(current);
+        if (quotePages != null) {
+            if (!quotePages.get(getCurrentPageNo())) return;
+            // PDFBox holds glyph positions for the current page. Reserve space for the positions,
+            // their text and the document without charging later pages for earlier ones.
+            var vm = Runtime.getRuntime();
+            capacity = (vm.maxMemory() - vm.totalMemory() + vm.freeMemory()) / 512;
+            characters = 0;
+        }
+        super.processPage(current);
     }
 
     @Override protected void processTextPosition(TextPosition position) {
         characters += position.getUnicode() == null ? 1 : Math.max(1, position.getUnicode().length());
-        if (characters > 500_000 || Thread.currentThread().isInterrupted()) throw new IllegalArgumentException();
+        if (characters > capacity || Thread.currentThread().isInterrupted()) throw new IllegalArgumentException();
         super.processTextPosition(position);
     }
 
@@ -105,8 +125,7 @@ final class SourcePages extends PDFTextStripper {
             if (term.matcher(line.toLowerCase(Locale.ROOT)).find()) hits.add(Integer.toString(getCurrentPageNo()));
             return;
         }
-        // Page numbers alone on an otherwise scanned document do not permit a 10-character quote.
-        if (line.codePointCount(0, line.length()) < 10 || line.codePoints().noneMatch(Character::isLetterOrDigit)) return;
+        if (!hasContent(line)) return;
         searchable = true;
         if (term != null && term.matcher(line).find()) matchedPage = matchedPage == 0 ? getCurrentPageNo() : -1;
     }

@@ -156,6 +156,13 @@ public final class SourceDesk {
         }
     }
 
+    /** Check the shape of a quotation without consulting the registry or the source document. */
+    public static boolean hasQuoteContent(String text) {
+        return text != null && SourcePages.hasContent(text) && text.codePoints().noneMatch(c ->
+                Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
+                        || Character.getType(c) == Character.SURROGATE);
+    }
+
     /**
      * Locate a short quotation on a unique registered PDF page. This only establishes a text location,
      * not that the quoted result supports the manuscript's claim. Never accepts a file path from a model.
@@ -165,7 +172,7 @@ public final class SourceDesk {
      * @param edition current saved manuscript edition
      * @param profile local player's profile
      * @param origin public HTTPS address or DOI of the cited work
-     * @param shortQuote verbatim quotation of 10–200 code points
+     * @param shortQuote minimal verbatim excerpt identifying the relevant passage on one page
      * @return a SHA-256 and one-based PDF page, or empty if the match is missing or ambiguous
      * @throws IOException if the manuscript or registry cannot be verified or the search is cancelled
      */
@@ -190,15 +197,9 @@ public final class SourceDesk {
     public static Optional<String> matchQuote(Notebook notebook, String paperId, int edition, Path profile,
                                               String origin, String shortQuote, int physicalPage) throws IOException {
         checkCancelled();
-        if (physicalPage < 0 || shortQuote == null || shortQuote.length() > 400
-                || shortQuote.codePointCount(0, shortQuote.length()) > 200 || edition < 1) return Optional.empty();
+        if (physicalPage < 0 || shortQuote == null || edition < 1) return Optional.empty();
         String quote = SourcePages.normalize(shortQuote);
-        int length = quote.codePointCount(0, quote.length());
-        if (length < 10 || length > 200 || quote.codePoints().noneMatch(Character::isLetterOrDigit)
-                || quote.codePoints().anyMatch(c -> Character.isISOControl(c)
-                    || Character.getType(c) == Character.FORMAT || Character.getType(c) == Character.SURROGATE)) {
-            return Optional.empty();
-        }
+        if (!hasQuoteContent(quote)) return Optional.empty();
         return lookup(notebook, paperId, edition, profile, origin, quote, physicalPage).locator();
     }
 

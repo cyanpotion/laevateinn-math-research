@@ -74,13 +74,27 @@ class ReferenceSubmissionTest {
         invalid(data, false, "data.rows[1].ref");
         ((ObjectNode) data.at("/rows/0")).put("corrections", "file:///PrivateOnly");
         invalid(data, false, "data.rows[0].corrections");
-        ((ObjectNode) data.at("/rows/0")).put("quote", "short");
+        ((ObjectNode) data.at("/rows/0")).put("quote", "PDF p.2");
         invalid(data, false, "data.rows[0].quote");
         data = audit();
         data.putArray("pending").add("R1").add("R1");
         invalid(data, false, "data.pending[1]");
         ((ObjectNode) data.path("faults")).remove("SUBSTANTIVE_ERROR");
         invalid(data, true, "data.faults.SUBSTANTIVE_ERROR");
+    }
+
+    @Test void quotationShapeAllowsShortAndLongPassagesAndRejectsEmptyEvidence() throws IOException {
+        var data = audit();
+        var row = (ObjectNode) data.at("/rows/0");
+        for (var quote : List.of("x>0", "2+2=4", "连通图", "The tree has no cycles. ".repeat(20))) {
+            row.put("quote", quote);
+            ReferenceSubmission.validate(data, true);
+            ReferenceSubmission.progress(data);
+        }
+        for (var quote : List.of(" ", "...", "Page 17", "第 7 页", "202600000000000", "x\u200by")) {
+            row.put("quote", quote);
+            invalid(data, false, "data.rows[0].quote");
+        }
     }
 
     @Test void incompleteNotesStayOpenButActualInitialTablesAndRevisionsGetFieldDiagnostics() throws IOException {

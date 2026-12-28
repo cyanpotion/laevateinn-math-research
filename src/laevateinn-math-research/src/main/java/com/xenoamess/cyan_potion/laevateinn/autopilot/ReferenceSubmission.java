@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Fault;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Metric;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Use;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Verdict;
+import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 
 import java.io.IOException;
 import java.util.HashSet;
@@ -131,9 +132,8 @@ final class ReferenceSubmission {
     }
 
     private static void location(JsonNode row, String path) throws IOException {
-        String quote = field(row, "quote", path);
-        int length = quote.codePointCount(0, quote.length());
-        require(length >= 10 && length <= 200, path + ".quote", "请摘录原文同一页内的 10 至 200 个连续字符，不得拼凑或编造。");
+        require(SourceDesk.hasQuoteContent(field(row, "quote", path)), path + ".quote",
+                "请从同一页连续摘录足以核对和定位的最短原文，不能只填页码、标点或不可见字符。");
         field(row, "locator", path);
     }
 
