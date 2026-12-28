@@ -134,8 +134,13 @@ final class StudioBudget {
         return begin(registration, paper, step, independent, independent, model, request);
     }
 
-    synchronized Ticket begin(UUID registration, String paper, int step, boolean independent, boolean search,
-                              String model, UUID request) throws IOException {
+    Ticket begin(UUID registration, String paper, int step, boolean independent, boolean search,
+                 String model, UUID request) throws IOException {
+        return begin(registration, paper, step, independent, search, model, request, null);
+    }
+
+    private synchronized Ticket begin(UUID registration, String paper, int step, boolean independent, boolean search,
+                                      String model, UUID request, Permit reconnectOf) throws IOException {
         acquire();
         try {
             var entry = BudgetLog.request(registration, paper, step, independent, model, request);
@@ -150,7 +155,7 @@ final class StudioBudget {
                 requireReviewCapacity(Scope.paper(paper), paperLimit(paper));
             }
             meter.bind(paper, entry.owner());
-            Permit permit = meter.begin(entry);
+            Permit permit = meter.begin(entry, reconnectOf);
             try {
                 checkpoint();
             } catch (IOException | RuntimeException failure) {
@@ -212,12 +217,16 @@ final class StudioBudget {
 
         Ticket continuation(UUID next) throws IOException {
             if (!"coordinator".equals(entry.role())) throw new IOException("独立核对不能调用研究工具。");
-            return reconnect(next);
+            return nextPost(next, null);
         }
 
         Ticket reconnect(UUID next) throws IOException {
+            return nextPost(next, permit);
+        }
+
+        private Ticket nextPost(UUID next, Permit reconnectOf) throws IOException {
             return begin(entry.owner().registration(), entry.paper(), entry.step(),
-                    "independent".equals(entry.role()), search, entry.model(), next);
+                    "independent".equals(entry.role()), search, entry.model(), next, reconnectOf);
         }
 
         void finish(Outcome outcome) { finish(new Usage(outcome, -1, -1)); }
@@ -416,10 +425,19 @@ final class StudioBudget {
                 不含抽题、手动讨论、编译和本地证明。不能从请求次数推算订阅余额。
                 达到上限只暂停新请求。调整预算后可重新预览伴读，或回研究记录处理阻碍并重新委托。
                 """).append(REVIEW_LIMIT).append('\n');
-        out.append(paper == null ? "全室" : "本篇").append("最近 20 次请求 · 起止时间为 UTC\n");
+        out.append(paper == null ? "全室" : "本篇").append("最近 20 次请求 · 按开始顺序编号，起止时间为 UTC\n");
         var rows = meter.checkpoint().stream().filter(row -> paper == null || paper.equals(row.request().paper()))
-                .sorted(java.util.Comparator.comparing(Receipt::started).reversed()).limit(20).toList();
-        for (var receipt : rows) {
+                .sorted(java.util.Comparator.comparing(Receipt::started)).toList();
+        int first = Math.max(0, rows.size() - 20);
+        var numbers = new HashMap<String, Integer>();
+        for (var row : rows.subList(first, rows.size())) {
+            if (row.reconnectOf() != null) numbers.put(row.reconnectOf().toString(), null);
+        }
+        if (!numbers.isEmpty()) {
+            for (int i = 0; i < rows.size(); i++) numbers.replace(rows.get(i).request().requestId(), i + 1);
+        }
+        for (int i = rows.size() - 1; i >= first; i--) {
+            var receipt = rows.get(i);
             var r = receipt.request();
             boolean running = active.contains(r.requestId());
             String status = running ? "运行中" : switch (receipt.usage().outcome()) {
@@ -428,6 +446,10 @@ final class StudioBudget {
                 case FAILED -> "失败";
                 case UNKNOWN -> "结果未知";
             };
+            out.append("第 ").append(i + 1).append(" 笔 · ");
+            if (receipt.reconnectOf() != null) {
+                out.append("第 ").append(numbers.get(receipt.reconnectOf().toString())).append(" 笔的重连 · ");
+            }
             if (r.step() == 0) out.append("中文伴读 · ");
             else out.append("第 ").append(r.step()).append(" 步 · ")
                     .append("independent".equals(r.role()) ? "独立核对" : "主会话").append(" · ");

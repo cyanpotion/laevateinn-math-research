@@ -33,6 +33,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  */
 public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, List<Receipt> receipts) {
     private static final int MAGIC = 0x52425101;
+    private static final int LINKED_MAGIC = 0x52425102;
+    private static final int RECONNECT = 0x80;
     private static final String CATEGORY = "research-budget", FILE = "requests.bin";
     private static final String RESPONSES = "research-session-receipts";
     private static final int RESPONSE_LIMIT = 256;
@@ -49,6 +51,11 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
     public BudgetLog {
         papers = Map.copyOf(papers);
         receipts = List.copyOf(receipts);
+        if (hasLinks(receipts)) ResearchBudget.validateLinks(receipts);
+    }
+
+    private static boolean hasLinks(List<Receipt> rows) {
+        return rows.stream().anyMatch(r -> r.reconnectOf() != null);
     }
 
     public static String paperId(String paper) {
@@ -76,7 +83,8 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
         int end = bytes.length - Integer.BYTES;
         if (end < 4 || ByteBuffer.wrap(bytes).getInt(end) != checksum(bytes, end)) throw new IOException(ERROR);
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes, 0, end))) {
-            if (in.readInt() != MAGIC) throw new IOException(ERROR);
+            int format = in.readInt();
+            if (format != MAGIC && format != LINKED_MAGIC) throw new IOException(ERROR);
             UUID revision = uuid(in);
             var room = limits(in);
             int count = count(in);
@@ -92,11 +100,14 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
                 var request = request(uuid(in), in.readUTF(), in.readUnsignedByte(), in.readBoolean(), in.readUTF(), id);
                 var start = instant(in);
                 var stop = instant(in);
-                var outcome = Outcome.values()[in.readUnsignedByte()];
+                int code = in.readUnsignedByte();
+                boolean linked = format == LINKED_MAGIC && (code & RECONNECT) != 0;
+                var outcome = Outcome.values()[linked ? code ^ RECONNECT : code];
                 if (!seen.add(id)) throw new IOException(ERROR);
-                receipts.add(new Receipt(request, start, stop, new Usage(outcome, in.readLong(), in.readLong())));
+                var usage = new Usage(outcome, in.readLong(), in.readLong());
+                receipts.add(new Receipt(request, start, stop, usage, linked ? uuid(in) : null));
             }
-            if (in.available() != 0) throw new IOException(ERROR);
+            if (in.available() != 0 || format == LINKED_MAGIC && !hasLinks(receipts)) throw new IOException(ERROR);
             return new BudgetLog(revision, room, papers, receipts);
         } catch (RuntimeException | IOException invalid) {
             throw new IOException(ERROR);
@@ -209,7 +220,9 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
     private byte[] encode() throws IOException {
         var bytes = new ByteArrayOutputStream();
         try (var out = new DataOutputStream(bytes)) {
-            out.writeInt(MAGIC);
+            // Keep unlinked checkpoints byte-identical for compare-and-replace of old saves.
+            // In v2 only a marked outcome byte adds a UUID at the end of that receipt.
+            out.writeInt(hasLinks(receipts) ? LINKED_MAGIC : MAGIC);
             uuid(out, revision);
             limits(out, room);
             out.writeInt(papers.size());
@@ -228,9 +241,10 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
                 out.writeUTF(modelId(req.model()));
                 instant(out, receipt.started());
                 instant(out, receipt.ended());
-                out.writeByte(receipt.usage().outcome().ordinal());
+                out.writeByte(receipt.usage().outcome().ordinal() | (receipt.reconnectOf() == null ? 0 : RECONNECT));
                 out.writeLong(receipt.usage().inputTokens());
                 out.writeLong(receipt.usage().outputTokens());
+                if (receipt.reconnectOf() != null) uuid(out, receipt.reconnectOf());
             }
             var data = bytes.toByteArray();
             if (data.length > SIZE - 4) throw new IOException(ERROR);

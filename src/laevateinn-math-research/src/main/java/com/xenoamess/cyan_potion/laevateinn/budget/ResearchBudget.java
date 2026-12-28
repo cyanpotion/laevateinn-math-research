@@ -49,6 +49,10 @@ public final class ResearchBudget {
             return new Key(owner.registration, taskId, requestId);
         }
 
+        private Key previous(UUID id) {
+            return new Key(owner.registration, taskId, id.toString());
+        }
+
         private List<Scope> scopes() {
             return List.of(Scope.ROOM, Scope.paper(paper), Scope.registration(owner.registration),
                     Scope.workspace(owner.workspace));
@@ -130,8 +134,12 @@ public final class ResearchBudget {
         }
     }
 
-    /** A successful, failed, or unresolved send. No prompt, answer or authorization data. */
-    public record Receipt(Request request, Instant started, Instant ended, Usage usage) {
+    /** A reconnect names only its immediately preceding POST. Older and ordinary sends have no link. */
+    public record Receipt(Request request, Instant started, Instant ended, Usage usage, UUID reconnectOf) {
+        public Receipt(Request request, Instant started, Instant ended, Usage usage) {
+            this(request, started, ended, usage, null);
+        }
+
         public Receipt {
             Objects.requireNonNull(request);
             Objects.requireNonNull(usage);
@@ -176,6 +184,33 @@ public final class ResearchBudget {
     private final Map<Scope, Meter> meters = new HashMap<>();
     private final Map<Key, Permit> running = new HashMap<>();
     private final Map<Key, Receipt> receipts = new LinkedHashMap<>();
+
+    private static boolean follows(Receipt previous, Request next, Instant start) {
+        if (previous == null || previous.ended.isAfter(start)) return false;
+        Request first = previous.request;
+        return first.owner.equals(next.owner) && first.paper.equals(next.paper) && first.step == next.step
+                && first.taskId.equals(next.taskId) && !first.requestId.equals(next.requestId)
+                && first.role.equals(next.role) && first.model.equals(next.model);
+    }
+
+    // Validate in stored order, even at equal timestamps. A later usage report may have resolved
+    // the predecessor, so its current outcome cannot identify a reconnect on recovery.
+    static void validateLinks(Iterable<Receipt> history) {
+        var parents = new HashMap<Key, Receipt>();
+        for (Receipt row : history) {
+            if (row.reconnectOf != null) parents.put(row.request.previous(row.reconnectOf), null);
+        }
+        if (parents.isEmpty()) return;
+        for (Receipt row : history) {
+            if (row.reconnectOf != null) {
+                var previous = parents.remove(row.request.previous(row.reconnectOf));
+                if (!follows(previous, row.request, row.started)) {
+                    throw new IllegalArgumentException("Invalid research reconnect");
+                }
+            }
+            parents.replace(row.request.key(), row);
+        }
+    }
 
     private static final class Meter {
         int requests;
@@ -223,6 +258,7 @@ public final class ResearchBudget {
                 }
             }
         }
+        validateLinks(receipts.values());
     }
 
     /** Explicit player-approved binding or migration. An active paper must first settle. */
@@ -252,6 +288,11 @@ public final class ResearchBudget {
 
     /** Atomically admit a single send across all four scopes or fail without a reservation. */
     public synchronized Permit begin(Request request) throws Denied {
+        return begin(request, null);
+    }
+
+    /** Only the original local permit can link the next POST. Each POST consumes one local request. */
+    public synchronized Permit begin(Request request, Permit previous) throws Denied {
         if (!request.owner.equals(bindings.get(request.paper))) {
             throw new Denied(Reason.OWNER, Scope.paper(request.paper));
         }
@@ -260,6 +301,7 @@ public final class ResearchBudget {
             throw new Denied(Reason.DUPLICATE, Scope.registration(key.registration));
         }
         Instant now = now();
+        UUID reconnectOf = previous == null ? null : previous.predecessor(this, request, now);
         List<Scope> scopes = request.scopes();
         // Completing a worker frees a slot, but never refunds earlier attempts or time.
         // Check all ceilings before telling the caller to wait for concurrency.
@@ -290,7 +332,8 @@ public final class ResearchBudget {
                 meter.since = now;
             }
         }
-        var permit = new Permit(request, now);
+        if (previous != null) previous.reconnected = true;
+        var permit = new Permit(request, now, reconnectOf);
         running.put(key, permit);
         return permit;
     }
@@ -299,10 +342,27 @@ public final class ResearchBudget {
     public final class Permit implements AutoCloseable {
         private final Request request;
         private final Instant started;
+        private final UUID reconnectOf;
+        private boolean reconnected;
 
-        private Permit(Request request, Instant started) {
+        private Permit(Request request, Instant started, UUID reconnectOf) {
             this.request = request;
             this.started = started;
+            this.reconnectOf = reconnectOf;
+        }
+
+        private UUID predecessor(ResearchBudget target, Request next, Instant now) {
+            if (target != ResearchBudget.this || reconnected) {
+                throw new IllegalArgumentException("Invalid research reconnect");
+            }
+            var prior = receipts.get(request.key());
+            if (!follows(prior, next, now)
+                    || prior.usage.outcome != Outcome.UNKNOWN && prior.usage.outcome != Outcome.FAILED) {
+                throw new IllegalArgumentException("Invalid research reconnect");
+            }
+            UUID id = UUID.fromString(request.requestId);
+            if (!request.requestId.equals(id.toString())) throw new IllegalArgumentException("Invalid research reconnect");
+            return id;
         }
 
         /** Use as the worker timeout. Recheck at safe points after limit changes. */
@@ -350,7 +410,7 @@ public final class ResearchBudget {
             if (prior == null || !request.equals(prior.request)) return false;
             Usage reconciled = prior.usage.completeWith(usage);
             if (prior.usage.equals(reconciled)) return false;
-            receipts.put(key, new Receipt(request, prior.started, prior.ended, reconciled));
+            receipts.put(key, new Receipt(request, prior.started, prior.ended, reconciled, prior.reconnectOf));
             return true;
         }
         if (!request.equals(permit.request)) {
@@ -364,7 +424,7 @@ public final class ResearchBudget {
                 meter.elapsed = meter.elapsed.plus(Duration.between(meter.since, end));
             }
         }
-        receipts.put(key, new Receipt(request, permit.started, end, usage));
+        receipts.put(key, new Receipt(request, permit.started, end, usage, permit.reconnectOf));
         return true;
     }
 
@@ -373,7 +433,7 @@ public final class ResearchBudget {
         var snapshot = new ArrayList<>(receipts.values());
         Instant cutoff = now();
         for (Permit permit : running.values()) {
-            snapshot.add(new Receipt(permit.request, permit.started, cutoff, UNKNOWN));
+            snapshot.add(new Receipt(permit.request, permit.started, cutoff, UNKNOWN, permit.reconnectOf));
         }
         return List.copyOf(snapshot);
     }

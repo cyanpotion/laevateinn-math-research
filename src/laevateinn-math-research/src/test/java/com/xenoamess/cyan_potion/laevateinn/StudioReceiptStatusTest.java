@@ -78,6 +78,60 @@ class StudioReceiptStatusTest {
     }
 
     @Test
+    void acceptedReconnectBlocksReleaseWithoutResolvingEarlierUnknownSends() throws IOException {
+        for (boolean independent : List.of(true, false)) {
+            int step = independent ? 5 : 6;
+            var profile = Files.createDirectory(home.resolve("reconnect-" + step));
+            var run = ResearchRun.start("private-paper", step).dispatch("draft", "rules", calls);
+            var root = start(profile, run.id(), step, independent,
+                    independent ? calls.independent() : calls.coordinator());
+            root.finish(Outcome.UNKNOWN);
+            var second = root.reconnect(UUID.randomUUID());
+            second.finish(Outcome.UNKNOWN);
+            var last = second.reconnect(UUID.randomUUID());
+            last.finish(independent ? Outcome.COMPLETED : Outcome.FAILED);
+
+            var status = StudioReceiptStatus.read(profile, run);
+            String sheet = StudioReview.receiptTemplate(run, status);
+            assertThrows(IllegalArgumentException.class, () -> StudioReview.reconcile(run,
+                    sheet.replace("选择=", "选择=确认未受理"), status));
+            assertTrue(status.summary().contains(independent ? "独立请求 已受理" : "协调请求 已受理，未取得完整结果"));
+            assertTrue(status.summary().contains("受理未知"));
+            assertTrue(status.summary().contains("重连 2 次"));
+            assertEquals(1, StudioReview.reconcile(run, sheet.replace("选择=", "选择=确认结果丢失"), status).used());
+            var receipts = BudgetLog.load(profile).receipts();
+            for (var receipt : receipts) {
+                assertFalse(sheet.contains(receipt.request().requestId()));
+                assertEquals(-1, receipt.usage().inputTokens());
+                assertEquals(-1, receipt.usage().outputTokens());
+            }
+            assertEquals(Outcome.UNKNOWN, receipts.getFirst().usage().outcome());
+        }
+    }
+
+    @Test
+    void neitherAnUnlinkedAcceptanceNorARejectedReconnectCanSettleAnUnknownFirstSend() throws IOException {
+        var run = ResearchRun.start("paper", 5).dispatch("draft", "rules", calls);
+        var budget = new StudioBudget(home);
+        var first = budget.begin(owner, run.id(), 5, true, "model", calls.independent());
+        first.finish(Outcome.UNKNOWN);
+        var original = StudioReceiptStatus.read(home, run);
+        var unrelated = budget.begin(owner, run.id(), 5, true, "model", UUID.randomUUID());
+        unrelated.finish(Outcome.UNKNOWN);
+        unrelated.reconnect(UUID.randomUUID()).finish(Outcome.COMPLETED);
+        assertEquals(original, StudioReceiptStatus.read(home, run));
+        first.reconnect(UUID.randomUUID()).finish(Outcome.REJECTED);
+        var status = StudioReceiptStatus.read(home, run);
+        assertTrue(status.summary().contains("独立请求 受理未知"));
+        assertTrue(status.summary().contains("重连 1 次"));
+        assertTrue(status.releaseBlock().isEmpty());
+        var sheet = StudioReview.receiptTemplate(run, status);
+        var held = StudioReview.reconcile(run, sheet.replace("选择=", "选择=保持未知"), status);
+        assertEquals(Status.UNKNOWN, held.status());
+        assertEquals(0, held.used());
+    }
+
+    @Test
     void legacyReservationsNeverBorrowNearbyReceiptsAndUnreadableRecordsCannotRelease() throws IOException {
         var old = ResearchRun.start("paper", 5).dispatch("draft", "rules");
         start(home, old.id(), 5, true, calls.independent()).finish(Outcome.COMPLETED);
@@ -150,6 +204,33 @@ class StudioReceiptStatusTest {
             dialog.choose("确认结果丢失");
             assertEquals(1, s.run.used());
             assertEquals(Status.BLOCKED, s.run.status());
+        }
+    }
+
+    @Test
+    void laterRefusalDoesNotUndoAnAcceptanceWhileTheReleaseDialogIsOpen() throws IOException {
+        var profile = home.resolve("profile");
+        prepare(profile);
+        try (var s = new ResearchSession(home, profile, false)) {
+            var dialog = open(s);
+            var original = s.run;
+            var first = start(profile, s.paper.id(), 6, false, calls.coordinator());
+            first.finish(Outcome.UNKNOWN);
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            assertTrue(dialog.text.contains("协调请求 受理未知"));
+            var accepted = first.reconnect(UUID.randomUUID());
+            accepted.finish(Outcome.FAILED);
+            accepted.reconnect(UUID.randomUUID()).finish(Outcome.REJECTED);
+            dialog.choose("确认未受理");
+            assertTrue(s.message.contains("回执已变化"));
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            assertTrue(dialog.text.contains("协调请求 已受理，未取得完整结果"));
+            dialog.choose("确认未受理");
+            assertTrue(s.message.contains("不能释放"));
+            assertEquals(original, s.notebook.run(s.paper.id()).orElseThrow());
+            dialog.choose("保持未知");
+            assertEquals(Status.UNKNOWN, s.run.status());
+            assertEquals(original.pending(), s.run.pending());
         }
     }
 
