@@ -477,6 +477,20 @@ final class StudioAutoStartTest {
         assertFalse(shown("auto_start"));
     }
 
+    @Test void pauseAndResumeNeverAuthorizeRepairOfAMalformedEnvelope() throws Exception {
+        answer = "{broken";
+        start();
+        press("pause");
+        press("resume");
+        var stopped = settle(Status.BLOCKED);
+        assertEquals(1, calls.size());
+        assertEquals(1, stopped.used());
+        assertEquals(Action.INTERRUPT, stopped.history().getLast().action());
+        assertNull(stopped.history().getLast().report());
+        assertTrue(stopped.gaps().getLast().contains("未请求修正"));
+        assertFalse(shown("auto_start"));
+    }
+
     @Test void stoppingFromAnotherSchedulerKeepsTheStopAndTheOriginalConclusion() throws Exception {
         start();
         try (var other = new ResearchScheduler(room.notebook, 1, ready -> fail("Unexpected dispatch"))) {

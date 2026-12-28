@@ -528,6 +528,7 @@ public final class ResearchPilot implements AutoCloseable {
 
     static final String INDEPENDENT_INCOMPLETE = "独立复核答复仍有缺口，请继续核对。";
 
+    private static final String HELD_REPLY = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
     private record Received(StageReply parsed, Stage.Answer answer) { }
 
     private static boolean standard(Stage stage) {
@@ -751,6 +752,22 @@ public final class ResearchPilot implements AutoCloseable {
             sending = false;
             accepted = true;
             if (second != null) reviewFailure = Unavailable.Issue.COORDINATOR_FORMAT;
+            // A pause withdraws authority to repair or adopt this proposal, even after a quick resume.
+            // Preserve a valid envelope for local review without requiring an actionable submission.
+            if (ctx.heldReplyOnly()) {
+                checkRules(round, grant, policies);
+                if (!grant.active()) return Result.interrupted("委托已失效，本轮结果未采用。");
+                try {
+                    var heldReply = StageReply.parse(raw.text(), run.step(), false);
+                    var gaps = new ArrayList<>(heldReply.gaps());
+                    gaps.addAll(blindGaps);
+                    gaps.add(HELD_REPLY);
+                    return Result.reply(new StepReport(ctx.revision(), heldReply.summary(),
+                            StepReport.Meaning.BLOCKED, heldReply.quote(), gaps, List.of(), 1));
+                } catch (StageReply.Invalid invalid) {
+                    return Result.interrupted("本轮曾暂停或停止，答复格式不完整，未请求修正。");
+                }
+            }
             Received response;
             try {
                 Response original = raw;
@@ -800,7 +817,7 @@ public final class ResearchPilot implements AutoCloseable {
             }
             Stage.Evidence evidence;
             if (held) {
-                evidence = Stage.Evidence.awaiting(ctx, "本轮曾暂停或停止，回复仅供核对，未采纳提案。");
+                evidence = Stage.Evidence.awaiting(ctx, HELD_REPLY);
             } else if (trial != null && trial.ran() && !trial.clean()) {
                 // A broken draft must stay editable, without locking the player into approval.
                 evidence = Stage.Evidence.missing(ctx, "解答未通过隔离试编。请按本机诊断继续修正并重新检查全文。");
