@@ -22,9 +22,6 @@ public final class ProofScratch {
     private static final String CATEGORY = "proof-scratch";
     private static final String FORMAT = "proof-scratch-v1";
     private static final String DAMAGED = "无法核对本版 Lean 源码草稿，请检查本机档案。";
-    private static final int CHALLENGE = 100 * 1024;
-    private static final int SOLUTION = 1024 * 1024;
-    private static final int LIMIT = CHALLENGE + SOLUTION + 256;
     private static final Pattern UNSAFE = Pattern.compile("(?!\\n|\\r\\n)[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private final Path profile;
     private final String key;
@@ -46,7 +43,7 @@ public final class ProofScratch {
     }
 
     public Optional<Draft> load() throws IOException {
-        var bytes = ProfileFiles.read(profile, CATEGORY, key + ".bin", LIMIT);
+        var bytes = ProfileFiles.readFormalization(profile, CATEGORY, key + ".bin");
         return bytes.isEmpty() ? Optional.empty() : Optional.of(decode(bytes.get()));
     }
 
@@ -54,7 +51,7 @@ public final class ProofScratch {
         check(draft);
         String body = draft.challenge + '\0' + draft.solution;
         byte[] bytes = (header(body) + body).getBytes(UTF_8);
-        ProfileFiles.update(profile, CATEGORY, key + ".bin", current -> {
+        ProfileFiles.updateFormalization(profile, CATEGORY, key + ".bin", current -> {
             // Preserve a damaged or misplaced draft for local recovery.
             if (current.isPresent()) decode(current.get());
             return bytes;
@@ -67,7 +64,6 @@ public final class ProofScratch {
     }
 
     private Draft decode(byte[] bytes) throws IOException {
-        if (bytes.length > LIMIT) throw new IOException(DAMAGED);
         String text = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         int start = text.indexOf('\n') + 1;
         int split = text.indexOf('\0', start);
@@ -81,13 +77,13 @@ public final class ProofScratch {
     private static void check(Draft draft) throws IOException {
         if (draft == null || draft.challenge == null || draft.solution == null
                 || draft.challenge.isBlank() && draft.solution.isBlank()) throw new IOException(DAMAGED);
-        check(draft.challenge, CHALLENGE);
-        check(draft.solution, SOLUTION);
+        checkModule(draft.challenge);
+        checkModule(draft.solution);
     }
 
-    private static void check(String source, int limit) throws IOException {
-        if (source.length() > limit || source.getBytes(UTF_8).length > limit || UNSAFE.matcher(source).find())
-            throw new IOException("Lean 源码草稿过长或含无法安全恢复的字符。");
+    private static void checkModule(String source) throws IOException {
+        if (UNSAFE.matcher(source).find())
+            throw new IOException("Lean 源码草稿含无法安全恢复的字符。");
         OutboundMaterial.check(source, true);
     }
 

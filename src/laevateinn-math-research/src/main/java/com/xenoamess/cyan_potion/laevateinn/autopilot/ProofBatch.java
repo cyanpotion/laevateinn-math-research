@@ -42,7 +42,7 @@ final class ProofBatch {
         return List.copyOf(result);
     }
 
-    private static final Pattern REFERENCE = Pattern.compile("(?<=[ (\\[,←])#([1-9][0-9]{0,2})(?=[ ,)\\]\\r\\n]|$)");
+    private static final Pattern REFERENCE = Pattern.compile("(?<=[ (\\[,←])#([1-9][0-9]{0,9})(?=[ ,)\\]\\r\\n]|$)");
 
     static final class TooLarge extends IOException {}
 
@@ -56,9 +56,9 @@ final class ProofBatch {
         var result = new StringBuilder();
         int start = 0;
         while (matcher.find()) {
-            int index = Integer.parseInt(matcher.group(1)) - 1;
+            long index = Long.parseLong(matcher.group(1)) - 1;
             if (index >= position || index >= rows.size()) throw new IOException();
-            String name = rows.get(index).target();
+            String name = rows.get((int) index).target();
             if (name.indexOf('.') <= 0 || !Character.isUpperCase(name.charAt(0))) throw new IOException();
             // A short #1 can expand to a 240-character name many times within one batch.
             if (matcher.start() - start > remaining - result.length() - name.length()) throw new TooLarge();

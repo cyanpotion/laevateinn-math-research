@@ -87,6 +87,42 @@ class LocalProofVerifierTest {
         return java.util.Objects.requireNonNull(OUTPUTS.get(String.join(" ", command)));
     }
 
+    @Test void fullInventoryCanFreezeAndReadBothSyntheticReportsBeyondTwentyThousandClaims() throws Exception {
+        var rows = JSON.createObjectNode();
+        var registered = rows.putArray("claims");
+        var claims = new ArrayList<Claim>();
+        var challenge = new StringBuilder();
+        var solution = new StringBuilder();
+        var audit = new StringBuilder();
+        for (int i = 1; i <= 20_001; i++) {
+            String name = "Result.identity" + i;
+            String header = HEADER.replace("Result.self", name);
+            registered.addObject().put("id", "C" + i).put("target", name);
+            claims.add(new Claim("C" + i, name, sha256(header.getBytes(UTF_8)), true));
+            challenge.append(header).append(" := by sorry\n");
+            solution.append(header).append(" := by\n  rfl\n");
+            audit.append(AUDIT.replace("Result.self", name)).append('\n');
+        }
+        var targets = claims.stream().map(Claim::target).toList();
+        String config = CONFIG.replace("[\"Result.self\"]", JSON.writeValueAsString(targets));
+        put("lean/comparator.json", config);
+        put("lean/Challenge.lean", challenge.toString());
+        put("lean/Solution.lean", solution.toString());
+        String registration = put("research/claims.json", rows.toString());
+        var full = new Inventory(inventory.revision(), inventory.session(), registration, inventory.manuscriptSha256(),
+                true, List.of(), claims);
+        assertEquals(20_001, ProofDraft.validateTargets(targets).size());
+        var outcome = LocalProofVerifier.verify(root, full, (command, _) -> ok(switch (String.join(" ", command)) {
+            case "lean Audit.lean" -> audit.toString();
+            case "lake comparator --json" -> COMPARATOR.replace(CONFIG, config);
+            default -> answer(command);
+        }));
+        assertTrue(outcome.result().passed(), outcome.result()::summary);
+        assertEquals(20_001, outcome.result().both().size());
+        assertTrue(Formalization.verify(root, full.revision(), full.session(),
+                outcome.inventoryBytes(), outcome.replayBytes()).passed());
+    }
+
     @Test void realSubprocessPipesCarryOnlyFrozenInputsAndReplayBothLocalChecks() throws Exception {
         var seen = new ArrayList<String>();
         var outcome = LocalProofVerifier.verify(root, inventory, (command, bytes) -> {

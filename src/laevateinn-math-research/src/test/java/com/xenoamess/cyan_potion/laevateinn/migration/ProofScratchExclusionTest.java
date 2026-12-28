@@ -16,7 +16,10 @@ class ProofScratchExclusionTest {
     @Test void localDraftIsExcludedEvenWhenRenamedOrInHistory(@TempDir Path root) throws IOException {
         var profile = root.resolve("profile");
         var scratch = new ProofScratch(profile, "paper", "v1", "local", "DIRECT");
-        scratch.save(new ProofScratch.Draft("", "theorem A : True := by trivial"));
+        var draft = new ProofScratch.Draft("-- a pending statement to review\n".repeat(4096),
+                "theorem A : True := by trivial");
+        scratch.save(draft);
+        assertEquals(draft, scratch.load().orElseThrow());
         byte[] record;
         try (var files = Files.list(profile.resolve("proof-scratch"))) {
             record = Files.readAllBytes(files.filter(p -> p.toString().endsWith(".bin")).findFirst().orElseThrow());

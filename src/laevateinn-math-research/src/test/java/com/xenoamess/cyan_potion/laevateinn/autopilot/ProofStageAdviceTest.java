@@ -11,6 +11,15 @@ import static org.junit.jupiter.api.Assertions.*;
 class ProofStageAdviceTest {
     private static final String FAILURE = "本机 Lean 核验未完成（%s）。请核对工具链和本版证明。";
 
+    @Test void formerCapacityDiagnosticsRemainReadableWithoutAskingForFewerClaims() {
+        for (String old : List.of("候选清单第 4097 项超出 4096 项上限。",
+                "本版清单超出 Lean 证明候选的 1000 项上限。请在「整理结论」核对重复项和误报，保留全部数学结论。",
+                "展开清单序号后，声明与证明的总长度超出上限。请精简证明并保留全部结论。")) {
+            assertTrue(ProofStage.nativeFailureAdvice(old).contains("保留全部结论"));
+            assertEquals("", ProofStage.nativeFailureAdvice(old + " private"));
+        }
+    }
+
     @Test void eachRecordedStageProvidesItsOwnLocalCheck() {
         var expected = Map.ofEntries(entry("prepare", "可写"), entry("leanVersion", "Lean 版本"),
                 entry("lakeVersion", "Lake 版本"), entry("audit", "公理审计"), entry("challenge", "题面编译"),

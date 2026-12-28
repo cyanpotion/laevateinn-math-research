@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimForm.Entry;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimLocator.Candidate;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
@@ -44,9 +45,8 @@ public final class ClaimDesk {
     private static final String GENERATION = "approval-v2:";
     private static final String APPROVED_CANDIDATE = GENERATION + "candidate:";
     private static final String EXCLUDED = "# 已核对误报行=";
-    static final int MAX_FORM = 4 * 1024 * 1024;
     private static final int MAX_LOCATIONS = 4096;
-    private static final Pattern PROOF_LINE = Pattern.compile("正文第 ([1-9][0-9]{0,6}) 行");
+    private static final Pattern PROOF_LINE = Pattern.compile("正文第 ([1-9][0-9]{0,9}) 行");
     private static final String CANDIDATES = "claim-candidates";
     private static final String CANDIDATES_CHANGED = "论文库、稿件或待审候选已变化，请重新打开核对。";
     private static final String CHANGED = "工作稿与本版存档不符，请先核对英文正文并重新打开最新稿件。";
@@ -76,7 +76,7 @@ public final class ClaimDesk {
     }
 
     private static String challenge(Notebook notebook, String id) throws IOException {
-        var file = notebook.store().readEvidence(id, "lean/Challenge.lean", MAX_FORM);
+        var file = notebook.store().readEvidence(id, "lean/Challenge.lean", Formalization.readBudget());
         if (file.isEmpty()) return "";
         String source = UTF_8.newDecoder().decode(ByteBuffer.wrap(file.get())).toString();
         return source.isBlank() ? "" : digest(source);
@@ -92,7 +92,7 @@ public final class ClaimDesk {
         ClaimDeskFindings.observe(profile, page.key, page.lines, rows);
         if (page.saved()) return;
         byte[] bytes = text.getBytes(UTF_8);
-        ProfileFiles.update(profile.toAbsolutePath().normalize(), CANDIDATES, scope.name(page), current -> {
+        ProfileFiles.updateFormalization(profile.toAbsolutePath().normalize(), CANDIDATES, scope.name(page), current -> {
             scope.check();
             return bytes;
         });
@@ -119,11 +119,8 @@ public final class ClaimDesk {
         if (reviewed(notebook, id, edition, profile).isPresent()) return false;
         rows = List.copyOf(rows);
         byte[] bytes = ClaimDeskDraft.sources(page.key, candidateRows(page, rows), challenge, solution);
-        var draft = ClaimDeskDraft.parse(notebook, profile, id, edition, page.key, page.lines, bytes);
+        ClaimDeskDraft.parse(notebook, profile, id, edition, page.key, page.lines, bytes);
         ClaimDeskFindings.observe(profile, page.key, page.lines, rows);
-        // The quoted preview, findings and inventory must fit together in the same editable form.
-        if (template(notebook, profile, page, draft).length() > MAX_FORM)
-            throw new IOException("本版清单与候选源码无法在表单中完整预览。");
         return stageProof(notebook, profile, page, bytes);
     }
 
@@ -138,7 +135,7 @@ public final class ClaimDesk {
         var entries = rows.stream().map(row -> new Entry(row.id(), row.lines(), row.statement(), row.premises(),
                 row.dependencies(), row.evidence(), row.target())).toList();
         String text = ClaimForm.format(entries);
-        if (text.getBytes(UTF_8).length > MAX_FORM || !ClaimForm.parse(text, page.lines).equals(entries))
+        if (!ClaimForm.parse(text, page.lines).equals(entries))
             throw new IllegalArgumentException("候选清单格式无效");
         return text;
     }
@@ -269,9 +266,9 @@ public final class ClaimDesk {
     private static Optional<List<Entry>> proposedRows(Notebook notebook, Path profile, Page page) throws IOException {
         var scope = CandidateScope.of(notebook);
         Path player = profile.toAbsolutePath().normalize();
-        var candidate = ProfileFiles.read(player, CANDIDATES, scope.name(page), MAX_FORM);
+        var candidate = ProfileFiles.readFormalization(player, CANDIDATES, scope.name(page));
         // An older unscoped suggestion is a read-only fallback until this collection has its own.
-        if (candidate.isEmpty()) candidate = ProfileFiles.read(player, CANDIDATES, digest(page.key) + ".txt", MAX_FORM);
+        if (candidate.isEmpty()) candidate = ProfileFiles.readFormalization(player, CANDIDATES, digest(page.key) + ".txt");
         scope.check();
         if (candidate.isEmpty()) return Optional.empty();
         var content = UTF_8.newDecoder().decode(ByteBuffer.wrap(candidate.get())).toString();
@@ -296,10 +293,7 @@ public final class ClaimDesk {
         var rows = proposedRows(notebook, profile, page).orElse(List.of());
         if (rows.isEmpty()) return Optional.empty();
         var body = notebook.draft(id, edition).orElseThrow(IOException::new).body().lines().toList();
-        for (var row : rows) {
-            if (row.lines().size() != 1 || row.statement().isBlank()
-                    || !body.get(row.line() - 1).contains(row.statement())) return Optional.empty();
-        }
+        if (!ClaimDeskFindings.allExcerptsPresent(rows, body)) return Optional.empty();
         return Optional.of(new PendingRows(page, rows, body));
     }
 
@@ -329,11 +323,11 @@ public final class ClaimDesk {
         Path player = profile.toAbsolutePath().normalize();
         String name = to.name(page);
         byte[] bytes = candidateRows(page, rows).getBytes(UTF_8);
-        var existing = ProfileFiles.read(player, CANDIDATES, name, MAX_FORM);
+        var existing = ProfileFiles.readFormalization(player, CANDIDATES, name);
         if (existing.isPresent()) {
             if (!Arrays.equals(existing.get(), bytes)) throw new IOException(CANDIDATES_CHANGED);
         } else {
-            ProfileFiles.update(player, CANDIDATES, name, current -> {
+            ProfileFiles.updateFormalization(player, CANDIDATES, name, current -> {
                 from.check();
                 to.check();
                 if (current.isPresent()) throw new IOException(CANDIDATES_CHANGED);
@@ -412,8 +406,8 @@ public final class ClaimDesk {
         }
         var proof = PROOF_LINE.matcher(row.evidence());
         if (proof.matches()) {
-            int number = Integer.parseInt(proof.group(1));
-            if (number <= data.body.size() && !data.body.get(number - 1).isBlank()) out.append("→L").append(number);
+            long number = Long.parseLong(proof.group(1));
+            if (number <= data.body.size() && !data.body.get((int) number - 1).isBlank()) out.append("→L").append(number);
         }
         out.append('\n');
     }
@@ -422,14 +416,7 @@ public final class ClaimDesk {
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         var page = editable(notebook, paperId, edition, new ClaimStore(profile));
-        return template(notebook, profile, page, null);
-    }
-
-    private static String template(Notebook notebook, Path profile, Page page, ClaimDeskDraft proposal)
-            throws IOException {
-        String paperId = page.id;
-        int edition = page.edition;
-        var rows = page.saved() || page.priorUnavailable ? page.entries : suggestions(page);
+        var rows = page.entries;
         String warning = page.priorUnavailable ? "# " + PRIOR_UNAVAILABLE + "\n" : "";
         if (edition > 1 && !page.saved()) warning += "# " + REVISED + "\n";
         if (!page.saved() && !page.priorUnavailable) {
@@ -450,9 +437,7 @@ public final class ClaimDesk {
                     warning += "# 上次启用尚未完成，或现有声明仍属旧候选。不能沿用旧核定，请核对本版证明。\n";
                     sha = "";
                 }
-                var candidate = proposal == null
-                        ? ClaimDeskDraft.read(notebook, profile, paperId, edition, page.key, page.lines)
-                        : Optional.of(proposal);
+                var candidate = ClaimDeskDraft.read(notebook, profile, paperId, edition, page.key, page.lines);
                 if (candidate.isPresent()) {
                     var draft = candidate.get();
                     if (!page.saved() && !page.priorUnavailable) rows = draft.rows();
@@ -484,6 +469,7 @@ public final class ClaimDesk {
         } catch (IOException unreadable) {
             warning += "# 无法读取本篇 Lean 声明，仍可保存普通标注。\n";
         }
+        if (rows.isEmpty() && !page.saved() && !page.priorUnavailable) rows = suggestions(page);
         var findings = ClaimDeskFindings.read(profile, page.key, page.lines);
         return page.binding(profile, findings) + warning + findings.template(rows) + GUIDE + ClaimForm.format(rows);
     }
@@ -494,8 +480,7 @@ public final class ClaimDesk {
         var store = new ClaimStore(profile);
         var page = editable(notebook, paperId, edition, store);
         var findings = ClaimDeskFindings.read(profile, page.key, page.lines);
-        if (form == null || form.length() > MAX_FORM
-                || !form.replace("\r\n", "\n").startsWith(page.binding(profile, findings))) {
+        if (form == null || !form.replace("\r\n", "\n").startsWith(page.binding(profile, findings))) {
             throw new IOException("表单、清单或稿件已有变化，请重新打开后核对。");
         }
         var entries = ClaimForm.parse(form, page.lines);
@@ -531,10 +516,7 @@ public final class ClaimDesk {
         // A unique generation rejects old dialogs even after reverting to identical annotations.
         String body = generation + UUID.randomUUID() + "\n" + payload;
         String record = digest(page.key + "\n" + body) + "\n" + body;
-        if (requested != null) {
-            if (record.getBytes(UTF_8).length > MAX_FORM) throw new IOException("本版清单过长，请精简后再保存。");
-            requested.install(notebook, paperId, edition, page.record);
-        }
+        if (requested != null) requested.install(notebook, paperId, edition, page.record);
         if (!matchesWorkingCopy(notebook, page)) throw new IOException(CHANGED);
         store.write(paperId, edition, page.record, record);
         if (requested != null) requested.finish(notebook, paperId, edition, record);
@@ -574,7 +556,7 @@ public final class ClaimDesk {
         var paper = store.open(page.id);
         if (paper.versions().size() != page.edition) return false;
         var attrs = RecoveryFiles.attributes(paper.directory().resolve("manuscript/main.tex"));
-        return attrs.isRegularFile() && attrs.size() <= MAX_FORM
+        return attrs.isRegularFile() && attrs.size() <= Formalization.readBudget()
                 && page.key.equals(key(page.id, page.edition, store.readDraft(page.id)))
                 && store.open(page.id).versions().size() == page.edition;
     }
@@ -625,10 +607,8 @@ public final class ClaimDesk {
         if (edition < 1 || edition > versions.size()) throw new IOException("所选稿件版本不存在。");
         var file = versions.get(edition - 1).source();
         var attributes = RecoveryFiles.attributes(file);
-        if (!attributes.isRegularFile() || attributes.size() > 4 * 1024 * 1024) {
-            throw new IOException("请检查存档稿源和文件大小。");
-        }
-        return notebook.store().readVersion(id, edition);
+        if (!attributes.isRegularFile()) throw new IOException("请检查存档稿源。");
+        return notebook.store().readVersion(id, edition, Formalization.readBudget());
     }
 
     private static String key(String id, int edition, String source) {
@@ -661,7 +641,6 @@ public final class ClaimDesk {
         var rows = new ArrayList<Entry>();
         int next = 1;
         for (var candidate : page.candidates) {
-            if (rows.size() == ClaimForm.MAX_ENTRIES) break;
             String text = candidate.heading();
             String id = byText.get(text);
             if (id == null || id.isEmpty() || text.endsWith("…") || repeated.get(text) > 1) {
@@ -702,9 +681,6 @@ public final class ClaimDesk {
             text.append("\n尚未标注的候选行 ").append(list(missed)).append("。");
         }
         if (page.priorUnavailable) text.append('\n').append(PRIOR_UNAVAILABLE);
-        if (!page.saved() && !page.priorUnavailable && page.candidates.size() > ClaimForm.MAX_ENTRIES) {
-            text.append("\n候选超出上限，表单仅预填前 ").append(ClaimForm.MAX_ENTRIES).append(" 项。");
-        }
         if (page.saved()) {
             var stamp = page.record.lines().skip(2).findFirst().orElse("");
             if (stamp.startsWith(APPROVAL)) {

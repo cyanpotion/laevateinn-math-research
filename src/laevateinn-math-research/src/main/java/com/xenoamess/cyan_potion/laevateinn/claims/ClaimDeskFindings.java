@@ -8,13 +8,16 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static com.xenoamess.cyan_potion.laevateinn.claims.ClaimStore.digest;
 
@@ -23,7 +26,6 @@ final class ClaimDeskFindings {
     private static final String CATEGORY = "claim-findings";
     private static final String DECISION = "# 已核对补项=";
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
-    private static final int LIMIT = 4 * 1024 * 1024;
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
@@ -44,8 +46,8 @@ final class ClaimDeskFindings {
     }
 
     static ClaimDeskFindings read(Path profile, String key, int lines) throws IOException {
-        return new ClaimDeskFindings(decode(ProfileFiles.read(profile.toAbsolutePath().normalize(), CATEGORY,
-                digest(key) + ".json", LIMIT), lines));
+        return new ClaimDeskFindings(decode(ProfileFiles.readFormalization(profile.toAbsolutePath().normalize(),
+                CATEGORY, digest(key) + ".json"), lines));
     }
 
     private static List<Finding> decode(Optional<byte[]> bytes, int lines) throws IOException {
@@ -60,7 +62,6 @@ final class ClaimDeskFindings {
     }
 
     private static void validate(List<Finding> rows, int lines) throws IOException {
-        if (rows.size() > ClaimForm.MAX_ENTRIES) throw new IOException("本版补核记录超过清单容量。");
         for (Finding item : rows) {
             if (item.line < 1 || item.line > lines || item.statement == null || item.statement.isBlank()
                     || item.statement.length() > 4096 || CONTROL.matcher(item.statement).find()
@@ -76,7 +77,7 @@ final class ClaimDeskFindings {
         var incoming = rows.stream().flatMap(row -> row.lines().stream()
                 .map(line -> new Finding(line, row.statement(), row.target()))).distinct().toList();
         validate(incoming, lines);
-        ProfileFiles.update(profile.toAbsolutePath().normalize(), CATEGORY, digest(key) + ".json", retained -> {
+        ProfileFiles.updateFormalization(profile.toAbsolutePath().normalize(), CATEGORY, digest(key) + ".json", retained -> {
             var merged = new ArrayList<>(decode(retained, lines));
             var counts = new HashMap<Anchor, Integer>();
             for (var item : merged) counts.merge(item.anchor(), 1, Integer::sum);
@@ -88,10 +89,7 @@ final class ClaimDeskFindings {
             for (var item : incoming) {
                 if (!known.contains(item) && counts.merge(item.anchor(), -1, Integer::sum) < 0) merged.add(item);
             }
-            validate(merged, lines);
-            byte[] bytes = JSON.writeValueAsBytes(merged);
-            if (bytes.length > LIMIT) throw new IOException("本版补核记录过长。");
-            return bytes;
+            return JSON.writeValueAsBytes(merged);
         });
     }
 
@@ -111,9 +109,78 @@ final class ClaimDeskFindings {
 
     /** Earlier observations may be rewrites or false positives. Return only matching manuscript lines. */
     List<Integer> unlistedLines(List<ClaimForm.Entry> entries, List<String> body) {
-        return missing(entries).stream().map(i -> items.get(i - 1))
-                .filter(item -> body.get(item.line - 1).contains(item.statement))
-                .map(Finding::line).toList();
+        var omitted = missing(entries).stream().map(i -> items.get(i - 1).anchor()).toList();
+        var found = matches(omitted, body);
+        return omitted.stream().filter(found::contains).map(Anchor::line).toList();
+    }
+
+    static boolean allExcerptsPresent(List<ClaimForm.Entry> entries, List<String> body) {
+        var excerpts = new ArrayList<Anchor>(entries.size());
+        for (var entry : entries) {
+            if (entry.lines().size() != 1 || entry.statement().isBlank()) return false;
+            excerpts.add(new Anchor(entry.line(), entry.statement()));
+        }
+        return matches(excerpts, body).containsAll(excerpts);
+    }
+
+    // A whole section can occupy a single manuscript line. Scan it once for all the
+    // requested excerpts while keeping duplicates and display order in the original list.
+    private static Set<Anchor> matches(List<Anchor> excerpts, List<String> body) {
+        var found = new HashSet<Anchor>();
+        var groups = excerpts.stream().collect(Collectors.groupingBy(Anchor::line));
+        groups.forEach((line, group) -> {
+            String text = body.get(line - 1);
+            if (group.size() == 1) {
+                var only = group.getFirst();
+                if (text.contains(only.statement)) found.add(only);
+            } else {
+                Prefix.search(text, group, found);
+            }
+        });
+        return found;
+    }
+
+    /** Aho-Corasick over literal UTF-16 code units, with the same matching semantics as String.contains. */
+    private static final class Prefix {
+        private final HashMap<Character, Prefix> children = new HashMap<>();
+        private Prefix suffix;
+        private Anchor complete;
+        private boolean visited;
+
+        private Prefix advance(char c) {
+            Prefix at = this;
+            while (at.suffix != null && !at.children.containsKey(c)) at = at.suffix;
+            return at.children.getOrDefault(c, at);
+        }
+
+        static void search(String text, List<Anchor> group, Set<Anchor> found) {
+            var root = new Prefix();
+            for (var excerpt : group) {
+                if (excerpt.statement.length() > text.length()) continue;
+                Prefix node = root;
+                for (int i = 0; i < excerpt.statement.length(); i++)
+                    node = node.children.computeIfAbsent(excerpt.statement.charAt(i), ignored -> new Prefix());
+                node.complete = excerpt;
+            }
+            var queue = new ArrayDeque<Prefix>();
+            queue.add(root);
+            while (!queue.isEmpty()) {
+                var node = queue.remove();
+                node.children.forEach((c, child) -> {
+                    child.suffix = node == root ? root : node.suffix.advance(c);
+                    queue.add(child);
+                });
+            }
+            Prefix current = root;
+            for (int i = 0; i < text.length(); i++) {
+                current = current.advance(text.charAt(i));
+                // Existence is enough. All suffixes of a visited node were already reported.
+                for (var node = current; node != null && !node.visited; node = node.suffix) {
+                    node.visited = true;
+                    if (node.complete != null) found.add(node.complete);
+                }
+            }
+        }
     }
 
     private String item(int number) {

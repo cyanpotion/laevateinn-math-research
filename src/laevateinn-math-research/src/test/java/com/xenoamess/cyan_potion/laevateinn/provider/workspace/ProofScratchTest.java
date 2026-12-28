@@ -67,10 +67,10 @@ class ProofScratchTest {
             assertThrows(IOException.class, () -> new ProofScratch(root, "paper", "v1", invalid, "DIRECT"));
     }
 
-    @Test void unsafeOrOversizedDraftsCannotReplaceTheLastGoodCopy() throws IOException {
+    @Test void unsafeDraftsCannotReplaceTheLastGoodCopy() throws IOException {
         scratch().save(BOTH);
         for (var bad : List.of(new Draft("", ""), new Draft(null, SOLUTION), new Draft("bad\0split", ""),
-                new Draft("⊢".repeat(40_000), ""), new Draft("", "x".repeat(1024 * 1024 + 1)),
+                new Draft("⊢".repeat(350_000) + "\0", ""), new Draft("", "x".repeat(1024 * 1024 + 1) + "\t"),
                 new Draft("-- C:\\Users\\local\\data", ""), new Draft("", "-- api_key=private-test"),
                 new Draft("", "-- \\affiliation{Example}"))) {
             var failure = assertThrows(IOException.class, () -> scratch().save(bad));

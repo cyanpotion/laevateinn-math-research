@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
 import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha256;
@@ -101,9 +102,9 @@ class NativeProofInputsTest {
         }
     }
 
-    @Test void fullLengthSolutionWithNestedInductionRoundTripsByteForByte() throws IOException {
+    @Test void nestedInductionAfterTwentyThousandTacticLinesRoundTripsByteForByte() throws IOException {
         String statement = "(a b : Nat) : a + b = a + b";
-        String proof = "symm\n".repeat(9990) + """
+        String proof = "symm\n".repeat(20_000) + """
                 induction a with
                 | zero => rfl
                 | succ x ih =>
@@ -119,8 +120,34 @@ class NativeProofInputsTest {
         var frozen = NativeProofInputs.freeze(ProofSource.freeze(new ProofInputs(root), one));
         assertArrayEquals(draft.files().get("lean/Solution.lean"), frozen.solution());
         String text = new String(frozen.solution(), UTF_8);
-        assertEquals(10000, text.lines().count());
+        assertEquals(20_010, text.lines().count());
         assertTrue(text.contains("    induction b with\n    | zero =>\n      rfl"));
+    }
+
+    @Test void largeInventoryBindsEveryDeclarationAndTheLastAuditCommand() throws IOException {
+        var names = IntStream.rangeClosed(1, 20_001).mapToObj(n -> "Example.generated" + n).toList();
+        String statement = "(n : Nat) : n = n";
+        var rows = JSON.createArrayNode();
+        for (String name : names) rows.addObject().put("target", name).put("statement", statement).put("proof", "rfl");
+        var files = ProofDraft.assemble(names, rows).files();
+        for (var file : files.entrySet()) Files.write(root.resolve(file.getKey()), file.getValue());
+        var many = new Formalization.Inventory("r1", "session", "", Map.of(), true, List.of(),
+                names.stream().map(name -> claim(name, statement)).toList());
+        var packed = ProofSource.freeze(new ProofInputs(root), many);
+        assertTrue(packed.payload().length > 4 * 1024 * 1024);
+        var frozen = NativeProofInputs.freeze(packed);
+        assertEquals(names, frozen.targets());
+        assertArrayEquals(files.get("lean/Challenge.lean"), frozen.challenge());
+        assertArrayEquals(files.get("lean/Solution.lean"), frozen.solution());
+        assertArrayEquals(files.get("lean/comparator.json"), frozen.config());
+        var audit = new StringBuilder(new String(frozen.solution(), UTF_8)).append('\n');
+        for (String name : names) audit.append("#print axioms ").append(name).append('\n');
+        assertArrayEquals(audit.toString().getBytes(UTF_8), frozen.audit());
+        // Alter only the final audit command, with all file digests and the Base64 framing still intact.
+        byte[] payload = packed.payload();
+        int i = payload.length - 8;
+        payload[i] = (byte) (payload[i] == 'A' ? 'B' : 'A');
+        assertThrows(LocalProofVerifier.Diagnostic.class, () -> NativeProofInputs.freeze(packed));
     }
 
     @Test void onlyOriginalDraftGrammarAndExactFormattingAreAllowed() throws IOException {
@@ -177,11 +204,11 @@ class NativeProofInputsTest {
         assertThrows(IOException.class, () -> NativeProofInputs.freeze(source));
     }
 
-    @Test void framingDecodingAndSizeViolationsDoNotLeakSourceText() {
+    @Test void framingAndDecodingViolationsDoNotLeakSourceText() {
         String valid = new String(source.payload(), US_ASCII);
         for (String bad : List.of("", "\n", valid + "\n", valid + "QQ==\n", valid.stripTrailing(),
                 valid.replace("\n", "\r\n"), valid.replace("=", ""), valid.substring(valid.indexOf('\n') + 1),
-                "!" + valid.substring(1), "A".repeat(4 * 1024 * 1024 + 1))) {
+                "!" + valid.substring(1))) {
             assertNotEquals(valid, bad);
             var changed = new ProofSource(source.inputs(), source.config(), bad.getBytes(US_ASCII));
             assertThrows(LocalProofVerifier.Diagnostic.class, () -> NativeProofInputs.freeze(changed));

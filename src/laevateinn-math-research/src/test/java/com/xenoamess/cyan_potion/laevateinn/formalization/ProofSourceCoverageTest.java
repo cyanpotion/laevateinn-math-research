@@ -139,12 +139,19 @@ class ProofSourceCoverageTest {
                 "theorem Trial.first\n  : := by sorry", "theorem Trial.first\n  unfinished := by sorry",
                 "theorem Trial.last\n  axiom Extra : False\n  : True := by sorry", "import Other\n" + FIRST + " := by sorry",
                 "theorem Trial..last : True := by sorry", "theorem " + "x".repeat(241) + " : True := by sorry",
-                FIRST + " := by sorry\n" + FIRST + " := by sorry", "\n".repeat(1000) + FIRST + " := by sorry")) {
+                FIRST + " := by sorry\n" + FIRST + " := by sorry")) {
             assertThrows(IOException.class, () -> LocalProofVerifier.challengeHeaders(bad.getBytes(UTF_8)));
         }
         assertThrows(IOException.class, () -> LocalProofVerifier.challengeHeaders(new byte[]{(byte) 0xff}));
-        assertThrows(IOException.class, () -> LocalProofVerifier.challengeHeaders(new byte[100 * 1024 + 1]));
-        assertThrows(IOException.class, () -> LocalProofVerifier.reviewHeaders(challenge, new byte[1024 * 1024 + 1]));
+    }
+
+    @Test void fullModulesAreNotLimitedToLegacyByteOrLineCounts() throws Exception {
+        String text = FIRST + " := by sorry\n--";
+        String full = text + "x".repeat(1024 * 1024 - text.length());
+        assertEquals(1, LocalProofVerifier.challengeHeaders(full.getBytes(UTF_8)).size());
+        assertEquals(1, LocalProofVerifier.challengeHeaders((full + "x").getBytes(UTF_8)).size());
+        String manyLines = "\n".repeat(20_001) + FIRST + " := by sorry";
+        assertEquals(1, LocalProofVerifier.challengeHeaders(manyLines.getBytes(UTF_8)).size());
     }
 
     @Test void targetNamesCannotReuseKernelExports() {

@@ -81,7 +81,9 @@ class ClaimStoreTest {
         var store = new ClaimStore(root);
         store.write("paper", 1, "", "initial");
         Path file = find(".txt");
-        for (var corrupt : List.of(new byte[0], new byte[]{(byte) 0xff}, new byte[4 * 1024 * 1024 + 1])) {
+        var invalidTail = new byte[4 * 1024 * 1024 + 1];
+        invalidTail[invalidTail.length - 1] = (byte) 0xff;
+        for (var corrupt : List.of(new byte[0], new byte[]{(byte) 0xff}, invalidTail)) {
             Files.write(file, corrupt);
             assertThrows(IOException.class, () -> store.read("paper", 1));
             assertThrows(IOException.class, () -> store.write("paper", 1, "", "replacement"));
@@ -93,6 +95,17 @@ class ClaimStoreTest {
         assertThrows(IOException.class, () -> store.read("paper", 1));
         assertThrows(IOException.class, () -> store.write("paper", 1, "unrelated", "replacement"));
         assertTrue(Files.isSameFile(other, file));
+    }
+
+    @Test void formalizationRecordsCanGrowPastTheGeneralProfileLimitAndStillDetectStaleWrites() throws IOException {
+        String record = "a".repeat(16 * 1024 * 1024) + "\nlast";
+        var store = new ClaimStore(root);
+        store.write("paper", 1, "", record);
+        var reopened = new ClaimStore(root);
+        assertTrue(record.equals(reopened.read("paper", 1)));
+        assertThrows(IOException.class, () -> reopened.write("paper", 1, "stale", "overwrite"));
+        store.write("paper", 1, record, "updated");
+        assertEquals("updated", reopened.read("paper", 1));
     }
 
     @Test void directoryRedirectsAreRejectedBeforeCreatingAnythingOutside() throws Exception {

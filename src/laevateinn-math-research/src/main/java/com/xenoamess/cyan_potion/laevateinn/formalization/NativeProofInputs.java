@@ -12,7 +12,6 @@ import java.util.Set;
 import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
 import static com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier.require;
 import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha256;
-import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Data-only preflight. A canonical draft is neither a checked proof nor an isolated replay. */
@@ -27,9 +26,6 @@ final class NativeProofInputs {
             [[lean_lib]]
             name = "Solution"
             """;
-    private static final int MAX_SOLUTION = 1024 * 1024;
-    private static final int MAX_TARGETS = 1000;
-    private static final int MAX_AUDIT = MAX_SOLUTION + 1 + MAX_TARGETS * ("#print axioms ".length() + 240 + 1);
 
     private final byte[] challenge;
     private final byte[] solution;
@@ -58,20 +54,15 @@ final class NativeProofInputs {
     static NativeProofInputs freeze(ProofSource source) throws IOException {
         require(source != null && source.inputs() != null && source.payload() != null, INVALID);
         try {
-            byte[][] parts = unpack(source.payload());
             // Re-render the full prefix from the recovered declarations before comparing any file.
-            var draft = recover(ProofPrelude.body(parts[3]));
+            var draft = recover(ProofPrelude.body(decodeSolution(source.payload())));
             var files = draft.files();
             var expected = new NativeProofInputs(files, draft.declarations().stream()
                     .map(ProofDraft.Declaration::target).toList());
             byte[] manifest = files.get("lean/lake-manifest.json");
-            require(Arrays.equals(parts[0], PROJECT.getBytes(UTF_8))
-                    && Arrays.equals(parts[1], manifest)
-                    && Arrays.equals(parts[2], expected.challenge)
-                    && Arrays.equals(parts[3], expected.solution)
-                    && Arrays.equals(parts[4], expected.config)
-                    && Arrays.equals(parts[5], expected.audit)
-                    && JSON.readTree(expected.config).equals(source.config()), INVALID);
+            checkPayload(source.payload(), PROJECT.getBytes(UTF_8), manifest, expected.challenge,
+                    expected.solution, expected.config, expected.audit);
+            require(JSON.readTree(expected.config).equals(source.config()), INVALID);
             var inputs = source.inputs();
             require("Challenge".equals(inputs.challengeModule()) && "Solution".equals(inputs.solutionModule())
                     && sha256(manifest).equals(inputs.manifestSha256())
@@ -85,42 +76,54 @@ final class NativeProofInputs {
         }
     }
 
-    private static byte[][] unpack(byte[] payload) throws IOException {
-        require(payload.length <= 4 * 1024 * 1024, INVALID);
-        String[] lines = new String(payload, US_ASCII).split("\n", 8);
-        require(lines.length == 7 && lines[6].isEmpty(), INVALID);
-        int[] limits = {PROJECT.length(), 65536, 100 * 1024, MAX_SOLUTION, 65536, MAX_AUDIT};
-        var parts = new byte[limits.length][];
-        for (int i = 0; i < parts.length; i++) {
-            require(!lines[i].isEmpty() && lines[i].length() <= 4 * ((limits[i] + 2) / 3), INVALID);
-            parts[i] = Base64.getDecoder().decode(lines[i]);
-            require(parts[i].length <= limits[i] && Base64.getEncoder().encodeToString(parts[i]).equals(lines[i]), INVALID);
+    // The fourth record is the only one needed to recover the declarations.
+    private static byte[] decodeSolution(byte[] payload) throws IOException {
+        int record = 0, start = 0;
+        for (int i = 0; i < payload.length; i++) {
+            if (payload[i] != '\n') continue;
+            require(i > start, INVALID);
+            if (++record == 4) return Base64.getDecoder().decode(Arrays.copyOfRange(payload, start, i));
+            start = i + 1;
         }
-        return parts;
+        throw new LocalProofVerifier.Diagnostic(INVALID);
+    }
+
+    // Compare every byte of the six canonical records, including Base64 padding, separators and final LF.
+    private static void checkPayload(byte[] payload, byte[]... files) throws IOException {
+        int offset = 0;
+        for (byte[] file : files) {
+            byte[] line = Base64.getEncoder().encode(file);
+            require(line.length < payload.length - offset && payload[offset + line.length] == '\n'
+                    && Arrays.equals(payload, offset, offset + line.length, line, 0, line.length), INVALID);
+            offset += line.length + 1;
+        }
+        require(offset == payload.length, INVALID);
     }
 
     // Recover data fields only. Leave statement, name and tactic validation to the original grammar.
     private static ProofDraft recover(byte[] solution) throws IOException {
-        String[] lines = UTF_8.newDecoder().decode(ByteBuffer.wrap(solution)).toString().split("\n", 10002);
-        int end = lines.length - 1;
-        require(end > 0 && end <= 10000 && lines[end].isEmpty(), INVALID);
+        String text = UTF_8.newDecoder().decode(ByteBuffer.wrap(solution)).toString();
+        require(text.endsWith("\n"), INVALID);
         var targets = new ArrayList<String>();
         var declarations = JSON.createArrayNode();
         String prefix = "theorem ", suffix = " := by";
-        for (int i = 0; i < end;) {
-            String header = lines[i++];
+        for (int i = 0; i < text.length();) {
+            int end = text.indexOf('\n', i);
+            String header = text.substring(i, end);
+            i = end + 1;
             int space = header.indexOf(' ', prefix.length());
             int stop = header.length() - suffix.length();
-            require(targets.size() < MAX_TARGETS && header.startsWith(prefix) && header.endsWith(suffix)
+            require(header.startsWith(prefix) && header.endsWith(suffix)
                     && space > prefix.length() && space + 1 < stop, INVALID);
             String target = header.substring(prefix.length(), space);
             String statement = header.substring(space + 1, stop);
             var proof = new StringBuilder();
-            while (i < end && lines[i].startsWith("  ")) {
-                require(lines[i].length() > 2, INVALID);
+            while (text.startsWith("  ", i)) {
+                end = text.indexOf('\n', i);
+                require(end > i + 2, INVALID);
                 if (!proof.isEmpty()) proof.append('\n');
-                proof.append(lines[i], 2, lines[i].length());
-                i++;
+                proof.append(text, i + 2, end);
+                i = end + 1;
             }
             targets.add(target);
             declarations.addObject().put("target", target).put("statement", statement).put("proof", proof.toString());

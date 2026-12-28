@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk.Row;
-import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -54,7 +54,7 @@ final class ProofBatchTest {
     }
 
     private static String resolve(String proof, List<Row> rows, int position) throws IOException {
-        return ProofBatch.resolve(proof, rows, position, ProofDraft.MAX_DRAFT_CHARS);
+        return ProofBatch.resolve(proof, rows, position, Formalization.readBudget());
     }
 
     @Test void numberedReferencesAreAbsoluteAndScopedToPriorQualifiedTargets() throws IOException {
@@ -119,10 +119,12 @@ final class ProofBatchTest {
             var inventory = Arrays.asList(A, B, invalid);
             assertThrows(IOException.class, () -> ProofBatch.append(inventory, rows(), rows(A)));
         }
-        var targets = IntStream.rangeClosed(1, 1001).mapToObj(i -> "Example.item" + i).toList();
+        var targets = IntStream.rangeClosed(1, 20_001).mapToObj(i -> "Example.item" + i).toList();
         var next = rows(targets.getFirst());
         assertDoesNotThrow(() -> ProofBatch.append(targets.subList(0, 1000), rows(), next));
-        assertThrows(IOException.class, () -> ProofBatch.append(targets, rows(), next));
+        assertDoesNotThrow(() -> ProofBatch.append(targets, rows(), next));
+        assertEquals("exact Example.item20000 n", assertDoesNotThrow(() ->
+                resolve("exact #20000 n", targets.stream().map(ProofBatchTest::claim).toList(), 20_000)));
     }
 
     @Test void rechecksPriorProofsAndRejectsForwardReferencesOrExcessFields() {

@@ -108,8 +108,8 @@ class NativePointingProofTest {
             assertFalse(hint.contains("Private"));
             assertEquals(hint, ProofStage.nativeFailureAdvice(hint));
             assertEquals("", ProofStage.nativeFailureAdvice(hint + " Private"));
-            assertEquals("", ProofStage.nativeFailureAdvice(hint.replace("第 2 项", "第 1001 项")));
-            if (i == 3) assertEquals("", ProofStage.nativeFailureAdvice(hint.replace("7 行", "33 行")));
+            assertEquals("", ProofStage.nativeFailureAdvice(hint.replace("第 2 项", "第 2147483648 项")));
+            if (i == 3) assertEquals("", ProofStage.nativeFailureAdvice(hint.replace("7 行", "2147483648 行")));
             assertTrue(context.notebook().store().readEvidence(context.id(), "research/proofs/candidates/v1.json").isEmpty());
         }
     }

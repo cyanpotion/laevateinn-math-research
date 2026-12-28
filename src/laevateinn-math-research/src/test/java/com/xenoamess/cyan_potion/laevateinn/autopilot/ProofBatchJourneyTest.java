@@ -2,7 +2,6 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
-import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft.Declaration;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -238,7 +237,7 @@ final class ProofBatchJourneyTest {
         return c;
     }
 
-    @Test void expansionCountsTheSavedPrefixAndAllNewRowsBeforeValidation() throws Exception {
+    @Test void aLargeBatchCanExpandReferencesAndRestoreTheExactSavedPrefix() throws Exception {
         var c = continuation(1);
         var stage = new ProofStage((_, _) -> { throw new AssertionError(); });
         var position = POSITION.matcher(stage.context(c));
@@ -246,18 +245,19 @@ final class ProofBatchJourneyTest {
         var data = JSON.createObjectNode();
         data.putArray("claims");
         var items = data.putObject("proofBatch").put("key", position.group(1)).put("start", 2).putArray("items");
-        // The two expanded rows fit exactly without the saved first declaration.
-        int budget = ProofDraft.MAX_DRAFT_CHARS - PROOFS.get(1).statement().length() - PROOFS.get(2).statement().length();
-        int pair = 2 * ("rw [" + PROOFS.getFirst().target() + "]\n").length();
-        String raw = "rw [#1]\n".repeat(budget / pair);
-        items.addObject().put("statement", PROOFS.get(1).statement()).put("proof", raw);
-        items.addObject().put("statement", PROOFS.get(2).statement()).put("proof", raw + " ".repeat(budget % pair));
-        var rejected = stage.apply(c, new Stage.Answer(data, "batch", false), null);
-        String gap = rejected.gaps().getFirst();
-        assertTrue(ProofStage.batchHint(gap).contains("总长度"), gap);
-        assertEquals("", ProofStage.batchHint(gap + "private"));
-        assertTrue(rejected.receipts().isEmpty());
-        assertTrue(stage.context(c).contains("start=2"));
+        String spaces = " ".repeat(2 * 1024 * 1024);
+        for (int i = 1; i < 3; i++) {
+            var proof = PROOFS.get(i);
+            String rewrites = i == 1 ? "rw [← #1 y28]\nrw [#1 y28]\n" : "";
+            items.addObject().put("statement", proof.statement()).put("proof", rewrites + spaces + proof.proof());
+        }
+        var result = stage.apply(c, new Stage.Answer(data, "batch", false), null);
+        assertTrue(result.gaps().getFirst().contains("暂存 3 项"), result.gaps().toString());
+        assertTrue(result.receipts().isEmpty());
+        var rows = ClaimDesk.pendingCandidates(c.notebook(), c.id(), 1, profile);
+        var saved = ProofBatchStore.load(c, c.run().pending().rulesVersion(), rows).prefix();
+        assertTrue(saved.at("/1/proof").textValue().startsWith("rw [← BatchPrivate.rightZero y28]\n"));
+        assertEquals(spaces + PROOFS.get(2).proof(), saved.at("/2/proof").textValue());
     }
 
     @ParameterizedTest

@@ -497,7 +497,7 @@ class ProofStageTest {
 
     @ParameterizedTest
     @CsvSource({"1000,true", "1001,true", "1001,false", "4096,false"})
-    void draftCapacityKeepsEveryClaimAndStopsBeforeAnotherRequest(int count, boolean proofs) throws Exception {
+    void largeInventoriesKeepEveryClaimAndStopOnlyWhenProofsAreSubmitted(int count, boolean proofs) throws Exception {
         var book = new Notebook(GAME, home, home.resolve("collection"));
         String id = book.start(book.topics().add("Identity", "Check equalities.").id(), LOCK, 2).id();
         book.saveDraft(id, "Identity", BODY);
@@ -527,21 +527,15 @@ class ProofStageTest {
         }
         var reopened = new Notebook(GAME, home, home.resolve("collection"));
         var run = reopened.run(id).orElseThrow();
-        assertEquals(1, requests.size());
-        assertEquals(ResearchRun.Status.BLOCKED, run.status());
+        assertEquals(proofs ? 1 : 2, requests.size());
+        assertEquals(proofs ? ResearchRun.Status.BLOCKED : ResearchRun.Status.LIMIT, run.status());
         assertEquals(4, run.step());
         var report = run.history().getLast().report();
         assertTrue(report.receipts().isEmpty());
         assertTrue(ClaimDesk.reviewed(reopened, id, 1, home).isEmpty());
         String form = ClaimDesk.template(reopened, id, 1, GAME, home);
         assertEquals(count, form.lines().filter(line -> line.startsWith("V1C")).count());
-        assertEquals(count == 1000, reopened.store().readEvidence(id, CANDIDATE).isPresent());
-        if (count > 1000) {
-            String gap = report.localGaps().getFirst();
-            assertTrue(gap.contains("1000 项") && gap.contains("整理结论"), gap);
-            assertEquals(gap, ProofStage.nativeFailureAdvice(gap));
-            assertEquals("", ProofStage.nativeFailureAdvice(gap + "Private"));
-        }
+        assertEquals(proofs, reopened.store().readEvidence(id, CANDIDATE).isPresent());
     }
 
     @Test void repairableSubmissionsCarryOnlyLocalDiagnosticsUntilThePreviewNeedsApproval() throws Exception {

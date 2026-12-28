@@ -35,7 +35,9 @@ public final class ProofStage implements Stage {
     private static final String BATCH_FORMAT = "分批提交时 claims 为空数组，只另填 proofBatch 的 key、start 和连续的 items。每项只写 statement 和 proof。未能写完起点时只可用 INCOMPLETE 和空 items。";
     private static final String NO_PROGRESS = "本轮未交出完整的单项证明，续写起点未变。请先补齐这一项，再继续后面的证明。";
     private static final String BATCH_REFERENCE = "分批证明引用有误。请用 #1 这样的清单序号引用有合规全名的前项，不可引用本项或后项。";
-    private static final String BATCH_SIZE = "展开清单序号后，声明与证明的总长度超出上限。请精简证明并保留全部结论。";
+    private static final String BATCH_SIZE = "本机可用内存不足以展开清单序号。请保留全部结论，释放内存后重试。";
+    private static final String OLD_BATCH_SIZE = "展开清单序号后，声明与证明的总长度超出上限。请精简证明并保留全部结论。";
+    private static final String RETRY_LARGE = "旧版曾因容量限制暂停。请保留全部结论，按当前清单重试。";
     private static final String BATCH_CHANGED = "清单或分批进度有变化，请按本轮清单码和起点继续，或重交完整清单和全部证明。";
     private static final String BATCH_BLOCKED = "本机分批草稿无法安全读写。请检查档案或改交完整清单和全部证明。";
     private static final String BATCH_INCOMPLETE = "末段未保存。请复核全文，从本轮起点重交末段。如需改前段，请重交完整清单和全部证明。";
@@ -48,10 +50,6 @@ public final class ProofStage implements Stage {
     private static final String INVENTORY_MISMATCH = "请核对本版登记清单、前提与 Challenge 中的 theorem 声明。已有独立登记不会自动覆盖。";
     private static final String MISSING_CHALLENGE = "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。";
     private static final String PIN = "请在研究记录中固定本篇 Lean 版本。";
-    // ProofDraft.assemble requires a single draft covering every target in the inventory.
-    private static final int MAX_DRAFT_TARGETS = 1000;
-    private static final String DRAFT_LIMIT = "本版清单超出 Lean 证明候选的 " + MAX_DRAFT_TARGETS
-            + " 项上限。请在「整理结论」核对重复项和误报，保留全部数学结论。";
     private static final String COUNT = "declarations 数量与清单不符。请核对遗漏项，逐项对应全部 target，不得删减结论。";
     private static final String INVALID = "Lean 候选未保存。请检查目标名、声明参数及证明策略是否符合支持的语法。";
     private static final String FIELDS = "清单含非法栏位，请核对正文、前提和目标。";
@@ -59,14 +57,14 @@ public final class ProofStage implements Stage {
     private static final String UNFINISHED = "尚未明确完成全文形式化。请补齐漏项和证明并逐项核对，确实完成后再按指定原句报告。";
     private static final List<String> CONTINUE = List.of(FORMAT, BATCH_FORMAT, BATCH_REFERENCE, BATCH_SIZE, BATCH_CHANGED,
             BATCH_INCOMPLETE, NO_PROGRESS, EMPTY, MISSING, COUNT, INVALID, FIELDS, APPROVED, UNFINISHED);
+    private static final String POSITION = "([1-9][0-9]{0,9})";
     private static final Pattern BATCH_PROGRESS = Pattern.compile(
-            "已暂存 ([1-9][0-9]{0,2}) 项声明，共 ([1-9][0-9]{0,2}|1000) 项。尚未验证，下轮从第 ([1-9][0-9]{0,2}|1000) 项继续。");
-    private static final Pattern DECLARATION_NUMBER = Pattern.compile("第 ([1-9][0-9]{0,2}|" + MAX_DRAFT_TARGETS + ") 项");
+            "已暂存 " + POSITION + " 项声明，共 " + POSITION + " 项。尚未验证，下轮从第 " + POSITION + " 项继续。");
+    private static final Pattern DECLARATION_NUMBER = Pattern.compile("第 " + POSITION + " 项");
     private static final String REJECTED = "未通过检查。";
     private static final String LEGACY_ADVICE = "请逐项核对 target、statement 和 proof 的语法与策略。";
-    private static final int MAX = 8 * 1024 * 1024;
     private static final Pattern INVALID_FIELD = Pattern.compile("[｜\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
-    private static final Pattern CANDIDATE_NUMBER = Pattern.compile("候选清单第 ([1-9][0-9]{0,3}) 项");
+    private static final Pattern CANDIDATE_NUMBER = Pattern.compile("候选清单第 " + POSITION + " 项");
 
     @FunctionalInterface
     interface Verifier {
@@ -145,7 +143,6 @@ public final class ProofStage implements Stage {
         return "整份提交时 data 仅含 claims 和 declarations 两个数组。" + CLAIM_FORMAT + """
                 能完整给出所有目标的 Lean 声明和证明草案时，整份提交，由本地拼装预览。禁止文件路径、执行指令、
                 回执或通过标志。未能忠实给出全部声明与证明时，标 INCOMPLETE，可暂省 declarations，交回清单并在 gaps 中逐项说明。
-                超过 %d 项时，保留完整 claims，省略 declarations，标 INCOMPLETE 并在 gaps 中说明超限，禁止删减结论。
                 首次清点时，篇幅不足可先交完整 claims。已有清单码和 start 时，默认沿用原清单，优先写证明。
                 不要仅为重述、改名或调整粒度反复提交整份清单。仅在确有遗漏、错项或必须更换前段时重列，并说明理由。
                 分批时 data 仅按此结构填写，key 和 start 照抄本轮清单码和起点，items 从该序号连续给出完成推导的各项。
@@ -158,7 +155,7 @@ public final class ProofStage implements Stage {
                 中间段标 INCOMPLETE，在 gaps 说明未完成项。末段也须复核全文，尚有疑点时不要宣称完成。
                 要替换前段或清单时，重交完整 claims 和全部 declarations。无法忠实表述时说明具体障碍。
                 玩家核定并在本机重放后才判定覆盖。不能宣称已执行官方核验。
-                """.formatted(MAX_DRAFT_TARGETS) + ProofDraft.instructions();
+                """ + ProofDraft.instructions();
     }
 
     @Override public String format(Context c, boolean independent) throws IOException {
@@ -259,7 +256,7 @@ public final class ProofStage implements Stage {
 
     private static Batch batch(Context c) throws IOException {
         var rows = ClaimDesk.pendingCandidates(c.notebook(), c.id(), c.edition(), c.profile());
-        if (rows.isEmpty() || rows.size() > MAX_DRAFT_TARGETS) return null;
+        if (rows.isEmpty()) return null;
         for (var row : rows) {
             if (row.target().isBlank() || row.premises().isBlank() || row.evidence().isBlank()) return null;
         }
@@ -285,8 +282,8 @@ public final class ProofStage implements Stage {
         var before = ProofBatchStore.load(from, policy, rows);
         for (String gap : report.localGaps()) {
             var progress = BATCH_PROGRESS.matcher(gap);
-            if (progress.matches() && (Integer.parseInt(progress.group(1)) != before.prefix().size()
-                    || Integer.parseInt(progress.group(2)) != rows.size())) throw new IOException(BATCH_CHANGED);
+            if (progress.matches() && (Long.parseLong(progress.group(1)) != before.prefix().size()
+                    || Long.parseLong(progress.group(2)) != rows.size())) throw new IOException(BATCH_CHANGED);
         }
         var existing = ProofBatchStore.load(to, policy, rows);
         if (!existing.prefix().isEmpty() && !existing.prefix().equals(before.prefix()))
@@ -308,15 +305,16 @@ public final class ProofStage implements Stage {
     /** Display only bounded progress and recognized local diagnostics from the current attempt. */
     public static String batchHint(String gap) {
         if (gap == null) return "";
+        if (OLD_BATCH_SIZE.equals(gap)) return RETRY_LARGE;
         if (BATCH_INCOMPLETE.equals(gap) || BATCH_BLOCKED.equals(gap) || NO_PROGRESS.equals(gap)
                 || BATCH_CHANGED.equals(gap) || BATCH_REFERENCE.equals(gap) || BATCH_SIZE.equals(gap)) return gap;
         var progress = BATCH_PROGRESS.matcher(gap);
         if (!progress.matches()) return "";
-        int saved = Integer.parseInt(progress.group(1));
-        int total = Integer.parseInt(progress.group(2));
-        int next = Integer.parseInt(progress.group(3));
+        long saved = Long.parseLong(progress.group(1));
+        long total = Long.parseLong(progress.group(2));
+        long next = Long.parseLong(progress.group(3));
         // The original record is historical. A different library may not have the same local prefix.
-        if (saved >= total || next != saved + 1) return "";
+        if (total > Integer.MAX_VALUE || saved >= total || next != saved + 1) return "";
         return "上轮记录显示，本机已暂存 " + saved + " 项声明，共 " + total
                 + " 项。尚未验证。续接起点以当前论文库重新核对的结果为准。";
     }
@@ -415,7 +413,7 @@ public final class ProofStage implements Stage {
             return Evidence.missing(c, meaning == StepReport.Meaning.INCOMPLETE ? NO_PROGRESS : BATCH_FORMAT);
         }
         if (part.get("items").size() > batch.rows.size() - batch.prefix.size()) return Evidence.missing(c, BATCH_FORMAT);
-        int remaining = ProofDraft.MAX_DRAFT_CHARS;
+        int remaining = Formalization.readBudget();
         for (var row : batch.prefix) {
             remaining -= row.get("statement").textValue().length() + row.get("proof").textValue().length();
         }
@@ -492,12 +490,10 @@ public final class ProofStage implements Stage {
                 return Evidence.missing(c, FIELDS);
             }
         }
-        // Neither a missing draft nor a rejected one can be repaired by retrying an oversized list.
-        if (rows.size() > MAX_DRAFT_TARGETS) return Evidence.awaiting(c, DRAFT_LIMIT);
         var store = c.notebook().store();
-        if (store.readEvidence(c.id(), "research/proofs/candidates/v" + c.edition() + ".json", MAX).isPresent()
-                || store.readEvidence(c.id(), "lean/Challenge.lean", MAX).isPresent()
-                || store.readEvidence(c.id(), "lean/Solution.lean", MAX).isPresent()) return Evidence.awaiting(c, REVIEW);
+        if (store.readEvidence(c.id(), "research/proofs/candidates/v" + c.edition() + ".json").isPresent()
+                || store.readEvidence(c.id(), "lean/Challenge.lean").isPresent()
+                || store.readEvidence(c.id(), "lean/Solution.lean").isPresent()) return Evidence.awaiting(c, REVIEW);
         if (LeanToolchains.readLock(store.open(c.id()).directory()).isEmpty()) {
             // Pause for the lock, but keep the draft correction first for the next authorized attempt.
             String correction = MISSING.equals(problem) ? MISSING_CHALLENGE : problem;
@@ -529,7 +525,6 @@ public final class ProofStage implements Stage {
     private static Evidence proposeSources(Context c, List<ClaimDesk.Row> rows, ProofSources sources, boolean complete)
             throws IOException, InterruptedException {
         if (!complete) return pending(c, rows, UNFINISHED);
-        if (rows.size() > MAX_DRAFT_TARGETS) return pending(c, rows, DRAFT_LIMIT);
         List<String> targets;
         try {
             var headers = LocalProofVerifier.reviewHeaders(
@@ -576,7 +571,6 @@ public final class ProofStage implements Stage {
     private record Candidates(List<ClaimDesk.Row> rows, String error) {}
 
     private enum Problem {
-        LIMIT("超出 4096 项上限。"),
         FIELDS("字段不符。只填 line、statement、target，可同时补充 premises 和 evidenceLine。"),
         LINE("的正文行 line 须为从 1 起的整数，指向非空正文行。题名不计，空行计数。"),
         STATEMENT("的原句 statement 须为非空单行文本，最多 4096 字，不含控制符或「｜」。"),
@@ -604,7 +598,6 @@ public final class ProofStage implements Stage {
         var targets = new HashSet<String>();
         for (var item : items) {
             int index = rows.size() + 1;
-            if (index > 4096) return Problem.LIMIT.reject(index);
             if (!item.isObject() || !item.has("line") || !item.has("statement") || !item.has("target")
                     || item.size() != 3 && (item.size() != 5 || !item.has("premises") || !item.has("evidenceLine")))
                 return Problem.FIELDS.reject(index);
@@ -667,7 +660,7 @@ public final class ProofStage implements Stage {
         var approved = review(c);
         if (approved.isEmpty()) {
             var gaps = new ArrayList<String>();
-            if (store.readEvidence(c.id(), "lean/Challenge.lean", MAX).isEmpty())
+            if (store.readEvidence(c.id(), "lean/Challenge.lean").isEmpty())
                 gaps.add(MISSING_CHALLENGE);
             gaps.add(REVIEW);
             if (LeanToolchains.readLock(root).isEmpty()) gaps.add(PIN);
@@ -717,14 +710,18 @@ public final class ProofStage implements Stage {
     /** Render only known local stage failures. Never copy process output into the player guidance. */
     public static String nativeFailureAdvice(String gap) {
         if (gap == null) return "";
-        if (gap.equals(DRAFT_LIMIT) || gap.equals(INVENTORY_MISMATCH)
+        if (gap.equals(OLD_BATCH_SIZE) || gap.equals("候选清单第 4097 项超出 4096 项上限。")
+                || gap.equals("本版清单超出 Lean 证明候选的 1000 项上限。请在「整理结论」核对重复项和误报，保留全部数学结论。"))
+            return RETRY_LARGE;
+        if (gap.equals(INVENTORY_MISMATCH)
                 || gap.equals(SOURCE_FORMAT) || gap.equals(SOURCE_MISMATCH) || gap.equals(SOURCE_DETAILS)
                 || gap.equals("本机 Comparator 未执行。请核对本机 Lake 是否可启动。")
                 || gap.equals("原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。")) return gap;
         if (gap.startsWith("declarations ")) {
             String message = gap.substring("declarations ".length());
             var index = DECLARATION_NUMBER.matcher(message);
-            if (!index.lookingAt() || !message.startsWith(REJECTED, index.end())) return "";
+            if (!index.lookingAt() || Long.parseLong(index.group(1)) > Integer.MAX_VALUE
+                    || !message.startsWith(REJECTED, index.end())) return "";
             String detail = message.substring(index.end() + REJECTED.length());
             if (LEGACY_ADVICE.equals(detail)) return gap;
             String current = ProofDraft.InvalidDeclaration.currentDetail(detail);
@@ -732,10 +729,10 @@ public final class ProofStage implements Stage {
         }
         var candidate = CANDIDATE_NUMBER.matcher(gap);
         if (candidate.lookingAt()) {
-            int index = Integer.parseInt(candidate.group(1));
+            if (Long.parseLong(candidate.group(1)) > Integer.MAX_VALUE) return "";
             String reason = gap.substring(candidate.end());
             for (var issue : Problem.values()) {
-                if (issue.reason.equals(reason) && (issue == Problem.LIMIT ? index == 4097 : index <= 4096)) return gap;
+                if (issue.reason.equals(reason)) return gap;
             }
             return "";
         }
@@ -772,10 +769,10 @@ public final class ProofStage implements Stage {
     }
 
     private static String archive(Context c, byte[] bytes) throws IOException, InterruptedException {
-        if (bytes == null || bytes.length == 0 || bytes.length > MAX) throw new IOException("核验回执缺失或过大。");
+        if (bytes == null || bytes.length == 0) throw new IOException("核验回执缺失。");
         String digest = hash(bytes);
         var store = c.notebook().store();
-        var old = store.readEvidence(c.id(), path(digest), MAX);
+        var old = store.readEvidence(c.id(), path(digest));
         if (old.isEmpty()) {
             guard(c);
             store.saveEvidence(c.id(), path(digest), Optional.empty(), bytes);
@@ -784,7 +781,7 @@ public final class ProofStage implements Stage {
     }
 
     private static byte[] load(Context c, String digest) throws IOException {
-        var file = c.notebook().store().readEvidence(c.id(), path(digest), MAX).orElseThrow(IOException::new);
+        var file = c.notebook().store().readEvidence(c.id(), path(digest)).orElseThrow(IOException::new);
         if (!hash(file).equals(digest)) throw new IOException("本地核验回执已变化。");
         return file;
     }

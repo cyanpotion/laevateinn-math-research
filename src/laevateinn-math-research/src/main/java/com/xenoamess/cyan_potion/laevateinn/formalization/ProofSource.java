@@ -42,8 +42,6 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
     private static final Pattern LINE = Pattern.compile("([^\\r\\n]*+)(?:\\r\\n?|\\n|\\z)");
     private static final Set<String> PREAMBLE = Set.of("module", "import Init", "import Std", "public section",
             "public import Init", "public import Std");
-    private static final int MAX_CHALLENGE = 100 * 1024;
-    private static final int MAX_SOLUTION = 1024 * 1024;
     private static final int MAX_TARGET = 240;
     private static final String THEOREM = "theorem ";
     private static final Pattern COMMAND = Pattern.compile(
@@ -68,8 +66,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
         byte[] challenge = required(files, "Challenge.lean");
         byte[] solution = required(files, "Solution.lean");
         byte[] config = required(files, "comparator.json");
-        require(challenge.length <= MAX_CHALLENGE && solution.length <= MAX_SOLUTION
-                && manifest.length <= 65536 && config.length <= 65536, TOO_LARGE);
+        require(manifest.length <= 65536, TOO_LARGE);
         var inputs = new Inputs(lock, sha256(manifest), "Challenge", sha256(challenge),
                 "Solution", sha256(solution), sha256(config));
         Map<String, Claim> claims = new HashMap<>();
@@ -119,13 +116,12 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
     }
 
     static Map<String, String> challengeHeaders(byte[] challenge) throws IOException {
-        require(challenge != null && challenge.length <= MAX_CHALLENGE, TOO_LARGE);
+        require(challenge != null, TOO_LARGE);
         return headers(ProofPrelude.body(challenge), true);
     }
 
     static Map<String, String> matchingHeaders(byte[] challenge, byte[] solution, boolean sameOrder) throws IOException {
-        require(challenge != null && challenge.length <= MAX_CHALLENGE
-                && solution != null && solution.length <= MAX_SOLUTION, TOO_LARGE);
+        require(challenge != null && solution != null, TOO_LARGE);
         // Only declaration parsing skips bundled definitions. Digests, audit and replay cover both full files.
         byte[] challengeBody = ProofPrelude.body(challenge);
         byte[] solutionBody = ProofPrelude.body(solution);
@@ -147,10 +143,8 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
         var result = new LinkedHashMap<String, String>();
         Part part = Part.DECLARATION;
         int start = -1;
-        int count = 0;
         var lines = LINE.matcher(source);
         while (lines.find() && lines.start() < source.length()) {
-            require(++count <= (challenge ? 1000 : 10000), UNSUPPORTED);
             String raw = lines.group(1);
             String line = raw.strip();
             if (line.isEmpty() || line.startsWith("--")) continue;

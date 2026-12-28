@@ -30,9 +30,6 @@ final class ClaimDeskDraft {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                     DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES).build();
-    private static final int MAX = 2 * 1024 * 1024;
-    private static final int MAX_CHALLENGE = 100 * 1024;
-    private static final int MAX_SOLUTION = 1024 * 1024;
     private static final String SOURCES = "lean-sources-v1";
     private static final Pattern UNSAFE = Pattern.compile("(?!\\n|\\r\\n)[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private static final String QUOTE = "# │ ";
@@ -53,32 +50,21 @@ final class ClaimDeskDraft {
 
         Map<String, byte[]> files(List<String> targets) throws IOException {
             ProofDraft.validateTargets(targets);
-            byte[] question = module(challenge, MAX_CHALLENGE);
-            byte[] answer = module(solution, MAX_SOLUTION);
-            // Check the quoted bodies even when a conflict hides the preview or the Git
-            // candidate was edited externally. The desk also checks the complete player form.
-            if (rows.length() + quotedLength(challenge) + quotedLength(solution) > ClaimDesk.MAX_FORM)
-                throw new IOException("本版候选源码无法完整预览。");
+            byte[] question = module(challenge);
+            byte[] answer = module(solution);
             var config = JSON.createObjectNode().put("challenge_module", "Challenge").put("solution_module", "Solution");
             targets.forEach(config.putArray("theorem_names")::add);
             config.putArray("definition_names");
             config.putArray("permitted_axioms").add("Classical.choice").add("Quot.sound").add("propext");
             byte[] comparator = JSON.writeValueAsBytes(config);
-            if (comparator.length > 65536) throw new IOException("本版比较配置过长。");
             return Map.of(CHALLENGE, question, "lean/Solution.lean", answer,
                     "lean/lake-manifest.json", MANIFEST.getBytes(UTF_8), "lean/comparator.json", comparator);
         }
 
-        private static int quotedLength(String text) {
-            return text.lines().mapToInt(line -> QUOTE.length() + line.length() + 1).sum();
-        }
-
-        private static byte[] module(String text, int max) throws IOException {
-            if (text == null || text.length() > max || text.isBlank() || UNSAFE.matcher(text).find())
-                throw new IOException("候选源码为空、过长或含无法安全预览的字符。");
-            byte[] bytes = text.getBytes(UTF_8);
-            if (bytes.length > max) throw new IOException("本版候选源码过长。");
-            return bytes;
+        private static byte[] module(String text) throws IOException {
+            if (text == null || text.isBlank() || UNSAFE.matcher(text).find())
+                throw new IOException("候选源码为空或含无法安全预览的字符。");
+            return text.getBytes(UTF_8);
         }
 
         @Override public String toString() { return "Unverified Lean sources"; }
@@ -169,7 +155,7 @@ final class ClaimDeskDraft {
     private static Map<String, byte[]> inputs(PaperStore store, String id, boolean committed) throws IOException {
         var result = new HashMap<String, byte[]>();
         for (String name : INPUTS) {
-            var bytes = committed ? store.readCommittedEvidence(id, name, MAX) : store.readEvidence(id, name, MAX);
+            var bytes = committed ? store.readCommittedEvidence(id, name) : store.readEvidence(id, name);
             bytes.ifPresent(value -> result.put(name, value));
         }
         return result;
@@ -192,22 +178,20 @@ final class ClaimDeskDraft {
     static byte[] sources(String key, String rows, String challenge, String solution) throws IOException {
         var candidate = new Sources(SOURCES, digest(key), rows, challenge, solution);
         // Check the original Java strings before serialization can replace an invalid surrogate.
-        Sources.module(challenge, MAX_CHALLENGE);
-        Sources.module(solution, MAX_SOLUTION);
+        Sources.module(challenge);
+        Sources.module(solution);
         return encode(candidate);
     }
 
     private static byte[] encode(Object candidate) throws IOException {
-        byte[] bytes = JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(candidate);
-        if (bytes.length > MAX) throw new IOException("本版候选证明过长。");
-        return bytes;
+        return JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(candidate);
     }
 
     static void stage(Notebook notebook, Path profile, String id, int edition, String key,
                       byte[] bytes, String record) throws IOException {
         var store = notebook.store();
         String path = location(edition);
-        var previous = store.readCommittedEvidence(id, path, MAX);
+        var previous = store.readCommittedEvidence(id, path);
         if (Arrays.equals(bytes, previous.orElse(null))) return;
 
         var journal = Journal.of(notebook, profile, id);
@@ -232,8 +216,8 @@ final class ClaimDeskDraft {
             throws IOException {
         var store = notebook.store();
         String path = location(edition);
-        if (store.readEvidence(id, path, MAX).isEmpty()) return Optional.empty();
-        byte[] source = store.readCommittedEvidence(id, path, MAX).orElseThrow(() -> new IOException(CHANGED));
+        if (store.readEvidence(id, path).isEmpty()) return Optional.empty();
+        byte[] source = store.readCommittedEvidence(id, path).orElseThrow(() -> new IOException(CHANGED));
         return Optional.of(parse(notebook, profile, id, edition, key, lines, source));
     }
 
@@ -276,7 +260,7 @@ final class ClaimDeskDraft {
             token = active.candidate;
         }
         if (token.isEmpty()) return Optional.of("");
-        var source = notebook.store().readEvidence(id, location(edition), MAX);
+        var source = notebook.store().readEvidence(id, location(edition));
         if (source.isEmpty()) return Optional.empty();
         try {
             String text = decode(source.get());
@@ -396,8 +380,8 @@ final class ClaimDeskDraft {
         var store = notebook.store();
         if (!current(notebook, id, edition, key) || !marker.equals(journal.read())
                 || !record.equals(new ClaimStore(journal.profile).read(id, edition))) return false;
-        var source = committed ? store.readCommittedEvidence(id, location(edition), MAX)
-                : store.readEvidence(id, location(edition), MAX);
+        var source = committed ? store.readCommittedEvidence(id, location(edition))
+                : store.readEvidence(id, location(edition));
         return source.isPresent() && token.equals(digest(decode(source.get())))
                 && identical(expected, inputs(store, id, committed));
     }

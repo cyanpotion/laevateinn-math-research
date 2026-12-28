@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
+import com.xenoamess.cyan_potion.laevateinn.migration.CollectionMigration;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -29,13 +31,17 @@ final class ProofStageSourcesTest {
     @TempDir Path home;
 
     private Stage.Context start() throws Exception {
-        var book = new Notebook(GAME, home, home.resolve("collection"));
+        return start(home);
+    }
+
+    private Stage.Context start(Path profile) throws Exception {
+        var book = new Notebook(GAME, profile, home.resolve("collection"));
         String id = book.start(book.topics().add("Identity", "Check equality.").id(), "leanprover/lean4:v4.37.1").id();
         book.saveDraft(id, "Identity", STATEMENT + "\nProof. By reflexivity.");
         String policy = book.rules().snapshot(4, RuleLoader.Role.COORDINATOR).digest();
         String revision = Stage.revisionOf(book, id);
         var run = book.saveRun(id, ResearchRun.start(id, 4).dispatch(revision, policy));
-        return new Stage.Context(book, GAME, home, run, 1, 70, revision);
+        return new Stage.Context(book, GAME, profile, run, 1, 70, revision);
     }
 
     private static ObjectNode data() {
@@ -47,6 +53,69 @@ final class ProofStageSourcesTest {
 
     private static Stage.Answer reply(ObjectNode data, ProofSources files, StepReport.Meaning meaning) {
         return new Stage.Answer(data, "test", false, Instant.now(), Instant.now(), false, meaning, List.of(), files);
+    }
+
+    @Test void largePendingSourceInventoryCanRetryAndMove() throws Exception {
+        Path profile = home.resolve("profile");
+        var c = start(profile);
+        var book = c.notebook();
+        var data = JSON.createObjectNode();
+        var claims = data.putArray("claims");
+        for (int i = 1; i <= 1001; i++)
+            claims.addObject().put("line", 1).put("statement", STATEMENT)
+                    .put("target", "Trial.pending" + i).put("premises", "无").put("evidenceLine", 2);
+        var answer = reply(data, new ProofSources("", ""), StepReport.Meaning.INCOMPLETE);
+        var pending = stage.apply(c, answer, null);
+        assertFalse(pending.requiresPlayer(), pending.gaps().toString());
+        assertTrue(pending.receipts().isEmpty());
+        var report = new StepReport(c.revision(), "尚未完成。", StepReport.Meaning.INCOMPLETE, "尚未完成",
+                pending.gaps(), pending.receipts(), pending.gaps().size());
+        book.saveRun(c.id(), c.run().finish(c.run().pending().id(), report));
+        var copy = CollectionMigration.preview(book.collection(), home.resolve("target"), profile).copy();
+        var other = new Notebook(GAME, profile, copy.verifyForSwitch());
+        assertTrue(ProofStage.copyPending(book, other, GAME, profile, c.id()));
+        assertEquals(1001, ClaimDesk.pendingCount(other, c.id(), 1, profile));
+        assertTrue(ClaimDesk.reviewed(other, c.id(), 1, profile).isEmpty());
+    }
+
+    @Test void completeSourceInventorySurvivesReviewAndRegistrationBeyondTwentyThousandClaims() throws Exception {
+        var c = start();
+        var data = JSON.createObjectNode();
+        var claims = data.putArray("claims");
+        var challenge = new StringBuilder("import Init\n");
+        var solution = new StringBuilder("import Init\n");
+        for (int i = 1; i <= 20001; i++) {
+            String name = "Trial.identity" + i;
+            claims.addObject().put("line", 1).put("statement", STATEMENT)
+                    .put("target", name).put("premises", "无").put("evidenceLine", 2);
+            String header = "theorem " + name + " (n : Nat) : n = n := by";
+            challenge.append(header).append(" sorry\n");
+            solution.append(header).append("\n  rfl\n");
+        }
+        var files = new ProofSources(challenge.toString(), solution.toString());
+        var duplicate = data.deepCopy();
+        duplicate.withArray("claims").add(claims.get(0));
+        var rejected = stage.apply(c, reply(duplicate, files, StepReport.Meaning.COMPLETE), null);
+        assertTrue(ProofStage.nativeFailureAdvice(rejected.gaps().getFirst()).contains("第 20002 项"));
+        var book = c.notebook();
+        assertTrue(book.store().readEvidence(c.id(), CANDIDATE).isEmpty());
+        var result = stage.apply(c, reply(data, files, StepReport.Meaning.COMPLETE), null);
+        assertTrue(result.requiresPlayer() && result.receipts().isEmpty(), result.gaps().toString());
+        assertTrue(book.store().readEvidence(c.id(), CANDIDATE).isPresent(), result.gaps().toString());
+        assertTrue(ClaimDesk.reviewed(book, c.id(), 1, home).isEmpty());
+        String form = ClaimDesk.template(book, c.id(), 1, GAME, home).replace("启用候选=否", "启用候选=是")
+                .replace("全文核定=否", "全文核定=是");
+        ClaimDesk.save(book, c.id(), 1, GAME, home, form);
+        var review = ClaimDesk.reviewed(book, c.id(), 1, home).orElseThrow();
+        var inventory = read(c, review, "fixture", true);
+        assertEquals(20001, inventory.claims().size());
+        assertEquals("Trial.identity20001", inventory.claims().getLast().target());
+        assertEquals(inventory, read(c, review, "fixture", false));
+        assertTrue(book.store().readEvidence(c.id(), "lean/comparator.json").orElseThrow().length > 65536);
+        var checked = Formalization.verify(book.store().open(c.id()).directory(), c.revision(), "fixture",
+                JSON.writeValueAsBytes(inventory), null);
+        assertTrue(checked.inventoryVerified(), checked.summary());
+        assertFalse(checked.passed());
     }
 
     @Test void resumeThenReviewPreservesBothModulesAndBindsTheWholeMultilineHeader() throws Exception {

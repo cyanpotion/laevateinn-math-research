@@ -94,18 +94,18 @@ class ProofDraftAdviceTest {
                 .contains("首项引用无效"));
     }
 
-    @Test void acceptsOnlyExactHistoricalAndCurrentDetailsWithinTheProjectLineBudget() {
+    @Test void acceptsOnlyExactHistoricalAndCurrentDetailsWithValidLineNumbers() {
         var legacy = "proof 展开后第 1 行的策略或局部名称无效。请核对允许的策略和当前分支可用的名称。";
         var current = detail(ADD, "cases q77", 1);
         assertNotEquals(legacy, current);
         for (String template : List.of(legacy, "proof 展开后第 1 行" + GENERIC, current)) {
-            for (int i : List.of(1, 32, 33, 512, 9999)) {
+            for (int i : List.of(1, 32, 33, 512, 9999, 10000, 20_001)) {
                 String text = template.replace("第 1 行", "第 " + i + " 行");
                 assertTrue(InvalidDeclaration.knownDetail(text));
                 String gap = "declarations " + REJECTED + text;
                 assertEquals(gap, ProofStage.nativeFailureAdvice(gap));
             }
-            for (String line : List.of("0", "01", "-1", "10000", "999999999999", "Private", "１", "1\n")) {
+            for (String line : List.of("0", "01", "-1", "2147483648", "999999999999", "Private", "１", "1\n")) {
                 assertFalse(InvalidDeclaration.knownDetail(template.replace("第 1 行", "第 " + line + " 行")));
             }
             for (String extra : List.of(" Private", "\u200d", "\n", "。")) {

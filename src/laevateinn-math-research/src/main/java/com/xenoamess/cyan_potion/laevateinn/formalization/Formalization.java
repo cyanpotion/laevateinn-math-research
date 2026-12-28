@@ -26,6 +26,13 @@ import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha
  * describe its normalized JSON, not the output of an arbitrary command or a remote service.
  */
 public final class Formalization {
+    /** Leave room for decoding, hashing, the other frozen files and the serialized replay. */
+    public static int readBudget() {
+        Runtime vm = Runtime.getRuntime();
+        long available = vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
+        return (int) Math.min(Integer.MAX_VALUE - 8L, available / 8);
+    }
+
     static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,

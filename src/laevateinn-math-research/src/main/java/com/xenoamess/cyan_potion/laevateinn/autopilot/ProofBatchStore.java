@@ -17,7 +17,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Profile-local recovery only. A partial declaration list never approves a claim or issues a receipt. */
 final class ProofBatchStore {
     private static final String CATEGORY = "proof-batches";
-    private static final int LIMIT = 4 * 1024 * 1024;
     private static final String DAMAGED = "本版分批声明草稿无法核对，请检查本机档案。";
     private static final String CHANGED = "本版分批声明草稿或论文库已变化，请重新打开核对。";
 
@@ -68,7 +67,7 @@ final class ProofBatchStore {
 
     static Snapshot load(Stage.Context c, String rules, List<ClaimDesk.Row> rows) throws IOException {
         var binding = bind(c, rules, rows);
-        var data = ProfileFiles.read(profile(c), CATEGORY, binding.key() + ".json", LIMIT);
+        var data = ProfileFiles.readFormalization(profile(c), CATEGORY, binding.key() + ".json");
         var prefix = data.isEmpty() ? JSON.createArrayNode() : decode(binding, data.get());
         binding.check(c);
         return new Snapshot(binding.key(), binding.draft(), prefix);
@@ -85,7 +84,7 @@ final class ProofBatchStore {
         if (emptyDestination != null && !emptyDestination.equals(binding.key())) throw new IOException(CHANGED);
         var checked = binding.validate(prefix);
         byte[] bytes = encode(binding, checked);
-        ProfileFiles.update(profile(c), CATEGORY, binding.key() + ".json", current -> {
+        ProfileFiles.updateFormalization(profile(c), CATEGORY, binding.key() + ".json", current -> {
             if (current.isPresent()) {
                 if (emptyDestination != null) throw new IOException(CHANGED);
                 var saved = decode(binding, current.get());
@@ -135,7 +134,7 @@ final class ProofBatchStore {
         byte[] bytes = encode(binding, checked);
         // Notebook checks can acquire paper locks. Never nest them inside the profile update.
         c.ensureCurrent();
-        ProfileFiles.update(profile(c), CATEGORY, binding.key() + ".json", current -> {
+        ProfileFiles.updateFormalization(profile(c), CATEGORY, binding.key() + ".json", current -> {
             if (current.isEmpty() || !before.equals(decode(binding, current.get()))) throw new IOException(CHANGED);
             binding.check(c);
             return bytes;
@@ -147,9 +146,7 @@ final class ProofBatchStore {
     private static byte[] encode(Binding binding, ArrayNode checked) throws IOException {
         var record = JSON.createObjectNode().put("key", binding.key()).put("sha256", digest(binding.key(), checked));
         record.set("prefix", checked);
-        byte[] bytes = JSON.writeValueAsBytes(record);
-        if (bytes.length > LIMIT) throw new IOException("本版分批声明草稿过长。");
-        return bytes;
+        return JSON.writeValueAsBytes(record);
     }
 
     private static String digest(String key, ArrayNode prefix) throws IOException {
@@ -157,7 +154,6 @@ final class ProofBatchStore {
     }
 
     private static ArrayNode decode(Binding binding, byte[] bytes) throws IOException {
-        if (bytes.length > LIMIT) throw new IOException(DAMAGED);
         try {
             var record = JSON.readTree(UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString());
             if (!record.isObject() || record.size() != 3 || !record.path("key").isTextual()

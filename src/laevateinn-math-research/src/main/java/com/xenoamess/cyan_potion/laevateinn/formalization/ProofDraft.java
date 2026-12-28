@@ -23,9 +23,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * The same generated header is used for both modules. Only the comparator question has a placeholder.
  */
 public final class ProofDraft {
-    public static final int MAX_DRAFT_CHARS = 2 * 1024 * 1024;
-    private static final int SOLUTION_LINES = 10000;
-    private static final int SOLUTION_BYTES = 1024 * 1024;
     private static final String TOO_LARGE = "本次候选超出本机重放输入上限。";
 
     public record Declaration(String target, String statement, String proof) {
@@ -112,7 +109,7 @@ public final class ProofDraft {
             if (detail == null) return false;
             for (var issue : Issue.values()) if (issue.message.equals(detail)) return true;
             var line = LINE.matcher(detail);
-            if (!line.lookingAt() || line.group(1).length() > 5 || Integer.parseInt(line.group(1)) >= SOLUTION_LINES)
+            if (!line.lookingAt() || line.group(1).length() > 10 || Long.parseLong(line.group(1)) > Integer.MAX_VALUE)
                 return false;
             String message = detail.substring(line.end());
             for (var issue : TacticIssue.values()) if (issue.message.equals(message)) return true;
@@ -122,7 +119,7 @@ public final class ProofDraft {
         /** Validate the historical wording before adapting obsolete grammar hints for a new attempt. */
         public static String currentDetail(String detail) {
             if (!knownDetail(detail)) return "";
-            if (Issue.LEGACY_SIZE.message.equals(detail) || Issue.LEGACY_LINES.message.equals(detail))
+            if (Issue.LEGACY_SIZE.message.equals(detail) || Issue.SIZE.message.equals(detail) || Issue.LEGACY_LINES.message.equals(detail))
                 return "旧版曾因长度拒收该项。本版请核对命题及整份候选的容量后重试。";
             String induction = "的归纳位置未被旧版接受。本版允许先写其他获准策略，也可多次或嵌套归纳。";
             return detail.replace(TacticIssue.LEGACY_POSITION.message, induction)
@@ -278,8 +275,7 @@ public final class ProofDraft {
 
     /** Check the entire inventory before accepting a partial draft. Positions are zero-based. */
     public static Map<String, Integer> validateTargets(List<String> expectedTargets) throws IOException {
-        require(expectedTargets != null && !expectedTargets.isEmpty() && expectedTargets.size() <= 1000,
-                "请按本版全部目标逐项提供声明候选，每批限 1 至 1000 项。");
+        require(expectedTargets != null && !expectedTargets.isEmpty(), "请提供本版完整的声明清单。");
         var positions = new HashMap<String, Integer>();
         for (String target : expectedTargets) {
             require(target != null && target.length() <= 240
@@ -295,12 +291,11 @@ public final class ProofDraft {
     public static ProofDraft assemble(List<String> expectedTargets, JsonNode declarations) throws IOException {
         var positions = validateTargets(expectedTargets);
         require(declarations != null && declarations.isArray() && declarations.size() == positions.size(),
-                "请按本版全部目标逐项提供声明候选，每批限 1 至 1000 项。");
+                "请按本版全部目标逐项提供声明候选。");
         var parsed = new HashMap<String, Declaration>();
         boolean needsPrelude = false;
         int index = 0;
-        long characters = 0;
-        int remainingLines = SOLUTION_LINES - positions.size();
+        int remaining = Formalization.readBudget();
         for (JsonNode item : declarations) {
             index++;
             check(item != null && item.isObject() && item.size() == 3 && item.path("target").isTextual()
@@ -311,9 +306,6 @@ public final class ProofDraft {
             check(position != null && !parsed.containsKey(target), index, Issue.TARGET);
             String statement = item.get("statement").textValue();
             String proof = item.get("proof").textValue();
-            check(statement.length() <= 4096, index, Issue.SIZE);
-            characters += (long) statement.length() + proof.length();
-            require(characters <= MAX_DRAFT_CHARS, "候选声明与策略总长度超出本版预览上限。");
             var locals = new HashSet<String>();
             var induction = new HashMap<String, Pattern>();
             statement = normalize(statement);
@@ -326,8 +318,8 @@ public final class ProofDraft {
             // Lean sees inventory order, even if the model supplied declarations out of order.
             Predicate<String> earlier = ref -> ref.indexOf('.') > 0 && Character.isUpperCase(ref.charAt(0))
                     && positions.getOrDefault(ref, Integer.MAX_VALUE) < position;
-            String checked = proof(proof, locals, induction, index, earlier, wordStatement, remainingLines);
-            remainingLines -= (int) checked.lines().count();
+            String checked = proof(proof, locals, induction, index, earlier, wordStatement, remaining);
+            remaining -= checked.length();
             parsed.put(target, new Declaration(target, statement, checked));
         }
         if (needsPrelude) {
@@ -802,10 +794,10 @@ public final class ProofDraft {
 
     // Only the validated headers and tactics are emitted. Indentation selects a branch, never raw Lean text.
     private static String proof(String input, Set<String> locals, Map<String, Pattern> induction, int row,
-                                Predicate<String> earlier, boolean wordStatement, int remainingLines) throws IOException {
+                                Predicate<String> earlier, boolean wordStatement, int remaining) throws IOException {
         var lines = new ArrayList<ProofLine>();
         boolean flat = true;
-        for (String raw : input.replace("\r\n", "\n").split("\n", remainingLines + 1)) {
+        for (String raw : input.replace("\r\n", "\n").split("\n", -1)) {
             int indent = 0;
             while (indent < raw.length() && raw.charAt(indent) == ' ') indent++;
             if (!lines.isEmpty() && indent != lines.getFirst().indent()) flat = false;
@@ -817,7 +809,6 @@ public final class ProofDraft {
                 indent += 2;
             }
             lines.add(new ProofLine(line, indent));
-            require(lines.size() <= remainingLines, TOO_LARGE);
         }
 
         // Early forms allowed unindented branch bodies. A new induction starts the next sibling goal.
@@ -848,7 +839,7 @@ public final class ProofDraft {
                 } else {
                     induction.put(step.group(2), CONS);
                 }
-                emit(out, stack.size(), text);
+                emit(out, remaining, stack.size(), text);
                 stack.push(new Induction(frame.indent(), frame.mark(), frame.variable(), frame.step(), i, true, unfold));
                 continue;
             }
@@ -856,7 +847,7 @@ public final class ProofDraft {
             boolean unfold = !stack.isEmpty() && stack.peek().unfold();
             if (!header) {
                 if (!unfold || !text.equals(UNFOLD)) tactic(text, scope, earlier, row, i + 1);
-                emit(out, stack.size(), text);
+                emit(out, remaining, stack.size(), text);
                 continue;
             }
             var start = INDUCTION.matcher(text);
@@ -872,8 +863,8 @@ public final class ProofDraft {
             var base = lines.get(++i);
             check(step != null && base.indent() == line.indent()
                     && base.text().equals(step == CONS ? "| nil =>" : "| zero =>"), row, Issue.INDUCTION);
-            emit(out, stack.size(), text);
-            emit(out, stack.size(), base.text());
+            emit(out, remaining, stack.size(), text);
+            emit(out, remaining, stack.size(), base.text());
             stack.push(new Induction(line.indent(), scope.introduced().size(), variable, step, i, false, unfold));
             locals.remove(variable);
             induction.remove(variable);
@@ -882,9 +873,9 @@ public final class ProofDraft {
         return out.toString();
     }
 
-    private static void emit(StringBuilder out, int depth, String line) throws IOException {
+    private static void emit(StringBuilder out, int remaining, int depth, String line) throws IOException {
         if (!out.isEmpty()) out.append('\n');
-        require(out.length() + 2 * depth + line.length() <= SOLUTION_BYTES, TOO_LARGE);
+        require(out.length() + 2L * depth + line.length() <= remaining, TOO_LARGE);
         out.repeat("  ", depth).append(line);
     }
 
@@ -974,16 +965,13 @@ public final class ProofDraft {
         String prelude = needsPrelude ? ProofPrelude.TEXT : "";
         var challenge = new StringBuilder(prelude);
         var solution = new StringBuilder(prelude);
-        int lines = (int) prelude.lines().count();
         for (var declaration : declarations) {
             names.add(declaration.target());
             String head = "theorem " + declaration.target() + " " + declaration.statement() + " := by";
             challenge.append(head).append(" sorry\n");
             solution.append(head).append('\n');
-            lines++;
             for (String tactic : declaration.proof().split("\n")) {
                 solution.append("  ").append(tactic).append('\n');
-                lines++;
             }
         }
         var files = new LinkedHashMap<String, byte[]>();
@@ -991,9 +979,6 @@ public final class ProofDraft {
         files.put("lean/Solution.lean", solution.toString().getBytes(UTF_8));
         files.put("lean/lake-manifest.json", MANIFEST.getBytes(UTF_8));
         files.put("lean/comparator.json", JSON.writeValueAsBytes(config));
-        require(lines <= SOLUTION_LINES && files.get("lean/Challenge.lean").length <= 100 * 1024
-                && files.get("lean/Solution.lean").length <= SOLUTION_BYTES
-                && files.get("lean/comparator.json").length <= 65536, TOO_LARGE);
         return new ProofDraft(declarations, files);
     }
 }

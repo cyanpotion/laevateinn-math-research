@@ -13,7 +13,6 @@ import java.util.stream.Collectors;
 
 /** A player's local inventory. The full-width separator leaves mathematical ASCII bars intact. */
 final class ClaimForm {
-    static final int MAX_ENTRIES = 4096;
     static final int MAX_LINE = 8192;
     static final Pattern ID = Pattern.compile("[A-Za-z][A-Za-z0-9._-]{0,63}");
     private static final Pattern POSITION = Pattern.compile("[0-9]{1,10}");
@@ -71,7 +70,6 @@ final class ClaimForm {
             number++;
             if (CONTROL.matcher(row).find()) throw error(number, "请移除控制字符。");
             if (row.isBlank() || row.stripLeading().startsWith("#")) continue;
-            if (rows.size() == MAX_ENTRIES) throw error(number, "清单不能超过 " + MAX_ENTRIES + " 项。");
             if (row.codePointCount(0, row.length()) > MAX_LINE) {
                 throw error(number, "每行不能超过 " + MAX_LINE + " 个字符。");
             }

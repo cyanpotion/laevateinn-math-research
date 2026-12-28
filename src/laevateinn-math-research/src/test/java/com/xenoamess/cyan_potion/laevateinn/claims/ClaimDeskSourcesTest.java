@@ -174,8 +174,8 @@ class ClaimDeskSourcesTest {
             assertThrows(IOException.class, () -> propose(bad, ANSWER));
             assertThrows(IOException.class, () -> propose(QUESTION, bad));
         }
-        assertThrows(IOException.class, () -> propose("漢".repeat(40_000), ANSWER));
-        assertThrows(IOException.class, () -> propose(QUESTION, ANSWER + "\n".repeat(900_000)));
+        assertThrows(IOException.class, () -> propose("漢".repeat(350_000) + "\0", ANSWER));
+        assertThrows(IOException.class, () -> propose(QUESTION, ANSWER + "\n".repeat(900_000) + "\t"));
         assertTrue(book.store().readEvidence(id, CANDIDATE).isEmpty());
         assertEquals(before, preview());
     }

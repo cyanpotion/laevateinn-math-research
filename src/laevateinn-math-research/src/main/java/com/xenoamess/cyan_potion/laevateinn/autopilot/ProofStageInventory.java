@@ -30,7 +30,6 @@ final class ProofStageInventory {
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                     DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES).build();
     static final String CLAIMS = "research/claims.json";
-    private static final int MAX = 2 * 1024 * 1024;
     private ProofStageInventory() {}
 
     static String hash(byte[] bytes) {
@@ -48,8 +47,9 @@ final class ProofStageInventory {
     static Formalization.Inventory read(Context c, ClaimDesk.Review review, String session, boolean register)
             throws IOException {
         var store = c.notebook().store();
-        var bytes = store.readEvidence(c.id(), "lean/Challenge.lean", 4 * 1024 * 1024).orElseThrow(IOException::new);
-        if (bytes.length > 100 * 1024 || !review.challengeSha256().equals(hash(bytes))) throw new IOException();
+        var bytes = store.readEvidence(c.id(), "lean/Challenge.lean")
+                .orElseThrow(IOException::new);
+        if (!review.challengeSha256().equals(hash(bytes))) throw new IOException();
         var headers = LocalProofVerifier.challengeHeaders(bytes);
         var claimsByTarget = new HashMap<String, Formalization.Claim>();
         var ids = new HashSet<String>();
@@ -106,7 +106,7 @@ final class ProofStageInventory {
                                        boolean register) throws IOException {
         var reviewed = link(base, approval);
         var store = c.notebook().store();
-        var prior = store.readEvidence(c.id(), CLAIMS, MAX);
+        var prior = store.readEvidence(c.id(), CLAIMS);
         var profile = c.profile().toAbsolutePath().normalize();
         var marker = hash(c.id().getBytes(UTF_8)) + ".sha";
         if (prior.isPresent()) {
@@ -127,13 +127,12 @@ final class ProofStageInventory {
         }
         if (!register) throw new IOException();
         byte[] data = JSON.writeValueAsBytes(reviewed);
-        if (data.length > MAX) throw new IOException();
         // Another edition may have the same rows and Challenge. Check the exact approval under the paper lock.
         store.saveEvidenceIf(c.id(), CLAIMS, prior, data, () -> {
             c.ensureCurrent();
             return currentApproval(c, approval);
         });
-        if (!Arrays.equals(data, store.readEvidence(c.id(), CLAIMS, MAX).orElseThrow(IOException::new)))
+        if (!Arrays.equals(data, store.readEvidence(c.id(), CLAIMS).orElseThrow(IOException::new)))
             throw new IOException();
         c.ensureCurrent();
         ProfileFiles.write(profile, "proof-registrations", marker, hash(data).getBytes(UTF_8));

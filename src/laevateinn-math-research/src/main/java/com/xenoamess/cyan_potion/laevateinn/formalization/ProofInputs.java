@@ -258,7 +258,7 @@ final class ProofInputs {
                 path = path.resolve(segment);
             }
             // Content hashes alone cannot establish that a frozen input is private to this paper.
-            byte[] bytes = RecoveryFiles.read(path, 16 * 1024 * 1024);
+            byte[] bytes = RecoveryFiles.read(path);
             checkSpelling(path, relative);
             require(bytes.length > 0, "空文件");
             return bytes;

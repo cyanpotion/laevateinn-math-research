@@ -183,28 +183,24 @@ class ProofDraftTest {
         }
     }
 
-    @Test void boundsTokensLinesNestingAndWholeProjectBytes() {
-        for (String tooBig : List.of(": " + " ".repeat(4096) + "True", ": " + "1".repeat(19),
+    @Test void retainsGrammarChecksWithoutPerDraftLineAndTargetLimits() {
+        for (String tooBig : List.of(": " + "1".repeat(19),
                 ": " + "(".repeat(33) + "True" + ")".repeat(33), ": " + "True ∧ ".repeat(256) + "True")) {
             assertThrows(IOException.class, () -> ProofDraft.assemble(List.of(A), one(tooBig, "rfl")));
         }
-        assertTooLarge(1, "T", STATEMENT, "rfl\n".repeat(9999) + "rfl");
-        assertTooLarge(1, "T", STATEMENT, " ".repeat(ProofDraft.MAX_DRAFT_CHARS) + "rfl");
-        assertTooLarge(1001, "T", STATEMENT, "rfl");
-        assertTooLarge(300, "T", STATEMENT, " ".repeat(8000) + "rfl"); // Excessive raw input
-        assertTooLarge(500, "T".repeat(150), STATEMENT, "rfl"); // Comparator configuration
-        assertTooLarge(500, "T", ": " + "True ∧ ".repeat(24) + "True", "trivial"); // Challenge UTF-8
-        assertTooLarge(400, "T", STATEMENT, "trivial\n".repeat(25) + "rfl"); // Solution lines
-        assertTooLarge(400, "T", STATEMENT, "simp [" + "Nat.add_comm,".repeat(225) + "Nat.mul_comm]");
+        assertAccepted(1, "T", ": " + " ".repeat(4096) + "True", "trivial");
+        assertAccepted(1, "T", STATEMENT, "symm\n".repeat(20_000) + "rfl");
+        assertAccepted(20_001, "T", STATEMENT, "rfl");
+        assertAccepted(400, "T", STATEMENT, "simp [" + "Nat.add_comm,".repeat(225) + "Nat.mul_comm]");
     }
 
-    private static void assertTooLarge(int count, String prefix, String statement, String proof) {
+    private static void assertAccepted(int count, String prefix, String statement, String proof) {
         var targets = new ArrayList<String>();
         var rows = JSON.createArrayNode();
         for (int i = 0; i < count; i++) {
             targets.add(prefix + i);
             rows.add(row(prefix + i, statement, proof));
         }
-        assertThrows(IOException.class, () -> ProofDraft.assemble(targets, rows));
+        assertEquals(count, assertDoesNotThrow(() -> ProofDraft.assemble(targets, rows)).declarations().size());
     }
 }

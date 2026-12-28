@@ -7,8 +7,10 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ClaimDeskTest {
@@ -19,6 +21,62 @@ class ClaimDeskTest {
             **Theorem 1.** A tree on n vertices has n - 1 edges.
             """;
     @TempDir Path root;
+
+    @Test void sharedLineSearchKeepsOverlapsDuplicatesAndLineOrder() throws IOException {
+        var body = List.of("𝔽abcababc", "other");
+        var entries = new ArrayList<ClaimForm.Entry>();
+        var rows = new ArrayList<ClaimDesk.Row>();
+        for (String excerpt : List.of("ababc", "other", "abc", "bc", "𝔽a", "abc", "cab", "a", "other", "ABC")) {
+            int i = rows.size() + 1;
+            int line = i == 2 ? 2 : 1;
+            var id = "C" + i;
+            var target = "Example.t" + i;
+            entries.add(new ClaimForm.Entry(id, line, excerpt, "无", List.of(), "Proof", target));
+            rows.add(new ClaimDesk.Row(id, List.of(line), excerpt, "无", "Proof", target));
+        }
+        assertTrue(ClaimDeskFindings.allExcerptsPresent(entries.subList(0, 8), body));
+        assertFalse(ClaimDeskFindings.allExcerptsPresent(entries.subList(0, 9), body));
+        ClaimDeskFindings.observe(root, "paper", body.size(), rows);
+        var findings = ClaimDeskFindings.read(root, "paper", body.size());
+        assertEquals(List.of(1, 2, 1, 1, 1, 1, 1, 1), findings.unlistedLines(List.of(), body));
+        assertEquals(List.of(1), findings.unlistedLines(entries.subList(0, 7), body));
+    }
+
+    @Test void largeInventoryKeepsTheFinalSuggestionFindingDependencyAndReviewedClaim() throws IOException {
+        int count = 20_001;
+        var book = new Notebook(root, root);
+        var id = book.start(book.topics().add("Identities", "Reflexivity.").id(), "stable").id();
+        book.saveDraft(id, "Identities", "Placeholder");
+        // Archive source only. The plain-text PDF preview has its own page budget.
+        var body = new StringBuilder();
+        var challenge = new StringBuilder();
+        var rows = new ArrayList<ClaimDesk.Row>();
+        String detail = "The two numerals denote the same natural number. ".repeat(4).stripTrailing();
+        for (int i = 1; i <= count; i++) {
+            String statement = "Fact " + i + ". " + i + " equals " + i + ".";
+            body.append(statement).append('\n');
+            String target = "Identity.t" + i;
+            challenge.append("theorem ").append(target).append(" : (").append(i).append(" : Nat) = ")
+                    .append(i).append(" := by sorry\n");
+            rows.add(new ClaimDesk.Row("C" + i, List.of(i), statement, "无", detail, target,
+                    i == count ? List.of("C1") : List.of()));
+        }
+        book.store().saveDraft(id, book.store().readDraft(id).replace("Placeholder", body), null);
+        assertTrue(ClaimDesk.template(book, id, 2, GAME, root).contains("C20001｜20001｜Fact 20001."));
+        ClaimDesk.propose(book, id, 2, root, rows);
+        var pending = ClaimDesk.pendingCandidates(book, id, 2, root);
+        assertEquals(count, pending.size());
+        assertEquals(rows.getLast(), pending.getLast());
+        book.store().saveEvidence(id, "lean/Challenge.lean", challenge.toString().getBytes(UTF_8));
+        String form = ClaimDesk.template(book, id, 2, GAME, root);
+        assertTrue(form.length() > 4 * 1024 * 1024);
+        assertTrue(form.contains("# 补项 20001 · 正文第 20001 行 · Identity.t20001 · Fact 20001."));
+        ClaimDesk.save(book, id, 2, GAME, root, form.replace("# 全文核定=否 ", "# 全文核定=是 "));
+        var reviewed = ClaimDesk.reviewed(new Notebook(root, root), id, 2, root).orElseThrow();
+        assertEquals(count, reviewed.rows().size());
+        assertEquals(rows.getLast(), reviewed.rows().getLast());
+        assertTrue(reviewed.excluded().isEmpty());
+    }
 
     @Test void distinctTargetsSharingAnExcerptSurviveReorderingButNotRepeatedRenames() throws IOException {
         String key = "paper-1/edition-1";

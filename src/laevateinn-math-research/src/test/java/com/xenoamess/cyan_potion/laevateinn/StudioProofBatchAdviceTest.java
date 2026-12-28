@@ -34,7 +34,8 @@ final class StudioProofBatchAdviceTest {
 
     @Test void onlyTheLocalProgressAppearsBetweenRoundsAndAtTheGroupLimit() {
         var examples = Map.of(PROGRESS.formatted(1, 3, 2), "本机已暂存 1 项声明，共 3 项。尚未验证",
-                PROGRESS.formatted(999, 1000, 1000), "本机已暂存 999 项声明，共 1000 项。尚未验证", LAST, LAST);
+                PROGRESS.formatted(999, 1000, 1000), "本机已暂存 999 项声明，共 1000 项。尚未验证",
+                PROGRESS.formatted(20_000, 20_001, 20_001), "本机已暂存 20000 项声明，共 20001 项。尚未验证", LAST, LAST);
         examples.forEach((actual, expected) -> {
             String forged = PROGRESS.formatted(7, 71, 8);
             for (int limit : List.of(1, 2)) {
@@ -85,7 +86,7 @@ final class StudioProofBatchAdviceTest {
         }
         for (String gap : List.of(PROGRESS.formatted(0, 2, 1), PROGRESS.formatted("01", 2, 2),
                 PROGRESS.formatted(1, 1, 2), PROGRESS.formatted(1, 3, 3), PROGRESS.formatted(2, 1, 3),
-                PROGRESS.formatted(1, 1001, 2), PROGRESS.formatted(1, 71, "2147483648")))
+                PROGRESS.formatted(1, "2147483648", 2), PROGRESS.formatted(1, 71, "2147483648")))
             assertTrue(StudioReview.guidance(retry(4, 1, List.of(gap), 1)).isEmpty(), gap);
     }
 

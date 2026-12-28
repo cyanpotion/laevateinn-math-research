@@ -97,11 +97,18 @@ final class ProofSandbox {
         var argv = new ArrayList<>(prefix);
         argv.add("/tools/bin/" + command.getFirst());
         argv.addAll(command.subList(1, command.size()));
-        return execute(argv, input, Duration.ofSeconds(130));
+        // Each audited theorem contributes a line. Scale the pipe budget with the actual frozen payload.
+        int outputLimit = Math.max(OUTPUT_LIMIT, Math.min(input.length, Formalization.readBudget()));
+        return execute(argv, input, Duration.ofSeconds(130), outputLimit);
     }
 
     // Keep pipe readers and writers off the waiting thread: a hung child may never consume its stdin.
     static Observation execute(List<String> argv, byte[] input, Duration limit) throws IOException, InterruptedException {
+        return execute(argv, input, limit, OUTPUT_LIMIT);
+    }
+
+    private static Observation execute(List<String> argv, byte[] input, Duration limit, int outputLimit)
+            throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
         var builder = new ProcessBuilder(argv).redirectErrorStream(true);
         builder.directory(Path.of("").toAbsolutePath().getRoot().toFile());
@@ -119,8 +126,8 @@ final class ProofSandbox {
         });
         var reader = new FutureTask<byte[]>(() -> {
             try (var stream = process.getInputStream()) {
-                byte[] bytes = stream.readNBytes(OUTPUT_LIMIT + 1);
-                require(bytes.length <= OUTPUT_LIMIT, "核验日志过长，无法完整验证。");
+                byte[] bytes = stream.readNBytes(outputLimit + 1);
+                require(bytes.length <= outputLimit, "核验日志过长，无法完整验证。");
                 return bytes;
             }
         });

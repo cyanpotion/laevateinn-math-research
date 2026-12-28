@@ -46,7 +46,7 @@ final class ProofCandidateDiagnosisTest {
         assertFalse(message.contains("Private") || message.contains("987654") || message.contains("第 3 项"));
         assertEquals(message, ProofStage.nativeFailureAdvice(message));
         assertEquals("", ProofStage.nativeFailureAdvice(message + "\nPrivate"));
-        assertEquals("", ProofStage.nativeFailureAdvice(message.replace("第 2 项", "第 9999 项")));
+        assertEquals("", ProofStage.nativeFailureAdvice(message.replace("第 2 项", "第 2147483648 项")));
     }
 
     @Test void firstBadRowExplainsItsFieldWithoutEchoingOrSavingAnyRows(@TempDir Path profile) throws Exception {

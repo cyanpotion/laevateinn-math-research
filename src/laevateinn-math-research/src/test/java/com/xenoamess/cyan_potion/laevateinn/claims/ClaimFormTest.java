@@ -78,11 +78,11 @@ class ClaimFormTest {
 
     @Test void handlesLongChainsWithoutRecursionAndCountsUnicodeByCodePoint() {
         var form = new StringBuilder();
-        for (int i = 1; i <= ClaimForm.MAX_ENTRIES; i++) {
+        for (int i = 1; i <= 20_001; i++) {
             form.append(row("C" + i, i == 1 ? "" : "C" + (i - 1)));
         }
-        assertEquals(ClaimForm.MAX_ENTRIES, ClaimForm.parse(form.toString(), 1).size());
-        reject(form + row("Extra", ""));
+        assertEquals(20_001, ClaimForm.parse(form.toString(), 1).size());
+        assertEquals(20_002, ClaimForm.parse(form + row("Extra", ""), 1).size());
         String prefix = "C1｜1｜Claim｜ ｜ ｜ ｜";
         String row = prefix + "𝔽".repeat(ClaimForm.MAX_LINE - prefix.length());
         assertEquals(1, ClaimForm.parse(row, 1).size());
