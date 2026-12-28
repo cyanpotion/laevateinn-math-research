@@ -128,6 +128,18 @@ class ResponsesChatSearchTest {
         assertTrue(phases.contains(Phase.SEARCHED));
     }
 
+    @Test void openedPagesAreVisibleEvenWithoutSearchSnippetsOrInlineCitations() throws Exception {
+        var answer = ask("", """
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page",
+                 "url":"https://example.test/notes"}}""", """
+                {"type":"web_search_call","status":"completed","action":{"type":"find_in_page",
+                 "url":"https://example.test/notes#definition"}}""", """
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page",
+                 "url":"https://host.local/private"}}""", """
+                {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"答案"}]}""");
+        assertEquals(List.of("https://example.test/notes"), answer.searchSources());
+    }
+
     @Test void noLocalToolCanReadDocumentsOrStartAContinuation() {
         var failed = assertThrows(ResponsesClient.Failure.class, () -> ask("", """
                 {"type":"function_call","namespace":"research","name":"read_document","status":"completed",

@@ -444,11 +444,12 @@ public final class ResponsesClient implements AutoCloseable {
                                 || search == Search.CHAT && ResponseTransport.invalidItem(action)) {
                             throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
                         }
-                        if (opened != null && text.isEmpty() && !ResponseTransport.invalidItem(action)) {
+                        if ((opened != null || search == Search.CHAT) && text.isEmpty() && !ResponseTransport.invalidItem(action)) {
                             String type = action.path("type").textValue();
-                            if (("open_page".equals(type) || "find_in_page".equals(type)) && opened.size() < 128) {
-                                publicPage(action.path("url").textValue()).ifPresent(opened::add);
-                            } else if ("search".equals(type)) {
+                            var destinations = search == Search.CHAT ? sources : opened;
+                            if (("open_page".equals(type) || "find_in_page".equals(type)) && destinations.size() < 128) {
+                                publicPage(action.path("url").textValue()).ifPresent(destinations::add);
+                            } else if (opened != null && "search".equals(type)) {
                                 collectPages(sources, action.path("sources"), "url");
                             }
                         }
