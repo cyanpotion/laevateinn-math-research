@@ -111,6 +111,12 @@ final class ReferenceOpinionJourneyTest {
                 assertFalse(message.input().contains("以下为本篇同一步的历史"));
                 assertFalse(message.input().contains("PREVIOUS_REPLAY"));
                 assertTrue(message.input().contains(AuditJourneyTest.FIRST));
+                var packet = new JsonMapper().readTree(message.input().substring(message.input().lastIndexOf('\n') + 1));
+                String context = packet.required("context").textValue();
+                assertTrue(context.contains("冻结稿引文索引"));
+                assertFalse(context.contains(AuditJourneyTest.FIRST));
+                assertFalse(context.contains("初核独有的检索笔记"));
+                assertFalse(context.contains("盲核独有的检索笔记"));
                 String reply = ReferenceVerdictTest.reject(message.input(), "sourceSupport", "FAIL", PROBLEM);
                 return new ResearchPilot.Response(reply, List.of());
             }

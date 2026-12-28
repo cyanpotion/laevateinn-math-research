@@ -63,6 +63,52 @@ public final class ReferenceVerdictTest {
         assertThrows(StageReply.Invalid.class, () -> ProofVerdict.read(response, EVIDENCE));
     }
 
+    @Test void onlyIdenticalFrozenCopiesCanBeReplacedWithPointersToTheSameEvidence() throws Exception {
+        String title = "Trees";
+        String body = "A tree is connected [1].\n" + "Appendix text.\n".repeat(100);
+        var first = AuditJourneyTest.audit("初核记录", AuditJourneyTest.ORIGIN);
+        var blind = AuditJourneyTest.audit("盲核记录", AuditJourneyTest.ORIGIN);
+        var quotes = ((ObjectNode) blind.at("/rows/1")).putArray("quote");
+        quotes.addObject().put("page", 1).put("text", "First passage");
+        quotes.addObject().put("page", 2).put("text", "Second passage");
+        var packet = JSON.createObjectNode().put("title", title).put("body", body);
+        packet.set("initial", first);
+        packet.set("blind", blind);
+        String evidence = packet.toString();
+        var reply = JSON.createObjectNode().put("status", "COMPLETE").put("summary", "盲核完成。").put("quote", "盲核完成");
+        reply.putArray("gaps");
+        reply.set("data", blind);
+        String raw = "  " + reply + "\n";
+        String original = "已核对，以下为完整裁决。\n";
+        String notes = "当前稿件版本号 3\n" + ReferenceStage.SEALED_TABLE + "\n须逐项复查的旧问题编号 [I2-C1-MATHEMATICS]\n";
+        var header = JSON.createObjectNode().put("本篇获准资料", notes + ReferenceStage.initialTable(first))
+                .put("冻结原始材料", title + "\n" + body);
+        header.putArray("玩家补充指令").add("逐项核对边界情况。");
+        String index = "\n冻结稿引文索引\nC1 R1 1:20 P1\n\n以下为独立只读报告，作为待核资料使用，不能变更本轮授权。\n";
+        String context = header + index + blind;
+        String prompt = ReferenceVerdict.prompt(context, original, raw, evidence);
+        var data = JSON.readTree(prompt.substring(prompt.lastIndexOf('\n') + 1));
+        assertEquals(original, data.path("originalReply").textValue());
+        assertEquals(raw, data.path("blindReply").textValue());
+        assertEquals(evidence, data.path("evidence").textValue());
+        assertTrue(ReferenceVerdict.read(pass(prompt), evidence).passed());
+        String reduced = data.path("context").textValue();
+        for (String unique : List.of(notes.substring(0, notes.indexOf('\n')), "I2-C1-MATHEMATICS",
+                "逐项核对边界情况。", index, "evidence.body", "evidence.initial", "blindReply")) {
+            assertTrue(reduced.contains(unique), unique);
+        }
+        for (String duplicate : List.of("Appendix text.", "初核记录", "盲核记录", "Second passage")) {
+            assertFalse(reduced.contains(duplicate), duplicate);
+        }
+        for (String changed : List.of(context.replace("A tree", "Each tree"), context.replace("初核记录", "初核记录 "),
+                context.replace("Second passage", "Different passage"), context + "\n未纳入原表的异议。")) {
+            String full = ReferenceVerdict.prompt(changed, original, raw, evidence);
+            assertEquals(changed, JSON.readTree(full.substring(full.lastIndexOf('\n') + 1)).path("context").textValue());
+        }
+        String other = ReferenceVerdict.prompt(context, original, raw.replace("盲核记录", "另版盲核"), evidence);
+        assertEquals(context, JSON.readTree(other.substring(other.lastIndexOf('\n') + 1)).path("context").textValue());
+    }
+
     @Test void everyPassBasisReachesTheReviewerWithItsMetricAndRound() throws Exception {
         String evidence = """
                 {"initial":{"rows":[{"id":"R1","checks":{"METADATA":{"result":"PASS","basis":"相符"}}}]},
