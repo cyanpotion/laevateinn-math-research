@@ -163,7 +163,8 @@ final class ProofStageSourcesTest {
 
     @Test void longProofPromptExplainsIncrementalEditsAndIncompleteHandover() {
         var format = ProofStage.sourceFormat();
-        assertTrue(format.contains("research_tools.write_file") && format.contains("research_tools.read_file"));
+        assertTrue(format.contains("research_tools.write_file") && format.contains("research_tools.read_file("));
+        assertTrue(format.contains("research_tools.read_files") && format.contains("\"reads\":["));
         assertTrue(format.contains("lean/Challenge.lean") && format.contains("lean/Solution.lean"));
         assertTrue(format.contains("request.txt") && format.contains("[next offset=N]"));
         assertTrue(format.contains("research_tools.apply_patch(patch)"));

@@ -7,6 +7,8 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.PaperWorkspace;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.Test;
@@ -188,7 +190,8 @@ public class CodexRoundProbeTest {
             if ("research_tools".equals(tool.path("name").textValue())) {
                 assertEquals("namespace", tool.path("type").textValue());
                 var names = tool.path("tools").valueStream().map(t -> t.path("name").textValue()).toList();
-                var expected = Set.of("read_file", "list_files", "search_files", "apply_patch", "write_file", "run_shell");
+                var expected = Set.of("read_file", "read_files", "list_files", "search_files", "apply_patch",
+                        "write_file", "run_shell");
                 assertEquals(expected.size(), names.size());
                 assertEquals(expected, Set.copyOf(names));
                 workspaces++;
@@ -206,6 +209,53 @@ public class CodexRoundProbeTest {
         }
         assertEquals(workspace ? 1 : 0, workspaces);
         assertEquals(webSearch ? 1 : 0, searchTools);
+    }
+
+    @Test void nativeWorkspaceReadsTwoFilesWithOneCallAndOneContinuation(@TempDir Path root) throws Exception {
+        var posted = new ConcurrentLinkedQueue<JsonNode>();
+        var args = JSON.createObjectNode();
+        var reads = args.putArray("reads");
+        reads.addObject().put("path", "request.txt").put("offset", 1).put("length", 2);
+        reads.addObject().put("path", "lean/Solution.lean").putNull("offset").putNull("length");
+        var call = JSON.createObjectNode().put("type", "function_call").put("namespace", "research_tools")
+                .put("id", "fc_read").put("call_id", "call_read").put("name", "read_files")
+                .put("arguments", "").put("status", "in_progress");
+        String first = """
+                data: {"type":"response.created","response":{"id":"resp_read","status":"in_progress"}}
+
+                data: {"type":"response.output_item.added","output_index":0,"item":%s}
+
+                data: {"type":"response.output_item.done","output_index":0,"item":%s}
+
+                data: {"type":"response.completed","response":{"id":"resp_read","status":"completed","output":[]}}
+
+                """.formatted(call, call.deepCopy().put("arguments", args.toString()).put("status", "completed"));
+        // Large enough to reveal a byte/token unit mismatch before the end of a single file page.
+        String solution = "-- synthetic lemma\n".repeat(620) + "theorem exampleOne : True := by trivial\n";
+        try (var work = PaperWorkspace.open(Files.createDirectory(root.resolve("workspaces")), "甲𝔸🙂乙", "", () -> true)) {
+            work.restore(new ProofScratch.Draft("", solution));
+            runLocal(root.resolve("server"), exchange -> {
+                try (exchange) {
+                    posted.add(JSON.readTree(exchange.getRequestBody()));
+                    stream(exchange, posted.size() == 1 ? first : STREAM);
+                }
+            }, server -> {
+                server.enableResearchTools(work.tools());
+                server.startRoundThread("gpt-6.3-astra", "Read the approved material.");
+                server.startTurn("Check two files.", "high");
+                assertTrue(server.awaitCompletion(Duration.ofSeconds(30), ignored -> {}).successful());
+            });
+        }
+        assertEquals(2, posted.size());
+        checkSelectedRequest(root, posted.remove(), "gpt-6.3-astra", "high", false, true,
+                "Read the approved material.", "Check two files.");
+        var results = posted.remove().path("input").valueStream()
+                .filter(item -> "function_call_output".equals(item.path("type").textValue())).toList();
+        assertEquals(1, results.size());
+        assertEquals("call_read", results.getFirst().path("call_id").textValue());
+        String output = results.getFirst().path("output").textValue();
+        assertFalse(output.contains("tokens truncated"));
+        assertEquals(JSON.valueToTree(List.of("𝔸🙂\n[next offset=3]", solution)), JSON.readTree(output));
     }
 
     @Test void astraReceivesHostedSearchWithoutCodeModeOrAdditionalInstructions(@TempDir Path root) throws Exception {

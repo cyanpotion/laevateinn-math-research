@@ -43,7 +43,7 @@
 
 ## 游戏如何运行研究命令
 
-两条通道都通过 [PaperWorkspace](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java) 提供 `list_files`、`search_files`、`read_file`、`write_file`、`apply_patch`、`run_shell`。工作副本包含本轮材料，工具只接收相对文件路径。命令另由平台进程执行，不调用 `thread/shellCommand`。下表说明代码如何配置进程，完整隔离效果仍需逐项实测。
+两条通道都通过 [PaperWorkspace](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java) 提供 `list_files`、`search_files`、`read_file`、`read_files`、`write_file`、`apply_patch`、`run_shell`。工作副本包含本轮材料，工具只接收相对文件路径。命令另由平台进程执行，不调用 `thread/shellCommand`。下表说明代码如何配置进程，完整隔离效果仍需逐项实测。
 
 | 平台 | 命令执行与隔离配置 |
 | --- | --- |

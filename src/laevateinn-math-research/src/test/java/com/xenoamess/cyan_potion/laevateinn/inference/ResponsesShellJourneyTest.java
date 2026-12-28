@@ -121,7 +121,8 @@ class ResponsesShellJourneyTest {
             assertTrue(tool.path("strict").asBoolean());
             names.add(tool.path("name").textValue());
         }
-        assertEquals(Set.of("read_file", "write_file", "run_shell", "list_files", "search_files", "apply_patch"), names);
+        assertEquals(Set.of("read_file", "read_files", "write_file", "run_shell", "list_files", "search_files",
+                "apply_patch"), names);
 
         var input = body.path("input");
         assertEquals(context.size() + (n == 1 ? 0 : 1), input.size());
@@ -152,10 +153,12 @@ class ResponsesShellJourneyTest {
             }
             case 6 -> {
                 assertEquals("exit=0", output.strip());
-                yield call(n, "read_file", Map.of("path", FILE, "offset", JSON.nullNode(), "length", JSON.nullNode()));
+                yield call(n, "read_files", Map.of("reads", List.of(
+                        Map.of("path", FILE, "offset", JSON.nullNode(), "length", JSON.nullNode()),
+                        Map.of("path", "request.txt", "offset", 0, "length", 5))));
             }
             case 7 -> {
-                assertEquals(FIXED, output);
+                assertEquals(JSON.valueToTree(List.of(FIXED, "Check\n[next offset=5]")), JSON.readTree(output));
                 yield answer("fixed");
             }
             default -> fail("Unexpected continuation");

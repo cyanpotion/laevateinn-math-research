@@ -28,7 +28,8 @@ final class CodexModelCatalogTest {
             assertEquals("", entry.requiredAt("/model_messages/instructions_template").textValue());
             assertTrue(entry.required("experimental_supported_tools").isEmpty());
             assertTrue(entry.required("supported_reasoning_levels").isEmpty());
-            assertTrue(entry.requiredAt("/truncation_policy/limit").intValue() > 0);
+            assertEquals("tokens", entry.requiredAt("/truncation_policy/mode").textValue());
+            assertEquals(10_000, entry.requiredAt("/truncation_policy/limit").intValue());
         }
         assertFalse(Files.exists(path));
     }

@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
@@ -61,6 +62,12 @@ class PaperWorkspaceTest {
 
     private String read(String name) throws IOException, InterruptedException {
         return call("read_file", path(name));
+    }
+
+    private String readFiles(ObjectNode... requests) throws IOException, InterruptedException {
+        var args = JsonNodeFactory.instance.objectNode();
+        args.putArray("reads").addAll(List.of(requests));
+        return call("read_files", args);
     }
 
     private String write(String name, String content) throws IOException, InterruptedException {
@@ -168,6 +175,80 @@ class PaperWorkspaceTest {
                     path("request.txt").put("offset", "1"), path("request.txt").put("length", Long.MAX_VALUE))) {
                 assertTrue(call("read_file", bad).contains("无法访问"));
             }
+        }
+    }
+
+    @Test void manyRangesUseTheSingleReadSchemaAndIndependentUnicodeOffsets() throws Exception {
+        try (var work = filesOnly()) {
+            var json = new ObjectMapper();
+            var single = grant.definitions().stream().filter(d -> d.name().equals("read_file")).findFirst().orElseThrow();
+            var batch = grant.definitions().stream().filter(d -> d.name().equals("read_files")).findFirst().orElseThrow();
+            var schema = batch.inputSchema().at("/properties/reads");
+            assertEquals("array", schema.path("type").textValue());
+            assertFalse(schema.has("maxItems"));
+            assertEquals(single.inputSchema(), schema.path("items"));
+            String page = "alpha ".repeat(2047) + "alpha🙂";
+            String tail = "尾\n\"quoted\"\\path";
+            assertEquals("saved", write("long.txt", page + tail));
+            String result = readFiles(path("request.txt").put("offset", 1).put("length", 2),
+                    path("long.txt").putNull("offset").putNull("length"),
+                    path("request.txt").put("offset", 3), path("long.txt").put("offset", 12288));
+            assertEquals(json.valueToTree(List.of("𝔸🙂\n[next offset=3]", page + "\n[next offset=12288]", "乙", tail)),
+                    json.readTree(result));
+            var requests = new ObjectNode[257];
+            for (int i = 0; i < requests.length; i++) requests[i] = path("request.txt");
+            var pages = json.readTree(readFiles(requests));
+            assertEquals(requests.length, pages.size());
+            for (var item : pages) assertEquals(INPUT, item.textValue());
+        }
+    }
+
+    @Test void aDeniedRangeNeverReturnsOtherPagesOrPrivateDiagnostics() throws Exception {
+        try (var work = filesOnly()) {
+            Files.createLink(root.resolve("alias"), Files.writeString(temp.resolve("outside"), "private"));
+            for (var bad : List.of(path("../outside"), path("alias"), path("missing"), path("tools/lean"),
+                    path("request.txt").put("offset", -1), path("request.txt").put("length", 0),
+                    path("request.txt").put("length", 1.5), path("request.txt").put("extra", true))) {
+                String response = readFiles(path("request.txt"), bad);
+                assertTrue(response.contains("无法访问"));
+                assertFalse(response.contains(INPUT));
+                assertFalse(response.contains("private"));
+            }
+            assertTrue(readFiles().contains("无法访问"));
+            assertTrue(call("read_files", path("request.txt")).contains("无法访问"));
+            valid.set(false);
+            assertThrows(IOException.class, () -> readFiles(path("request.txt")));
+        }
+    }
+
+    @Test void losingPermissionBetweenPagesDiscardsTheBatch() throws Exception {
+        var checks = new AtomicInteger();
+        var started = new AtomicBoolean();
+        try (var work = PaperWorkspace.initialize(root, INPUT, "",
+                () -> !started.get() || checks.incrementAndGet() < 3,
+                command -> fail("Unexpected shell call"), cleanups::incrementAndGet)) {
+            grant = work.tools();
+            started.set(true);
+            // Permit the tool entry and the first path, then revoke before the second path.
+            assertThrows(IOException.class, () -> readFiles(path("request.txt"), path("request.txt")));
+            assertThrows(IOException.class, () -> read("request.txt"));
+        }
+    }
+
+    @Test void privacyChecksCoverEachRawPageAndCredentialsSplitAcrossReads() throws Exception {
+        try (var work = filesOnly()) {
+            String value = "access_token=synthetic";
+            assertEquals("saved", write("private", value));
+            String denied = read("private");
+            assertTrue(denied.contains("未回传"));
+            assertEquals(denied, readFiles(path("request.txt"), path("private")));
+            assertEquals(denied, readFiles(path("private").put("length", 7), path("private").put("offset", 7)));
+            assertEquals("saved", write("left", "access_"));
+            assertEquals("saved", write("right", "token=synthetic"));
+            assertEquals(denied, readFiles(path("left"), path("right")));
+            // A JSON array wrapper or a preceding page must not obscure a line-anchored private label.
+            assertEquals("saved", write("signed", "By Jane Doe\n"));
+            assertEquals(denied, readFiles(path("request.txt"), path("signed")));
         }
     }
 

@@ -27,7 +27,8 @@ record CodexModelCatalog(Path path, Object key) implements AutoCloseable {
         entry.putObject("model_messages").put("instructions_template", "");
         entry.putArray("supported_reasoning_levels");
         entry.putArray("experimental_supported_tools");
-        entry.putObject("truncation_policy").put("mode", "bytes").put("limit", 10_000);
+        // Match the bundled 0.180.0 catalog. A byte limit silently cut off longer tool pages.
+        entry.putObject("truncation_policy").put("mode", "tokens").put("limit", 10_000);
 
         Path path = home.resolve("research-model.json");
         Files.writeString(path, catalog.toString(), CREATE_NEW, WRITE, NOFOLLOW_LINKS);

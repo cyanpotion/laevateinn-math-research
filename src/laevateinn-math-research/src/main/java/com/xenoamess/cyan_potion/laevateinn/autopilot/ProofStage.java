@@ -116,8 +116,12 @@ public final class ProofStage implements Stage {
                 可以在 data.claims 直接填数组，也可以逐轮在 lean/claims.json 写同样的 JSON 数组，文件最外层用 [ ]。
                 清单与源码一起暂存。选用文件时只交 {"claims":"@lean/claims.json"}。交数组时不会自动合并文件。
                 源码保存在 lean/Challenge.lean 和 lean/Solution.lean，
-                不要将源码或策略放进答复 JSON。先用 research_tools.read_file(path, offset, length) 读取已有草稿，
-                对照 request.txt 中的本版原文和试编结果核实进度。需跨页时可用 [next offset=N] 继续读。
+                不要将源码或策略放进答复 JSON。先核实本版原文、当前草稿和最近的试编结果。
+                一次要看多处时，优先用 research_tools.read_files 合并读取已存在的文件或同一文件的不同片段。
+                例如同时读取题面和解答的开头，参数为
+                {"reads":[{"path":"lean/Challenge.lean","offset":0,"length":800},{"path":"lean/Solution.lean","offset":0,"length":800}]}。
+                返回数组按请求顺序排列。也可以在同次调用中读取 request.txt 的相关片段。按各段 [next offset=N] 续读。
+                只需一处时用 research_tools.read_file(path, offset, length)。偏移从 0 起，按 Unicode 码点计算。
                 单独创建文件可用 research_tools.write_file(path, content)。此操作会整体覆盖，不要反复重写长稿。
                 续写用 research_tools.apply_patch(patch)。一次可同时新增或修改多个文件，建议一起更新题面、解答和清单。
                 每个相对路径只写一个文件段。修改已有文件时，补丁起始各行依次写

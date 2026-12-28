@@ -128,7 +128,7 @@ public final class CodexJourney {
             assertEquals(1, tools.size());
             assertEquals("namespace", tools.at("/0/type").asText());
             assertEquals("research_tools", tools.at("/0/name").asText());
-            assertEquals(List.of("apply_patch", "list_files", "read_file", "run_shell", "search_files", "write_file"),
+            assertEquals(List.of("apply_patch", "list_files", "read_file", "read_files", "run_shell", "search_files", "write_file"),
                     tools.at("/0/tools").valueStream().map(function -> function.path("name").asText()).sorted().toList());
         }
         for (int i = 0; i < calls.size(); i++) {

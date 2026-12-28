@@ -55,7 +55,13 @@
 
 ## 源码模式的两份文件
 
-先用 `research_tools.read_file` 读取已有草稿。`research_tools.write_file` 每次替换整份文件，保留已写对的部分。下面分别是两次写入的参数，不放进最终答复。
+先核对工作副本里已有的题面和解答。只读一处时用 `research_tools.read_file`。同时对照多处时可以用 `research_tools.read_files` 在一次工具调用中读取多个片段。下面的参数会读两个文件的前 800 个 Unicode 码点，结果按请求顺序排列。若某项末尾有 `[next offset=N]`，从该项的 `N` 继续读。
+
+```json
+{"reads":[{"path":"lean/Challenge.lean","offset":0,"length":800},{"path":"lean/Solution.lean","offset":0,"length":800}]}
+```
+
+`research_tools.write_file` 每次替换整份文件，保留已写对的部分。下面分别是两次写入的参数，不放进最终答复。
 
 ```json
 {"path":"lean/Challenge.lean","content":"theorem Demo.identity (n : Nat) : n = n := by sorry\n"}

@@ -33,6 +33,8 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 public final class PaperWorkspace implements AutoCloseable {
     private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
     private static final int OUTPUT = 12 * 1024;
+    private static final String WITHHELD = "输出可能包含私人信息，未回传。仅请求必要的匿名片段。";
+    private static final Set<String> READ_FIELDS = Set.of("path", "offset", "length");
     private static final Pattern DEVICE = Pattern.compile(
             "(?iu)(?:con|prn|aux|nul|conin\\$|conout\\$|(?:com|lpt)[0-9¹²³]) *(?:\\..*)?");
     private final Path root;
@@ -153,10 +155,19 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     public ResearchTools tools(boolean proofInventory) {
+        var read = define("read_file", "Read up to 12288 Unicode code points from a UTF-8 file. Use the next offset "
+                + "to continue. Offset is zero-based. Pass null for defaults. Read request.txt for this turn's material.",
+                "path", "offset", "length");
+        var batch = JsonNodeFactory.instance.objectNode().put("type", "object").put("additionalProperties", false);
+        batch.putArray("required").add("reads");
+        batch.putObject("properties").putObject("reads").put("type", "array").set("items", read.inputSchema());
         return new ResearchTools(List.of(
-                define("read_file", "Read up to 12288 Unicode code points from a UTF-8 file. Use the next offset "
-                        + "to continue. Offset is zero-based. Pass null for defaults. Read request.txt for this turn's material.",
-                        "path", "offset", "length"),
+                read,
+                new ResearchTools.Definition("read_files", "Read multiple files or ranges in one call. Supply a "
+                        + "nonempty array of read_file arguments. Returns a JSON array of strings in request order. "
+                        + "Each page has its own [next offset=N] when more text is available. Prefer short relevant "
+                        + "ranges for large files. If you see a truncation marker or incomplete JSON, retry the "
+                        + "affected reads with shorter lengths from the original offsets before continuing.", batch),
                 define("list_files", "List regular files. Pass null or the next offset to page through results.", "offset"),
                 define("search_files", "Find lines containing a case-sensitive literal. Pass null or the next match "
                         + "offset to page through results.", "literal", "offset"),
@@ -193,8 +204,8 @@ public final class PaperWorkspace implements AutoCloseable {
         String result;
         try {
             result = switch (name) {
-                case "read_file" -> page(field(args, "path"), integer(args, "offset", 0),
-                        integer(args, "length", OUTPUT));
+                case "read_file" -> page(args).render();
+                case "read_files" -> readFiles(args);
                 case "list_files" -> ResearchFiles.list(root, integer(args, "offset", 0));
                 case "search_files" -> ResearchFiles.search(root, field(args, "literal"), integer(args, "offset", 0));
                 case "apply_patch" -> patch(field(args, "patch"));
@@ -207,12 +218,17 @@ public final class PaperWorkspace implements AutoCloseable {
                     : name.equals("apply_patch") ? "未应用补丁。请检查各文件的路径、补丁格式与唯一上下文。"
                     : "无法访问该路径。请使用当前副本内的普通文件和相对路径。";
         }
+        String response = shareable(result) ? result : WITHHELD;
         check();
+        return response;
+    }
+
+    private static boolean shareable(String result) {
         try {
             OutboundMaterial.check(result, false);
-            return result;
+            return true;
         } catch (IOException sensitive) {
-            return "输出可能包含私人信息，未回传。仅请求必要的匿名片段。";
+            return false;
         }
     }
 
@@ -237,8 +253,39 @@ public final class PaperWorkspace implements AutoCloseable {
                 && a.attributes().lastModifiedTime().equals(b.attributes().lastModifiedTime());
     }
 
-    private String page(String name, long offset, long length) throws IOException {
-        Path path = file(name, false);
+    private record Slice(String text, long nextOffset) {
+        String render() { return nextOffset < 0 ? text : text + continuation(nextOffset); }
+        @Override public String toString() { return "Workspace slice"; }
+    }
+
+    private String readFiles(JsonNode args) throws IOException, InterruptedException {
+        var reads = args.path("reads");
+        if (args.size() != 1 || !reads.isArray() || reads.isEmpty()) throw new IOException();
+        var joined = new StringBuilder();
+        var result = new StringBuilder("[");
+        long bytes = 2; // Both brackets, plus the encoded pages and commas below.
+        for (var read : reads) {
+            if (Thread.interrupted()) throw new InterruptedException();
+            if (!read.isObject() || read.properties().stream().anyMatch(field -> !READ_FIELDS.contains(field.getKey())))
+                throw new IOException();
+            var slice = page(read);
+            if (!shareable(slice.text)) return WITHHELD;
+            String encoded = JsonNodeFactory.instance.textNode(slice.render()).toString();
+            bytes += encoded.getBytes(UTF_8).length + (result.length() > 1 ? 1 : 0);
+            if (bytes > ResearchTools.REPLY_BUFFER)
+                return "本机无法一次回传全部内容，请分批读取或缩小每段范围。";
+            // A page marker or JSON separator must not hide private text split across ranges.
+            joined.append(slice.text);
+            if (result.length() > 1) result.append(',');
+            result.append(encoded);
+        }
+        return shareable(joined.toString()) ? result.append(']').toString() : WITHHELD;
+    }
+
+    private Slice page(JsonNode args) throws IOException {
+        long offset = integer(args, "offset", 0);
+        long length = integer(args, "length", OUTPUT);
+        Path path = file(field(args, "path"), false);
         var entry = RecoveryFiles.inspect(path);
         if (!entry.attributes().isRegularFile() || offset > entry.attributes().size()
                 || length < 1 || length > Integer.MAX_VALUE) throw new IOException();
@@ -262,8 +309,7 @@ public final class PaperWorkspace implements AutoCloseable {
         }
         if (index < offset || !unchanged(entry, RecoveryFiles.inspect(path))) throw new IOException();
         next = new Page(path, entry, index, position);
-        if (position < entry.attributes().size()) result.append(continuation(index));
-        return result.toString();
+        return new Slice(result.toString(), position < entry.attributes().size() ? index : -1);
     }
 
     private Path destination(String name) throws IOException {
