@@ -33,6 +33,10 @@ class StageHistoryTest {
         return StageHistory.read(profile, PAPER, 4, ACCOUNT, "CODEX");
     }
 
+    private boolean contains(String request, String revision) throws IOException {
+        return StageHistory.containsRequest(profile, PAPER, 4, ACCOUNT, "CODEX", request, revision);
+    }
+
     private List<Path> records() throws IOException {
         try (var files = Files.list(profile.resolve("stage-history"))) {
             return files.filter(file -> file.toString().endsWith(".bin")).toList();
@@ -70,9 +74,31 @@ class StageHistoryTest {
         assertArrayEquals(before, Files.readAllBytes(file));
     }
 
+    @Test void lookupRequiresTheRequestAndRevisionInOneStoredRoundAndNeverWrites() throws IOException {
+        assertFalse(contains("opinion", "v1"));
+        assertTrue(Files.notExists(profile.resolve("stage-history")));
+        append("opinion", "v1", "稿件版本　v2\n本轮答复\nother", "invented-request");
+        append("other", "v2", "opinion", "稿件版本　v1");
+        var file = records().getFirst();
+        Object original = RecoveryFiles.fileKey(file);
+        byte[] before = Files.readAllBytes(file);
+        assertTrue(contains("opinion", "v1"));
+        assertTrue(contains("other", "v2"));
+        assertFalse(contains("opinion", "v2"));
+        assertFalse(contains("other", "v1"));
+        assertFalse(contains("invented-request", "v1"));
+        assertEquals(original, RecoveryFiles.fileKey(file));
+        assertArrayEquals(before, Files.readAllBytes(file));
+    }
+
     @Test void paperStepRegistrationHarnessAndProfileRemainIndependentEvenWhenRecordsAreMoved() throws IOException {
         append("same", "v1", "original", "");
         var first = records().getFirst();
+        assertFalse(StageHistory.containsRequest(profile, "another", 4, ACCOUNT, "CODEX", "same", "v1"));
+        assertFalse(StageHistory.containsRequest(profile, PAPER, 4, ACCOUNT, "DIRECT", "same", "v1"));
+        assertFalse(StageHistory.containsRequest(profile, PAPER, 4, "other", "CODEX", "same", "v1"));
+        assertFalse(StageHistory.containsRequest(profile.resolve("second"), PAPER, 4, ACCOUNT, "CODEX", "same", "v1"));
+        assertFalse(StageHistory.containsRequest(profile, PAPER, 6, ACCOUNT, "CODEX", "same", "v1"));
         assertEquals("", StageHistory.read(profile, "another", 4, ACCOUNT, "CODEX"));
         assertEquals("", StageHistory.read(profile, PAPER, 4, ACCOUNT, "DIRECT"));
         assertEquals("", StageHistory.read(profile, PAPER, 4, "other", "CODEX"));
@@ -90,6 +116,7 @@ class StageHistoryTest {
         byte[] foreign = Files.readAllBytes(other);
         Files.write(first, foreign);
         assertThrows(IOException.class, this::read);
+        assertThrows(IOException.class, () -> contains("same", "v1"));
         assertThrows(IOException.class, () -> append("next", "v1", "late answer", ""));
         assertArrayEquals(foreign, Files.readAllBytes(first));
     }
@@ -101,6 +128,8 @@ class StageHistoryTest {
                     "id", "v1", "answer", ""));
         }
         for (String bad : List.of("", " ", "name\0suffix", "\ud800")) {
+            assertThrows(IOException.class, () -> contains(bad, "v1"));
+            assertThrows(IOException.class, () -> contains("id", bad));
             assertThrows(IOException.class, () -> StageHistory.read(profile, PAPER, 4, bad, "CODEX"));
             assertThrows(IOException.class, () -> append(bad, "v1", "answer", ""));
             assertThrows(IOException.class, () -> append("id", bad, "answer", ""));
@@ -115,6 +144,7 @@ class StageHistoryTest {
         var file = records().getFirst();
         var link = Files.createLink(profile.resolve("other"), file);
         assertThrows(IOException.class, this::read);
+        assertThrows(IOException.class, () -> contains("first", "v1"));
         assertThrows(IOException.class, () -> append("next", "v2", "more", ""));
         Files.delete(link);
         byte[] good = Files.readAllBytes(file);
@@ -124,13 +154,19 @@ class StageHistoryTest {
         String prefix = "stage-history-v1\t" + key + "\t";
         int body = prefix.length() + 65;
         ByteBuffer.wrap(invalid).putInt(body, Integer.MAX_VALUE);
-        var digest = MessageDigest.getInstance("SHA-256");
-        digest.update((key + "\n").getBytes(UTF_8));
-        digest.update(invalid, body, invalid.length - body);
-        ByteBuffer.wrap(invalid).position(prefix.length()).put(HexFormat.of().formatHex(digest.digest()).getBytes(UTF_8));
-        for (byte[] bytes : List.of(new byte[0], Arrays.copyOf(good, good.length - 1), invalid)) {
+        // The first round matches. A repeated request in a checksummed tail still invalidates the lookup.
+        byte[] duplicate = Arrays.copyOf(good, good.length + (good.length - body));
+        System.arraycopy(good, body, duplicate, good.length, good.length - body);
+        for (byte[] record : List.of(invalid, duplicate)) {
+            var digest = MessageDigest.getInstance("SHA-256");
+            digest.update((key + "\n").getBytes(UTF_8));
+            digest.update(record, body, record.length - body);
+            ByteBuffer.wrap(record).position(prefix.length()).put(HexFormat.of().formatHex(digest.digest()).getBytes(UTF_8));
+        }
+        for (byte[] bytes : List.of(new byte[0], Arrays.copyOf(good, good.length - 1), invalid, duplicate)) {
             Files.write(file, bytes);
             assertThrows(IOException.class, this::read);
+            assertThrows(IOException.class, () -> contains("first", "v1"));
             var failure = assertThrows(IOException.class, () -> append("first", "v1", "private answer", "private diagnostics"));
             assertFalse(failure.getMessage().contains("private"));
             assertArrayEquals(bytes, Files.readAllBytes(file));

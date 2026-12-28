@@ -49,6 +49,22 @@ public final class StageHistory {
         @Override public String toString() { return "Stage history round"; }
     }
 
+    private String requestKey(String request) throws IOException {
+        return digest(key + "\0" + identifier(request));
+    }
+
+    /** Check the exact local request and revision within this binding, without rendering any answers. */
+    public static boolean containsRequest(Path profile, String id, int step, String account, String harness,
+                                          String request, String revision) throws IOException {
+        var store = new StageHistory(profile, id, step, account, harness);
+        String key = store.requestKey(request);
+        identifier(revision);
+        var data = ProfileFiles.readFormalization(store.profile, CATEGORY, store.key + ".bin");
+        if (data.isEmpty()) return false;
+        var round = store.verify(data.get(), key, null);
+        return round != null && round.revision.equals(revision);
+    }
+
     // ProfileFiles aborts a locked edit on IOException. A replay need not replace a potentially large file.
     private static final class Replay extends IOException {
         @java.io.Serial private static final long serialVersionUID = 1L;
@@ -60,10 +76,14 @@ public final class StageHistory {
         var store = new StageHistory(profile, id, step, account, harness);
         if (answer == null || diagnostics == null || !UTF_8.newEncoder().canEncode(answer)
                 || !UTF_8.newEncoder().canEncode(diagnostics)) throw new IOException(DAMAGED);
-        var round = new Round(digest(store.key + "\0" + identifier(request)), identifier(revision), answer, diagnostics);
+        var round = new Round(store.requestKey(request), identifier(revision), answer, diagnostics);
         try {
             ProfileFiles.updateFormalization(store.profile, CATEGORY, store.key + ".bin", current -> {
-                if (current.isPresent() && store.verify(current.get(), round, null)) throw new Replay();
+                if (current.isPresent()) {
+                    var prior = store.verify(current.get(), round.request, null);
+                    if (round.equals(prior)) throw new Replay();
+                    if (prior != null) throw new IOException("本轮研究历史与已有记录不一致，已保留原记录。");
+                }
                 return store.extend(current.orElse(null), round);
             });
         } catch (Replay unchanged) {
@@ -96,7 +116,7 @@ public final class StageHistory {
     }
 
     // Length-prefixed UTF-8 keeps arbitrary multiline responses independent of our display labels.
-    // The local request identifier is used only for deduplication and never enters model context.
+    // The request digest supports local deduplication and lookup. It never enters model context.
     private byte[] extend(byte[] previous, Round round) throws IOException {
         var fields = new byte[][]{round.request.getBytes(UTF_8), round.revision.getBytes(UTF_8),
                 round.answer.getBytes(UTF_8), round.diagnostics.getBytes(UTF_8)};
@@ -111,21 +131,18 @@ public final class StageHistory {
         return record.array();
     }
 
-    // Check the whole record even on a replay of the first round. Never repair by dropping a tail.
-    private boolean verify(byte[] data, Round replay, Rendered history) throws IOException {
+    // Return a matching round only after checking every record, including the tail after a match.
+    private Round verify(byte[] data, String requestKey, Rendered history) throws IOException {
         if (data.length <= HEADER || !Arrays.equals(data, 0, HEADER, header(data), 0, HEADER)) {
             throw new IOException(DAMAGED);
         }
         var input = ByteBuffer.wrap(data).position(HEADER);
         var seen = new HashSet<String>();
-        boolean found = false;
+        Round found = null;
         while (input.hasRemaining()) {
             var round = new Round(field(input), identifier(field(input)), field(input), field(input));
             if (!REQUEST.matcher(round.request).matches() || !seen.add(round.request)) throw new IOException(DAMAGED);
-            if (replay != null && round.request.equals(replay.request)) {
-                if (!round.equals(replay)) throw new IOException("本轮研究历史与已有记录不一致，已保留原记录。");
-                found = true;
-            }
+            if (round.request.equals(requestKey)) found = round;
             if (history != null) {
                 history.last = history.text.length();
                 history.text.append("第 ").append(step).append(" 步 · 第 ").append(seen.size()).append(" 轮\n")
