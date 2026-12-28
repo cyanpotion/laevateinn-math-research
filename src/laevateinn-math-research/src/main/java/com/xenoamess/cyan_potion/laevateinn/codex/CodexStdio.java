@@ -58,6 +58,7 @@ final class CodexStdio implements AutoCloseable {
     private volatile Reason disconnected;
     private volatile boolean watchRateLimits;
     private volatile boolean chatCitations;
+    private volatile CodexResearchTools researchTools;
     private int nextId;
 
     CodexStdio(Process process) {
@@ -72,6 +73,8 @@ final class CodexStdio implements AutoCloseable {
     }
 
     void enableChatCitations() { chatCitations = true; }
+
+    void enableResearchTools(CodexResearchTools tools) { researchTools = tools; }
 
     private boolean rawEvent(JsonNode message) {
         var item = message.path("params").path("item");
@@ -108,7 +111,14 @@ final class CodexStdio implements AutoCloseable {
                     break;
                 }
                 String method = message.path("method").asText();
-                if (message.has("id")) {
+                // An opted-in function call must be checked against the acknowledged turn by its
+                // consumer. Never wait for a tool here, or interrupt and steer replies will deadlock.
+                if (message.has("id") && researchTools != null && CodexResearchTools.CALL.equals(method)) {
+                    if (!events.offer(new Frame(++sequence, message))) {
+                        reason = Reason.OVERFLOW;
+                        break;
+                    }
+                } else if (message.has("id")) {
                     if (message.has("method")) {
                         decline(message.get("id"), method);
                     } else if (!dispatch(new Frame(++sequence, message))) {
@@ -245,6 +255,7 @@ final class CodexStdio implements AutoCloseable {
         synchronized (shutdown) {
             if (disconnected != null) return;
             disconnected = reason;
+            if (researchTools != null) researchTools.cancel();
             pending.values().forEach(reply -> reply.receiver.offer(EOF));
             pending.clear();
             if (reason == Reason.CLOSED) events.clear();

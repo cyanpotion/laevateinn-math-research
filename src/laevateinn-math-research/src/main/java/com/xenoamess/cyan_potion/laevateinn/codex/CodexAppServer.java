@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
@@ -32,6 +33,7 @@ public final class CodexAppServer implements AutoCloseable {
     private final Path home;
     private final boolean webSearch;
     private boolean chatCitations;
+    private CodexResearchTools researchTools;
     private String userAgent;
     private String threadId;
     private Consumer<JsonNode> rateLimits;
@@ -65,9 +67,18 @@ public final class CodexAppServer implements AutoCloseable {
 
     /** Opt in before opening an ordinary chat. Research receipts require actual page access. */
     public synchronized void enableChatCitations() {
-        if (!webSearch || threadId != null) throw new IllegalStateException("Expected a new web-enabled chat");
+        if (!webSearch || threadId != null || researchTools != null)
+            throw new IllegalStateException("Expected a new web-enabled chat");
         rpc.enableChatCitations();
         chatCitations = true;
+    }
+
+    /** Grant only these functions to a single new research round. No persistent, resumed or chat thread. */
+    public synchronized void enableResearchTools(ResearchTools tools) {
+        if (threadId != null || chatCitations || researchTools != null)
+            throw new IllegalStateException("Expected a new research round");
+        researchTools = new CodexResearchTools(tools);
+        rpc.enableResearchTools(researchTools);
     }
 
     /** Verify the local handshake and configuration using a placeholder, without requesting inference. */
@@ -106,7 +117,8 @@ public final class CodexAppServer implements AutoCloseable {
                     "0.167.3-SNAPSHOT");
             var init = new HashMap<String, Object>();
             init.put("clientInfo", Map.of("name", NAME, "title", NAME, "version", version));
-            if (webSearch) init.put("capabilities", Map.of("experimentalApi", true));
+            // The capability must precede thread/start. No tools are registered by the handshake.
+            init.put("capabilities", Map.of("experimentalApi", true));
             JsonNode result = rpc.request("initialize", init);
             server.userAgent = required(result, "userAgent");
             verifyUserAgent(server.userAgent);
@@ -157,6 +169,10 @@ public final class CodexAppServer implements AutoCloseable {
         }
         var params = new HashMap<String, Object>(Map.of("model", model, "modelProvider", CodexProcess.PROVIDER,
                 "approvalPolicy", "never", "sandbox", "read-only", "cwd", work.toString()));
+        if (researchTools != null) {
+            if (instructions == null || resumeId != null) throw new IOException("Expected an ephemeral research round");
+            params.put("dynamicTools", researchTools.definitions());
+        }
         if (webSearch) {
             if (instructions == null) throw new IOException("Search requires an approved research round");
             params.put("experimentalRawEvents", true);
@@ -234,7 +250,7 @@ public final class CodexAppServer implements AutoCloseable {
 
     /** Send text with an explicit reasoning effort. The return value identifies the pending turn. */
     public synchronized String startTurn(String text, String effort) throws IOException {
-        if (threadId == null || turn != null) {
+        if (threadId == null || turn != null || researchTools != null && turnStarted != 0) {
             throw new IllegalStateException("A thread with no pending turn is required");
         }
         interruptRequested = false;
@@ -295,6 +311,7 @@ public final class CodexAppServer implements AutoCloseable {
             active = activeTurn();
             interruptRequested = true;
         }
+        if (researchTools != null) researchTools.cancel();
         // The terminal notification may precede this response. Never block its consumer.
         rpc.request("turn/interrupt", Map.of("threadId", threadId, "turnId", active));
     }
@@ -510,10 +527,11 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     // Check both the stream and the final snapshot. Neither is guaranteed to include all items.
-    private static boolean textOnly(JsonNode item) {
+    private boolean allowedItem(JsonNode item) {
         return switch (item.path("type").asText("")) {
             case "userMessage", "agentMessage", "plan", "reasoning", "contextCompaction" -> true;
             case "commandExecution", "fileChange" -> "declined".equals(item.path("status").textValue());
+            case "dynamicToolCall" -> researchTools != null && researchTools.allows(item);
             default -> false;
         };
     }
@@ -588,6 +606,7 @@ public final class CodexAppServer implements AutoCloseable {
         var starts = new HashMap<String, MessageStart>();
         long answerStarted = 0;
         long lastRetry = 0;
+        long lastTool = 0;
         boolean phased = false;
         boolean accepted = false;
         Completion notification = null;
@@ -596,6 +615,16 @@ public final class CodexAppServer implements AutoCloseable {
             JsonNode event = frame.body();
             JsonNode params = event.path("params");
             String method = event.path("method").textValue();
+            if (CodexResearchTools.CALL.equals(method)) {
+                if (researchTools == null || frame.sequence() <= turnStarted
+                        || !threadId.equals(params.path("threadId").textValue())
+                        || !active.equals(params.path("turnId").textValue())) return stopRestricted();
+                if (interruptRequested) continue;
+                if (!researchTools.reply(rpc, event, deadline)) return stopRestricted();
+                accepted = true;
+                lastTool = frame.sequence();
+                continue;
+            }
             if (CodexStdio.RATE_LIMITS.equals(method)) {
                 // 0.180.0 supplies no account, thread or turn ID. Only the dedicated child and
                 // notifications after this turn's acknowledgement can establish provenance.
@@ -628,7 +657,7 @@ public final class CodexAppServer implements AutoCloseable {
                 for (JsonNode item : turn.path("items")) {
                     if (searches != null && "webSearch".equals(item.path("type").textValue())) {
                         searches.observe(item, method, frame.sequence());
-                    } else if (!textOnly(item)) return stopRestricted();
+                    } else if (!allowedItem(item)) return stopRestricted();
                     accepted |= modelMessage(item);
                 }
                 String status = turn.path("status").textValue();
@@ -666,7 +695,7 @@ public final class CodexAppServer implements AutoCloseable {
                         // Preserve the native status without committing a locally cancelled proposal.
                         return new Completion(status, "", FailureKind.INTERRUPTED, 0).afterWork(accepted);
                     }
-                    if (answerStarted <= after || recover && searches != null && pages.isEmpty()) {
+                    if (answerStarted <= Math.max(after, lastTool) || recover && searches != null && pages.isEmpty()) {
                         finalMessage = null;
                     }
                 }
@@ -753,7 +782,7 @@ public final class CodexAppServer implements AutoCloseable {
                     accepted = true;
                     continue;
                 }
-                if (!textOnly(item)) return stopRestricted();
+                if (!allowedItem(item)) return stopRestricted();
                 if ("agentMessage".equals(item.path("type").textValue())) {
                     String id = item.path("id").textValue();
                     if ("item/started".equals(method)) {

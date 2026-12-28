@@ -1,0 +1,88 @@
+# 游戏与原版 Codex 的工具差异
+
+[运行方式](agent-runtime.md) · [Windows 隔离验收](codex-isolation.md) · [官方 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0)
+
+**原版只读模式仍可向模型提供命令工具。** 游戏另行关闭 Shell，按轮次提供检索或限定的研究工具。同样显示「只读」，模型收到的工具清单和能读到的文件仍可能不同。判断一次委托的权限，需要同时看线程实际策略、发出的工具定义、工具执行方和返回的证据。
+
+## 这次核对了什么
+
+2026 年 12 月 28 日在 Windows x64 上，用发行包内原生 `codex.exe` 复核。版本返回 `codex-cli 0.180.0`，程序 SHA-256 为 `1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2`，匹配[游戏记录](../src/main/resources/codex-0.180.0.properties)。游戏对照基线为 `c7593978e` 的常规研究轮。下文单列附加动态工具的实验，避免把新配置倒推到旧版。
+
+| 表中标记 | 能证明的内容 |
+| --- | --- |
+| 已配置 | 启动参数、配置回读或协议定义支持该项。还要核对本轮是否生效 |
+| 可用（本机） | 已调用原版的本机接口并取得对应响应，例如握手、生成协议和查询就绪状态 |
+| 可用（合成） | 原版已向本机模拟服务发出相应工具定义并完成合成轮。只验证请求构造与通信 |
+| 未验 | 没有对应的执行结果、真实订阅响应或操作系统隔离证据 |
+| 关闭 | 游戏明确不提供、拒绝或中止该路径 |
+
+每组使用全新空工作目录、独立 `CODEX_HOME`、用户目录和临时目录。仅给 App Server 提供无效占位令牌。使用与游戏相同类型的 Responses 提供方，地址限定为 `127.0.0.1` 随机端口。关闭更新、反馈、遥测和系统代理回退，未连接外部 MCP。服务只返回固定合成文本。没有访问个人 Codex 配置、登录账号、发送论文、调用真实模型、运行模型指令、安装沙箱或提权。原版对照保留其工具选择逻辑，未使用个人配置、真实订阅目录或交互式 CLI 的首次信任流程。
+
+## 沙盒与审批
+
+[官方默认建议](https://learn.chatgpt.com/docs/agent-approvals-security)对版本库推荐 Auto，对普通目录推荐只读，实际还受信任状态和主机配置影响。Auto 通常为 `workspace-write` 加 `on-request`。只读交互模式可使用 `read-only` 加 `on-request`，非交互只读可使用 `read-only` 加 `never`。后者关闭审批提问，沙盒内允许的命令仍可执行。[0.180.0 的策略定义](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L1296-L1340)默认不给只读命令写权限或网络权限。空工作目录本身无法限制主机上其他可读路径。
+
+| 本机合成对照 | `config/read` 的沙盒和审批 | `thread/start` 实际返回 |
+| --- | --- | --- |
+| 空目录，省略两项 | 两项均未指定 | `readOnly`、`on-request` |
+| 原版只读，分别用两种审批 | `read-only`、`on-request` 或 `never` | `readOnly`，审批分别与请求一致 |
+| 原版 Auto，在配置及线程均申请可写 | `workspace-write`、`on-request` | **仍为 `readOnly`**、`on-request` |
+| 游戏常规研究轮 | `read-only`、`never` | `readOnly`、`never`，开始本轮时再次指定只读及禁网 |
+
+以上线程均回读 `networkAccess=false`。本机 `windows=null`，`windowsSandbox/readiness` 返回 `notConfigured`。未验证可写沙盒下的实际读写，也不能由此认定其他 Windows 安装或 Linux 会得到相同结果。[原版 Windows 沙盒](https://learn.chatgpt.com/docs/windows/windows-sandbox)存在多种实现，[就绪接口](https://learn.chatgpt.com/docs/app-server)返回 `ready` 时仍需辨明实现和实际权限。
+
+## 工具差距矩阵
+
+游戏栏针对有本轮指令、未额外登记动态工具的临时线程。启动和回读见 [CodexProcess](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)，线程与轮次核对见 [CodexAppServer](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java)，请求应答见 [CodexStdio](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexStdio.java)。
+
+| 能力 | 原版 0.180.0 | 游戏常规研究轮 | 验证边界 |
+| --- | --- | --- | --- |
+| 执行 Shell 命令和续写标准输入 | `shell_tool`、`unified_exec` 默认开。只读及 Auto 对照均列出 `exec_command`、`write_stdin` | 关闭两项及 Shell 快照，禁登录 Shell，模型目录指定 `shell_type=disabled` | 声明可用（合成），实际运行和子进程隔离未验 |
+| 本地文件与图片 | Astra 声明 `apply_patch`、`view_image`，命令工具另可用于读文件。普通命令读写受实际沙盒约束 | 关闭命令和本机看图，研究轮未列出补丁。游戏负责按授权组装资料、保存和验证成果 | 原版 `apply_patch_freeform` 已标为 `removed`，单设为 `false` 无法证明没有补丁工具。越界读写未验 |
+| 公开网页检索 | [官方默认用缓存](https://learn.chatgpt.com/docs/agent-approvals-security)，实际声明随模型改变 | 按轮选择 `disabled` 或 `live`，同时校验功能开关。启用时接收原始事件，[核对实际页面操作](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebEvidence.java) | 声明可用（合成）。托管检索与本地命令联网分别授权。本轮未查真实网页或验证订阅权限 |
+| MCP 与插件 | [本地 MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 可按服务配置允许的工具。Astra 列出资源查询接口，本次 `mcpServerStatus/list` 返回 0 个服务 | `mcp_servers={}`，关闭应用、插件、自动装配技能依赖与钩子。游戏引擎的 MCP 不自动成为研究会话的服务器 | 状态查询可用（本机），实际外部工具未验 |
+| 协作、目标和用户提问 | Astra 列出协作命名空间，另两种模型列出子代理和目标工具 | 关闭多代理、目标等。模型仍见 `message_user.request_user_input`，客户端未提供该问答处理器 | 声明可用（合成），不能凭声明认定会弹窗或启动代理 |
+| 浏览器、计算机操作与图像生成 | `features list` 中 `browser_use`、`computer_use`、`image_generation` 均为开。本次未在模型清单中看到对应独立工具 | 三项均关闭，另关闭远程插件、远程控制与记忆 | 开关已配置，实际执行未验。网页检索无需开放桌面操作 |
+| 代码工具 | `code_mode` 开关默认关，`js_repl` 标为 `removed`。Astra 仍会提供 `functions.exec` | 两项均设为关，常规研究轮另用模型目录约束声明方式 | 声明可用（合成），未运行代码 |
+| 模型上下文和本机环境 | 采用原版说明时，合成请求中出现本次临时路径和独立主目录名 | 清空继承环境后按需补入必要值，命令环境设 `inherit=none`、`exclude=["*"]`，关闭自动环境说明和项目文档，禁用四个随包技能。研究轮未见这两个路径标记 | 已配置。没有实测工具进程无法接触令牌、其他稿件或父进程 |
+| 审批及未知活动 | `on-request` 允许请求人工审批。工具可见性与审批策略分别决定 | 命令及文件审批答 `decline`，追加权限给空集合，未知请求回 `-32601`。不允许的执行、文件或 MCP 活动会阻断回合 | [协议拒绝测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServerTest.java)使用合成事件。事后中止无法证明此前没有副作用 |
+
+## 发给模型的清单
+
+原版有两处可放工具。除顶层 `tools`，还要检查 `input` 数组中类型为 `additional_tools` 的项目、其中的命名空间及 `functions.exec` 内列出的子工具。只查顶层会漏掉 Astra 的工具。下表记录本机模拟服务收到的首个请求，模型名为测试输入。
+
+| 模型与条件 | 首次请求中的声明 |
+| --- | --- |
+| `gpt-6-astra` 原版默认、显式只读或请求 Auto | 顶层未带 `tools`。在 `additional_tools` 内有 `functions.exec`、`wait`、`request_user_input_async`、`list_agent_models`，另有 `clock.sleep` 和 `collaboration`。显式 `live` 的只读对照也没见独立 `web_search` |
+| `gpt-6.3-astra` 原版默认 | 与上面的默认清单相同，另有 `functions.send_message_to_user_async` |
+| `gpt-5.3-codex`、`gpt-5.4` 原版默认 | 顶层列出 `exec_command`、`write_stdin`、`message_user.request_user_input`、`view_image`、`list_agent_models`、`multi_agent_v1`、`goals` 和 `web_search`。检索的 `external_web_access=false`，5.4 显式 `live` 对照为 `true` |
+| Astra 仅使用游戏进程禁项，省略研究轮模型目录及专用指令 | `functions.exec` 内未见命令、标准输入和看图，但仍有补丁、MCP 资源和时钟说明，保留协作命名空间 |
+| 四个模型使用游戏研究轮配置，关闭检索 | 仅 `message_user.request_user_input`。未见 `additional_tools` |
+| 两个 Astra 和 5.4 使用游戏研究轮配置，启用检索 | 在提问工具以外还收到 `web_search`，`external_web_access=true` |
+
+Astra 的 `functions.exec` 说明中列出 `apply_patch`、`exec_command`、`write_stdin`、`view_image`、`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`、`clock__curr_time`。协作命名空间列出 `spawn_agent`、`followup_task`、`interrupt_agent`、`list_agents`、`send_message`、`wait_agent`。5 系列对照的 `multi_agent_v1` 列出 `spawn_agent`、`send_input`、`resume_agent`、`wait_agent`、`close_agent`，`goals` 列出 `create_goal`、`get_goal`、`update_goal`。
+
+游戏的[单轮模型目录](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexModelCatalog.java)指定 `tool_mode=direct`、`shell_type=disabled`，并清空额外实验工具。这里的 `direct` 是原版 Codex 的工具声明方式，轮次仍由 App Server 承载。线程启动后清理该临时目录文件。无专用指令的通用线程、恢复的旧线程及其他模型要另行复核。
+
+## 研究工具、订阅限制与主机接口
+
+按[官方订阅接入说明](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)，本机模型目录可能来自随包数据，真实资格应以该次模型推理完成为准。[订阅预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)要求函数或自定义工具编入命名空间，或通过 `additional_tools` 输入提供。该通道不支持托管 MCP、Responses `tool_search`、文件搜索、代码解释器、原生计算机操作和图像生成。本机 Shell、MCP 或研究函数另受本地执行方和授权控制。
+
+[App Server 动态工具](https://learn.chatgpt.com/docs/app-server)需声明 `experimentalApi` 并在 `thread/start` 提供 `dynamicTools`。在游戏常规研究轮上加一个合成工具做对照，平铺 `function` 会生成顶层独立函数。改用 `namespace` 包裹后，Astra 和 5.4 都发出了 `research_fixture.read_fixture` 的命名空间定义，Astra 检索轮同时保留 `web_search`。本次仅观察声明，没有实际调用这个函数。
+
+游戏新增的[研究工具适配器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexResearchTools.java)使用 `research_tools` 命名空间。只有为新临时研究轮登记了处理器，才会追加本次委托的函数。收到 `item/tool/call` 时先核对线程、轮次、命名空间、工具名及参数形状，再按[本次委托](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/ResearchTools.java)的 `callId` 去重。具体参数、工作目录及可执行操作仍由各处理器限制。回调验证见[研究工具测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexResearchToolsTest.java)。这项接入没有给模型通用命令行或任意文件路径。
+
+以下是客户端到主机的 RPC。协议中存在这些接口，不能推断模型能调用它们。游戏常规研究轮未转发下列入口。
+
+| 生成的协议文件 | 主机能力及边界 |
+| --- | --- |
+| `v2/CommandExecParams.json` | `command/exec` 在服务器沙盒中执行参数数组，可另给执行策略，独立于研究线程 |
+| `v2/ThreadShellCommandParams.json` | `thread/shellCommand` 以完整权限在沙盒外运行 Shell 字符串，即使指定了只读线程也如此 |
+| `v2/FsReadFileParams.json`、`v2/FsWriteFileParams.json` | `fs/readFile`、`fs/writeFile` 操作主机文件系统。另有枚举、复制、删除、监视等接口 |
+| 实验版 `v2/ProcessSpawnParams.json` | `process/spawn` 在主机上直接启动进程，不使用 Codex 沙盒 |
+
+## 复核入口
+
+1. 用独立空目录执行原版 `--version`、`features list` 和 `app-server generate-json-schema --out <空目录>`。在另一空目录加 `--experimental` 可查动态工具和进程接口。稳定版两份汇总协议的摘要符合 [CodexAppServerProbeTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServerProbeTest.java)。
+2. 按 [CodexRoundProbeTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRoundProbeTest.java) 的回环方式使用占位令牌。先核对 `initialize`、`config/read`、`windowsSandbox/readiness`、`mcpServerStatus/list`，再比较 `thread/start` 的实际返回与 `turn/start` 首个合成请求。额外的就绪及 MCP 查询属于本次诊断。
+3. 比较工具清单时保留模型名、策略、工具类型和命名空间，清除本机路径、令牌、正文与完整请求。真实授权、工具实跑、隔离和取消回收须分别验收，不能由回环成功代替。
