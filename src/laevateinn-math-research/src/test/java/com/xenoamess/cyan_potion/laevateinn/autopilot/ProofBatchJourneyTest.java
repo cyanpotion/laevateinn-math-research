@@ -1,7 +1,9 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft.Declaration;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -244,6 +246,92 @@ final class ProofBatchJourneyTest {
         return c;
     }
 
+    @Test void priorSourcesPreviewOnlyTheSavedPrefixWithoutWritingOrApprovingIt() throws Exception {
+        var c = continuation(2);
+        var book = open();
+        var id = c.id();
+        var sources = ProofStage.priorSources(book, GAME, profile, id, c.revision()).orElseThrow();
+        assertEquals("""
+                theorem BatchPrivate.rightZero (x17 : Nat) : x17 + 0 = x17 := by sorry
+                theorem BatchPrivate.leftZero (y28 : Nat) : 0 + y28 = y28 := by sorry
+                """, sources.challenge());
+        assertEquals("""
+                theorem BatchPrivate.rightZero (x17 : Nat) : x17 + 0 = x17 := by
+                  exact Nat.add_zero x17
+                theorem BatchPrivate.leftZero (y28 : Nat) : 0 + y28 = y28 := by
+                  exact Nat.zero_add y28
+                """, sources.solution());
+        assertEquals(c.run(), book.run(id).orElseThrow());
+        assertEquals(4, ClaimDesk.pendingCount(book, id, 1, profile));
+        assertTrue(ClaimDesk.reviewed(book, id, 1, profile).isEmpty());
+        assertTrue(ClaimDesk.automatic(book, id, 1, profile).isEmpty());
+        for (String path : List.of(CANDIDATE, "lean/Challenge.lean", "lean/Solution.lean", "research/claims.json"))
+            assertTrue(book.store().readEvidence(id, path).isEmpty(), path);
+        assertFalse(ProofStage.sourceContext(c).contains("BatchPrivate"));
+        assertTrue(new ProofStage().context(c).contains("start=3"));
+        assertTrue(ProofStage.priorSources(book, GAME, profile.resolve("other"), id, c.revision()).isEmpty());
+        assertTrue(ProofStage.priorSources(book, GAME, profile, id, "old-revision").isEmpty());
+        book.saveDraft(id, 1, "Identities", String.join("\n", CLAIMS) + "\nNew proof.");
+        assertTrue(ProofStage.priorSources(book, GAME, profile, id, c.revision()).isEmpty());
+        assertTrue(ProofStage.priorSources(book, GAME, profile, id, Stage.revisionOf(book, id)).isEmpty());
+    }
+
+    @Test void newInstructionsRetainOnlyTheBoundProofFilesAndNeverReplayOldAdvice() throws Exception {
+        var c = continuation(1);
+        var book = c.notebook();
+        var files = ProofStage.priorSources(book, GAME, profile, c.id(), c.revision()).orElseThrow();
+        String advice = "仅有结论清单，缺少证明。请在下一轮按当前提交方式补齐每个目标的声明与证明。";
+        var report = new StepReport(c.revision(), "上轮私有回复。", StepReport.Meaning.INCOMPLETE, "私有回复",
+                List.of("上轮模型反馈", advice), List.of(), 1);
+        var ready = book.saveRun(c.id(), c.run().finish(c.run().pending().id(), report));
+        assertTrue(ProofStage.sourceContext(new Stage.Context(book, GAME, profile, ready, 1, 70, c.revision()))
+                .contains(advice));
+        var updated = book.saveRun(c.id(), ready.instruct("new", "先检查证明中的边界情形。"));
+        var preview = new Stage.Context(book, GAME, profile, updated, 1, 70, c.revision());
+        assertFalse(ProofStage.sourceContext(preview).contains(advice));
+        assertFalse(new ProofStage().context(preview).contains("proofBatch"));
+        assertEquals(files, ProofStage.priorSources(open(), GAME, profile, c.id(), c.revision()).orElseThrow());
+        var dispatched = book.saveRun(c.id(), updated.dispatch(c.revision(), c.run().pending().rulesVersion()));
+        assertEquals(files, ProofStage.priorSources(book, GAME, profile, c.id(), c.revision()).orElseThrow());
+        book.saveRun(c.id(), dispatched.finish(dispatched.pending().id(), report).dispatch(c.revision(), "other-rules"));
+        assertTrue(ProofStage.priorSources(book, GAME, profile, c.id(), c.revision()).isEmpty());
+    }
+
+    @Test void priorSourcesRequireAMatchingBatchWithAllPrerequisites() throws Exception {
+        var c = continuation(0);
+        var book = c.notebook();
+        String id = c.id();
+        assertTrue(ProofStage.priorSources(book, GAME, profile, id, c.revision()).isEmpty());
+        var rows = new java.util.ArrayList<>(ClaimDesk.pendingCandidates(book, id, 1, profile));
+        var policy = c.run().pending().rulesVersion();
+        ArrayNode first = JSON.valueToTree(PROOFS.subList(0, 1));
+        ProofBatchStore.save(c, policy, rows, first);
+        assertTrue(ProofStage.priorSources(book, GAME, profile, id, c.revision()).isPresent());
+        var row = rows.getFirst();
+        rows.set(0, new ClaimDesk.Row(row.id(), row.lines(), row.statement(), row.premises(), row.evidence(),
+                row.target(), List.of(rows.get(1).id())));
+        ClaimDesk.propose(book, id, 1, profile, rows);
+        assertTrue(ProofStage.priorSources(book, GAME, profile, id, c.revision()).isEmpty());
+        // Even a matching batch must not silently omit a prerequisite beyond the saved prefix.
+        ProofBatchStore.save(c, policy, rows, first);
+        assertTrue(ProofStage.priorSources(book, GAME, profile, id, c.revision()).isEmpty());
+    }
+
+    @Test void priorSourcesNeverReplaceANewerCandidateOrAManualReview() throws Exception {
+        var c = continuation(2);
+        var book = c.notebook();
+        var rows = ClaimDesk.pendingCandidates(book, c.id(), 1, profile);
+        var draft = ProofDraft.assemble(PROOFS.stream().map(Declaration::target).toList(), JSON.valueToTree(PROOFS));
+        assertTrue(ClaimDesk.proposeProof(book, c.id(), 1, profile, rows, draft));
+        assertTrue(ProofStage.priorSources(book, GAME, profile, c.id(), c.revision()).isEmpty());
+        var form = ClaimDesk.template(book, c.id(), 1, GAME, profile)
+                .replace("启用候选=否", "启用候选=是").replace("全文核定=否", "全文核定=是");
+        ClaimDesk.save(book, c.id(), 1, GAME, profile, form);
+        var approved = ClaimDesk.reviewed(book, c.id(), 1, profile).orElseThrow();
+        assertTrue(ProofStage.priorSources(book, GAME, profile, c.id(), c.revision()).isEmpty());
+        assertEquals(approved, ClaimDesk.reviewed(book, c.id(), 1, profile).orElseThrow());
+    }
+
     @Test void aLargeBatchCanExpandReferencesAndRestoreTheExactSavedPrefix() throws Exception {
         var c = continuation(1);
         var stage = new ProofStage((_, _) -> { throw new AssertionError(); });
@@ -265,6 +353,9 @@ final class ProofBatchJourneyTest {
         var saved = ProofBatchStore.load(c, c.run().pending().rulesVersion(), rows).prefix();
         assertTrue(saved.at("/1/proof").textValue().startsWith("rw [← BatchPrivate.rightZero y28]\n"));
         assertEquals(spaces + PROOFS.get(2).proof(), saved.at("/2/proof").textValue());
+        var sources = ProofStage.priorSources(c.notebook(), GAME, profile, c.id(), c.revision()).orElseThrow();
+        assertTrue(sources.solution().contains("rw [← BatchPrivate.rightZero y28]\n"));
+        assertFalse(sources.solution().contains("#1"));
     }
 
     @ParameterizedTest
@@ -370,7 +461,10 @@ final class ProofBatchJourneyTest {
         var reopened = open();
         assertEquals(first, reopened.run(id).orElseThrow());
         assertTrue(reopened.store().readEvidence(id, CANDIDATE).isEmpty());
+        String revision = Stage.revisionOf(reopened, id);
+        var prior = ProofStage.priorSources(reopened, GAME, profile, id, revision).orElseThrow();
         var ready = reopened.saveRun(id, reopened.run(id).orElseThrow().extend());
+        assertEquals(prior, ProofStage.priorSources(reopened, GAME, profile, id, revision).orElseThrow());
         String key = "laevateinn.proof.nativeRoot";
         String before = System.setProperty(key, profile.resolve("missing-native-tools").toString());
         ResearchRun stopped;

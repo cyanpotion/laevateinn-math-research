@@ -2454,7 +2454,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var manuscript = source.draft(id).map(d -> d.title() + "\n" + d.body()).orElse("尚未生成初稿");
         var notes = ResearchInstructions.currentTargetInstructions(expected);
         var usage = channel.previewBudget();
-        String continuation = "";
+        String continuation = expected.step() == 4 ? channel.previewPriorProof(home, Stage.revisionOf(source, id)) : "";
         if (expected.step() == 1) {
             continuation = "同题同版继续开题时，可参考本次委托产生的未核实摘要。\n";
             if (expected.history().stream().anyMatch(event -> event.action() == ResearchRun.Action.RETRY)) {

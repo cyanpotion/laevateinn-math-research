@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofSources;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
@@ -14,6 +15,7 @@ import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
@@ -45,6 +47,10 @@ final class StudioChannel implements ResearchPilot.Channel {
     private final String selectionRevision;
     private final boolean privateRules;
     private volatile String approvedSummary;
+    private record PriorProof(Path home, String revision, ProofSources files) {
+        @Override public String toString() { return "Unverified proof preview"; }
+    }
+    private volatile PriorProof priorProof;
     private StudioBudget.Preview budgetPreview;
     private volatile boolean receivedOpening;
     private volatile ResearchPilot.Unavailable.Issue issue = ResearchPilot.Unavailable.Issue.UNKNOWN;
@@ -79,6 +85,25 @@ final class StudioChannel implements ResearchPilot.Channel {
     StudioExecution.Mode mode() { return mode; }
 
     void previewSummary(String summary) { approvedSummary = summary; }
+
+    /** Legacy batches were stored outside the account's workspace. Show the exact proposed files
+     * in this delegation, including on account handoff. A preview never writes a draft. */
+    String previewPriorProof(Path home, String revision) throws IOException {
+        priorProof = null;
+        if (firstStep != 4 || scratch(revision).load().isPresent()) return "";
+        var files = ProofStage.priorSources(room.notebook, home, profile, id, revision);
+        if (files.isEmpty()) return "";
+        var draft = files.get();
+        OutboundMaterial.check(draft.challenge(), true);
+        OutboundMaterial.check(draft.solution(), true);
+        priorProof = new PriorProof(home, revision, draft);
+        return "\n本版上次分批保存的部分证明将放入本轮工作区，供模型读取、试编和续写。尚未验证。\n"
+                + "lean/Challenge.lean\n" + draft.challenge() + "\nlean/Solution.lean\n" + draft.solution() + "\n";
+    }
+
+    private ProofScratch scratch(String revision) throws IOException {
+        return new ProofScratch(profile, id, revision, owner.id().toString(), mode.name());
+    }
 
     StudioBudget.Preview previewBudget() throws IOException {
         var current = budget.preview(id);
@@ -240,7 +265,7 @@ final class StudioChannel implements ResearchPilot.Channel {
             String lock = step == 4 ? LeanToolchains.readLock(room.notebook.store().open(id).directory())
                     .orElse("") : "";
             try (var work = PaperWorkspace.open(root, message.input(), lock, this::valid)) {
-                var store = proofFiles ? new ProofScratch(profile, id, revision, owner.id().toString(), mode.name()) : null;
+                var store = proofFiles ? scratch(revision) : null;
                 String help = """
                         本轮 research_tools 提供临时研究副本。request.txt 是本轮所附资料。可在副本中读写文件，
                         用 run_shell 检查推导、运行计算、根据诊断修复。仅操作本轮副本，不访问外部路径。
@@ -253,6 +278,16 @@ final class StudioChannel implements ResearchPilot.Channel {
                     if (previous != null) {
                         work.restore(previous);
                         help += "已恢复上轮未核定草稿，请先读取已有文件再续写。\n";
+                    } else {
+                        var approved = priorProof;
+                        if (approved != null && revision.equals(approved.revision())) {
+                            var current = ProofStage.priorSources(room.notebook, approved.home(), profile, id, revision);
+                            if (current.isEmpty() || !approved.files().equals(current.get()))
+                                throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+                            work.restore(new ProofScratch.Draft(approved.files().challenge(), approved.files().solution()));
+                            help += "已从旧版分批进度恢复部分题面和解答。先读取两份文件并试编，修正错误，"
+                                    + "对照全文补齐其余结论。旧稿未验证，不得只提交已有部分。\n";
+                        }
                     }
                     help += lock.isEmpty() ? "本篇尚未锁定 Lean 工具链。\n"
                             : "先用 lean --version 核对工具链，再用 lean lean/Solution.lean 试编，按实际错误修正后重试。\n";

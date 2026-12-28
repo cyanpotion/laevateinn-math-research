@@ -266,6 +266,34 @@ public final class ProofStage implements Stage {
         return new Batch(saved.key().substring(0, 16), rows, saved.draft(), saved.prefix());
     }
 
+    /** Preview only the two editable Lean files from this revision's unverified legacy prefix. */
+    public static Optional<ProofSources> priorSources(Notebook notebook, Path home, Path profile, String id,
+                                                     String revision) throws IOException {
+        var run = notebook.run(id).orElse(null);
+        if (run == null || run.step() != 4 || !Stage.revisionOf(notebook, id).equals(revision)) return Optional.empty();
+        int edition = notebook.store().open(id).versions().size();
+        var c = new Context(notebook, home, profile, run, edition, 70, revision);
+        if (!usesSources(c)) return Optional.empty();
+        var pending = run.pending();
+        if (pending != null && (!revision.equals(pending.revision()) || !rules(c).equals(pending.rulesVersion())))
+            return Optional.empty();
+        // The file preview is bound to the manuscript, rules and batch. It carries no old messages or diagnostics.
+        var saved = batch(c);
+        if (saved == null || saved.prefix.isEmpty()) return Optional.empty();
+
+        var prefix = saved.rows.subList(0, saved.prefix.size());
+        var earlier = new HashSet<String>();
+        for (var row : prefix) {
+            if (!earlier.containsAll(row.dependencies())) return Optional.empty();
+            earlier.add(row.id());
+        }
+        var files = ProofDraft.assemble(prefix.stream().map(ClaimDesk.Row::target).toList(), saved.prefix).files();
+        if (!saved.equals(batch(c))) throw new IOException(BATCH_CHANGED);
+        c.ensureCurrent();
+        return Optional.of(new ProofSources(new String(files.get("lean/Challenge.lean"), UTF_8),
+                new String(files.get("lean/Solution.lean"), UTF_8)));
+    }
+
     /** Only for the just-verified local copy. No profile material is added to either Git repository. */
     public static boolean copyPending(Notebook source, Notebook target, Path home, Path profile, String id)
             throws IOException {

@@ -5,7 +5,13 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Limits;
@@ -156,6 +162,81 @@ final class StudioChannelAuthorizationTest {
                     step == 6, step, revision, proofFiles);
             assertEquals("checked", response.text());
             assertEquals(proofFiles, response.sources() != null);
+            assertEquals(0, requests.get());
+        }
+    }
+
+    @Test void approvedLegacyPrefixBecomesAnEditableDraftButNeverReplacesNewerWork() throws Exception {
+        Path home = profile.getParent();
+        var rules = Files.createDirectories(home.resolve("math_research_public"));
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":[],"steps":{"4":["proof.md"]}}
+                """);
+        Files.writeString(rules.resolve("proof.md"), "Check every result.");
+        var book = room.notebook;
+        var card = book.topics().add("Identities", "Two identities.");
+        var id = book.startReviewed(card, "", 10, Notebook.Harness.DIRECT).id();
+        book.saveDraft(id, 0, "Identities", "Claim A.\nClaim B.");
+        var rows = List.of(
+                new ClaimDesk.Row("V1C1", List.of(1), "Claim A.", "无", "正文第 1 行", "Example.a"),
+                new ClaimDesk.Row("V1C2", List.of(2), "Claim B.", "无", "正文第 2 行", "Example.b"));
+        ClaimDesk.propose(book, id, 1, profile, rows);
+        var revision = Stage.revisionOf(book, id);
+        String policy = book.rules().snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+        var first = ResearchRun.start(id, 4).dispatch(revision, policy);
+        var report = new StepReport(revision, "仍未完成", StepReport.Meaning.INCOMPLETE, "未完成",
+                List.of("待续"), List.of());
+        var run = first.finish(first.pending().id(), report).dispatch(revision, policy);
+        book.saveRun(id, run);
+        var ctx = new Stage.Context(book, home, profile, run, 1, 70, revision);
+        var stage = new ProofStage();
+        var match = Pattern.compile("清单码 ([0-9a-f]{16})，start=1").matcher(stage.context(ctx));
+        assertTrue(match.find());
+        var data = JsonNodeFactory.instance.objectNode();
+        data.putArray("claims");
+        data.putObject("proofBatch").put("key", match.group(1)).put("start", 1).putArray("items")
+                .addObject().put("statement", ": (1 : Nat) = 1").put("proof", "rfl");
+        assertTrue(stage.apply(ctx, new Stage.Answer(data, "partial", false), null)
+                .gaps().getFirst().contains("暂存 1 项"));
+        var ready = book.saveRun(id, run.finish(run.pending().id(), report));
+        var scratch = new ProofScratch(profile, id, revision, owner.toString(), StudioExecution.Mode.DIRECT.name());
+        var reader = new ResearchProvider() {
+            @Override public String id() { return "reader"; }
+            @Override public String label() { return "Local proof reader"; }
+            @Override public Set<Capability> capabilities() { return Set.of(Capability.WEB_SEARCH); }
+            @Override public Session open(Request request) {
+                return new Session() {
+                    @Override public Result execute(Control control) throws IOException, InterruptedException {
+                        String path = "lean/Solution.lean";
+                        var args = JsonNodeFactory.instance.objectNode().put("path", path).put("offset", 0).putNull("length");
+                        var solution = request.tools().call("read", "read_file", args);
+                        assertTrue(solution.contains("Example.a") && solution.contains("rfl"));
+                        assertFalse(solution.contains("Example.b"));
+                        assertTrue(request.message().instructions().contains("旧稿未验证"));
+                        var edit = JsonNodeFactory.instance.objectNode().put("path", path)
+                                .put("content", solution + "\n-- Continue from here\n");
+                        request.tools().call("edit", "write_file", edit);
+                        return new Result("draft", List.of(), 10, 4);
+                    }
+                    @Override public void close() { }
+                };
+            }
+        };
+        try (var fresh = new StudioChannel(room, id, profile, 70, 4, new ResearchRoutes(List.of(reader)))) {
+            room.openQueued(id);
+            var consent = room.authorizationText(ready, 70, fresh);
+            assertTrue(consent.contains("lean/Challenge.lean") && consent.contains("lean/Solution.lean"));
+            assertTrue(consent.contains("Example.a") && consent.contains("尚未验证"));
+            assertTrue(scratch.load().isEmpty());
+            assertEquals(consent, room.authorizationText(ready, 70, fresh));
+            book.saveRun(id, ready.dispatch(revision, policy));
+            var answer = fresh.coordinate(UUID.randomUUID(), new Message("Review the proof.", "Both claims"),
+                    false, 4, revision, true);
+            assertTrue(answer.sources().solution().contains("Continue from here"));
+            assertEquals(answer.sources().solution(), scratch.load().orElseThrow().solution());
+            assertEquals("", fresh.previewPriorProof(home, revision));
+            assertTrue(ClaimDesk.reviewed(book, id, 1, home).isEmpty());
+            assertTrue(book.store().readEvidence(id, "lean/Solution.lean").isEmpty());
             assertEquals(0, requests.get());
         }
     }
