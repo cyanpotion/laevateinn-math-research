@@ -514,8 +514,19 @@ public final class Advisor implements AutoCloseable {
             fetching = request;
             catalog = Catalog.EMPTY;
         }
-        List<Model> fresh = List.copyOf(service.apply(owner).models(
-                () -> checkReconnect(request, grant, true, null)));
+        List<Model> fresh;
+        try {
+            fresh = List.copyOf(service.apply(owner).models(() -> checkReconnect(request, grant, true, null)));
+        } catch (HttpTimeoutException | SocketTimeoutException timedOut) {
+            checkActive();
+            throw new Notice("获取模型目录超时。请检查网络或代理后重试「刷新模型」。", DrawProblem.TIMEOUT);
+        } catch (javax.net.ssl.SSLException invalidConnection) {
+            checkActive();
+            throw new Notice("模型目录的安全连接未通过。请核对系统时间、证书和网络代理。", DrawProblem.CONNECTION);
+        } catch (UnknownHostException | SocketException connection) {
+            checkActive();
+            throw new Notice("无法连接模型目录。请在「研究设置」检查网络代理。", DrawProblem.CONNECTION);
+        }
         synchronized (this) {
             checkActive();
             if (request != fetching || !Objects.equals(owner, selectedId) || !planEnabled() || usageLimited()) {

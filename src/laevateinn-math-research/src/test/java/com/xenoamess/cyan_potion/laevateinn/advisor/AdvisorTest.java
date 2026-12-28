@@ -270,6 +270,35 @@ class AdvisorTest {
         }
     }
 
+    @Test void catalogNetworkFailuresKeepLoginAndReportOnlyTheFailureClass() throws Exception {
+        try (var advisor = new Advisor(home, service)) {
+            advisor.login();
+            var identity = service.account;
+            for (var failure : List.of(new java.net.http.HttpTimeoutException("PRIVATE_PAYLOAD"),
+                    new java.net.SocketTimeoutException("PRIVATE_PAYLOAD"),
+                    new java.net.UnknownHostException("PRIVATE_PAYLOAD"),
+                    new java.net.SocketException("PRIVATE_PAYLOAD"),
+                    new javax.net.ssl.SSLHandshakeException("PRIVATE_PAYLOAD"))) {
+                service.catalogFailure = failure;
+                var notice = assertThrows(Advisor.Notice.class, advisor::refreshModels);
+                String expected = switch (failure) {
+                    case java.net.http.HttpTimeoutException _, java.net.SocketTimeoutException _ -> "获取模型目录超时";
+                    case javax.net.ssl.SSLException _ -> "模型目录的安全连接未通过";
+                    default -> "无法连接模型目录";
+                };
+                assertTrue(notice.getMessage().contains(expected));
+                assertFalse(notice.getMessage().contains("PRIVATE"));
+                assertNull(notice.getCause());
+                assertSame(identity, service.account);
+                assertTrue(advisor.signedIn() && advisor.planEnabled());
+                assertTrue(advisor.listModels().isEmpty());
+                service.catalogFailure = null;
+                assertEquals(List.of(FIRST, SECOND), advisor.refreshModels());
+            }
+            assertEquals(0, service.calls);
+        }
+    }
+
     @Test void logoutCancelsAnInFlightTurn() throws Exception {
         service.started = new CountDownLatch(1);
         try (var advisor = new Advisor(home, service);
@@ -289,6 +318,7 @@ class AdvisorTest {
         List<Model> catalog = List.of(FIRST, SECOND);
         boolean enabled = true, fail, search, rejectModel;
         int fetches, calls;
+        IOException catalogFailure;
         Account account;
         String slug, effort, input, instructions, answer = "完成";
         CountDownLatch started;
@@ -300,6 +330,7 @@ class AdvisorTest {
 
         @Override public List<Model> models() throws IOException {
             fetches++;
+            if (catalogFailure != null) throw catalogFailure;
             if (fail) {
                 throw new IOException("PRIVATE_PAYLOAD");
             }
