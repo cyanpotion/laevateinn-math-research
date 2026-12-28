@@ -212,7 +212,7 @@ Windows 无窗口回环直接加载 `bb2016588` 随包的 Java、依赖和游戏
 | 通道 | Windows 合成回环 | Windows 真实账号与订阅 |
 | --- | --- | --- |
 | 原版 Codex | 协议替身，243.0 秒 | `55786b68b` 的[第 8 组选刊](harness-comparison.md#原版-codex-第-8-组选刊)首次通过第 2 步（`PASS`），取得 5 项本机凭据，将 *Elemente der Mathematik* 登记为首投期刊。第 3 步保存了第 3 版，按原回复在离线副本重判后进入第 4 步。[形式化首组](harness-comparison.md#原版-codex-第-4-步首轮)保留 71 条候选和 14 项未决，未核定。 |
-| Responses 直连 | 本机回环，238.2 秒 | `bc0c71ea2` 的[第 3 组选刊](harness-comparison.md#responses-直连第-3-组选刊)受理后中断。重开仍停在第 2 步（`BLOCKED`），未登记首投。 |
+| Responses 直连 | 本机回环，238.2 秒 | `bc0c71ea2` 的[第 3 组选刊](harness-comparison.md#responses-直连第-3-组选刊)受理后中断。后续[第 8 组](harness-comparison.md#responses-直连第-8-组选刊)登记首投 *Elemente der Mathematik*。[第 3 步首轮](harness-comparison.md#responses-直连第-3-步首轮优化)采用主线收束并完成第 2 版，重开进入第 4 步。 |
 
 另在隔离副本明确跳过第 4 步，保留未核验标记。[第 5 步第 2 组](harness-comparison.md#原版-codex-第-5-步隔离副本第-2-组)两次受理，审稿表与 Git 一致，但修订未生成新版，重开仍然暂停。单份评分表不足以完成独立复审。
 
