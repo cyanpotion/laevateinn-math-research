@@ -63,6 +63,18 @@ class LessonsStageTest {
     }
 
     private Context reserve(String title, boolean skipAudit, String body) throws IOException {
+        var ready = afterAudit(title, skipAudit, body);
+        String prompt = stage.context(ready);
+        assertFalse(prompt.contains(ready.id()));
+        assertFalse(prompt.contains(home.toString()));
+        var pending = ready.run().dispatch(ready.revision(), "test-lessons");
+        ready.notebook().saveRun(ready.id(), pending);
+        var context = new Context(ready.notebook(), home, ready.profile(), pending, 1, 50, ready.revision());
+        assertEquals(prompt, stage.context(context));
+        return context;
+    }
+
+    private Context afterAudit(String title, boolean skipAudit, String body) throws IOException {
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var card = book.topics().add(title, title + " · How many edges?");
@@ -88,18 +100,15 @@ class LessonsStageTest {
         }
         assertEquals(7, ready.step());
         book.saveRun(id, ready);
-        String prompt = stage.context(new Context(book, home, profile, ready, 1, 50, revision));
-        assertFalse(prompt.contains(id));
-        assertFalse(prompt.contains(home.toString()));
-        var pending = ready.dispatch(revision, "test-lessons");
-        book.saveRun(id, pending);
-        var context = new Context(book, home, profile, pending, 1, 50, revision);
-        assertEquals(prompt, stage.context(context));
-        return context;
+        return new Context(book, home, profile, ready, 1, 50, revision);
     }
 
     private ObjectNode proposal(Context context) throws IOException {
-        var binding = Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(stage.context(context));
+        return proposal(stage.context(context));
+    }
+
+    private static ObjectNode proposal(String prompt) {
+        var binding = Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(prompt);
         assertTrue(binding.find());
         return JsonNodeFactory.instance.objectNode().put("binding", binding.group(1)).put("anchor", ANCHOR)
                 .put("judgment", "起初把每棵树都视为至少有一条边。")
@@ -110,6 +119,77 @@ class LessonsStageTest {
 
     private static Answer answer(ObjectNode fields) {
         return new Answer(fields, UUID.randomUUID().toString(), false);
+    }
+
+    @Test void pilotChecksEveryProposalBeforeWritingAnySharedFileAndShelvesOnlyTheCorrection() throws Exception {
+        var ready = afterAudit("Synthetic trees", false, BODY);
+        var calls = new AtomicInteger();
+        String correction = "先画出单顶点树，核实边数的下界。";
+        var channel = new ResearchPilot.Channel() {
+            private String previousBinding;
+
+            @Override public boolean valid() { return true; }
+
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                assertEquals(7, step);
+                assertFalse(search || independent);
+                // Check between attempts. A later valid write must not conceal an earlier publication.
+                for (String name : List.of(ready.id() + ".md", "README.md", "paper_checklist.md")) {
+                    assertTrue(Files.notExists(home.resolve("paper_lessons_learned").resolve(name)), name);
+                }
+                var fields = proposal(message.input());
+                var checks = fields.putObject("selfCheck").put("evidence", true).put("scope", true).put("nextAction", true);
+                String gaps = "[]";
+                switch (calls.incrementAndGet()) {
+                    case 1 -> checks.put("evidence", false);
+                    case 2 -> checks.put("scope", false);
+                    case 3 -> checks.put("nextAction", false);
+                    case 4 -> {
+                        previousBinding = fields.get("binding").textValue();
+                        gaps = "[\"还需核对单顶点情形。\"]";
+                    }
+                    case 5 -> {
+                        assertNotEquals(previousBinding, fields.get("binding").textValue());
+                        fields.put("binding", previousBinding);
+                    }
+                    case 6 -> fields.put("anchor", "Finite trees are connected.");
+                    case 7 -> fields.put("scope", "项目资金来自某大学的基金");
+                    case 8 -> fields.put("nextCheck", correction);
+                    default -> fail("The corrected proposal should finish this step in the same reply");
+                }
+                return """
+                        {"status":"COMPLETE","summary":"研究经验整理完成。下次先核对单点情形。",
+                         "quote":"研究经验整理完成。","gaps":%s,"data":%s}
+                        """.formatted(gaps, fields);
+            }
+        };
+        try (var pilot = new ResearchPilot(ready.notebook(), home, ready.profile(), 1, Map.of(7, stage), ignored -> {})) {
+            var done = pilot.start(ready.run(), 50, ready.revision(), channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
+            assertEquals(8, calls.get());
+        }
+        var reopened = new Notebook(home, ready.profile());
+        var saved = reopened.run(ready.id()).orElseThrow();
+        assertEquals(Notebook.Kind.COMPLETED, reopened.kind(ready.id()));
+        var retries = saved.history().stream().filter(e -> e.action() == ResearchRun.Action.RETRY).toList();
+        assertEquals(7, retries.size());
+        for (var retry : retries.subList(0, 4)) {
+            assertEquals(StepReport.Meaning.INCOMPLETE, retry.report().meaning());
+        }
+        for (var retry : retries.subList(4, 7)) assertFalse(retry.report().localGaps().isEmpty());
+        for (var retry : retries) {
+            assertFalse(retry.gaps().isEmpty());
+            assertTrue(retry.report().receipts().isEmpty());
+        }
+        var passed = saved.history().getLast();
+        assertEquals(ResearchRun.Action.PASS, passed.action());
+        assertTrue(passed.report().gaps(7).isEmpty());
+        assertEquals(StepReport.required(7), passed.report().receipts().stream()
+                .map(StepReport.Receipt::check).collect(Collectors.toSet()));
+        var stored = new LessonBook(home).inspect(reopened.store(), ready.id(), 1);
+        assertTrue(stored.indexed() && stored.checklistReady());
+        assertEquals(1, stored.lessons().size());
+        assertEquals(correction, stored.lessons().getFirst().nextCheck());
     }
 
     @Test void verifiedFilesAreRequiredBeforeShelvingAndTheSamePaperEarnsAffectionOnce() throws Exception {
