@@ -1,0 +1,4 @@
+# Keep source checkouts consistent with the public rules shipped by packaging/package.py.
+/math_research_public/**/*.md text eol=lf
+/math_research_public/**/*.json text eol=lf
+/math_research_public/**/*.py text eol=lf

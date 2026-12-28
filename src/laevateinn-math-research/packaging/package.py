@@ -73,17 +73,34 @@ def codex_notices(stage):
             raise ValueError(f"Empty Codex notice: {name}")
 
 
-def public_assets(stage):
-    public = stage / "math_research_public"
-    for relative in sorted(PUBLIC):
-        copy(rules.PUBLIC / relative, public / relative)
-    # Validate the exact bytes that will ship, even when the source tree also
-    # contains local data that the fixed copy list intentionally leaves behind.
+def stage_public_rules(public):
+    """Use Git LF for bundled text only. Leave source files and private approvals untouched."""
     try:
+        expected = {}
+        for relative in sorted(PUBLIC):
+            if not relative.endswith((".md", ".json", ".py")):
+                raise ValueError()
+            data = rules.read_file(rules.PUBLIC / relative).replace(b"\r\n", b"\n")
+            # Reject binary data and stray CRs. Preserve the BOM, spacing and final newline as supplied.
+            if re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", data.decode("utf-8")):
+                raise ValueError()
+            destination = public / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with destination.open("xb") as writer:
+                writer.write(data)
+            expected[relative] = hashlib.sha256(data).digest()
+
+        # Check the staged allowlist, tool pins and actual bytes, including the optional tests.
         rules.check_package(public)
+        for relative, checksum in expected.items():
+            if hashlib.sha256(rules.read_file(public / relative)).digest() != checksum:
+                raise ValueError()
     except (rules.InvalidEntry, *rules.INVALID):
         raise ValueError("Check the staged public rule paths, documents, templates and tools.") from None
 
+
+def public_assets(stage):
+    stage_public_rules(stage / "math_research_public")
     settings = copy(ROOT / SETTINGS, stage / SETTINGS).read_text("utf-8")
     copy(HERE / "text.x8l", stage / "resources/text/text.x8l")
     copy(ROOT / "resources/www/icon/icon.png", stage / "resources/www/icon/icon.png")

@@ -68,8 +68,61 @@ class PackageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "public rule paths"):
                 package.public_assets(self.root / "changed")
 
+    def test_public_bytes_match_across_checkouts_without_editing_either_source(self):
+        expected = {name: (package.rules.PUBLIC / name).read_bytes().replace(b"\r\n", b"\n")
+                    for name in package.PUBLIC}
+        for label, newline in (("lf", b"\n"), ("crlf", b"\r\n")):
+            source, staged = self.root / label, self.root / (label + "-staged")
+            for name, data in expected.items():
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data.replace(b"\n", newline))
+            with patch.object(package.rules, "PUBLIC", source):
+                package.stage_public_rules(staged)
+            for name, data in expected.items():
+                self.assertEqual(data, (staged / name).read_bytes(), name)
+                self.assertEqual(data.replace(b"\n", newline), (source / name).read_bytes(), name)
+
+    def test_only_public_crlf_changes_preserving_bom_whitespace_and_unterminated_lines(self):
+        original = package.rules.read_file
+        data = b"\xef\xbb\xbfFirst line  \r\nSecond line\nThird line\t"
+
+        def mixed(path):
+            return data if path == package.rules.PUBLIC / "MEMORY.md" else original(path)
+
+        staged = self.root / "staged"
+        with patch.object(package.rules, "read_file", side_effect=mixed):
+            package.stage_public_rules(staged)
+        self.assertEqual(data.replace(b"\r\n", b"\n"), (staged / "MEMORY.md").read_bytes())
+        other = self.root / "other.md"
+        other.write_bytes(data)
+        self.assertEqual(data, package.copy(other, self.root / "copy.md").read_bytes())
+
+    def test_public_staging_rejects_binary_ambiguous_or_unknown_inputs(self):
+        for index, (name, data) in enumerate((("MEMORY.md", b"a\x00b"), ("MEMORY.md", b"a\xffb"),
+                                              ("MEMORY.md", b"a\rb"), ("future.bin", b"valid text"))):
+            with self.subTest(name=name, index=index):
+                (self.root / name).write_bytes(data)
+                staged = self.root / str(index)
+                with (patch.object(package.rules, "PUBLIC", self.root), patch.object(package, "PUBLIC", {name}),
+                      self.assertRaisesRegex(ValueError, "public rule paths")):
+                    package.stage_public_rules(staged)
+                self.assertFalse((staged / name).exists())
+
+    def test_staged_digest_detects_a_valid_text_change_after_validation(self):
+        original = package.rules.check_package
+
+        def change(public):
+            original(public)
+            path = public / package.rules.OPTIONAL_TESTS[0]
+            path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+
+        with (patch.object(package.rules, "check_package", side_effect=change),
+              self.assertRaisesRegex(ValueError, "public rule paths")):
+            package.stage_public_rules(self.root / "staged")
+
     def test_checks_the_staged_public_bytes_before_copying_other_assets(self):
-        original = package.copy
+        original = package.rules.check_package
         marker = "synthetic-contact@example.invalid"
         for index, name in enumerate((package.rules.AUTHOR_TEMPLATE, "MEMORY.md",
                                       package.rules.TOPICS, *package.rules.OPTIONAL_TESTS)):
@@ -77,20 +130,21 @@ class PackageTest(unittest.TestCase):
                 stage = self.root / str(index)
                 public = stage / "math_research_public"
 
-                def tamper(source, destination):
-                    self.assertTrue(destination.is_relative_to(public), "Unchecked rules reached the next asset")
-                    path = original(source, destination)
-                    if path == public / name:
-                        if name == package.rules.AUTHOR_TEMPLATE:
-                            card = json.loads(path.read_bytes())
-                            card["byline"]["title"] = "Synthetic"
-                            path.write_text(json.dumps(card), encoding="utf-8")
-                        else:
-                            with path.open("a", encoding="utf-8") as writer:
-                                writer.write("\n# " + marker + "\n")
-                    return path
+                def tamper(directory):
+                    self.assertEqual(public, directory)
+                    path = public / name
+                    if name == package.rules.AUTHOR_TEMPLATE:
+                        card = json.loads(path.read_bytes())
+                        card["byline"]["title"] = "Synthetic"
+                        path.write_text(json.dumps(card), encoding="utf-8")
+                    else:
+                        with path.open("a", encoding="utf-8") as writer:
+                            writer.write("\n# " + marker + "\n")
+                    return original(directory)
 
-                with patch.object(package, "copy", side_effect=tamper), self.assertRaises(ValueError) as error:
+                with (patch.object(package.rules, "check_package", side_effect=tamper),
+                      patch.object(package, "copy", side_effect=AssertionError("Unchecked rules reached the next asset")),
+                      self.assertRaises(ValueError) as error):
                     package.public_assets(stage)
                 self.assertNotIn(marker, str(error.exception))
                 self.assertNotIn(str(stage), str(error.exception))
