@@ -14,6 +14,10 @@ test('requires the indexed license and sources even when omitted from disk and S
     + 'lib/embedded.jar\tjar!/META-INF/LICENSE, jar!/META-INF/NOTICE\r\n';
   const inventory = new Set(['lib/example.jar', 'lib/embedded.jar', ...files]);
   checkDependencyInventory(index, inventory);
+  for (const bad of ['unchecked', 'jar!/', 'jar!/../LICENSE', 'jar!/META-INF/MANIFEST.MF']) {
+    assert.throws(() => checkDependencyInventory(index.replace('jar!/META-INF/LICENSE', bad), inventory),
+      /Unexpected dependency notice/);
+  }
   for (const name of files) {
     const missing = new Set(inventory);
     missing.delete(name);
@@ -108,6 +112,45 @@ test('rejects a listed file absent from disk', async t => {
 test('requires all 26 DLLs listed by the Windows Codex 0.180.0 voice runtime', () => {
   const libraries = REQUIRED_FILES.filter(name => name.startsWith(voice + 'bin/') && name.endsWith('.dll'));
   assert.equal(new Set(libraries).size, 26);
+});
+
+test('checks the bundled rule set, shaders, notices and required JRE files before copying', async t => {
+  const rules = JSON.parse(await readFile(new URL('../math_research_public/rules.json', import.meta.url), 'utf8'));
+  const texts = new Set([...rules.common, ...Object.values(rules.steps).flat(), ...Object.values(rules.optional).flat(),
+    'rules.json', 'analysis/test_review_metrics.py', 'analysis/test_review_topics.py', 'templates/author-card.example.json']);
+  const names = [
+    ...[...texts].map(name => 'math_research_public/' + name),
+    ...['gui.vs', 'gui.fs', 'shader.vs', 'shader.fs'].map(name => 'resources/shaders/' + name),
+    'licenses/font/source-han-sans/url.txt', 'licenses/script/LWJGL3/url.txt',
+    'licenses/script/log4j/LICENSE', 'licenses/script/slf4j/LICENSE',
+    'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv',
+    'runtime/java/conf/security/java.security', 'runtime/java/lib/security/cacerts', 'runtime/java/lib/jvm.cfg',
+    'runtime/java/bin/awt.dll', 'runtime/java/bin/java.dll',
+    'runtime/java/legal/java.net.http/LICENSE', 'runtime/java/legal/jdk.httpserver/ASSEMBLY_EXCEPTION',
+    'runtime/java/legal/java.desktop/ADDITIONAL_LICENSE_INFO',
+  ];
+  // A missing file must fail in the manifest parser, even when no managed files are present on disk.
+  const { copy } = await fixture(t, []);
+  for (const missing of names) {
+    const manifest = files.filter(name => name !== missing).map(row).join('\n');
+    await assert.rejects(copy(manifest), { message: 'Missing required release file: ' + missing });
+  }
+});
+
+test('additional bundled Temurin modules also require the complete license set', async t => {
+  const { copy } = await fixture(t, []);
+  const module = 'runtime/java/legal/java.logging/';
+  const manifest = [...files, module + 'LICENSE', module + 'ASSEMBLY_EXCEPTION'].map(row).join('\n');
+  await assert.rejects(copy(manifest), { message: 'Missing required release file: ' + module + 'ADDITIONAL_LICENSE_INFO' });
+});
+
+test('an empty required notice cannot be approved by listing the matching SHA-256', async t => {
+  const { source, copy } = await fixture(t);
+  const notice = 'licenses/script/log4j/LICENSE';
+  await writeFile(join(source, notice), '');
+  const empty = createHash('sha256').digest('hex');
+  const manifest = files.map(name => name === notice ? empty + '  ' + name : row(name)).join('\n');
+  await assert.rejects(copy(manifest), { message: 'Empty required release file: ' + notice });
 });
 
 for (const missing of ['Laevateinn.cmd', 'README.txt', 'math_research_public/rules.json', ...journalRules,

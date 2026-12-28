@@ -20,12 +20,31 @@ const codexNotices = [
 // The pinned Windows archive ships its voice library notices and source information alongside the DLLs.
 const voiceRoot = `${codexRoot}/codex-resources/voice`;
 const voiceLicenses = ['LGPL-2.1.txt', 'libffi.txt', 'Opus.txt', 'PCRE2.md', 'proxy-libintl.txt', 'sljit.txt', 'zlib.txt'];
+// Match package.py's public allowlist independently of the supplied release and its own rules.json.
+const publicRules = [
+  'AGENTS.md', 'README.md', 'MEMORY.md', 'rules.json', 'papers/INDEX.md', 'templates/author-card.example.json',
+  'analysis/render_review_zh.py', 'analysis/review_topics.py', 'analysis/test_review_metrics.py',
+  'analysis/test_review_topics.py', 'docs/paper_lessons_learned/README.md', 'docs/paper_lessons_learned/paper_checklist.md',
+  ...[
+    'ITERATION_PROTOCOL.md', 'JOURNAL_POOL.md', 'LITERATURE_MONITORING.md', 'PALOMAR_RELEASE_GUIDE.md',
+    'REFERENCE_AUDIT.md', 'REFERENCE_AUDIT_PROMPT.md', 'REFERENCE_AUDIT_TEMPLATE.md', 'RESEARCH_REVIEW_V2.json',
+    'Research_Scouting_Index.md', 'Research_Storage.md', 'REVIEW_RUBRIC.md', 'TOPIC_REVIEW.md', 'TOPIC_SELECTION.md',
+    'ZENODO_RELEASE_GUIDE.md',
+  ].map(name => 'docs/research/' + name),
+];
+const minimumModules = ['java.base', 'java.desktop', 'java.management', 'java.net.http', 'jdk.httpserver', 'jdk.management'];
+const javaNotices = module => ['LICENSE', 'ASSEMBLY_EXCEPTION', 'ADDITIONAL_LICENSE_INFO']
+  .map(name => `runtime/java/legal/${module}/${name}`);
 export const REQUIRED_FILES = Object.freeze([
   ...top, 'app/launch.ps1', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
+  'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv',
   'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE',
+  'licenses/font/source-han-sans/url.txt', 'licenses/script/LWJGL3/url.txt',
+  'licenses/script/log4j/LICENSE', 'licenses/script/slf4j/LICENSE',
   'licenses/script/LWJGL3/LICENSE.md', 'licenses/script/JOML/LICENSE', 'licenses/script/JXINPUT/LICENSE',
-  'runtime/java/release', 'runtime/java/NOTICE', 'runtime/java/legal/java.base/LICENSE',
-  'runtime/java/legal/java.base/ADDITIONAL_LICENSE_INFO', 'runtime/java/legal/java.base/ASSEMBLY_EXCEPTION',
+  'runtime/java/release', 'runtime/java/NOTICE', ...minimumModules.flatMap(javaNotices),
+  'runtime/java/conf/security/java.security', 'runtime/java/lib/security/cacerts', 'runtime/java/lib/jvm.cfg',
+  'runtime/java/bin/awt.dll', 'runtime/java/bin/java.dll',
   ...codexNotices.map(name => `licenses/codex/${name}`),
   ...voiceLicenses.map(name => `${voiceRoot}/licenses/${name}`),
   `${voiceRoot}/NOTICE.md`, `${voiceRoot}/manifest.json`, `${voiceRoot}/runtime.json`,
@@ -38,8 +57,8 @@ export const REQUIRED_FILES = Object.freeze([
     'gstreamer-1.0-0.dll', 'gstrtp-1.0-0.dll', 'gstrtp.dll', 'gstrtpmanager.dll', 'gsttag-1.0-0.dll',
     'gstvideo-1.0-0.dll', 'intl-8.dll', 'libffi-8.dll', 'opus.dll', 'pcre2-8.dll', 'vcruntime140.dll', 'z.dll',
   ].map(name => `${voiceRoot}/bin/${name}`),
-  'math_research_public/rules.json', 'math_research_public/docs/research/JOURNAL_POOL.md',
-  'math_research_public/docs/research/TOPIC_SELECTION.md',
+  ...publicRules.map(name => 'math_research_public/' + name),
+  ...['gui.vs', 'gui.fs', 'shader.vs', 'shader.fs'].map(name => 'resources/shaders/' + name),
   'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',
   'resources/www/icon/icon.png', 'engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc',
   'runtime/java/bin/java.exe', 'runtime/java/bin/server/jvm.dll', 'runtime/java/lib/modules',
@@ -51,7 +70,7 @@ export const REQUIRED_FILES = Object.freeze([
 function parseInventory(text) {
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
-  const hashes = new Map(), seen = new Set();
+  const hashes = new Map(), seen = new Set(), required = new Set(REQUIRED_FILES);
   for (const [index, line] of lines.entries()) {
     const row = /^([a-f0-9]{64})  ([\w.+/-]+)$/.exec(line);
     assert.ok(row, 'Malformed SHA256SUMS line ' + (index + 1));
@@ -65,11 +84,22 @@ function parseInventory(text) {
     const key = name.toLowerCase();
     assert.ok(!seen.has(key), 'Duplicate Windows release path');
     seen.add(key);
+    if (name.startsWith('runtime/java/legal/')) {
+      for (const notice of javaNotices(parts[3])) required.add(notice);
+    }
     hashes.set(name, hash);
   }
-  for (const name of REQUIRED_FILES) assert.ok(hashes.has(name), 'Missing required release file: ' + name);
+  const empty = createHash('sha256').digest('hex');
+  for (const name of required) {
+    assert.ok(hashes.has(name), 'Missing required release file: ' + name);
+    assert.notEqual(hashes.get(name), empty, 'Empty required release file: ' + name);
+  }
   return hashes;
 }
+
+// Match the two embedded notice forms emitted by package.py's license_locations.
+const embeddedNotice = /^jar!\/(?:META-INF\/|license\/)?(?:[\w.+-]+-)?(?:licen[cs]e|notice|copying|copyright)(?:[._-][\w.-]+)?$/i;
+const embeddedLicense = /^jar!\/META-INF\/licenses\/[\w+-][\w.+-]*$/i;
 
 // A file and its checksum can both be missing. Cross-check the independent
 // dependency index before launching the JVM, without following paths from it.
@@ -84,6 +114,8 @@ export function checkDependencyInventory(index, inventory) {
     for (const location of fields[1].split(', ')) {
       if (location.startsWith('licenses/')) {
         assert.ok(inventory.has(location), 'Missing dependency notice or source: ' + location);
+      } else {
+        assert.ok(embeddedNotice.test(location) || embeddedLicense.test(location), 'Unexpected dependency notice');
       }
     }
   }
