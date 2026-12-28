@@ -9,7 +9,8 @@ import java.util.regex.Pattern;
 final class ProfileRecords {
     private static final Set<String> NAMES = Set.of("last-reading.tsv", "reading-bookmarks", "reading-archive",
             "send-accounts.json", "collection.txt", "chatgpt-registration.json", "renewal.bin", ".renewal.lock",
-            "draw-requests", "draw-stops", "revision-recovery", "proof-batches", "proof-scratch", "stage-history");
+            "draw-requests", "draw-stops", "revision-recovery", "proof-batches", "proof-scratch", "stage-history",
+            "manuscript-scratch");
     // RevisionRecovery v1 starts with RVC, a version byte and a 32-byte checksum. Look for
     // the title and the start of the body, or a long title prefix within the scanner's overlap.
     private static final String REVISION = "RVC\001";
@@ -50,12 +51,12 @@ final class ProfileRecords {
             + "\"sha256\"\\s{0,16}:\\s{0,16}\"[0-9a-f]{64}\"\\s{0,16},\\s{0,16}"
             + "\"prefix\"\\s{0,16}:\\s{0,16}\\[\\s{0,16}\\{\\s{0,16}"
             + "\"(?:target|statement|proof)\"\\s{0,16}:\\s{0,16}\""
-            // Private Lean drafts and coordinator history both carry a binding key and a content digest.
-            + "|(?:proof-scratch|stage-history)-v1\\t[0-9a-f]{64}\\t[0-9a-f]{64}\\r?\\n"
+            // Private drafts and coordinator history carry a binding key and a content digest.
+            + "|(?:proof-scratch|stage-history|manuscript-scratch)-v1\\t[0-9a-f]{64}\\t[0-9a-f]{64}\\r?\\n"
             // Git tree entries retain the original names even after a file disappears from the worktree.
             + "|(?:100644|100755|40000) (?i:send-accounts\\.json|last-reading\\.tsv|reading-bookmarks|reading-archive"
             + "|chatgpt-registration\\.json|renewal\\.bin|\\.renewal\\.lock|draw-requests|draw-stops)\\x00"
-            + "|40000 (?i:revision-recovery|proof-batches|proof-scratch|stage-history)\\x00");
+            + "|40000 (?i:revision-recovery|proof-batches|proof-scratch|stage-history|manuscript-scratch)\\x00");
 
     private ProfileRecords() { }
 

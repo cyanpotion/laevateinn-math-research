@@ -34,7 +34,8 @@ import static java.nio.file.StandardOpenOption.WRITE;
 public final class ProfileFiles {
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final Set<String> FORMALIZATION = Set.of(
-            "claims", "claim-findings", "claim-candidates", "proof-batches", "proof-scratch", "stage-history");
+            "claims", "claim-findings", "claim-candidates", "proof-batches", "proof-scratch", "stage-history",
+            "manuscript-scratch");
     private static final Pattern CATEGORY = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
     private static final Pattern ID = Pattern.compile("[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*");
     private static final Pattern DEVICE = Pattern.compile("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?");
@@ -136,7 +137,7 @@ public final class ProfileFiles {
         }
     }
 
-    /** Read a complete claim or proof record by its verified size. The caller validates its encoding and schema. */
+    /** Read a complete research record by its verified size. The caller validates its encoding and schema. */
     public static Optional<byte[]> readFormalization(Path profile, String category, String id) throws IOException {
         Path target = formalizationFile(profile, category, id);
         synchronized (guard(target)) {
@@ -144,7 +145,7 @@ public final class ProfileFiles {
         }
     }
 
-    /** Apply the same locked, atomic edit to a complete claim or proof record, without a profile byte quota. */
+    /** Apply the same locked, atomic edit to a complete research record, without a profile byte quota. */
     public static void updateFormalization(Path profile, String category, String id, Edit edit) throws IOException {
         updateFile(formalizationFile(profile, category, id), edit, true);
     }
