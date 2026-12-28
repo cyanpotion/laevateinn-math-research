@@ -25,6 +25,19 @@ public final class ArticleSource {
             \\pdfglyphtounicode{tfm:cmtt10/quoteright}{0027}
             \\emergencystretch=3em
             \\title{""";
+    private enum Layout {
+        LEGACY(LEGACY_START), WRAPPED(WRAPPED_START), NUMBERED(WRAPPED_START.replace("article v2", "article v3"));
+
+        final String prefix;
+
+        Layout(String prefix) { this.prefix = prefix; }
+
+        static Layout of(String source) {
+            for (var layout : values()) if (source.startsWith(layout.prefix)) return layout;
+            return null;
+        }
+    }
+
     private static final String BODY = """
             }
             \\author{}
@@ -35,6 +48,8 @@ public final class ArticleSource {
     private static final String END = "\n\\end{document}\n";
     private static final int MAX_SOURCE = 4 * 1024 * 1024;
     private static final String[] SECTIONS = {"", "\\section*{", "\\subsection*{", "\\subsubsection*{"};
+    private static final Pattern REFERENCES = Pattern.compile("(?i)# References\\h*+(?=\\n|$)");
+    private static final Pattern ENTRY = Pattern.compile("\\h*+\\[[1-9][0-9]{0,3}]\\h++\\S");
     private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}&&[^\\n\\r\\t]]");
     private static final Pattern WEB = Pattern.compile("(?i)https?://[a-z0-9](?:[a-z0-9._~:/?#@!&'()*+,;=%-]|\\\\[%&#_])*+");
     // Keep the command groups in a stable order for the authoring instructions.
@@ -86,10 +101,11 @@ public final class ArticleSource {
         return new LineError(line, reason);
     }
 
-    /** Both anonymous templates preserve exactly one source line per input line, including blank lines. */
+    /** All anonymous templates preserve exactly one source line per input line, including blank lines. */
     public static Optional<LineError> compilerError(String source, int texLine) {
-        String prefix = source.startsWith(WRAPPED_START) ? WRAPPED_START : LEGACY_START;
-        if (!source.startsWith(prefix)) return Optional.empty();
+        var layout = Layout.of(source);
+        if (layout == null) return Optional.empty();
+        String prefix = layout.prefix;
         int header = source.indexOf(BODY, prefix.length());
         int end = source.lastIndexOf(END);
         // Signed copies have a different header. Never guess a position in them or the encoded trailer.
@@ -127,29 +143,31 @@ public final class ArticleSource {
      * @throws IOException for unsafe, ambiguous or excessively large material
      */
     public static String write(String title, String body) throws IOException {
-        return write(title, body, false);
+        return write(title, body, Layout.NUMBERED);
     }
 
     /** Regenerate an archived template from the manuscript, accepting only an exact match. */
     public static String regenerate(String title, String body, String archived) throws IOException {
-        String source = write(title, body, archived != null && archived.startsWith(LEGACY_START));
-        if (!source.equals(archived)) throw new IOException("仅可编译本程序生成的独立英文稿，请核对排版版本和正文。");
+        var layout = archived == null ? null : Layout.of(archived);
+        String source = layout == null ? null : write(title, body, layout);
+        if (source == null || !source.equals(archived)) {
+            throw new IOException("仅可编译本程序生成的独立英文稿，请核对排版版本和正文。");
+        }
         return source;
     }
 
-    private static String write(String title, String body, boolean legacy) throws IOException {
+    private static String write(String title, String body, Layout layout) throws IOException {
         if (title == null || body == null || title.isBlank() || body.isBlank() || title.length() > 1024
                 || body.length() > 1_000_000 || title.contains("\n") || title.contains("\r")
                 || UNSAFE.matcher(title).find() || UNSAFE.matcher(body).find()) {
             throw new IOException("请提供单行标题和非空英文正文，移除不可见字符并检查稿件长度。");
         }
         var out = new StringBuilder(LEGACY_START);
-        render(out, title, false, false);
+        render(out, title, false, Layout.LEGACY);
         out.append(BODY);
-        // Preserve the exact v1 bytes and receipts for manuscripts unaffected by layout changes.
-        if (render(out, body.replace("\r\n", "\n").replace('\r', '\n'), true, !legacy)) {
-            out.replace(0, LEGACY_START.length(), WRAPPED_START);
-        }
+        // Use the oldest applicable layout so unaffected manuscripts retain their exact bytes and receipts.
+        Layout used = render(out, body.replace("\r\n", "\n").replace('\r', '\n'), true, layout);
+        out.replace(0, LEGACY_START.length(), used.prefix);
         out.append(END);
         String raw = Base64.getEncoder().encodeToString((title + "\n" + body).getBytes(UTF_8));
         for (int i = 0; i < raw.length(); i += 76) {
@@ -167,7 +185,7 @@ public final class ArticleSource {
      * @return the original title and body if a fresh encoding matches every character
      */
     public static Optional<Draft> read(String source) {
-        if (source.length() > MAX_SOURCE || !(source.startsWith(WRAPPED_START) || source.startsWith(LEGACY_START))) {
+        if (source.length() > MAX_SOURCE || Layout.of(source) == null) {
             return Optional.empty();
         }
         int end = source.lastIndexOf(END);
@@ -190,10 +208,14 @@ public final class ArticleSource {
         }
     }
 
-    private static boolean render(StringBuilder out, String text, boolean sections, boolean wrap) throws IOException {
+    private static Layout render(StringBuilder out, String text, boolean sections, Layout layout) throws IOException {
         boolean heading = false;
+        boolean wrap = layout != Layout.LEGACY;
         boolean wrapped = false;
+        boolean references = false, entry = false, separated = false;
         var web = WEB.matcher(text);
+        var bibliography = REFERENCES.matcher(text);
+        var numbered = ENTRY.matcher(text);
         for (int i = 0; i < text.length();) {
             if (out.length() > MAX_SOURCE) throw new IOException("排版后的源码过长。");
             char c = text.charAt(i);
@@ -202,6 +224,8 @@ public final class ArticleSource {
                         : text.startsWith("# ", i) ? 1 : 0;
                 if (level > 0) {
                     heading = true;
+                    references = layout == Layout.NUMBERED && bibliography.region(i, text.length()).lookingAt();
+                    entry = false;
                     out.append(SECTIONS[level]);
                     i += level + 1;
                     continue;
@@ -210,6 +234,15 @@ public final class ArticleSource {
             if (c == '\n' && heading) {
                 out.append('}');
                 heading = false;
+            }
+            if (c == '\n' && references) {
+                boolean next = numbered.region(i + 1, text.length()).lookingAt();
+                if (entry && next) {
+                    // Keep the next marker at column one for the bibliography scanner.
+                    out.append("\\par\\noindent");
+                    separated = true;
+                }
+                entry = next;
             }
             if (c == '\\' && i + 1 < text.length() && "%&$_#{}".indexOf(text.charAt(i + 1)) >= 0) {
                 out.append(c).append(text.charAt(i + 1));
@@ -253,7 +286,7 @@ public final class ArticleSource {
             i++;
         }
         if (heading) out.append('}');
-        return wrapped;
+        return separated ? Layout.NUMBERED : wrapped ? Layout.WRAPPED : Layout.LEGACY;
     }
 
     // OT1 typewriter has real ASCII tilde and underscore glyphs. Keep line breaks discretionary

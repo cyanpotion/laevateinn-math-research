@@ -65,6 +65,62 @@ final class ArticleLayoutTest {
         assertTrue(tex.contains("\\(" + grouped + "\\) and \\[" + display + "\\]"));
     }
 
+    @Test void numberedReferencesPreserveEditorLinesAndReplayArchivedLayouts() throws Exception {
+        for (String suffix : List.of("", " " + URL)) {
+            String body = "# References\r\n[1] First." + suffix + "\r\n[2] Second.";
+            String source = ArticleSource.write(TITLE, body);
+            assertTrue(source.startsWith("% Mathematical Days article v3\n"));
+            assertTrue(source.contains("\\par\\noindent\n[2] Second."));
+            assertEquals(body, ArticleSource.read(source).orElseThrow().body());
+            int line = source.lines().toList().indexOf("[2] Second.") + 1;
+            assertEquals(4, ArticleSource.compilerError(source, line).orElseThrow().editorLine());
+            assertTrue(TexPreflight.inspect(source).issues().isEmpty());
+
+            String spliced = source.replace("\\par\\noindent", "");
+            assertTrue(ArticleSource.read(spliced).isEmpty());
+            String previous = suffix.isEmpty()
+                    ? V1.substring(0, V1.indexOf("See ")) + spliced.substring(spliced.indexOf("\\section*"))
+                    : spliced.replace("article v3", "article v2");
+            assertEquals(body, ArticleSource.read(previous).orElseThrow().body());
+            assertEquals(previous, ArticleSource.regenerate(TITLE, body, previous));
+        }
+    }
+
+    @Test void ordinaryBreaksBlankLinesAndMathStayOutsideTheReferenceLayout() throws Exception {
+        String body = """
+                [1] A line in the introduction
+                [2] and its continuation.
+                # References
+                [1] Already separate.
+
+                [2] Another entry.
+                $$
+                [1] x
+                [2] y
+                $$
+                # Appendix
+                [1] A
+                [2] B
+                """;
+        String source = ArticleSource.write(TITLE, body);
+        assertTrue(source.startsWith("% Mathematical Days article v1\n"));
+        assertFalse(source.contains("\\par"));
+        assertThrows(IOException.class, () -> ArticleSource.write(TITLE, "[1] A\\par\\noindent\n[2] B"));
+    }
+
+    @Test void adjacentBibliographyEntriesStartOnSeparateLinesInThePdf() throws Exception {
+        assumeTrue(TexCompiler.available(), "Local pdfLaTeX required");
+        String first = "[1] A. Smith. Book. https://example.org/a";
+        String second = "[2] B. Jones. Article. https://example.org/b";
+        String body = "See [1][2].\n# References\n" + first + "\n" + second;
+        String source = ArticleSource.write(TITLE, body);
+        try (var document = Loader.loadPDF(TexCompiler.compile(TITLE, body, source).pdf())) {
+            var rows = new PDFTextStripper().getText(document).lines().toList();
+            assertTrue(rows.contains("See [1][2]."));
+            assertEquals(List.of(first, second), rows.stream().filter(row -> row.startsWith("[")).toList());
+        }
+    }
+
     @Test void tuplesAndCopyableUrlsStayInsideTheTextColumn() throws Exception {
         assumeTrue(TexCompiler.available(), "Local pdfLaTeX required");
         String path = "https://www.example.org/~reader/group/subgroup/something-very-long-reference.pdf";
