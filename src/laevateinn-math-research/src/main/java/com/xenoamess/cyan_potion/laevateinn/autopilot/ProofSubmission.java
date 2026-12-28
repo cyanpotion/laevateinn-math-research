@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.formalization.DeclarationNames;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 
 import java.io.IOException;
@@ -16,7 +17,6 @@ final class ProofSubmission {
     private static final String SOURCE = "源码模式下 data 仅含 claims 数组。两份 Lean 文件写入本轮工作区，"
             + "不要在 data 中提交文件、路径、declarations 或 proofBatch。";
     private static final Pattern FIELD = Pattern.compile("[｜\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
-    private static final Pattern TARGET = Pattern.compile("[A-Za-z_][A-Za-z0-9_']*(?:\\.[A-Za-z_][A-Za-z0-9_']*)*");
 
     static final String PREMISE_LIST = "的 premises 用「；」分隔后有空项或重复项。请删去多余的分号或重复的前提，无前提写「无」。";
 
@@ -75,8 +75,8 @@ final class ProofSubmission {
         if (!singleLine(item.get("statement").textValue()))
             throw new IOException(at + "的 statement 须为非空单行原文字符串，不含控制符或「｜」。");
         String target = item.get("target").textValue();
-        if (target == null || target.length() > 240 || (target.isEmpty() ? full : !TARGET.matcher(target).matches()))
-            throw new IOException(at + "的 target 须为普通英文 Lean 声明名字符串，最长 240 字，可用点分段。"
+        if (target == null || (target.isEmpty() ? full : !DeclarationNames.source(target)))
+            throw new IOException(at + "的 target 须为普通英文 Lean 声明名字符串，可用点分段。"
                     + (full ? "" : "核定后的复查若未知名称可填空字符串。"));
         if (!target.isEmpty() && !targets.add(target))
             throw new IOException(at + "的 target 与前项重复。每个断言须有独立的声明名。");

@@ -55,13 +55,16 @@ class WindowsVerificationProcessTest {
             assertThrows(IOException.class, () -> verification(parent, bad, false));
         }
         for (String name : List.of("", "--stdin", "@args", "Foo\nBar", "A|B", "A B", "A.B&del", "X/Y",
-                "A.B\\file", "A..B", "A.", ".B", "A\"B", "A\0", "A".repeat(241))) {
+                "A.B\\file", "A..B", "A.", ".B", "A\"B", "A\0", "A.".repeat(12_000) + ".bad")) {
             var argv = List.of("leanexport.exe", "Challenge", "--", name);
             assertThrows(IOException.class, () -> verification(parent, argv, true));
         }
     }
 
     @Test void onlyWindowsCommandSizeLimitsTheSymbolCount() throws IOException {
+        var symbol = "A".repeat(241);
+        assertEquals("Solution -- " + symbol, verification(parent,
+                List.of("leanexport.exe", "Solution", "--", symbol), true).arguments());
         var argv = new ArrayList<>(List.of("leanexport.exe", "Solution", "--", "Nat.add"));
         var command = verification(parent, argv, true);
         assertEquals("Solution -- Nat.add", command.arguments());
@@ -72,7 +75,8 @@ class WindowsVerificationProcessTest {
         var full = verification(parent, argv, true);
         assertEquals(32767, full.executable().toString().length() + 4 + full.arguments().length());
         argv.set(5, "XX");
-        assertThrows(IOException.class, () -> verification(parent, argv, true));
+        var tooLong = assertThrows(IOException.class, () -> verification(parent, argv, true));
+        assertTrue(tooLong.getMessage().contains("符号文件"));
     }
 
     @Test void strictExportRetainsWhitespaceSplitUtf8AndRejectsInvalidOrExcessBytes() throws IOException {

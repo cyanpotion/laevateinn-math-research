@@ -68,7 +68,7 @@ final class ClaimDeskFindings {
         for (Finding item : rows) {
             if (item.line < 1 || item.line > lines || item.statement == null || item.statement.isBlank()
                     || CONTROL.matcher(item.statement).find()
-                    || item.target == null || item.target.length() > 240 || CONTROL.matcher(item.target).find()) {
+                    || item.target == null || CONTROL.matcher(item.target).find()) {
                 throw new IOException("请检查补核结论的行号、原文和声明名。");
             }
         }

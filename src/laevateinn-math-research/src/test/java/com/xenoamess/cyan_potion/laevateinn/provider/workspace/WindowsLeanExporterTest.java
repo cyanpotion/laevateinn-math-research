@@ -43,6 +43,15 @@ class WindowsLeanExporterTest {
         assertNotEquals(encoded[0], copy[0]);
     }
 
+    @Test void fileExportSupportsAnIndividualSymbolLongerThanTheEntireWindowsCommandLine() throws Exception {
+        String name = "Long.".repeat(20_000) + "last";
+        byte[] encoded = symbols(List.of("a".repeat(241), name));
+        assertArrayEquals(encoded, files("Solution", encoded).get("Symbols.txt"));
+        assertThrows(IOException.class, () -> verification(root, List.of("leanexport.exe", "Solution", "--", name), true));
+        assertDoesNotThrow(() -> verification(root, command("Solution"), true));
+        assertThrows(IOException.class, () -> symbols(List.of(name + "..bad")));
+    }
+
     @Test void rejectsMalformedSymbolFilesAndAlternateScripts() throws Exception {
         for (String text : List.of("", "Name", "\n", "A\r\n", "A\nA\n", "A\n\n", "x.y\nZ..\n",
                 "--run\n", "A\n#eval x\n", "A\nx y\n", "@file\n", "X\0Y\n", "A\nB\n..\n")) {

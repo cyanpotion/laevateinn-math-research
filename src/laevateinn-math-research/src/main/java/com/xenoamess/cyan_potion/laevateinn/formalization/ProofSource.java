@@ -38,11 +38,9 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
             "theorem_names", "definition_names", "permitted_axioms");
     private static final Set<String> MANIFEST_KEYS = Set.of("version", "schemaVersion", "packages", "packagesDir", "name",
             "lakeDir", "fixedToolchain");
-    private static final Pattern TARGET = Pattern.compile("[a-zA-Z_][a-zA-Z_0-9']*(?:\\.[a-zA-Z_][a-zA-Z_0-9']*)*");
     private static final Pattern LINE = Pattern.compile("([^\\r\\n]*+)(?:\\r\\n?|\\n|\\z)");
     private static final Set<String> PREAMBLE = Set.of("module", "import Init", "import Std", "public section",
             "public import Init", "public import Std");
-    private static final int MAX_TARGET = 240;
     private static final String THEOREM = "theorem ";
     // Permit @name for explicit arguments. Check only its first character so the full name
     // still passes through the forbidden-word scan, including @sorryAx and qualified names.
@@ -75,7 +73,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
         Map<String, Claim> claims = new HashMap<>();
         Map<String, String> statements = new HashMap<>();
         for (var claim : inventory.claims()) {
-            require(claim.target().length() <= MAX_TARGET && TARGET.matcher(claim.target()).matches(), UNSUPPORTED);
+            require(DeclarationNames.source(claim.target()), UNSUPPORTED);
             require(claims.putIfAbsent(claim.id(), claim) == null
                     && statements.putIfAbsent(claim.target(), claim.statementSha256()) == null, MISMATCH);
         }
@@ -226,9 +224,8 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
 
     private static void addHeader(Map<String, String> result, String header) throws IOException {
         require(header.length() > THEOREM.length(), MISMATCH);
-        int limit = THEOREM.length() + MAX_TARGET;
-        var name = TARGET.matcher(header).region(THEOREM.length(), Math.min(limit + 1, header.length()));
-        require(name.lookingAt() && name.end() <= limit && name.end() < header.length()
+        var name = DeclarationNames.SOURCE.matcher(header).region(THEOREM.length(), header.length());
+        require(name.lookingAt() && name.end() < header.length()
                 && " :({[\r\n".indexOf(header.charAt(name.end())) >= 0
                 && header.indexOf(':', name.end()) >= 0 && !header.endsWith(":")
                 && !COMMAND.matcher(header.substring(THEOREM.length())).find()

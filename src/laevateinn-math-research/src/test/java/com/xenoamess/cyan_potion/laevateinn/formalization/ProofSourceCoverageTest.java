@@ -201,11 +201,22 @@ class ProofSourceCoverageTest {
         for (String bad : List.of("", "-- only comments\n", WRAPPED + " := by", WRAPPED + " := by trivial",
                 "theorem Trial.first\n  : := by sorry", "theorem Trial.first\n  unfinished := by sorry",
                 "theorem Trial.last\n  axiom Extra : False\n  : True := by sorry", "import Other\n" + FIRST + " := by sorry",
-                "theorem Trial..last : True := by sorry", "theorem " + "x".repeat(241) + " : True := by sorry",
+                "theorem Trial..last : True := by sorry", "theorem " + "x.".repeat(20_000) + ".bad : True := by sorry",
                 FIRST + " := by sorry\n" + FIRST + " := by sorry")) {
             assertThrows(IOException.class, () -> LocalProofVerifier.challengeHeaders(bad.getBytes(UTF_8)));
         }
         assertThrows(IOException.class, () -> LocalProofVerifier.challengeHeaders(new byte[]{(byte) 0xff}));
+    }
+
+    @Test void unboundedHeadersRetainTheSourceGrammarAndFullDigest() throws Exception {
+        assertFalse(DeclarationNames.source(null));
+        assertFalse(DeclarationNames.source(""));
+        assertTrue(DeclarationNames.source("namespace"));
+        for (String target : List.of("x".repeat(241), "_Name'.".repeat(20_000) + "_tail'")) {
+            String header = "theorem " + target + " : True";
+            var parsed = LocalProofVerifier.challengeHeaders((header + " := by sorry").getBytes(UTF_8));
+            assertEquals(Map.of(target, sha256(header.getBytes(UTF_8))), parsed);
+        }
     }
 
     @Test void fullModulesAreNotLimitedToLegacyByteOrLineCounts() throws Exception {

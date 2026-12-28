@@ -152,9 +152,17 @@ class ProofDraftTest {
             assertThrows(IOException.class, () -> ProofDraft.assemble(expected, JSON.createArrayNode().add(invalid)));
         }
         for (String invalid : List.of("", ".", "A.", "A..B", "A.B\n", "../Example", "_root_.A", "a'unsafe",
-                "A.sorry", "B.axiom", "import", "Lean.foo", "IO.println", "x".repeat(241))) {
+                "A.sorry", "B.axiom", "import", "Lean.foo", "IO.println", "X.".repeat(20_000) + "sorryAx")) {
             assertThrows(IOException.class, () -> ProofDraft.assemble(List.of(invalid),
                     JSON.createArrayNode().add(row(invalid, STATEMENT, "rfl"))));
+        }
+    }
+
+    @Test void preservesLongTargetsExactly() throws IOException {
+        for (String target : List.of("x".repeat(241), "Long.".repeat(20_000) + "last")) {
+            var draft = ProofDraft.assemble(List.of(target),
+                    JSON.createArrayNode().add(row(target, STATEMENT, "rfl")));
+            assertEquals(target, draft.declarations().getFirst().target());
         }
     }
 

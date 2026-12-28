@@ -49,6 +49,8 @@ class WindowsLargeComparisonTest {
 
     @Test void exportsAndChecksTheLastOfTwentyThousandAndOneTargets(@TempDir Path temp) throws Exception {
         var targets = new ArrayList<>(IntStream.rangeClosed(1, 20_001).mapToObj(i -> "Test.t" + i).toList());
+        targets.set(0, "X".repeat(241));
+        targets.set(1, "Test." + "long".repeat(8192)); // A single target already exceeds the Windows command line.
         var symbols = new ArrayList<>(WindowsLakeComparator.PRIMITIVES);
         symbols.addAll(targets);
         symbols.addAll(AXIOMS);

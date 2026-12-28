@@ -125,7 +125,11 @@ class NativeProofInputsTest {
     }
 
     @Test void largeInventoryBindsEveryDeclarationAndTheLastAuditCommand() throws IOException {
-        var names = IntStream.rangeClosed(1, 20_001).mapToObj(n -> "Example.generated" + n).toList();
+        var names = IntStream.rangeClosed(1, 20_001).mapToObj(n -> switch (n) {
+            case 1 -> "X".repeat(241);
+            case 2 -> "Long.".repeat(20_000) + "last";
+            default -> "Example.generated" + n;
+        }).toList();
         String statement = "(n : Nat) : n = n";
         var rows = JSON.createArrayNode();
         for (String name : names) rows.addObject().put("target", name).put("statement", statement).put("proof", "rfl");

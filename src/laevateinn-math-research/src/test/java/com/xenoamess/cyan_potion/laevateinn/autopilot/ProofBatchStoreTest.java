@@ -125,7 +125,7 @@ class ProofBatchStoreTest {
             assertNotEquals(snapshot.key(), changed.key());
             assertTrue(changed.prefix().isEmpty());
         }
-        for (String invalid : List.of("", "not a name", "bad..name", "A".repeat(241), SECOND.target())) {
+        for (String invalid : List.of("", "not a name", "bad..name", "A".repeat(241) + "..bad", SECOND.target())) {
             var bad = new Row("C1", List.of(1), "Claim", "none", "Proof", invalid);
             assertThrows(IOException.class, () -> load(c, RULES, List.of(bad, SECOND, LAST)));
         }

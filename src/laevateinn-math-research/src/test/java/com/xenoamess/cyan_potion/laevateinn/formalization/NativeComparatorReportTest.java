@@ -87,6 +87,17 @@ class NativeComparatorReportTest {
         verify(JSON.writeValueAsBytes(root), targets, Set.of());
     }
 
+    @Test void longTargetsInTheReportMustStillBeExactAndWellFormed() throws Exception {
+        String deep = "_A'.".repeat(20_000);
+        for (String name : List.of("x".repeat(241), deep + "tail")) {
+            byte[] report = MATCH.replace("trial", name).getBytes(UTF_8);
+            assertFalse(verify(report, List.of(name), AXIOMS));
+            assertThrows(IOException.class, () -> verify(report, List.of(name + "x"), AXIOMS));
+        }
+        String bad = deep + ".bad";
+        assertThrows(IOException.class, () -> verify(MATCH.replace("trial", bad).getBytes(UTF_8), List.of(bad), AXIOMS));
+    }
+
     @Test void returnsTheReportedSandboxStateOnlyForAnExplicitBoolean() throws Exception {
         for (var root : List.of(match(), nestedMatch())) {
             for (boolean sandboxed : List.of(false, true)) {

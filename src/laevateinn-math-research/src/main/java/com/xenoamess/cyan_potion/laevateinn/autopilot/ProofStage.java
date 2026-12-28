@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.formalization.DeclarationNames;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
@@ -711,7 +712,7 @@ public final class ProofStage implements Stage {
         STATEMENT("的原句 statement 须为非空单行文本，不含控制符或「｜」。",
                 "的原句 statement 须为非空单行文本，最多 4096 字，不含控制符或「｜」。"),
         MISMATCH("的原句 statement 与指定正文行不符。请逐字摘录，保留空格和标点，不带行号。"),
-        TARGET("的目标 target 须为合法的 Lean 声明名，最多 240 字。"),
+        TARGET("的目标 target 须为合法的 Lean 声明名。", "的目标 target 须为合法的 Lean 声明名，最多 240 字。"),
         DUPLICATE("的目标 target 与前项重复。请逐项核对 Lean 声明名。"),
         DETAILS("缺少证明所需的 target、premises 或 evidenceLine。请补齐全部清单字段和对应的 declarations。"),
         PREMISES("的前提 premises 须为非空单行文本，不含首尾空白、控制符或「｜」。无前提写「无」。",
@@ -753,8 +754,7 @@ public final class ProofStage implements Stage {
                     || INVALID_FIELD.matcher(statement).find()) return Problem.STATEMENT.reject(index);
             if (!lines.get(n - 1).contains(statement)) return Problem.MISMATCH.reject(index);
             String target = item.get("target").textValue();
-            if (target == null || target.length() > 240
-                    || !target.isEmpty() && !target.matches("[A-Za-z_][A-Za-z0-9_']*(?:\\.[A-Za-z_][A-Za-z0-9_']*)*"))
+            if (target == null || !target.isEmpty() && !DeclarationNames.source(target))
                 return Problem.TARGET.reject(index);
             if (!target.isEmpty() && !targets.add(target)) return Problem.DUPLICATE.reject(index);
             String premises = "";

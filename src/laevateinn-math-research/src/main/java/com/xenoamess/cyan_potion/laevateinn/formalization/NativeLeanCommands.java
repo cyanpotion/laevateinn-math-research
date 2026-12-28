@@ -10,20 +10,12 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.require;
 
 /** Fixed native commands for regenerated, restricted declarations and two freshly compiled exports. */
 final class NativeLeanCommands {
     private static final String INVALID = "请核对原生工具链根目录、定理目标和允许的公理。";
-    private static final Pattern SEGMENT = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
-    // Match the declaration grammar enforced by NativeProofInputs through ProofDraft.
-    private static final Set<String> RESERVED = Set.of("axiom", "sorry", "admit", "sorryAx", "native_decide",
-            "run_tac", "run_cmd", "elab", "macro", "syntax", "unsafe", "implemented_by", "initialize",
-            "builtin_initialize", "set_option", "def", "example", "import", "partial", "theorem", "lemma",
-            "attribute", "opaque", "instance", "structure", "inductive", "by", "where", "do", "let",
-            "module", "namespace", "section", "open", "end", "private", "public", "extern", "IO", "Lean", "System");
 
     // Keep the required kernel primitives and their order aligned with tools/probe_native_lean.py.
     private static final List<String> PRIMITIVES = List.of("Nat.add", "Nat.sub", "Nat.mul", "Nat.pow",
@@ -117,10 +109,7 @@ final class NativeLeanCommands {
         var seen = new HashSet<String>();
         var symbols = new ArrayList<>(PRIMITIVES);
         for (String target : targets) {
-            require(target != null && target.length() <= 240 && !reservedTarget(target) && seen.add(target), INVALID);
-            for (String part : target.split("\\.", -1)) {
-                require(SEGMENT.matcher(part).matches() && !RESERVED.contains(part), INVALID);
-            }
+            require(DeclarationNames.draft(target) && !reservedTarget(target) && seen.add(target), INVALID);
             symbols.add(target);
         }
         for (String axiom : axioms) require(axiom != null && Formalization.AXIOMS.contains(axiom), INVALID);

@@ -13,14 +13,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Checks a native Lake comparison of two fixed exports. The caller binds both inputs to their builds. */
 final class NativeComparatorReport {
-    private static final Pattern TARGET = Pattern.compile("[a-zA-Z_][a-zA-Z_0-9']*(?:\\.[a-zA-Z_][a-zA-Z_0-9']*)*");
     private static final String INVALID = "原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。";
 
     private NativeComparatorReport() {}
@@ -103,7 +101,7 @@ final class NativeComparatorReport {
         require(targets != null && !targets.isEmpty() && axioms != null);
         var seen = new HashSet<String>();
         for (String target : targets) {
-            require(target != null && target.length() <= 240 && TARGET.matcher(target).matches() && seen.add(target));
+            require(DeclarationNames.source(target) && seen.add(target));
         }
         JsonNode actual;
         try {

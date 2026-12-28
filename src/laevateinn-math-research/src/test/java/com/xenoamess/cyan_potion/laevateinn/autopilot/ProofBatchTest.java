@@ -113,9 +113,22 @@ final class ProofBatchTest {
         assertThrows(IOException.class, () -> ProofBatch.append(TARGETS, rows(), rows().addNull()));
     }
 
+    @Test void longNamesSurviveSubmissionAndReferencesWithoutRenaming() throws IOException {
+        String name = "Example." + "item".repeat(200);
+        var data = JsonNodeFactory.instance.objectNode();
+        data.putArray("claims").addObject().put("target", name).put("line", 1).put("statement", "Claim");
+        ProofSubmission.validate(data, false);
+        var claims = ProofBatch.draftRows(List.of(claim(name)));
+        assertEquals(name, claims.getFirst().target());
+        assertEquals("exact " + name + " n", resolve("exact #1 n", claims, 1));
+        assertEquals(rows(name), ProofBatch.append(List.of(name), rows(), rows(name)));
+        ((ObjectNode) data.at("/claims/0")).put("target", "Example.".repeat(10_000) + "bad..target");
+        assertThrows(IOException.class, () -> ProofSubmission.validate(data, false));
+    }
+
     @Test void checksEvenUnsubmittedTargetsAgainstTheDraftRules() {
         for (String invalid : Arrays.asList(null, "", A, "Example..third", "Example.sorry", "Nat.add",
-                "Classical.choice", "x".repeat(241))) {
+                "Classical.choice", "x".repeat(241) + ".")) {
             var inventory = Arrays.asList(A, B, invalid);
             assertThrows(IOException.class, () -> ProofBatch.append(inventory, rows(), rows(A)));
         }

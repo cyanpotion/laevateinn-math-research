@@ -86,7 +86,7 @@ final class NativeLeanCommandsTest {
     @Test void noProjectPathFlagOrRepeatedDeclarationCanEnterAnArgument() {
         for (String invalid : List.of("", ".", "A..B", "A.", ".B", "A B", "A\tB", "A\nB", "A--B",
                 "a/b", "..\\PRIVATE", "E:\\PRIVATE", "--", "--config=PRIVATE", "@PRIVATE", "A'B", "1a",
-                "Nat.add", "Quot.sound", "sorryAx", "PRIVATE.IO.run", "by", "a".repeat(241), "Trees.case_2")) {
+                "Nat.add", "Quot.sound", "sorryAx", "PRIVATE.IO.run", "by", "A.".repeat(20_000) + ".bad", "Trees.case_2")) {
             var problem = assertThrows(IOException.class, () -> plan(home, List.of("Trees.case_2", invalid), AXIOMS));
             assertFalse(problem.getMessage().contains("PRIVATE"));
         }
@@ -108,6 +108,9 @@ final class NativeLeanCommandsTest {
     }
 
     @Test void theCommandBudgetIncludesAllNamesAndSeparatorsWithoutDroppingAnyTargets() throws IOException {
+        String deep = "Long.".repeat(20_000) + "last";
+        assertTrue(NativeLeanCommands.symbols(List.of("a".repeat(241), deep), AXIOMS).contains(deep));
+        assertFalse(NativeLeanCommands.isolatedPlan(List.of(deep), AXIOMS).get(5).argv().contains(deep));
         var compact = IntStream.range(0, 1000).mapToObj(i -> "Result" + i).toList();
         var commands = plan(home, compact, AXIOMS);
         assertTrue(commands.get(5).argv().containsAll(compact));

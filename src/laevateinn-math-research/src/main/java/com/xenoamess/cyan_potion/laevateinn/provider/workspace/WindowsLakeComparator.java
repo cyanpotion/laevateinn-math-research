@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.formalization.DeclarationNames;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -15,7 +16,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -25,7 +25,6 @@ public final class WindowsLakeComparator {
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
-    private static final Pattern NAME = Pattern.compile("[a-zA-Z_][a-zA-Z_0-9']*(?:\\.[a-zA-Z_][a-zA-Z_0-9']*)*");
     private static final List<String> AXIOMS = List.of("propext", "Quot.sound", "Classical.choice");
     static final List<String> PRIMITIVES = List.of("Nat.add", "Nat.sub", "Nat.mul", "Nat.pow",
             "Nat.gcd", "Nat.div", "Nat.mod", "Nat.beq", "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor",
@@ -85,7 +84,7 @@ public final class WindowsLakeComparator {
         for (String axiom : allowed) require(axiom != null && AXIOMS.contains(axiom));
         var seen = new HashSet<String>();
         for (String target : targets) {
-            require(target != null && target.length() <= 240 && NAME.matcher(target).matches()
+            require(DeclarationNames.source(target)
                     && !PRIMITIVES.contains(target) && !AXIOMS.contains(target) && seen.add(target));
         }
         String names = String.join(" ", targets);

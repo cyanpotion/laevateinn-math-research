@@ -1,19 +1,19 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.xenoamess.cyan_potion.laevateinn.formalization.DeclarationNames;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Fixed 4.37.1 exporter. Only the symbol file grows with the inventory, never the process command line. */
 public final class WindowsLeanExporter {
     private static final String INVALID = "无法核实原生导出的模块名或符号表。";
-    private static final Pattern NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*");
 
     // This minimal toolchain has Init but no Lean.olean. The declarations below bind the same
     // 4.37.1 native functions used by src/LeanExport.lean. Match the default Import and empty
@@ -64,7 +64,7 @@ public final class WindowsLeanExporter {
         var text = new StringBuilder();
         var seen = new HashSet<String>();
         for (var name : symbols) {
-            if (name == null || name.length() > 240 || !NAME.matcher(name).matches() || !seen.add(name))
+            if (!DeclarationNames.symbol(name) || !seen.add(name))
                 throw new IOException(INVALID);
             text.append(name).append('\n');
         }

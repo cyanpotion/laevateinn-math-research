@@ -75,10 +75,13 @@ final class NativeProofReplay {
         var before = NativeToolEvidence.capture(root);
         tools = before.digests();
         var names = inventory.claims().stream().map(Formalization.Claim::target).toList();
-        boolean isolated = inputs == null || WINDOWS && names.stream().mapToLong(n -> n.length() + 3L).sum() + 1024
-                + root.toString().length() >= 32767;
-        if (isolated) require(lock.equals("leanprover/lean4:v4.37.1"),
-                "当前 Windows 隔离核验需要所选工具链为 Lean 4.37.1。");
+        // Reserve room for the executable, fixed symbols and quoting before expanding any target names.
+        boolean useNameFile = inputs != null && WINDOWS && names.stream().mapToLong(n -> n.length() + 3L).sum()
+                + 1024 + root.toString().length() >= 32767;
+        boolean isolated = inputs == null || useNameFile;
+        if (isolated) require(lock.equals("leanprover/lean4:v4.37.1"), useNameFile
+                ? "Windows 导出命令接近或超过长度上限。请缩短工具链目录或声明名，或使用锁定 Lean 4.37.1 的版本通过符号文件导出。"
+                : "当前 Windows 隔离核验需要所选工具链为 Lean 4.37.1。");
         var plan = isolated ? NativeLeanCommands.isolatedPlan(names, Formalization.AXIOMS)
                 : NativeLeanCommands.plan(root, inputs.targets(), inputs.axioms());
         var attempt = isolated ? new WindowsProofReplay(root, commands).run(source, names, plan)

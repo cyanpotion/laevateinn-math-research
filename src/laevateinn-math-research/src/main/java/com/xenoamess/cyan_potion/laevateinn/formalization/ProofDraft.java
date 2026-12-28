@@ -137,12 +137,6 @@ public final class ProofDraft {
             {"version":"1.2.0","name":"LocalReplay","lakeDir":".lake","packagesDir":".lake/packages","packages":[],"fixedToolchain":false}
             """;
     private static final Pattern SPACES = Pattern.compile(" +");
-    private static final Pattern SEGMENT = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
-    private static final Set<String> RESERVED = Set.of("axiom", "sorry", "admit", "sorryAx", "native_decide",
-            "run_tac", "run_cmd", "elab", "macro", "syntax", "unsafe", "implemented_by", "initialize",
-            "builtin_initialize", "set_option", "def", "example", "import", "partial", "theorem", "lemma",
-            "attribute", "opaque", "instance", "structure", "inductive", "by", "where", "do", "let",
-            "module", "namespace", "section", "open", "end", "private", "public", "extern", "IO", "Lean", "System");
     private static final Pattern LOCAL = Pattern.compile("(?:[a-z]|h[a-z]{1,2})[0-9]{0,2}");
     private static final Pattern INDUCTION = Pattern.compile("induction (" + LOCAL + ")(?: generalizing (" + LOCAL + "))? with");
     private static final Pattern SUCCESSOR = Pattern.compile("\\| succ (" + LOCAL + ") (ih[0-9]{0,2}) =>");
@@ -278,12 +272,9 @@ public final class ProofDraft {
         require(expectedTargets != null && !expectedTargets.isEmpty(), "请提供本版完整的声明清单。");
         var positions = new HashMap<String, Integer>();
         for (String target : expectedTargets) {
-            require(target != null && target.length() <= 240
-                    && positions.putIfAbsent(target, positions.size()) == null, "候选目标过长、缺失或重复。");
+            require(target != null && positions.putIfAbsent(target, positions.size()) == null, "候选目标缺失或重复。");
             require(!NativeLeanCommands.reservedTarget(target), "候选目标与 Lean 内核原语或公理同名，请更换声明名。");
-            for (String part : target.split("\\.", -1)) {
-                require(SEGMENT.matcher(part).matches() && !RESERVED.contains(part), "请使用普通英文声明名，避开关键字。");
-            }
+            require(DeclarationNames.draft(target), "请使用普通英文声明名，避开关键字。");
         }
         return Collections.unmodifiableMap(positions);
     }

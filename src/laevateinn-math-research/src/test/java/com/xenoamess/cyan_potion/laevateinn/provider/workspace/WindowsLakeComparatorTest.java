@@ -45,9 +45,16 @@ class WindowsLakeComparatorTest {
                 + hash, targets, Set.copyOf(AXIOMS));
     }
 
+    @Test void preservesLongDeclarationNamesInFull() throws Exception {
+        var targets = List.of("T".repeat(241), "_A'.".repeat(20_000) + "last");
+        var files = WindowsLakeComparator.files(config(targets, AXIOMS));
+        String theorems = new String(files.get("Theorems.txt"), UTF_8);
+        assertEquals(String.join(" ", targets), theorems.substring(theorems.indexOf('\n') + 1));
+    }
+
     @Test void rejectsUntrustedConfigurationAndDuplicateTargets() throws Exception {
         for (var targets : List.of(List.<String>of(), List.of("x", "x"), List.of("a\nb"),
-                List.of("abc..def"), List.of("Quot.sound"), List.of("Nat.add"), List.of("X".repeat(241)))) {
+                List.of("abc..def"), List.of("Quot.sound"), List.of("Nat.add"), List.of("X.".repeat(20_000) + ".bad"))) {
             assertThrows(IOException.class, () -> WindowsLakeComparator.files(config(targets, AXIOMS)));
         }
         for (var axioms : List.of(List.of("sorryAx"), List.of("propext", "propext"))) {

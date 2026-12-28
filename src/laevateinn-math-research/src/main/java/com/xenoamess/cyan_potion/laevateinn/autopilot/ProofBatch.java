@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk.Row;
+import com.xenoamess.cyan_potion.laevateinn.formalization.DeclarationNames;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 
 import java.io.IOException;
@@ -15,14 +16,13 @@ import java.util.regex.Pattern;
 final class ProofBatch {
     private ProofBatch() {}
 
-    private static final Pattern SUGGESTION = Pattern.compile("[A-Za-z_][A-Za-z0-9_']*(?:\\.[A-Za-z_][A-Za-z0-9_']*)*");
 
     // Only model-suggested, unsigned names may be replaced. Never rewrite submitted Lean code.
     static List<Row> draftRows(List<Row> original) throws IOException {
         var names = new HashSet<String>();
         for (var row : original) {
             String name = row.target();
-            if (name == null || name.length() > 240 || !names.add(name) || !SUGGESTION.matcher(name).matches())
+            if (!DeclarationNames.source(name) || !names.add(name))
                 throw new IOException("建议声明名缺失、重复或格式有误。");
         }
         var result = new ArrayList<Row>(original.size());
@@ -60,7 +60,7 @@ final class ProofBatch {
             if (index >= position || index >= rows.size()) throw new IOException();
             String name = rows.get((int) index).target();
             if (name.indexOf('.') <= 0 || !Character.isUpperCase(name.charAt(0))) throw new IOException();
-            // A short #1 can expand to a 240-character name many times within one batch.
+            // A short #1 can expand to a long name many times within one batch.
             if (matcher.start() - start > remaining - result.length() - name.length()) throw new TooLarge();
             result.append(proof, start, matcher.start()).append(name);
             start = matcher.end();

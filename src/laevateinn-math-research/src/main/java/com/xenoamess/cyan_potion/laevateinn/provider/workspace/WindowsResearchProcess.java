@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.xenoamess.cyan_potion.laevateinn.formalization.DeclarationNames;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
@@ -23,7 +24,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Pattern;
 
 import static java.lang.foreign.MemorySegment.NULL;
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -37,7 +37,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class WindowsResearchProcess implements AutoCloseable {
     private static final String ERROR = "无法建立或安全回收 Windows 研究隔离环境。";
     private static final int MAX_EXPORT = 128 * 1024 * 1024;
-    private static final Pattern SYMBOL = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*");
+    private static final String TOO_LONG = "Windows 命令行过长。请用符号文件导出，或缩短临时目录路径。";
     private static final Set<List<String>> VERIFIER = Set.of(
             List.of("lean.exe", "--version"), List.of("lake.exe", "--version"),
             List.of("lean.exe", "Audit.lean"),
@@ -174,7 +174,7 @@ final class WindowsResearchProcess implements AutoCloseable {
                     || !Set.of("Challenge", "Solution").contains(argv.get(1)) || !argv.get(2).equals("--"))
                 throw new IOException(ERROR);
             for (String symbol : argv.subList(3, argv.size()))
-                if (symbol.length() > 240 || !SYMBOL.matcher(symbol).matches()) throw new IOException(ERROR);
+                if (!DeclarationNames.symbol(symbol)) throw new IOException(ERROR);
         } else if (!export && !VERIFIER.contains(argv)) throw new IOException(ERROR);
         var executable = workspace.resolve("tools/bin").resolve(argv.getFirst());
         // All following arguments are exact literals or dotted identifiers. No shell or PATH lookup.
@@ -182,13 +182,13 @@ final class WindowsResearchProcess implements AutoCloseable {
         long units = executable.toString().length() + 3L;
         for (String argument : argv.subList(1, argv.size())) {
             units += 1L + argument.length();
-            if (units > 32767) throw new IOException(ERROR);
+            if (units > 32767) throw new IOException(TOO_LONG);
         }
         var arguments = String.join(" ", argv.subList(1, argv.size()));
         // In an AppContainer Lean's realPath can leave a relative source name unresolved.
         if (argv.get(1).equals("-o"))
             arguments = "-o " + argv.get(2) + " \"" + workspace.resolve(argv.getLast()) + "\"";
-        if (executable.toString().length() + arguments.length() + 4L > 32767) throw new IOException(ERROR);
+        if (executable.toString().length() + arguments.length() + 4L > 32767) throw new IOException(TOO_LONG);
         return new Verification(executable, arguments);
     }
 
