@@ -151,6 +151,45 @@ final class NativeLeanProcessStepTest {
     }
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    void exitZeroAndAnImportedProofWithoutWarningsDoNotHideTransitiveSorry() throws Exception {
+        var tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
+        var lean = tools.resolve("bin").resolve(File.separatorChar == '\\' ? "lean.exe" : "lean").toString();
+        var environment = NativeLeanProcess.environment(tools, work);
+        Files.writeString(work.resolve("Solution.lean"), """
+                import Init
+                theorem directHole : 0 = 0 := by sorry
+                theorem bridge : True := by sorry
+                theorem indirectHole : True := by exact bridge
+                theorem checked : 0 = 0 := by rfl
+                """);
+        var build = new NativeLeanCommands.Invocation("solution",
+                List.of(lean, "-o", "Solution.olean", "Solution.lean"), "");
+        assertThrows(IOException.class, () -> NativeLeanProcess.runStep(build, work, environment, LIMIT, steps, List.of()));
+        assertEquals(0, steps.getFirst().exitCode());
+        assertTrue(steps.getFirst().diagnostics().contains("sorry"));
+        assertTrue(steps.getFirst().oleanSha256().isEmpty());
+        // Deliberately keep this rejected test artifact to exercise the fallback independently.
+        // The second process sees neither the original console nor its warning lines.
+        for (String name : List.of("directHole", "indirectHole", "checked")) {
+            Files.writeString(work.resolve("Audit.lean"), "import Solution\n#print axioms " + name + "\n");
+            var audit = new ProcessBuilder(lean, "Audit.lean").directory(work.toFile());
+            audit.environment().clear();
+            audit.environment().putAll(environment);
+            var result = NativeLeanProcess.collect(audit.start(), null, LIMIT);
+            assertTrue(result.ok());
+            assertFalse(result.output().contains("warning"));
+            var inventory = new Formalization.Inventory("v1", "local", "", java.util.Map.of(), true, List.of(),
+                    List.of(new Formalization.Claim("C1", name, "", true)));
+            if (name.equals("checked")) {
+                assertTrue(LocalProofVerifier.audited(inventory, result).getFirst().axioms().isEmpty());
+            } else {
+                assertTrue(result.output().contains("sorryAx"));
+                assertThrows(IOException.class, () -> LocalProofVerifier.audited(inventory, result));
+            }
+        }
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     void realAxiomReportsAboveTheOrdinaryPipeLimitReachTheVerifier() throws Exception {
         Path tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
         String compiler = tools.resolve("bin").resolve(File.separatorChar == '\\' ? "lean.exe" : "lean").toString();
