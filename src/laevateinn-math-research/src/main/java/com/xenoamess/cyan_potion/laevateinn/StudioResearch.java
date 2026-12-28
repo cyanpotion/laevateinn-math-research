@@ -8,6 +8,7 @@ import java.util.stream.Collectors;
 
 /** The paper's live research checkpoint and the edition selected for submission records. */
 final class StudioResearch {
+    static final String PRINCIPLE = "研究原则　正常情况下，玩家应该可以从开题一直放手到论文完成。";
     private static final Color INK = new Color(0x143e37), GOLD = new Color(0x97601e);
     private static final Color RULE = new Color(0xccb487), MUTED = new Color(0x57685f);
 
