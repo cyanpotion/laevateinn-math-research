@@ -34,6 +34,7 @@ final class StudioProofRevision {
         var before = book.draft(id, edition - 1);
         var after = book.draft(id, edition);
         if (before.isEmpty() || after.isEmpty()) return help;
+        help += StudioProofRevisionIndex.changes(before.get().body(), after.get().body());
         String index = StudioProofRevisionIndex.build(prior, current, before.get().body(), after.get().body());
         if (index.isEmpty()) return help;
         work.restoreReferenceIndex(index);

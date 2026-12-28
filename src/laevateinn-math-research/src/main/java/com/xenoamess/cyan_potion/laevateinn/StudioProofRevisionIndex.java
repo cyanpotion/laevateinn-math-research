@@ -90,6 +90,49 @@ final class StudioProofRevisionIndex {
                 + (count == 0 ? "" : "，最后一处 offset=" + source.codePointCount(0, last)) + "。\n";
     }
 
+    // Align equal lines in order, using only unique, nonblank lines to resynchronise
+    // after an edit. Ambiguous repeated lines stay inside the suggested review span.
+    static String changes(String before, String after) {
+        var old = before.lines().toList();
+        var revised = after.lines().toList();
+        if (old.equals(revised)) return "";
+        var from = positions(old);
+        var to = positions(revised);
+        var spans = new StringBuilder();
+        int left = 0, right = 0;
+        for (int i = 0; i < old.size(); i++) {
+            int next = locate(old, from, to, i + 1) - 1;
+            if (next < right) continue;
+            span(spans, old, revised, left, i, right, next);
+            left = i + 1;
+            right = next + 1;
+        }
+        span(spans, old, revised, left, old.size(), right, revised.size());
+        return "正文改动定位（旧版行号→本版行号，— 表示该侧为空）：" + spans
+                + "。先核对这些位置及依赖，注意新增、删除和移位。重复行可能一并标出。"
+                + "行号只用于导航，仍须逐项核对本版全文。\n";
+    }
+
+    private static void span(StringBuilder spans, List<String> old, List<String> revised,
+                             int first, int end, int start, int stop) {
+        while (first < end && start < stop && old.get(first).equals(revised.get(start))) {
+            first++;
+            start++;
+        }
+        while (first < end && start < stop && old.get(end - 1).equals(revised.get(stop - 1))) {
+            end--;
+            stop--;
+        }
+        if (first == end && start == stop) return;
+        if (!spans.isEmpty()) spans.append("、");
+        spans.append(range(first, end)).append("→").append(range(start, stop));
+    }
+
+    private static String range(int start, int end) {
+        if (start == end) return "—";
+        return start + 1 == end ? "L" + end : "L" + (start + 1) + "–" + end;
+    }
+
     static String build(Draft prior, Draft current, String before, String after) {
         try {
             var claims = JSON.readTree(prior.claims());

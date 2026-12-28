@@ -32,6 +32,31 @@ class StudioProofRevisionIndexTest {
         return help;
     }
 
+    @Test void changesLocateReplacementsInsertionsAndDeletionsWithoutCopyingEitherDraft() {
+        String before = "Private first\r\nA\r\nB\r\nC\r\nRemoved proof\r\nD\r\n";
+        String after = "Secret new\n🧩\nA\nB\nNew lemma\nC\nD\nAdded proof";
+        String help = StudioProofRevisionIndex.changes(before, after);
+        assertTrue(help.contains("L1→L1–2、—→L5、L5→—、—→L8"), help);
+        for (String text : List.of("Private", "Secret", "🧩", "proof", "lemma"))
+            assertFalse(help.contains(text));
+        assertEquals("", StudioProofRevisionIndex.changes(before, before.replace("\r", "")));
+    }
+
+    @Test void repeatedLinesAndWhitespaceAreNotAssumedToHaveTheSameMeaning() {
+        String before = "Same\n\nA B\n\nSame";
+        assertTrue(StudioProofRevisionIndex.changes(before, before.replace("A B", "AB")).contains("L3→L3"));
+        assertTrue(StudioProofRevisionIndex.changes(before, "").contains("L1–5→—"));
+        assertTrue(StudioProofRevisionIndex.changes("", before).contains("—→L1–5"));
+        var old = new StringBuilder();
+        var updated = new StringBuilder();
+        for (int i = 1; i <= 20001; i++) {
+            old.append("anchor").append(i).append("\nold\n");
+            updated.append("anchor").append(i).append("\nnew\n");
+        }
+        var guide = StudioProofRevisionIndex.changes(old.toString(), updated.toString());
+        assertTrue(guide.contains("L40002→L40002"));
+    }
+
     private static int at(String text, String declaration) {
         return text.codePointCount(0, text.indexOf(declaration));
     }

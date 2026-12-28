@@ -184,6 +184,7 @@ class StudioProofRevisionTest {
             String help = StudioProofRevision.restore(work, PRIOR, current, book, id, revision);
             assertTrue(help.contains("previous/locations.tsv"));
             assertTrue(help.contains("previous/lean/Challenge.lean"));
+            assertTrue(help.contains(StudioProofRevisionIndex.changes(BEFORE, AFTER)));
             assertTrue(help.contains("对照本版全文"));
             assertFalse(help.contains("secret premise"));
             String index = read(work.tools(), "previous/locations.tsv");
@@ -229,6 +230,7 @@ class StudioProofRevisionTest {
         try (var work = PaperWorkspace.open(home, "body", "", () -> true)) {
             String help = StudioProofRevision.restore(work, PRIOR, null, book, id, previous);
             assertFalse(help.contains("previous/locations.tsv"));
+            assertFalse(help.contains("正文改动定位"));
             assertTrue(read(work.tools(), "previous/locations.tsv").contains("无法访问"));
         }
     }
