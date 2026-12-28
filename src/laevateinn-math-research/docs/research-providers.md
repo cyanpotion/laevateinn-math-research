@@ -27,7 +27,7 @@
 自动研究要求检索时，各角色都须取得本次请求的证据。主笔的按需检索不能替代独立审稿人的检索记录。第 6 步转到引用初核、盲核和协调对照后，每个请求都须检索。
 
 - **原版 Codex。** [CodexWebEvidence](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebEvidence.java) 核对同一线程、同轮、同一调用编号的开始事件、工具完成事件和原始响应完成事件。原始状态须为 `completed`，两份完成记录须指向同一公开页面和同一种操作，即打开页面或页内查找。核对范围在本轮开始、最近一次已确认插话或重试之后，最终回答开始之前。单有搜索词、结果列表、界面显示完成或轮次末尾的快照都不足以证明打开了页面。
-- **Responses 直连。** [ResponsesClient](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java) 在必须检索的自动研究请求中要求完成 `web_search_call` 中的 `search` 操作，还须从工具返回的 `action.sources` 或最终答复的 `url_citation` 注记中取得可用公开网址。只有正文中的链接不能通过。
+- **Responses 直连。** [ResponsesClient](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java) 在必须检索的自动研究请求中要求完成 `web_search_call` 中的 `search` 操作，还须从工具返回的 `action.sources` 或最终答复的 `url_citation` 注记中取得可用公开网址。满足这两项后，来源清单还会列出最终回答前成功打开或在页内查找的公开网页，按首次出现顺序去重，供第 6 步比对勘误网址。单独打开页面或在正文写出链接都不能替代检索证据。
 
 两条通道都在本机筛选公开页面地址，去除普通查询参数和片段，排除带凭据或签名等敏感信息的链接。地址比对本身不会访问网页，也不能证明来源支持文中的每项主张。引用仍须结合本版来源原文和具体位置核验。以上是接收条件，实际订阅服务能否提供完整证据须另行验收。
 

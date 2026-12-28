@@ -487,6 +487,8 @@ public final class ResponsesClient implements AutoCloseable {
         Set<String> calls = new HashSet<>();
         var sources = new LinkedHashSet<String>();
         boolean priorSearch = false;
+        // A completed page action can supplement the list but cannot satisfy a required search.
+        boolean hasSearchResultOrCitation = false;
         long in = 0;
         long out = 0;
         for (int round = 1; ; round++) {
@@ -516,7 +518,10 @@ public final class ResponsesClient implements AutoCloseable {
             StringBuilder text = new StringBuilder();
             boolean searched = false;
             var chatOpened = search == Search.CHAT ? new LinkedHashSet<String>() : null;
-            if (grant == null) sources.clear();
+            if (grant == null) {
+                sources.clear();
+                hasSearchResultOrCitation = false;
+            }
             // Carry verified search metadata forward, never citations in a provisional tool turn.
             boolean collectCitations = search != Search.ON_DEMAND && (collectSources || opened != null) && (grant == null
                     || response.path("output").valueStream().noneMatch(item ->
@@ -559,7 +564,7 @@ public final class ResponsesClient implements AutoCloseable {
                             // Non-final phases can be replayed during a read, so validate those too.
                             if (phased && !"final_answer".equals(item.path("phase").textValue())) continue;
                             if (collectCitations) {
-                                collectPages(sources, part.path("annotations"), "url_citation");
+                                hasSearchResultOrCitation |= collectPages(sources, part.path("annotations"), "url_citation");
                             }
                             String value = part.path("text").textValue();
                             if (value.length() > stream.bounds.textChars - text.length()) {
@@ -577,7 +582,7 @@ public final class ResponsesClient implements AutoCloseable {
                                 || (search == Search.CHAT || grant != null) && ResponseTransport.invalidItem(action)) {
                             throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
                         }
-                        if ((opened != null || search == Search.CHAT || search == Search.ON_DEMAND)
+                        if ((opened != null || collectSources)
                                 && text.isEmpty() && !ResponseTransport.invalidItem(action)) {
                             String type = action.path("type").textValue();
                             var destinations = opened == null ? sources : opened;
@@ -595,7 +600,9 @@ public final class ResponsesClient implements AutoCloseable {
                         boolean validSearch = "search".equals(action.path("type").textValue())
                                 && !ResponseTransport.invalidItem(action);
                         if (search != Search.SOURCED || validSearch) searched = true;
-                        if (collectSources && validSearch) collectPages(sources, action.path("sources"), "url");
+                        if (collectSources && validSearch) {
+                            hasSearchResultOrCitation |= collectPages(sources, action.path("sources"), "url");
+                        }
                     }
                     case "reasoning" -> {
                         if (ResponseTransport.invalidItem(item)) {
@@ -613,7 +620,7 @@ public final class ResponsesClient implements AutoCloseable {
                 if ((search == Search.REQUIRED || search == Search.SOURCED) && !searched && !priorSearch) {
                     throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
                 }
-                if (search == Search.SOURCED && sources.isEmpty()) {
+                if (search == Search.SOURCED && !hasSearchResultOrCitation) {
                     throw new Failure(Kind.INCOMPLETE, "web_search_no_source");
                 }
                 String answer = text.toString();
@@ -734,13 +741,20 @@ public final class ResponsesClient implements AutoCloseable {
     }
 
     // Validate and collect in one pass over the terminal metadata. Never fetch links or resolve hosts.
-    static void collectPages(Set<String> pages, JsonNode entries, String type) {
-        if (!entries.isArray()) return;
+    static boolean collectPages(Set<String> pages, JsonNode entries, String type) {
+        if (!entries.isArray()) return false;
+        boolean found = false;
         for (JsonNode entry : entries) {
             if (!type.equals(entry.path("type").textValue()) || !entry.path("url").isTextual()
                     || ResponseTransport.invalidItem(entry)) continue;
-            publicPage(entry.path("url").textValue()).ifPresent(pages::add);
+            var page = publicPage(entry.path("url").textValue());
+            if (page.isPresent()) {
+                // The same URL might already have appeared in an earlier open_page call.
+                found = true;
+                pages.add(page.get());
+            }
         }
+        return found;
     }
 
     private record Read(String callId, String id) { }

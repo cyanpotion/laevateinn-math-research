@@ -183,6 +183,17 @@ class ResponsesResearchToolsTest {
         }
     }
 
+    @Test void anOpenedPageSurvivesToolContinuationAndAnIdenticalSourceStillCounts() throws Exception {
+        String open = """
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page",
+                 "url":"https://example.test/article#chapter"}}""".replace("\n", "");
+        replies.add(completed("resp_one", open, SEARCH, open.replace("article", "history"), REASON, CALL));
+        replies.add(completed("resp_two", open.replace("article", "erratum"), ANSWER));
+        assertEquals(List.of("https://example.test/article", "https://example.test/history",
+                "https://example.test/erratum"), askWithSearch().searchSources());
+        assertEquals(2, requests.size());
+    }
+
     @Test void localCallsAndProvisionalCitationsCannotReplaceVerifiedSearchEvidence() {
         replies.add(completed("resp_one", CALL));
         replies.add(completed("resp_two", ANSWER));

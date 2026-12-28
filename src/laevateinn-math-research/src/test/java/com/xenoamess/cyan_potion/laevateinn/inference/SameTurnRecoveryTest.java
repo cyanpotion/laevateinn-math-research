@@ -27,6 +27,9 @@ class SameTurnRecoveryTest {
     private static final String MESSAGE = """
             {"id":"msg_1","type":"message","status":"completed","role":"assistant","phase":"final_answer",
             "content":[{"type":"output_text","text":"report"}]}""".replace("\n", "");
+    private static final String OPEN = """
+            {"id":"ws_2","type":"web_search_call","status":"completed",
+             "action":{"type":"open_page","url":"https://example.test/errata"}}""".replace("\n", "");
     private static final String ITEMS = """
             data: {"type":"response.created","response":{"id":"resp_round","status":"in_progress"}}
 
@@ -88,6 +91,33 @@ class SameTurnRecoveryTest {
         assertEquals(1, Collections.frequency(phases, Phase.RETRYING));
         assertEquals(1, Collections.frequency(phases, Phase.COMPLETED));
         assertEquals(Phase.COMPLETED, phases.getLast());
+    }
+
+    @Test void aRecoveredSearchListsOnlyItsOwnOpenedPagesInServiceOrder() throws Exception {
+        String unfinished = ITEMS.formatted("", OPEN.replace("errata", "abandoned"), MESSAGE);
+        String early = OPEN.replace("errata", "校订?from=search");
+        String find = OPEN.replace("ws_2", "ws_3").replace("open_page", "find_in_page");
+        String duplicate = OPEN.replace("ws_2", "ws_4").replace("errata", "paper#footnote");
+        String signed = OPEN.replace("ws_2", "ws_5").replace("errata", "signed?token=private");
+        String failed = OPEN.replace("ws_2", "ws_6").replace("\"url\":", "\"status\":\"failed\",\"url\":")
+                .replace("errata", "unavailable");
+        String late = OPEN.replace("ws_2", "ws_7").replace("errata", "too-late");
+        String output = String.join(",", early, SEARCH, find, duplicate, signed, failed, MESSAGE, late);
+        var result = round(List.of(unfinished, TERMINAL.formatted(output).replace("resp_round", "resp_recovered")));
+        assertEquals(List.of("https://example.test/%E6%A0%A1%E8%AE%A2", "https://example.test/paper",
+                "https://example.test/errata"), result.searchSources());
+        assertEquals(1, Collections.frequency(phases, Phase.RETRYING));
+    }
+
+    @Test void pageActionsCannotReplaceTheSearchOrItsRequiredSourceMetadata() {
+        var failed = assertThrows(Failure.class, () -> round(List.of(TERMINAL.formatted(OPEN + "," + MESSAGE))));
+        assertEquals("web_search_unverified", failed.code());
+    }
+
+    @Test void anOpenedPageCannotRescueASearchWithNoPublicResultsOrCitations() {
+        var items = String.join(",", SEARCH.replace("example.test", "localhost"), OPEN, MESSAGE);
+        var failed = assertThrows(Failure.class, () -> round(List.of(TERMINAL.formatted(items))));
+        assertEquals("web_search_no_source", failed.code());
     }
 
     @Test void aResumedTerminalCannotBorrowTheInterruptedRequestsSearch() {
