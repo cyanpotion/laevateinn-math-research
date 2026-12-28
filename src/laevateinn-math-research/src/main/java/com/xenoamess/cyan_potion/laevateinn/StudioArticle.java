@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.RevisionRecovery;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
@@ -231,6 +232,8 @@ final class StudioArticle {
                 String button = s.formalArticle ? "编辑正式稿" : "正式排版";
                 s.message = position(line) + "排版报错。点「" + button + "」定位，输入仅在本次游戏暂存。";
             };
+        } catch (PaperPdf.PageLimitExceeded limit) {
+            return () -> s.message = limit.getMessage() + "未保存，请精简稿件。" + RETRY;
         } catch (IOException | RuntimeException failure) {
             // Native TeX and filesystem errors may contain paths and private manuscript fragments.
             String hint = slot.formal ? "未确认排版成功，请检查公式、本机 pdfLaTeX 与最新存档。" : "未确认保存成功，请核对最新存档。";

@@ -316,11 +316,15 @@ class PaperPdfTest {
                 doc.addPage(new PDPage());
             }
             doc.save(file.toFile());
-            assertThrows(IOException.class, () -> PaperPdf.pageCount(file));
-            doc.getPages().getCOSObject().setInt(COSName.COUNT, 1);
-            Path inconsistent = folder.resolve("inconsistent.pdf");
-            doc.save(inconsistent.toFile());
-            assertThrows(IOException.class, () -> PaperPdf.readValidated(inconsistent));
+            var limit = assertThrows(PaperPdf.PageLimitExceeded.class, () -> PaperPdf.pageCount(file));
+            assertEquals("PDF 共 301 页，超过单卷 300 页上限。", limit.getMessage());
+            for (long declared : new long[]{0, 1, (1L << 32) + 301}) {
+                doc.getPages().getCOSObject().setLong(COSName.COUNT, declared);
+                Path inconsistent = folder.resolve("inconsistent-" + declared + ".pdf");
+                doc.save(inconsistent.toFile());
+                var invalid = assertThrows(IOException.class, () -> PaperPdf.readValidated(inconsistent));
+                assertFalse(invalid instanceof PaperPdf.PageLimitExceeded);
+            }
         }
     }
 

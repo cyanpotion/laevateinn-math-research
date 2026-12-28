@@ -151,6 +151,19 @@ class StudioArticleTest {
         assertTrue(s.notebook.articleBuildVerified(id, 2));
     }
 
+    @Test void oversizedTypesetPdfReportsThePageLimitAndKeepsTheUnsavedText() throws Exception {
+        assumeTrue(TexCompiler.available(), "Local pdfLaTeX required");
+        display(s.notebook.saveDraft(id, 0, "Pairing", "We pair the terms."));
+        String oversized = "Pairing\n" + "Private term $1+1=2$.\n\n".repeat(20_000).stripTrailing();
+        confirm(request(true), oversized);
+        assertTrue(s.message.contains("超过单卷 300 页上限"), () -> s.message);
+        assertFalse(s.message.contains("Private") || s.message.contains(home.toString()));
+        assertEquals(0, opened);
+        assertEquals(s.paper, s.notebook.store().open(id));
+        assertEquals("We pair the terms.", s.notebook.draft(id).orElseThrow().body());
+        assertEquals(oversized, request(true).initial);
+    }
+
     @Test void failedComparisonIsOnlyInThePrivateFormAndPagingDoesNotSaveOrChangeItsText() throws Exception {
         String original = "First.\nSaved paragraph.\nLast.";
         s.execute("save_draft", JSON.createObjectNode().put("title", "Pairing").put("body", original));

@@ -35,6 +35,15 @@ public final class PaperPdf {
     private PaperPdf() {
     }
 
+    /** A declared page count above the limit. No file names or parser diagnostics enter the message. */
+    public static final class PageLimitExceeded extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private PageLimitExceeded(int pages) {
+            super("PDF 共 " + pages + " 页，超过单卷 " + MAX_PAGES + " 页上限。");
+        }
+    }
+
     /**
      * A rendered page and the page count from one parsed PDF snapshot.
      * @param image requested page
@@ -183,6 +192,11 @@ public final class PaperPdf {
             }
             int count = document.getNumberOfPages();
             if (count < 1 || count > MAX_PAGES) {
+                // A malformed 64-bit Count can wrap to a plausible page count in PDFBox.
+                var declared = document.getPages().getCOSObject().getDictionaryObject(COSName.COUNT);
+                if (count > MAX_PAGES && declared instanceof COSInteger pages && pages.longValue() == count) {
+                    throw new PageLimitExceeded(count);
+                }
                 throw new IOException("PDF must contain 1 to " + MAX_PAGES + " pages.");
             }
             checkPageCounts(document.getPages().getCOSObject());

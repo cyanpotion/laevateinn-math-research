@@ -170,8 +170,8 @@ public final class TexCompiler {
             } finally {
                 remove(work);
             }
-        } catch (ArticleSource.LineError located) {
-            throw located;
+        } catch (ArticleSource.LineError | PaperPdf.PageLimitExceeded known) {
+            throw known;
         } catch (IOException | RuntimeException failure) {
             // Native diagnostics may contain local identity, absolute paths or manuscript content.
             throw new IOException(FAILED);
