@@ -31,18 +31,19 @@ final class StudioRetryWaitTest {
         output.activity(Phase.HEARTBEAT, 17 * SECOND);
         output.drainActivity(panel);
         assertEquals(RETRY, panel.stage());
+        assertEquals(RETRY + REQUEST, panel.status());
         assertEquals("最近一次服务事件 · 1 秒前", panel.eventAge(18 * SECOND));
         assertEquals("受理后已等待 00:17", panel.transcriptHeader(18 * SECOND));
         output.activity(Phase.SEARCHING, 19 * SECOND);
         output.drainActivity(panel);
-        assertEquals(panel.progress, panel.status());
+        assertEquals("正在检索网页" + REQUEST, panel.status());
         assertTrue(panel.emptyHint().contains("等待检索结果"));
         assertEquals("受理后已等待 00:19", panel.transcriptHeader(20 * SECOND));
         output.activity(Phase.GENERATING, 21 * SECOND);
         output.accept("首次输出");
-        output.drainActivity(panel);
-        panel.append(output.drain());
+        panel.append(output.drainTo(panel));
         assertTrue(panel.stage().contains("已收到公开正文"));
+        assertEquals("正在接收公开正文" + REQUEST, panel.status());
         assertTrue(panel.activityDetail(22 * SECOND).contains("上次公开正文 1 秒前"));
     }
 
@@ -58,13 +59,14 @@ final class StudioRetryWaitTest {
         assertTrue(panel.activityDetail(4 * SECOND).contains("从头显示"));
         panel.activity(Phase.GENERATING, 5 * SECOND);
         assertEquals("等待公开正文", panel.stage());
+        assertEquals("服务已受理，等待检索进度", panel.status());
         assertFalse(panel.activityDetail(5 * SECOND).contains("检索完成"));
         panel.append("部分文字及其后文");
         assertTrue(panel.stage().contains("已收到公开正文"));
         assertTrue(panel.activityDetail(6 * SECOND).contains("上次公开正文 1 秒前"));
         panel.activity(Phase.COMPLETED, 7 * SECOND);
         assertEquals("响应已结束", panel.stage());
-        assertEquals(panel.progress, panel.status());
+        assertEquals("已收到回复，等待审核结果", panel.status());
         assertEquals("", panel.activityDetail(8 * SECOND));
     }
 
@@ -73,7 +75,7 @@ final class StudioRetryWaitTest {
         assertEquals("尚未收到服务事件", panel.eventAge(2 * SECOND));
         panel.activity(Phase.STALLED, 3 * SECOND);
         assertEquals("等待服务进展超时", panel.stage());
-        assertEquals(panel.progress, panel.status());
+        assertEquals("等待服务进展超时", panel.status());
         assertTrue(panel.emptyHint().contains("关闭连接"));
         panel.activity(Phase.RETRYING, 4 * SECOND);
         panel.requestCancel();
