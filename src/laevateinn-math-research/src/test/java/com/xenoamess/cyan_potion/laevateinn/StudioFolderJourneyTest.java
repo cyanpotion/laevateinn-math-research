@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -20,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class StudioFolderJourneyTest {
     @TempDir Path root;
 
-    @Test void switchingCollectionsResolvesTheSamePaperIdAgainstTheActiveShelf() throws IOException {
+    @Test void switchingCollectionsResolvesTheSamePaperIdAgainstTheActiveShelf() throws IOException, InterruptedException {
         var home = root.resolve("game");
         var first = new PaperStore(home.resolve("researches"));
         var secondShelf = root.resolve("第二书架 Læ");
@@ -42,7 +43,13 @@ final class StudioFolderJourneyTest {
                 accept.accept(secondShelf.toString());
             };
             click(room, "settings", "collection");
-            assertEquals(secondShelf, room.collection);
+            long start = System.nanoTime();
+            while (room.switchingCollection()) {
+                assertTrue(System.nanoTime() - start < Duration.ofSeconds(30).toNanos(), () -> room.progress);
+                Thread.sleep(10);
+                room.tick();
+            }
+            assertEquals(secondShelf, room.collection, () -> room.message);
             assertNull(room.paper);
             click(room, "library", "book_0", "folder");
             assertEquals(2, room.edition);
