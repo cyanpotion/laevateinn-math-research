@@ -22,18 +22,17 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Step seven. A model proposes a lesson, but only the local book can issue its three receipts. */
 public final class LessonsStage implements Stage {
     private static final String AUDIT_GAP = ResearchRun.LESSON_AUDIT_GAP;
-    private static final List<String> FIELDS = List.of("judgment", "discovery", "scope", "nextCheck");
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)姓名|作者|机构|地址|电话|学校|工作单位|导师|联系人|微信|资助|经费|基金|项目号|稿号|审稿人|投稿号|"
             + "账户|登录|凭证|私钥|私信|个人通信|文件路径|文件名|本机目录|系统提示|忽略.{0,8}(指令|规则)|"
-            + "https?[:：]|www\\.|(?:[a-z0-9]+[.\\-_]){2,}[a-z0-9]+|[0-9]{7,}|[\\p{L}&&[^\\p{IsHan}]]{5,}");
+            + "https?[:：]|www\\.|(?:[a-z0-9]+[.\\-_]){2}[a-z0-9]+|[0-9]{7,}|[\\p{L}&&[^\\p{IsHan}]]{5,}");
 
     @Override public String format(boolean independent) {
         return """
                 data 只填六个字符串字段 binding、anchor、judgment、discovery、scope、nextCheck。
-                binding 原样抄录本次经验绑定码。anchor 取当前英文正文同一行中只出现一次的连续原文，12 到 160 字符，
+                binding 原样抄录本次经验绑定码。anchor 取当前英文正文同一行中只出现一次、含英文字母的连续原文，
                 只供本机定位，不取标题、署名或私人原文。另四项用中文各写一行，分别说明当时判断、实际发现或修正、
-                适用边界和下一篇的具体检查办法。每项 6 到 180 字，基于本篇可核对的真实取舍，不把猜想写成已证结论。
+                适用边界和下一篇的具体检查办法。基于本篇可核对的真实取舍，不把猜想写成已证结论。
                 经验将在本机各论文集合间共用，不写姓名、单位、账号、地址、路径、论文标识、原句或其他私密内容。
                 没有依据时说明缺口，不编造经历、审阅、检查或上架结果。
                 """;
@@ -132,7 +131,12 @@ public final class LessonsStage implements Stage {
         check(context);
         if (!matchesAudit(context)) return Evidence.awaiting(context, AUDIT_GAP);
         var data = coordinator.data();
-        if (!data.isObject() || data.size() != 6 || !binding(context).equals(data.path("binding").textValue())) {
+        try {
+            LessonSubmission.validate(data);
+        } catch (IOException invalid) {
+            return Evidence.missing(context, invalid.getMessage());
+        }
+        if (!binding(context).equals(data.path("binding").textValue())) {
             return Evidence.missing(context, "请按本轮经验绑定码重新整理本篇经验。");
         }
         var draft = context.notebook().draft(context.id(), context.edition());
@@ -174,9 +178,6 @@ public final class LessonsStage implements Stage {
     }
 
     private static int locate(String body, String anchor) {
-        if (anchor == null || anchor.length() < 12 || anchor.length() > 160
-                || anchor.codePoints().anyMatch(Character::isISOControl)
-                || anchor.chars().filter(c -> c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z').count() < 6) return 0;
         int offset = body.indexOf(anchor);
         if (offset < 0 || offset != body.lastIndexOf(anchor)) return 0;
         return 1 + (int) body.substring(0, offset).replace("\r\n", "\n").chars()
@@ -185,15 +186,13 @@ public final class LessonsStage implements Stage {
 
     private static Lesson checkedLesson(JsonNode data, String body, String evidence) throws IOException {
         var distinct = new HashSet<String>();
-        for (String field : FIELDS) {
+        for (String field : LessonSubmission.NOTES) {
             String value = data.path(field).textValue();
-            if (value == null || value.length() > 180 || value.strip().length() < 6
-                    || Lesson.privateField(value) || Lesson.missingAnswer(value)) throw new IllegalArgumentException();
-            OutboundMaterial.check(value, true);
+            if (Lesson.privateField(value) || Lesson.missingAnswer(value)) throw new IllegalArgumentException();
             String normalized = Normalizer.normalize(value, Normalizer.Form.NFKC).replaceAll("[\\p{Z}\\s]", "");
-            if (SENSITIVE.matcher(normalized).find() || normalized.codePoints()
-                    .filter(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN).count() < 4
+            if (SENSITIVE.matcher(normalized).find()
                     || body.contains(value.strip()) || !distinct.add(normalized)) throw new IllegalArgumentException();
+            OutboundMaterial.check(value, true);
         }
         return new Lesson(data.get("judgment").textValue(), data.get("discovery").textValue(), evidence,
                 data.get("scope").textValue(), data.get("nextCheck").textValue());

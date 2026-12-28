@@ -59,11 +59,15 @@ class LessonsStageTest {
 
     // Synthetic step-six checkpoint. No model, reviewer or external scoring tool is invoked.
     private Context reserve(String title, boolean skipAudit) throws IOException {
+        return reserve(title, skipAudit, BODY);
+    }
+
+    private Context reserve(String title, boolean skipAudit, String body) throws IOException {
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var card = book.topics().add(title, title + " · How many edges?");
         String id = book.start(card.id(), "").id();
-        book.saveDraft(id, 0, title, BODY);
+        book.saveDraft(id, 0, title, body);
         String revision = LessonBook.revision(book.store(), id);
         String policy = auditPolicy();
         var audit = ResearchRun.start(id, 6).dispatch(revision, policy);
@@ -146,6 +150,23 @@ class LessonsStageTest {
         assertEquals(Notebook.Kind.COMPLETED, reopened.kind(c.id()));
         assertEquals(summary, new Career(c.profile()).refresh(reopened));
         assertThrows(IOException.class, () -> stage.apply(c, response, null));
+    }
+
+    @Test void longLocatorAndLongLessonSurviveReadBackWithoutRelaxingEvidenceChecks() throws Exception {
+        String anchor = "A single vertex has no edges. ".repeat(12).strip();
+        var c = reserve("Trees", false, BODY + "\n" + anchor);
+        String discovery = "单个顶点时没有边，须补充顶点数限制。".repeat(180);
+        var valid = proposal(c).put("anchor", anchor).put("discovery", discovery).put("scope", "有限树");
+        assertTrue(stage.apply(c, answer(valid.deepCopy().put("anchor", anchor + " Missing.")), null).receipts().isEmpty());
+        assertTrue(stage.apply(c, answer(valid.deepCopy().put("scope", discovery)), null).receipts().isEmpty());
+        assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
+        var result = stage.apply(c, answer(valid), null);
+        assertTrue(result.gaps().isEmpty(), result.gaps()::toString);
+        assertEquals(3, result.receipts().size());
+        var stored = new LessonBook(home).inspect(c.notebook().store(), c.id(), c.edition());
+        assertEquals(discovery, stored.lessons().getFirst().discovery());
+        assertEquals("有限树", stored.lessons().getFirst().scope());
+        assertEquals("第 1 版正文第 4 行", stored.lessons().getFirst().evidence());
     }
 
     @Test void privateUnboundOrUnlocatableResponsesNeverReachTheSharedDirectory() throws Exception {

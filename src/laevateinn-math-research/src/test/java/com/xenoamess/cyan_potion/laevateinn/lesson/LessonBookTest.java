@@ -239,9 +239,13 @@ final class LessonBookTest {
         String version = LessonBook.archivedRevision(papers, "one", 1);
         Files.createDirectories(library());
         Path index = library().resolve("README.md");
-        // The current file is readable, but appending a link exceeds the writer's safety limit.
+        // Even a full legacy-sized index can grow. Then simulate a restore with only the article.
         Files.writeString(index, "x".repeat(8 * 1024 * 1024));
-        assertThrows(IOException.class, () -> book.saveManual(papers, "one", 1, version, FIRST));
+        book.saveManual(papers, "one", 1, version, FIRST);
+        assertTrue(Files.size(index) > 8 * 1024 * 1024);
+        assertTrue(book.inspect(papers, "one", 1).indexed());
+        Files.delete(index);
+        Files.delete(library().resolve("paper_checklist.md"));
         Path article = library().resolve("one.md");
         String saved = Files.readString(article);
         assertEquals(List.of(FIRST), book.inspect(papers, "one", 1).lessons());
@@ -334,11 +338,13 @@ final class LessonBookTest {
     }
 
     @Test void rejectsIdentifiersPathsSecretsAndMalformedFieldsWithoutEchoingInput() {
+        String longText = "文字".repeat(1025);
+        assertEquals(longText, new Lesson("判断", "观察", longText, "适用边界", "复查").evidence());
         for (String unsafe : List.of("", "  ", "多行\n另一段", "\u00a0", "我叫李某", "账号 甲", "作者：甲", "owner@example.invalid",
                 "owner＠example.invalid", "ORCID 0000-0001-2345-6789", "13812345678", "C:\\Users\\x\\draft",
                 "/home/user", "../paper", "\\\\server\\folder", "https://host", "api_key=rawsecret",
                 "Bearer ss012345", "sk-abc12345678", "private key", "token:secret", "插入\u200B隐藏标记",
-                "文字".repeat(1025))) {
+                longText + "owner@example.invalid")) {
             var error = assertThrows(IllegalArgumentException.class,
                     () -> new Lesson("判断", "观察", unsafe, "适用边界", "复查"));
             if (!unsafe.isBlank()) assertFalse(error.getMessage().contains(unsafe));

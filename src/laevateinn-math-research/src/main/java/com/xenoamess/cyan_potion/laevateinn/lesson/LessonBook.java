@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.lesson;
 
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -41,7 +42,6 @@ public final class LessonBook {
     private static final String INDEX = "README.md";
     private static final String CHECKLIST = "paper_checklist.md";
     private static final String HEADER = "# 研究经验\n";
-    private static final int LIMIT = 8 * 1024 * 1024;
     private static final Pattern RESERVED = Pattern.compile(
             "(?i)README|paper_checklist|AGENTS|MEMORY|AUTHOR_PROFILE|acknowledgments|CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]");
     private static final Pattern MARKER = Pattern.compile(
@@ -331,19 +331,12 @@ public final class LessonBook {
 
     private static String read(Path path) throws IOException {
         if (Files.notExists(path, NOFOLLOW_LINKS)) return "";
-        require(Files.isRegularFile(path, NOFOLLOW_LINKS) && path.toRealPath().equals(path)
-                && Files.size(path) <= LIMIT, "经验文件不安全或过大");
-        try (var input = Files.newInputStream(path, NOFOLLOW_LINKS)) {
-            byte[] data = input.readNBytes(LIMIT + 1);
-            require(data.length <= LIMIT, "经验文件过大");
-            return UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
-        }
+        return UTF_8.newDecoder().decode(ByteBuffer.wrap(RecoveryFiles.read(path))).toString();
     }
 
     private static void replace(Path target, String expected, String updated) throws IOException {
         if (expected.equals(updated)) return;
         byte[] bytes = updated.getBytes(UTF_8);
-        require(bytes.length <= LIMIT, "经验文件过大");
         Path temp = Files.createTempFile(target.getParent(), ".lesson-", ".tmp");
         try {
             Files.write(temp, bytes);
