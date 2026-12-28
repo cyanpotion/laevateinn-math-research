@@ -28,6 +28,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -40,7 +41,10 @@ class ResponsesResearchIssueTest {
             {"type":"message","role":"assistant","status":"completed","content":[
             {"type":"output_text","text":"PRIVATE_ANSWER https://citation.example.test/paper"}]}
             """;
-    private static final Control READY = new Control(() -> true, () -> Duration.ofSeconds(10));
+    // Five retries include 7.75 seconds of backoff, even on loopback.
+    private static final Control READY = new Control(() -> true, () -> Duration.ofSeconds(15));
+    private static final int ALL_ATTEMPTS = 1 + 5;
+    private record Post(String id, String authorization, byte[] body) { }
     @TempDir Path home;
 
     @Test void everyAdvisorDiagnosticCanBeReportedByTheProvider() {
@@ -71,7 +75,6 @@ class ResponsesResearchIssueTest {
                 arguments(Issue.SEQUENCE_MISSING, Delivery.ACCEPTED, first + completed(29, 8, ANSWER)),
                 arguments(Issue.SEQUENCE_REPEATED, Delivery.ACCEPTED, first + numberedPreview(5)),
                 arguments(Issue.SEQUENCE_REVERSED, Delivery.ACCEPTED, first + numberedPreview(4)),
-                arguments(Issue.MISSING_COMPLETION, Delivery.ACCEPTED, first + numberedPreview(7)),
                 arguments(Issue.SEQUENCE_INVALID, Delivery.ACCEPTED, first + numberedPreview(-1)),
                 arguments(Issue.SEQUENCE_INVALID, Delivery.UNKNOWN, numberedPreview(-1)),
                 arguments(Issue.MALFORMED_JSON, Delivery.UNKNOWN, "data: {\"PRIVATE_BODY\":\n\n"),
@@ -101,8 +104,21 @@ class ResponsesResearchIssueTest {
         verify(completed(29, 8, ANSWER.replace("output_text", "PRIVATE_PART")), Issue.INVALID_TEXT_PART, 29, 8);
     }
 
-    @Test void droppedHeadersLeaveTheOnlyPostUnconfirmed() throws Exception {
-        verify(HttpExchange::close, Delivery.UNKNOWN, Issue.HEADERS_IO, -1, -1);
+    @Test void aForwardSequenceJumpAllowsRecoveryButCannotSupplyTheMissingCompletion() throws Exception {
+        String events = numberedPreview(5) + numberedPreview(7);
+        verify(exchange -> reply(exchange, "text/event-stream", events), Delivery.ACCEPTED,
+                Issue.MISSING_COMPLETION, -1, -1, ALL_ATTEMPTS, "PRIVATE_PREVIEW".repeat(2));
+    }
+
+    @Test void aProtocolErrorOnTheFirstReconnectStopsFurtherAttemptsWithoutLosingAdmission() throws Exception {
+        var first = new AtomicBoolean(true);
+        verify(exchange -> reply(exchange, "text/event-stream",
+                        first.getAndSet(false) ? numberedPreview(5) : "data: {\"PRIVATE_BODY\":\n\n"),
+                Delivery.ACCEPTED, Issue.MALFORMED_JSON, -1, -1, 2, "PRIVATE_PREVIEW");
+    }
+
+    @Test void droppedHeadersLeaveAllAttemptsUnconfirmed() throws Exception {
+        verify(HttpExchange::close, Delivery.UNKNOWN, Issue.HEADERS_IO, -1, -1, ALL_ATTEMPTS, "");
     }
 
     @Test void aTruncatedHttpBodyWithOnlyAHeartbeatCannotConfirmAdmission() throws Exception {
@@ -115,12 +131,12 @@ class ResponsesResearchIssueTest {
                 exchange.getResponseBody().write(bytes);
                 exchange.getResponseBody().flush();
             }
-        }, Delivery.UNKNOWN, Issue.TRUNCATED_BODY, -1, -1);
+        }, Delivery.UNKNOWN, Issue.TRUNCATED_BODY, -1, -1, ALL_ATTEMPTS, "");
     }
 
-    @Test void aCleanEndAfterOnlyHeartbeatsLeavesThePostUnconfirmed() throws Exception {
+    @Test void aCleanEndAfterOnlyHeartbeatsLeavesAllAttemptsUnconfirmed() throws Exception {
         verify(exchange -> reply(exchange, "text/event-stream", ": PRIVATE_HEARTBEAT\n\n"),
-                Delivery.UNKNOWN, Issue.MISSING_COMPLETION, -1, -1);
+                Delivery.UNKNOWN, Issue.MISSING_COMPLETION, -1, -1, ALL_ATTEMPTS, "");
     }
 
     @Test void doneAfterAnAdmittedPreviewCannotReplaceSuccessfulCompletion() throws Exception {
@@ -134,15 +150,18 @@ class ResponsesResearchIssueTest {
 
     @Test void anUnterminatedCompletionEventCannotSupplyUsage() throws Exception {
         String admitted = "data: {\"type\":\"response.created\",\"response\":{}}\n\n";
-        verify(admitted + completed(29, 8, ANSWER).stripTrailing(), Issue.TRUNCATED_EVENT, -1, -1);
+        String events = admitted + completed(29, 8, ANSWER).stripTrailing();
+        verify(exchange -> reply(exchange, "text/event-stream", events), Delivery.ACCEPTED,
+                Issue.TRUNCATED_EVENT, -1, -1, ALL_ATTEMPTS, "");
     }
 
-    @Test void anUnterminatedTrailingEventInvalidatesEvenTheCompletedUsage() throws Exception {
-        verify(completed(29, 8, ANSWER) + "data: PRIVATE_TAIL", Issue.TRAILING_EVENT, -1, -1);
+    @Test void anUnterminatedTailCannotUndoVerifiedUsageOrSupplyMissingSearchEvidence() throws Exception {
+        verify(completed(29, 8, ANSWER) + "data: PRIVATE_TAIL", Issue.SEARCH_UNVERIFIED, 29, 8);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"missing_completion", "sequence_gap", "invalid_delta", "malformed_json"})
+    @ValueSource(strings = {"headers_interrupted", "body_interrupted", "stream_stalled", "missing_completion",
+            "sequence_gap", "invalid_delta", "malformed_json"})
     void serviceErrorsCannotMasqueradeAsLocalTransportFailures(String code) throws Exception {
         verify("""
                 data: {"type":"response.created","response":{"status":"in_progress"}}
@@ -225,13 +244,19 @@ class ResponsesResearchIssueTest {
     }
 
     private void verify(HttpHandler handler, Delivery delivery, Issue issue, long input, long output) throws Exception {
-        var posts = new ConcurrentLinkedQueue<byte[]>();
+        verify(handler, delivery, issue, input, output, 1, "");
+    }
+
+    private void verify(HttpHandler handler, Delivery delivery, Issue issue, long input, long output,
+                        int attempts, String preview) throws Exception {
+        var posts = new ConcurrentLinkedQueue<Post>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/models", exchange -> reply(exchange, "application/json", """
                 {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list","supported_reasoning_levels":["high"]}]}
                 """));
         server.createContext("/v1/responses", exchange -> {
-            posts.add(exchange.getRequestBody().readAllBytes());
+            posts.add(new Post(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"),
+                    exchange.getRequestHeaders().getFirst("Authorization"), exchange.getRequestBody().readAllBytes()));
             exchange.getResponseHeaders().set("x-request-id", "req_PRIVATE_REQUEST");
             handler.handle(exchange);
         });
@@ -262,13 +287,29 @@ class ResponsesResearchIssueTest {
                 assertFalse(diagnostic.contains("max_output_tokens"));
                 assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> session.execute(READY)).delivery());
             }
-            assertEquals(1, posts.size());
-            var sent = new JsonMapper().readTree(posts.remove());
-            assertTrue(sent.path("stream").asBoolean());
-            assertFalse(sent.path("store").asBoolean(true));
-            assertFalse(sent.has("previous_response_id"));
-            assertEquals("required", sent.path("tool_choice").textValue());
-            assertEquals("web_search_call.action.sources", sent.at("/include/0").textValue());
+            assertEquals(attempts, posts.size());
+            var json = new JsonMapper();
+            for (int i = 0; i < attempts; i++) {
+                var post = posts.remove();
+                // This control has no per-POST budget tickets. It keeps the original trace and grant.
+                assertEquals(request.id().toString(), post.id());
+                assertTrue(("Bearer synthetic-" + owner).equals(post.authorization()));
+                var sent = json.readTree(post.body());
+                assertTrue(sent.path("stream").asBoolean());
+                assertFalse(sent.path("store").asBoolean(true));
+                assertFalse(sent.has("previous_response_id"));
+                assertEquals("required", sent.path("tool_choice").textValue());
+                assertEquals("web_search_call.action.sources", sent.at("/include/0").textValue());
+                assertEquals("PRIVATE_PAPER", sent.at("/input/0/content").textValue());
+                boolean continuing = i > 0 && !preview.isEmpty();
+                assertEquals(continuing ? 3 : 1, sent.path("input").size());
+                if (continuing) {
+                    assertEquals("assistant", sent.at("/input/1/role").textValue());
+                    assertEquals(preview, sent.at("/input/1/content").textValue());
+                    assertEquals("user", sent.at("/input/2/role").textValue());
+                    assertFalse(sent.at("/input/2/content").asText().isBlank());
+                }
+            }
         } finally {
             server.stop(0);
         }
