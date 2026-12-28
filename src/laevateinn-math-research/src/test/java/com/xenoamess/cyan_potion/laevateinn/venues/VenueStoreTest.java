@@ -9,10 +9,13 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class VenueStoreTest {
@@ -104,12 +107,41 @@ class VenueStoreTest {
         }
     }
 
+    @Test void streamedRecordsReadAndWriteTheExistingDigestAndGenerationFormat() throws Exception {
+        var sha = MessageDigest.getInstance("SHA-256");
+        var hex = HexFormat.of();
+        String key = hex.formatHex(sha.digest("Draft\0rev1".getBytes(UTF_8)));
+        String text = "来源=手工核查\r\n费用=未知\n";
+        String oldPayload = "e35afda3-68fc-4dfd-9f87-856e2f7d7ac2\n" + text;
+        String digest = hex.formatHex(sha.digest((key + oldPayload).getBytes(UTF_8)));
+        Path file = Files.createDirectory(dir.resolve("venues")).resolve(key + ".txt");
+        Files.writeString(file, digest + "\n" + oldPayload);
+        var store = new VenueStore(dir, "Draft", "rev1");
+        assertEquals(text, store.read().form());
+        String originalToken = hex.formatHex(sha.digest((file + "\0" + digest).getBytes(UTF_8)));
+        store.save(originalToken, text);
+        var fields = Files.readString(file).split("\n", 2);
+        assertNotEquals(oldPayload, fields[1]);
+        assertEquals(text, fields[1].split("\n", 2)[1]);
+        assertEquals(hex.formatHex(sha.digest((key + fields[1]).getBytes(UTF_8))), fields[0]);
+    }
+
+    @Test void multiMegabyteFormPreservesUnicodeLineEndingsAndGeneration() throws IOException {
+        var store = new VenueStore(dir, "A", "rev");
+        String token = store.read().token();
+        String content = "测".repeat(2_100_000) + "\r\n末行🧪\n";
+        store.save(token, content);
+        var fresh = new VenueStore(dir, "A", "rev");
+        assertEquals(content, fresh.read().form());
+        assertThrows(IOException.class, () -> store.save(token, "旧表单"));
+        assertEquals(content, fresh.read().form());
+    }
+
     @Test void invalidInputAndNonDirectoryCannotReplaceOtherData() throws IOException {
         assertThrows(IOException.class, () -> new VenueStore(dir, "../escape", "revision"));
         var store = new VenueStore(dir, "A", "rev");
         String token = store.read().token();
         assertThrows(IOException.class, () -> store.save(token, "\ud800"));
-        assertThrows(IOException.class, () -> store.save(token, "测".repeat(700_000)));
         Path occupied = Files.writeString(dir.resolve("venues"), "保留");
         assertThrows(IOException.class, store::read);
         assertThrows(IOException.class, () -> store.save(token, "错误写入"));

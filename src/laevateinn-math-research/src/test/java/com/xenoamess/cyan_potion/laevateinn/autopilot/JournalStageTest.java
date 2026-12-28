@@ -91,6 +91,19 @@ class JournalStageTest {
         return VenueDesk.save(book, id, 1, HOME, profile, form);
     }
 
+    @Test void largeSurveyCanBeReservedReopenedAndSavedManually() throws IOException {
+        var data = sample();
+        String reason = "论".repeat(700_000) + "尾段";
+        first(data).put("理由", reason);
+        var evidence = apply(data);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        assertEquals("Example 1", JournalStage.firstChoice(context).journal());
+        String saved = template();
+        assertTrue(saved.contains(reason));
+        assertTrue(edit(saved).startsWith("已保存"));
+        assertTrue(template().contains(reason));
+    }
+
     @Test void verifiedSearchCreatesAnEditablePlanAndOnlyTheFrozenSurveyFeedsLaterEditions() throws IOException {
         var evidence = apply(sample());
         assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());

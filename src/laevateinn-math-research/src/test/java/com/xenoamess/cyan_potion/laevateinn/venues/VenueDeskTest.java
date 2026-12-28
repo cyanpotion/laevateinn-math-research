@@ -276,7 +276,7 @@ class VenueDeskTest {
         assertFalse(Files.exists(missingHome));
     }
 
-    @Test void manualChoiceKeepsItsWarningsEvenBeyondTheExcerptLimit() throws IOException {
+    @Test void manualChoiceAndWarningsComeFirstInLargeExcerpts() throws IOException {
         var book = start();
         var input = new StringBuilder(form(book));
         for (int i = 2; i < 50; i++) input.append(ROUTE.replace("Alpha", "Journal " + i));
@@ -294,7 +294,7 @@ class VenueDeskTest {
         assertTrue(blocked.contains("本稿已使用期刊禁止"));
         assertTrue(template(book).contains(chosen));
         var excerpt = VenueDesk.excerpt(book, ID, 1, HOME, profile);
-        assertTrue(excerpt.length() <= 2000 && excerpt.contains("摘录不完整"));
+        assertEquals(52, excerpt.lines().count());
         String line = excerpt.lines().skip(2).findFirst().orElseThrow();
         assertTrue(line.startsWith("50. 玩家指定"), line);
         assertTrue(line.contains("与已用 AI 辅助方式冲突"));
@@ -303,16 +303,16 @@ class VenueDeskTest {
         assertFalse(excerpt.contains("Synthetic") || excerpt.contains("单独写作政策") || excerpt.contains("https"));
     }
 
-    @Test void excerptStopsBeforeAnIncompleteRouteAndReportsTheOmission() throws IOException {
+    @Test void largeExcerptIncludesEveryRouteButNoFreeText() throws IOException {
         var book = start();
         var input = new StringBuilder(form(book));
         for (int i = 2; i <= 50; i++) input.append(ROUTE.replace("Alpha", "Journal " + i));
         assertTrue(save(book, input.toString()).startsWith("已保存"));
         String result = VenueDesk.excerpt(book, ID, 1, HOME, profile);
-        assertTrue(result.length() <= 2000);
+        assertTrue(result.length() > 2000);
         long shown = result.lines().filter(line -> line.endsWith("自动代投禁止。")).count();
-        assertTrue(shown > 0 && shown < 50);
-        assertTrue(result.endsWith("摘录不完整，另有 " + (50 - shown) + " 条路线未列出。"));
-        assertEquals(shown + 3, result.lines().count());
+        assertEquals(50, shown);
+        assertEquals(shown + 2, result.lines().count());
+        assertFalse(result.contains("Synthetic") || result.contains("https") || result.contains("学科一致"));
     }
 }

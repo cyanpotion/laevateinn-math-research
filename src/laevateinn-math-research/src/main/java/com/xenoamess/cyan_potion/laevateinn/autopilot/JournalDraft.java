@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -26,7 +28,8 @@ public record JournalDraft(String report) {
     private static final String UNAVAILABLE = "选刊草案已通过字段检查，但本机保存或回读失败。";
     private static final String LABEL = "\n本轮另存选刊草案，未采纳。记录摘要 ";
     private static final Pattern MARK = Pattern.compile(Pattern.quote(LABEL) + "[0-9a-f]{64}\\z");
-    private static final JsonMapper JSON = JsonMapper.builder()
+    private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build()).build())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
@@ -79,7 +82,6 @@ public record JournalDraft(String report) {
         String file = path(dispatch);
         try {
             bytes = copy(data, answer.searchSources());
-            if (bytes.length > JournalStage.MAX_RECORD) throw new IOException();
             store.saveEvidenceIf(context.id(), file, Optional.empty(), bytes, () -> {
                 context.ensureCurrent();
                 return !Thread.currentThread().isInterrupted();
@@ -158,7 +160,7 @@ public record JournalDraft(String report) {
         if (!recorded(run, index)) return Optional.empty();
         var event = run.history().get(index);
         var store = book.store();
-        store.readCommittedEvidence(run.id(), "research/workflow/state.json", 64 << 20).orElseThrow(IOException::new);
+        store.readCommittedEvidence(run.id(), "research/workflow/state.json").orElseThrow(IOException::new);
         byte[] bytes = store.readCommittedEvidence(run.id(), path(index)).orElseThrow(IOException::new);
         String gap = event.report().localGaps().getFirst();
         if (!gap.equals(mark(event.attempt(), bytes, gap.substring(0, gap.lastIndexOf(LABEL))))

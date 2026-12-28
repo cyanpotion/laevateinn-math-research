@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -38,9 +40,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class JournalStage implements Stage {
     static final String FILE = "research/journal/first-choice.json";
     private static final String SOURCES_MARKER = "#sources=";
-    // Keep archives and source reports within the store's committed-evidence budget.
-    static final int MAX_RECORD = 64 << 20;
-    private static final JsonMapper JSON = JsonMapper.builder()
+    private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build()).build())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
@@ -136,8 +137,8 @@ public final class JournalStage implements Stage {
                     Evidence.missing(context, "本轮选刊答复尚未完成，请继续逐刊核查。"));
         context.ensureCurrent();
         var store = context.notebook().store();
-        var prior = store.readEvidence(context.id(), FILE, MAX_RECORD);
-        var priorReport = store.readEvidence(context.id(), JournalSearchReport.FILE, MAX_RECORD);
+        var prior = store.readEvidence(context.id(), FILE);
+        var priorReport = store.readEvidence(context.id(), JournalSearchReport.FILE);
         var desk = desk(context, context.edition());
         Survey proposal;
         List<Map<String, String>> routes;
@@ -168,7 +169,6 @@ public final class JournalStage implements Stage {
                 digest(reservation.generation().getBytes(UTF_8)), generated, coordinator.data(), choice,
                 chosen.decision().projectLimit(), assessment.occupied().size(), assessment.risks());
         byte[] bytes = JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(archive);
-        if (bytes.length > MAX_RECORD) return Evidence.missing(context, "请精简逐刊核查记录。");
         String hash = digest(bytes);
         byte[] report = JournalSearchReport.render(context.edition(), chosen.decision().date(), hash,
                 routes, chosen.request().options().indexOf(assessment.candidate()), coordinator.searchSources(),
@@ -178,16 +178,16 @@ public final class JournalStage implements Stage {
         store.saveEvidenceIf(context.id(), FILE, prior, bytes, () -> {
             context.ensureCurrent();
             return Arrays.equals(priorReport.orElse(null),
-                    store.readEvidence(context.id(), JournalSearchReport.FILE, MAX_RECORD).orElse(null));
+                    store.readEvidence(context.id(), JournalSearchReport.FILE).orElse(null));
         });
         // Attach the comparison only to the exact survey we just saved. Its metadata never grants
         // workflow credit, so old first-choice records remain valid without a companion report.
         store.saveEvidenceIf(context.id(), JournalSearchReport.FILE, priorReport, report, () -> {
             context.ensureCurrent();
-            return Arrays.equals(bytes, store.readEvidence(context.id(), FILE, MAX_RECORD).orElse(null));
+            return Arrays.equals(bytes, store.readEvidence(context.id(), FILE).orElse(null));
         });
-        if (!Arrays.equals(bytes, store.readEvidence(context.id(), FILE, MAX_RECORD).orElse(null))
-                || !Arrays.equals(report, store.readEvidence(context.id(), JournalSearchReport.FILE, MAX_RECORD).orElse(null))
+        if (!Arrays.equals(bytes, store.readEvidence(context.id(), FILE).orElse(null))
+                || !Arrays.equals(report, store.readEvidence(context.id(), JournalSearchReport.FILE).orElse(null))
                 || !firstChoice(context).equals(choice))
             return Evidence.missing(context, "首投记录与本机计划不符，请重新核对。");
         context.ensureCurrent();
@@ -339,7 +339,7 @@ public final class JournalStage implements Stage {
             throw new IOException("缺少对应本轮研究目标的选刊请求记录。");
         }
         var store = context.notebook().store();
-        byte[] bytes = store.readEvidence(context.id(), FILE, MAX_RECORD)
+        byte[] bytes = store.readEvidence(context.id(), FILE)
                 .orElseThrow(() -> new IOException("缺少第 2 步的首投记录。"));
         Archive archive;
         try {

@@ -132,6 +132,6 @@
 
 ## 与 23a94666a 基线的区别
 
-基线自动答复限 3 至 12 条，每个字段最多 1,024 个 Java 字符，手动表单最多 50 条。当前工作区移除了这三处上限，仍要求三档、逐项来源和单行字符串。三个短标签仍各限 128 字，[选刊表存储](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/venues/VenueStore.java)仍按 UTF-8 检查 2 MiB 容量。
+基线自动答复限 3 至 12 条，每个字段最多 1,024 个 Java 字符，手动表单最多 50 条。当前工作区移除了这三处上限，仍要求三档、逐项来源和单行字符串。三个短标签仍各限 128 字，[选刊表存储](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/venues/VenueStore.java)保留 UTF-8 及版本检查，已撤去 2 MiB 表单和 64 MiB 草案的存储上限。
 
 新增的[格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/JournalSubmission.java)可以标明 `data.routes[1].费用` 这类位置。数组从 0 算起，此处对应第 2 条。检查只读提交材料，不能判断证据真假、当日有效性或首投是否可行。可对照[格式测试](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/JournalSubmissionTest.java)和[正式选刊测试](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/JournalStageTest.java)。

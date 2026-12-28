@@ -31,8 +31,7 @@ final class VenueReport {
                 .append(form.release() ? "表单选择取消计划。" : "")
                 .append("仅据本版手工记录，未核对实时政策或在投状态。\n")
                 .append("本稿登记的 AI 辅助  ").append(assistance(request));
-        for (int shown = 0; shown < total; shown++) {
-            int i = order.get(shown);
+        for (int i : order) {
             var candidate = request.options().get(i);
             var line = new StringBuilder("\n").append(i + 1).append(". ");
             if (candidate.target().equals(form.choice())) line.append("玩家指定，");
@@ -49,10 +48,6 @@ final class VenueReport {
             else if (limits.applies() == Applicability.APPLIES && limits.cooldownDays() > 0)
                 line.append("。冷却期 ").append(limits.cooldownDays()).append(" 天，须核对起算日与在投记录");
             line.append("。");
-            if (out.length() + line.length() > 1960) {
-                out.append("\n摘录不完整，另有 ").append(total - shown).append(" 条路线未列出。");
-                break;
-            }
             out.append(line);
         }
         return out.toString();

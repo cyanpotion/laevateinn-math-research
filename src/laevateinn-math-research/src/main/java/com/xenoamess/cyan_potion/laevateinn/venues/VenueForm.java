@@ -57,9 +57,9 @@ record VenueForm(Request request, Target choice, boolean release) {
         var sections = new ArrayList<Map<String, String>>();
         Map<String, String> section = header;
         int number = 0;
-        for (String raw : text.lines().toList()) {
+        for (var lines = text.lines().iterator(); lines.hasNext();) {
             number++;
-            String line = raw.strip();
+            String line = lines.next().strip();
             if (line.isEmpty() || line.startsWith("#")) continue;
             if (line.equals("[期刊]")) {
                 section = new HashMap<>();

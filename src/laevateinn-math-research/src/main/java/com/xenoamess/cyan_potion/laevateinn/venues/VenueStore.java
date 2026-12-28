@@ -1,10 +1,17 @@
 package com.xenoamess.cyan_potion.laevateinn.venues;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.StringWriter;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -19,8 +26,7 @@ import static java.nio.file.StandardOpenOption.WRITE;
 
 /** Edition-specific policy forms. Even an empty editor is bound to one profile and revision. */
 final class VenueStore {
-    private static final int LIMIT = 2 * 1024 * 1024;
-    private static final int HEADER = 65 + 37; // SHA-256 line, generation UUID line
+    private static final int HASH_LINE = 65; // SHA-256 hex plus LF
     private final Path directory;
     private final Path file;
     private final String key;
@@ -38,12 +44,22 @@ final class VenueStore {
         file = directory.resolve(key + ".txt");
     }
 
-    private static String digest(String text) {
+    private static MessageDigest sha256() {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(UTF_8)));
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
         }
+    }
+
+    private static String digest(String text) {
+        return HexFormat.of().formatHex(sha256().digest(text.getBytes(UTF_8)));
+    }
+
+    private MessageDigest payloadHash() {
+        var hash = sha256();
+        hash.update(key.getBytes(UTF_8));
+        return hash;
     }
 
     private void checkDirectory() throws IOException {
@@ -60,17 +76,26 @@ final class VenueStore {
         if (Files.notExists(file, NOFOLLOW_LINKS)) return new Snapshot("", digest(binding));
         if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) throw new IOException("选刊档案不是普通文件");
         try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
-            byte[] bytes = input.readNBytes(LIMIT + HEADER + 1);
-            if (bytes.length >= HEADER && bytes.length <= LIMIT + HEADER) {
-                String text = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-                String[] fields = text.split("\n", 3);
-                if (fields.length == 3 && fields[1].length() == 36
-                        && fields[0].equals(digest(key + fields[1] + "\n" + fields[2]))) {
-                    return new Snapshot(fields[2], digest(binding + fields[0]));
-                }
+            byte[] header = input.readNBytes(HASH_LINE);
+            if (header.length != HASH_LINE || header[HASH_LINE - 1] != '\n') throw damaged();
+            String expected = new String(header, 0, HASH_LINE - 1, UTF_8);
+            if (!expected.matches("[0-9a-f]{64}")) throw damaged();
+            var hash = payloadHash();
+            var payload = new DigestInputStream(input, hash);
+            byte[] generation = payload.readNBytes(37); // UUID plus LF
+            if (generation.length != 37 || generation[36] != '\n'
+                    || !new String(generation, 0, 36, UTF_8).matches("[0-9a-f-]{36}")) throw damaged();
+            try (var reader = new InputStreamReader(payload, UTF_8.newDecoder())) {
+                var form = new StringWriter();
+                reader.transferTo(form);
+                if (!expected.equals(HexFormat.of().formatHex(hash.digest()))) throw damaged();
+                return new Snapshot(form.toString(), digest(binding + expected));
             }
         }
-        throw new IOException("选刊档案损坏或与稿件版本不符，请核对原文件");
+    }
+
+    private static IOException damaged() {
+        return new IOException("选刊档案损坏或与稿件版本不符，请核对原文件");
     }
 
     @FunctionalInterface
@@ -91,16 +116,30 @@ final class VenueStore {
         return save(expectedToken, form, () -> {}, after);
     }
 
-    static boolean fits(String form) {
-        return form != null && form.length() <= LIMIT && UTF_8.newEncoder().canEncode(form)
-                && form.getBytes(UTF_8).length <= LIMIT;
+    static boolean validText(String form) {
+        return form != null && form.codePoints().noneMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE);
+    }
+
+    // Stream the original on-disk format, reserving the first line for the resulting digest.
+    private void write(Path temp, String form) throws IOException {
+        var hash = payloadHash();
+        try (var output = FileChannel.open(temp, WRITE, NOFOLLOW_LINKS);
+             var writer = new BufferedWriter(new OutputStreamWriter(
+                     new DigestOutputStream(Channels.newOutputStream(output), hash), UTF_8.newEncoder()))) {
+            output.position(HASH_LINE);
+            writer.write(UUID.randomUUID().toString());
+            writer.write('\n');
+            writer.write(form);
+            writer.flush();
+            var header = ByteBuffer.wrap((HexFormat.of().formatHex(hash.digest()) + "\n").getBytes(UTF_8));
+            output.position(0);
+            while (header.hasRemaining()) output.write(header);
+        }
     }
 
     // Check live inputs, replace the form and register the decision in one writer order.
     <T> T save(String expectedToken, String form, Before before, After<T> after) throws IOException {
-        if (!fits(form)) throw new IOException("选刊表单内容无效或过长");
-        // A fresh generation prevents a stale editor from succeeding after a change and a revert.
-        String payload = UUID.randomUUID() + "\n" + form;
+        if (!validText(form)) throw new IOException("选刊表单文字编码无效");
         synchronized (VenueStore.class) {
             checkDirectory();
             Files.createDirectories(directory);
@@ -111,7 +150,7 @@ final class VenueStore {
                 before.check();
                 Path temp = Files.createTempFile(directory, "save-", ".tmp");
                 try {
-                    Files.writeString(temp, digest(key + payload) + "\n" + payload, UTF_8, WRITE, NOFOLLOW_LINKS);
+                    write(temp, form);
                     Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING);
                 } finally {
                     Files.deleteIfExists(temp);
