@@ -16,7 +16,9 @@ final class StudioForm implements ResearchSession.Prompt {
     private static final int LIMIT = 5_000_000, LEFT = 78, WIDTH = 766, LINE_HEIGHT = 30, TITLE_ROWS = 4;
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x8A541B),
             MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), ALERT = new Color(0x963F2A);
-    private final StudioChatInput body, number;
+    private final Clipboard clipboard;
+    private final StudioChatInput number;
+    private StudioChatInput body;
     private StudioChatInput dragging;
     private Consumer<String> submit;
     private Consumer<PdfFilePicker.Reply> pdfPicker;
@@ -30,11 +32,20 @@ final class StudioForm implements ResearchSession.Prompt {
     StudioForm() { this(null); }
 
     StudioForm(Clipboard clipboard) {
-        body = new StudioChatInput(clipboard, LIMIT);
-        number = new StudioChatInput(clipboard, 8);
+        this.clipboard = clipboard;
+        number = new StudioChatInput(clipboard, 10);
     }
 
     @Override public void request(String title, String initial, Consumer<String> accept) {
+        open(title, initial, accept, LIMIT);
+    }
+
+    @Override public void proof(String title, String initial, Consumer<String> accept) {
+        // The full checklist and both Lean files can share a single editable document.
+        open(title, initial, accept, Integer.MAX_VALUE);
+    }
+
+    private void open(String title, String initial, Consumer<String> accept, int limit) {
         // A delayed preflight can finish while another draft is open. Preserve the active draft.
         if (showing()) return;
         Objects.requireNonNull(initial);
@@ -49,7 +60,8 @@ final class StudioForm implements ResearchSession.Prompt {
             heading = "编辑内容";
             instructions = title;
         }
-        oversized = initial.codePointCount(0, initial.length()) > LIMIT;
+        body = new StudioChatInput(clipboard, limit);
+        oversized = initial.length() > limit && initial.codePointCount(0, initial.length()) > limit;
         original = oversized ? "" : initial;
         body.replace(original);
         body.start();
@@ -131,7 +143,7 @@ final class StudioForm implements ResearchSession.Prompt {
         declaration = null;
         pendingPick = 0;
         dragging = null;
-        body.replace("");
+        body = null;
         number.replace("");
         heading = instructions = original = hint = "";
         notes = null;
@@ -182,13 +194,13 @@ final class StudioForm implements ResearchSession.Prompt {
     private void jump() {
         int max = body.lineCount() - offset();
         String digits = number.text().strip();
-        int target = digits.matches("[0-9]{1,8}") ? Integer.parseInt(digits) : 0;
+        long target = digits.matches("[0-9]{1,10}") ? Long.parseLong(digits) : 0;
         if (number.overflowed() || target < 1 || target > max) {
             number.key(GLFW_KEY_A, GLFW_MOD_CONTROL);
             hint = max == 0 ? "首行下方还没有正文。" : "请输入 1 至 " + max + " 之间的行号。";
             return;
         }
-        body.jump(target + offset());
+        body.jump((int) target + offset());
         focusLineNumber(false);
     }
 
@@ -369,12 +381,12 @@ final class StudioForm implements ResearchSession.Prompt {
         if (jumping) {
             c.text("行号", LEFT, y + 26, 18, MUTED);
             c.g.setColor(Color.WHITE);
-            c.g.fillRoundRect(128, y, 126, 38, 9, 9);
-            c.area("form_line", 128, y, 126, 38, true);
-            number.paint(c, 137, y + 4, 108, 30, true, true);
-            c.button("form_go", "跳转", 265, y, 86, 38, true, true);
-            c.button("form_return", "返回", 360, y, 86, 38, false, true);
-            c.text(position, 469, y + 26, 15, MUTED);
+            c.g.fillRoundRect(128, y, 158, 38, 9, 9);
+            c.area("form_line", 128, y, 158, 38, true);
+            number.paint(c, 137, y + 4, 140, 30, true, true);
+            c.button("form_go", "跳转", 297, y, 86, 38, true, true);
+            c.button("form_return", "返回", 392, y, 86, 38, false, true);
+            c.text(position, 501, y + 26, 15, MUTED);
         } else {
             c.text(position, LEFT, y + 26, 18, MUTED);
             if (body.canUndo()) c.button("form_undo", "撤销", 328, y, 90, 38, false, true);

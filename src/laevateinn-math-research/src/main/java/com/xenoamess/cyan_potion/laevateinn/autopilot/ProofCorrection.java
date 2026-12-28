@@ -132,8 +132,7 @@ public final class ProofCorrection {
         if (end <= start.length() || !form.startsWith(BY, end))
             throw new InvalidEdit("请在第二行填写单行命题，保留行尾的 := by。");
         String statement = form.substring(start.length(), end);
-        if (statement.isBlank() || statement.length() > 4096)
-            throw new InvalidEdit("请填写命题，长度不超过 4096。");
+        if (statement.isBlank()) throw new InvalidEdit("请填写命题。");
         replace(number, statement, form.substring(newline + 1));
     }
 
@@ -149,7 +148,7 @@ public final class ProofCorrection {
         } catch (ProofDraft.InvalidDeclaration invalid) {
             throw new InvalidEdit(invalid.getMessage());
         } catch (IOException invalid) {
-            throw new InvalidEdit("暂存证明超出限制或格式有误，请核对。");
+            throw new InvalidEdit("暂存证明格式有误，请核对。");
         }
         context.ensureCurrent();
         if (!policy.equals(policy(context)) || !rows.equals(ClaimDesk.pendingCandidates(context.notebook(),

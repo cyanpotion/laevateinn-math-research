@@ -204,6 +204,31 @@ final class StudioFormTest {
         assertEquals(List.of("前文\n证补明。"), answers);
     }
 
+    @Test void aProofCanGrowPastTheRegularLimitAndReopenAtItsLastDeclaration() throws Exception {
+        String rows = ("theorem item : True := by trivial -- " + "x".repeat(470) + "\n").repeat(10_000);
+        assertTrue(rows.length() > 5_000_000);
+        String source = rows + "theorem last : True := by trivial";
+        form.proof("整理结论", "", answers::add);
+        clipboard.setContents(new StringSelection(source), null);
+        ctrl(GLFW_KEY_V);
+        click("form_confirm");
+        assertEquals(source, answers.getFirst());
+
+        form.proof("整理结论", source, answers::add);
+        click("form_jump");
+        form.type("10001");
+        click("form_go");
+        form.type("-- ");
+        click("form_undo");
+        click("form_redo");
+        click("form_confirm");
+        assertEquals(rows + "-- theorem last : True := by trivial", answers.getLast());
+        form.request("整理结论", source, answers::add);
+        assertNull(paint().find("form_input"));
+        click("form_cancel");
+        assertEquals(2, answers.size());
+    }
+
     @Test void oversizedOriginalCanOnlyBeDismissed() throws Exception {
         form.request("原稿", "a".repeat(5_000_001), answers::add);
         form.type("短文本");

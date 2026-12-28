@@ -149,8 +149,8 @@ final class StudioProofCorrection {
             try {
                 if (trial) {
                     String preview = draft.trialPreview(number);
-                    if (preview == null || preview.isBlank() || preview.codePointCount(0, preview.length()) > 5_000_000)
-                        return () -> notice("无法完整显示试编预览，未运行。请减少项数后重试。");
+                    if (preview == null || preview.isBlank())
+                        return () -> notice("未取得试编预览，未运行。请重新打开「试编暂存」。");
                     return () -> confirmTrial(draft, number, preview);
                 }
                 String text = declaration.enabled() ? draft.declarationTemplate(number) : draft.template(number);
@@ -181,7 +181,7 @@ final class StudioProofCorrection {
 
     private void confirmTrial(String shown, String guidance, String progress, Trial action) {
         long beforePreview = room.revision();
-        room.edit("试编暂存  ·  " + guidance
+        room.editProof("试编暂存  ·  " + guidance
                 + "只试编，不核定、不改稿、不外发。\n请核对完整的 Solution.lean，保持原样后确认。"
                 + "若不信任本机环境，请取消。", shown, input -> {
             if (!room.renderedAfter(beforePreview) || !selected() || !available(room) || !shown.equals(input)) {
@@ -216,7 +216,7 @@ final class StudioProofCorrection {
                 + "请复查命题与原文结论是否等价，核对后续证明的依赖。仅本机暂存，不核定、不外发。"
                 : "校对第 " + number + " 项  ·  " + warning
                         + "从第三行起修改证明。确认后仅在本机暂存，不验证、不外发。";
-        room.edit(title, text, input -> {
+        room.editProof(title, text, input -> {
             if (!selected() || !available(room)) {
                 copyOnly(input);
                 return;
@@ -239,7 +239,7 @@ final class StudioProofCorrection {
     }
 
     private void copyOnly(String input) {
-        if (selected()) room.edit("仅供复制  ·  " + REOPEN + "请先复制本次输入，关闭此框不会保存。", input,
+        if (selected()) room.editProof("仅供复制  ·  " + REOPEN + "请先复制本次输入，关闭此框不会保存。", input,
                 ignored -> room.message = REOPEN);
     }
 }

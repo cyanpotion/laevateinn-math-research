@@ -2,8 +2,10 @@ package com.xenoamess.cyan_potion.laevateinn.leandesk;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Lexical hints only. Neither comments nor string contents are proof obligations. */
@@ -15,10 +17,11 @@ final class LeanScan {
     private enum Next { NONE, NAMESPACE, DECLARATION }
     private Next next = Next.NONE;
     private boolean expectsTerm;
-    private final Set<String> names = new HashSet<>();
-    private final ArrayDeque<String> scopes = new ArrayDeque<>();
-    private String namespace = "";
-    private boolean nameLimit;
+    private record Name(int parent, String part) { }
+    private final Map<Name, Integer> identifiers;
+    private final Set<Integer> names = new HashSet<>();
+    private final ArrayDeque<Integer> scopes = new ArrayDeque<>();
+    private int namespace;
     private int line = 1;
     private int commentDepth;
     private String closing;
@@ -27,14 +30,15 @@ final class LeanScan {
     private int braces;
     private final ArrayDeque<Integer> outerExpressions = new ArrayDeque<>();
 
-    private LeanScan() {}
+    private LeanScan(Map<Name, Integer> identifiers) { this.identifiers = identifiers; }
 
     static String describe(String source) {
         return describe(source, null);
     }
 
     static String describe(String source, String previous) {
-        var scan = new LeanScan();
+        boolean compare = previous != null && !source.equals(previous);
+        var scan = new LeanScan(compare ? new HashMap<>() : null);
         source.lines().forEach(scan::line);
         StringBuilder text = new StringBuilder("草稿 ").append(scan.line - 1).append(" 行，定理与引理关键词 ")
                 .append(scan.declarations).append(" 处。待补标记 ").append(scan.holes)
@@ -44,21 +48,17 @@ final class LeanScan {
         if (scan.closing != null || scan.commentDepth > 0 || !scan.outerExpressions.isEmpty()) {
             text.append("\n发现未闭合的注释、引号或插值，请核对后续行。");
         }
-        if (previous != null && !source.equals(previous)) {
-            var old = new LeanScan();
+        if (compare) {
+            var old = new LeanScan(scan.identifiers);
             previous.lines().forEach(old::line);
             if (scan.declarations < old.declarations) {
                 text.append("\n定理与引理关键词从 ").append(old.declarations).append(" 处减少到 ")
                         .append(scan.declarations).append(" 处。请在「数学结论」核对合并、移除或漏写的目标。");
             }
-            if (old.nameLimit || scan.nameLimit) {
-                text.append("\n声明名比对超出文本扫描范围，请手动核对结论映射。");
-            } else {
-                old.names.removeAll(scan.names);
-                if (!old.names.isEmpty()) {
-                    text.append("\n有 ").append(old.names.size()).append(" 项声明名或命名空间在本版未找到。")
-                            .append("请核对改名、移除及 Comparator 目标映射。");
-                }
+            old.names.removeAll(scan.names);
+            if (!old.names.isEmpty()) {
+                text.append("\n有 ").append(old.names.size()).append(" 项声明名或命名空间在本版未找到。")
+                        .append("请核对改名、移除及 Comparator 目标映射。");
             }
             if (scan.holes > old.holes || scan.audit > old.audit) {
                 text.append("\n与上一版草稿相比，待补标记 ").append(old.holes).append(" → ").append(scan.holes)
@@ -156,17 +156,18 @@ final class LeanScan {
         line++;
     }
 
-    // Names stay local. Only counts are returned, even when a declaration spans several lines.
+    // Share namespace prefixes across both drafts instead of copying them into every name.
     private void recordName(String token) {
-        if (nameLimit) return;
-        if (scopes.size() >= 256 || names.size() >= 5000 || namespace.length() + token.length() > 512) {
-            nameLimit = true;
-            return;
+        if (identifiers == null) return;
+        boolean root = token.startsWith("_root_.");
+        int qualified = root ? 0 : namespace;
+        for (String part : (root ? token.substring(7) : token).split("\\.", -1)) {
+            var name = new Name(qualified, part);
+            qualified = identifiers.computeIfAbsent(name, ignored -> identifiers.size() + 1);
         }
-        String qualified = token.startsWith("_root_.") ? token.substring(7) : namespace + token;
         if (next == Next.NAMESPACE) {
             scopes.push(namespace);
-            namespace = qualified + ".";
+            namespace = qualified;
         } else {
             names.add(qualified);
         }
@@ -187,8 +188,7 @@ final class LeanScan {
         switch (token) {
             case "namespace" -> { next = Next.NAMESPACE; return; }
             case "section" -> {
-                if (scopes.size() < 256) scopes.push(namespace);
-                else nameLimit = true;
+                if (identifiers != null) scopes.push(namespace);
                 return;
             }
             case "end" -> {

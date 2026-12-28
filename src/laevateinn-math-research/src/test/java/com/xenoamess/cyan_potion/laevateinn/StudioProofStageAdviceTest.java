@@ -41,9 +41,11 @@ class StudioProofStageAdviceTest {
             String all = "本版已核定 1 项声明。原生核验尝试 " + count + " 条命令，正常退出 " + count + " 条。";
             assertTrue(StudioReview.guidance(blocked(4, List.of(all), 1)).getFirst().contains("不代表证明通过"));
         }
+        String large = PROGRESS.replace("4 项", "10001 项") + "最后一条超时。";
+        assertTrue(StudioReview.guidance(blocked(4, List.of(large), 1)).getFirst().contains(large));
         for (var invalid : List.of(PROGRESS, PROGRESS + "最后一条退出码 2147483648。", PROGRESS + "最后一条退出码 0。",
                 PROGRESS + "最后一条超时。\nPrivate manuscript", PROGRESS + "最后一条超时。 C:\\private",
-                PROGRESS.replace("2 条", "4 条"), PROGRESS.replace("4 项", "4097 项") + "最后一条超时。")) {
+                PROGRESS.replace("2 条", "4 条"), large.replace("10001", "2147483648"))) {
             assertTrue(StudioReview.guidance(blocked(4, List.of(invalid), 1)).isEmpty());
         }
     }

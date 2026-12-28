@@ -170,12 +170,27 @@ final class LeanDeskTest {
         assertTrue(save("a", 1, source + "-- revised\r\n").contains("保存时版本锁  ·  v4.21.0"));
     }
 
+    @Test void aLargeDraftReopensWithItsLastDeclarationAndScansTheWholePreviousEdition() throws IOException {
+        paper("a");
+        StringBuilder source = new StringBuilder("-- ").append("界".repeat(350_000)).append('\n');
+        for (int i = 1; i <= 10_001; i++) source.append("theorem item").append(i).append(" : True := by trivial\n");
+        String original = source.toString();
+        save("a", 1, original);
+        notebook = new Notebook(home, profile);
+        assertEquals(original, template("a", 1));
+        notebook.store().saveDraft("a", "Updated manuscript", null);
+        String updated = original.replace("item10001", "revised");
+        String result = save("a", 2, updated);
+        assertTrue(result.contains("1 项声明名或命名空间"), result);
+        assertEquals(updated, template("a", 2));
+    }
+
     @Test void damagedDraftCannotLookEmptyAndOverwriteButDoesNotBlockLaterEditions() throws IOException {
         Path root = paper("a");
         String header = "-- LeanDesk draft | Lean pending\n";
         for (String damaged : new String[]{header, header + "  \n\t", header + "broken\0source",
                 "-- LeanDesk draft | Lean pending | Step4 invalid\nexample : True := by trivial",
-                header + "a".repeat(1024 * 1024 + 1), "-- LeanDesk draft | Lean stable\r\nexample : True := by trivial"}) {
+                "-- LeanDesk draft | Lean stable\r\nexample : True := by trivial"}) {
             notebook.store().saveEvidence("a", "lean/DraftV001.lean", damaged.getBytes(UTF_8));
             String before = head(root);
             assertThrows(IOException.class, () -> template("a", 1));
@@ -188,7 +203,7 @@ final class LeanDeskTest {
 
     @Test void invalidInputUnreadableArchiveAndExternalEditsCannotBeOverwritten() throws IOException {
         Path root = paper("a");
-        for (String bad : new String[]{"", "\r\n\t ", template("a", 1), "abc\0", "\uD800", "界".repeat(350_000)}) {
+        for (String bad : new String[]{"", "\r\n\t ", template("a", 1), "abc\0", "\uD800"}) {
             assertThrows(IOException.class, () -> save("a", 1, bad));
         }
         assertFalse(Files.exists(root.resolve("lean/DraftV001.lean")));

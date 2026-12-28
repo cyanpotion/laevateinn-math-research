@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.leandesk;
 
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -20,7 +21,6 @@ public final class LeanDesk {
     private static final String START = "-- Write or paste your Lean proof for this edition here.\n";
     private static final String HEADER = "-- LeanDesk draft | Lean ";
     private static final String RULES = " | Step4 ";
-    private static final int MAX_BYTES = 1024 * 1024;
     private static final String DISCLAIMER = "\n仅做文本检查。未重放 Lean，未执行本机 Comparator 或官方核验。";
 
     private LeanDesk() {}
@@ -91,9 +91,6 @@ public final class LeanDesk {
         if (form == null || form.isBlank() || form.strip().equals(START.strip())) {
             throw new IOException("请写入或粘贴本版的 Lean 源码。");
         }
-        if (form.length() > MAX_BYTES || form.getBytes(UTF_8).length > MAX_BYTES) {
-            throw new IOException("草稿超出 1 MiB，请分出本版要编辑的证明。");
-        }
         if (form.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE
                 || Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t')) {
             throw new IOException("请移除无效字符或控制符。");
@@ -154,7 +151,7 @@ public final class LeanDesk {
     }
 
     private static Optional<Draft> read(PaperStore store, String id, int edition) throws IOException {
-        var bytes = store.readEvidence(id, path(edition), MAX_BYTES + 256);
+        var bytes = store.readEvidence(id, path(edition), Formalization.readBudget());
         if (bytes.isEmpty()) return Optional.empty();
         String text = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.get())).toString();
         int end = text.indexOf('\n');

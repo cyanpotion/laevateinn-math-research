@@ -212,7 +212,7 @@ final class StudioReview {
             + "补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
     private static final String EXISTING_PROOF = "本篇已有证明文件或核定记录，已保留原件。请先核对本篇 Lean 输入。";
     private static final Pattern NATIVE_PROGRESS = Pattern.compile(
-            "本版已核定 ([1-9][0-9]{0,3}) 项声明。原生核验尝试 ([0-9]) 条命令，正常退出 ([0-9]) 条。"
+            "本版已核定 ([1-9][0-9]{0,9}) 项声明。原生核验尝试 ([0-9]) 条命令，正常退出 ([0-9]) 条。"
                     + "(最后一条(?:超时|未取得退出码|退出码 (-?[1-9][0-9]{0,9}))。)?");
     private static final String CLAIMS = "在最新版「研究记录 → 研究助手 → 数学结论 → 整理结论」";
     private static final String MISSING_CHALLENGE = "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。";
@@ -361,7 +361,7 @@ final class StudioReview {
         if (progress.matches()) {
             int attempts = Integer.parseInt(progress.group(2));
             int normal = Integer.parseInt(progress.group(3));
-            if (Integer.parseInt(progress.group(1)) > 4096
+            if (Long.parseLong(progress.group(1)) > Integer.MAX_VALUE
                     || attempts - normal != (progress.group(4) == null ? 0 : 1)) return "";
             if (progress.group(5) != null) {
                 long code = Long.parseLong(progress.group(5));

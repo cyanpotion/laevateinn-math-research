@@ -212,6 +212,27 @@ final class StudioLeanTest {
         assertFalse(mismatch.contains("工具可用"));
     }
 
+    @Test void reportsTheLastTargetEvenWhenBothLocalIndexesExceedOneMiB() throws IOException {
+        var claims = new StringBuilder("{\"claims\":[");
+        var config = new StringBuilder("{\"challenge_module\":\"Challenge\",\"solution_module\":\"Solution\",\"theorem_names\":[");
+        String prefix = "PRIVATE." + "t".repeat(100);
+        for (int i = 1; i <= 10_001; i++) {
+            if (i > 1) {
+                claims.append(',');
+                config.append(',');
+            }
+            claims.append("{\"id\":\"C").append(i).append("\",\"target\":\"").append(prefix).append(i).append("\"}");
+            config.append('"').append(prefix).append(i).append('"');
+        }
+        write("research/claims.json", claims.append("]}").toString());
+        write("lean/comparator.json", config.append("]}").toString());
+        var report = inspect(LeanToolchains.latest());
+        assertTrue(report.contains("已登记 10001 项"), report);
+        assertTrue(report.contains("10001 项目标，目标名与清单一致"), report);
+        write("lean/comparator.json", config.toString().replace("10001\"", "10002\""));
+        assertTrue(inspect(LeanToolchains.latest()).contains("目标名与清单不一致"));
+    }
+
     @Test void materialNamesCountsAndConflictsAreDistinguishedFromActualCoverage() throws IOException {
         write("lean/lean-toolchain", "4.10.0");
         write("lean/lake-manifest.json", "{\"packages\":[]}");

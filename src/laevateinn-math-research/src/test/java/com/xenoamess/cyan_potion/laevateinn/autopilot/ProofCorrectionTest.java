@@ -83,7 +83,7 @@ final class ProofCorrectionTest {
         assertFalse(prompt.contains(FIX) || prompt.contains("Path.noMark") || prompt.contains("Option.none"));
     }
 
-    @Test void bothCorrectionModesPreserveLongProofsAndRejectOverflowWithoutOverwriting() throws Exception {
+    @Test void bothCorrectionModesPreserveLongProofsAndStatements() throws Exception {
         var edit = open();
         String proof = "symm\n".repeat(1700) + "rfl";
         String form = edit.template(1).replace("rfl", proof);
@@ -95,9 +95,14 @@ final class ProofCorrectionTest {
         var saved = open();
         assertEquals(revised, saved.declarationTemplate(1));
         assertEquals(1702, saved.trialPreview(1).lines().filter("  symm"::equals).count());
-        assertThrows(ProofCorrection.InvalidEdit.class,
-                () -> saved.save(1, form.replace(proof, "symm\n".repeat(9998) + "rfl")));
-        assertEquals(revised, open().declarationTemplate(1));
+        String expanded = form.replace(proof, "symm\n".repeat(10_000) + "rfl");
+        saved.save(1, expanded);
+        var extended = open();
+        assertEquals(expanded, extended.template(1));
+        String declaration = extended.declarationTemplate(1).replace(" = 1", " ".repeat(4096) + "= 1");
+        extended.saveDeclaration(1, declaration);
+        assertEquals(declaration, open().declarationTemplate(1));
+        assertEquals(10_000, open().trialPreview(1).lines().filter("  symm"::equals).count());
         assertEquals(edit.template(2), open().template(2));
     }
 
@@ -164,7 +169,7 @@ final class ProofCorrectionTest {
                 form.replace("Path.first", "Path.firstMore"), form.replace(" := by\n", " :=\n"),
                 form.replace(" := by\n", " := by rfl\n"), form.replace(": (1 : Nat) = 1", ""),
                 form.replace(": (1 : Nat) = 1", ": secret"), form.replace(" = 1", "\n = 1"),
-                form.replace(" = 1", " ".repeat(4096) + "= 1"), form.replace("rfl", " "),
+                form.replace("rfl", " "),
                 form.replace("rfl", "secret".repeat(1400)), form.replace("rfl", "exact secret"),
                 form + "\ntheorem Path.more : True := by\n  trivial")) {
             var problem = assertThrows(ProofCorrection.InvalidEdit.class, () -> edit.saveDeclaration(1, invalid));

@@ -120,6 +120,41 @@ final class StudioProofCorrectionTest {
         return ProofCorrection.open(book, id, 1, home, profile);
     }
 
+    @Test void nativeClaimEditorSavesAndReopensTheLastOfTenThousandLargeRows() throws Exception {
+        Path profile = home.resolve("profile");
+        String id = seed(profile);
+        for (int pass = 0; pass < 2; pass++) {
+            try (var room = new ResearchSession(home, profile, false)) {
+                room.nativeEditor();
+                press(room, "library");
+                press(room, "book_0");
+                press(room, "research_record");
+                press(room, "assistants");
+                click(room, "edit_claims");
+                String template = ClaimDesk.template(room.notebook, id, 1, home, profile);
+                if (pass == 0) {
+                    StringBuilder form = new StringBuilder();
+                    template.lines().filter(line -> line.startsWith("#")).forEach(line -> form.append(line).append('\n'));
+                    String fields = "｜1｜Claim A.｜" + "p".repeat(500) + "｜｜Proof 1｜Example.item";
+                    for (int i = 1; i <= 10_001; i++) form.append('C').append(i).append(fields).append(i).append('\n');
+                    assertTrue(form.length() > 5_000_000);
+                    submit(room, form.toString());
+                } else {
+                    assertTrue(template.endsWith("Example.item10001\n"));
+                    click(room, "form_jump");
+                    room.chatText(Long.toString(template.lines().count()));
+                    click(room, "form_go");
+                    room.chatText("Reviewed");
+                    click(room, "form_confirm");
+                }
+                var saved = ClaimDesk.template(room.notebook, id, 1, home, profile);
+                assertEquals(10_001, saved.lines().filter(line -> !line.startsWith("#")).count());
+                assertTrue(saved.contains((pass == 0 ? "\nC" : "\nReviewedC") + "10001｜1｜Claim A."));
+                assertTrue(ClaimDesk.reviewed(room.notebook, id, 1, profile).isEmpty());
+            }
+        }
+    }
+
     @Test void onlyTheNativeEditorCanCorrectOneProofAndRetryWithoutApprovingIt() throws Exception {
         Path profile = home.resolve("profile");
         String id = seed(profile);

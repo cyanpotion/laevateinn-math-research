@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
@@ -31,7 +32,6 @@ final class StudioLean {
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
-    private static final int JSON_LIMIT = 1024 * 1024;
 
     private StudioLean() { }
 
@@ -336,7 +336,7 @@ final class StudioLean {
 
     private static JsonNode json(Path root, String name) throws IOException {
         Path file = root.resolve(name);
-        var node = JSON.readTree(RecoveryFiles.read(file, JSON_LIMIT));
+        var node = JSON.readTree(RecoveryFiles.read(file, Formalization.readBudget()));
         if (node == null || !node.isObject() || !exactSpelling(root, file, name)) throw new IOException();
         return node;
     }
