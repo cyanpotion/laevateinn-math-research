@@ -103,6 +103,9 @@ class LeanWorkspaceKitTest {
         module(Files.createDirectory(lib.resolve("Std")), "Internal");
         for (var name : List.of("Init", "Init/Prelude", "Std", "Std/Internal"))
             Files.writeString(lib.resolve(name + ".ir"), "olean\004\0014.37.1\0" + name);
+        for (var name : List.of("Init", "Init/Prelude", "Std/Internal"))
+            Files.writeString(lib.resolve(name + ".ir.sig"), "olean\004\0014.37.1\0sig" + name);
+        Files.writeString(lib.resolve("Init/Unrelated.ir.sig"), "not part of a module");
         for (var kit : List.of(Verifier.COMPILE, Verifier.EXPORT, Verifier.COMPARE)) {
             var work = workspace();
             LeanWorkspaceKit.installVerifier(work, root, kit);
@@ -114,12 +117,72 @@ class LeanWorkspaceKitTest {
             assertEquals(kit != Verifier.COMPARE, Files.exists(tools.resolve("lib/lean/Init/Prelude.ir")));
             assertEquals(kit != Verifier.COMPARE, Files.exists(tools.resolve("lib/lean/Std")));
             assertEquals(kit != Verifier.COMPARE, Files.exists(tools.resolve("lib/lean/Std/Internal.ir")));
+            assertTrue(Files.notExists(tools.resolve("lib/lean/Init/Unrelated.ir.sig")));
+            assertTrue(Files.notExists(tools.resolve("lib/lean/Std.ir.sig")));
+            for (var name : List.of("Init", "Init/Prelude", "Std/Internal")) {
+                var source = lib.resolve(name + ".ir.sig");
+                var copy = tools.resolve("lib/lean").resolve(name + ".ir.sig");
+                if (kit == Verifier.COMPARE) assertTrue(Files.notExists(copy));
+                else {
+                    assertEquals(-1, Files.mismatch(source, copy));
+                    assertFalse(Files.isSameFile(source, copy));
+                }
+            }
         }
         Files.writeString(lib.resolve("Init/Prelude.ir"), "bad IR");
         for (var kit : List.of(Verifier.COMPILE, Verifier.EXPORT)) {
             var work = workspace();
             assertThrows(IOException.class, () -> LeanWorkspaceKit.installVerifier(work, root, kit));
             assertTrue(Files.notExists(work.resolve("tools")));
+        }
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void presentIrSignaturesMustPassTheSameChecksAsModules() throws Exception {
+        var root = fixture();
+        var lib = root.resolve("lib/lean");
+        var work = workspace();
+        for (var name : List.of("Init", "Init/Prelude"))
+            Files.writeString(lib.resolve(name + ".ir"), "olean\004\0014.37.1\0" + name);
+        var signature = Files.writeString(lib.resolve("Init/Prelude.ir.sig"), "olean\004\0014.37.0\0wrong");
+        assertThrows(IOException.class, () -> LeanWorkspaceKit.installVerifier(work, root, Verifier.COMPILE));
+        assertTrue(Files.notExists(work.resolve("tools")));
+        Files.writeString(signature, "olean\004\0014.37.1\0signature");
+        Files.createLink(temp.resolve("alias"), signature);
+        assertThrows(IOException.class, () -> LeanWorkspaceKit.installVerifier(work, root, Verifier.COMPILE));
+        assertTrue(Files.notExists(work.resolve("tools")));
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    void metaImportNeedsThePrivateDependencySignatureInLean4371() throws Exception {
+        var tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
+        try (var process = WindowsResearchProcess.create(temp)) {
+            var work = process.workspace();
+            LeanWorkspaceKit.installVerifier(work, tools, Verifier.COMPILE);
+            Files.writeString(work.resolve("Challenge.lean"), """
+                    module
+                    prelude
+                    public section
+                    inductive Sample where
+                      | demo
+                    public def one : Sample := Sample.demo
+                    """, CREATE_NEW, NOFOLLOW_LINKS);
+            Files.writeString(work.resolve("Solution.lean"), "module\nprelude\nimport Challenge\n", CREATE_NEW, NOFOLLOW_LINKS);
+            Files.writeString(work.resolve("Audit.lean"), "module\nprelude\npublic meta import Solution\n", CREATE_NEW, NOFOLLOW_LINKS);
+            for (String module : List.of("Challenge", "Solution")) {
+                var command = List.of("lean.exe", "-o", module + ".olean", module + ".lean");
+                assertEquals(0, process.runVerifier(command, 30000, 4096).exitCode());
+            }
+            var audit = List.of("lean.exe", "Audit.lean");
+            assertEquals(0, process.runVerifier(audit, 30000, 4096).exitCode());
+            var signature = work.resolve("Challenge.ir.sig");
+            var held = Files.move(signature, work.resolve("held.sig"));
+            var without = process.runVerifier(audit, 30000, 4096);
+            assertEquals(1, without.exitCode());
+            assertTrue(without.output().contains("missing data file for module Challenge"));
+            Files.move(held, signature);
+            assertEquals(0, process.runVerifier(audit, 30000, 4096).exitCode());
         }
     }
 

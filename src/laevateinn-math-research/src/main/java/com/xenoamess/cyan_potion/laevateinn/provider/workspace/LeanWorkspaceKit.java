@@ -179,7 +179,13 @@ final class LeanWorkspaceKit implements AutoCloseable {
     private void module(Path source, Path destination, String name) throws IOException, InterruptedException {
         for (String suffix : List.of(".olean", ".olean.server", ".olean.private"))
             file(source.resolve(name + suffix), destination.resolve(name + suffix), MODULE);
-        if (includeIr) file(source.resolve(name + ".ir"), destination.resolve(name + ".ir"), MODULE);
+        if (includeIr) {
+            file(source.resolve(name + ".ir"), destination.resolve(name + ".ir"), MODULE);
+            // A meta import can need a private dependency's IR signature. Older local subsets may omit it.
+            Path signature = source.resolve(name + ".ir.sig");
+            if (!Files.notExists(signature, NOFOLLOW_LINKS))
+                file(signature, destination.resolve(name + ".ir.sig"), MODULE);
+        }
     }
 
     private void file(Path source, Path destination, byte[] header) throws IOException, InterruptedException {
