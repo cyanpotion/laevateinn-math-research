@@ -16,6 +16,14 @@ import java.util.function.Supplier;
 public interface ResearchProvider extends AutoCloseable {
     enum Capability { WEB_SEARCH, LIVE_STEER }
 
+    enum WebSearch {
+        DISABLED, OPTIONAL, REQUIRED;
+
+        public static WebSearch forRequirement(boolean required) {
+            return required ? REQUIRED : DISABLED;
+        }
+    }
+
     String id();
     String label();
     Set<Capability> capabilities();
@@ -26,9 +34,16 @@ public interface ResearchProvider extends AutoCloseable {
     /** End this delegation, including any idle native thread retained between coordinator requests. */
     @Override default void close() { }
 
-    /** A workspace grant belongs to one coordinator request. Independent reviewers see only their message. */
-    record Request(UUID id, Message message, String model, String effort, boolean search, boolean independent,
+    /** Only a coordinator can edit a workspace. A peer reviewer may read a frozen evidence set. */
+    record Request(UUID id, Message message, String model, String effort, WebSearch searchMode, boolean independent,
                    ResearchTools tools, boolean stageReply) {
+        public Request(UUID id, Message message, String model, String effort, boolean search, boolean independent,
+                       ResearchTools tools, boolean stageReply) {
+            this(id, message, model, effort, WebSearch.forRequirement(search), independent, tools, stageReply);
+        }
+
+        public boolean search() { return searchMode != WebSearch.DISABLED; }
+
         public Request(UUID id, Message message, String model, String effort, boolean search, boolean independent,
                        ResearchTools tools) {
             this(id, message, model, effort, search, independent, tools, false);
@@ -43,8 +58,12 @@ public interface ResearchProvider extends AutoCloseable {
             Objects.requireNonNull(message);
             Objects.requireNonNull(model);
             Objects.requireNonNull(effort);
-            if (independent && tools != null) {
+            Objects.requireNonNull(searchMode);
+            if (independent && tools != null && !tools.readOnlyReview()) {
                 throw new IllegalArgumentException("Independent reviews cannot access the research workspace");
+            }
+            if (searchMode == WebSearch.OPTIONAL && (independent || tools == null || !stageReply)) {
+                throw new IllegalArgumentException("Optional search requires an approved coordinator workspace");
             }
         }
         @Override public String toString() { return "Research request " + id; }

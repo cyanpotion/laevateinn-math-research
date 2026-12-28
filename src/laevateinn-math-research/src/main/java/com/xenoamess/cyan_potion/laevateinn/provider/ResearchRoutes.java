@@ -41,6 +41,11 @@ public final class ResearchRoutes implements AutoCloseable {
         return select(search).map(Entry::label);
     }
 
+    /** The coordinator's workspace stays on its approved adapter, even when another adapter can search. */
+    public boolean coordinatorCanSearch() {
+        return entries.getFirst().features().contains(Capability.WEB_SEARCH);
+    }
+
     private Optional<Entry> select(boolean search) {
         return entries.stream().filter(entry -> !search || entry.features().contains(Capability.WEB_SEARCH)).findFirst();
     }
@@ -51,7 +56,8 @@ public final class ResearchRoutes implements AutoCloseable {
     }
 
     public synchronized Opened open(Request request) throws IOException {
-        if (closed) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+        if (closed || request.searchMode() == ResearchProvider.WebSearch.OPTIONAL && !coordinatorCanSearch())
+            throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         var entry = select(request.search())
                 .orElseThrow(() -> new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED));
         boolean steerable = !request.independent() && entry.features().contains(Capability.LIVE_STEER);

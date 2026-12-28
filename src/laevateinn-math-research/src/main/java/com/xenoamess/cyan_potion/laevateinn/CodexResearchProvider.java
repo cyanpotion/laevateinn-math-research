@@ -35,7 +35,7 @@ final class CodexResearchProvider implements ResearchProvider {
     private Idle idle;
 
     // No workspace handlers, approval callbacks or player messages are retained here.
-    private record Scope(String model, String effort, boolean search, boolean proofInventory,
+    private record Scope(String model, String effort, WebSearch search, boolean proofInventory,
                          List<ResearchTools.Definition> definitions) { }
     private record Idle(Scope scope, ResearchAgent agent) { }
 
@@ -147,7 +147,7 @@ final class CodexResearchProvider implements ResearchProvider {
             this.request = request;
             var tools = request.tools();
             scope = approvedRoute != null && !request.independent() && request.stageReply() && tools != null
-                    ? new Scope(request.model(), request.effort(), request.search(), tools.proofInventory(),
+                    ? new Scope(request.model(), request.effort(), request.searchMode(), tools.proofInventory(),
                             tools.definitions()) : null;
         }
 
@@ -240,7 +240,7 @@ final class CodexResearchProvider implements ResearchProvider {
                 var result = new Result(reply.text(), request.search() ? reply.searchSources() : List.of(),
                         reply.inputTokens(), reply.outputTokens());
                 if (scope != null) {
-                    boolean reusable = (!request.search() || !result.searchSources().isEmpty())
+                    boolean reusable = (request.searchMode() != WebSearch.REQUIRED || !result.searchSources().isEmpty())
                             && agent.canContinueCoordinator();
                     // Retire the old control before the next request can borrow this agent.
                     synchronized (this) {

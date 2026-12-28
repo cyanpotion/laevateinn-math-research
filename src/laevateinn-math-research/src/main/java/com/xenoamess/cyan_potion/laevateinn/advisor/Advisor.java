@@ -12,6 +12,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
@@ -1167,7 +1168,7 @@ public final class Advisor implements AutoCloseable {
     /** Validate the task's own model and effort at dispatch, even after an earlier preview. */
     public MeteredRound executeMeteredRound(UUID owner, ResearchInstructions.Message message, boolean requireSearch,
                                             Consumer<String> delta, Choice override) throws IOException, InterruptedException {
-        return execute(owner, message, requireSearch, delta, override, new RoundState(null));
+        return execute(owner, message, WebSearch.forRequirement(requireSearch), delta, override, new RoundState(null));
     }
 
     /**
@@ -1186,7 +1187,18 @@ public final class Advisor implements AutoCloseable {
                                             Consumer<String> delta, Choice override, Duration remaining,
                                             ResearchTools tools, ToolBudget posts)
             throws IOException, InterruptedException {
+        return executeMeteredRound(owner, message, WebSearch.forRequirement(requireSearch), delta, override,
+                remaining, tools, posts);
+    }
+
+    public MeteredRound executeMeteredRound(UUID owner, ResearchInstructions.Message message, WebSearch search,
+                                            Consumer<String> delta, Choice override, Duration remaining,
+                                            ResearchTools tools, ToolBudget posts)
+            throws IOException, InterruptedException {
         var round = new RoundState(remaining, tools, posts);
+        if (search == WebSearch.OPTIONAL && (tools == null || tools.readOnlyReview())) {
+            throw new RoundFailure(round, "按需检索须有本轮主笔工具授权。");
+        }
         if (tools != null && posts == null) {
             throw new RoundFailure(round, "本轮工具缺少独立的请求预算。");
         }
@@ -1202,7 +1214,7 @@ public final class Advisor implements AutoCloseable {
         try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
             var result = workers.submit(() -> {
                 try {
-                    return execute(owner, message, requireSearch, delta, override, round);
+                    return execute(owner, message, search, delta, override, round);
                 } finally {
                     round.finish();
                 }
@@ -1232,7 +1244,7 @@ public final class Advisor implements AutoCloseable {
         throw round.timeout();
     }
 
-    private MeteredRound execute(UUID owner, ResearchInstructions.Message message, boolean requireSearch,
+    private MeteredRound execute(UUID owner, ResearchInstructions.Message message, WebSearch search,
                                  Consumer<String> delta, Choice override, RoundState round)
             throws IOException, InterruptedException {
         if (owner == null || message == null || !readable(message.instructions()) || !readable(message.input())
@@ -1242,8 +1254,13 @@ public final class Advisor implements AutoCloseable {
         String fallback = "未取得完整的主任务回复，请先核对本轮受理状态。";
         MeteredRound answer;
         try {
+            var lookup = switch (search) {
+                case DISABLED -> Lookup.OFF;
+                case OPTIONAL -> Lookup.OPTIONAL;
+                case REQUIRED -> Lookup.SOURCED;
+            };
             answer = run(owner, true, fallback, () -> send(owner, message.instructions(), List.of(), message.input(),
-                    requireSearch ? Lookup.SOURCED : Lookup.OFF, delta, round, override));
+                    lookup, delta, round, override));
         } catch (InterruptedException cancelled) {
             if (round.delivery == Delivery.UNKNOWN) throw cancelled;
             Thread.currentThread().interrupt();
@@ -1401,11 +1418,13 @@ public final class Advisor implements AutoCloseable {
             ResponsesClient.DrawResult draw = null;
             if (round != null && round.tools != null) {
                 if (!(connection instanceof AdvisorService.Registered registered) || !owner.equals(registered.owner())
-                        || (lookup != Lookup.OFF && lookup != Lookup.SOURCED) || !history.isEmpty()) {
+                        || (lookup != Lookup.OFF && lookup != Lookup.SOURCED && lookup != Lookup.OPTIONAL)
+                        || !history.isEmpty()) {
                     throw new Notice("请核对本轮工具授权及绑定的账号。");
                 }
+                var search = lookup == Lookup.OPTIONAL ? WebSearch.OPTIONAL : WebSearch.forRequirement(lookup == Lookup.SOURCED);
                 var result = registered.roundWithTools(selected.slug(), selected.effort(), instructions, input,
-                        lookup == Lookup.SOURCED, round.tools, round.posts.maxRequests(), preview, round);
+                        search, round.tools, round.posts.maxRequests(), preview, round);
                 // Intermediate usage already belongs to the closed tickets. Only the last one is still open.
                 answer = new MeteredRound(result.text(), round.inputTokens, round.outputTokens, result.searchSources());
             } else if (lookup == Lookup.DRAW) {

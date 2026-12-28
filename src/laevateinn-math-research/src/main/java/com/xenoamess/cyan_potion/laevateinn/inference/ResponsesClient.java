@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
@@ -397,12 +398,24 @@ public final class ResponsesClient implements AutoCloseable {
                                    boolean requireSearch, ResearchTools tools, int maxRequests,
                                    Consumer<String> delta, Consumer<Progress> progress, Consumer<UsageWindows> windows)
             throws IOException, InterruptedException {
-        return respond(token, slug, effort, instructions, List.of(), input,
-                requireSearch ? Search.SOURCED : Search.DISABLED, Map.of(), maxRequests, delta,
+        return respondWithTools(token, slug, effort, instructions, input, WebSearch.forRequirement(requireSearch),
+                tools, maxRequests, delta, progress, windows);
+    }
+
+    public Result respondWithTools(String token, String slug, String effort, String instructions, String input,
+                                   WebSearch mode, ResearchTools tools, int maxRequests,
+                                   Consumer<String> delta, Consumer<Progress> progress, Consumer<UsageWindows> windows)
+            throws IOException, InterruptedException {
+        var search = switch (mode) {
+            case DISABLED -> Search.DISABLED;
+            case OPTIONAL -> Search.ON_DEMAND;
+            case REQUIRED -> Search.SOURCED;
+        };
+        return respond(token, slug, effort, instructions, List.of(), input, search, Map.of(), maxRequests, delta,
                 ignored -> { }, Objects.requireNonNull(progress), windows, null, Objects.requireNonNull(tools));
     }
 
-    private enum Search { DISABLED, OPTIONAL, CHAT, REQUIRED, SOURCED }
+    private enum Search { DISABLED, OPTIONAL, CHAT, REQUIRED, SOURCED, ON_DEMAND }
 
     private Result respond(String accessToken, String slug, String effort, String instructions,
                            List<ChatTurns.Turn> history, String prompt, Search search,
@@ -426,15 +439,15 @@ public final class ResponsesClient implements AutoCloseable {
         request.putObject("reasoning").put("effort", effort);
         ArrayNode input = request.putArray("input");
         ChatTurns.append(input, history, prompt, instructions.length(), stream.bounds.requestBytes);
-        boolean collectSources = search == Search.SOURCED || search == Search.CHAT;
+        boolean collectSources = search == Search.SOURCED || search == Search.CHAT || search == Search.ON_DEMAND;
         if (grant != null) {
             // The server stores no conversation. Replay its encrypted reasoning with the call.
             var include = request.putArray("include").add("reasoning.encrypted_content");
             request.put("parallel_tool_calls", false);
             ArrayNode tools = request.putArray("tools");
-            if (search == Search.SOURCED) {
+            if (collectSources) {
                 tools.addObject().put("type", "web_search");
-                request.put("tool_choice", "required");
+                if (search == Search.SOURCED) request.put("tool_choice", "required");
                 include.add("web_search_call.action.sources");
             }
             ArrayNode functions = tools.addObject().put("type", "namespace")
@@ -490,7 +503,7 @@ public final class ResponsesClient implements AutoCloseable {
             boolean searched = false;
             if (grant == null) sources.clear();
             // Carry verified search metadata forward, never citations in a provisional tool turn.
-            boolean collectCitations = (collectSources || opened != null) && (grant == null
+            boolean collectCitations = search != Search.ON_DEMAND && (collectSources || opened != null) && (grant == null
                     || response.path("output").valueStream().noneMatch(item ->
                             "function_call".equals(item.path("type").textValue())));
             // Older models omit phase entirely. When present, only final_answer is a result.
@@ -549,9 +562,10 @@ public final class ResponsesClient implements AutoCloseable {
                                 || (search == Search.CHAT || grant != null) && ResponseTransport.invalidItem(action)) {
                             throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
                         }
-                        if ((opened != null || search == Search.CHAT) && text.isEmpty() && !ResponseTransport.invalidItem(action)) {
+                        if ((opened != null || search == Search.CHAT || search == Search.ON_DEMAND)
+                                && text.isEmpty() && !ResponseTransport.invalidItem(action)) {
                             String type = action.path("type").textValue();
-                            var destinations = search == Search.CHAT ? sources : opened;
+                            var destinations = opened == null ? sources : opened;
                             if ("open_page".equals(type) || "find_in_page".equals(type)) {
                                 publicPage(action.path("url").textValue()).ifPresent(destinations::add);
                             } else if (opened != null && "search".equals(type)) {

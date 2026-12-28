@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ReconnectCheck;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
@@ -238,7 +239,7 @@ interface AdvisorService extends AutoCloseable {
         }
 
         ResponsesClient.Result roundWithTools(String slug, String effort, String instructions, String input,
-                                               boolean search, ResearchTools tools, int maxRequests, Consumer<String> delta,
+                                               WebSearch search, ResearchTools tools, int maxRequests, Consumer<String> delta,
                                                ResponsesClient.RoundProgress progress)
                 throws IOException, InterruptedException {
             var observer = meter();

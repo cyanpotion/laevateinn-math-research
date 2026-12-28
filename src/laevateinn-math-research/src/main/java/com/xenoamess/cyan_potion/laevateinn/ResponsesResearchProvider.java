@@ -188,7 +188,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
                     if (closed) throw new Unavailable(Delivery.REJECTED);
                 }
                 var posts = request.tools() == null ? null : monitor.continuations();
-                var round = advisor.executeMeteredRound(owner, request.message(), request.search(),
+                var round = advisor.executeMeteredRound(owner, request.message(), request.searchMode(),
                         monitor, choice, remaining, request.tools(), posts);
                 return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
             } catch (Advisor.RoundFailure failure) {

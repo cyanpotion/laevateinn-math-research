@@ -12,6 +12,7 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Capability
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Control;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Request;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Result;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
@@ -216,6 +217,26 @@ class CodexResearchProviderTest {
             assertEquals(4, rejected.inputTokens());
             assertEquals(2, rejected.outputTokens());
             assertFalse(server.pipe.isAlive());
+        }
+    }
+
+    @Test void optionalReviewCanReturnWithoutSearchingButNeverSwitchToAnotherAdapter() throws Exception {
+        var request = new Request(UUID.randomUUID(), new Message("review", "approved"), "chosen", "high",
+                WebSearch.OPTIONAL, false, tools(new AtomicInteger()), true);
+        assertTrue(request.search());
+        assertThrows(IllegalArgumentException.class, () -> new Request(request.id(), request.message(), "chosen",
+                "high", WebSearch.OPTIONAL, true, null, true));
+        server.events = completed("reviewed");
+        try (var paper = new CodexResearchProvider(binding, new NetworkProxy(home), true, true);
+             var turn = paper.open(request)) {
+            assertEquals(new Result("reviewed", List.of(), 4, 2), turn.execute(control));
+            assertTrue(server.pipe.isAlive());
+        }
+        assertFalse(server.pipe.isAlive());
+        try (var routes = new ResearchRoutes(List.of(provider))) {
+            assertFalse(routes.coordinatorCanSearch());
+            assertThrows(Unavailable.class, () -> routes.open(request));
+            assertEquals(1, bindings);
         }
     }
 

@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -158,6 +159,27 @@ class ResponsesResearchToolsTest {
             assertEquals("lean_compile", request.at("/tools/1/tools/0/name").textValue());
             assertEquals(JSON.valueToTree(List.of("reasoning.encrypted_content", "web_search_call.action.sources")),
                     request.path("include"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void optionalSearchPreservesOnlyObservedSourcesAcrossWorkspaceCalls(boolean searched) throws Exception {
+        replies.add(searched ? completed("resp_one", SEARCH, REASON, CALL) : completed("resp_one", REASON, CALL));
+        String annotated = ANSWER.replace("\"text\":",
+                "\"annotations\":[{\"type\":\"url_citation\",\"url\":\"https://example.test/claim\"}],\"text\":");
+        replies.add(completed("resp_two", annotated));
+        var answer = client.respondWithTools("fixture", "chosen", "high", "instructions", "question",
+                WebSearch.OPTIONAL, tools, 2, activity, progress, null);
+        assertEquals("done", answer.text());
+        assertEquals(searched ? List.of("https://example.test/article") : List.of(), answer.searchSources());
+        assertEquals(searched, phases.contains(ResponseActivity.Phase.SEARCHED));
+        assertEquals(2, requests.size());
+        for (var request : requests) {
+            assertFalse(request.body().has("tool_choice"));
+            assertEquals("web_search", request.body().at("/tools/0/type").textValue());
+            assertEquals("research_tools", request.body().at("/tools/1/name").textValue());
+            assertEquals("web_search_call.action.sources", request.body().at("/include/1").textValue());
         }
     }
 
