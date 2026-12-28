@@ -32,7 +32,20 @@ public final class ProofDraft {
         FIELDS("只接受 target、statement、proof 三个字符串。"),
         TARGET("target 重复或与清单不符。"),
         SIZE("statement 限 4096 字，proof 限 8192 字。"),
-        STATEMENT("statement 的参数或命题超出支持的语法。请核对变量名、类型和运算。"),
+        LEGACY_STATEMENT("statement 的参数或命题超出支持的语法。请核对变量名、类型和运算。"),
+        WRAPPER("statement 含注释或赋值。只写显式参数与冒号结论，证明另填 proof。"),
+        TOKEN("statement 含不支持的字符或数字。请使用单行、普通空格和允许的记号，整数最多 18 位。"),
+        TOKEN_LIMIT("statement 超过 512 个词法单元。请精简重复表达，不能删去数学条件。"),
+        PARENS("statement 的圆括号不配对。请核对参数和内层表达式。"),
+        DEPTH("statement 的圆括号超过 32 层。请减少多余嵌套。"),
+        NAME("statement 的参数名无效。用单个小写字母或 h 后接一两个小写字母，可加一两位数字。"),
+        DUPLICATE("statement 的参数名重复。请给不同的参数取不同名字。"),
+        TYPE("statement 的参数类型或前提不受支持。请使用允许的类型和已声明的变量。"),
+        COLON("statement 缺少冒号或结论。写作 (n : Nat) : 命题，无参数时直接写冒号和命题。"),
+        MAP("statement 的结论未通过检查。请核对映射模板、参数作用域和嵌套，子集右侧须用 List.cons 1 (List.cons 2 List.nil)。"),
+        SUM("statement 的结论未通过检查。请核对求和或递推模板、下标和变量作用域。"),
+        WORD("statement 的结论未通过检查。请核对内置数对投影的 Nat 参数、全称变量范围及步长比较式。"),
+        EXPRESSION("statement 的结论超出支持的语法。请核对常量、运算符和变量作用域。"),
         LINES("proof 展开分支后最多 32 行。"),
         LEGACY_INDUCTION("proof 归纳须指定显式 Nat 或 List Bool 参数，按类型分别写出两支并使用新变量名。"),
         INDUCTION("proof 归纳须指定显式 Nat、List Bool 或 List (Option Bool) 参数，按类型分别写出两支并使用新变量名。");
@@ -280,8 +293,9 @@ public final class ProofDraft {
             var locals = new HashSet<String>();
             var induction = new HashMap<String, Pattern>();
             statement = normalize(statement);
-            var items = tokens(statement);
-            check(statement(items, locals, induction), index, Issue.STATEMENT);
+            var items = new ArrayList<String>();
+            var issue = statementIssue(statement, items, locals, induction);
+            if (issue != null) throw new InvalidDeclaration(index, issue);
             boolean wordStatement = items.stream().anyMatch(token ->
                     token.equals("MathCoreV1.words") || token.equals("MathCoreV1.fib"));
             needsPrelude |= wordStatement;
@@ -310,31 +324,48 @@ public final class ProofDraft {
     }
 
     private static List<String> tokens(String text) {
-        if (text.contains("--") || text.contains("/-") || text.contains("-/") || text.contains(":=")) return List.of();
-        var matcher = TOKEN.matcher(text);
         var result = new ArrayList<String>();
+        return scan(text, result) == null ? result : List.of();
+    }
+
+    // The same scanner handles completed statements and partial templates (some end in an open '(').
+    private static Issue scan(String text, List<String> result) {
+        if (text.contains("--") || text.contains("/-") || text.contains("-/") || text.contains(":="))
+            return Issue.WRAPPER;
+        var matcher = TOKEN.matcher(text);
         for (int i = 0; i < text.length();) {
             if (text.charAt(i) == ' ') {
                 i++;
             } else {
-                if (!matcher.region(i, text.length()).lookingAt() || result.size() >= 512) return List.of();
+                if (!matcher.region(i, text.length()).lookingAt()) return Issue.TOKEN;
+                if (result.size() >= 512) return Issue.TOKEN_LIMIT;
                 result.add(matcher.group());
                 i = matcher.end();
             }
         }
-        return result;
+        return null;
     }
 
-    private static boolean statement(List<String> items, Set<String> locals, Map<String, Pattern> induction) {
+    private static Issue statementIssue(String text, List<String> items, Set<String> locals,
+                                        Map<String, Pattern> induction) {
+        Issue issue = scan(text, items);
+        if (issue != null) return issue;
+        int level = 0;
+        for (String item : items) {
+            if (item.equals("(")) level++;
+            if (item.equals(")") && --level < 0) return Issue.PARENS;
+        }
+        if (level != 0) return Issue.PARENS;
         int i = 0;
         while (i < items.size() && items.get(i).equals("(")) {
             i++;
             var names = new HashSet<String>();
             while (i < items.size() && LOCAL.matcher(items.get(i)).matches()) {
                 String name = items.get(i++);
-                if (locals.contains(name) || !names.add(name)) return false;
+                if (locals.contains(name) || !names.add(name)) return Issue.DUPLICATE;
             }
-            if (names.isEmpty() || i >= items.size() || !items.get(i++).equals(":")) return false;
+            if (names.isEmpty()) return Issue.NAME;
+            if (i >= items.size() || !items.get(i++).equals(":")) return Issue.COLON;
             int first = i;
             int depth = 0;
             while (i < items.size()) {
@@ -346,7 +377,7 @@ public final class ProofDraft {
                 }
                 i++;
             }
-            if (i == items.size() || !expression(items.subList(first, i), locals, ref -> false)) return false;
+            if (i == items.size() || !expression(items.subList(first, i), locals, ref -> false)) return Issue.TYPE;
             var type = items.subList(first, i);
             if (type.equals(List.of("Nat"))) names.forEach(name -> induction.put(name, SUCCESSOR));
             if (type.equals(List.of("List", "Bool")) || type.equals(List.of("List", "(", "Option", "Bool", ")"))) {
@@ -355,8 +386,19 @@ public final class ProofDraft {
             locals.addAll(names);
             i++;
         }
-        return i < items.size() && items.get(i).equals(":")
-                && expression(items.subList(i + 1, items.size()), locals, ref -> false, induction);
+        if (i + 1 >= items.size() || !items.get(i).equals(":")) return Issue.COLON;
+        var result = items.subList(i + 1, items.size());
+        if (expression(result, locals, ref -> false, induction)) return null;
+        // Give a fixed hint about the family in use. Never quote a rejected term or guess its value.
+        for (String item : result) {
+            if (item.equals("(") && ++level > 32) return Issue.DEPTH;
+            if (item.equals(")")) level--;
+        }
+        if (result.contains("MathCoreV1.words") || result.contains("MathCoreV1.fib") || result.contains("∀"))
+            return Issue.WORD;
+        if (result.contains("Nat.rec") || result.contains("List.range")) return Issue.SUM;
+        if (result.contains("⊆") || result.contains("List.map")) return Issue.MAP;
+        return Issue.EXPRESSION;
     }
 
     // Restrict the vocabulary and nesting, leaving elaboration and proof checking to the local verifier.

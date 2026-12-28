@@ -10,6 +10,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -146,13 +148,15 @@ final class ProofContinuationTest {
         assertFalse(next.contains("上轮本机未确认") || next.contains("intro h"));
     }
 
-    @Test void aLocalRejectionAtTheStartOfTheBatchFocusesTheNextAttemptOnThatSingleItem() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {": True", "(w : List Bool) : List.map Private.encode w = w"})
+    void aLocalRejectionAtTheStartOfTheBatchFocusesTheNextAttemptOnThatSingleItem(String statement) throws Exception {
         var book = open();
         String id = book.start(book.topics().add("Identities", "Check both identities.").id(), LOCK, 1).id();
         book.saveDraft(id, "Identities", "Claim 1. Claim 2." + "\n".repeat(70) + "Proof.");
         var invalid = data(2);
         var declarations = invalid.putArray("declarations");
-        declarations.addObject().put("target", "Private.c1").put("statement", ": True")
+        declarations.addObject().put("target", "Private.c1").put("statement", statement)
                 .put("proof", "Private tactic");
         declarations.addObject().put("target", "Private.c2").put("statement", ": True").put("proof", "trivial");
         var first = book.saveRun(id, ResearchRun.start(id, 4, 1).instruct("all", "请检查全文。"));
@@ -162,7 +166,10 @@ final class ProofContinuationTest {
         String retry = once(reopened, ready, data(0));
         assertTrue(retry.contains("start=1") && retry.contains("只为第 1 项提交 proofBatch"));
         assertTrue(retry.contains("items 只列这一项") && retry.contains("全文尚未完成时仍标 INCOMPLETE"));
-        assertFalse(retry.contains("Private tactic") || retry.contains("第 916 项"));
+        assertFalse(retry.contains("Private.encode") || retry.contains("Private tactic") || retry.contains("第 916 项"));
+        String hint = statement.contains("List.map") ? "请核对映射模板" : "proof 展开后第 1 行";
+        assertTrue(retry.contains(hint));
+        assertEquals(retry.indexOf(hint), retry.lastIndexOf(hint));
         assertEquals(2, ClaimDesk.pendingCount(reopened, id, 1, profile));
         assertTrue(ClaimDesk.reviewed(reopened, id, 1, profile).isEmpty());
     }
