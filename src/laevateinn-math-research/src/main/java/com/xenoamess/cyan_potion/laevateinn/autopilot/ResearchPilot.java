@@ -11,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.scheduler.ResearchScheduler;
 import com.xenoamess.cyan_potion.laevateinn.scheduler.ResearchScheduler.Result;
+import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
@@ -244,6 +245,8 @@ public final class ResearchPilot implements AutoCloseable {
         default void remember(int step, UUID request, String revision, String text, String evidence)
                 throws IOException { }
         default boolean workspaces() { return false; }
+        /** The delegation explicitly covers local reuse of unchanged, previously registered source pages. */
+        default boolean carryRegisteredSources() { return false; }
         default Response coordinate(UUID request, Message message, boolean search, int step,
                                     String revision, boolean proofFiles) throws IOException, InterruptedException {
             return sendObserved(request, message, search, false, step);
@@ -437,6 +440,19 @@ public final class ResearchPilot implements AutoCloseable {
     private void update(Stage.Context context, String activity) {
         var run = context.run();
         progress.accept(new Progress(context.id(), run.step(), run.group(), run.used() + 1, activity));
+    }
+
+    private void carrySources(Stage.Context context, Grant grant, String revision) {
+        if (context.edition() < 1 || revision.equals(context.revision()) || !grant.channel.carryRegisteredSources()
+                || !grant.active()) return;
+        try {
+            int carried = SourceDesk.carryUnchanged(context.notebook(), context.id(), context.edition() + 1,
+                    context.profile());
+            if (carried > 0) update(context, "已沿用 " + carried + " 份本机资料登记，新稿引用将重新核对。");
+        } catch (IOException | SecurityException unavailable) {
+            // The revision is durable. A missing local registration is handled by the normal step-six check.
+            update(context, "新稿已保存。未能沿用上版资料，第 6 步将检查原文是否齐全。");
+        }
     }
 
     /** Step six can depend on step five, and either stage can request a new step-four proof draft. */
@@ -864,6 +880,10 @@ public final class ResearchPilot implements AutoCloseable {
             var report = new StepReport(evidence.revision(), parsed.summary(), meaning, parsed.quote(),
                     gaps, receipts, gaps.size() - modelGaps);
             if (approval != null) report = report.withOpinion(run.step(), approval, opinionDigest);
+            if (revision.equals(evidence.revision()) && (stage instanceof OptimizeStage
+                    || stage instanceof ReviewStage || stage instanceof ReferenceStage)) {
+                carrySources(ctx, grant, revision);
+            }
             return Result.reply(revision, report);
         } catch (ReviewStage.Unavailable | RulesChanged invalid) {
             return accepted ? Result.interrupted(invalid.getMessage()) : Result.rejected(invalid.getMessage());

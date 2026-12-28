@@ -200,6 +200,8 @@ final class StudioApprovalJourneyTest {
         try (var channel = new StudioChannel(room, id, room.profile, 70, 1, new ResearchRoutes(List.of(local)))) {
             var approval = room.authorizationText(initial, 70, channel);
             assertTrue(approval.startsWith("研究原则　正常情况下，玩家应该可以从开题一直放手到论文完成。\n"));
+            assertTrue(channel.carryRegisteredSources());
+            assertTrue(approval.contains(StudioResearch.SOURCE_CONSENT));
             for (String term : List.of("第 4 步", "第 6 步先盲核再对照", "通过本机验收", "独立只读模型复核",
                     "最多再修正 10 次", "独立请求号", "本机请求预算", "订阅用量", "不另计研究轮次")) {
                 assertTrue(approval.contains(term), term);

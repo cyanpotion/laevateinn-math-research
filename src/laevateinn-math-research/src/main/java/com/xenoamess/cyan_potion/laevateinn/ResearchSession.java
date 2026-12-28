@@ -2476,6 +2476,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 允许在本篇本机 Git 保存英文新稿、编译 PDF、记录研究证据和 Lean 候选，
                 自动启用本篇生成的证明，执行受限本机核验并由独立模型复核全文，
                 在游戏目录更新经验并上架。不向期刊投稿，不发布预印本。Shell 仅限本轮隔离副本。
+                %s
                 可暂停或插话。撞题、客观阻碍、授权变化或次数用尽会停下，重新启动游戏后须再次授权。
                 %s要修改资料请取消，回研究桌编辑。原样确认即开始。
 
@@ -2484,7 +2485,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 %s
 
                 %s""".formatted(StudioResearch.PRINCIPLE, expected.step(), goal, expected.limit(), channel.description(),
-                        usage.roomLine(), usage.paperLine(), continuation, paper.title(), question, String.join("\n", notes), manuscript);
+                        usage.roomLine(), usage.paperLine(), StudioResearch.SOURCE_CONSENT, continuation, paper.title(), question, String.join("\n", notes), manuscript);
     }
 
     void openQueued(String id) throws IOException {

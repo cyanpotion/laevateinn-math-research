@@ -184,6 +184,8 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     @Override public boolean workspaces() { return true; }
 
+    @Override public boolean carryRegisteredSources() { return true; }
+
     private record Manuscript(ManuscriptScratch scratch, String published, String initial) {
         String restore(PaperWorkspace work) throws IOException {
             work.restoreManuscript(initial);

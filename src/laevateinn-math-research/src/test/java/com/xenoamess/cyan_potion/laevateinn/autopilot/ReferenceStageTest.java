@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -713,6 +714,105 @@ class ReferenceStageTest {
         assertEquals(ResearchRun.Action.RECHECK, deferred.history().getLast().action());
         assertTrue(deferred.canReaudit());
         assertEquals(Notebook.Kind.NOTES, book.kind(id));
+    }
+
+    @Test void automaticRevisionCarriesOnlyRegisteredPagesAndRepeatsBothAudits() throws Exception {
+        AuditJourneyTest.copyRules(root, 6);
+        var c = ready(true, BODY, 4);
+        var book = c.notebook();
+        String id = c.id();
+        var pdf = Files.write(root.resolve("local-example.pdf"), PaperPdf.draft("Tree properties",
+                QUOTE + "\n" + "Background\n".repeat(56) + "PrivateSourceOnly"));
+        assertEquals(2, PaperPdf.pageCount(pdf));
+        String form = "操作=登记\n编号=S1\n题名=Tree properties\n来源=" + ORIGIN + "\n版本=v1\n页码=1\nPDF=" + pdf;
+        assertTrue(SourceDesk.save(book, id, 1, root, c.profile(), form).contains("已登记"));
+        var page = SourceDesk.matchQuote(book, id, 1, c.profile(), ORIGIN, QUOTE, 1).orElseThrow();
+        String revised = BODY.replace("Every tree", "Each tree");
+        var calls = new ArrayList<String>();
+        var script = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public boolean carryRegisteredSources() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                var pending = book.run(id).orElseThrow().pending();
+                String input = message.input();
+                assertFalse(input.contains("PrivateSourceOnly"));
+                assertFalse(input.contains(pdf.getFileName().toString()));
+                if (step == 6 && !search) {
+                    assertTrue(independent);
+                    assertEquals(4, pending.number());
+                    assertTrue(input.contains("I1-C1-EDIT"));
+                    calls.add("opinion");
+                    return ReferenceVerdictTest.pass(input);
+                }
+                assertEquals(step == 6, search);
+                String role = step + "." + pending.number() + (independent ? ".blind" : ".main");
+                calls.add(role);
+                String summary;
+                ObjectNode data;
+                switch (role) {
+                    case "6.1.main", "6.2.blind", "6.3.main", "6.4.blind" -> {
+                        boolean updated = pending.number() >= 3;
+                        assertTrue(input.contains(updated ? "Each tree is connected" : QUOTE));
+                        summary = independent ? BLIND : INITIAL;
+                        data = table();
+                        if (updated) ((ObjectNode) data.at("/rows/1")).put("claim", "Each tree is connected");
+                    }
+                    case "6.2.main" -> {
+                        summary = "已修订引用措辞，须重新核验。";
+                        data = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
+                                .put("body", revised).put("reason", "按原文第 1 页修正引用措辞。");
+                        data.putArray("issues").add("C1");
+                        data.putArray("pending");
+                    }
+                    case "6.4.main" -> {
+                        assertTrue(input.contains("I1-C1-EDIT"));
+                        summary = FINISHED;
+                        data = compare();
+                        recheck(data, "I1-C1-EDIT", "C1");
+                    }
+                    case "7.1.main" -> {
+                        var binding = java.util.regex.Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(input);
+                        assertTrue(binding.find());
+                        summary = "本轮经验整理已完成。";
+                        data = JSON.createObjectNode().put("binding", binding.group(1)).put("anchor", "Each tree is connected")
+                                .put("judgment", "起初以为所有树都含至少一条边。")
+                                .put("discovery", "单顶点树没有边，必须区分顶点数量。")
+                                .put("scope", "适用于允许单顶点的有限树。").put("nextCheck", "先核对单顶点的边界情形。");
+                    }
+                    default -> throw new AssertionError(role);
+                }
+                boolean incomplete = INITIAL.equals(summary) || "revise".equals(data.path("mode").asText());
+                var reply = JSON.createObjectNode().put("status", incomplete ? "INCOMPLETE" : "COMPLETE")
+                        .put("summary", summary).put("quote", summary);
+                reply.putArray("gaps");
+                reply.set("data", data);
+                return reply.toString();
+            }
+        };
+        ResearchRun done;
+        try (var pilot = new ResearchPilot(book, root, c.profile(), 1, Map.of(6, stage, 7, new LessonsStage()), ignored -> {})) {
+            done = pilot.start(c.run(), 70, c.revision(), script).toCompletableFuture().get(180, TimeUnit.SECONDS);
+        }
+        assertEquals(List.of("6.1.main", "6.2.blind", "6.2.main", "6.3.main", "6.4.blind", "6.4.main",
+                "opinion", "7.1.main"), calls);
+        assertEquals(ResearchRun.Status.SHELVED, done.status());
+        var reopened = new Notebook(root, c.profile());
+        assertEquals(done, reopened.run(id).orElseThrow());
+        assertEquals(revised, reopened.draft(id, 2).orElseThrow().body());
+        assertEquals(page, SourceDesk.matchQuote(reopened, id, 2, c.profile(), ORIGIN, QUOTE, 1).orElseThrow());
+        assertThrows(SourceDesk.UnregisteredPage.class,
+                () -> SourceDesk.matchQuote(reopened, id, 2, c.profile(), ORIGIN, "PrivateSourceOnly", 2));
+        var rounds = done.history().stream().filter(e -> e.step() == 6 && e.report() != null).toList();
+        assertEquals(4, rounds.size());
+        var audit = ReferenceStage.verifiedPublication(reopened, id, rounds.getLast());
+        var initial = rounds.get(2).attempt();
+        var blind = rounds.getLast().attempt().calls().independent();
+        assertEquals(initial.id(), audit.comparison().path("initialAttempt").textValue());
+        assertEquals(initial.calls().coordinator().toString(), audit.seal().at("/coordinator/session").textValue());
+        assertEquals(blind.toString(), audit.comparison().at("/blind/session").textValue());
+        assertEquals(page, audit.seal().at("/sourcePages/C1").textValue());
+        assertEquals(page, audit.comparison().at("/sourcePages/C1").textValue());
     }
 
     @Test void missingRegistrationStopsAutomaticRequestsEvenIfAuditOmitsItsRows() throws Exception {

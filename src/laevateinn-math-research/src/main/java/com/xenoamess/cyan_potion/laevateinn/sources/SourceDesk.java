@@ -379,7 +379,61 @@ public final class SourceDesk {
                 + " 页\nSHA-256 " + next.sha256 + "\n原件留在本机。" + related(items, id, next);
     }
 
-    // The old permission is scoped to one edition. Copy only a player-selected pointer, never a verdict.
+    /**
+     * Called after an authorized research edit. Carry only the previous edition's exact local
+     * pointers and page ranges. An existing registry, including an empty one, belongs to the player.
+     * No PDF contents, quotations or audit results are transferred.
+     *
+     * @return the number of registrations added to a new index
+     */
+    public static synchronized int carryUnchanged(Notebook notebook, String paperId, int edition, Path profile)
+            throws IOException {
+        checkCancelled();
+        if (edition < 2 || profile == null || notebook.kind(paperId) != Notebook.Kind.NOTES
+                || notebook.store().open(paperId).versions().size() != edition) return 0;
+        Path file = latest(notebook, paperId, edition, profile);
+        if (!Files.notExists(file, NOFOLLOW_LINKS)) return 0;
+        Path previous = index(notebook, paperId, edition - 1, profile);
+        var prior = read(previous);
+        if (prior.isEmpty()) return 0;
+        Object directory = RecoveryFiles.fileKey(file.getParent());
+        var oldRows = referenceRows(notebook, paperId, edition - 1);
+        var newRows = referenceRows(notebook, paperId, edition);
+        var groups = new HashMap<String, Map<String, Source>>();
+        for (var entry : prior.entrySet()) {
+            String key = originKey(entry.getValue().origin);
+            if (key == null) continue;
+            String row = oldRows.get(key);
+            if (row != null && !row.isEmpty() && row.equals(newRows.get(key))) {
+                groups.computeIfAbsent(key, ignored -> new HashMap<>()).put(entry.getKey(), entry.getValue());
+            }
+        }
+        var carried = new TreeMap<String, Source>();
+        for (var group : groups.values()) {
+            checkCancelled();
+            // Check ambiguity before probing the original. A missing conflicting file must
+            // not let us silently select the other version. Never fill gaps between ranges.
+            Source first = group.values().iterator().next();
+            if (!group.values().stream().allMatch(first::sameDocument)) continue;
+            try {
+                if (verifiedBytes(first) != null) carried.putAll(group);
+            } catch (IOException | InvalidPathException | SecurityException unavailable) {
+                checkCancelled();
+            }
+        }
+        checkCancelled();
+        if (carried.isEmpty()) return 0;
+        boolean created = write(file, Map.of(), carried, () ->
+                directory.equals(RecoveryFiles.fileKey(file.getParent()))
+                        && notebook.kind(paperId) == Notebook.Kind.NOTES
+                        && file.equals(latest(notebook, paperId, edition, profile))
+                        && previous.equals(index(notebook, paperId, edition - 1, profile))
+                        && notebook.store().readVersion(paperId, edition).equals(notebook.store().readDraft(paperId))
+                        && prior.equals(read(previous)));
+        return created ? carried.size() : 0;
+    }
+
+    // The manual editor still requires an explicit confirmation for each selected pointer.
     private static String reuse(Notebook notebook, String paperId, int edition, Path profile, Path file,
                                 Map<String, Source> items, Map<String, String> fields) throws IOException {
         checkCancelled();
@@ -393,8 +447,8 @@ public final class SourceDesk {
         Source source = read(previous).get(id);
         if (source == null) return "上版没有这个编号，未沿用资料。";
         String key = originKey(source.origin);
-        String oldRow = key == null ? "" : referenceRow(notebook, paperId, edition - 1, key);
-        if (oldRow.isEmpty() || !oldRow.equals(referenceRow(notebook, paperId, edition, key))) {
+        String oldRow = key == null ? null : referenceRows(notebook, paperId, edition - 1).get(key);
+        if (oldRow == null || oldRow.isEmpty() || !oldRow.equals(referenceRows(notebook, paperId, edition).get(key))) {
             return "两版没有唯一且相同的书目与公开来源。请核对本版参考文献并重新登记。";
         }
         if (items.values().stream().anyMatch(other -> key.equals(originKey(other.origin)) && !source.sameDocument(other))) {
@@ -429,25 +483,25 @@ public final class SourceDesk {
 
     // The same public link may lead to another revision. Match the bibliographic description too,
     // allowing a renumbered entry but never substituting a mention in the body for a reference.
-    private static String referenceRow(Notebook notebook, String paperId, int edition, String key) throws IOException {
+    private static Map<String, String> referenceRows(Notebook notebook, String paperId, int edition) throws IOException {
         var draft = notebook.draft(paperId, edition);
-        if (draft.isEmpty()) return "";
+        if (draft.isEmpty()) return Map.of();
         boolean references = false;
-        String description = "";
+        var rows = new HashMap<String, String>();
         for (String line : draft.get().body().split("\\R")) {
             String text = line.strip();
             if (text.equalsIgnoreCase("# References")) {
-                if (references) return "";
+                if (references) return Map.of();
                 references = true;
             } else if (references && !text.isEmpty()) {
                 var match = REFERENCE.matcher(text);
-                if (!match.matches()) return "";
-                if (!key.equals(originKey(match.group(2)))) continue;
-                if (!description.isEmpty()) return "";
-                description = SourcePages.normalize(match.group(1));
+                if (!match.matches()) return Map.of();
+                String key = originKey(match.group(2));
+                // A duplicate public origin stays ambiguous even if its descriptions match.
+                if (key != null) rows.merge(key, SourcePages.normalize(match.group(1)), (a, b) -> "");
             }
         }
-        return description;
+        return rows;
     }
 
     private static String related(Map<String, Source> items, String id, Source next) {
@@ -688,6 +742,16 @@ public final class SourceDesk {
     }
 
     private static void write(Path file, Map<String, Source> prior, Map<String, Source> items) throws IOException {
+        write(file, prior, items, null);
+    }
+
+    @FunctionalInterface
+    private interface CreationCheck {
+        boolean current() throws IOException;
+    }
+
+    private static boolean write(Path file, Map<String, Source> prior, Map<String, Source> items,
+                                 CreationCheck createOnly) throws IOException {
         Path dir = file.getParent();
         try {
             String checksum = hash(JSON.writeValueAsBytes(items));
@@ -698,15 +762,23 @@ public final class SourceDesk {
             if (!Files.isDirectory(dir, NOFOLLOW_LINKS) || !dir.toRealPath().equals(dir)) throw new IOException();
             try (var channel = FileChannel.open(dir.resolve("index.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
                  var lock = channel.tryLock()) {
-                if (lock == null || !read(file).equals(prior)) throw new IOException();
+                if (lock == null) throw new IOException();
+                if (createOnly != null) {
+                    if (!Files.notExists(file, NOFOLLOW_LINKS) || !createOnly.current()) return false;
+                    checkCancelled();
+                } else if (!read(file).equals(prior)) throw new IOException();
                 Path temp = Files.createTempFile(dir, "source-", ".tmp");
                 try {
                     Files.write(temp, bytes, WRITE, NOFOLLOW_LINKS);
-                    Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING);
+                    if (createOnly != null) Files.move(temp, file);
+                    else Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING);
+                    return true;
                 } finally {
                     Files.deleteIfExists(temp);
                 }
             }
+        } catch (InterruptedIOException cancelled) {
+            throw cancelled;
         } catch (IOException | RuntimeException conflict) {
             throw new IOException("未保存资料，请重新打开并核对本机档案和目录权限。");
         }
