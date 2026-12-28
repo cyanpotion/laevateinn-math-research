@@ -133,8 +133,33 @@ class ProofDraftInductionTest {
                 "| zero => rfl\n| succ k ih => rfl\n" + "rfl\n".repeat(27) + "rfl")) {
             invalid(statement, start + body);
         }
-        for (String variable : List.of("m", "u", "n generalizing a")) {
+        for (String variable : List.of("m", "u", "n generalizing n", "n generalizing m", "n generalizing u",
+                "n generalizing a a", "m generalizing a")) {
             invalid(statement, "induction " + variable + " with\n| zero => rfl\n| succ k ih => rfl");
+        }
+        invalid("(w : List Bool) (n : Nat) : w = w",
+                "induction w generalizing n with\n| nil => rfl\n| cons b t ih => rfl");
+    }
+
+    @Test void pascalOnlyAcceptsTheClosedRecurrenceWithScopedIndices() {
+        String choose = "(Nat.rec (fun x : Nat => Nat.casesOn x 1 (fun _ => 0)) "
+                + "(fun _ f x => Nat.casesOn x 1 (fun y => f y + f (Nat.succ y))) n k : Nat)";
+        assertTrue(ProofDraft.instructions().contains(choose));
+        for (String term : List.of(choose.replace("=> 0", "=> 1"), choose.replace(" + ", " * "),
+                choose.replace("=> f y", "=> f n"), choose.replace("n k :", "n _ :"),
+                choose.replace("n k :", "(n + x) k :"), choose.replace("n k :", "(n + k) z :"),
+                choose.replace("n k :", "(Nat.succ n k :"), choose.replace(" : Nat)", " : Int)"),
+                choose.repeat(12), "(".repeat(29) + choose + ")".repeat(29), "Nat.casesOn n 1 (fun _ => 0)")) {
+            invalid("(n k : Nat) : " + term + " = n", "rfl");
+        }
+        String sum = "(Nat.rec 0 (fun i s => s + " + choose.replace("n k :", "n i :") + ") (Nat.succ n) : Nat)";
+        for (String term : List.of(sum.replace("n i :", "n s :"), sum.replace("(Nat.succ n)", "(Nat.succ i)"),
+                sum.replace("(Nat.succ n)", "(Nat.succ (Nat.succ (Nat.succ n)))"), sum + " + i",
+                "List.sum (List.map (fun i : Nat => i) (List.range (Nat.succ i)))")) {
+            invalid("(n : Nat) : " + term + " = n", "rfl");
+        }
+        for (int i = 1; i < choose.length(); i++) {
+            invalid("(n k : Nat) : " + choose.substring(0, i), "rfl");
         }
     }
 

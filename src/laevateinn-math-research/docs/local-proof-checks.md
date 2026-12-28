@@ -52,6 +52,8 @@ py -3.13 -I -B -X utf8 src/laevateinn-math-research/tools/probe_native_lean.py -
 
 同一套 Windows 原生工具链也通过了[四项归纳证明](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraftInductionTest.java)和[两项逆序清单](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStageInventoryOrderTest.java)的核验。表单顺序与题面相反时，程序仍按声明对应的结论编号记录结果。[回执回读测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeComparatorReportTest.java)使用合成日志，确认缺少公理审计或两列导出摘要不一致时不能判为通过。
 
+2026 年 12 月 28 日，Windows 本机 [Pascal 行和样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofPascalNativeTest.java)从第 0 行递推，证明任意自然数 `n` 的第 `n` 行二项式系数之和等于 `2^n`。候选声明使用固定的 Pascal 递推式，可把它放在有限和中。求和上限允许一层或两层 `Nat.succ`。自然数归纳可用 `induction n generalizing k with` 对另一个显式自然数参数泛化。原生输入重建成功，Lean 4.37.1 与本机 Comparator 均通过 15/15，前 13 项无公理依赖，最后两项仅用 `propext`。这是未隔离的独立合成稿，结果不会写回研究中的论文。
+
 `119e5ccd1` 的[单抽全流程用例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java#L217)在 Windows 无窗口模式下用同一张卡跑通第 0 至 7 步，全程无跳步。第 4 步先停在全文核定。模拟玩家确认第二版的两项声明后，工具链重新编译本版证明，`Counts.total` 与 `Counts.zero` 均通过 Lean 4.37.1 和本机 Comparator 核对。重开上架稿后，同版证明回执仍有效。本次原生核对未隔离。单抽使用本机回环服务，登录、检索、模型答复和稿件均为合成样例，未连接真实订阅或 Palomar 官方服务。
 
 单独复测这条流程时，除下述工具链设置外，还需设置 `-Dlaevateinn.test.tex=true`，在 JUnit 控制台中用 `--select-method=com.xenoamess.cyan_potion.laevateinn.autopilot.FullJourneyTest#fromSingleDrawThroughNativeProofToReopenedShelfWithoutSkippingAnyStage` 只选择该方法。

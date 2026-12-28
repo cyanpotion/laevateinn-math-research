@@ -97,12 +97,15 @@ public final class ProofDraft {
             "attribute", "opaque", "instance", "structure", "inductive", "by", "where", "do", "let",
             "module", "namespace", "section", "open", "end", "private", "public", "extern", "IO", "Lean", "System");
     private static final Pattern LOCAL = Pattern.compile("(?:[a-z]|h[a-z]{1,2})[0-9]{0,2}");
-    private static final Pattern INDUCTION = Pattern.compile("induction (" + LOCAL + ") with");
+    private static final Pattern INDUCTION = Pattern.compile("induction (" + LOCAL + ")(?: generalizing (" + LOCAL + "))? with");
     private static final Pattern SUCCESSOR = Pattern.compile("\\| succ (" + LOCAL + ") (ih[0-9]{0,2}) =>");
     private static final Pattern CONS = Pattern.compile("\\| cons (" + LOCAL + ") (" + LOCAL + ") (ih[0-9]{0,2}) =>");
     private static final Pattern NUMBER = Pattern.compile("[0-9]{1,18}");
     private static final Pattern TOKEN = Pattern.compile(
-            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*+|[0-9]{1,18}(?![0-9])|=>|[():+*/^%=<>≤≥≠∣→↔∧∨¬-]");
+            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*+|[0-9]{1,18}(?![0-9])|=>|[_():+*/^%=<>≤≥≠∣→↔∧∨¬-]");
+    private static final String PASCAL = "(Nat.rec (fun x : Nat => Nat.casesOn x 1 (fun _ => 0)) "
+            + "(fun _ f x => Nat.casesOn x 1 (fun y => f y + f (Nat.succ y)))";
+    private static final List<String> PASCAL_HEAD = List.copyOf(tokens(PASCAL));
     private static final Set<String> ARITHMETIC = Set.of("+", "-", "*", "/", "^", "%");
     private static final Set<String> BINARY = Set.of("+", "-", "*", "/", "^", "%", "=", "<", ">",
             "≤", "≥", "≠", "∣", "→", "↔", "∧", "∨");
@@ -156,9 +159,12 @@ public final class ProofDraft {
                 例如 (w : List (Option Bool)) : List.length (List.filterMap id (List.reverse w)) = List.length (List.filterMap id w)
                 可用 rw [List.filterMap_reverse, List.length_reverse] 证明。
                 对 0 ≤ i < n 求和可用 List.sum (List.range n) 或 List.sum (List.map (fun i : Nat => 2 * i + 1) (List.range n))。
-                同一奇数和也可写作 (Nat.rec 0 (fun i s => s + (2 * i + 1)) n : Nat)。只允许这两类固定函数模板，
-                n 为已绑定变量，i 和累加器 s 须为新名字，求和项只用索引、外层变量、自然数及算术运算。
-                递归写法中，含加减的求和项须整体加括号。
+                同一奇数和也可写作 (Nat.rec 0 (fun i s => s + (2 * i + 1)) n : Nat)。求和上限用已绑定变量，
+                也可加一或两层 (Nat.succ n)。索引 i 和累加器 s 须为新名字。求和项只用索引、外层变量、
+                自然数、算术运算及下述二项式系数。递归写法中，含加减的求和项须整体加括号。
+                二项式系数 C(n,k) 须完整写作 %s n k : Nat)，也可直接放入求和项。
+                只替换最后的行列下标，可用变量、0、(n + k) 或它们的一、二层 Nat.succ，如 (Nat.succ (n + k))。
+                禁止省略模板或改变递推式，不接受其他函数定义。
                 proof 是逐行策略字符串，不含 by、占位、注释、导入、代码围栏或额外命令。最多 32 行。
                 可用 %s，或 intro h、exact h、apply h、rw [h, ← h2, Nat.succ_mul k k]、simp [h]、simp only [Nat.add_assoc]。
                 对 Bool 参数分情况可用 apply Or.elim (Bool.eq_false_or_eq_true b)。按引理的实际顺序逐支完成，
@@ -166,13 +172,14 @@ public final class ProofDraft {
                 例如 (b : Bool) : b = false ∨ b = true
                 "apply Or.elim (Bool.eq_false_or_eq_true b)\\nintro ht\\nright\\nexact ht\\nintro hf\\nleft\\nexact hf"
                 可对显式 Nat 或 List Bool 参数单次归纳。自然数用 induction n with，按 | zero => 和 | succ k ih => 分两支。
+                若归纳假设须对另一显式 Nat 参数 k 的不同取值成立，可用 induction n generalizing k with。
                 布尔列表用 induction w with，按 | nil => 和 | cons b t ih => 分两支，b 为表头，t 为表尾。
                 每支至少一行策略。仅第二支可用该支引入的变量和 ih。上面奇数和的递归写法等于 n * n 的示例
                 "induction n with\\n| zero => rfl\\n| succ k ih =>\\n  rw [Nat.mul_succ, Nat.succ_mul k k, ← ih, Nat.add_assoc]\\n  rw [← Nat.add_assoc k k 1, ← Nat.two_mul k]"
                 证明可引用已绑定变量及 %s。也可按本版清单顺序引用前项已证结论，先列引理再列推论。
                 前项目标名须以大写字母开头且含点，写全名，如 exact Example.identity n、rw [Example.identity n]。
                 不可在 statement 中引用清单目标。无法忠实表达或证明时报告缺口，禁止弱化命题、增添假设或声称通过。
-                """.formatted(String.join(" ", CONSTANTS), String.join(" ", SIMPLE), String.join(" ", LEMMAS));
+                """.formatted(String.join(" ", CONSTANTS), PASCAL, String.join(" ", SIMPLE), String.join(" ", LEMMAS));
     }
 
     /** Check the entire inventory before accepting a partial draft. Positions are zero-based. */
@@ -290,7 +297,11 @@ public final class ProofDraft {
         boolean operand = true;
         for (int i = 0; i < items.size(); i++) {
             String item = items.get(i);
-            if (item.equals("(")) {
+            if (pascalHead(items, i)) {
+                i = pascal(items, i, locals::contains, depth);
+                if (i < 0) return false;
+                operand = false;
+            } else if (item.equals("(")) {
                 if (++depth > 32) return false;
                 operand = true;
             } else if (item.equals(")")) {
@@ -330,8 +341,44 @@ public final class ProofDraft {
         return !operand && depth == 0;
     }
 
-    // The only lambdas accepted here are a summand over List.range and the additive step of
-    // Nat.rec starting at zero. The index cannot escape the lambda or shadow a theorem binder.
+    // The entire closed Pascal recursor counts against the token and depth limits.
+    // Internal binders never enter the scope of either index.
+    private static boolean pascalHead(List<String> items, int at) {
+        return items.get(at).equals("(") && at + PASCAL_HEAD.size() <= items.size()
+                && items.subList(at, at + PASCAL_HEAD.size()).equals(PASCAL_HEAD);
+    }
+
+    private static int pascal(List<String> items, int at, Predicate<String> bound, int depth) {
+        if (depth + 4 > 32) return -1;
+        int row = naturalIndex(items, at + PASCAL_HEAD.size(), bound, depth + 1, true);
+        if (row < 0) return -1;
+        int col = naturalIndex(items, row + 1, bound, depth + 1, true);
+        return col >= 0 && col + 3 < items.size()
+                && items.subList(col + 1, col + 4).equals(List.of(":", "Nat", ")")) ? col + 3 : -1;
+    }
+
+    // Up to two successors of a bound variable. Pascal indices also allow zero and n + k.
+    private static int naturalIndex(List<String> items, int at, Predicate<String> bound, int depth, boolean pascal) {
+        int successors = 0;
+        while (at + 1 < items.size() && items.get(at).equals("(") && items.get(at + 1).equals("Nat.succ")) {
+            if (++successors > 2 || ++depth > 32) return -1;
+            at += 2;
+        }
+        if (at >= items.size()) return -1;
+        String arg = items.get(at);
+        if (pascal && arg.equals("(")) {
+            if (depth >= 32 || at + 4 >= items.size() || !items.get(at + 2).equals("+")
+                    || !items.get(at + 4).equals(")") || !bound.test(items.get(at + 1))
+                    || !bound.test(items.get(at + 3))) return -1;
+            at += 4;
+        } else if (!bound.test(arg) && !(pascal && arg.equals("0"))) return -1;
+        while (successors-- > 0) {
+            if (++at >= items.size() || !items.get(at).equals(")")) return -1;
+        }
+        return at;
+    }
+
+    // The index cannot escape the lambda or shadow a theorem binder.
     private static int finiteSum(List<String> items, int at, Set<String> locals, int depth) {
         boolean map = items.get(at).equals("List.map");
         int open = at + (map ? 1 : 2);
@@ -351,16 +398,23 @@ public final class ProofDraft {
         boolean operand = true;
         for (int i = open + (map ? 6 : 7); i < items.size(); i++) {
             String token = items.get(i);
-            if (token.equals("(")) {
+            if (pascalHead(items, i)) {
+                if (!operand) return -1;
+                i = pascal(items, i, name -> locals.contains(name) || index.equals(name), depth + 1 + nested);
+                if (i < 0) return -1;
+                operand = false;
+            } else if (token.equals("(")) {
                 nested++;
                 if (!operand || depth + 1 + nested > 32) return -1;
             } else if (token.equals(")")) {
                 if (operand) return -1;
                 if (nested == 0) {
-                    if (!map) return i + 1 < items.size() && locals.contains(items.get(i + 1)) ? i + 1 : -1;
-                    return i + 5 < items.size() && items.get(i + 1).equals("(") && items.get(i + 2).equals("List.range")
-                            && locals.contains(items.get(i + 3)) && items.get(i + 4).equals(")")
-                            && items.get(i + 5).equals(")") ? i + 4 : -1;
+                    if (!map) return naturalIndex(items, i + 1, locals::contains, depth, false);
+                    if (i + 2 >= items.size() || !items.get(i + 1).equals("(")
+                            || !items.get(i + 2).equals("List.range")) return -1;
+                    int end = naturalIndex(items, i + 3, locals::contains, depth + 1, false);
+                    return end >= 0 && end + 2 < items.size() && items.get(end + 1).equals(")")
+                            && items.get(end + 2).equals(")") ? end + 1 : -1;
                 }
                 nested--;
             } else if (ARITHMETIC.contains(token)) {
@@ -392,6 +446,11 @@ public final class ProofDraft {
         var start = INDUCTION.matcher(lines.getFirst());
         if (start.matches()) {
             var pattern = induction.get(start.group(1));
+            String generalized = start.group(2);
+            if (generalized != null) {
+                check(pattern == SUCCESSOR && induction.get(generalized) == SUCCESSOR
+                        && !generalized.equals(start.group(1)), row, Issue.INDUCTION);
+            }
             check(pattern != null && lines.size() >= 5 && lines.get(1).equals(pattern == CONS ? "| nil =>" : "| zero =>"),
                     row, Issue.INDUCTION);
             int branch = 2;
