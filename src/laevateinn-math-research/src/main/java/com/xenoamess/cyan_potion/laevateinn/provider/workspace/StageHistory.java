@@ -30,7 +30,7 @@ public final class StageHistory {
     private final String key;
 
     private StageHistory(Path profile, String id, int step, String account, String harness) throws IOException {
-        if (profile == null || !profile.equals(profile.normalize()) || step != 4 && step != 6) {
+        if (profile == null || !profile.equals(profile.normalize()) || step < 4 || step > 6) {
             throw new IOException("请核对档案目录和研究步骤。");
         }
         this.profile = profile.toAbsolutePath();

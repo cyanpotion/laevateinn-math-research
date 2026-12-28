@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofSources;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReviewMaterials;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.RevisionProof;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
@@ -19,9 +20,11 @@ import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -210,19 +213,30 @@ final class StudioChannel implements ResearchPilot.Channel {
                     .append(routes.label(true).orElse("无可用通道")).append("　");
             if (firstStep <= 3) text.append(steps(firstStep, 3)).append("、");
             if (firstStep <= 5) text.append("第 5 步独立审稿、");
-            text.append("第 6 步引用核验及按需补审");
+            text.append("第 6 步引用核验及独立补审");
+            if (routes.coordinatorCanSearch()) {
+                text.append("\n按需检索　").append(coordinator).append("　");
+                if (firstStep <= 5) text.append("第 5 步协调修稿、");
+                text.append("第 6 步补审主笔。可不检索，检索来源保存在本篇本机记录中。");
+            }
             text.append("\n不检索　").append(coordinator).append("　");
             text.append(firstStep <= 4 ? "第 4 步形式化、" : "修稿后按需回到第 4 步形式化、");
-            if (firstStep <= 5) text.append("第 5 步协调修稿、");
+            if (!routes.coordinatorCanSearch()) {
+                if (firstStep <= 5) text.append("第 5 步协调修稿、");
+                text.append("第 6 步补审主笔、");
+            }
             text.append("第 7 步整理经验、验收后的独立复核与格式修正");
         }
         if (mode == StudioExecution.Mode.CODEX && firstStep < 7) {
-            text.append("\n每轮检索须由 Codex 搜索并打开公开来源网页，缺少访问记录时停下核对。");
+            text.append("\n必搜轮次须由 Codex 搜索并打开公开来源网页，缺少访问记录时停下核对。");
         }
         if (mode == StudioExecution.Mode.CODEX) {
             text.append("\n本次授权内，同一篇论文的主笔可沿用当前 Codex 对话和工具记录。独立复核另开对话。");
         }
-        text.append("\n协调研究可在临时副本读写文件、运行隔离 Shell，工具结果会发回模型。独立复核无本机工具。");
+        text.append("\n协调研究可在临时副本读写文件、运行隔离 Shell，工具结果会发回模型。最终独立复核无本机工具。");
+        if (firstStep <= 6)
+            text.append("\n审稿和补审时，双方可只读本版已核验的正文、PDF 文字层、构建摘要、结论映射、Lean 题面、解答和执行记录，并查看匿名轮次与核验计时。")
+                    .append("主笔可续读本篇同账号、同通道、同一步的修稿和检索记录。");
         if (firstStep <= 6)
             text.append("\n写稿和修稿时可编辑正文。本机会暂存草稿，供同一账号在本篇同版、同通道、同一步骤续写。");
         if (models.choices().containsKey(4)) text.append("\n本机暂存 Lean 源码和结论清单，允许同一账号在本篇同版、同通道的后续轮次读取和续写。")
@@ -280,14 +294,14 @@ final class StudioChannel implements ResearchPilot.Channel {
     }
 
     @Override public StageHistory.Transcript priorContext(int step) throws IOException {
-        if (step != 4 && step != 6) return new StageHistory.Transcript("", 0);
+        if (step < 4 || step > 6) return new StageHistory.Transcript("", 0);
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         return StageHistory.indexed(profile, id, step, owner.id().toString(), mode.name());
     }
 
     @Override public void remember(int step, UUID request, String revision, String text, String evidence)
             throws IOException {
-        if (step == 4 || step == 6)
+        if (step == 4 || step == 5 || step == 6)
             StageHistory.append(profile, id, step, owner.id().toString(), mode.name(), request.toString(),
                     revision, text, evidence);
     }
@@ -355,6 +369,22 @@ final class StudioChannel implements ResearchPilot.Channel {
     @Override public ResearchPilot.Response coordinate(UUID request, Message message, boolean search,
                                                        int step, String revision, boolean proofFiles)
             throws IOException, InterruptedException {
+        return coordinateInWorkspace(request, message, WebSearch.forRequirement(search), step, revision, proofFiles, null);
+    }
+
+    @Override public ResearchPilot.Response coordinateReview(UUID request, Message message, boolean search,
+                                                             int step, String revision, ReviewMaterials review)
+            throws IOException, InterruptedException {
+        if (step != 5 && step != 6 || firstStep > step)
+            throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+        var lookup = !search && routes.coordinatorCanSearch() ? WebSearch.OPTIONAL : WebSearch.forRequirement(search);
+        return coordinateInWorkspace(request, message, lookup, step, revision, false, review);
+    }
+
+    private ResearchPilot.Response coordinateInWorkspace(UUID request, Message message, WebSearch search,
+                                                        int step, String revision, boolean proofFiles,
+                                                        ReviewMaterials review)
+            throws IOException, InterruptedException {
         if (!valid() || proofFiles && step != 4)
             throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         boolean sending = false;
@@ -409,7 +439,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                 String input = manuscript != null || step == 4
                         ? PaperWorkspace.preview(message.input()) : message.input();
                 if (!input.equals(message.input())) {
-                    if (step == 4 || step == 6) {
+                    if (step >= 4 && step <= 6) {
                         String feedback = priorContext(step).feedback(message.input(), revision);
                         if (!feedback.isEmpty()) {
                             input += feedback;
@@ -427,10 +457,17 @@ final class StudioChannel implements ResearchPilot.Channel {
                 var instructions = new Message(message.instructions() + "\n" + help, input);
                 if ((manuscript != null || store != null) && !revision.equals(Stage.revisionOf(room.notebook, id)))
                     throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
-                sending = true;
                 ResearchPilot.Response response;
                 try {
                     var tools = work.tools(step >= 4 && step <= 6);
+                    if (review != null) {
+                        if (!revision.equals(review.revision()) || !canReadReview(review, step, request, false))
+                            throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+                        if (!review.documents().isEmpty())
+                            tools = tools.withEvidence(review.documents(), () -> canReadReview(review, step, request, false));
+                        instructions = withReview(instructions, review);
+                    }
+                    sending = true;
                     response = sendObserved(request, instructions, search, false, step, tools);
                 } catch (IOException failure) {
                     // A tool can finish before a continuation loses its connection or budget. Recover
@@ -459,6 +496,36 @@ final class StudioChannel implements ResearchPilot.Channel {
         }
     }
 
+    private static Message withReview(Message original, ReviewMaterials review) {
+        return new Message(original.instructions() + "\n" + review.instructions(), original.input());
+    }
+
+    private boolean canReadReview(ReviewMaterials review, int step, UUID request, boolean independent) {
+        if (!(step == 5 || step == 6) || !valid()) return false;
+        try {
+            var run = room.notebook.run(id).orElseThrow(IOException::new);
+            var pending = run.pending();
+            if (run.step() != step || run.status() != ResearchRun.Status.PENDING || pending == null
+                    || pending.calls() == null || review.hasProof() && run.skipped().contains(4)) return false;
+            return request.equals(independent ? pending.calls().independent() : pending.calls().coordinator())
+                    && pending.revision().equals(review.revision())
+                    && review.revision().equals(Stage.revisionOf(room.notebook, id));
+        } catch (IOException unavailable) {
+            return false;
+        }
+    }
+
+    @Override public ResearchPilot.Response reviewObserved(UUID request, Message message, int step,
+                                                           ReviewMaterials review)
+            throws IOException, InterruptedException {
+        if (review == null) return sendObserved(request, message, true, true, step);
+        if (!canReadReview(review, step, request, true))
+            throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+        var tools = review.documents().isEmpty() ? null
+                : ResearchTools.reviewEvidence(review.documents(), () -> canReadReview(review, step, request, true));
+        return sendObserved(request, withReview(message, review), true, true, step, tools);
+    }
+
     @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
                                                          boolean independent, int step)
             throws IOException, InterruptedException {
@@ -468,18 +535,32 @@ final class StudioChannel implements ResearchPilot.Channel {
     private ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
                                                 boolean independent, int step, ResearchTools tools)
             throws IOException, InterruptedException {
+        return sendObserved(request, message, WebSearch.forRequirement(search), independent, step, tools);
+    }
+
+    private ResearchPilot.Response sendObserved(UUID request, Message message, WebSearch search,
+                                                boolean independent, int step, ResearchTools tools)
+            throws IOException, InterruptedException {
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         var choice = models.choice(step);
         StudioBudget.Ticket ticket;
         try {
-            ticket = budget.begin(owner.id(), id, step, independent, search, choice.slug(), request);
+            ticket = budget.begin(owner.id(), id, step, independent, search != WebSearch.DISABLED, choice.slug(), request);
         } catch (IOException unavailable) {
             throw ResearchPilot.Unavailable.budget();
         }
         ResearchPilot.Response reply;
-        try (var posts = new StudioToolPosts(ticket, this::valid, tools != null)) {
+        try (var posts = new StudioToolPosts(ticket, this::valid, tools)) {
             try {
-                if (search && mode == StudioExecution.Mode.CODEX) {
+                if (search == WebSearch.OPTIONAL) {
+                    message = new Message(message.instructions() + """
+
+                            本轮主笔可按需使用 web_search 补查公开文献。依据充分时无需检索。
+                            检索词只用公开学术概念，不得发送未公开稿件、证明、私人资料或本机路径。
+                            使用检索时须核实公开原文并说明依据和局限。未查清的事项如实列入 gaps。
+                            """ + (mode == StudioExecution.Mode.CODEX ? "如检索，请用 open_page 打开相关公开来源网页。" : ""),
+                            message.input());
+                } else if (search == WebSearch.REQUIRED && mode == StudioExecution.Mode.CODEX) {
                     message = new Message(message.instructions() + "\n" + CODEX_SEARCH, message.input());
                 }
                 var input = new ResearchProvider.Request(request, message, choice.slug(), choice.effort(),
@@ -510,7 +591,8 @@ final class StudioChannel implements ResearchPilot.Channel {
             }
             try {
                 var result = opened.session().execute(control);
-                boolean missing = request.search() && result.searchSources().stream().noneMatch(source -> !source.isBlank());
+                boolean missing = request.searchMode() == WebSearch.REQUIRED
+                        && result.searchSources().stream().noneMatch(source -> !source.isBlank());
                 posts.finish(new Usage(missing ? Outcome.FAILED : Outcome.COMPLETED,
                         result.inputTokens(), result.outputTokens()));
                 if (missing) throw ResearchPilot.Unavailable.accepted(ResearchPilot.Unavailable.Issue.NO_SOURCE);

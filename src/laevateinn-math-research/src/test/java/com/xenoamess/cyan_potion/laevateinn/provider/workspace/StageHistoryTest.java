@@ -133,6 +133,11 @@ class StageHistoryTest {
         assertEquals("", StageHistory.read(profile, PAPER, 4, "other", "CODEX"));
         assertEquals("", StageHistory.read(profile.resolve("second"), PAPER, 4, ACCOUNT, "CODEX"));
         assertEquals("", StageHistory.read(profile, PAPER, 6, ACCOUNT, "CODEX"));
+        assertEquals("", StageHistory.read(profile, PAPER, 5, ACCOUNT, "CODEX"));
+        StageHistory.append(profile, PAPER, 5, ACCOUNT, "CODEX", "same", "v1", "review", "source");
+        assertTrue(StageHistory.read(profile, PAPER, 5, ACCOUNT, "CODEX").contains("source"));
+        assertEquals("", StageHistory.read(profile, PAPER, 5, ACCOUNT, "DIRECT"));
+        assertFalse(read().contains("review"));
         StageHistory.append(profile, PAPER, 6, ACCOUNT, "CODEX", "same", "v1", "citation", "review");
         var citation = StageHistory.read(profile, PAPER, 6, ACCOUNT, "CODEX");
         assertTrue(citation.contains("citation"));
@@ -151,7 +156,7 @@ class StageHistoryTest {
     }
 
     @Test void missingIdentifiersAndUnrepresentableTextAreNeverSilentlyReplaced() {
-        for (int step : List.of(0, 3, 5, 7)) {
+        for (int step : List.of(0, 1, 2, 3, 7)) {
             assertThrows(IOException.class, () -> StageHistory.read(profile, PAPER, step, ACCOUNT, "CODEX"));
             assertThrows(IOException.class, () -> StageHistory.append(profile, PAPER, step, ACCOUNT, "CODEX",
                     "id", "v1", "answer", ""));

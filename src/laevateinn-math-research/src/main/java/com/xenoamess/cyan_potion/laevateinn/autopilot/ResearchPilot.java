@@ -291,6 +291,16 @@ public final class ResearchPilot implements AutoCloseable {
                                     String revision, boolean proofFiles) throws IOException, InterruptedException {
             return sendObserved(request, message, search, false, step);
         }
+        /** Only a scoring review can receive a frozen proof. Citation checks and format fixes use sendObserved. */
+        default Response reviewObserved(UUID request, Message message, int step, ReviewMaterials review)
+                throws IOException, InterruptedException {
+            return sendObserved(request, message, true, true, step);
+        }
+        default Response coordinateReview(UUID request, Message message, boolean search, int step,
+                                          String revision, ReviewMaterials review)
+                throws IOException, InterruptedException {
+            return coordinate(request, message, search, step, revision, false);
+        }
         /** Recheck the history excerpt against the approved preview after the scheduler reloads the rules. */
         default boolean allowsOpeningSummary(String summary) { return true; }
         default void steer(String message) { }
@@ -669,7 +679,8 @@ public final class ResearchPilot implements AutoCloseable {
                 meaning = StepReport.Meaning.INCOMPLETE;
             }
         }
-        return new Received(reply, new Stage.Answer(data, request.toString(), search,
+        boolean searched = search || scorecard && !independent && !raw.searchSources().isEmpty();
+        return new Received(reply, new Stage.Answer(data, request.toString(), searched,
                 start, end, independent, meaning, raw.searchSources(),
                 round.step() == 4 && !independent ? raw.sources() : null,
                 scorecard ? ProofStageInventory.hash(raw.text().getBytes(java.nio.charset.StandardCharsets.UTF_8)) : null,
@@ -758,6 +769,8 @@ public final class ResearchPilot implements AutoCloseable {
             var review = check(ctx, round, grant, policies);
             var calls = run.pending().calls();
             Received second = null;
+            boolean scorecard = stage instanceof ReviewStage || policies.supplementary();
+            var reviewMaterials = scorecard && grant.channel.workspaces() ? ReviewMaterials.freeze(ctx) : null;
             String independentReply = "";
             List<String> blindGaps = List.of();
             if ((run.step() == 5 || run.step() == 6) && stage.needsIndependent(ctx)) {
@@ -765,7 +778,6 @@ public final class ResearchPilot implements AutoCloseable {
                 update(ctx, "独立只读复核与公开检索");
                 var blind = format(ctx, round.independent().orElseThrow(), stage, true, null, false);
                 // Loading the rubric is a local precondition. Only mistakes in the submitted rows are repairable.
-                boolean scorecard = stage instanceof ReviewStage || policies.supplementary();
                 var optionalScores = scorecard ? ReviewDesk.optionalScores(ctx.home(), review)
                         : Map.<String, Boolean>of();
                 String frozenBody = scorecard
@@ -776,7 +788,9 @@ public final class ResearchPilot implements AutoCloseable {
                 Instant started = Instant.now();
                 sending = true;
                 // Independent reviewers need their own sourced search, even when the coordinator uses Codex.
-                Response raw = grant.channel.sendObserved(request, blind, true, true, run.step());
+                Response raw = scorecard
+                        ? grant.channel.reviewObserved(request, blind, run.step(), reviewMaterials)
+                        : grant.channel.sendObserved(request, blind, true, true, run.step());
                 sending = false;
                 accepted = true;
                 reviewFailure = Unavailable.Issue.INDEPENDENT_FORMAT;
@@ -793,9 +807,8 @@ public final class ResearchPilot implements AutoCloseable {
                     independentReply = fixed.text();
                     second = fixed.value();
                 } catch (FormatRepair.Exhausted failure) {
-                    // Step-six history is replayed to the coordinator. Keep failed blind sheets out of it.
-                    if (policies.supplementary()) return retry(ctx, failure.getMessage());
-                    return correction(grant.channel, ctx, request, failure.last, failure.getMessage());
+                    // Failed independent sheets must not enter the coordinator's private history.
+                    return retry(ctx, failure.getMessage());
                 }
                 reviewFailure = Unavailable.Issue.INDEPENDENT_REPLY;
                 if (second.answer().meaning() != StepReport.Meaning.COMPLETE) {
@@ -817,6 +830,8 @@ public final class ResearchPilot implements AutoCloseable {
                 }
             }
 
+            if (reviewMaterials != null && !reviewMaterials.equals(ReviewMaterials.freeze(ctx)))
+                throw new RulesChanged();
             boolean proofFiles = useSources(stage, ctx, grant);
             var principal = format(ctx, round.coordinator(), stage, false, second, proofFiles);
             if (grant.channel.workspaces() && Set.of(1, 3, 5, 6).contains(run.step())) {
@@ -826,11 +841,14 @@ public final class ResearchPilot implements AutoCloseable {
             // A fresh verifier needs this edition and the final submission, never the writer's
             // transcript of obsolete evidence and earlier verdicts. Keep all history for the writer.
             String currentInput = principal.input();
-            if (run.step() == 4 || run.step() == 6) {
+            if (run.step() >= 4 && run.step() <= 6) {
                 principal = continueStage(principal, grant.channel.priorContext(run.step()), grant.channel.workspaces());
             }
-            boolean search = run.step() == 1 || run.step() == 2 || run.step() == 3 || run.step() == 6;
-            update(ctx, search ? "研究与公开检索" : "正在研究");
+            // Only the citation audit requires the coordinator to search. A supplementary review
+            // shares step five's optional lookup, while both independent readers still search.
+            boolean search = run.step() == 1 || run.step() == 2 || run.step() == 3
+                    || run.step() == 6 && !policies.supplementary();
+            update(ctx, search ? "研究与公开检索" : scorecard ? "主笔复核审稿意见" : "正在研究");
             var request = coordinator.request;
             check(ctx, round, grant, policies);
             Instant started = Instant.now();
@@ -838,7 +856,9 @@ public final class ResearchPilot implements AutoCloseable {
             Response raw;
             grant.coordinator = coordinator;
             try {
-                raw = grant.channel.coordinate(request, principal, search, run.step(), ctx.revision(), proofFiles);
+                raw = scorecard
+                        ? grant.channel.coordinateReview(request, principal, search, run.step(), ctx.revision(), reviewMaterials)
+                        : grant.channel.coordinate(request, principal, search, run.step(), ctx.revision(), proofFiles);
                 coordinator.answered = true;
                 if (proofFiles && raw.sources() == null) throw Unavailable.workspace(true);
             } finally {
@@ -899,6 +919,8 @@ public final class ResearchPilot implements AutoCloseable {
                     if (!grant.active()) throw new IOException("委托失效。");
                 }
             }
+            if (!held && reviewMaterials != null && !reviewMaterials.equals(ReviewMaterials.freeze(ctx)))
+                throw new RulesChanged();
             var parsed = response.parsed();
             var prior = retry != null && retry.instructions() == run.instructions().size()
                     ? retry.receipts() : List.<StepReport.Receipt>of();
@@ -934,7 +956,7 @@ public final class ResearchPilot implements AutoCloseable {
             boolean needsOpinion = requiresOpinion(stage, policies.supplementary() ? 5 : run.step());
             UUID approval = null;
             String opinionDigest = null;
-            if (!held && (run.step() == 4 || run.step() == 6)) {
+            if (!held && run.step() >= 4 && run.step() <= 6) {
                 // The first page must include the author's concrete next steps even if the local
                 // checker can say only that the submission is incomplete. Keep them untrusted.
                 var findings = new java.util.LinkedHashSet<>(parsed.gaps());

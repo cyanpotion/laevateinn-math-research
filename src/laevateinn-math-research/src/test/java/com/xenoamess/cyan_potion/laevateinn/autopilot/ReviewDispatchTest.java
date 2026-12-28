@@ -113,6 +113,22 @@ class ReviewDispatchTest {
         assertFalse(Files.exists(profile.resolve("reviews")));
     }
 
+    @Test void missingProofEvidenceDoesNotHideTheCurrentManuscriptOrExposeProofDocuments() throws Exception {
+        var review = ResearchRun.start(id, 5, 2).dispatch(revision, "review", ResearchRun.CallIds.random());
+        book.saveRun(id, review);
+        var context = new Stage.Context(book, home, profile, review, 1, 70, revision);
+        var material = ReviewMaterials.freeze(context);
+        assertFalse(material.hasProof());
+        assertEquals(java.util.Set.of("article.txt", "pages.txt", "build.json"), material.documents().keySet());
+        assertTrue(material.instructions().contains("研究效率参考"));
+        assertTrue(material.documents().get("article.txt").contains("Every tree is connected"));
+        assertTrue(material.documents().get("pages.txt").contains("[PDF page 1]"));
+        assertFalse(material.documents().get("build.json").contains(id));
+        assertEquals(material, ReviewMaterials.freeze(context));
+        book.saveRun(id, review.pause());
+        assertThrows(IOException.class, () -> ReviewMaterials.freeze(context));
+    }
+
     @Test void explicitSkipDoesNotMakeCitationAuditDependOnTheScoringScript() throws Exception {
         var run = ResearchRun.start(id, 5, 2);
         while (run.status() == ResearchRun.Status.READY) {

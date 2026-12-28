@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -103,6 +104,39 @@ final class StudioChannelAuthorizationTest {
     private ResearchPilot.Delivery refused() {
         return assertThrows(ResearchPilot.Unavailable.class, () -> channel.sendObserved(UUID.randomUUID(),
                 new Message("Test instructions", "Count leaves."), false, false, 4)).delivery();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"5,false", "5,true", "6,false", "6,true"})
+    void coordinatorReviewOffersPublicSearchWithoutRequiringIt(int step, boolean lookedUp) throws Exception {
+        server.removeContext("/v1/responses");
+        var sent = new AtomicReference<com.fasterxml.jackson.databind.JsonNode>();
+        server.createContext("/v1/responses", exchange -> {
+            requests.incrementAndGet();
+            sent.set(new com.fasterxml.jackson.databind.ObjectMapper().readTree(exchange.getRequestBody()));
+            var source = lookedUp ? """
+                    {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[{"type":"url","url":"https://example.org/proof?q=test"}]}},
+                    """.strip() : "";
+            reply(exchange, """
+                    data: {"type":"response.completed","response":{"id":"resp_review","status":"completed","usage":{"input_tokens":13,"output_tokens":5,"total_tokens":18},"output":[%s{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}]}}
+
+                    """.formatted(source));
+        });
+        var book = room.notebook;
+        var id = book.startReviewed(book.topics().add("Trees", "Count edges."), "", 10, Notebook.Harness.DIRECT).id();
+        book.saveDraft(id, 0, "Trees", "A singleton tree has no edges.");
+        try (var fresh = new StudioChannel(room, id, profile, 70, step)) {
+            var result = fresh.coordinateReview(UUID.randomUUID(), new Message("Check.", "Examine the boundary."),
+                    false, step, Stage.revisionOf(book, id), null);
+            assertEquals("done", result.text());
+            assertEquals(lookedUp ? List.of("https://example.org/proof") : List.of(), result.searchSources());
+            assertEquals(1, requests.get());
+            assertFalse(sent.get().has("tool_choice"));
+            assertEquals("web_search", sent.get().at("/tools/0/type").asText());
+            assertEquals("research_tools", sent.get().at("/tools/1/name").asText());
+            assertTrue(sent.get().required("instructions").asText().contains("按需使用 web_search"));
+            assertEquals(Outcome.COMPLETED, BudgetLog.load(profile).receipts().getLast().usage().outcome());
+        }
     }
 
     @ParameterizedTest

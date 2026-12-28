@@ -45,7 +45,7 @@ final class StudioExecutionPage {
         rule(c, 562);
         c.title("统一设置", LEFT, 608, 23, GOLD);
         choices(c, 578, "all", null, damaged);
-        c.text("已开题论文沿用原通道。盲核、抽卡和聊天均不使用本机工具。", LEFT, 661, 19, INK);
+        c.text("已开题论文沿用原通道。独立审稿只读本版证据，不能改稿。", LEFT, 661, 19, INK);
         c.lines(damaged ? DAMAGED : s.message, LEFT, 698, RIGHT - LEFT, 17, 1, GOLD);
     }
 

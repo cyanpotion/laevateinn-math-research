@@ -177,7 +177,7 @@ final class ReviewScoreContractTest {
             }
 
             @Override public void remember(int step, UUID request, String current, String text, String evidence) {
-                assertNotEquals(6, step, "不得把失败的独立补审表记入下一轮协调请求的历史。");
+                fail("不得把失败的独立审稿或补审表记入下一轮协调请求的历史。");
             }
         };
         Stage stage = task == 5 ? new ReviewStage() : new ReferenceStage();
@@ -257,7 +257,7 @@ final class ReviewScoreContractTest {
                 int index = sent.size();
                 assertEquals(task, step);
                 assertEquals(index < 2, independent);
-                assertEquals(index == 0 || task == 6 && index == 2, search);
+                assertEquals(index == 0, search);
                 assertFalse(sent.contains(request));
                 sent.add(request);
                 if (index == 0) return blind.toString();
@@ -335,7 +335,7 @@ final class ReviewScoreContractTest {
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
                 assertEquals(task, step);
-                assertEquals(independent || task == 6, search);
+                assertEquals(independent, search);
                 boolean second = calls.size() >= 2;
                 calls.add(independent);
                 var data = independent

@@ -14,7 +14,8 @@ import java.util.function.BooleanSupplier;
 /** Screened in-memory documents for a single delegation. File names are exact lookup keys. */
 final class ReviewEvidence {
     static final String NAME = "read_evidence";
-    private static final List<String> FILES = List.of("Challenge.lean", "Solution.lean", "claims.json", "execution.json");
+    private static final List<String> FILES = List.of("Challenge.lean", "Solution.lean", "claims.json", "execution.json",
+            "article.txt", "pages.txt", "build.json");
     private static final Set<String> FIELDS = Set.of("path", "offset", "length");
     private static final int PAGE = 12 * 1024;
     private final Map<String, Document> documents;

@@ -50,8 +50,9 @@ class StudioRouteDescriptionTest {
         assertTrue(text.startsWith(routes.description()), text);
         assertTrue(text.contains("隔离 Shell") && text.contains("结果会发回模型"), text);
         assertTrue(text.contains("本机暂存 Lean 源码") && text.contains("独立复核无本机工具"), text);
-        assertTrue(text.contains("公开检索　Responses　第 2 至 3 步、第 5 步独立审稿、第 6 步引用核验及按需补审"), text);
-        assertTrue(text.contains("不检索　" + codex.label() + "　第 4 步形式化、第 5 步协调修稿、第 7 步整理经验"), text);
+        assertTrue(text.contains("公开检索　Responses　第 2 至 3 步、第 5 步独立审稿、第 6 步引用核验及独立补审"), text);
+        assertFalse(text.contains("按需检索"), text);
+        assertTrue(text.contains("不检索　" + codex.label() + "　第 4 步形式化、第 5 步协调修稿、第 6 步补审主笔、第 7 步整理经验"), text);
         assertTrue(text.contains("第 2 至 7 步　fixture · high"), text);
         assertFalse(text.contains("第 1"), text);
     }
@@ -59,8 +60,10 @@ class StudioRouteDescriptionTest {
     @Test void responsesAloneCoversBothKindsOfRequestsWithoutCodex() throws IOException {
         String text = preview(5, null);
         assertFalse(text.contains("Codex"), text);
-        assertTrue(text.contains("公开检索　Responses　第 5 步独立审稿、第 6 步引用核验及按需补审"), text);
-        assertTrue(text.contains("不检索　Responses　修稿后按需回到第 4 步形式化、第 5 步协调修稿、第 7 步整理经验"), text);
+        assertTrue(text.contains("公开检索　Responses　第 5 步独立审稿、第 6 步引用核验及独立补审"), text);
+        assertTrue(text.contains("按需检索　Responses　第 5 步协调修稿、第 6 步补审主笔。可不检索"), text);
+        assertTrue(text.contains("不检索　Responses　修稿后按需回到第 4 步形式化、第 7 步整理经验"), text);
+        assertTrue(preview(6, null).contains("按需检索　Responses　第 6 步补审主笔。可不检索"));
         assertTrue(text.contains("第 4 至 7 步　fixture · high"), text);
         assertTrue(preview(7, null).startsWith("Responses 直连　第 7 步整理经验，不检索"));
     }
@@ -82,8 +85,8 @@ class StudioRouteDescriptionTest {
 
     @Test void unavailableSearchIsReportedOnlyForUnfinishedSearchSteps() throws IOException {
         String text = preview(6, new ResearchRoutes(List.of(codex)));
-        assertTrue(text.contains("公开检索　无可用通道　第 6 步引用核验及按需补审"), text);
-        assertTrue(text.contains("不检索　" + codex.label() + "　修稿后按需回到第 4 步形式化、第 7 步整理经验"), text);
+        assertTrue(text.contains("公开检索　无可用通道　第 6 步引用核验及独立补审"), text);
+        assertTrue(text.contains("不检索　" + codex.label() + "　修稿后按需回到第 4 步形式化、第 6 步补审主笔、第 7 步整理经验"), text);
         assertTrue(text.contains("第 4 步　fixture · high"), text);
         assertTrue(text.contains("第 6 至 7 步　fixture · high"), text);
         assertFalse(text.contains("第 5"), text);

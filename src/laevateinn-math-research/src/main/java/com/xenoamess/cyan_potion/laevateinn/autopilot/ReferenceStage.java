@@ -171,7 +171,7 @@ public final class ReferenceStage implements Stage {
             if (!ReferenceStageInventory.compiled(c.notebook(), c.id(), c.edition())) {
                 return Evidence.awaiting(c, UnavailableBuild.GUIDANCE);
             }
-            if (!valid(coordinator, false) || !valid(independent, true)) {
+            if (!validDelivery(coordinator, false) || !valid(independent, true)) {
                 return Evidence.awaiting(c, "本版需要两轮独立补审，请核对双方最新的第 5 步规则。");
             }
             if (!reviewPolicy(c, false).digest().equals(coordinator.data().path("reviewRules").textValue())
@@ -240,7 +240,11 @@ public final class ReferenceStage implements Stage {
     }
 
     private static boolean valid(Answer answer, boolean blind) throws IOException {
-        if (answer == null || answer.meaning() == null || !answer.searched() || answer.blindReadOnly() != blind
+        return validDelivery(answer, blind) && answer.searched();
+    }
+
+    private static boolean validDelivery(Answer answer, boolean blind) throws IOException {
+        if (answer == null || answer.meaning() == null || answer.blindReadOnly() != blind
                 || answer.started() == null || answer.submitted() == null || answer.started().isAfter(answer.submitted())
                 || answer.requestId() == null || !answer.requestId().matches("[A-Za-z0-9_-]{1,128}")
                 || answer.data() == null || !answer.data().isObject()) return false;
