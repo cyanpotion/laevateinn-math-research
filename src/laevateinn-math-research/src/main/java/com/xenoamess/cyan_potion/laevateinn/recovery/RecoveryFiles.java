@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
 import java.util.HexFormat;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -18,6 +19,7 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 /** Open only ordinary single-link files. Never run Git, resolve Git references, or follow aliases. */
 public final class RecoveryFiles {
     private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
+    static final int BLOCK = 64 * 1024;
 
     private RecoveryFiles() {}
 
@@ -141,12 +143,52 @@ public final class RecoveryFiles {
      */
     public static byte[] read(Path path, int limit) throws IOException {
         if (limit < 0) throw new IOException("读取上限不能为负数");
-        var before = snapshot(path, limit);
+        return read(path, snapshot(path, limit));
+    }
+
+    /** Read the complete verified file when the caller has no format-specific byte limit. */
+    public static byte[] read(Path path) throws IOException {
+        return read(path, snapshot(path, Long.MAX_VALUE));
+    }
+
+    // One array of exactly the checked size. The JVM may have insufficient heap or reject the array length.
+    static byte[] allocate(long size) throws IOException {
+        if (size < 0 || size > Runtime.getRuntime().maxMemory()) throw new IOException("本机无法分配完整文件所需的内存。");
+        try {
+            return new byte[Math.toIntExact(size)];
+        } catch (ArithmeticException | OutOfMemoryError unavailable) {
+            throw new IOException("本机无法分配完整文件所需的内存。", unavailable);
+        }
+    }
+
+    private static byte[] read(Path path, Snapshot before) throws IOException {
         try (InputStream in = Files.newInputStream(path, NOFOLLOW_LINKS)) {
-            byte[] bytes = in.readNBytes((int) before.attributes().size());
+            byte[] bytes = allocate(before.attributes().size());
+            for (int offset = 0; offset < bytes.length;) {
+                int n = in.read(bytes, offset, Math.min(BLOCK, bytes.length - offset));
+                if (n < 0) throw new IOException("读取期间文件缩短");
+                offset += n;
+            }
             if (in.read() != -1) throw new IOException("读取期间文件增长");
             verify(path, before, bytes.length);
             return bytes;
+        }
+    }
+
+    /** Compare an approved regular file with expected bytes, checking identity and size throughout the read. */
+    public static boolean matches(Path path, byte[] expected) throws IOException {
+        var before = snapshot(path, Long.MAX_VALUE);
+        if (before.attributes().size() != expected.length) return false;
+        try (InputStream in = Files.newInputStream(path, NOFOLLOW_LINKS)) {
+            byte[] block = new byte[Math.min(BLOCK, expected.length)];
+            for (int offset = 0; offset < expected.length;) {
+                int n = in.read(block, 0, Math.min(block.length, expected.length - offset));
+                if (n < 0 || !Arrays.equals(expected, offset, offset + n, block, 0, n)) return false;
+                offset += n;
+            }
+            if (in.read() != -1) return false;
+            verify(path, before, expected.length);
+            return true;
         }
     }
 
@@ -154,7 +196,7 @@ public final class RecoveryFiles {
         var before = snapshot(path, 128L * 1024 * 1024);
         try (InputStream in = Files.newInputStream(path, NOFOLLOW_LINKS)) {
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
-            byte[] buffer = new byte[64 * 1024];
+            byte[] buffer = new byte[BLOCK];
             long total = 0;
             for (int n; (n = in.read(buffer)) >= 0;) {
                 total += n;

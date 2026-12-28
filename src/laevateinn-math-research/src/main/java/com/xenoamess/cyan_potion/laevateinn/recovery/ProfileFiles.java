@@ -19,6 +19,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -32,6 +33,8 @@ import static java.nio.file.StandardOpenOption.WRITE;
  */
 public final class ProfileFiles {
     private static final int MAX_BYTES = 16 * 1024 * 1024;
+    private static final Set<String> FORMALIZATION = Set.of(
+            "claims", "claim-findings", "claim-candidates", "proof-batches", "proof-scratch", "stage-history");
     private static final Pattern CATEGORY = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
     private static final Pattern ID = Pattern.compile("[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*");
     private static final Pattern DEVICE = Pattern.compile("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?");
@@ -133,6 +136,25 @@ public final class ProfileFiles {
         }
     }
 
+    /** Read a complete claim or proof record by its verified size. The caller validates its encoding and schema. */
+    public static Optional<byte[]> readFormalization(Path profile, String category, String id) throws IOException {
+        Path target = formalizationFile(profile, category, id);
+        synchronized (guard(target)) {
+            return loadFormalization(target);
+        }
+    }
+
+    /** Apply the same locked, atomic edit to a complete claim or proof record, without a profile byte quota. */
+    public static void updateFormalization(Path profile, String category, String id, Edit edit) throws IOException {
+        updateFile(formalizationFile(profile, category, id), edit, true);
+    }
+
+    private static Path formalizationFile(Path profile, String category, String id) throws IOException {
+        Path target = file(profile, category, id);
+        if (!FORMALIZATION.contains(category)) throw new IOException("请核对形式化记录的类别。");
+        return target;
+    }
+
     /**
      * Replace one record atomically. A subsequent successful write replaces the whole value.
      *
@@ -143,7 +165,7 @@ public final class ProfileFiles {
      * @throws IOException if validation, locking or atomic replacement fails
      */
     public static void write(Path profile, String category, String id, byte[] data) throws IOException {
-        byte[] copy = copy(data);
+        byte[] copy = copy(data, false);
         update(profile, category, id, ignored -> copy);
     }
 
@@ -161,6 +183,10 @@ public final class ProfileFiles {
     }
 
     private static void updateFile(Path target, Edit edit) throws IOException {
+        updateFile(target, edit, false);
+    }
+
+    private static void updateFile(Path target, Edit edit, boolean formalization) throws IOException {
         Path directory = target.getParent();
         synchronized (guard(target)) {
             createDirectories(directory);
@@ -177,8 +203,10 @@ public final class ProfileFiles {
                  var held = RecoveryFiles.awaitLock(channel)) {
                 if (!held.isValid()) throw new IOException("档案锁不可用");
                 requireDirectory(directory, key);
-                var current = load(target, MAX_BYTES);
-                byte[] next = copy(edit.apply(current.map(byte[]::clone)));
+                var current = formalization ? loadFormalization(target) : load(target, MAX_BYTES);
+                Optional<byte[]> editable = current.isEmpty() ? Optional.empty()
+                        : Optional.of(copy(current.get(), formalization));
+                byte[] next = copy(edit.apply(editable), formalization);
                 requireDirectory(directory, key);
                 replace(target, current, next, key);
             } catch (OverlappingFileLockException nested) {
@@ -187,9 +215,13 @@ public final class ProfileFiles {
         }
     }
 
-    private static byte[] copy(byte[] bytes) throws IOException {
-        if (bytes == null || bytes.length > MAX_BYTES) throw new IOException("档案缺失或超过 16 MiB");
-        return bytes.clone();
+    private static byte[] copy(byte[] bytes, boolean formalization) throws IOException {
+        if (bytes == null || !formalization && bytes.length > MAX_BYTES) {
+            throw new IOException(formalization ? "档案缺失" : "档案缺失或超过 16 MiB");
+        }
+        byte[] copy = RecoveryFiles.allocate(bytes.length);
+        System.arraycopy(bytes, 0, copy, 0, bytes.length);
+        return copy;
     }
 
     private static Object guard(Path file) {
@@ -215,14 +247,22 @@ public final class ProfileFiles {
     }
 
     private static Optional<byte[]> load(Path file, int limit) throws IOException {
+        return present(file) ? Optional.of(RecoveryFiles.read(file, limit)) : Optional.empty();
+    }
+
+    private static Optional<byte[]> loadFormalization(Path file) throws IOException {
+        return present(file) ? Optional.of(RecoveryFiles.read(file)) : Optional.empty();
+    }
+
+    private static boolean present(Path file) throws IOException {
         try {
             RecoveryFiles.attributes(file.getParent());
             requireExactName(file.getParent());
             RecoveryFiles.attributes(file);
             requireExactName(file);
-            return Optional.of(RecoveryFiles.read(file, limit));
+            return true;
         } catch (NoSuchFileException absent) {
-            return Optional.empty();
+            return false;
         }
     }
 
@@ -254,11 +294,16 @@ public final class ProfileFiles {
             RecoveryFiles.ordinary(temporary, 0);
             restrict(temporary);
             try (var channel = FileChannel.open(temporary, WRITE, NOFOLLOW_LINKS)) {
-                ByteBuffer buffer = ByteBuffer.wrap(next);
-                while (buffer.hasRemaining()) channel.write(buffer);
+                // FileChannel stages a heap buffer in native memory. Bound each transfer, not the record.
+                for (int offset = 0; offset < next.length;) {
+                    var block = ByteBuffer.wrap(next, offset, Math.min(RecoveryFiles.BLOCK, next.length - offset));
+                    while (block.hasRemaining()) channel.write(block);
+                    offset = block.position();
+                }
                 channel.force(true);
             }
-            if (!Arrays.equals(current.orElse(null), load(file, MAX_BYTES).orElse(null))) {
+            if (present(file) != current.isPresent()
+                    || current.isPresent() && !RecoveryFiles.matches(file, current.get())) {
                 throw new IOException("档案已在外部修改，请重新读取");
             }
             requireDirectory(directory, key);
