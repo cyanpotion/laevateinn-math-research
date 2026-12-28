@@ -281,4 +281,22 @@ class PaperWorkspaceTest {
         assertThrows(IOException.class, () -> run("late"));
         assertThrows(IOException.class, workspace::draft);
     }
+
+    @Test void canFindAndPatchAnExistingProofWithoutShellOrExposingOtherDirectories() throws Exception {
+        try (var work = filesOnly()) {
+            var json = JsonNodeFactory.instance;
+            String patch = "*** Begin Patch\n*** Update File: lean/Solution.lean\n@@\n-  exact bad\n+  rfl\n*** End Patch";
+            assertEquals("saved", write("lean/Solution.lean", "theorem a : True := by\n  exact bad\n"));
+            assertTrue(call("list_files", json.objectNode()).contains("Solution.lean"));
+            assertTrue(call("search_files", json.objectNode().put("literal", "exact bad")).contains("Solution.lean"));
+            assertEquals("patched", call("apply_patch", json.objectNode().put("patch", patch)));
+            assertTrue(work.draft().solution().endsWith("  rfl\n"));
+            assertTrue(call("apply_patch", json.objectNode().put("patch", patch)).contains("未应用"));
+            String bad = "*** Begin Patch\n*** Add File: ../breach\n+bad\n*** End Patch";
+            assertTrue(call("apply_patch", json.objectNode().put("patch", bad)).contains("未应用"));
+            assertTrue(Files.notExists(temp.resolve("breach")));
+            write("local.txt", "access_token=not-for-transmission");
+            assertFalse(call("search_files", json.objectNode().put("literal", "token")).contains("not-for-transmission"));
+        }
+    }
 }

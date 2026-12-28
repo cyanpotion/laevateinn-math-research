@@ -110,6 +110,10 @@ public final class PaperWorkspace implements AutoCloseable {
         return new ResearchTools(List.of(
                 define("read_file", "Read a UTF-8 file. Optional zero-based Unicode offset and length. "
                         + "Read request.txt for this turn's material.", "path", "offset", "length"),
+                define("list_files", "List regular files in the research copy."),
+                define("search_files", "Find a case-sensitive literal in lines of text in the research copy.", "literal"),
+                define("apply_patch", "Apply one *** Begin Patch ... *** End Patch operation. Use *** Add File: "
+                        + "or *** Update File: with a relative path and unique @@ context.", "patch"),
                 define("write_file", "Create or replace a UTF-8 file in the research copy. Creates parent folders.",
                         "path", "content"),
                 define("run_shell", "Run a command in the isolated research copy using "
@@ -141,6 +145,17 @@ public final class PaperWorkspace implements AutoCloseable {
             result = switch (name) {
                 case "read_file" -> slice(read(field(args, "path")), integer(args, "offset", 0),
                         integer(args, "length", OUTPUT));
+                case "list_files" -> ResearchFiles.list(root);
+                case "search_files" -> ResearchFiles.search(root, field(args, "literal"));
+                case "apply_patch" -> {
+                    String patch = field(args, "patch");
+                    String path = ResearchPatch.path(patch);
+                    String old;
+                    try { old = read(path); }
+                    catch (NoSuchFileException absent) { old = null; }
+                    write(path, ResearchPatch.apply(patch, old));
+                    yield "patched";
+                }
                 case "write_file" -> {
                     write(field(args, "path"), field(args, "content"));
                     yield "saved";
@@ -150,6 +165,7 @@ public final class PaperWorkspace implements AutoCloseable {
             };
         } catch (IOException | InvalidPathException denied) {
             result = name.equals("run_shell") ? "隔离命令无法运行。检查隔离环境和参数，不算编译成功。"
+                    : name.equals("apply_patch") ? "未应用补丁。请检查路径、单文件格式与唯一上下文。"
                     : "无法访问该路径。请使用当前副本内的普通文件和相对路径。";
         }
         check();
