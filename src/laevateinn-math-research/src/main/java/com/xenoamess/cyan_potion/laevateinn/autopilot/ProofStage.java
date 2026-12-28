@@ -105,16 +105,26 @@ public final class ProofStage implements Stage {
 
     public static String sourceFormat() {
         return POSITIONS + CLAIM_FORMAT + """
-                最终答复的 data 仅含 claims 数组。通过 research_tools.write_file(path, content) 分别写入
-                lean/Challenge.lean 和 lean/Solution.lean 两份完整 Lean 源文件。不要将源码或策略放进答复 JSON。
-                若工作区已有草稿，先用 research_tools.read_file(path) 读取两份文件，核对本版原文后接续修改。
-                写入会替换整个文件，保留仍正确的前文。每轮及时保存进展，下一轮可在同一工作区续写。
+                最终答复的 data 仅含 claims 数组。源码保存在 lean/Challenge.lean 和 lean/Solution.lean，
+                不要将源码或策略放进答复 JSON。先用 research_tools.read_file(path, offset, length) 读取已有草稿，
+                对照 request.txt 中的本版原文和试编结果核实进度。遇到 [next offset=N] 时从 N 继续读。
+                缺文件时用 research_tools.write_file(path, content) 创建。此操作会整体覆盖，不要反复重写长稿。
+                续写用 research_tools.apply_patch(patch)，每次修改一个文件。补丁起始各行依次写
+                *** Begin Patch
+                *** Update File: lean/Solution.lean
+                @@
+                修改题面时路径换成 lean/Challenge.lean。局部修订时，上下文行、删除行、新增行分别以空格、-、+
+                开头，标记后保留原缩进，原文须能唯一定位。直接追加到文件末尾时，@@ 后只写以 + 开头的新增行，
+                再单独写一行 *** End of File。两种补丁最后都单独写一行 *** End Patch。未返回 patched 时重读核对。
+                每推进一段就及时写入，保持两份文件的声明同步，不要等到最后集中输出。用 research_tools.run_shell(command)
+                运行 lean lean/Solution.lean 试编，查看退出码和诊断，保留已编译的部分，按报错位置修正后复试。
                 需要导入时使用 import Init 或 import Std。两份文件按 claims 顺序逐项写同名顶层 theorem，
                 声明头逐字一致，跨行时续行缩进。辅助引理写在证明内部，不添加额外顶层命令。
                 Challenge 只给独立命题，证明位置写 := by sorry。Solution 在 := by 后换行缩进写真实证明，
                 可以使用多行推导、局部 have、calc、多次归纳或嵌套归纳。不要导入 Challenge 或使用占位证明。
                 不写构建脚本、核验配置、证明回执或通过标记。不能因形式化困难而删减结论、弱化目标或添加假设。
-                未完成时标 INCOMPLETE，在 gaps 中说明剩余目标及具体障碍。只有全文全部结论的两份文件都完成时，
+                本轮未完成时，先确认改动已写入，及时交 INCOMPLETE，在 gaps 中说明试编进度、下一处续写位置、
+                剩余目标及具体障碍。局部试编成功不能代替全文核验。只有全文全部结论的两份文件都完成时，
                 才标 COMPLETE，说明本版全文的形式化覆盖情况和实际依据，无须套用固定句式。
                 提交后由本机核验并由独立模型对照全文复核。未通过时结合反馈继续修正，不得代报核验结果。
                 """;
@@ -125,17 +135,27 @@ public final class ProofStage implements Stage {
         if (!usesSources(c)) return "";
         var notes = ClaimDesk.excerpt(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
         var previous = previousReport(c);
-        if (previous == null) return notes;
-        var out = new StringBuilder();
+        var out = new StringBuilder("""
+                本轮按当前源码提交说明执行，历史答复中的旧格式、篇幅限制和操作步骤不适用。
+                若已有 Lean 草稿，先核对本轮实际恢复的文件，用 apply_patch 分段续写并及时试编。未完成时保存进展，交 INCOMPLETE。
+                """);
+        if (previous == null) return out.append(notes).toString();
         for (String gap : previous.localGaps()) {
             if (OLD_MISSING.equals(gap)) gap = MISSING;
-            if (List.of(SOURCE_FORMAT, SOURCE_MISMATCH, SOURCE_DETAILS, UNFINISHED, PIN, MISSING,
-                    MISSING_CHALLENGE, EMPTY, FIELDS).contains(gap)) {
+            if (PIN.equals(gap)) {
+                out.append("上轮未确认本篇 Lean 版本，请核对本轮工具链。\n");
+            } else if (EMPTY.equals(gap)) {
+                out.append("请逐行清点全文数学结论，提交非空 claims 及对应的 Lean 证明。\n");
+            } else if (List.of(SOURCE_FORMAT, SOURCE_MISMATCH, SOURCE_DETAILS, UNFINISHED, MISSING,
+                    MISSING_CHALLENGE, FIELDS).contains(gap)) {
                 out.append(gap).append('\n');
-            } else if (CANDIDATE_NUMBER.matcher(gap).lookingAt()) {
+            } else {
+                var candidate = CANDIDATE_NUMBER.matcher(gap);
+                if (!candidate.lookingAt()) continue;
                 String advice = nativeFailureAdvice(gap);
-                if (!advice.isEmpty())
-                    out.append(advice.endsWith(Problem.DETAILS.reason) ? SOURCE_DETAILS : advice).append('\n');
+                if (advice.endsWith(Problem.FIELDS.reason) || advice.endsWith(Problem.DETAILS.reason)) {
+                    out.append(candidate.group()).append("的字段不符。请填齐 line、statement、target、premises 和 evidenceLine，不加其他字段。\n");
+                } else if (!advice.isEmpty()) out.append(advice).append('\n');
             }
         }
         return out.append(notes).toString();

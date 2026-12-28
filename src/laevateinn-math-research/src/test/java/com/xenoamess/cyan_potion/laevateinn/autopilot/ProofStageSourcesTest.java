@@ -118,15 +118,47 @@ final class ProofStageSourcesTest {
         assertFalse(checked.passed());
     }
 
+    @Test void longProofPromptExplainsIncrementalEditsAndIncompleteHandover() {
+        var format = ProofStage.sourceFormat();
+        assertTrue(format.contains("research_tools.write_file") && format.contains("research_tools.read_file"));
+        assertTrue(format.contains("lean/Challenge.lean") && format.contains("lean/Solution.lean"));
+        assertTrue(format.contains("request.txt") && format.contains("[next offset=N]"));
+        assertTrue(format.contains("research_tools.apply_patch(patch)"));
+        assertTrue(format.contains("*** Begin Patch\n*** Update File: lean/Solution.lean\n@@\n"));
+        assertTrue(format.contains("唯一定位") && format.contains("追加") && format.contains("*** End of File"));
+        assertTrue(format.contains("*** End Patch") && format.contains("patched"));
+        assertTrue(format.contains("research_tools.run_shell") && format.contains("lean lean/Solution.lean"));
+        assertTrue(format.contains("INCOMPLETE") && format.contains("gaps") && format.contains("续写位置"));
+        assertTrue(format.contains("全文全部结论") && format.contains("才标 COMPLETE"));
+        assertFalse(format.contains("proofBatch") || format.contains("declarations") || format.contains("32 行"));
+    }
+
+    @Test void sourceRequestKeepsActionableDiagnosticsWithoutOldMenuOrBatchInstructions() throws Exception {
+        var c = start();
+        var gaps = List.of("请在研究记录中固定本篇 Lean 版本。",
+                "本版尚无核定清单。请逐行清点全文数学结论，提交非空 claims 及对应的 Lean 证明。",
+                "候选清单第 1 项字段不符。只填 line、statement、target，可同时补充 premises 和 evidenceLine。",
+                "候选清单第 2 项缺少证明所需的 target、premises 或 evidenceLine。请补齐全部清单字段和对应的 declarations。",
+                "候选清单第 3 项的原句 statement 须为非空单行文本，最多 4096 字，不含控制符或「｜」。",
+                "候选清单第 4 项启用候选并全文核定。", "declarations 第 1 项未通过检查。只允许 32 行。");
+        var report = new StepReport(c.revision(), "Private", StepReport.Meaning.INCOMPLETE, "Private",
+                gaps, List.of(), gaps.size());
+        var next = c.run().finish(c.run().pending().id(), report)
+                .dispatch(c.revision(), c.run().pending().rulesVersion());
+        String notes = ProofStage.sourceContext(new Stage.Context(c.notebook(), GAME, home, next, 1, 70, c.revision()));
+        assertTrue(notes.contains("apply_patch") && notes.contains("试编") && notes.contains("INCOMPLETE"));
+        assertTrue(notes.contains("工具链") && notes.contains("非空 claims"));
+        assertTrue(notes.contains("第 1 项") && notes.contains("第 2 项") && notes.contains("第 3 项"));
+        assertTrue(notes.contains("premises 和 evidenceLine") && notes.contains("非空单行文本"));
+        for (String stale : List.of("研究记录", "核定", "启用候选", "可同时补充", "declarations", "第 4 项",
+                "4096", "32 行", "Private")) assertFalse(notes.contains(stale), notes);
+    }
+
     @Test void resumeThenReviewPreservesBothModulesAndBindsTheWholeMultilineHeader() throws Exception {
         var c = start();
         var book = c.notebook();
         String id = c.id();
         assertTrue(ProofStage.usesSources(c));
-        var format = ProofStage.sourceFormat();
-        assertTrue(format.contains("research_tools.write_file") && format.contains("research_tools.read_file"));
-        assertTrue(format.contains("lean/Challenge.lean") && format.contains("lean/Solution.lean"));
-        assertFalse(format.contains("proofBatch") || format.contains("declarations") || format.contains("32 行"));
 
         var draft = stage.apply(c, reply(data(), FILES, StepReport.Meaning.INCOMPLETE), null);
         assertFalse(draft.requiresPlayer());
