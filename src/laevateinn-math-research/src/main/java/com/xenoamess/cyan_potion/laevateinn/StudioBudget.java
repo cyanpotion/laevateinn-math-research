@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Permit;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -32,10 +33,11 @@ final class StudioBudget {
             交付格式有误时，原角色每份最多再修正 10 次。
             每次追加请求都有独立请求号，计入本机请求预算。
             这些请求可能消耗订阅用量，不另计研究轮次。""";
+    private static final String REVIEW_COST = "第 5 步审稿和第 6 步补审中，直连回传只读证据时每次另计 1 次请求。\n";
     static final String RESEARCH_COST = """
             第 4 步核验证明，第 6 步先盲核再对照引用。
             各自通过本机验收后，另发 1 次独立只读模型复核请求。
-            """ + CORRECTION_COST;
+            """ + REVIEW_COST + CORRECTION_COST;
     private static final String REVIEW_LIMIT = """
             第 5、6 步开始独立审稿或盲核前，全室和本篇均须至少剩 2 次请求。
             独立核对和协调答复分别记账，其他论文可能先用完余量。
@@ -148,12 +150,9 @@ final class StudioBudget {
                     .anyMatch(r -> entry.requestId().equals(r.request().requestId()))) {
                 throw new IOException("同一请求已有预算记录，未重复派发。");
             }
-            // Only the initial, search-enabled review is paired with a coordinator call.
+            // Every POST of a search-enabled review is paired with a coordinator call.
             // Read-only verdicts and format corrections each need just their own slot.
-            if (independent && search && (step == 5 || step == 6)) {
-                requireReviewCapacity(Scope.ROOM, log.room());
-                requireReviewCapacity(Scope.paper(paper), paperLimit(paper));
-            }
+            if (independent && search && (step == 5 || step == 6)) requireReviewCapacity(paper);
             meter.bind(paper, entry.owner());
             Permit permit = meter.begin(entry, reconnectOf);
             try {
@@ -181,6 +180,11 @@ final class StudioBudget {
         }
     }
 
+    private void requireReviewCapacity(String paper) throws IOException {
+        requireReviewCapacity(Scope.ROOM, log.room());
+        requireReviewCapacity(Scope.paper(paper), paperLimit(paper));
+    }
+
     private void requireReviewCapacity(Scope scope, Limits limits) throws IOException {
         if (limits.requests() == Integer.MAX_VALUE || limits.requests() - meter.summary(scope).requests() >= 2) return;
         String label = Scope.ROOM.equals(scope) ? "全室" : "本篇";
@@ -197,7 +201,8 @@ final class StudioBudget {
         private final Permit permit;
         private final Request entry;
         private final boolean search;
-        private boolean finished;
+        private boolean bound, finished;
+        private ResearchTools grant;
 
         private Ticket(Permit permit, Request entry, boolean search) {
             this.permit = permit;
@@ -207,16 +212,35 @@ final class StudioBudget {
 
         Duration remaining() { return permit.remaining(); }
 
+        // Even a message-only request is bound once. A second wrapper cannot convert
+        // a blind citation check into a supplementary review while the POST is open.
+        void bindTools(ResearchTools tools) {
+            synchronized (StudioBudget.this) {
+                if (bound || finished) throw new IllegalStateException("该预算票已绑定或结算。");
+                bound = true;
+                grant = tools;
+            }
+        }
+
+        boolean permitsTools() {
+            if (grant == null || !grant.readOnlyReview()) return "coordinator".equals(entry.role());
+            return "independent".equals(entry.role()) && search && (entry.step() == 5 || entry.step() == 6)
+                    && grant.reviewActive();
+        }
+
         // A tool can take time. Check capacity before invoking it, then atomically admit the
         // continuation against the latest policy when its output is actually ready to send.
         void checkContinuation() throws IOException {
-            if (!"coordinator".equals(entry.role())) throw new IOException("独立核对不能调用研究工具。");
-            var limits = preview(entry.paper());
-            if (!limits.room().available() || !limits.paper().available()) throw new IOException("研究预算已达上限。");
+            if (!permitsTools()) throw new IOException("本轮未获准调用研究工具。");
+            synchronized (StudioBudget.this) {
+                var limits = preview(entry.paper());
+                if (!limits.room().available() || !limits.paper().available()) throw new IOException("研究预算已达上限。");
+                if ("independent".equals(entry.role())) requireReviewCapacity(entry.paper());
+            }
         }
 
         Ticket continuation(UUID next) throws IOException {
-            if (!"coordinator".equals(entry.role())) throw new IOException("独立核对不能调用研究工具。");
+            if (!permitsTools()) throw new IOException("本轮未获准调用研究工具。");
             return nextPost(next, null);
         }
 
@@ -225,8 +249,10 @@ final class StudioBudget {
         }
 
         private Ticket nextPost(UUID next, Permit reconnectOf) throws IOException {
-            return begin(entry.owner().registration(), entry.paper(), entry.step(),
+            var ticket = begin(entry.owner().registration(), entry.paper(), entry.step(),
                     "independent".equals(entry.role()), search, entry.model(), next, reconnectOf);
+            ticket.bindTools(grant);
+            return ticket;
         }
 
         void finish(Outcome outcome) { finish(new Usage(outcome, -1, -1)); }
@@ -380,7 +406,7 @@ final class StudioBudget {
             String costs = firstStep <= 4 ? RESEARCH_COST : firstStep == 7 ? CORRECTION_COST : """
                     修稿后按需回到第 4 步核验证明。第 6 步先盲核再对照引用。
                     各自通过本机验收后，另发 1 次独立只读模型复核请求。
-                    """ + CORRECTION_COST;
+                    """ + REVIEW_COST + CORRECTION_COST;
             return new Preview(revision, room, paper, roomLine, paperLine + "\n" + costs);
         }
     }

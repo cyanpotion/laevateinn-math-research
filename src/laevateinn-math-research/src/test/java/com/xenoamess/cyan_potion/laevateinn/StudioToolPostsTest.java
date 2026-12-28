@@ -6,9 +6,11 @@ import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -19,7 +21,9 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -36,6 +40,77 @@ final class StudioToolPostsTest {
 
     private StudioToolPosts start(StudioBudget budget) throws IOException {
         return new StudioToolPosts(budget.begin(owner, "paper", 4, false, "model", initial), () -> valid, true);
+    }
+
+    private static ResearchTools review(AtomicBoolean active) {
+        return ResearchTools.reviewEvidence(Map.of("Challenge.lean", "example : True := trivial"), active::get);
+    }
+
+    @Test void anExistingBlindCheckCannotBeReboundAsASupplementaryReview() throws Exception {
+        var room = new StudioBudget(profile, clock);
+        var ticket = room.begin(owner, "paper", 6, true, true, "model", initial);
+        try (var blind = new StudioToolPosts(ticket, () -> true, null)) {
+            assertTrue(blind.control(StudioExecution.Mode.DIRECT).check().isPositive());
+            assertThrows(IllegalStateException.class,
+                    () -> new StudioToolPosts(ticket, () -> true, review(new AtomicBoolean(true))));
+            assertThrows(Unavailable.class, () -> blind.beforeTool(1, 2));
+            assertThrows(IOException.class, ticket::checkContinuation);
+            assertThrows(IOException.class, () -> ticket.continuation(UUID.randomUUID()));
+            blind.finish(new Usage(Outcome.COMPLETED, 3, 2));
+        }
+        assertEquals(1, BudgetLog.load(profile).receipts().size());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,true,true", "1,true,true", "2,true,true", "3,true,true", "4,true,true", "7,true,true",
+            "5,true,false", "6,true,false", "5,false,true", "6,false,true"})
+    void aReviewGrantCannotAuthorizeAnotherStepRoleOrNoSearchVerdict(int step, boolean independent, boolean search)
+            throws Exception {
+        var room = new StudioBudget(profile, clock);
+        var ticket = room.begin(owner, "paper", step, independent, search, "model", initial);
+        try (var posts = new StudioToolPosts(ticket, () -> true, review(new AtomicBoolean(true)))) {
+            var rejected = assertThrows(Unavailable.class, posts.control(StudioExecution.Mode.DIRECT)::check);
+            assertEquals(Delivery.REJECTED, posts.failed(rejected).delivery());
+            assertThrows(Unavailable.class, posts::next);
+        }
+        assertEquals(1, BudgetLog.load(profile).receipts().size());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void neitherBooleanNorCopiedSchemaCanEnableBlindReviewerTools(boolean legacy) throws Exception {
+        var room = new StudioBudget(profile, clock);
+        var ticket = room.begin(owner, "paper", 6, true, true, "model", initial);
+        var copy = new ResearchTools(review(new AtomicBoolean(true)).definitions(), (name, arguments) -> fail(), true);
+        try (var posts = legacy ? new StudioToolPosts(ticket, () -> true, true)
+                : new StudioToolPosts(ticket, () -> true, copy)) {
+            assertThrows(Unavailable.class, posts.control(StudioExecution.Mode.DIRECT)::check);
+            assertThrows(Unavailable.class, () -> posts.beforeTool(2, 1));
+            assertThrows(Unavailable.class, posts::next);
+        }
+        assertEquals(1, BudgetLog.load(profile).receipts().size());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void revokedReviewGrantStopsEvidenceAndTransportContinuations(boolean reconnect) throws Exception {
+        var room = new StudioBudget(profile, clock);
+        var ticket = room.begin(owner, "paper", 5, true, true, "model", initial);
+        var active = new AtomicBoolean(true);
+        try (var posts = new StudioToolPosts(ticket, () -> valid, review(active))) {
+            var control = posts.control(StudioExecution.Mode.DIRECT);
+            assertTrue(control.check().isPositive());
+            if (!reconnect) posts.beforeTool(3, 2);
+            active.set(false);
+            assertFalse(control.valid().getAsBoolean());
+            var stop = reconnect ? assertThrows(Unavailable.class, () -> posts.reconnect(true))
+                    : assertThrows(Unavailable.class, posts::next);
+            assertEquals(Delivery.ACCEPTED, posts.failed(stop).delivery());
+            active.set(true);
+            assertThrows(Unavailable.class, posts::next);
+            assertThrows(Unavailable.class, () -> posts.reconnect(true));
+        }
+        var rows = BudgetLog.load(profile).receipts();
+        assertEquals(1, rows.size());
+        assertEquals(reconnect ? Outcome.FAILED : Outcome.COMPLETED, rows.getFirst().usage().outcome());
     }
 
     @Test void reconnectsAndToolResultsShareOneLedgerButNeverATicket() throws Exception {

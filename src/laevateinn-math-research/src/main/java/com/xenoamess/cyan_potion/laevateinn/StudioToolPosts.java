@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -15,16 +16,25 @@ import java.util.function.BooleanSupplier;
 final class StudioToolPosts implements ResearchProvider.Posts, AutoCloseable {
     private enum State { POST, TOOL, CLOSED }
     private final BooleanSupplier valid;
-    private final boolean tools;
+    private final boolean toolsEnabled;
     private StudioBudget.Ticket ticket;
     private State state = State.POST;
     private Delivery previous = Delivery.REJECTED;
     private int reconnects;
 
     StudioToolPosts(StudioBudget.Ticket first, BooleanSupplier valid, boolean tools) {
+        this(first, valid, tools, null);
+    }
+
+    StudioToolPosts(StudioBudget.Ticket first, BooleanSupplier valid, ResearchTools tools) {
+        this(first, valid, tools != null, tools);
+    }
+
+    private StudioToolPosts(StudioBudget.Ticket first, BooleanSupplier valid, boolean enabled, ResearchTools grant) {
+        first.bindTools(grant);
         this.ticket = first;
-        this.valid = valid;
-        this.tools = tools;
+        this.toolsEnabled = enabled;
+        this.valid = enabled ? () -> valid.getAsBoolean() && first.permitsTools() : valid;
     }
 
     ResearchProvider.Control control(StudioExecution.Mode mode) {
@@ -46,7 +56,7 @@ final class StudioToolPosts implements ResearchProvider.Posts, AutoCloseable {
 
     @Override public synchronized void beforeTool(long inputTokens, long outputTokens)
             throws Unavailable, InterruptedException {
-        if (!tools || state != State.POST) throw new Unavailable(Delivery.REJECTED);
+        if (!toolsEnabled || state != State.POST) throw new Unavailable(Delivery.REJECTED);
         // The response is complete even if authorization changed in the meantime.
         ticket.finish(new Usage(Outcome.COMPLETED, inputTokens, outputTokens));
         previous = Delivery.ACCEPTED;

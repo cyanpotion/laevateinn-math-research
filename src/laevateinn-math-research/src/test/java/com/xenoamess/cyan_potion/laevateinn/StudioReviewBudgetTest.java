@@ -1,11 +1,15 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -28,6 +32,73 @@ final class StudioReviewBudgetTest {
     private StudioBudget.Ticket begin(StudioBudget budget, String paper, int step, boolean independent)
             throws IOException {
         return budget.begin(owner, paper, step, independent, "test-model", UUID.randomUUID());
+    }
+
+    private ResearchTools evidence() {
+        return ResearchTools.reviewEvidence(Map.of("claims.json", "[]"), () -> true);
+    }
+
+    @ParameterizedTest @ValueSource(ints = {5, 6})
+    void evidenceAndReconnectsPreserveReviewerAndLeaveTheCoordinatorItsOwnSlot(int step) throws Exception {
+        var budget = configured(5, 5);
+        var first = UUID.randomUUID();
+        var ticket = budget.begin(owner, "one", step, true, true, "review-model", first);
+        try (var posts = new StudioToolPosts(ticket, () -> true, evidence())) {
+            var control = posts.control(StudioExecution.Mode.DIRECT);
+            assertTrue(control.check().isPositive());
+            posts.beforeTool(2, 3);
+            UUID second = posts.next();
+            UUID third = posts.reconnect(true);
+            assertTrue(control.check().isPositive());
+            posts.beforeTool(4, 5);
+            UUID fourth = posts.next();
+            posts.finish(new Usage(Outcome.COMPLETED, 6, 7));
+            var rows = BudgetLog.load(profile).receipts();
+            var ids = List.of(first, second, third, fourth);
+            assertEquals(4, ids.stream().distinct().count());
+            assertEquals(ids.stream().map(id -> BudgetLog.request(owner, "one", step, true, "review-model", id)).toList(),
+                    rows.stream().map(r -> r.request()).toList());
+            assertEquals(second, rows.get(2).reconnectOf());
+            assertEquals(1, rows.stream().filter(r -> r.reconnectOf() != null).count());
+            assertEquals(List.of(new Usage(Outcome.COMPLETED, 2, 3), new Usage(Outcome.FAILED, -1, -1),
+                            new Usage(Outcome.COMPLETED, 4, 5), new Usage(Outcome.COMPLETED, 6, 7)),
+                    rows.stream().map(r -> r.usage()).toList());
+        }
+        var reopened = new StudioBudget(profile);
+        assertThrows(IOException.class, () -> begin(reopened, "one", step, true));
+        try (var coordinator = begin(reopened, "one", step, false)) {
+            coordinator.finish(Outcome.COMPLETED);
+        }
+        assertEquals("coordinator", BudgetLog.load(profile).receipts().getLast().request().role());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"5,2,3", "6,3,2"})
+    void lastRoomOrPaperSlotCannotStartAnEvidenceRead(int step, int room, int paper) throws Exception {
+        var budget = configured(room, paper);
+        try (var posts = new StudioToolPosts(begin(budget, "one", step, true), () -> true, evidence())) {
+            var stop = assertThrows(Unavailable.class, () -> posts.beforeTool(8, 5));
+            assertTrue(stop.budgetLimited());
+            assertEquals(Delivery.ACCEPTED, stop.delivery());
+            assertThrows(Unavailable.class, posts::next);
+        }
+        assertEquals(1, BudgetLog.load(profile).receipts().size());
+    }
+
+    @Test void aCompetingPaperCanLeaveTooLittleRoomForTheReviewContinuation() throws Exception {
+        var budget = configured(3, 3);
+        try (var posts = new StudioToolPosts(begin(budget, "one", 6, true), () -> true, evidence())) {
+            posts.beforeTool(3, 5);
+            try (var concurrent = begin(new StudioBudget(profile), "other", 1, false)) {
+                concurrent.finish(Outcome.COMPLETED);
+            }
+            var stop = assertThrows(Unavailable.class, posts::next);
+            assertTrue(stop.budgetLimited());
+            assertEquals(Delivery.ACCEPTED, stop.delivery());
+            assertThrows(Unavailable.class, posts::next);
+        }
+        assertEquals(List.of("one", "other"), BudgetLog.load(profile).receipts().stream()
+                .map(row -> row.request().paper()).toList());
     }
 
     @ParameterizedTest
@@ -158,6 +229,7 @@ final class StudioReviewBudgetTest {
             assertEquals(step == 5 || step == 6, approved.paperLine().contains("修稿后按需回到"));
             assertEquals(step <= 6, approved.paperLine().contains("第 6 步先盲核再对照"));
             assertEquals(step <= 6, approved.paperLine().contains("独立只读模型复核"));
+            assertEquals(step <= 6, approved.paperLine().contains("直连回传只读证据"));
             assertTrue(approved.paperLine().contains("最多再修正 10 次"));
         }
     }
