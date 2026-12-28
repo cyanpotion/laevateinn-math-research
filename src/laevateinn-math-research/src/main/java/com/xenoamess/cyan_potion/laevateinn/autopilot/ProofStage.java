@@ -565,7 +565,9 @@ public final class ProofStage implements Stage {
     /** Render only known local stage failures. Never copy process output into the player guidance. */
     public static String nativeFailureAdvice(String gap) {
         if (gap == null) return "";
-        if (gap.equals(DRAFT_LIMIT)) return DRAFT_LIMIT;
+        if (gap.equals(DRAFT_LIMIT)
+                || gap.equals("本机 Comparator 未执行。请核对本机 Lake 是否可启动。")
+                || gap.equals("原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。")) return gap;
         if (gap.startsWith("declarations ")) {
             String message = gap.substring("declarations ".length());
             var index = DECLARATION_NUMBER.matcher(message);

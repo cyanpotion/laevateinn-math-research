@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -289,6 +290,51 @@ class ProofStageTest {
         c.notebook().saveDraft(c.id(), "Updated", BODY + " More.");
         assertFalse(ProofStage.current(c));
         assertThrows(IOException.class, () -> stage.apply(c, proposal(PROPOSAL), null));
+    }
+
+    @Test void reopeningAfterComparatorFailuresCarriesOnlyTheLastLocalDiagnosis() throws Exception {
+        var c = start();
+        approve(c);
+        save(c, "lean/Solution.lean", SOLUTION);
+        save(c, "lean/lake-manifest.json", MANIFEST);
+        save(c, "lean/comparator.json", CONFIG);
+        String unavailable = "本机 Comparator 未执行。请核对本机 Lake 是否可启动。";
+        String invalid = "原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。";
+        var sessions = new HashSet<String>();
+        for (String reason : List.of(unavailable, invalid)) {
+            var stage = new ProofStage((root, inventory) -> {
+                assertTrue(sessions.add(inventory.session()));
+                var full = JSON.readValue(synthetic(root, inventory).replayBytes(), Replay.class);
+                // A failed launch can retain a standalone kernel run. An invalid report supplies neither check.
+                var runs = reason.equals(unavailable) ? List.of(full.runs().getFirst()) : List.<Run>of();
+                var bytes = JSON.writeValueAsBytes(inventory);
+                var replay = JSON.writeValueAsBytes(new Replay(full.revision(), full.session(), hash(bytes), runs));
+                var checked = Formalization.verify(root, inventory.revision(), inventory.session(), bytes, replay);
+                var result = new Result(checked.inventoryVerified(), checked.known(), checked.lean(), checked.comparator(),
+                        checked.both(), List.of(reason), checked.receipts(), checked.isolation());
+                return new LocalProofVerifier.Outcome(result, bytes, replay);
+            });
+            var evidence = stage.apply(c, proposal(EMPTY), null);
+            assertTrue(evidence.requiresPlayer());
+            assertTrue(evidence.gaps().getFirst().contains(reason.equals(unavailable) ? "Lean 1/1" : "Lean 0/1"));
+            assertEquals(List.of(StepReport.Check.INVENTORY),
+                    evidence.receipts().stream().map(StepReport.Receipt::check).toList());
+            String quoted = reason.equals(unavailable) ? invalid : unavailable;
+            var gaps = new ArrayList<>(List.of(quoted));
+            gaps.addAll(evidence.gaps());
+            var report = new StepReport(c.revision(), COMPLETE, StepReport.Meaning.BLOCKED, COMPLETE,
+                    gaps, evidence.receipts(), evidence.gaps().size());
+            c.notebook().saveRun(c.id(), c.run().finish(c.run().pending().id(), report));
+            var reopened = new Notebook(home, home);
+            var retry = reopened.run(c.id()).orElseThrow().recover()
+                    .dispatch(c.revision(), c.run().pending().rulesVersion());
+            c = new Stage.Context(reopened, GAME, home, reopened.saveRun(c.id(), retry), 1, 80, c.revision());
+            var context = stage.context(c);
+            assertTrue(context.contains(reason));
+            assertFalse(context.contains(quoted));
+            assertEquals("", ProofStage.nativeFailureAdvice(reason + " private"));
+            assertFalse(ProofStage.current(c));
+        }
     }
 
     @Test void thePlayersSeparateRegistrationIsNeverOverwritten() throws Exception {
