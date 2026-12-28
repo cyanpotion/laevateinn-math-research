@@ -50,6 +50,11 @@ final class ReviewScoreContractTest {
         String format = stage.format(c, true);
         assertTrue(format.contains("本稿缺陷、尚未查完的证据和可另行研究的方向"));
         String author = stage.format(c, false);
+        assertTrue(format.contains("只需补查的事项列入 gaps"));
+        assertTrue(format.contains("不能把抽查写成已逐项核验"));
+        assertTrue(format.contains("若正文或本轮规范明确依赖这些事实，仍须查证"));
+        assertTrue(author.contains("优先在原命题范围内修正"));
+        assertTrue(author.contains("若原论证确有缺口则补足"));
         assertTrue(author.contains("若仍缺证据且无需改文，保留原稿"));
         assertTrue(author.contains("必要性和受影响的证明"));
         for (String token : List.of("基础·", "已验证贡献·", "score", "at", "reason", "gap", "confidence")) {

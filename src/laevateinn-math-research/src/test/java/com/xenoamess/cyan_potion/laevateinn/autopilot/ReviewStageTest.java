@@ -669,6 +669,31 @@ class ReviewStageTest {
     }
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void keepsTheEditionForEvidenceChecksAndDoesNotDemandPerfectScoresOrNewResults() throws Exception {
+        var c = start(true);
+        var original = c.revision();
+        var pending = review(c, SECOND).put("review", "原始来源仍需核对。");
+        var time = Instant.EPOCH;
+        var partial = new Answer(pending, "checking", false, time, time.plusSeconds(1), true,
+                StepReport.Meaning.INCOMPLETE);
+        var wait = stage.apply(c, answer(coordination(SENTENCE).put("clear", false), "check", false), partial);
+        assertTrue(wait.receipts().isEmpty());
+        assertFalse(wait.requiresPlayer());
+        c = next(c, wait);
+        assertEquals(original, c.revision());
+
+        var first = review(c, SENTENCE).put("review", "已核对第一段的端点。无限树推广可留作另一课题。");
+        assertEquals(4.5, first.path("scores").valueStream().findFirst().orElseThrow().path("score").asDouble());
+        var initial = submit(c, first, coordination(SECOND));
+        assertFalse(checks(initial).contains(Check.EQUAL_REVIEWS));
+        c = next(c, initial);
+        var second = review(c, SECOND).put("review", "已对照原文核对末段及其有限性前提。");
+        var done = submit(c, second, coordination(SENTENCE));
+        assertEquals(original, c.currentRevision());
+        assertEquals(6, finish(c, done).step(), done.gaps()::toString);
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     void aPositiveSummaryCannotOverrideAnUnfinishedReviewOrCoordination() throws Exception {
         var c = start(true);
         c = next(c, submit(c, review(c, SENTENCE), coordination(SECOND)));
