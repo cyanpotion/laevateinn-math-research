@@ -5,8 +5,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioDrawOutputTest {
-    private static final int LIMIT = 65_536;
-    private static final String OMITTED = "\n… 已省略较早的输出 …\n";
+    private static final int OLD_LIMIT = 65_536;
 
     @Test void groupsFirstDrawAndRefillOnceEvenWhenBothArriveInOneTick() {
         var output = new StudioDraw.Output();
@@ -36,44 +35,50 @@ final class StudioDrawOutputTest {
         assertEquals("\n── 二次补抽 ──\n乙", output.drain());
     }
 
-    @Test void exactLimitAndSurrogateSplitBetweenDeltasAreLossless() {
+    @Test void aSurrogateSplitBetweenDeltasIsLossless() {
         var output = new StudioDraw.Output();
-        String text = "题".repeat(LIMIT - 2) + "🔎";
-        output.accept(text.substring(0, LIMIT - 1));
-        output.accept(text.substring(LIMIT - 1));
+        String text = "题".repeat(OLD_LIMIT - 2) + "🔎";
+        output.accept(text.substring(0, OLD_LIMIT - 1));
+        output.accept(text.substring(OLD_LIMIT - 1));
         assertEquals(text, output.drain());
     }
 
-    @Test void oversizedDeltaAfterATickDropsBothHalvesOfTheClippedCodePoint() {
+    @Test void fullReplayIncludesTheAlreadyReadHeadingAfterAnOversizedDelta() {
         var output = new StudioDraw.Output();
         output.next("首抽");
         output.accept("摘要");
-        output.drain();
-        String suffix = "题".repeat(LIMIT - 1);
+        String prefix = output.drain();
+        String suffix = "题".repeat(OLD_LIMIT - 1);
         output.accept("🔎" + suffix);
-        assertClipped(output, suffix);
+        assertEquals("🔎" + suffix, output.drain());
+        assertEquals(prefix + "🔎" + suffix, output.finishTranscript());
     }
 
-    @Test void rollingLimitKeepsACompletePairAndDropsItWhenOneMoreUnitArrives() {
+    @Test void liveTicksCanCrossArbitrarilyManyBlocksWithoutBreakingSurrogates() {
         var output = new StudioDraw.Output();
-        String tail = "a".repeat(LIMIT - 2);
-        output.accept("旧🔎");
-        output.accept(tail);
-        assertClipped(output, "🔎" + tail);
-        output.accept("🔎");
-        output.accept(tail);
-        output.accept("新");
-        assertClipped(output, tail + "新");
+        var panel = new StudioDrawWait(1, 0);
+        String text = "首" + "🔎".repeat(500_000) + "末";
+        output.accept(text);
+        var rendered = new StringBuilder();
+        for (String tick; !(tick = output.drainTo(panel)).isEmpty();) {
+            assertTrue(tick.length() < OLD_LIMIT);
+            assertFalse(Character.isLowSurrogate(tick.charAt(0)));
+            assertFalse(Character.isHighSurrogate(tick.charAt(tick.length() - 1)));
+            rendered.append(tick);
+        }
+        assertEquals(text, rendered.toString());
+        assertEquals(text, output.finishTranscript());
     }
 
-    @Test void longBurstBeforeNextTickRetainsOneBoundedSuffixAndResetsOnDrain() {
+    @Test void longBurstBeforeNextTickPreservesTheFirstBlockAndResetsOnDrain() {
         var output = new StudioDraw.Output();
         output.next("首抽");
-        output.accept("旧".repeat(LIMIT * 4));
+        String first = "旧".repeat(OLD_LIMIT * 4);
+        output.accept(first);
         String block = "新".repeat(1024);
         for (int i = 0; i < 120; i++) output.accept(block);
         output.accept("末");
-        assertClipped(output, "新".repeat(LIMIT - 1) + "末");
+        assertEquals("\n── 首抽 ──\n" + first + block.repeat(120) + "末", output.drain());
         assertEquals("", output.drain());
         output.accept("后续");
         assertEquals("后续", output.drain());
@@ -84,18 +89,11 @@ final class StudioDrawOutputTest {
         var current = new StudioDraw.Output();
         previous.next("旧请求");
         current.next("新请求");
-        previous.accept("旧".repeat(LIMIT + 1));
+        previous.accept("旧".repeat(OLD_LIMIT + 1));
         current.accept("新");
         previous.accept("迟");
         assertEquals("\n── 新请求 ──\n新", current.drain());
-        assertClipped(previous, "旧".repeat(LIMIT - 1) + "迟");
+        assertEquals("\n── 旧请求 ──\n" + "旧".repeat(OLD_LIMIT + 1) + "迟", previous.drain());
         assertEquals("", current.drain());
-    }
-
-    private static void assertClipped(StudioDraw.Output output, String suffix) {
-        String text = output.drain();
-        assertEquals(OMITTED.length() + suffix.length(), text.length());
-        assertTrue(text.startsWith(OMITTED));
-        assertTrue(text.endsWith(suffix));
     }
 }

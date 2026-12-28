@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import java.awt.Color;
 import java.awt.FontMetrics;
 import java.awt.GradientPaint;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.StringJoiner;
 
@@ -13,7 +14,7 @@ final class StudioDrawWait {
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x86501C),
             MUTED = new Color(0x51645B), RULE = new Color(0xC8AB70);
     private static final int TEXT = 19, WIDTH = 708, VISIBLE = 10;
-    private static final int BUFFER = 65_536, MAX_ROW = 256;
+    private static final int MAX_ROW = 256;
     private static final long SECOND = 1_000_000_000L;
 
     private final String target;
@@ -26,12 +27,7 @@ final class StudioDrawWait {
     private long lastEvent;
     private boolean received, discardedText, direct, reconnecting;
     private boolean observing, cancelling;
-    private final StringBuilder pending = new StringBuilder();
-    private final String[] rows = new String[1024];
-    private int first, size, width;
-    private String tail = "";
-    private boolean clipped, carriage;
-    private double reading = -1; // Follow the current bottom until the player scrolls up.
+    private Transcript transcript = new Transcript();
 
     StudioDrawWait(int count, long startNanos) {
         target = "目标 " + count + " 张  ·  按实际收录揭牌";
@@ -74,12 +70,7 @@ final class StudioDrawWait {
         // Both routes replay the answer from the start. Drop the failed attempt even when the player
         // was reading an older row or had never opened the transcript. Keep this turn's clocks.
         discardedText |= textAt != null;
-        pending.setLength(0);
-        Arrays.fill(rows, null);
-        first = size = width = 0;
-        tail = "";
-        clipped = carriage = false;
-        reading = -1;
+        transcript = new Transcript();
         heartbeatAt = searchAt = generatingAt = textAt = null;
         lastSearch = null;
     }
@@ -185,6 +176,7 @@ final class StudioDrawWait {
     boolean requestCancel() {
         if (cancelling) return false;
         cancelling = true;
+        transcript = new Transcript();
         return true;
     }
 
@@ -192,20 +184,18 @@ final class StudioDrawWait {
         switch (id) {
             case "draw_live" -> observing = true;
             case "draw_animation" -> observing = false;
-            case "draw_latest" -> reading = -1;
+            case "draw_latest" -> transcript.follow();
             default -> throw new IllegalArgumentException();
         }
     }
 
     void scroll(double offset) {
         if (!observing || !Double.isFinite(offset) || offset == 0) return;
-        int bottom = Math.max(0, size + (tail.isEmpty() ? 0 : 1) - VISIBLE);
-        reading = Math.clamp((reading < 0 ? bottom : reading) - offset * 3, 0, bottom);
-        if (reading == bottom) reading = -1;
+        transcript.scroll(offset);
     }
 
     void append(String delta) {
-        if (delta.isEmpty()) return;
+        if (cancelling || delta.isEmpty()) return;
         Long arrived = generatingAt;
         generatingAt = null;
         // Output may prefix a whitespace-only first delta with the local progress label.
@@ -216,61 +206,170 @@ final class StudioDrawWait {
         if (!delta.isBlank()) {
             // A later stage may have replaced GENERATING before the game thread drained the text.
             textAt = arrived == null ? System.nanoTime() : arrived;
-        } else if (size == 0 && tail.isEmpty() && pending.isEmpty()) return;
-        // The player can leave the animation running without ever asking for a text layout.
-        // Keep a bounded suffix, trimming in chunks rather than shifting on every token.
-        if (delta.length() > BUFFER - pending.length()) {
-            if (delta.length() >= BUFFER) pending.setLength(0);
-            else pending.delete(0, Math.max(BUFFER / 4, pending.length() + delta.length() - BUFFER));
-            // A gap in the unlaid text must not join two unrelated fragments.
-            Arrays.fill(rows, null);
-            first = size = width = 0;
-            if (reading >= 0) reading = 0;
-            tail = "";
-            carriage = false;
-            clipped = true;
-        }
-        pending.append(delta, Math.max(0, delta.length() - BUFFER), delta.length());
-        if (Character.isLowSurrogate(pending.charAt(0))) pending.deleteCharAt(0);
+        } else if (transcript.empty()) return;
+        transcript.append(delta);
     }
 
-    private void finish(StringBuilder line) {
-        if (size == rows.length) {
-            first = (first + 1) % rows.length;
-            size--;
-            clipped = true;
-            if (reading >= 0) reading = Math.max(0, reading - 1);
-        }
-        rows[(first + size++) % rows.length] = line.toString();
-        line.setLength(0);
-        width = 0;
-    }
+    /** Breaks are indexed on demand. Opening a hidden log only measures its last screenful of blocks. */
+    private static final class Block {
+        private final long offset;
+        private final StringBuilder text = new StringBuilder();
+        private int[] starts = new int[16];
+        private int rows, measured, width;
 
-    // Consume only newly arrived characters. A split CRLF or surrogate pair can straddle frames.
-    private void layout(FontMetrics metrics) {
-        var line = new StringBuilder(tail);
-        int i = 0;
-        while (i < pending.length()) {
-            int cp = pending.codePointAt(i);
-            if (i + 1 == pending.length() && Character.isHighSurrogate(pending.charAt(i))) break;
-            i += Character.charCount(cp);
-            boolean crlf = carriage && cp == '\n';
-            carriage = cp == '\r';
-            if (crlf) continue;
-            if (carriage || cp == '\n' || cp == 0x2028 || cp == 0x2029) {
-                finish(line);
-                continue;
+        Block(long offset) { this.offset = offset; }
+
+        boolean full(int next) {
+            int length = text.length();
+            // Prefer a hard line break. A long unbroken paragraph can also wrap at the block edge.
+            return length >= 2048 && (text.charAt(length - 1) == '\n' || length >= 4096 && next != '\n');
+        }
+
+        private void add(int start) {
+            if (rows == starts.length) starts = Arrays.copyOf(starts, rows * 2);
+            starts[rows++] = start;
+        }
+
+        Block layout(FontMetrics metrics) {
+            for (int i = measured; i < text.length();) {
+                int cp = text.codePointAt(i);
+                if (i == 0 || text.charAt(i - 1) == '\n') {
+                    add(i);
+                    width = 0;
+                }
+                if (cp != '\n') {
+                    int advance = metrics.charWidth(cp);
+                    if (i > starts[rows - 1] && (width + advance > WIDTH || i - starts[rows - 1] >= MAX_ROW)) {
+                        add(i);
+                        width = 0;
+                    }
+                    width += advance;
+                }
+                i += Character.charCount(cp);
             }
-            if (cp != '\t' && Character.isISOControl(cp)) continue;
-            int advance = cp == '\t' ? metrics.charWidth(' ') * 4 : metrics.charWidth(cp);
-            // Also bound a line made entirely of zero-width marks.
-            if (width + advance > WIDTH || line.length() >= MAX_ROW) finish(line);
-            if (cp == '\t') line.append("    ");
-            else line.appendCodePoint(cp);
-            width += advance;
+            measured = text.length();
+            return this;
         }
-        pending.delete(0, i);
-        tail = line.toString();
+
+        String row(int index) {
+            int end = index + 1 == rows ? text.length() : starts[index + 1];
+            if (text.charAt(end - 1) == '\n') end--;
+            return text.substring(starts[index], end);
+        }
+    }
+
+    private record Row(int block, int index) {}
+
+    private static final class Transcript {
+        private final ArrayList<Block> blocks = new ArrayList<>();
+        private long length;
+        private boolean carriage;
+        private char high;
+        private FontMetrics metrics;
+        private Row reading; // null follows the latest row
+        private double fraction;
+
+        boolean empty() { return blocks.isEmpty(); }
+
+        void append(String delta) {
+            for (int i = 0; i < delta.length(); i++) {
+                char unit = delta.charAt(i);
+                if (Character.isHighSurrogate(unit)) {
+                    high = unit;
+                    continue;
+                }
+                int cp = unit;
+                if (Character.isLowSurrogate(unit)) {
+                    if (high == 0) continue;
+                    cp = Character.toCodePoint(high, unit);
+                }
+                high = 0;
+                boolean crlf = carriage && cp == '\n';
+                carriage = cp == '\r';
+                if (crlf) continue;
+                if (carriage || cp == 0x2028 || cp == 0x2029) cp = '\n';
+                if (cp != '\t' && cp != '\n' && Character.isISOControl(cp)) continue;
+                if (empty() || blocks.getLast().full(cp)) blocks.add(new Block(length));
+                Block block = blocks.getLast();
+                if (cp == '\t') block.text.append("    ");
+                else block.text.appendCodePoint(cp);
+                length = block.offset + block.text.length();
+            }
+        }
+
+        private Block block(int index) { return blocks.get(index).layout(metrics); }
+
+        private Row move(Row from, int delta) {
+            if (delta <= -length) return new Row(0, 0);
+            int page = from.block;
+            long row = (long) from.index + delta;
+            while (row < 0 && page > 0) row += block(--page).rows;
+            while (row >= block(page).rows && page + 1 < blocks.size()) row -= block(page++).rows;
+            return new Row(page, Math.clamp(row, 0, block(page).rows - 1));
+        }
+
+        private Row bottom() {
+            int last = blocks.size() - 1;
+            return move(new Row(last, block(last).rows - 1), 1 - VISIBLE);
+        }
+
+        private long position(Row row) {
+            Block block = block(row.block);
+            return block.offset + block.starts[row.index];
+        }
+
+        void follow() {
+            reading = null;
+            fraction = 0;
+        }
+
+        void scroll(double offset) {
+            if (empty() || metrics == null) return;
+            double shift = fraction - offset * 3;
+            if (shift >= length) {
+                follow();
+                return;
+            }
+            Row bottom = bottom();
+            Row target = move(reading == null ? bottom : reading, (int) Math.floor(shift));
+            if (position(target) >= position(bottom)) follow();
+            else {
+                fraction = shift <= -length ? 0 : shift - Math.floor(shift);
+                reading = target;
+            }
+        }
+
+        void paint(StudioCanvas c) {
+            metrics = c.metrics(TEXT);
+            Row bottom = bottom();
+            Row top = reading == null ? bottom : reading;
+            if (reading != null) c.button("draw_latest", "回到底部", 210, 218, 139, 32, false, true);
+            else c.text("跟随最新", 212, 242, 17, GOLD);
+            var g = c.g;
+            var clip = g.getClip();
+            try {
+                g.clipRect(98, 261, WIDTH, 286);
+                int page = top.block, index = top.index;
+                for (int i = 0; i < VISIBLE && page < blocks.size(); i++) {
+                    Block current = block(page);
+                    c.text(current.row(index), 98, 281 + i * 29, TEXT, INK);
+                    if (++index == current.rows) {
+                        index = 0;
+                        page++;
+                    }
+                }
+            } finally {
+                g.setClip(clip);
+            }
+            long end = position(bottom);
+            if (end > 0) {
+                int thumb = Math.max(22, (int) (270 * (length - end) / length));
+                g.setColor(new Color(0xE6D9B9));
+                g.fillRoundRect(820, 269, 5, 270, 5, 5);
+                g.setColor(new Color(0x618577));
+                g.fillRoundRect(820, 269 + (int) (position(top) * (270 - thumb) / end), 5, thumb, 5, 5);
+            }
+        }
     }
 
     void paint(StudioCanvas c, ResearchSession s, long now) {
@@ -319,14 +418,14 @@ final class StudioDrawWait {
     }
 
     private boolean waitingForText() {
-        return size == 0 && tail.isEmpty() && !cancelling && phase != Phase.COMPLETED && phase != Phase.STALLED;
+        return transcript.empty() && !cancelling && phase != Phase.COMPLETED && phase != Phase.STALLED;
     }
 
     String transcriptHeader(long now) {
         if (waitingForText() && acceptedAt != null) {
             return "受理后已等待 " + clock(Math.max(0, now - acceptedAt) / SECOND);
         }
-        return clipped ? "仅保留最近的文字" : "模型公开输出";
+        return "模型公开输出";
     }
 
     String emptyHint() {
@@ -349,7 +448,6 @@ final class StudioDrawWait {
     }
 
     private void transcript(StudioCanvas c, long now) {
-        if (!pending.isEmpty()) layout(c.metrics(TEXT));
         var g = c.g;
         g.setColor(new Color(0xFFFCF2));
         g.fillRoundRect(74, 211, 770, 349, 16, 16);
@@ -359,8 +457,7 @@ final class StudioDrawWait {
         c.title("灵感实录", 96, 243, 23, INK);
         String scope = transcriptHeader(now);
         c.text(scope, 821 - c.width(scope, 17), 242, 17, MUTED);
-        int count = size + (tail.isEmpty() ? 0 : 1);
-        if (count == 0) {
+        if (transcript.empty()) {
             boolean waiting = waitingForText();
             centered(c, discardedText && waiting ? "等待重新接收本轮正文" : "暂未收到公开文字",
                     waiting ? 350 : 383, 23, INK);
@@ -368,27 +465,7 @@ final class StudioDrawWait {
             if (waiting) centered(c, backgroundHint(now), 451, 18, GOLD);
             return;
         }
-        if (reading >= 0) c.button("draw_latest", "回到底部", 210, 218, 139, 32, false, true);
-        else c.text("跟随最新", 212, 242, 17, GOLD);
-        int top = reading < 0 ? Math.max(0, count - VISIBLE) : (int) reading;
-        var clip = g.getClip();
-        try {
-            g.clipRect(98, 261, WIDTH, 286);
-            for (int i = 0; i < VISIBLE && i + top < count; i++) {
-                int index = i + top;
-                String row = index == size ? tail : rows[(first + index) % rows.length];
-                c.text(row, 98, 281 + i * 29, TEXT, INK);
-            }
-        } finally {
-            g.setClip(clip);
-        }
-        if (count > VISIBLE) {
-            int thumb = Math.max(22, 270 * VISIBLE / count);
-            g.setColor(new Color(0xE6D9B9));
-            g.fillRoundRect(820, 269, 5, 270, 5, 5);
-            g.setColor(new Color(0x618577));
-            g.fillRoundRect(820, 269 + top * (270 - thumb) / (count - VISIBLE), 5, thumb, 5, 5);
-        }
+        transcript.paint(c);
     }
 
     private void footer(StudioCanvas c, long now) {
@@ -405,7 +482,7 @@ final class StudioDrawWait {
         }
         c.button(observing ? "draw_animation" : "draw_live", observing ? "返回动画" : "灵感实录",
                 590, 615, 110, 42, true, true);
-        boolean empty = observing && size == 0 && tail.isEmpty();
+        boolean empty = observing && transcript.empty();
         if (empty && searchAt == null) {
             centered(c, "按 Esc 返回动画。取消无法撤回已发出的请求。", 699, 17, GOLD);
             return;

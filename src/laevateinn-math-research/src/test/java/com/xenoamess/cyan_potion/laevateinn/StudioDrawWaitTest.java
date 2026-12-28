@@ -113,7 +113,9 @@ final class StudioDrawWaitTest {
         wait.scroll(1);
         var old = body(wait);
         assertNotNull(canvas.find("draw_latest"));
-        output.accept("尚未显示的文字");
+        output.accept("尚未显示的文字".repeat(100_000));
+        wait.append(output.drainTo(wait));
+        body(wait);
         output.activity(Phase.STALLED, START + 3 * second);
         assertTrue(output.stalled());
         output.activity(Phase.RETRYING, START + 4 * second);
@@ -274,7 +276,7 @@ final class StudioDrawWaitTest {
         return text.toString();
     }
 
-    @Test void followsUntilScrolledAndKeepsTheSameRowsAcrossViewsAndEvictions() {
+    @Test void followsUntilScrolledAndKeepsTheSameRowsAcrossViewsAndBlocks() {
         wait.append(lines(0, 1024));
         wait.press("draw_live");
         assertArrayEquals(expected(lines(1014, 1024)), body(wait));
@@ -292,21 +294,57 @@ final class StudioDrawWaitTest {
         assertArrayEquals(expected(lines(1020, 1030)), body(wait));
         assertNull(canvas.find("draw_latest"));
         wait.scroll(Double.MAX_VALUE);
-        assertArrayEquals(expected(lines(6, 16)), body(wait));
+        assertArrayEquals(expected(lines(0, 10)), body(wait));
         wait.scroll(-Double.MAX_VALUE);
         wait.append(lines(1030, 1031));
         assertArrayEquals(expected(lines(1021, 1031)), body(wait));
         assertNull(canvas.find("draw_latest"));
     }
 
-    @Test void aVeryLargeBurstRetainsTheNewestTextAndCanStillBeRead() {
-        wait.append("旧片段\n".repeat(100_000) + lines(0, 20));
+    @Test void aVeryLargeHiddenBurstCanBeReadFromEitherEndWithoutLosingTheAnchor() {
+        wait.append(lines(100, 110) + "旧片段\n".repeat(100_000) + lines(0, 20));
         wait.press("draw_live");
         assertArrayEquals(expected(lines(10, 20)), body(wait));
         wait.scroll(1);
         assertArrayEquals(expected(lines(7, 17)), body(wait));
+        wait.scroll(Double.MAX_VALUE);
+        assertArrayEquals(expected(lines(100, 110)), body(wait));
+        assertEquals("模型公开输出", wait.transcriptHeader(START));
         wait.append("\u0301".repeat(100_000) + "\n" + lines(20, 40));
+        assertArrayEquals(expected(lines(100, 110)), body(wait));
         wait.press("draw_latest");
         assertArrayEquals(expected(lines(30, 40)), body(wait));
+    }
+
+    @Test void aLongStreamIsScrollableByOneRowAcrossEveryBlockBoundary() {
+        wait.append(lines(0, 8000));
+        wait.press("draw_live");
+        body(wait);
+        wait.scroll(Double.MAX_VALUE);
+        for (int start : new int[]{0, 10, 1234, 4700, 7989, 7990}) {
+            wait.scroll(Double.MAX_VALUE);
+            wait.scroll(-start / 3.0);
+            assertArrayEquals(expected(lines(start, start + 10)), body(wait));
+        }
+        assertNull(canvas.find("draw_latest"));
+    }
+
+    @Test void cancellationReleasesTheLiveBlocksAndIgnoresLateText() {
+        wait.press("draw_live");
+        wait.append(lines(0, 10_000));
+        body(wait);
+        wait.scroll(Double.MAX_VALUE);
+        body(wait);
+        assertNotNull(canvas.find("draw_latest"));
+        assertTrue(wait.requestCancel());
+        wait.append("取消后迟到的公开文字");
+        wait.paint(canvas, room, START);
+        assertNull(canvas.find("draw_latest"));
+        var cancelled = pixels(98, 261, 708, 286);
+        var empty = new StudioDrawWait(10, START);
+        empty.press("draw_live");
+        empty.requestCancel();
+        empty.paint(canvas, room, START);
+        assertArrayEquals(pixels(98, 261, 708, 286), cancelled);
     }
 }

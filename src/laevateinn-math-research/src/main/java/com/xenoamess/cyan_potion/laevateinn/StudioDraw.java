@@ -10,13 +10,14 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Native consent binds one draw group to the exact selected registration and live authorization. */
 final class StudioDraw {
-    /** Live ticks and the one-time transcript share a bounded suffix of the public stream. */
+    /** Live ticks and the one-time transcript share the current draw's in-memory public stream. */
     static final class Output implements ResponseActivity {
         private Phase phase, pendingSearch;
         private Long pendingAcceptance, pendingRetry;
@@ -53,9 +54,7 @@ final class StudioDraw {
                 stalled = false;
                 pendingRetry = now;
                 lastEvent = 0;
-                visible = false;
-                written = drained = 0;
-                buffer = null;
+                discard();
             } else if (event != Phase.STALLED && event != Phase.CONNECTING && event != Phase.CONNECTED) {
                 lastEvent = now;
             }
@@ -87,12 +86,18 @@ final class StudioDraw {
             lastEvent = lastPhase = 0;
         }
 
-        private static final int LIMIT = 65_536;
-        private static final String OMITTED = "\n… 已省略较早的输出 …\n";
-        private char[] buffer;
-        private long written, drained;
+        // A block bounds the work of one game tick, never the length of the transcript.
+        private static final int BLOCK = 8192;
+        private ArrayList<char[]> blocks = new ArrayList<>();
+        private int written, drained;
         private String header;
         private boolean visible, finished;
+
+        private void discard() {
+            blocks = new ArrayList<>();
+            written = drained = 0;
+            visible = false;
+        }
 
         synchronized void next(String progress) {
             if (finished) return;
@@ -102,7 +107,6 @@ final class StudioDraw {
 
         @Override public synchronized void accept(String text) {
             if (finished || text.isEmpty()) return;
-            if (buffer == null) buffer = new char[LIMIT];
             if (!visible && !text.isBlank()) visible = true;
             if (header != null) {
                 append("\n── ");
@@ -114,31 +118,31 @@ final class StudioDraw {
         }
 
         private void append(String text) {
-            int skip = Math.max(0, text.length() - LIMIT);
-            int start = (int) ((written + skip) % LIMIT);
-            int split = skip + Math.min(text.length() - skip, LIMIT - start);
-            text.getChars(skip, split, buffer, start);
-            if (split < text.length()) text.getChars(split, text.length(), buffer, 0);
-            written += text.length();
+            for (int i = 0; i < text.length();) {
+                int position = written % BLOCK;
+                if (position == 0) blocks.add(new char[BLOCK]);
+                int copy = Math.min(BLOCK - position, text.length() - i);
+                text.getChars(i, i + copy, blocks.getLast(), position);
+                written += copy;
+                i += copy;
+            }
         }
 
         // Take progress and the matching prefix under one lock, even when a retry races a tick.
         synchronized String drainTo(StudioDrawWait panel) {
             drainActivity(panel);
-            return drain();
+            return read(drained, drained + Math.min(BLOCK, written - drained), null);
         }
 
         synchronized String drain() {
-            return read(drained, false);
+            return read(drained, written, null);
         }
 
         private static String remainingIssues(int count) {
             return "\n另有 " + count + " 项未收录，完整记录见本批 selection.txt。";
         }
 
-        String finishTranscript(TopicDraw.Result result) {
-            String text = finishTranscript();
-            if (text.isEmpty()) return "";
+        private StringBuilder audit(TopicDraw.Result result) {
             var batch = result.batch();
             var review = new StringBuilder("本机审核  ·  ");
             if (batch == null || batch.cutoff().isBlank()) {
@@ -151,8 +155,7 @@ final class StudioDraw {
                     review.append("另有 F 废牌 ").append(batch.rejectedCount()).append(" 张（未入池）。");
                 }
                 review.append("\n请求编号 ").append(batch.id()).append("  ·  目标 ").append(batch.target()).append(" 张");
-                // A ten-card result can have ten different reasons. Keep the audit readable
-                // even if the public stream buffer has already dropped the earliest text.
+                // A ten-card result can have ten different reasons. Keep the local audit readable.
                 var issues = batch.issues();
                 for (int i = 0; i < issues.size(); i++) {
                     int remaining = issues.size() - i - 1;
@@ -164,38 +167,45 @@ final class StudioDraw {
                     review.append("\n").append(issues.get(i));
                 }
             }
-            return review.append("\n\n模型公开输出").append(text.startsWith("\n") ? "" : "\n").append(text).toString();
+            return review.append("\n\n模型公开输出");
         }
 
-        synchronized String finishTranscript() {
-            String result = visible ? read(0, true) : "";
-            finished = true;
-            buffer = null;
-            header = null;
-            clearActivity();
-            visible = false;
-            written = drained = 0;
-            return result;
+        String finishTranscript() { return finishTranscript(null); }
+
+        synchronized String finishTranscript(TopicDraw.Result result) {
+            try {
+                if (!visible) return "";
+                // Build the one-time report directly from the blocks, including text not yet painted.
+                return read(0, written, result == null ? new StringBuilder() : audit(result));
+            } finally {
+                finished = true;
+                header = null;
+                clearActivity();
+                discard();
+            }
         }
 
-        private String read(long from, boolean replay) {
-            if (from == written) return "";
-            boolean clipped = written - from > LIMIT;
-            // The live view keeps its full suffix. The replay includes the notice in its character limit.
-            if (clipped) from = written - LIMIT + (replay ? OMITTED.length() : 0);
-            long end = written;
-            // A high surrogate at the end may be completed by the next delta.
-            if (Character.isHighSurrogate(buffer[(int) ((end - 1) % LIMIT)])) end--;
-            if (!replay) drained = end;
-            if (Character.isLowSurrogate(buffer[(int) (from % LIMIT)])) from++;
+        private char at(int index) { return blocks.get(index / BLOCK)[index % BLOCK]; }
+
+        private String read(int from, int end, StringBuilder report) {
+            if (from == end) return "";
+            // A pair can straddle deltas, cache blocks or successive frames.
+            if (Character.isHighSurrogate(at(end - 1))) end--;
+            if (report == null) drained = end;
+            if (Character.isLowSurrogate(at(from))) from++;
             if (from >= end) return "";
-            int start = (int) (from % LIMIT);
-            int length = (int) (end - from);
-            int first = Math.min(length, LIMIT - start);
-            if (!clipped && first == length) return new String(buffer, start, length);
-            var result = new StringBuilder(length + OMITTED.length());
-            if (clipped) result.append(OMITTED);
-            return result.append(buffer, start, first).append(buffer, 0, length - first).toString();
+            if (report == null && end - from <= BLOCK - from % BLOCK) {
+                return new String(blocks.get(from / BLOCK), from % BLOCK, end - from);
+            }
+            if (report == null) report = new StringBuilder(end - from);
+            if (!report.isEmpty() && at(from) != '\n') report.append('\n');
+            report.ensureCapacity(report.length() + (end - from));
+            while (from < end) {
+                int count = Math.min(BLOCK - from % BLOCK, end - from);
+                report.append(blocks.get(from / BLOCK), from % BLOCK, count);
+                from += count;
+            }
+            return report.toString();
         }
     }
 

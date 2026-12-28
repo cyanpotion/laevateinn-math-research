@@ -7,8 +7,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** One synthetic draw per case, with no account, provider or game window. */
 final class StudioSingleDrawTranscriptTest {
-    private static final int LIMIT = 65_536;
-    private static final String OMITTED = "\n… 已省略较早的输出 …\n";
+    private static final int OLD_LIMIT = 65_536;
     private static final String HEADER = "\n── 单抽 ──\n";
     private final StudioDraw.Output output = new StudioDraw.Output();
 
@@ -56,7 +55,7 @@ final class StudioSingleDrawTranscriptTest {
         assertEquals("", output.finishTranscript());
     }
 
-    @Test void smallDeltasAcrossManyTicksKeepOnlyOneCompleteSuffix() {
+    @Test void smallDeltasAcrossManyTicksKeepEveryChunkExactlyOnce() {
         String chunk = "正文".repeat(128);
         for (int tick = 0; tick < 300; tick++) {
             for (int i = 0; i < chunk.length(); i += 2) output.accept("正文");
@@ -64,18 +63,20 @@ final class StudioSingleDrawTranscriptTest {
         }
         output.accept("🔎");
         assertEquals("🔎", output.drain());
-        String tail = "新".repeat(LIMIT - OMITTED.length() - 1);
+        String tail = "新".repeat(OLD_LIMIT - 1);
         output.accept(tail);
-        // The replay boundary lands on the second half of the magnifying glass.
-        assertEquals(OMITTED + tail, output.finishTranscript());
+        assertEquals(chunk.repeat(300) + "🔎" + tail, output.finishTranscript());
     }
 
-    @Test void oversizedFinalDeltaDoesNotDuplicateTheLiveClippingNotice() {
-        String tail = "候".repeat(LIMIT - 2) + "🔎";
+    @Test void oversizedFinalDeltaCanBeReplayedAfterAPartialTickAndThenClears() {
+        String tail = "候".repeat(OLD_LIMIT - 2) + "🔎";
         output.accept("早期内容" + tail);
-        assertEquals(OMITTED + tail, output.drain());
-        String transcript = output.finishTranscript();
-        assertEquals(LIMIT, transcript.length());
-        assertEquals(OMITTED + tail.substring(OMITTED.length()), transcript);
+        String first = output.drainTo(new StudioDrawWait(1, 0));
+        assertTrue(first.startsWith("早期内容"));
+        assertTrue(first.length() < tail.length());
+        assertEquals("早期内容" + tail, output.finishTranscript());
+        output.accept("迟到的文字");
+        assertEquals("", output.drain());
+        assertEquals("", output.finishTranscript());
     }
 }

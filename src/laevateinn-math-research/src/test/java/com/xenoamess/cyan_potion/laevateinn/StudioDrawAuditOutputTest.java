@@ -42,7 +42,7 @@ final class StudioDrawAuditOutputTest {
         return transcript.substring(0, end);
     }
 
-    @Test void aClippedPublicStreamKeepsAllReasonsAndOnlyTheLocalId(@TempDir Path home) throws Exception {
+    @Test void aLongPublicStreamKeepsAllReasonsAndOnlyTheLocalId(@TempDir Path home) throws Exception {
         var pool = new TopicPool(home, Path.of("math_research_public"));
         var owner = UUID.randomUUID();
         var plan = new TopicDraw(pool, owner, home.resolve("books"), 10, "图论", Map.of(),
@@ -53,7 +53,8 @@ final class StudioDrawAuditOutputTest {
         var trace = new StudioDrawRequest(home, output, false, 10);
         trace.bind(id);
         trace.receipt(new Receipt(id, "req_private", "resp_private", 29));
-        trace.accept("已截去的文字" + "字".repeat(65_536) + BODY);
+        String full = "最早的文字" + "字".repeat(65_536) + BODY;
+        trace.accept(full);
         trace.finish();
         assertFalse(trace.saveFailed());
         assertEquals("请求编号 " + id, plan.preview().lines().findFirst().orElseThrow());
@@ -61,9 +62,7 @@ final class StudioDrawAuditOutputTest {
         String transcript = output.finishTranscript(reviewed(id, 12, ISSUES));
         assertEquals("本机审核  ·  本批登记 29 题，实际收录 12 张。\n请求编号 " + id
                 + "  ·  目标 10 张\n" + String.join("\n", ISSUES), audit(transcript));
-        assertTrue(transcript.contains("已省略较早的输出"));
-        assertFalse(transcript.contains("已截去的文字"));
-        assertTrue(transcript.endsWith(BODY));
+        assertTrue(transcript.endsWith(SEPARATOR + full));
         for (String text : List.of(plan.preview(), transcript)) {
             for (String hidden : List.of(owner.toString(), "req_private", "resp_private", "private-folder")) {
                 assertFalse(text.contains(hidden));
@@ -109,9 +108,10 @@ final class StudioDrawAuditOutputTest {
             var id = UUID.randomUUID();
             var output = new StudioDraw.Output();
             output.bind(id);
+            String full = "首段公开文字" + "中间候选\n".repeat(20_000) + BODY;
             room.startDraw(10, output, progress -> {
                 progress.accept("正在检索 10 张 · 请求 " + id);
-                output.accept(BODY);
+                output.accept(full);
                 return reviewed(id, count, ISSUES);
             });
             byte[] mask = room.screenshot();
@@ -133,9 +133,9 @@ final class StudioDrawAuditOutputTest {
             assertTrue(room.input("ui_click", point).path("ok").asBoolean());
             assertEquals("灵感实录", room.reportTitle);
             assertTrue(audit(room.report).endsWith("\n" + String.join("\n", ISSUES)));
-            assertTrue(room.report.endsWith(BODY));
+            assertTrue(room.report.endsWith(full));
             assertArrayEquals(mask, room.screenshot());
-            for (String hidden : List.of(id.toString(), BODY, ISSUES.getLast())) {
+            for (String hidden : List.of(id.toString(), "首段公开文字", BODY, ISSUES.getLast())) {
                 assertFalse(room.state().toString().contains(hidden));
             }
         }
