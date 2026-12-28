@@ -205,10 +205,9 @@ public final class ProofStage implements Stage {
                 || store.readEvidence(c.id(), "lean/Challenge.lean", MAX).isPresent()
                 || store.readEvidence(c.id(), "lean/Solution.lean", MAX).isPresent()) return Evidence.awaiting(c, REVIEW);
         if (LeanToolchains.readLock(store.open(c.id()).directory()).isEmpty()) {
-            // Pinning the toolchain cannot supply a missing Challenge. Keep both local actions visible.
-            if (MISSING.equals(problem))
-                return new Evidence(c.revision(), List.of(), List.of(MISSING_CHALLENGE, PIN), true);
-            return Evidence.awaiting(c, PIN);
+            // Pause for the lock, but keep the draft correction first for the next authorized attempt.
+            String correction = MISSING.equals(problem) ? MISSING_CHALLENGE : problem;
+            return new Evidence(c.revision(), List.of(), List.of(correction, PIN), true);
         }
         return Evidence.missing(c, problem);
     }

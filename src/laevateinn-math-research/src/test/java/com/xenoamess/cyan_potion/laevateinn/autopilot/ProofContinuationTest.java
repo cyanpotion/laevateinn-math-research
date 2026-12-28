@@ -112,6 +112,36 @@ final class ProofContinuationTest {
         assertTrue(reopened.store().readEvidence(id, "research/proofs/candidates/v1.json").isEmpty());
     }
 
+    @Test void missingLockPausesWithoutLosingTheDeclarationErrorAfterPinning() throws Exception {
+        var book = open();
+        String id = book.start(book.topics().add("Identities", "Check both identities.").id(), "stable", 1).id();
+        book.saveDraft(id, "Identities", "Claim 1. Claim 2." + "\n".repeat(70) + "Proof.");
+        var invalid = data(2);
+        var declarations = invalid.putArray("declarations");
+        declarations.addObject().put("target", "Private.c1").put("statement", ": True").put("proof", "trivial");
+        declarations.addObject().put("target", "Private.c2").put("statement", ": True → True")
+                .put("proof", "intro h\nPrivate tactic");
+        var first = book.saveRun(id, ResearchRun.start(id, 4, 1).instruct("all", "请检查全文。"));
+        once(book, first, invalid);
+
+        var reopened = open();
+        var blocked = reopened.run(id).orElseThrow();
+        var result = blocked.history().getLast();
+        assertEquals(ResearchRun.Action.BLOCK, result.action());
+        var local = result.report().localGaps();
+        assertEquals(2, local.size());
+        assertTrue(local.getFirst().startsWith("declarations 第 2 项未通过检查。proof 展开后第 2 行"));
+        assertEquals("请在研究记录中固定本篇 Lean 版本。", local.getLast());
+        assertTrue(reopened.store().readEvidence(id, "research/proofs/candidates/v1.json").isEmpty());
+
+        LeanToolchains.pinPending(reopened.store(), id, LeanToolchains.choose(LOCK), LeanToolchains.offline());
+        var next = once(reopened, reopened.saveRun(id, blocked.extend()), data(0));
+        assertTrue(next.contains(LOCATIONS + "2 项"));
+        assertTrue(next.contains(local.getFirst()));
+        assertEquals(next.indexOf(local.getFirst()), next.lastIndexOf(local.getFirst()));
+        assertFalse(next.contains("上轮本机未确认") || next.contains("intro h"));
+    }
+
     @Test void legacyGapsCannotSupplyAdviceAndOnlyThisPapersUnsavedExactEditionIsUsed() throws Exception {
         var book = open();
         String id = book.start(book.topics().add("Identities", "Check the identities.").id(), LOCK).id();
