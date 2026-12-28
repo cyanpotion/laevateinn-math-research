@@ -272,6 +272,21 @@ class PaperWorkspaceTest {
         }
     }
 
+    @Test void grantCanLocateLongFormulasAndStillWithholdsSensitiveOutput() throws Exception {
+        try (var work = filesOnly()) {
+            var search = grant.definitions().stream().filter(d -> d.name().equals("search_files")).findFirst().orElseThrow();
+            assertFalse(search.inputSchema().path("properties").path("literal").has("maxLength"));
+            String formula = "(𝔸 ∧ 𝔹) ∨ ".repeat(2_500) + "C";
+            var args = JsonNodeFactory.instance.objectNode().put("literal", formula).putNull("offset");
+            Files.writeString(root.resolve("formula.lean"), "have " + formula + " := by\n");
+            assertTrue(call("search_files", args).startsWith("formula.lean:1: have "));
+            Files.writeString(root.resolve("formula.lean"), formula + " access_token=not-for-transmission");
+            String denied = call("search_files", args);
+            assertTrue(denied.contains("未回传"));
+            assertFalse(denied.contains("not-for-transmission"));
+        }
+    }
+
     @Test void aLargeLeanModuleCanBeRestoredPagedPatchedAndSavedWithoutSendingItAll() throws Exception {
         String body = "-- ".concat("x".repeat(900)).concat("\n").repeat(10_000);
         String path = "lean/Solution.lean";

@@ -22,6 +22,7 @@ final class ResearchFiles {
     private static final int OUTPUT_BYTES = 12 * 1024;
     private static final int DIRECTORY_BATCH = 1024;
     private static final int MAX_DEPTH = 12;
+    private static final int CONTEXT = 80;
     private static final String TRUNCATED = "[truncated]";
     private static final int ROW_BYTES = OUTPUT_BYTES - TRUNCATED.length() - "[next offset=9223372036854775807]\n".length();
     private static final Set<String> RESERVED = Set.of("tools", "packages", "system volume information",
@@ -31,6 +32,8 @@ final class ResearchFiles {
 
     private final Path root;
     private final String literal;
+    private final int[] fallback;
+    private final int literalBytes;
     private final long offset;
     private final StringBuilder output = new StringBuilder();
     private int outputLeft = ROW_BYTES;
@@ -38,10 +41,12 @@ final class ResearchFiles {
     private boolean partial;
     private boolean done;
 
-    private ResearchFiles(Path root, String literal, long offset) {
+    private ResearchFiles(Path root, String literal, long offset) throws IOException, InterruptedException {
         this.root = root;
         this.literal = literal;
         this.offset = offset;
+        fallback = literal == null ? null : prefixes(literal);
+        literalBytes = literal == null || literal.length() > ROW_BYTES ? Integer.MAX_VALUE : literal.getBytes(UTF_8).length;
     }
 
     static String list(Path root) throws IOException, InterruptedException {
@@ -58,11 +63,33 @@ final class ResearchFiles {
     }
 
     static String search(Path root, String literal, long offset) throws IOException, InterruptedException {
-        if (literal == null || literal.length() > 256 || literal.isBlank() || literal.indexOf('\0') >= 0
-                || literal.indexOf('\n') >= 0 || literal.indexOf('\r') >= 0 || !UTF_8.newEncoder().canEncode(literal)) {
-            throw new IOException("Expected a short single-line search string");
+        interrupted();
+        if (literal == null || literal.isBlank() || literal.codePoints().anyMatch(c ->
+                c == '\0' || c == '\n' || c == '\r' || Character.getType(c) == Character.SURROGATE)) {
+            throw new IOException("Expected a nonblank single-line search string");
         }
         return new ResearchFiles(root, literal, offset).scan();
+    }
+
+    // One KMP table per call. A repetitive formula can span many chunks without rescanning a line.
+    private static int[] prefixes(String literal) throws IOException, InterruptedException {
+        int[] table;
+        try {
+            table = new int[literal.length()];
+        } catch (OutOfMemoryError exhausted) {
+            throw new IOException("Insufficient memory for this search", exhausted);
+        }
+        for (int i = 1, matched = 0; i < table.length; i++) {
+            if ((i & 8191) == 0) interrupted();
+            char c = literal.charAt(i);
+            while (matched > 0 && c != literal.charAt(matched)) {
+                if ((matched & 8191) == 0) interrupted();
+                matched = table[matched - 1];
+            }
+            if (c == literal.charAt(matched)) matched++;
+            table[i] = matched;
+        }
+        return table;
     }
 
     private static void interrupted() throws InterruptedException {
@@ -183,38 +210,79 @@ final class ResearchFiles {
         }
     }
 
-    // A generated line may span the whole file. Retain enough for a cross-chunk hit plus its snippet.
+    // Keep whole surrogate pairs at the edges of a snippet.
+    private static int tailStart(CharSequence text) {
+        int start = Math.max(0, text.length() - CONTEXT);
+        return start > 0 && Character.isLowSurrogate(text.charAt(start)) ? start - 1 : start;
+    }
+
+    private static int headEnd(CharSequence text) {
+        int end = Math.min(text.length(), CONTEXT);
+        return end < text.length() && Character.isLowSurrogate(text.charAt(end)) ? end + 1 : end;
+    }
+
+    // A generated line may span the whole file. Only its context is buffered. Matched characters
+    // are already available in the literal, even when a later mismatch moves the start forward.
     private final class Line {
         private final String name;
-        private final StringBuilder text = new StringBuilder();
+        private final StringBuilder before = new StringBuilder(), after = new StringBuilder();
         private long number = 1;
+        private int matched;
         private boolean clipped, emitted;
 
         Line(String name) { this.name = name; }
 
-        void accept(char[] chunk, int from, int to, boolean last) {
-            if (!emitted) {
-                text.append(chunk, from, to - from);
-                int hit = text.indexOf(literal);
-                int keep = literal.length() + 81;
-                if (hit >= 0 && (last || text.length() > hit + keep)) {
-                    int start = Math.max(0, hit - 80);
-                    int end = Math.min(text.length(), hit + literal.length() + 80);
-                    if (Character.isLowSurrogate(text.charAt(start))) start--;
-                    if (end < text.length() && Character.isLowSurrogate(text.charAt(end))) end++;
-                    append(name + ":" + number + ": " + (clipped || start > 0 ? "…" : "") + text.substring(start, end)
-                            + (end < text.length() ? "…" : ""));
-                    emitted = true;
-                } else if (hit < 0 && text.length() > keep) {
-                    text.delete(0, text.length() - keep);
-                    clipped = true;
+        void accept(char[] chunk, int from, int to, boolean last) throws InterruptedException {
+            for (int i = from; !emitted && i < to; i++) {
+                char c = chunk[i];
+                if (matched == literal.length()) {
+                    after.append(c);
+                    if (after.length() > CONTEXT + 1) emit();
+                    continue;
+                }
+                int previous = matched;
+                while (matched > 0 && c != literal.charAt(matched)) {
+                    if ((matched & 8191) == 0) interrupted();
+                    matched = fallback[matched - 1];
+                }
+                if (previous > matched) {
+                    int lost = previous - matched;
+                    if (lost > CONTEXT + 1) clipped = true;
+                    before.append(literal, Math.max(0, lost - CONTEXT - 1), lost);
+                    trim();
+                }
+                if (c == literal.charAt(matched)) matched++;
+                else {
+                    before.append(c);
+                    trim();
                 }
             }
             if (last) {
+                if (!emitted && matched == literal.length()) emit();
                 number++;
-                text.setLength(0);
+                matched = 0;
+                before.setLength(0);
+                after.setLength(0);
                 clipped = emitted = false;
             }
+        }
+
+        private void trim() {
+            if (before.length() > 2 * CONTEXT) {
+                before.delete(0, before.length() - CONTEXT - 1);
+                clipped = true;
+            }
+        }
+
+        private void emit() {
+            emitted = true;
+            int start = tailStart(before), end = headEnd(after);
+            String prefix = name + ":" + number + ": " + (clipped || start > 0 ? "…" : "") + before.substring(start);
+            String suffix = after.substring(0, end) + (end < after.length() ? "…" : "");
+            // A single hit must fit on an empty page, even if the formula exceeds the whole page.
+            String hit = literalBytes <= ROW_BYTES - prefix.getBytes(UTF_8).length - suffix.getBytes(UTF_8).length - 1
+                    ? literal : literal.substring(0, headEnd(literal)) + "…" + literal.substring(tailStart(literal));
+            append(prefix + hit + suffix);
         }
     }
 

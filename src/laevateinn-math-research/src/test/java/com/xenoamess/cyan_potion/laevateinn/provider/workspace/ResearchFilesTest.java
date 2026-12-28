@@ -103,9 +103,54 @@ class ResearchFilesTest {
             assertThrows(IOException.class, () -> ResearchFiles.search(bad, "needle"));
         }
         assertThrows(IOException.class, () -> ResearchFiles.search(root, null));
-        for (var bad : List.of("", " ", "a\nb", "a\rb", "a\0b", "\ud800", "x".repeat(257))) {
+        for (var bad : List.of("", " ", "a\nb", "a\rb", "a\0b", "\ud800", "x".repeat(257) + "\udc00")) {
             assertThrows(IOException.class, () -> ResearchFiles.search(root, bad));
         }
+    }
+
+    @Test void longFormulasMatchExactlyAcrossChunksAndNeverAcrossLines() throws Exception {
+        String left = "(𝔸 ∧ 𝔹) ∨ ".repeat(80);
+        String right = "(C ∧ D)".repeat(90);
+        String term = left + right;
+        write("formula", left + "\r\n" + right + "\n" + left + "X" + right + "\n"
+                + "x".repeat(8191) + term + " := rfl\n");
+        assertEquals("formula:4: …" + "x".repeat(80) + term + " := rfl\n", ResearchFiles.search(root, term));
+        assertEquals("[no matches]", ResearchFiles.search(root, left + "x" + right));
+    }
+
+    @Test void hitsLargerThanAPageKeepTheirLineNumbersAndUnicodeContext() throws Exception {
+        String start = "a".repeat(79) + "𝔸";
+        String end = "𝔹" + "b".repeat(79);
+        String term = start + "(𝜋 + 1) * ".repeat(2400) + end;
+        String row = "have " + term + " := by\n";
+        write("a", row + "\0binary");
+        write("b", term.replace("𝜋", "x") + "\n" + row.repeat(100));
+        int offset = 0;
+        while (offset < 100) {
+            String page = ResearchFiles.search(root, term, offset);
+            assertTrue(UTF_8.newEncoder().canEncode(page));
+            assertTrue(page.getBytes(UTF_8).length <= 12 * 1024);
+            int prior = offset;
+            for (String line : page.lines().toList()) {
+                if (line.startsWith("b:")) {
+                    assertEquals("b:" + (offset + 2) + ": have " + start + "…" + end + " := by", line);
+                    offset++;
+                }
+            }
+            assertTrue(offset > prior);
+            assertFalse(page.contains("a:1:"));
+            if (offset < 100) assertTrue(page.endsWith("[next offset=" + offset + "]\n[truncated]"));
+            else assertFalse(page.contains("[truncated]"));
+        }
+        assertEquals("[no matches]", ResearchFiles.search(root, term, offset));
+    }
+
+    @Test void repetitiveFormulaCanStartLateOnASingleGeneratedLine() throws Exception {
+        String term = "a".repeat(65_536) + "b";
+        write("generated", "a".repeat(1_000_000) + term + " suffix\n" + "a".repeat(65_536) + "X" + term);
+        String hit = "a".repeat(80) + "…" + "a".repeat(79) + "b";
+        assertEquals("generated:1: …" + "a".repeat(80) + hit + " suffix\n"
+                + "generated:2: …" + "a".repeat(79) + "X" + hit + "\n", ResearchFiles.search(root, term));
     }
 
     @Test void searchSkipsMalformedUtf8AndSparseBinaryFilesWithoutLosingLaterHits() throws Exception {
