@@ -2,7 +2,7 @@
 
 [第一次打开研究室](getting-started.md) · [数学结论清单](claims-desktop.md) · [自动研究流程](workflow.md) · [本机核验规范](../math_research_public/docs/research/PALOMAR_RELEASE_GUIDE.md)
 
-**Windows 默认可在本机核对受限的核心 Lean 证明，无需 WSL。** 第 4 步按实际运行情况记录「已隔离」或「未隔离」。两种方式都能签发同等的本机检查回执，都要求编译、内核重放、公理审计和逐项目标比对通过。隔离状态只说明工具在哪里、怎样运行。
+**Windows 默认可在本机核对 Lean 证明，无需 WSL。** 第 4 步按实际运行情况记录「已隔离」或「未隔离」。两种方式都能签发同等的本机检查回执，都要求编译、内核重放、公理审计和逐项目标比对通过。隔离状态只说明工具在哪里、怎样运行。
 
 通过后只标记「本机通过，官方核验未执行」。这项检查不会向 Palomar 发送材料，也不会建立公开仓库、发布预印本或办理登记。自动研究本身需要按授权与模型通信。
 
@@ -18,7 +18,9 @@
 
 建议在「研究记录 → 研究助手 → 数学结论 → 整理结论」检查本版候选。愿意采用时，把 `# 启用候选=否` 改为 `# 启用候选=是`，保留同行摘要与预览。游戏会补齐缺少的文件。若已有文件不同，先核对差异，原件会保留。启用候选与核定全文是两项独立的决定。
 
-原生核对不使用系统沙箱。游戏从本版解答中读取目标、声明和证明策略，按[受限语法](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraft.java)重新生成题面、解答、依赖清单和比较配置。只有重建结果与核定的四份材料逐字节相同，且输入摘要、公理检查和目标都相符，才把重建的内容交给可信工具链。游戏不会执行论文目录中的脚本、插件或任意 Lean 工程，也不接受外部导出文件代替本次重放。
+在 Windows，能按固定模板重建且导出命令未超过系统长度的材料可以直接在本机核对。其他符合源码要求的材料走 Windows 隔离进程，要求本篇使用 Lean 4.37.1。隔离运行时，游戏逐步交付本次检查需要的文件，包括刚编译的解答模块。
+
+直接在本机核对的路径不使用系统沙箱。游戏从本版解答中读取目标、声明和证明策略，按[受限语法](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraft.java)重新生成题面、解答、依赖清单和比较配置。只有重建结果与核定的四份材料逐字节相同，且输入摘要、公理检查和目标都相符，才把重建的内容交给可信工具链。游戏不会执行论文目录中的脚本、插件或任意 Lean 工程，也不接受外部导出文件代替本次重放。
 
 着色路径可以用 `List (Option Bool)` 表示，单步用 `Option.none`，双步用 `Option.some true` 或 `Option.some false` 区分颜色。可核对反转是否保持步数、长度及交替着色等性质。`List.filterMap id` 只保留有颜色的步，`List.replicate 2 b` 表示两个同色步。[反转样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraftReversalTest.java)还核对了一个容易漏掉的边界。若标记两侧反转后仍相同，且至少有一个双步，则离标记最近的两个双步必定同色，和交替条件冲突。没有双步时不能用这个结论。七项引理均已通过本机 Lean 和 Comparator，整篇稿件仍须逐项核定。
 
@@ -264,29 +266,29 @@ theorem Example.identity (n : Nat) : n = n := by
 ## 本版支持到哪里
 
 - 两种方式都只支持不带外部依赖的核心 Lean 定理。Mathlib、额外模块、外部核、定义比较、自编构建脚本和插件都在当前范围之外。不得为了适配而删掉论文的必要条件或依赖。
-- **原生核对**每批最多 1,000 项。点分目标名的各段以英文字母开头，后接英文字母、数字或下划线。避开关键字，完整目标名不能与导出的内核原语或公理同名，例如 `Nat.add` 或 `propext`。声明只使用支持的参数、常量和运算符。旧格式的策略包括 `rfl`、`assumption` 或 `exact h`。不接受自行添加的导入、命令或注释。
-- **隔离重放**可用 `Init` 或 `Std`，允许简单的 `module`、`public section` 和公开声明。目标名还可包含单引号或以下划线开头。
-- 目标名总长不超过 240。每个目标只出现一次，声明头和 `:= by` 在同一行。两份文件中从 `theorem` 到 `:=` 之前的声明头去掉首尾空白后须完全相同，内部空格也计入摘要。独立声明的 `by sorry` 只留在 Challenge。Solution 中每条 `by` 后都要有证明策略，空行或注释不能填补缺口。续行应缩进，不接受占位、额外公理、元编程命令或原生归约替代证明。
-- Challenge 至多 100 KiB、1,000 行，Solution 至多 1 MiB、10,000 行。两份 JSON 各不超过 64 KiB。比较清单须完整覆盖登记目标。原生模式保留示例中的三种公理及顺序，隔离模式也允许使用其子集。当前自动入口绑定本版 `manuscript/main.tex`。另有独立 `.tex` 补充稿源时，不能把主文件的通过计为全文通过。
+- **原生核对**不按固定条数截断清单。点分目标名的各段以英文字母开头，后接英文字母、数字或下划线。避开关键字，完整目标名不能与导出的内核原语或公理同名，例如 `Nat.add` 或 `propext`。声明只使用支持的参数、常量和运算符。旧格式的策略包括 `rfl`、`assumption` 或 `exact h`。不接受自行添加的导入、命令或注释。
+- **源码重放**可用 `Init` 或 `Std`，允许简单的 `module`、`public section` 和公开声明。源码解析器允许下划线开头或含单引号的名字。使用原生导出器时还须遵守上一行的目标命名要求。
+- 目标名总长不超过 240。每个目标只出现一次，声明头换行时要缩进续行。两份文件中从 `theorem` 到 `:=` 之前的声明头去掉首尾空白后须完全相同，内部空格也计入摘要。独立声明的 `by sorry` 只留在 Challenge。Solution 中每条 `by` 后都要有证明策略，空行或注释不能填补缺口。续行应缩进，不接受占位、额外公理、元编程命令或原生归约替代证明。
+- 题面、解答和比较清单按实际内容读取，受可用内存与工具运行条件约束。无外部依赖的 `lake-manifest.json` 最多 64 KiB。比较清单须完整覆盖登记目标。原生模式保留示例中的三种公理及顺序，隔离模式也允许使用其子集。当前自动入口绑定本版 `manuscript/main.tex`。另有独立 `.tex` 补充稿源时，不能把主文件的通过计为全文通过。
 
 ## 怎样判断结果
 
-**原生核对**按顺序执行九条命令。完整通过时，`LEAN` 和 `COMPARATOR` 两条运行记录的 `output` 都保留这九步的日志。
+**原生核对**按顺序执行九个步骤。完整通过时，`LEAN` 和 `COMPARATOR` 两条运行记录的 `output` 都保留这九步的日志。
 
 如果前八步已经通过，只有最后的比较器命令未能运行或执行失败，游戏会保留经过核对的前八步记录和失败提示。例如一个目标的结果可显示为 Lean 1/1、Comparator 0/1、两者交集 0/1。此时仍缺比较证据，只签发清点回执。修复工具后须对同一版材料完整重放，不能把两次运行的结果拼在一起。
 
 | 步骤 | 核对内容 |
 | --- | --- |
 | 1–2 | `lean --version` 和 `lake --version` 报出的 Lean 版本都要与本篇锁一致。 |
-| 3 | `lean Audit.lean` 按题面声明顺序逐项列出解答依赖的公理。 |
-| 4–5 | 分别编译本版 `Challenge.lean` 和 `Solution.lean`。 |
-| 6–7 | 分别用 `leanexport` 导出 `Challenge.ndjson` 和 `Solution.ndjson`，各记一份 SHA-256 摘要。 |
+| 3–4 | 先编译本版 `Solution.lean` 得到 `Solution.olean`，再独立编译 `Challenge.lean`。 |
+| 5 | `lean Audit.lean` 导入本轮刚编译的解答模块，按登记顺序逐项列出依赖的公理。 |
+| 6–7 | 通过 `leanexport` 或其隔离库入口分别导出 `Challenge.ndjson` 和 `Solution.ndjson`，各记一份 SHA-256 摘要。 |
 | 8 | `leanchecker --silent --from-export Solution.ndjson` 重放解答。 |
-| 9 | `lake comparator --json` 比对本轮的两份导出，核对目标、声明、公理和默认内核结果。 |
+| 9 | `lake comparator --json` 或 Windows 隔离库入口比对本轮的两份导出，核对目标、声明、公理和默认内核结果。 |
 
 回读时，游戏会复核每步命令、退出状态、版本、公理审计和比较报告，并在两条记录之间逐一比对摘要。题面摘要要与另一条记录的题面摘要相同，解答摘要也要对应。缺少任一摘要、日志只剩 `success` 或只有顶层 `accepted`，都不能取得 `LOCAL_PROOFS`。
 
-**隔离重放。** 每条命令都在新的隔离工作目录 `/work` 执行。程序只经标准输入带入四份材料、游戏生成的 `lakefile.toml` 和在证明后附加逐项 `#print axioms` 的 `Audit.lean`。本篇目录没有直接挂入，`/work` 和 `/tmp` 各有 512 MiB 临时空间，退出即丢弃。程序先查 Lean、Lake 版本和 `lake help comparator`，再运行 `lean Audit.lean`、`lake check` 和 `lake comparator`。有结构化报告时后两项附加 `--json`。程序识别 0.1.0 和 0.2.0 报告格式。只提供文字报告的兼容版本须有完整的构建、导出、目标和内核记录。解析失败不会降级重试。
+**Linux 或 WSL 下的隔离重放。** 每条命令都在新的隔离工作目录 `/work` 执行。程序只经标准输入带入四份材料、游戏生成的 `lakefile.toml` 和在证明后附加逐项 `#print axioms` 的 `Audit.lean`。本篇目录没有直接挂入，`/work` 和 `/tmp` 各有 512 MiB 临时空间，退出即丢弃。程序先查 Lean、Lake 版本和 `lake help comparator`，再运行 `lean Audit.lean`、`lake check` 和 `lake comparator`。有结构化报告时后两项附加 `--json`。程序识别 0.1.0 和 0.2.0 报告格式。只提供文字报告的兼容版本须有完整的构建、导出、目标和内核记录。解析失败不会降级重试。
 
 两种方式都从本版材料重新编译，不复用论文已有的 `.lake` 或编译产物。参考 [Lean 验证说明](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)及 Lake 的[文字输出](https://github.com/leanprover/lean4/blob/v4.36.0/src/lake/Lake/CLI/Check.lean)、[第一版 JSON](https://github.com/leanprover/lean4/blob/v4.37.0-rc1/src/lake/Lake/CLI/Check.lean)与[当前报告定义](https://github.com/leanprover/lean4/blob/master/src/lake/Lake/CLI/Check.lean)。这些源码链接只用于对照输出格式，不限定玩家的工具链版本。
 
@@ -303,4 +305,38 @@ theorem Example.identity (n : Nat) : n = n := by
 - **稿件换版或撤销核定。** 即使结论编号和题面都没变，也要在最新版重新核定全文。上一版尚未完成的请求不能为新版登记或签发回执。
 - **本版记录不再匹配。** 若核定记录、结论登记、第 4 步规范、Lean 版本锁、四份输入或回执与原检查不符，原有通过记录不再适用。先核对变更，按本版重新运行两项检查。只改写回执中的通过标记无法恢复结果。
 
-**若反复失败**，先查日志中最早出现的缺口。工具不匹配时检查版本锁和所选环境。原生输入不符时对照四份文件、换行和核定表，出现未许可公理时检查实际证明依赖。隔离模式下每条命令有 120 秒超时，程序最多等待 130 秒，单次合并输出上限为 512 KiB。两种方式下，中断、超时或日志无法核实都不能记为通过。保留原始材料，再按本版重跑。
+**若反复失败**，先查日志中最早出现的缺口。工具不匹配时检查版本锁和所选环境。原生输入不符时对照四份文件、换行和核定表，出现未许可公理时检查实际证明依赖。Linux 或 WSL 的隔离命令超时为 120 秒，程序最多等待 130 秒。合并输出预算以 512 KiB 为起点，随本次冻结输入和可用内存调整。两种方式下，中断、超时或日志无法核实都不能记为通过。保留原始材料，再按本版重跑。
+
+## 模型跑了 Lean，游戏还要跑几次
+
+**模型交源码，游戏直接向本机工具取证。** 使用文件工作区时，`status`、`summary`、`quote`、`gaps`、`data` 是模型最后交给游戏的[交付格式](delivery/04-proof.md)。`data.claims` 记录原文位置、结论、前提、证明位置和 Lean 目标名。源码分别写入 `lean/Challenge.lean` 和 `lean/Solution.lean`。模型不填退出码、是否有 `sorry` 或通过回执。
+
+下表只数游戏额外发起的工作。模型自行执行命令的次数另计，可能为零，也可能有很多次。一次正式核验是整套检查，包含多条命令。
+
+| 场合 | 自动试编 | 正式核验 | 下一步 |
+| --- | --- | --- | --- |
+| 开发中，交 `INCOMPLETE`、有明确待办或仅修正交付格式 | 不为每次中间答复启动 | 不启动 | 保留进度。在授权和环境允许时继续第 4 步 |
+| 尚未核定，源码通道提交 `COMPLETE` 且解答非空 | 尝试独立试编一次 | 不启动 | 试编报错就把诊断带回下一轮。试编不可用时仍可核对候选，不能授予通过 |
+| 本版已核定、报告完成，清单未变且没有新缺口 | 不启动 | 执行一轮完整核验 | 本机通过后，再让独立模型对照全文与证据 |
+| 本机通过、独立评审要求继续，紧接着在同一委托再次报完成 | 不启动 | 仅在同一份回执和输入能回读验证时复用 | 仍须发起新的独立模型评审。不能复用上一轮的模型结论 |
+| 核验记录损坏、相关材料发生变化或另一次委托 | 按是否核定和交付方式处理 | 不走上行的复用路径 | 需要重新核定时先提示处理，满足条件后重新运行。明确要求重新检查的入口始终可以重跑 |
+
+复用只在上一轮独立评审明确返回失败或证据不足后启用一次。核对委托、指令数量、论文版次、玩家核定清单及本步规范。重新读取证明、依赖清单、比较配置、版本锁、运行记录，验证声明、回执摘要和原核验会话。失效或缺失时不能凭旧结果通过。这里复用的是已验证的历史执行证据，不声称重新探测了机器上的工具二进制。暂停、换版或插话仍须服从当前授权和版次检查。
+
+### 如何发现解答里的占位证明
+
+1. 模型可以在[论文工作区](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java)反复调用工具调试。模型看到的终端片段可能截短、被重定向，或对应旧稿。正式检查不依赖这些片段，也不要求模型复述警告。调试中已经修掉的占位不影响最终结果。
+2. [自动研究调度](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)只在符合上表条件时触发[候选试编](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/AutomaticLeanTrial.java)。[正式检查](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)从核定版重新取文件，核对输入摘要。独立题面 `Challenge.lean` 可以用占位表示待证明的命题，只有题面编译时允许对应的预期警告。正式解答 `Solution.lean` 不能留占位。
+3. 游戏启动本机工具，检查退出状态、超时、输出是否完整以及诊断。[原生执行器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeLeanProcess.java)对编译器的标准输出和标准错误都做检查。归档保留核验记录，部分标准错误只保留摘要，不能据此逐字还原每次调试的终端。
+4. 游戏从核定目标生成 `#print axioms` 指令。[公理检查](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/LocalProofVerifier.java)逐项对齐名称、顺序和依赖，只允许 `propext`、`Classical.choice` 和 `Quot.sound`。解答间接使用带 `sorry` 的引理，也会暴露 `sorryAx`。详见 [Lean 手册关于公理依赖的说明](https://lean-lang.org/doc/reference/latest/Axioms)。
+5. 本机通过后，独立模型收到同版论文、结论与证明、协调模型原答和核验记录，包括退出码及工具输出。模型负责检查漏项、前提变化、量词弱化等语义问题。程序在复核前后比对材料。复核未通过时，意见进入后续第 4 步上下文。重新写已核定的证明仍需撤销核定并重新核对。只有两边都通过，自动研究才可进入第 5 步。
+
+### 一轮核验的实际成本
+
+[原生核验命令](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeLeanCommands.java)包括工具版本检查、解答和题面编译、目标公理检查、两份导出、内核重放和 Comparator 比较。原生和 Windows 隔离路径一轮正式核验内只从源码编译一次 `Solution.lean`。游戏生成的 `Audit.lean` 用 `import Solution` 读取本轮的 `Solution.olean`，逐项目标查公理。导出器使用同一份模块。旧版先查公理、再另编一次解答的完整回执仍可读取。命令日志和执行顺序对不上就拒绝。使用 Linux 或 WSL 的独立 Lake 沙箱仍按原流程检查。
+
+独立核验的价值在于核对最终交付的文件、版本和全部目标。模型先前自行运行的命令没有这组保证。即使模型已在工作区试过最终稿，候选试编和正式核验仍可能各编译一次解答。核验失败后修改证明，下一次提交也必须针对新文件检查。
+
+- Windows 上用 Lean 4.37.1 做对照。2,000 条简单的 `n + 0 = n` 证明，四轮交替测量。单独编译解答的中位时间是 2.391 秒。旧方法公理检查重新处理源码，中位时间 2.352 秒。改用本轮编译模块后为 0.543 秒。每轮 2,000 项公理输出逐字节相同。这里只比较公理检查，不包含导出、内核重放、比较或模型用时。
+- [占位测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeLeanProcessStepTest.java)在 Windows 上用 Lean 4.37.1 编译含直接占位、间接引用和正常证明的样例。编译退出码为 0。测试单独导入模块，得到零警告、退出码 0，但前两项依赖 `sorryAx`，只有正常证明通过公理检查。
+- [同版重试测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofOpinionJourneyTest.java)使用一个目标，原文要求任意自然数，解答只证明零值。改动前两轮本机核验分别耗时 4.376 秒和 3.594 秒。改动后，两次独立评审之间文件未动时只运行一轮正式核验，损坏本机索引则运行两轮。两种情况都留在第 4 步。测试使用真实本机工具和模拟模型，计时不含模型等待，不能外推到长论文。
