@@ -93,7 +93,8 @@ public final class ProofStage implements Stage {
                 能完整给出所有目标的 Lean 声明和证明草案时，整份提交，由本地拼装预览。禁止文件路径、执行指令、
                 回执或通过标志。未能忠实给出全部声明与证明时，标 INCOMPLETE，可暂省 declarations，交回清单并在 gaps 中逐项说明。
                 超过 %d 项时，保留完整 claims，省略 declarations，标 INCOMPLETE 并在 gaps 中说明超限，禁止删减结论。
-                篇幅不足时先提交完整 claims。后续资料列出清单码和 start 时，可沿用该清单分批写证明。
+                首次清点时，篇幅不足可先交完整 claims。已有清单码和 start 时，默认沿用原清单，优先写证明。
+                不要仅为重述、改名或调整粒度反复提交整份清单。仅在确有遗漏、错项或必须更换前段时重列，并说明理由。
                 分批时 data 仅按此结构填写，key 和 start 照抄本轮清单码和起点，items 从该序号连续给出一项或多项。
                 {"claims":[],"proofBatch":{"key":"清单码","start":1,"items":[{"statement":"(n : Nat) : n = n","proof":"rfl"}]}}
                 每项仅填 statement 和 proof。目标名由本机按顺序补入。不得跳过难项，不得虚构前段内容。
@@ -161,6 +162,9 @@ public final class ProofStage implements Stage {
                 int offset = batch.prefix.size();
                 return (report.localGaps().contains(MISSING) ? "上轮仅有结论清单，缺少证明。\n" : previous)
                         + (batch.original.equals(batch.rows) ? "" : "本机将为不符合 Lean 规则的建议名另拟名称。不要填写目标名。\n")
+                        + "本轮优先从第 " + (offset + 1) + " 项写 proofBatch。先核对该项原文、前提和证据行，"
+                        + "claims 填 []。后项困难不影响先交能忠实证明的连续前段。"
+                        + "起点确有障碍时在 gaps 写明所缺定义或具体推理，不跳项、不弱化结论。\n"
                         + repairHint(report, offset + 1)
                         + "分批续写可用。清单码 " + batch.key + "，start=" + (offset + 1)
                         + "。本机暂存 " + offset + " 项声明，未验证。\n"

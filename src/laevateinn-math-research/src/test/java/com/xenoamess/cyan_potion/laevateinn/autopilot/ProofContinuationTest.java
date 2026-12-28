@@ -85,7 +85,8 @@ final class ProofContinuationTest {
         for (int i = 3; i <= 71; i++) body.append("Claim ").append(i).append(".\n");
         book.saveDraft(id, "Identities", body.append("Proof.").toString());
         var first = book.saveRun(id, ResearchRun.start(id, 4, 1).instruct("all", "请检查全文。"));
-        assertFalse(once(book, first, data(71)).contains(LOCATIONS));
+        String initial = once(book, first, data(71));
+        assertFalse(initial.contains(LOCATIONS) || initial.contains("本轮优先从第"));
         var reopened = open();
         var blocked = reopened.run(id).orElseThrow();
         assertEquals(ResearchRun.Action.BLOCK, blocked.history().getLast().action());
@@ -96,6 +97,8 @@ final class ProofContinuationTest {
         var second = once(reopened, reopened.saveRun(id, blocked.extend()), partial);
         assertTrue(second.contains("上轮本机未确认本篇 Lean 版本"));
         assertTrue(second.contains(LOCATIONS + "71 项，未核定"));
+        assertTrue(second.contains("本轮优先从第 1 项写 proofBatch") && second.contains("claims 填 []"));
+        assertFalse(second.contains("在下一轮重交完整 claims"));
         assertTrue(second.contains("1 L1[3-10]→L71\n2 L1[12-19]→L71"));
         assertTrue(second.contains("71 L70[1-9]→L71"));
         assertTrue(second.contains("L70\tClaim 71."));

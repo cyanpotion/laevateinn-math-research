@@ -70,6 +70,7 @@ final class ProofBatchJourneyTest {
         assertTrue(position.find(), "Missing continuation position");
         int start = Integer.parseInt(position.group(2));
         assertEquals(Math.min(round - 1, 3), start);
+        assertTrue(material.contains("本轮优先从第 " + start + " 项写 proofBatch"));
         var items = data.putObject("proofBatch").put("key", position.group(1)).put("start", start).putArray("items");
         int end = lastBatch ? PROOFS.size() : start;
         for (int i = start - 1; i < end; i++) {
