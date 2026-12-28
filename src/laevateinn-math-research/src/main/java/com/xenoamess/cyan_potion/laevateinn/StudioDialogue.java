@@ -29,6 +29,12 @@ final class StudioDialogue {
         @Override public String toString() { return "ThreadInfo[" + id + "]"; }
     }
 
+    private record Sources(List<String> pages, boolean searched) {
+        @Override public String toString() { return "Sources[redacted]"; }
+    }
+
+    private static final class Pending { boolean searched; }
+
     private static final class Conversation {
         final int id;
         final Instant startedAt = Instant.now();
@@ -42,7 +48,7 @@ final class StudioDialogue {
         boolean includeHistory = true;
         boolean autoSearch = true;
         // Local references follow the visible transcript. Only text pairs enter the replay context.
-        final List<List<String>> sourcesByTurn = new ArrayList<>(VISIBLE);
+        final List<Sources> sourcesByTurn = new ArrayList<>(VISIBLE);
         List<Turn> turns = List.of();
         List<Turn> context = List.of();
 
@@ -55,7 +61,7 @@ final class StudioDialogue {
             if (now.isAfter(updatedAt)) updatedAt = now;
         }
 
-        void append(Turn turn, List<String> sources) {
+        void append(Turn turn, Sources sources) {
             touch();
             if (turns.isEmpty()) {
                 String question = turn.question().strip().replaceAll("\\s+", " ");
@@ -111,7 +117,7 @@ final class StudioDialogue {
     private Conversation current;
     private Login login;
     private boolean sentHistory;
-    private Object pending;
+    private Pending pending;
     private String question;
 
     StudioDialogue() { create(); }
@@ -253,7 +259,12 @@ final class StudioDialogue {
     List<Turn> context() { return current.context; }
     List<String> sources(int turnIndex) {
         var sources = current.sourcesByTurn;
-        return turnIndex < 0 || turnIndex >= sources.size() ? List.of() : sources.get(turnIndex);
+        return turnIndex < 0 || turnIndex >= sources.size() ? List.of() : sources.get(turnIndex).pages();
+    }
+
+    boolean searched(int turnIndex) {
+        var sources = current.sourcesByTurn;
+        return turnIndex >= 0 && turnIndex < sources.size() && sources.get(turnIndex).searched();
     }
 
     /** The ticket carries no text and cannot be forged by repeating a question. */
@@ -264,11 +275,15 @@ final class StudioDialogue {
         current.touch();
         sentHistory = current.includeHistory;
         question = text;
-        pending = new Object();
+        pending = new Pending();
         return pending;
     }
 
     boolean pending(Object ticket) { return ticket != null && ticket == pending; }
+
+    void searchCompleted(Object ticket, boolean completed) {
+        if (pending(ticket)) pending.searched = completed;
+    }
 
     /** Call only with the final reply, never a streaming preview. */
     boolean completed(ResearchSession s, Object ticket, String answer) {
@@ -281,12 +296,13 @@ final class StudioDialogue {
         if (!pending(ticket)) return false;
         boolean included = sentHistory;
         String sent = question;
+        boolean searched = pending.searched || !sources.isEmpty();
         cancel();
         if (answer == null || answer.isBlank()) return false;
         // A turn sent with history off shares only its own pair. Earlier turns may still
         // need consent when history is turned back on, until they age out of the suffix.
         int known = current.lastLogin != null && current.lastLogin.matches(selected) ? current.knownSuffix : 0;
-        current.append(new Turn(sent, answer), List.copyOf(sources));
+        current.append(new Turn(sent, answer), new Sources(List.copyOf(sources), searched));
         current.lastLogin = login;
         current.knownSuffix = included ? current.context.size() : Math.min(known + 1, current.context.size());
         return true;

@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.IntFunction;
+import java.util.function.IntPredicate;
 
 /** One scroll position and layout cache per open chat. Coordinates match the logical studio canvas. */
 final class StudioChatTranscript {
@@ -221,6 +222,11 @@ final class StudioChatTranscript {
 
     void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered,
                IntFunction<List<String>> sources) {
+        paint(c, turns, pendingQuestion, partial, busy, hovered, sources, _ -> false);
+    }
+
+    void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered,
+               IntFunction<List<String>> sources, IntPredicate searched) {
         layout(c, turns, pendingQuestion, partial);
         streaming = busy;
         if (selected != null && (selected != pending || busy) && !pairs.contains(selected)) deselect();
@@ -246,7 +252,9 @@ final class StudioChatTranscript {
                         action(c, hovered, i, true, COPY_X, footer);
                         if (footer >= VIEW.y && footer + ACTION_HEIGHT <= VIEW.y + VIEW.height) {
                             var links = sources.apply(i);
-                            if (!links.isEmpty()) sourceAction(c, hovered, i, links.size(), COPY_X + ACTION_WIDTH + 8, footer);
+                            int x = COPY_X + ACTION_WIDTH + 8;
+                            if (!links.isEmpty()) sourceAction(c, hovered, i, links.size(), x, footer);
+                            else if (searched.test(i)) c.text("已搜索，未收到可核对的链接", x + 9, footer + 22, 17, MUTED);
                         }
                     } else if (busy) {
                         c.text(pair.answer == null ? "正在思考…" : "正在回复…", TEXT_X, footer + 21, 18, MUTED);

@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 
 import java.awt.Toolkit;
 import java.awt.datatransfer.Clipboard;
@@ -408,7 +409,11 @@ final class StudioChat {
                         && phase != Phase.GENERATING && phase != Phase.COMPLETED) return;
                 post.accept(() -> {
                     if (!acceptsPreview(expected)) return;
-                    boolean active = phase == Phase.SEARCHING && approved != null && approved.autoSearch();
+                    boolean allowed = approved != null && approved.autoSearch();
+                    // A retry can arrive after a search with no preview text to clear.
+                    if (phase == Phase.RETRYING || phase == Phase.SEARCHED)
+                        dialogue.searchCompleted(expected, phase == Phase.SEARCHED && allowed);
+                    boolean active = phase == Phase.SEARCHING && allowed;
                     boolean clear = phase == Phase.RETRYING && !partial.isEmpty();
                     if (clear) partial.setLength(0);
                     if (!clear && active == searching) return;
@@ -442,7 +447,9 @@ final class StudioChat {
     void complete(ResearchSession s, Object expected, String answer, List<String> pages) {
         if (ticket != expected || stopped || sync(s)) return;
         searching = false;
-        var visible = approved != null && approved.autoSearch() ? pages : List.<String>of();
+        var visible = approved != null && approved.autoSearch()
+                ? pages.stream().flatMap(page -> ResponsesClient.publicPage(page).stream()).distinct().toList()
+                : List.<String>of();
         if (!dialogue.completed(s, expected, answer, visible)) {
             failed("没有收到完整回复。");
             return;
