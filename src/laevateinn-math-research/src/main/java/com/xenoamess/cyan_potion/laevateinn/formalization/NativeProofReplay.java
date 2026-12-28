@@ -61,11 +61,11 @@ final class NativeProofReplay {
         return "Linux".equals(System.getProperty("os.name")) && !Files.isExecutable(Path.of("/usr/bin/bwrap"));
     }
 
-    List<Run> replay(Path paper, ProofSource source, Inventory inventory, List<String> issues)
-            throws IOException, InterruptedException {
+    List<Run> replay(Path paper, ProofSource source, Inventory inventory, List<String> issues,
+                     WindowsProofReplay.Start start) throws IOException, InterruptedException {
         NativeProofInputs inputs;
         try {
-            inputs = NativeProofInputs.freeze(source);
+            inputs = start == null ? NativeProofInputs.freeze(source) : null;
         } catch (LocalProofVerifier.Diagnostic failedReconstruction) {
             if (!WINDOWS) throw failedReconstruction;
             inputs = null;
@@ -84,7 +84,7 @@ final class NativeProofReplay {
                 : "当前 Windows 隔离核验需要所选工具链为 Lean 4.37.1。");
         var plan = isolated ? NativeLeanCommands.isolatedPlan(names, Formalization.AXIOMS)
                 : NativeLeanCommands.plan(root, inputs.targets(), inputs.axioms());
-        var attempt = isolated ? new WindowsProofReplay(root, commands).run(source, names, plan)
+        var attempt = isolated ? new WindowsProofReplay(root, commands).run(source, names, plan, paper, before, start)
                 : NativeLeanProcess.run(root, inputs, commands);
         require(before.equals(NativeToolEvidence.capture(root)), "重放期间工具链发生变化，请重新核对后运行。");
         var runs = isolated ? evaluate(source, inventory, names, plan, attempt, true)

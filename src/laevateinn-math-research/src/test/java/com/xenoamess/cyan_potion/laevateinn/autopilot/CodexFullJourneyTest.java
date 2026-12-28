@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
 @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
-@Timeout(480)
+@Timeout(660)
 final class CodexFullJourneyTest {
     private static final String NATIVE_ROOT = "laevateinn.proof.nativeRoot";
     private static final String TOTAL = "For each natural edge count $m$, $(1 + 1)m = m + m$.";
@@ -99,7 +99,7 @@ final class CodexFullJourneyTest {
         var channel = server.channel(id, 35, ready.step(), this::answer);
         var offline = repairErrors ? new FullJourneyTest.OfflineSources(channel) : null;
         var result = pilot.start(ready, 35, Stage.revisionOf(book, id), offline == null ? channel : offline)
-                .toCompletableFuture().get(repairErrors ? 420 : 240, TimeUnit.SECONDS);
+                .toCompletableFuture().get(FullJourneyTest.isolatedWorkspace(true) ? 600 : repairErrors ? 420 : 240, TimeUnit.SECONDS);
         assertFalse(channel.valid());
         assertEquals(result, book.run(id).orElseThrow());
         if (offline != null) offline.verify();
@@ -185,7 +185,7 @@ final class CodexFullJourneyTest {
         var root = reopened.store().open(id).directory();
         assertTrue(Files.readString(root.resolve(JournalSearchReport.FILE)).contains("另有 0 栏需补核"));
         var context = new Stage.Context(reopened, home, profile, finished, 2, 35, Stage.revisionOf(reopened, id));
-        proofRound.verifyReopened(context);
+        proofRound.verifyReopened(context, FullJourneyTest.isolatedWorkspace(true));
         if (repairErrors) FullJourneyTest.verifyRepairedAudit(context);
         assertTrue(ReviewStage.current(context));
         ReferenceStage.verifyPublication(reopened, id, passed.get(5));

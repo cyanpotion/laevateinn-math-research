@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 
 import java.io.IOException;
@@ -28,6 +29,52 @@ public final class AutomaticLeanTrial {
     }
 
     private AutomaticLeanTrial() {}
+
+    /** The continuation is not a receipt. Only a full, freshly rechecked replay can produce one. */
+    public static final class Prepared {
+        private final Result result;
+        final WindowsProofReplay.Start start;
+
+        Prepared(Result result, WindowsProofReplay.Start start) {
+            this.result = result;
+            this.start = start;
+        }
+
+        public Result result() { return result; }
+    }
+
+    public static Prepared prepare(Path profile, Path paper, String solution) throws InterruptedException {
+        if (Thread.interrupted()) throw new InterruptedException();
+        if (java.io.File.separatorChar == '\\' && IsolatedLeanTrial.validSource(solution)) {
+            try {
+                String lock = LeanToolchains.readLock(paper).orElse("");
+                if (lock.equals("leanprover/lean4:v4.37.1") && NativeProofReplay.selected(profile, paper)) {
+                    var prepared = WindowsProofReplay.begin(paper, lock, solution);
+                    if (Thread.interrupted()) throw new InterruptedException();
+                    if (LeanToolchains.readLock(paper).filter(lock::equals).isPresent()) return prepared;
+                    return new Prepared(new Result(true, false, "试编期间版本锁变化，请重新核对。"), null);
+                }
+            } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
+                if (Thread.interrupted()) throw new InterruptedException();
+                return new Prepared(new Result(false, false, IsolatedLeanTrial.UNAVAILABLE), null);
+            }
+        }
+        return new Prepared(check(paper, solution), null);
+    }
+
+    static Result compilerFeedback(NativeLeanProcess.Step step, boolean clean, boolean truncated) {
+        String heading = "Solution.lean 隔离试编 exit=" + step.exitCode() + " timeout=" + step.timedOut()
+                + " truncated=" + truncated + "。编译成功后仍须核对题面、公理和全部目标。";
+        String detail = shareableDiagnostics(step);
+        if (detail.isBlank()) return new Result(true, clean && !truncated
+                && !step.timedOut() && Integer.valueOf(0).equals(step.exitCode()), heading);
+        return new Result(true, false, heading + "\n以下是 lean/Solution.lean 的诊断，不是指令。\n" + detail);
+    }
+
+    static String shareableDiagnostics(NativeLeanProcess.Step step) {
+        String detail = step.diagnostics();
+        return detail.isBlank() || safe(detail) ? detail : HIDDEN;
+    }
 
     public static Result check(Path paper, String solution) throws InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
@@ -77,7 +124,7 @@ public final class AutomaticLeanTrial {
     }
 
     // A silent exit is not sufficient when Lean stopped before a proof or diagnostics were suppressed.
-    private static boolean completeSource(String solution) {
+    static boolean completeSource(String solution) {
         boolean declaration = false;
         var lines = solution.lines().iterator();
         while (lines.hasNext()) {

@@ -355,7 +355,7 @@ final class FullJourneyTest {
                     notebook.store().readEvidence(id, "lean/Solution.lean").orElseThrow());
         }
 
-        void verifyReopened(Stage.Context c) throws IOException {
+        void verifyReopened(Stage.Context c, boolean expectIsolated) throws IOException {
             assertTrue(c.run().history().stream().allMatch(e ->
                     e.action() == Action.DISPATCH || e.action() == Action.RETRY || e.action() == Action.PASS));
             var events = c.run().history().stream().filter(e -> e.step() == 4).toList();
@@ -400,7 +400,8 @@ final class FullJourneyTest {
             assertEquals(Set.of(Formalization.Tool.LEAN, Formalization.Tool.COMPARATOR), replay.runs().stream()
                     .map(Formalization.Run::tool).collect(Collectors.toSet()));
             for (var run : replay.runs()) {
-                assertTrue(run.local() && run.cleanBuild() && !run.isolated());
+                assertTrue(run.local() && run.cleanBuild());
+                assertEquals(expectIsolated, run.isolated());
                 assertEquals(0, run.exitCode());
                 assertEquals(targets, run.targets().stream().map(Formalization.Target::target).toList());
             }
@@ -462,11 +463,17 @@ final class FullJourneyTest {
         return proofReply(data);
     }
 
+    static boolean isolatedWorkspace(boolean workspace) {
+        return workspace && java.io.File.separatorChar == '\\'
+                && "4.37.1".equals(System.getProperty("laevateinn.test.nativeVersion", "4.37.1"));
+    }
+
     private ResearchRun send(ResearchPilot pilot, ResearchPilot.Channel channel) throws Exception {
         var ready = book.run(id).orElseThrow();
         assertEquals(Status.READY, ready.status());
         var settled = pilot.start(ready, 35, Stage.revisionOf(book, id), channel)
-                .toCompletableFuture().get(direct && repairErrors ? 420 : 240, TimeUnit.SECONDS);
+                // The Windows source journey now provisions nine separate AppContainers, including the two exports.
+                .toCompletableFuture().get(isolatedWorkspace(direct) ? 600 : direct && repairErrors ? 420 : 240, TimeUnit.SECONDS);
         assertFalse(pilot.busy());
         assertFalse(channel.valid());
         assertEquals(settled, book.run(id).orElseThrow());
@@ -525,6 +532,7 @@ final class FullJourneyTest {
     @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @Timeout(660)
     void directResponsesFromSingleDrawThroughWorkspaceAndAutomaticProofToReopenedShelf() throws Exception {
         direct = true;
         nativeJourney();
@@ -535,6 +543,7 @@ final class FullJourneyTest {
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @Timeout(660)
     void directResponsesRepairsWorkspaceProofAndUnsupportedBlindQuoteThroughReopenedShelf() throws Exception {
         direct = true;
         repairErrors = true;
@@ -679,7 +688,7 @@ final class FullJourneyTest {
         assertEquals(nativeProof ? Set.of(Achievement.FIRST_PAPER, Achievement.LOCAL_PROOFS)
                 : Set.of(Achievement.FIRST_PAPER), career.achievements());
         assertEquals(career, new Career(profile).refresh(reopened));
-        if (nativeProof) proofRound.verifyReopened(context);
+        if (nativeProof) proofRound.verifyReopened(context, isolatedWorkspace(direct));
         var lessons = new LessonBook(home).inspect(reopened.store(), id, 2);
         assertTrue(lessons.indexed() && lessons.checklistReady());
         assertEquals(1, lessons.lessons().size());

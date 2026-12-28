@@ -127,6 +127,61 @@ class WindowsSourceReplayTest {
         assertEquals(Formalization.Isolation.YES, saved.isolation());
     }
 
+    @Test void preparedCompilationOnlyContinuesOnceForTheSameFrozenSolution() throws Exception {
+        var inventory = reviewed(true);
+        var source = Files.readString(root.resolve("lean/Solution.lean"));
+        var profile = root.resolve("test-profile");
+        String previous = System.setProperty(NativeProofReplay.ROOT, System.getProperty("laevateinn.test.nativeLean"));
+        try {
+            var built = AutomaticLeanTrial.prepare(profile, root, source);
+            assertTrue(built.result().clean(), built.result()::feedback);
+            assertNotNull(built.start);
+            var outcome = LocalProofVerifier.verifyForProfile(profile, root, inventory, built);
+            checkAudit(outcome, 9);
+            assertTrue(outcome.result().passed(), outcome.result()::report);
+            assertTrue(ProofExecution.evidence(outcome.inventoryBytes(), outcome.replayBytes()).contains("Trial.trim"));
+            // A second use must fail before another command runs.
+            var stale = LocalProofVerifier.verifyForProfile(profile, root, inventory, built);
+            assertFalse(stale.result().passed());
+            assertEquals(0, JSON.readTree(stale.replayBytes()).at("/nativeAudit/commands").size());
+            var different = AutomaticLeanTrial.prepare(profile, root, source + "\n-- different\n");
+            assertTrue(different.result().clean(), different.result()::feedback);
+            var changed = LocalProofVerifier.verifyForProfile(profile, root, inventory, different);
+            assertFalse(changed.result().passed());
+            assertEquals(0, JSON.readTree(changed.replayBytes()).at("/nativeAudit/commands").size());
+        } finally {
+            if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
+            else System.setProperty(NativeProofReplay.ROOT, previous);
+        }
+    }
+
+    @Test void failedBuildOrExitZeroPlaceholderCannotStartAReplay() throws Exception {
+        var inventory = reviewed(false);
+        var source = Files.readString(root.resolve("lean/Solution.lean"));
+        var profile = root.resolve("test-profile");
+        String previous = System.setProperty(NativeProofReplay.ROOT, System.getProperty("laevateinn.test.nativeLean"));
+        try {
+            var wrong = AutomaticLeanTrial.prepare(profile, root, source);
+            var placeholder = AutomaticLeanTrial.prepare(profile, root, HEADER + " := by sorry\n");
+            for (var failed : List.of(wrong, placeholder)) {
+                assertTrue(failed.result().ran(), failed.result()::feedback);
+                assertFalse(failed.result().clean());
+                assertNull(failed.start);
+                assertTrue(failed.result().feedback().contains("truncated=false"));
+                assertThrows(IOException.class, () -> LocalProofVerifier.verifyForProfile(profile, root, inventory, failed));
+                assertFalse(failed.result().feedback().contains(root.toString()));
+            }
+            assertTrue(wrong.result().feedback().contains("exit=1"), wrong.result()::feedback);
+            assertTrue(wrong.result().feedback().contains("error"), wrong.result()::feedback);
+            assertTrue(placeholder.result().feedback().contains("exit=0"), placeholder.result()::feedback);
+            assertTrue(placeholder.result().feedback().contains("sorry"), placeholder.result()::feedback);
+            assertEquals(source, Files.readString(root.resolve("lean/Solution.lean")));
+        } finally {
+            if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
+            else System.setProperty(NativeProofReplay.ROOT, previous);
+        }
+    }
+
     @Test void wrongLocalEvidenceStopsAtSolutionWithoutAProofReceipt() throws Exception {
         var outcome = verify(false);
         var result = outcome.result();
@@ -136,6 +191,9 @@ class WindowsSourceReplayTest {
         assertEquals(List.of(StepReport.Check.INVENTORY),
                 result.receipts().stream().map(StepReport.Receipt::check).toList());
         assertTrue(JSON.readValue(outcome.replayBytes(), Formalization.Replay.class).runs().isEmpty());
+        assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("solution exit=1")
+                && gap.contains("Solution.lean:") && gap.contains("error")), result::report);
+        assertFalse(result.gaps().stream().anyMatch(gap -> gap.contains(root.toString())));
         checkAudit(outcome, 3);
     }
 }

@@ -29,14 +29,74 @@ final class WindowsProofReplay {
     private final Map<String, byte[]> material = new HashMap<>();
     private final Path installation;
     private final List<Step> journal;
+    private boolean solutionTruncated;
+
+    /** A single use continuation, held only while the pilot freezes the approved source. */
+    static final class Start {
+        private final Path paper;
+        private final NativeToolEvidence tools;
+        private final String digest;
+        private WindowsProofReplay replay;
+        private final List<Observation> observations;
+
+        private Start(Path paper, NativeToolEvidence tools, String digest, WindowsProofReplay replay,
+                      List<Observation> observations) {
+            this.paper = paper;
+            this.tools = tools;
+            this.digest = digest;
+            this.replay = replay;
+            this.observations = List.copyOf(observations);
+        }
+
+        private synchronized void resume(WindowsProofReplay target, Path root, NativeToolEvidence current,
+                                         List<Invocation> plan, List<Observation> completed) throws IOException {
+            var started = replay;
+            replay = null;
+            require(started != null && paper.equals(root.toRealPath()) && tools.equals(current)
+                    && started.installation.equals(target.installation)
+                    && plan.subList(0, observations.size()).equals(NativeLeanCommands.isolatedStart())
+                    && digest.equals(sha256(target.material.remove("Solution.lean"))), INVALID);
+            var module = started.material.remove("Solution.olean");
+            require(module != null && sha256(module).equals(started.journal.getLast().oleanSha256()), INVALID);
+            target.material.put("Solution.olean", module);
+            target.journal.addAll(started.journal);
+            completed.addAll(observations);
+        }
+    }
+
+    static AutomaticLeanTrial.Prepared begin(Path paper, String lock, String solution)
+            throws IOException, InterruptedException {
+        var root = NativeProofReplay.locate(paper, lock);
+        var tools = NativeToolEvidence.capture(root);
+        var preflight = new WindowsProofReplay(root, new ArrayList<>());
+        var actions = NativeLeanCommands.isolatedStart();
+        var completed = new ArrayList<Observation>();
+        for (int i = 0; i < 2; i++) completed.add(preflight.observe(actions.get(i)));
+        LocalProofVerifier.versions(completed.get(0), completed.get(1), lock);
+        var bytes = solution.getBytes(UTF_8);
+        preflight.material.put("Solution.lean", bytes);
+        try {
+            completed.add(preflight.observe(actions.getLast()));
+        } catch (IOException invalid) {
+            Step failed = preflight.journal.getLast();
+            if (failed.exitCode() == null) throw invalid;
+            return new AutomaticLeanTrial.Prepared(AutomaticLeanTrial.compilerFeedback(failed, false, preflight.solutionTruncated), null);
+        }
+        var step = preflight.journal.getLast();
+        require(tools.equals(NativeToolEvidence.capture(root)), INVALID);
+        var result = AutomaticLeanTrial.compilerFeedback(step, AutomaticLeanTrial.completeSource(solution),
+                preflight.solutionTruncated);
+        var start = result.clean() ? new Start(paper.toRealPath(), tools, sha256(bytes), preflight, completed) : null;
+        return new AutomaticLeanTrial.Prepared(result, start);
+    }
 
     WindowsProofReplay(Path installation, List<Step> journal) {
         this.installation = installation;
         this.journal = journal;
     }
 
-    Attempt run(ProofSource source, List<String> targets, List<Invocation> plan)
-            throws IOException, InterruptedException {
+    Attempt run(ProofSource source, List<String> targets, List<Invocation> plan, Path paper,
+                NativeToolEvidence tools, Start start) throws IOException, InterruptedException {
         try {
             var frame = new String(source.payload(), US_ASCII).split("\n", 8);
             require(frame.length == 7 && frame[6].isEmpty(), INVALID);
@@ -61,7 +121,8 @@ final class WindowsProofReplay {
             throw new LocalProofVerifier.Diagnostic(INVALID);
         }
         var completed = new ArrayList<Observation>();
-        for (var action : plan) {
+        if (start != null) start.resume(this, paper, tools, plan, completed);
+        for (var action : plan.subList(completed.size(), plan.size())) {
             if (Thread.interrupted()) throw new InterruptedException();
             try {
                 completed.add(observe(action));
@@ -117,6 +178,7 @@ final class WindowsProofReplay {
                 default -> LOG_LIMIT;
             };
             result = WindowsVerifier.run(installation, action.argv(), files, artifact, 120_000, max);
+            if (action.name().equals("solution")) solutionTruncated = result.truncated();
             require(result.exitCode() == 0 && !result.timedOut() && !result.truncated()
                     && result.stderr().isEmpty(), INVALID);
             String output = result.output();
@@ -140,6 +202,7 @@ final class WindowsProofReplay {
             String err = result == null ? "" : result.stderr();
             String detail = ok || result == null ? "" : NativeLeanProcess.filterDiagnostics(
                     (action.output().isEmpty() ? result.output() : "") + "\n" + err);
+            if (result != null && result.truncated()) detail = "本机输出截断，不能完整核对。\n" + detail;
             journal.add(new Step(action.name(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start),
                     result == null ? null : result.exitCode(), result != null && result.timedOut(), module,
                     err.isEmpty() ? "" : sha256(err.getBytes(UTF_8)), detail));

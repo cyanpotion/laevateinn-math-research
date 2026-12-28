@@ -77,6 +77,11 @@ final class NativeLeanCommands {
         return steps;
     }
 
+    // No target names or paper metadata enter either version check or the solution build.
+    static List<Invocation> isolatedStart() throws IOException {
+        return steps(Path.of(""), true, List.of()).subList(0, 3);
+    }
+
     // The DLL entry points take symbol/target files, so even very large manifests need no argv expansion.
     static List<Invocation> isolatedPlan(List<String> targets, Set<String> axioms) throws IOException {
         symbols(targets, axioms);

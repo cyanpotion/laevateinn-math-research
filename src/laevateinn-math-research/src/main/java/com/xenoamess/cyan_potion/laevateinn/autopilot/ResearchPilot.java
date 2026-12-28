@@ -845,17 +845,18 @@ public final class ResearchPilot implements AutoCloseable {
                 }
             }
             var parsed = response.parsed();
-            AutomaticLeanTrial.Result trial = null;
+            AutomaticLeanTrial.Prepared prepared = null;
             if (!held && proofFiles && response.answer().meaning() == StepReport.Meaning.COMPLETE
                     && !raw.sources().solution().isBlank()) {
                 update(ctx, "隔离试编解答并核对 Lean 退出码与诊断");
                 check(ctx, round, grant, policies);
-                trial = AutomaticLeanTrial.check(ctx.notebook().store().open(ctx.id()).directory(),
+                prepared = AutomaticLeanTrial.prepare(ctx.profile(), ctx.notebook().store().open(ctx.id()).directory(),
                         raw.sources().solution());
                 held = ctx.heldReplyOnly();
                 checkRules(round, grant, policies);
                 if (!grant.active()) throw new IOException("委托失效。");
             }
+            var trial = prepared == null ? null : prepared.result();
             Stage.Evidence evidence;
             if (held) {
                 evidence = Stage.Evidence.awaiting(ctx, HELD_REPLY);
@@ -865,7 +866,7 @@ public final class ResearchPilot implements AutoCloseable {
             } else if (stage instanceof ProofStage proof && second == null) {
                 var prior = retry != null && retry.instructions() == run.instructions().size()
                         ? retry.receipts() : List.<StepReport.Receipt>of();
-                evidence = proof.applyAutomatic(ctx, response.answer(), prior);
+                evidence = proof.applyAutomatic(ctx, response.answer(), prior, prepared);
             } else {
                 evidence = stage.apply(ctx, response.answer(), second == null ? null : second.answer());
             }

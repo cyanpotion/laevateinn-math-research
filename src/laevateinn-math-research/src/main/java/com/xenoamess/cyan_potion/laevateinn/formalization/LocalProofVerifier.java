@@ -85,25 +85,32 @@ public final class LocalProofVerifier {
      * Statement digests cover the UTF-8 theorem header from theorem through the type, trimmed before :=.
      */
     public static Outcome verify(Path paperRoot, Inventory inventory) throws IOException, InterruptedException {
-        return verify(paperRoot, inventory, null, null);
+        return verify(paperRoot, inventory, null, null, null);
     }
 
     /** Profile must be supplied by the desktop session. No path or launch setting is accepted from a paper. */
     public static Outcome verifyForProfile(Path profile, Path paperRoot, Inventory inventory)
             throws IOException, InterruptedException {
+        return verifyForProfile(profile, paperRoot, inventory, null);
+    }
+
+    public static Outcome verifyForProfile(Path profile, Path paperRoot, Inventory inventory,
+                                           AutomaticLeanTrial.Prepared prepared) throws IOException, InterruptedException {
         require(profile != null && profile.isAbsolute() && profile.equals(profile.normalize()),
                 "本机证明环境配置无效，请在研究设置中重新核对。");
-        return verify(paperRoot, inventory, null, profile);
+        require(prepared == null || !prepared.result().ran() || prepared.result().clean(),
+                "本轮隔离试编未通过，请修正解答后重新提交。");
+        return verify(paperRoot, inventory, null, profile, prepared == null ? null : prepared.start);
     }
 
     static Outcome verify(Path root, Inventory inventory, Runner fixture) throws IOException, InterruptedException {
-        return verify(root, inventory, fixture, null);
+        return verify(root, inventory, fixture, null, null);
     }
 
     private record NativeReceipt(@JsonUnwrapped Replay replay, NativeProofReplay.Audit nativeAudit) {}
 
-    private static Outcome verify(Path root, Inventory inventory, Runner fixture, Path profile)
-            throws IOException, InterruptedException {
+    private static Outcome verify(Path root, Inventory inventory, Runner fixture, Path profile,
+                                  WindowsProofReplay.Start start) throws IOException, InterruptedException {
         require(inventory != null, "请先完成独立的全文清点。");
         byte[] bytes = JSON.writeValueAsBytes(inventory);
         var runs = new ArrayList<Run>();
@@ -119,8 +126,9 @@ public final class LocalProofVerifier {
                 environmentUnavailable = fixture == null;
                 if (fixture == null && NativeProofReplay.selected(profile, root)) {
                     nativeReplay = new NativeProofReplay();
-                    runs.addAll(nativeReplay.replay(root, source, frozen, issues));
+                    runs.addAll(nativeReplay.replay(root, source, frozen, issues, start));
                 } else {
+                    require(start == null, "试编期间本机核验环境已变化，请重新核对。");
                     Runner runner = fixture == null
                             ? ProofSandbox.open(root, source.inputs().toolchain(), profile)::invoke : fixture;
                     environmentUnavailable = false;
@@ -139,7 +147,15 @@ public final class LocalProofVerifier {
                 case "solution", "challenge", "audit", "compare", "replay" -> true;
                 default -> false;
             });
-            if (!issues.isEmpty()) issues.add(audit.summary());
+            if (!issues.isEmpty()) {
+                issues.add(audit.summary());
+                for (var command : audit.commands()) {
+                    if (command.diagnostics().isBlank()) continue;
+                    issues.add("本机诊断 " + command.name() + " exit=" + command.exitCode()
+                            + " timeout=" + command.timedOut() + "，以下内容仅供排错。\n"
+                            + AutomaticLeanTrial.shareableDiagnostics(command));
+                }
+            }
             evidence = JSON.writeValueAsBytes(new NativeReceipt(replay, audit));
         } else {
             evidence = JSON.writeValueAsBytes(replay);

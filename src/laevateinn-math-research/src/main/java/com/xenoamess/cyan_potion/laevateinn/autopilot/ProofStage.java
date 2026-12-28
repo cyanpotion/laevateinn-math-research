@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.formalization.DeclarationNames;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
+import com.xenoamess.cyan_potion.laevateinn.formalization.AutomaticLeanTrial;
 import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
@@ -75,7 +76,8 @@ public final class ProofStage implements Stage {
 
     @FunctionalInterface
     private interface ConfiguredVerifier {
-        LocalProofVerifier.Outcome verify(Path profile, Path root, Formalization.Inventory inventory)
+        LocalProofVerifier.Outcome verify(Path profile, Path root, Formalization.Inventory inventory,
+                                          AutomaticLeanTrial.Prepared prepared)
                 throws IOException, InterruptedException;
     }
 
@@ -83,7 +85,7 @@ public final class ProofStage implements Stage {
 
     public ProofStage() { verifier = LocalProofVerifier::verifyForProfile; }
 
-    ProofStage(Verifier fixture) { verifier = (profile, root, inventory) -> fixture.verify(root, inventory); }
+    ProofStage(Verifier fixture) { verifier = (profile, root, inventory, prepared) -> fixture.verify(root, inventory); }
 
     @Override public boolean needsIndependent(Context c) { return false; }
 
@@ -415,6 +417,11 @@ public final class ProofStage implements Stage {
     /** Only the authorized pilot may install a completed proposal and request an independent opinion. */
     Evidence applyAutomatic(Context c, Answer coordinator, List<StepReport.Receipt> priorChecks)
             throws IOException, InterruptedException {
+        return applyAutomatic(c, coordinator, priorChecks, null);
+    }
+
+    Evidence applyAutomatic(Context c, Answer coordinator, List<StepReport.Receipt> priorChecks,
+                            AutomaticLeanTrial.Prepared prepared) throws IOException, InterruptedException {
         return apply(c, coordinator, null, priorChecks, () -> {
             guard(c);
             if (!c.run().pending().rulesVersion().equals(rules(c))) return Evidence.awaiting(c, RULES_CHANGED);
@@ -422,11 +429,11 @@ public final class ProofStage implements Stage {
             guard(c);
             if (installed.isEmpty() || !installed.equals(review(c)))
                 return Evidence.awaiting(c, "本版结论或证明文件已有其他改动，已保留原件。请在「整理结论」核对差异。");
-            return verifySubmission(c, priorChecks);
+            return verifySubmission(c, priorChecks, prepared);
         });
     }
 
-    private Evidence verifySubmission(Context c, List<StepReport.Receipt> priorChecks)
+    private Evidence verifySubmission(Context c, List<StepReport.Receipt> priorChecks, AutomaticLeanTrial.Prepared prepared)
             throws IOException, InterruptedException {
         // Only a retry after an independent objection can supply the previous local receipts.
         // Revalidate every byte against the same observed session. Never reuse the model's decision.
@@ -437,7 +444,7 @@ public final class ProofStage implements Stage {
                 return new Evidence(c.revision(), prior.get().receipts(), List.of());
             }
         }
-        return replay(c);
+        return replay(c, prepared);
     }
 
     private Evidence apply(Context c, Answer coordinator, Answer independent,
@@ -483,7 +490,7 @@ public final class ProofStage implements Stage {
             }
             if (sources != null || data.has("declarations")) return Evidence.missing(c, APPROVED);
             if (coordinator.meaning() != StepReport.Meaning.COMPLETE) return Evidence.missing(c, UNFINISHED);
-            return verifySubmission(c, priorChecks);
+            return verifySubmission(c, priorChecks, null);
         }
         if (rows.isEmpty()) {
             boolean progress = sources != null && coordinator.meaning() == StepReport.Meaning.INCOMPLETE
@@ -778,7 +785,7 @@ public final class ProofStage implements Stage {
 
     /** Later authorized stages can request a fresh check without seeking a model decision. */
     public static Evidence recheck(Context c) throws IOException, InterruptedException {
-        return new ProofStage().replay(c);
+        return new ProofStage().replay(c, null);
     }
 
     private static Optional<ClaimDesk.Review> manual(Context c) throws IOException {
@@ -800,7 +807,7 @@ public final class ProofStage implements Stage {
         return RuleLoader.selected(c.home(), c.profile()).snapshot(4, RuleLoader.Role.COORDINATOR).digest();
     }
 
-    private Evidence replay(Context c) throws IOException, InterruptedException {
+    private Evidence replay(Context c, AutomaticLeanTrial.Prepared prepared) throws IOException, InterruptedException {
         guard(c);
         if (c.edition() < 1) return Evidence.awaiting(c, "请先保存一版可核验的英文稿。");
         if (!c.run().pending().revision().equals(c.revision()))
@@ -833,7 +840,7 @@ public final class ProofStage implements Stage {
         }
         guard(c);
         if (!policy.equals(rules(c))) return Evidence.awaiting(c, RULES_CHANGED);
-        var outcome = verifier.verify(c.profile(), root, inventory);
+        var outcome = verifier.verify(c.profile(), root, inventory, prepared);
         guard(c);
         if (!approved.equals(review(c)) || !policy.equals(rules(c))
                 || !inventory.equals(JSON.readValue(outcome.inventoryBytes(), Formalization.Inventory.class)))

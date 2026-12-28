@@ -156,7 +156,7 @@
 
 工作区新增 Windows 隔离核验路径。原生模式可以逐字节重建的受限输入仍能在可信工具链上执行。Windows 遇到无法按受限语法重建的源码或命令行过长时，须使用锁定的 Lean 4.37.1 和可用的隔离环境，无法隔离时不能直接运行任意源码。
 
-工作区另有 [AutomaticLeanTrial](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/AutomaticLeanTrial.java)，可判读单份解答的隔离试编结果并过滤敏感输出。第 4 步在工作区交付完整解答并明确声明完成后调用它。实际试编时若退出异常、诊断不全或解答含占位，这份解答不会进入正式核验。若授权和运行条件允许继续，下一轮可根据诊断修正草稿。缺少可用环境时不能据此签发回执。[工作区工具试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)、[玩家手动试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProofCorrection.java)和[正式双项核验](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/LocalProofVerifier.java)各有独立入口，不能据此推断每轮都自动试编过。
+工作区另有 [AutomaticLeanTrial](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/AutomaticLeanTrial.java)，可判读单份解答的隔离试编结果并过滤敏感输出。第 4 步在工作区交付完整解答并明确声明完成后调用它。Windows 原生 Lean 4.37.1 用[同一轮的隔离编译](../local-proof-checks.md#一轮核验的实际成本)继续正式核验，正式回执覆盖全部九条命令。实际试编时若退出异常、诊断不全或解答含占位，这份解答不会进入正式核验。若授权和运行条件允许继续，下一轮可根据诊断修正草稿。缺少可用环境时不能据此签发回执。[工作区工具试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)、[玩家手动试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProofCorrection.java)和[正式双项核验](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/LocalProofVerifier.java)各有独立入口，不能据此推断每轮都自动试编过。
 
 ## 对照源码
 
