@@ -149,7 +149,7 @@ class OpeningDraftTest {
         assertTrue(OpeningDraft.read(context.notebook(), settled, 1).isEmpty());
     }
 
-    @Test void theLargestPlainBodyStaysOutsideTheCheckpointAndDoesNotFollowANewTarget() throws Exception {
+    @Test void aLongPlainBodyStaysOutsideTheCheckpointAndDoesNotFollowANewTarget() throws Exception {
         var context = start();
         String body = "Each edge ".repeat(100_000);
         assertEquals(1_000_000, body.length());
@@ -179,7 +179,7 @@ class OpeningDraftTest {
             Thread.interrupted();
         }
         for (String text : List.of("", "只有中文", "Email local@synthetic.invalid", "See F:\\private\\work",
-                "By Alice Example\nA theorem.", "See \\input{external}", "a".repeat(1_000_001))) {
+                "By Alice Example\nA theorem.", "See \\input{external}")) {
             var result = stage.apply(context, answer(JSON.createObjectNode().put("body", text)), null);
             assertTrue(result.receipts().isEmpty());
         }

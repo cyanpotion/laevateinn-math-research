@@ -18,7 +18,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Local reading copy only. An unfinished proposal never becomes a manuscript, prompt or receipt. */
 public record OpeningDraft(String title, String body) {
-    private static final int MAX_BYTES = 4 << 20;
     private static final String HEADER = "开题阶段稿 · 未核验，未写入正式稿\n";
     private static final String PENDING = "本轮未确认完整初稿，保留原稿待继续。";
     private static final String SAVED = "本机已留存未核验的开题阶段稿，仍需完成初稿。记录摘要 ";
@@ -38,7 +37,7 @@ public record OpeningDraft(String title, String body) {
     }
 
     private static OpeningDraft checked(String title, String body) throws IOException {
-        if (body.length() > 1_000_000 || !OpeningStage.english(body) || !title.isEmpty() && !OpeningStage.english(title)
+        if (!OpeningStage.english(body) || !title.isEmpty() && !OpeningStage.english(title)
                 || body.contains("```")) throw new IOException();
         OutboundMaterial.check(title, true);
         OutboundMaterial.check(body, true);
@@ -72,7 +71,6 @@ public record OpeningDraft(String title, String body) {
                     ? "" : OpeningStageSearch.field(data, "title");
             var draft = checked(title, data.path("body").textValue());
             bytes = (HEADER + draft.title + "\n" + draft.body).getBytes(UTF_8);
-            if (bytes.length > MAX_BYTES) return missing;
         } catch (IOException invalid) {
             return missing;
         }
@@ -84,9 +82,9 @@ public record OpeningDraft(String title, String body) {
                 context.ensureCurrent();
                 // A prior comparison means this dispatch already entered the formal write path.
                 return !Thread.currentThread().isInterrupted()
-                        && store.readEvidence(context.id(), OpeningStage.priorPath(dispatch), MAX_BYTES).isEmpty();
+                        && store.readEvidence(context.id(), OpeningStage.priorPath(dispatch)).isEmpty();
             });
-            if (!Arrays.equals(bytes, store.readCommittedEvidence(context.id(), file, MAX_BYTES).orElse(null))) {
+            if (!Arrays.equals(bytes, store.readCommittedEvidence(context.id(), file, bytes.length).orElse(null))) {
                 throw new IOException();
             }
         } catch (IOException failed) {
@@ -143,7 +141,7 @@ public record OpeningDraft(String title, String body) {
         if (store.readCommittedEvidence(run.id(), "research/workflow/state.json", 64 << 20).isEmpty()) {
             throw new IOException();
         }
-        byte[] bytes = store.readCommittedEvidence(run.id(), path(eventIndex), MAX_BYTES).orElseThrow(IOException::new);
+        byte[] bytes = store.readCommittedEvidence(run.id(), path(eventIndex)).orElseThrow(IOException::new);
         String gap = event.report().localGaps().getFirst();
         String prefix = gap.substring(0, gap.indexOf('\n') + 1);
         if (!gap.equals(mark(event.attempt(), bytes, prefix))

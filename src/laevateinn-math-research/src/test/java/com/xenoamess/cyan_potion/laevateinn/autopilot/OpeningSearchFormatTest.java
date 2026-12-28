@@ -83,16 +83,19 @@ final class OpeningSearchFormatTest {
         }
     }
 
-    @Test void countAndCombinedSizeAreBoundedIncludingTheSeparator() throws IOException {
+    @Test void longSearchFieldsAndFullBibliographiesRetainEveryItem() throws IOException {
         var input = data();
         var terms = input.putArray("terms");
-        for (int i = 0; i < 32; i++) terms.add("term " + i);
-        assertTrue(parse(input).report().contains("term 31"));
-        terms.add("one too many");
-        assertThrows(IOException.class, () -> parse(input));
-        input.putArray("terms").add("a".repeat(750)).add("b".repeat(749));
-        assertTrue(parse(input).report().contains("a、b"));
-        input.putArray("terms").add("a".repeat(750)).add("b".repeat(750));
+        for (int i = 0; i < 50; i++) terms.add("term " + i);
+        terms.add("a".repeat(1501)).add("last term");
+        var first = (ObjectNode) input.at("/prior/0");
+        first.put("comparison", "逐项核对".repeat(400));
+        for (int i = 2; i <= 101; i++) input.withArray("prior").add(first.deepCopy().put("url", PAGE + i));
+        var checked = parse(input);
+        assertTrue(checked.report().contains("term 49、" + "a".repeat(1501) + "、last term"));
+        assertEquals(101, checked.count());
+        assertTrue(checked.references().endsWith(PAGE + "101"));
+        ((ObjectNode) input.at("/prior/100")).remove("locator");
         assertThrows(IOException.class, () -> parse(input));
     }
 

@@ -83,7 +83,7 @@ public final class OptimizeStage implements Stage {
                 此时 estimate 只能原样沿用 firstChoice 中本版的 low、high、basis、uncertainty。无估计或版次不同则填 null。
                 若只需复核 previous 中已经落盘的修订，逐字保留 previous 的 before、after 和 estimate，
                 复核发现原估计不再有依据时，可填 null 并说明原因，只能按主线收束。不得为收束而虚构改动或调高数字。
-                除正文与标题外各文字说明不超过 4096 字符。不要声称已构建或投稿。
+                不要声称已构建或投稿。
                 不用文档命令、环境、宏或代码。区间、下标和数学命令只放公式内。行内 $...$ 不跨行，独立式 $$...$$ 不放题名或节标题。
                 正文与摘录中的公式须一致，JSON 字符串中每个反斜杠写两次。以下仅示意 after 的转义格式，勿照抄。
                 {"after":"Assign weight $\\\\frac{1}{n}$ to each vertex."}
@@ -232,7 +232,7 @@ public final class OptimizeStage implements Stage {
                 || !event.report().revision().equals(receipt.revision()))
             throw new IOException("优化回执版本或位置不符。");
         var store = book.store();
-        var bytes = store.readCommittedEvidence(id, location, 512 * 1024)
+        var bytes = store.readCommittedEvidence(id, location)
                 .orElseThrow(() -> new IOException("本轮优化记录缺失。"));
         if (!receipt.source().equals("optimization-" + digest(bytes)))
             throw new IOException("本轮优化记录与回执不符。");
@@ -246,7 +246,7 @@ public final class OptimizeStage implements Stage {
                 || !event.attempt().rulesVersion().equals(saved.rulesVersion()))
             throw new IOException("优化报告与请求不符。");
         if (saved.searchDigest() == null) return Optional.empty();
-        var pages = store.readCommittedEvidence(id, location.replace(".json", "-sources.md"), 1_048_576)
+        var pages = store.readCommittedEvidence(id, location.replace(".json", "-sources.md"))
                 .orElseThrow(() -> new IOException("本轮检索对照缺失。"));
         if (!digest(pages).equals(saved.searchDigest())) throw new IOException("检索对照与优化报告不符。");
         String text = new String(pages, UTF_8);
@@ -273,7 +273,7 @@ public final class OptimizeStage implements Stage {
                     throw new IOException("上轮修订报告位置无效。");
                 }
                 var store = context.notebook().store();
-                byte[] bytes = store.readEvidence(context.id(), receipt.location(), 512 * 1024)
+                byte[] bytes = store.readEvidence(context.id(), receipt.location())
                         .orElseThrow(() -> new IOException("上轮修订报告缺失。"));
                 if (!receipt.source().equals("optimization-" + digest(bytes))) throw new IOException("上轮修订报告有变。");
                 var saved = JSON.readValue(bytes, Report.class);

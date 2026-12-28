@@ -44,16 +44,16 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
                         : choice.journal().equals(data.path("journal").textValue())
                                 && choice.route().equals(data.path("route").textValue()))
                 && percent(data, "targetPercent") == target, "首投、稿件或目标有变，请按当前资料重新评估。");
-        String title = text(data, "title", 1024);
-        String body = text(data, "body", 1_000_000);
+        String title = text(data, "title");
+        String body = text(data, "body");
         String content = mainText(body);
         require(english(title) && english(content) && !body.contains("```") && !body.contains("~~~"), "请提交完整的英文标题与正文。");
         String claim = anchor(data, "claim", content);
         String support = anchor(data, "support", content);
         require(!normalized(claim).equals(normalized(support)), "请分别提供正文中的核心结论和支撑证据。");
         String after = anchor(data, "after", content);
-        String before = text(data, "before", 4096);
-        String stop = text(data, "stop", 32);
+        String before = text(data, "before");
+        String stop = text(data, "stop");
         require(List.of("continue", "target", "exhausted").contains(stop), "请说明继续改稿、同刊达标或主线收束。");
         var estimate = estimate(data.path("estimate"));
         require(estimate == null || choice != null && choice.low() >= 0, "首投资料缺少本稿估计依据，请保留未知或补充首投核查。");
@@ -108,7 +108,7 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
             require(!original.body().contains(part) || draft.body().contains(part), "请保留论文的摘要、引言、证明和书目。");
         }
         ReferenceStageInventory.preserveStructure(original.body(), draft.body());
-        require(mainText(original.body()).contains(before) && english(before) && normalized(before).length() >= 8,
+        require(mainText(original.body()).contains(before) && quoteFormat(before),
                 "修订前的证据须取自原稿正文中的连续原文。");
         require(!normalized(original.body()).contains(normalized(after)), "请实际改进正文并标出本次新增或改写的论证。");
         if (replay != null) {
@@ -165,28 +165,35 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
     }
 
     private static String anchor(JsonNode data, String key, String body) throws IOException {
-        String quote = text(data, key, 4096);
-        require(english(quote) && normalized(quote).length() >= 8 && body.contains(quote),
+        String quote = text(data, key);
+        require(quoteFormat(quote) && body.contains(quote),
                 "结论、支撑证据和改后论证须逐字引用新稿中的连续原文。");
         return quote;
     }
 
+    static boolean quoteFormat(String quote) {
+        return english(quote) && normalized(quote).length() >= 8;
+    }
+
+    static boolean noteFormat(String value) {
+        return CHINESE.matcher(value).find() && normalized(value).length() >= 4;
+    }
+
     private static String note(JsonNode data, String key) throws IOException {
-        String value = text(data, key, 4096);
-        require(CHINESE.matcher(value).find() && normalized(value).length() >= 4,
-                "请用中文具体说明本轮的分析依据。");
+        String value = text(data, key);
+        require(noteFormat(value), "请用中文具体说明本轮的分析依据。");
         return value;
     }
 
-    private static String text(JsonNode data, String key, int limit) throws IOException {
+    private static String text(JsonNode data, String key) throws IOException {
         String value = data.path(key).textValue();
-        require(value != null && !value.isBlank() && value.length() <= limit && !PLACEHOLDER.matcher(value).find(),
+        require(value != null && !value.isBlank() && !PLACEHOLDER.matcher(value).find(),
                 "请按本轮格式补齐有效材料，不能留下占位文字。");
         OutboundMaterial.check(value, true);
         return value;
     }
 
-    private static String mainText(String body) {
+    static String mainText(String body) {
         int end = body.indexOf("\n# References");
         return end < 0 ? body : body.substring(0, end);
     }

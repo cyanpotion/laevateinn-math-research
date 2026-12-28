@@ -19,8 +19,6 @@ import java.util.regex.Pattern;
 /** A record of the search and the model's comparisons, never a claim that the cited sources were independently read. */
 record OpeningStageSearch(String report, String references, int count, boolean covered) {
     private static final int MAX_SOURCES = 128;
-    private static final int MAX_FIELD = 1500;
-    private static final int MAX_SEARCH_ITEMS = 32;
     private static final Pattern INVALID = Pattern.compile("[\\p{C}\\p{Zl}\\p{Zp}]");
     private static final Pattern YEAR = Pattern.compile("(?<![0-9])[12][0-9]{3}(?![0-9])");
     private static final Pattern ABSENT = Pattern.compile("[\\p{P}\\p{Z}]*暂?无[\\p{P}\\p{Z}]*");
@@ -33,7 +31,7 @@ record OpeningStageSearch(String report, String references, int count, boolean c
         String terms = searchField(data, "terms");
         String limits = searchField(data, "limits");
         JsonNode works = data.path("prior");
-        if (!works.isArray() || works.isEmpty() || works.size() > 100) {
+        if (!works.isArray() || works.isEmpty()) {
             throw new IOException("请列出最强前作及其他引用文献，每篇注明原文位置和适用范围。");
         }
         var pages = publicPages(searchSources);
@@ -53,11 +51,8 @@ record OpeningStageSearch(String report, String references, int count, boolean c
         var seen = new HashSet<URI>();
         int number = 0;
         for (var work : works) {
-            String reference = field(work, "reference");
+            String reference = reference(work);
             String url = field(work, "url");
-            if (!YEAR.matcher(reference).find() || reference.codePoints().noneMatch(Character::isLetter)) {
-                throw new IOException("请补全前作书目中的作者、题名和年份。");
-            }
             String page = publication(url);
             // Keep the original locator in the bibliography, but count the underlying page only once.
             if (!seen.add(URI.create(page).normalize())) throw new IOException("同一文献请合并成一条，统一引用编号。");
@@ -67,7 +62,7 @@ record OpeningStageSearch(String report, String references, int count, boolean c
                 case "different" -> "不同";
                 default -> throw new IOException("请标明前作对核心问题的覆盖程度。");
             };
-            String entry = "[" + (++number) + "] " + reference + " " + url;
+            String entry = entry(++number, reference, url);
             references.append('\n').append(entry);
             Integer index = pages.get(page);
             if (index == null) unmatched.add("[" + number + "]");
@@ -84,6 +79,17 @@ record OpeningStageSearch(String report, String references, int count, boolean c
         return new OpeningStageSearch(report.toString(), references.toString(), number, covered);
     }
 
+    static String reference(JsonNode work) throws IOException {
+        String reference = field(work, "reference");
+        if (!YEAR.matcher(reference).find() || reference.codePoints().noneMatch(Character::isLetter))
+            throw new IOException("请补全前作书目中的作者、题名和年份。");
+        return reference;
+    }
+
+    static String entry(int number, String reference, String url) {
+        return "[" + number + "] " + reference + " " + url;
+    }
+
     // Only transport metadata can populate this index. Do not echo rejected addresses or read model-added fields.
     private static Map<String, Integer> publicPages(List<String> sources) {
         var pages = new LinkedHashMap<String, Integer>();
@@ -96,17 +102,16 @@ record OpeningStageSearch(String report, String references, int count, boolean c
 
     // Some replies list search details as separate strings. Only these three descriptive
     // fields may be joined. Never flatten a publication, source URL or manuscript field.
-    private static String searchField(JsonNode data, String key) throws IOException {
+    static String searchField(JsonNode data, String key) throws IOException {
         JsonNode items = data.path(key);
         if (!items.isArray()) return field(data, key);
-        if (items.isEmpty() || items.size() > MAX_SEARCH_ITEMS) throw invalidField(key);
+        if (items.isEmpty()) throw invalidField(key);
         var joined = new StringJoiner("、");
         for (var item : items) {
-            if (!item.isTextual() || item.textValue().length() > MAX_FIELD
-                    || INVALID.matcher(item.textValue()).find()) throw invalidField(key);
+            if (!item.isTextual() || INVALID.matcher(item.textValue()).find()) throw invalidField(key);
             String part = checked(item.textValue().strip(), key);
             if (items.size() > 1 && ABSENT.matcher(part).matches()) throw invalidField(key);
-            if (joined.add(part).length() > MAX_FIELD) throw invalidField(key);
+            joined.add(part);
         }
         return checked(joined.toString(), key);
     }
@@ -117,7 +122,7 @@ record OpeningStageSearch(String report, String references, int count, boolean c
     }
 
     private static String checked(String value, String key) throws IOException {
-        if (value.isBlank() || value.length() > MAX_FIELD || INVALID.matcher(value).find()
+        if (value.isBlank() || INVALID.matcher(value).find()
                 || value.codePoints().noneMatch(Character::isLetterOrDigit)
                 || EMPTY.matcher(Normalizer.normalize(value, Normalizer.Form.NFKC)).matches()
                 || !key.equals("limits") && ABSENT.matcher(value).matches()) {
@@ -132,7 +137,7 @@ record OpeningStageSearch(String report, String references, int count, boolean c
     }
 
     // No link is requested by this parser. Never put a signed or credential-bearing address into the paper.
-    private static String publication(String text) throws IOException {
+    static String publication(String text) throws IOException {
         URI uri;
         try {
             uri = URI.create(text);

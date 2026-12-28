@@ -99,7 +99,7 @@ public final class OpeningStage implements Stage {
         return """
                 先实际联网检索论文、预印本、同义问题、引用链和近期进展，再对照最强前作。勿以同名或摘要相似认定撞题。
                 在 data 对象中直接用以下英文小写字段名。channels 写本轮实际查过的渠道，terms 写检索词及别名，
-                limits 写未查渠道、检索局限和疑问。这三栏各用一个非空单行 JSON 字符串，每栏最多 1500 字符，
+                limits 写未查渠道、检索局限和疑问。这三栏各用一个非空单行 JSON 字符串，
                 多项用顿号分隔。不要换行、嵌套对象或填占位词。以下只示意三栏格式，请据实填写，勿照抄示例。
                 {"channels":"期刊官网、预印本平台","terms":"finite paths、path incidence","limits":"未能读取付费全文"}
                 在 data 同一层还要提供 prior，按书目顺序排列的对象数组，列出最强前作和其余引用。
@@ -192,7 +192,7 @@ public final class OpeningStage implements Stage {
             }
             if (!collision && !blocked) {
                 if (deriving) derivative = OpeningStageSearch.field(data, "derivative");
-                article = manuscript(data, search);
+                article = manuscript(data, search.references());
             }
         } catch (IOException invalid) {
             // Only the original, still-empty opening can keep a rejected candidate. Never use this
@@ -263,7 +263,6 @@ public final class OpeningStage implements Stage {
     private static String draftFailure(JsonNode data) {
         String body = data.path("body").textValue();
         if (body == null || !english(body)) return BODY;
-        if (body.length() > 1_000_000) return TOO_LONG;
         if (data.hasNonNull("prior") && !data.path("prior").isArray()) return PRIOR;
         for (var work : data.path("prior")) {
             if ("covered".equalsIgnoreCase(work.path("relation").asText().strip())) return COVERAGE;
@@ -272,7 +271,7 @@ public final class OpeningStage implements Stage {
         try {
             String title = !data.hasNonNull("title") || supplied.isTextual() && supplied.textValue().isBlank()
                     ? "Draft" : OpeningStageSearch.field(data, "title");
-            if (!english(title) || title.length() > 1024) return TITLE;
+            if (!english(title)) return TITLE;
             OutboundMaterial.check(body, true);
             ArticleSource.write(title, body);
         } catch (IOException invalid) {
@@ -282,17 +281,16 @@ public final class OpeningStage implements Stage {
         return body.contains("```") ? FORMAT : UNSAVED;
     }
 
-    private static Notebook.Draft manuscript(JsonNode data, OpeningStageSearch search) throws IOException {
+    static Notebook.Draft manuscript(JsonNode data, String references) throws IOException {
         String title = OpeningStageSearch.field(data, "title");
         String body = data.path("body").isTextual() ? data.path("body").textValue().strip().replace("\r\n", "\n") : "";
         if (!english(title)) throw new IOException(TITLE);
         if (!english(body)) throw new IOException(BODY);
-        if (body.length() > 1_000_000) throw new IOException(TOO_LONG);
         if (PLACEHOLDER.matcher(title).find() || PLACEHOLDER.matcher(body).find()) {
             throw new IOException("请去掉占位、代码块和重复书目，补齐正文与证明。");
         }
         OutboundMaterial.check(body, true);
-        var draft = new Notebook.Draft(title, body + "\n\n" + search.references());
+        var draft = new Notebook.Draft(title, body + "\n\n" + references);
         int intro = body.indexOf("\n# Introduction\n");
         if (!body.startsWith("# Abstract\n") || intro < 0 || !english(draft.abstractText())) {
             throw new IOException("请提供英文题名与完整英文正文，先写 # Abstract 和 # Introduction 两节。");
