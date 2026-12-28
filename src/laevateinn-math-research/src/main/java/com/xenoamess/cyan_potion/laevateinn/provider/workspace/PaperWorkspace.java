@@ -602,10 +602,18 @@ public final class PaperWorkspace implements AutoCloseable {
         if (!edits.isEmpty()) applyEdits(edits);
     }
 
+    /** Local navigation aids belong to the old edition, never to the submitted proof. */
+    public synchronized void restoreReferenceIndex(String content) throws IOException {
+        check();
+        var edits = new ArrayList<Edit>();
+        reference(edits, "locations.tsv", content);
+        if (!edits.isEmpty()) applyEdits(edits);
+    }
+
     private void reference(List<Edit> edits, String name, String text) throws IOException {
         if (text == null) throw new IOException();
         if (text.isEmpty()) return;
-        if (name.equals(CLAIMS)) {
+        if (name.equals(CLAIMS) || name.equals("locations.tsv")) {
             ProofScratch.checkClaims(text);
         } else {
             if (ProofScratch.unsafeLine(text) != 0) throw new IOException("上版 Lean 源码含无法安全恢复的字符。");

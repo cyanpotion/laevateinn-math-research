@@ -1,0 +1,126 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch.Draft;
+
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Navigation only. A shared line is not evidence of an unchanged theorem or proof. */
+final class StudioProofRevisionIndex {
+    private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build())
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+    private static final Pattern THEOREM = Pattern.compile("(?m)^\\h*+(?:public\\h++)?theorem\\h++([^\\s:({\\[]++)");
+    private static final String COLUMNS = "oldClaim\toldTarget\toldLine\tline\toldEvidenceLine\tevidenceLine"
+            + "\tchallengeOffset\tchallengeLength\tsolutionOffset\tsolutionLength\n";
+
+    private StudioProofRevisionIndex() {}
+
+    static String build(Draft prior, Draft current, String before, String after) {
+        try {
+            var claims = JSON.readTree(prior.claims());
+            if (claims == null || !claims.isArray() || claims.isEmpty()) return "";
+            var headers = LocalProofVerifier.reviewHeaders(
+                    prior.challenge().getBytes(UTF_8), prior.solution().getBytes(UTF_8));
+            var names = List.copyOf(headers.keySet());
+            if (claims.size() != names.size()) return "";
+            int[] questions = offsets(prior.challenge(), names);
+            int[] proofs = offsets(prior.solution(), names);
+            if (questions == null || proofs == null) return "";
+
+            var used = new HashSet<String>();
+            if (current != null) {
+                collectNames(current.challenge(), used);
+                collectNames(current.solution(), used);
+                if (!current.claims().isBlank()) {
+                    var active = JSON.readTree(current.claims());
+                    if (active == null || !active.isArray()) return "";
+                    for (var claim : active) used.add(claim.path("target").textValue());
+                }
+            }
+            var lines = before.lines().toList();
+            var previous = positions(lines);
+            var revised = positions(after.lines().toList());
+            var out = new StringBuilder();
+            for (int i = 0; i < names.size(); i++) {
+                var claim = claims.get(i);
+                String name = names.get(i);
+                if (!name.equals(claim.path("target").textValue())) return "";
+                if (used.contains(name) || claim.size() != 5 || !claim.path("premises").isTextual()
+                        || claim.get("premises").textValue().isBlank()) continue;
+                int line = number(claim.path("line"));
+                int evidence = number(claim.path("evidenceLine"));
+                int newLine = locate(lines, previous, revised, line);
+                int newEvidence = locate(lines, previous, revised, evidence);
+                String quote = claim.path("statement").textValue();
+                if (newLine < 1 || newEvidence < 1 || quote == null || quote.isBlank()
+                        || !lines.get(line - 1).contains(quote)) continue;
+                if (out.isEmpty()) out.append(COLUMNS);
+                out.append(i + 1).append('\t').append(name).append('\t')
+                        .append(line).append('\t').append(newLine).append('\t')
+                        .append(evidence).append('\t').append(newEvidence).append('\t')
+                        .append(questions[i]).append('\t').append(questions[i + 1] - questions[i]).append('\t')
+                        .append(proofs[i]).append('\t').append(proofs[i + 1] - proofs[i]).append('\n');
+            }
+            return out.toString();
+        } catch (IOException incomplete) {
+            // Scratch files can be mid-edit. Omitting the optional index must preserve the drafts.
+            return "";
+        }
+    }
+
+    private static int number(JsonNode value) {
+        return value.isInt() ? value.intValue() : 0;
+    }
+
+    private static Map<String, Integer> positions(List<String> lines) {
+        var result = new HashMap<String, Integer>();
+        for (int i = 0; i < lines.size(); i++) result.merge(lines.get(i), i + 1, (a, b) -> 0);
+        return result;
+    }
+
+    private static int locate(List<String> lines, Map<String, Integer> old, Map<String, Integer> revised, int number) {
+        if (number < 1 || number > lines.size()) return 0;
+        String line = lines.get(number - 1);
+        if (line.isBlank() || old.get(line) != number) return 0;
+        return revised.getOrDefault(line, 0);
+    }
+
+    private static void collectNames(String source, Set<String> names) {
+        var declarations = THEOREM.matcher(source);
+        while (declarations.find()) names.add(declarations.group(1));
+    }
+
+    // The verifier supplies the names and order. The scanner only locates the matching spans
+    // in each original file, preserving CRLF and supplementary characters for read_file.
+    private static int[] offsets(String source, List<String> names) {
+        int[] offsets = new int[names.size() + 1];
+        var declarations = THEOREM.matcher(source);
+        int previous = 0;
+        int position = 0;
+        for (int i = 0; i < names.size(); i++) {
+            if (!declarations.find() || !names.get(i).equals(declarations.group(1))) return null;
+            position += source.codePointCount(previous, declarations.start());
+            offsets[i] = position;
+            previous = declarations.start();
+        }
+        if (declarations.find()) return null;
+        offsets[names.size()] = position + source.codePointCount(previous, source.length());
+        return offsets;
+    }
+}

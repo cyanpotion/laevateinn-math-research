@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.PaperWorkspace;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
 
@@ -21,6 +23,26 @@ final class StudioProofRevision {
 
     private static String file(String folder, String name, String text) {
         return text.isEmpty() ? "" : folder + name + "\n" + text + "\n";
+    }
+
+    static String restore(PaperWorkspace work, ProofScratch.Draft prior, ProofScratch.Draft current,
+                          Notebook book, String id, String revision) throws IOException {
+        String help = restore(work, prior, current);
+        if (prior.claims().isBlank()) return help;
+        int edition = book.store().open(id).versions().size();
+        if (edition < 2 || !revision.equals(Stage.revisionOf(book, id))) return help;
+        var before = book.draft(id, edition - 1);
+        var after = book.draft(id, edition);
+        if (before.isEmpty() || after.isEmpty()) return help;
+        String index = StudioProofRevisionIndex.build(prior, current, before.get().body(), after.get().body());
+        if (index.isEmpty()) return help;
+        work.restoreReferenceIndex(index);
+        String folder = current == null ? "lean/" : "previous/lean/";
+        return help + "先用 research_tools.read_file 读取 previous/locations.tsv，按旧目标定位未核实的上版草稿。"
+                + "仅列两版都能唯一定位且逐字相同的结论行和证据起始行，跳过本版已用的目标名。"
+                + "old 开头的列指上版。清单序号和正文行号从 1 起。可用 research_tools.read_files 按对应的 offset 和 length 一起读取 "
+                + folder + "Challenge.lean 与 " + folder + "Solution.lean，偏移从 0 起，单位为 Unicode 码点。"
+                + "位置以本轮编辑前为准。行文相同不能证明语义或前提未变，仍须逐项对照本版全文，补查索引外的结论。\n";
     }
 
     static String restore(PaperWorkspace work, ProofScratch.Draft prior, ProofScratch.Draft current)

@@ -169,7 +169,8 @@ final class StudioChannel implements ResearchPilot.Channel {
         // A later edition created during this delegation is covered by the revision consent.
         if (shown != null && shown.revision().equals(revision) && !shown.reference().equals(reference))
             throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
-        return reference.isEmpty() ? "" : StudioProofRevision.restore(work, reference.get(), current);
+        return reference.isEmpty() ? "" : StudioProofRevision.restore(work, reference.get(), current,
+                room.notebook, id, revision);
     }
 
     private ProofScratch scratch(String revision) throws IOException {
