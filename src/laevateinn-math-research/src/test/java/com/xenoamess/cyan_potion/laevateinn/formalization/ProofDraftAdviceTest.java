@@ -15,6 +15,7 @@ class ProofDraftAdviceTest {
     private static final String ADD = "(q77 : Nat) : q77 + 0 = q77";
     private static final String INTRO = "(q77 : Nat) : True → True";
     private static final String REJECTED = "第 1 项未通过检查。";
+    private static final String GENERIC = "的策略或行格式不受支持。每行只写一条允许的策略，去掉空行、注释和分支圆点。";
 
     private static ProofDraft assemble(String statement, String proof) throws IOException {
         var row = new ProofDraft.Declaration(TARGET, statement, proof);
@@ -42,7 +43,7 @@ class ProofDraftAdviceTest {
     }
 
     @Test void diagnosesTheFirstFailureWithoutQuotingAnyInput() throws IOException {
-        repair(ADD, "策略或行格式不受支持", "rfl", "cases q77", "Private.command", "· rfl", "", "rfl -- Private");
+        repair(ADD, GENERIC, "rfl", "Private.command", "casesPrivate z88", "constructorPrivate", "inductionPrivate");
         repair(INTRO, "intro 名称无效", "intro h\nexact h", "intro", "intro Private", "intro hhhh", "intro q777");
         repair(INTRO, "intro 名称重复", "intro h\nexact h", "intro q77", "intro z88 z88");
         repair(ADD, "首项引用无效", "exact Nat.add_zero q77", "exact Private.unknown q77", "apply z88", "exact");
@@ -52,6 +53,35 @@ class ProofDraftAdviceTest {
                 "simp [← Nat.add_zero]", "simp [Nat.add_zero,]", "simp[Nat.add_zero]", "simp only");
         repair(ADD, "rw 参数无效", "rw [Nat.add_zero q77]", "rw [Private.secret]", "rw [Nat.add_zero z88]",
                 "rw [Nat.add_zero q77 1 2 3]", "rw [Nat.add_zero (q77)]", "rw [q77 1]", "rw[Nat.add_zero]", "rw");
+    }
+
+    @Test void rejectedWrappersAndLineFormatsHaveFixedAdvice() throws IOException {
+        repair(ADD, "空行", "rfl", "", "    ");
+        repair(ADD, "制表符", "rfl", "\tPrivate", "rfl\tz88");
+        repair(ADD, "注释标记", "rfl", "rfl -- Private", "/- z88 -/");
+        repair(ADD, "证明外层格式", "rfl", "```lean", "~~~", "theorem Private", "lemma Private", "by", "by rfl", ":= by");
+        repair(ADD, "策略连接符", "rfl", "constructor <;> Private", "rfl; z88");
+        repair(ADD, "分支圆点", "rfl", "· rfl", "• Private");
+        repair(ADD, "case 标签", "rfl", "case Private => rfl", "case z88");
+        repair(ADD, "不支持的 cases", "rfl", "cases q77", "cases z88 with");
+        repair(ADD, "constructor 带有多余内容", "rfl", "constructor Private", "constructor 2");
+        String proof = "constructor\ntrivial\ntrivial";
+        assertEquals(proof, assemble(": True ∧ True", proof).declarations().getFirst().proof());
+    }
+
+    @Test void distinguishesMalformedInductionFromNestedInductionAndStrayBranches() throws IOException {
+        String statement = "(w : List Bool) : w = w";
+        String induction = "induction w with\n| nil => rfl\n| cons b t ih => rfl";
+        assertTrue(detail(statement, "induction w", 1).contains("induction 格式无效"));
+        assertTrue(detail(statement, "intro h\ninduction w with", 2).contains("induction 位置无效"));
+        assertTrue(detail(statement, induction + "\ninduction t with", 6).contains("induction 位置无效"));
+        assertTrue(detail(statement, induction + "\n| nil => Private", 6).contains("分支标记"));
+        assertTrue(detail(statement, "constructor\ncons b t ih => Private", 2).contains("| cons b t ih =>"));
+        assertTrue(detail(statement, "constructor\n\t| nil => rfl", 2).contains("制表符"));
+        assertTrue(detail(ADD, "rfl\n| succ k ih => rfl", 2).contains("| succ k ih =>"));
+        assertTrue(assemble(statement, induction).declarations().getFirst().proof().contains("| cons b t ih =>"));
+        var shape = assertThrows(InvalidDeclaration.class, () -> assemble(statement, induction.replace("| nil", "| zero")));
+        assertTrue(shape.getMessage().startsWith(REJECTED + "proof 归纳须指定"));
     }
 
     @Test void reportsExpandedLineAndUsesTheCurrentInductionBranch() {
@@ -68,7 +98,7 @@ class ProofDraftAdviceTest {
         var legacy = "proof 展开后第 1 行的策略或局部名称无效。请核对允许的策略和当前分支可用的名称。";
         var current = detail(ADD, "cases q77", 1);
         assertNotEquals(legacy, current);
-        for (String template : List.of(legacy, current)) {
+        for (String template : List.of(legacy, "proof 展开后第 1 行" + GENERIC, current)) {
             for (int i = 1; i <= 32; i++) {
                 String text = template.replace("第 1 行", "第 " + i + " 行");
                 assertTrue(InvalidDeclaration.knownDetail(text));
@@ -98,6 +128,6 @@ class ProofDraftAdviceTest {
         assertTrue(ProofDraft.instructions().contains(JSON.writeValueAsString(proof)));
         assertEquals(proof, assemble(statement, proof).declarations().getFirst().proof());
         assertTrue(detail(statement, proof.replace("intro hf", "intro ht"), 5).contains("intro 名称重复"));
-        assertTrue(detail(statement, "cases b", 1).contains("策略或行格式不受支持"));
+        assertTrue(detail(statement, "cases b", 1).contains("apply Or.elim (Bool.eq_false_or_eq_true b)"));
     }
 }

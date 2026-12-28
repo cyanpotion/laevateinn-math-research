@@ -44,6 +44,18 @@ public final class ProofDraft {
     private enum TacticIssue {
         LEGACY("的策略或局部名称无效。请核对允许的策略和当前分支可用的名称。"),
         UNSUPPORTED("的策略或行格式不受支持。每行只写一条允许的策略，去掉空行、注释和分支圆点。"),
+        EMPTY("是空行。删除空行，每行写一条策略。"),
+        TAB("含制表符。请改用普通空格，归纳分支的缩进由本机生成。"),
+        COMMENT("含注释标记。请移除注释，只保留证明策略。"),
+        WRAPPER("含证明外层格式。proof 只填策略，去掉代码围栏、声明头和 by。"),
+        COMBINED("含策略连接符。每行只写一条策略，按子目标顺序分别完成。"),
+        BULLET("以分支圆点开头。请去掉圆点，按子目标顺序逐行写策略。"),
+        INDUCTION_HEADER("的 induction 格式无效。首行可写 induction n with 或 induction w with，使用已声明的参数名。"),
+        INDUCTION_POSITION("的 induction 位置无效。归纳只能用一次，须从 proof 第一行开始。"),
+        BRANCH("的分支标记位置或格式无效。归纳须从首行开始，列表用 | nil => 和 | cons b t ih =>，自然数用 | zero => 和 | succ k ih =>。"),
+        CASE("使用了 case 标签。请去掉标签，按子目标顺序写策略。归纳时使用规定的竖线分支。"),
+        CASES("使用了不支持的 cases。对 Bool 参数 b 可用 apply Or.elim (Bool.eq_false_or_eq_true b)，再分支引入不同的新名称。"),
+        CONSTRUCTOR("的 constructor 带有多余内容。请单独写 constructor，再按顺序完成各子目标。"),
         INTRO_NAME("的 intro 名称无效。用单个小写字母或 h 后接一两个小写字母，末尾可加一两位数字。"),
         INTRO_DUPLICATE("的 intro 名称重复。请用新名称，并同步修改本分支的后续引用。"),
         REFERENCE("的 exact 或 apply 首项引用无效。先写当前可用名称、允许的引理或清单前项全名，再写参数。"),
@@ -652,7 +664,32 @@ public final class ProofDraft {
     private static void tactic(String line, Set<String> locals, Predicate<String> earlier, int row, int number)
             throws InvalidDeclaration {
         var issue = tacticIssue(line, locals, earlier);
-        if (issue != null) throw new InvalidDeclaration(row, issue, number);
+        if (issue == null) return;
+        if (issue == TacticIssue.UNSUPPORTED) issue = unsupported(line, number);
+        throw new InvalidDeclaration(row, issue, number);
+    }
+
+    // Refine rejected lines only. The prompt receives a fixed reason and the expanded line number.
+    private static TacticIssue unsupported(String line, int number) {
+        if (line.isBlank()) return TacticIssue.EMPTY;
+        if (line.indexOf('\t') >= 0) return TacticIssue.TAB;
+        if (line.startsWith("```") || line.startsWith("~~~") || line.equals(":= by") || line.startsWith(":= by ")) {
+            return TacticIssue.WRAPPER;
+        }
+        if (line.startsWith("·") || line.startsWith("•")) return TacticIssue.BULLET;
+        if (line.startsWith("|")) return TacticIssue.BRANCH;
+        if (line.contains("--") || line.contains("/-") || line.contains("-/")) return TacticIssue.COMMENT;
+        if (line.contains(";")) return TacticIssue.COMBINED;
+        int space = line.indexOf(' ');
+        return switch (space < 0 ? line : line.substring(0, space)) {
+            case "by", "theorem", "lemma" -> TacticIssue.WRAPPER;
+            case "induction" -> number == 1 ? TacticIssue.INDUCTION_HEADER : TacticIssue.INDUCTION_POSITION;
+            case "nil", "cons", "zero", "succ" -> line.contains("=>") ? TacticIssue.BRANCH : TacticIssue.UNSUPPORTED;
+            case "case" -> TacticIssue.CASE;
+            case "cases" -> TacticIssue.CASES;
+            case "constructor" -> TacticIssue.CONSTRUCTOR;
+            default -> TacticIssue.UNSUPPORTED;
+        };
     }
 
     // Validate once. Intro extends the local context for the following lines.
