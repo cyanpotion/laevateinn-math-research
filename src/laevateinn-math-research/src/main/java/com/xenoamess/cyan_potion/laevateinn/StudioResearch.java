@@ -121,8 +121,10 @@ final class StudioResearch {
                 : s.handoff.needsUsageCheck(s) ? StudioHandoff.CHECK_USAGE
                 : reconcile ? "先确认其他窗口和后台都已停止处理本篇，再点「核对请求」。\n无法判断是否受理时，请保持未知。原编号仍保留，不会重发。"
                 : guidance(s.run, saved && !latest, editable);
-        c.lines(hint, 83, editable ? 512 : 462, 743, 18, 2,
-                c.find("manual_review") == null ? MUTED : GOLD);
+        var hintColor = c.find("manual_review") == null ? MUTED : GOLD;
+        if (editable && s.run.status() == ResearchRun.Status.LIMIT) {
+            c.lines(hint, 83, 504, 743, 15, 3, hintColor);
+        } else c.lines(hint, 83, editable ? 512 : 462, 743, 18, 2, hintColor);
 
         section(c, "期刊投稿", 574);
         if (saved) {
@@ -139,15 +141,15 @@ final class StudioResearch {
     }
 
     static String attempts(ResearchRun run) {
-        return "第" + run.group() + "组　已计 " + run.used() + "/" + run.limit() + " 次";
+        return "第" + run.group() + "组　已计 " + run.used() + "/" + run.groupLimit() + " 轮";
     }
 
     // The journal may contain unpublished text. Display only local counts and step numbers.
     static String notice(ResearchRun run) {
         if (run.status() == ResearchRun.Status.SHELVED) return "";
         var parts = new java.util.StringJoiner("   ·   ");
-        if (run.pending() != null) parts.add("第 " + run.pending().number() + " 次已预留，未计次");
-        if (heldReply(run)) parts.add("本轮已计次，提案未采纳");
+        if (run.pending() != null) parts.add("第 " + run.pending().number() + " 轮已预留，未计入");
+        if (heldReply(run)) parts.add("本轮已计入，提案未采纳");
         if (!run.gaps().isEmpty()) parts.add("本步待核 " + run.gaps().size() + " 项");
         String skipped = skippedSteps(run);
         if (!skipped.isEmpty()) parts.add("跳过第 " + skipped + " 步，仍未核验");
@@ -175,8 +177,14 @@ final class StudioResearch {
     }
 
     static String limitMessage(ResearchRun run) {
-        return "本组次数已用完。点「处理研究」选择" + StudioReview.limitOptions(run) + "。"
+        return "本组轮次已用完。点「处理研究」选择" + StudioReview.limitOptions(run) + "。"
+                + extensionHint(run)
                 + (run.skipBlock().isEmpty() ? "" : "\n" + run.skipBlock());
+    }
+
+    static String extensionHint(ResearchRun run) {
+        if (run.step() == 0 || run.status() != ResearchRun.Status.LIMIT) return "";
+        return "\n首行填「选择=续组 3」只给下一组 3 轮，「选择=续组」沿用开题的 " + run.limit() + " 轮。";
     }
 
     static String guidance(ResearchRun run, boolean historical, boolean editable) {
@@ -192,10 +200,9 @@ final class StudioResearch {
         if (historical) return "历史稿只供查阅，进展显示本篇的当前状态。\n回到研究桌切换到最新版，才能处理当前任务。";
         if (!editable) return "只有进行中的研究笔记可以调整目标。";
         return switch (run.status()) {
-            case LIMIT -> limitMessage(run) + (run.skipBlock().isEmpty()
-                    ? "\n续组可再请求 " + run.limit() + " 次。跳过的环节仍记为未核验。" : "");
+            case LIMIT -> limitMessage(run) + (run.skipBlock().isEmpty() ? "\n跳过的环节仍记为未核验。" : "");
             case BLOCKED -> "请在「研究历程」核对阻碍，再点「处理研究」确认已解除或停下。"
-                    + (run.used() == run.limit() ? "\n本组已达上限。解除后仍需决定" + StudioReview.limitOptions(run) + "。" : "");
+                    + (run.used() == run.groupLimit() ? "\n本组已达上限。解除后仍需决定" + StudioReview.limitOptions(run) + "。" : "");
             case COLLISION -> "点「处理研究」选择 A 另找衍生问题并重新查重，或 C 结束本篇。\n两种选择都保留原稿和记录。";
             case PENDING, UNKNOWN -> "本次请求已预留。暂停只阻止后续派发，原请求的结果仍需核对。";
             case PAUSED, STOPPED -> switch (run.phase()) {
@@ -216,9 +223,12 @@ final class StudioResearch {
 
     private static String readyHint(ResearchRun run) {
         if (!run.history().isEmpty()) {
-            var last = run.history().getLast().action();
-            if (last == ResearchRun.Action.DERIVE) return "已选 A。请先另存衍生问题，再从第 1 步重新查重。";
-            if (last == ResearchRun.Action.EXTEND) return "已续组，未发送请求。请按「研究历程」中的待核项继续本步。";
+            var last = run.history().getLast();
+            if (last.action() == ResearchRun.Action.DERIVE) return "已选 A。请先另存衍生问题，再从第 1 步重新查重。";
+            if (last.action() == ResearchRun.Action.EXTEND) {
+                return "第 " + last.step() + " 步已续组 " + run.groupLimit(last.step(), last.group() + 1) + " 轮，未发送请求。"
+                        + (run.step() == last.step() ? "请按「研究历程」中的待核项继续本步。" : "请先在第 4 步补验新版。");
+            }
         }
         return switch (run.step()) {
             case 4 -> run.skipBlock() + "\nPalomar 官方核验未执行。";

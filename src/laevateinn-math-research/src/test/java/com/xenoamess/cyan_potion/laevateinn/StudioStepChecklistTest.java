@@ -108,6 +108,24 @@ class StudioStepChecklistTest {
         assertFalse(quoted.contains("新版待补验"));
     }
 
+    @Test void aRevisionAtTheCustomReviewLimitKeepsTheProofAndReviewGroupsSeparate() {
+        var missing = StepReport.unverified(PRIVATE, PRIVATE);
+        var proof = settle(ResearchRun.start(PRIVATE, 4, 1), missing).extend(3);
+        var review = settle(proof, complete(4, "proof"));
+        assertTrue(StudioStepChecklist.report(review).contains("审计与修稿  ·  当前步骤，等待派发  ·  第1组　已计 0/1 轮"));
+        var second = settle(review, missing).extend(2);
+        var capped = revise(settle(second, missing), true);
+        var waiting = StudioStepChecklist.report(capped);
+        assertTrue(waiting.contains("本机形式化  ·  新版待补验"));
+        assertTrue(waiting.contains("审计与修稿  ·  已达本组上限，待人工决定  ·  第2组　已计 2/2 轮"));
+        var recheck = capped.extend(4);
+        assertTrue(StudioResearch.guidance(recheck, false, true).contains("第 5 步已续组 4 轮"));
+        assertTrue(StudioStepChecklist.report(recheck).contains("本机形式化  ·  当前步骤，待补核  ·  第2组　已计 1/3 轮"));
+        var resumed = settle(recheck, complete(4, "again", PRIVATE + "-new"));
+        assertTrue(StudioStepChecklist.report(resumed).contains("审计与修稿  ·  当前步骤，等待派发  ·  第3组　已计 0/4 轮"));
+        assertTrue(StudioTimeline.report(resumed).contains("第 4 步  2 组 第 2 / 3 轮  ·  预留请求"));
+    }
+
     @Test void deferredShelfNeverCertifiesOldReferencesEvenAfterAnExplicitLessonSkip() {
         var ready = settle(ResearchRun.start(PRIVATE, 6, 1), complete(6, "audit"));
         var held = settle(ready, complete(7, "lesson")).deferForAudit();

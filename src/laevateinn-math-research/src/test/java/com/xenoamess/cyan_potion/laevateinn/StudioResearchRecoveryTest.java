@@ -29,7 +29,7 @@ class StudioResearchRecoveryTest {
         var sent = ResearchRun.start(PRIVATE, 1).dispatch("v", PRIVATE);
         for (var run : List.of(sent, sent.stop(), sent.pause().resume())) {
             var timeline = StudioTimeline.report(reopen(run));
-            assertTrue(timeline.contains("另预留 1 次") && timeline.contains("已用 0 / 10 次"));
+            assertTrue(timeline.contains("另预留 1 轮") && timeline.contains("已用 0 / 10 轮"));
             assertTrue(timeline.contains("研究记录 → 核对请求") && timeline.contains("不自动重发"));
             assertFalse(timeline.contains("正在等待回执") || timeline.contains(PRIVATE));
         }
@@ -48,7 +48,7 @@ class StudioResearchRecoveryTest {
             var resumed = paused.resume();
             for (var run : List.of(paused, resumed, paused.stop())) {
                 var timeline = StudioTimeline.report(run);
-                assertTrue(timeline.contains("已发且确认受理 1 次  ·  有结果 1 次"));
+                assertTrue(timeline.contains("已发且确认受理 1 轮  ·  有结果 1 轮"));
                 assertTrue(StudioResearch.notice(run).contains("未采纳"));
                 assertFalse(timeline.contains(PRIVATE) || timeline.contains("另预留"));
                 assertTrue(timeline.contains("未采纳"));

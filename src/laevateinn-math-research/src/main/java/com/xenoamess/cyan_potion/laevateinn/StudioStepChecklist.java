@@ -43,7 +43,7 @@ final class StudioStepChecklist {
             // Only the most recent local edit can identify which step is waiting for a new proof.
             if (revisedAt == 0 && ResearchRun.requiresRevisionProof(event)
                     && (run.step() == 4 || run.phase() == ResearchRun.Status.LIMIT && step == run.step()
-                    && event.group() == run.group() && event.attempt().number() == run.limit())) {
+                    && event.group() == run.group() && event.attempt().number() == run.groupLimit())) {
                 revisedAt = step;
             }
             if (event.action() != ResearchRun.Action.PASS) continue;
@@ -64,6 +64,7 @@ final class StudioStepChecklist {
                 out.append("原验收记录已保留，引用待重核");
             } else if (step == run.step()) {
                 out.append(current(run, passed[step], lastDecision[step]));
+                out.append("  ·  ").append(StudioResearch.attempts(run));
                 // Collision gaps can be a private supporting quote. Ordinary work is suspended or finished.
                 if (run.phase() == ResearchRun.Status.COLLISION || run.phase() == ResearchRun.Status.FAILED) continue;
                 if (step == 4 && revisedAt != 0) out.append("  ·  第 ").append(revisedAt).append(" 步修稿后补验新版");

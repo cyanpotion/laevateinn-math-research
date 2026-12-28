@@ -135,7 +135,7 @@ final class StudioResources {
     }
 
     static String limits(StudioSchedule schedule) {
-        return "并行上限 " + schedule.parallel() + " 篇    ·    新论文每步每组最多 " + schedule.attempts() + " 轮";
+        return "并行上限 " + schedule.parallel() + " 篇    ·    新论文每步每组默认 " + schedule.attempts() + " 轮";
     }
 
     static void paint(StudioCanvas c, ResearchSession s) {
@@ -191,7 +191,7 @@ final class StudioResources {
         }
         c.button("research_record", "研究记录", 682, 560, 147, 43, false, false);
         row(c, 630, "当前阶段", "第 " + s.run.step() + " 步    ·    " + status(s.run));
-        row(c, 662, "主请求", attempts(s.run));
+        row(c, 662, "研究轮次", attempts(s.run));
         if (s.run.pending() != null) row(c, 694, "预留名额", reservation(s.run));
     }
 
@@ -206,15 +206,15 @@ final class StudioResources {
     }
 
     static String attempts(ResearchRun run) {
-        return "第 " + run.group() + " 组    ·    已计 " + run.used() + " / " + run.limit()
-                + " 次    ·    累计 " + run.total() + " 次";
+        return "第 " + run.group() + " 组    ·    已计 " + run.used() + " / " + run.groupLimit()
+                + " 轮    ·    累计 " + run.total() + " 轮";
     }
 
     static String reservation(ResearchRun run) {
         // Pausing dispatch does not settle a request that was already sent.
         if (run.pending() == null) return "";
         String action = run.phase() == ResearchRun.Status.UNKNOWN ? "受理情况待核对，请勿重复发送" : "等待回复";
-        return "本组第 " + run.pending().number() + " 次尚未计入    ·    " + action;
+        return "本组第 " + run.pending().number() + " 轮尚未计入    ·    " + action;
     }
 
     static String status(ResearchRun run) {

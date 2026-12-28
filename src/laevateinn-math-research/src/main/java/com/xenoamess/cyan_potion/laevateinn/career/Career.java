@@ -261,22 +261,22 @@ public final class Career {
     static boolean finished(ResearchRun run) {
         if (run.status() != ResearchRun.Status.SHELVED || run.step() != 7 || run.history().isEmpty()) return false;
         var last = run.history().getLast();
-        if (last.step() != 7) return false;
+        if (last.step() != 7 || last.group() != run.group()) return false;
         if (last.action() == Action.SKIP) {
-            if (run.used() != run.limit() || last.group() != run.group()) return false;
+            if (run.used() != run.groupLimit()) return false;
             // A saved counter alone is insufficient. The last slot in this grant must have settled.
             for (var event : run.history().reversed()) {
                 if (event.step() != 7 || event.group() != run.group()) return false;
                 if (event.report() == null && event.action() != Action.INTERRUPT) continue;
                 var attempt = event.attempt();
                 return attempt != null && attempt.step() == 7 && attempt.group() == run.group()
-                        && attempt.number() == run.limit();
+                        && attempt.number() == run.used();
             }
             return false;
         }
         // A late pass may have waited for the player's explicit resume before shelving.
         for (var event : run.history().reversed()) {
-            if (event.step() != 7) return false;
+            if (event.step() != 7 || event.group() != run.group()) return false;
             if (event.action() == Action.RESUME || event.action() == Action.STOP || event.action() == Action.PAUSE) {
                 continue;
             }

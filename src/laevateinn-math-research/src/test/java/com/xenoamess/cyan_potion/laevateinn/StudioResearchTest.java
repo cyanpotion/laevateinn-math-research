@@ -214,13 +214,43 @@ final class StudioResearchTest {
         assertTrue(StudioResearch.guidance(pending, false, true).contains("预留"));
         var limit = pending.finish(pending.pending().id(), StepReport.unverified("revision", "未核对"));
         assertTrue(StudioResearch.guidance(limit, false, true).contains("续组、停下或跳过"));
-        assertTrue(StudioResearch.guidance(limit, false, true).contains("再请求 1 次"));
+        assertTrue(StudioResearch.guidance(limit, false, true).contains("「选择=续组」沿用开题的 1 轮"));
         assertTrue(StudioResearch.guidance(limit.pause(), false, true).contains("恢复研究后"));
         String historical = StudioResearch.guidance(limit, true, false);
         assertTrue(historical.contains("最新版"));
         assertFalse(historical.contains("处理研究"));
         assertTrue(StudioResearch.guidance(limit.skip(), false, false).contains("第 7 步仍未核验"));
-        assertEquals("第2组　已计 0/1 次", StudioResearch.attempts(limit.extend()));
+        assertEquals("第2组　已计 0/1 轮", StudioResearch.attempts(limit.extend()));
+    }
+
+    @Test void aCustomGrantIsOfferedOnlyAtAPaperLimitAndTheNextPlainGrantUsesTheOpeningDefault() {
+        var pending = ResearchRun.start("p", 4, 1).dispatch("v1", "rules");
+        var limit = pending.finish(pending.pending().id(), StepReport.unverified("v1", "未核验"));
+        String hint = StudioResearch.guidance(limit, false, true);
+        assertTrue(hint.contains("首行填「选择=续组 3」只给下一组 3 轮"));
+        assertTrue(hint.contains("全文结论"));
+        var ready = StudioReview.apply(limit, StudioReview.template(limit).replaceFirst("选择=", "选择=续组 3"));
+        assertEquals("第2组　已计 0/3 轮", StudioResearch.attempts(ready));
+        assertTrue(StudioResearch.guidance(ready, false, true).contains("第 4 步已续组 3 轮"));
+
+        var batch = ResearchRun.start("p", 0, 1).dispatch("v1", "rules");
+        var batchLimit = batch.finish(batch.pending().id(), StepReport.unverified("v1", "未核验"));
+        for (var run : List.of(batchLimit, limit.pause(), pending, ready)) {
+            assertFalse(StudioResearch.guidance(run, false, true).contains("选择=续组 3"));
+            assertFalse(StudioTimeline.report(run).contains("选择=续组 3"));
+        }
+        var group = ready;
+        for (int used = 1; used <= 3; used++) {
+            var sent = group.dispatch("v1", "rules");
+            var blocked = sent.interrupted(sent.pending().id(), "断线");
+            assertEquals(used == 3, StudioResearch.guidance(blocked, false, true).contains("已达上限"));
+            assertEquals(used == 3, StudioTimeline.report(blocked).contains("解除后还须决定"));
+            group = blocked.recover();
+        }
+        assertEquals("第2组　已计 3/3 轮", StudioResearch.attempts(group));
+        assertTrue(StudioResearch.guidance(group, false, true).contains("沿用开题的 1 轮"));
+        var next = StudioReview.apply(group, StudioReview.template(group).replaceFirst("选择=", "选择=续组"));
+        assertEquals("第3组　已计 0/1 轮", StudioResearch.attempts(next));
     }
 
     @Test void historicalRecordsKeepFinalDecisionsAndNeverSuggestResumingAClosedPaper() {
@@ -267,7 +297,7 @@ final class StudioResearchTest {
             assertEquals("RESEARCH", s.state().path("screen").textValue());
             assertEquals(unknown.pause(), notebook.run(id).orElseThrow());
             assertTrue(StudioResearch.guidance(s.run, false, true).contains("不会重发"));
-            assertTrue(StudioResearch.notice(s.run).contains("第 1 次已预留"));
+            assertTrue(StudioResearch.notice(s.run).contains("第 1 轮已预留"));
         }
         try (var s = new ResearchSession(home, profile, false)) {
             for (var action : List.of("library", "book_0", "research_record", "resume")) {
@@ -391,7 +421,7 @@ final class StudioResearchTest {
             s.run = new ResearchRun("p", Integer.MAX_VALUE, 4, Integer.MAX_VALUE, Integer.MAX_VALUE,
                     ResearchRun.Status.LIMIT, ResearchRun.Hold.NONE, null, List.of(), List.of());
             assertTrue(paint(canvas, s).contains("manual_review"));
-            assertEquals("第2147483647组　已计 2147483647/2147483647 次", StudioResearch.attempts(s.run));
+            assertEquals("第2147483647组　已计 2147483647/2147483647 轮", StudioResearch.attempts(s.run));
             for (int y = 100; y <= 720; y++) {
                 for (int x = 856; x < canvas.frame.getWidth(); x++) {
                     if (canvas.frame.getRGB(x, y) != 0) fail("研究记录越界 " + x + ", " + y);

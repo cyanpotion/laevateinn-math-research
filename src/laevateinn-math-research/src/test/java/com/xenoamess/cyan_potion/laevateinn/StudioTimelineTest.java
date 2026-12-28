@@ -104,7 +104,7 @@ class StudioTimelineTest {
         assertTrue(StudioTimeline.report(null).contains("无法判断进度"));
         String text = StudioTimeline.report(ResearchRun.start(PRIVATE, 4));
         assertTrue(text.contains("第 4 步  本机形式化"));
-        assertTrue(text.contains("已用 0 / 10 次"));
+        assertTrue(text.contains("已用 0 / 10 轮"));
         assertTrue(text.contains("暂无研究事件"));
         assertFalse(text.contains("通过"));
         assertFalse(text.contains(PRIVATE));
@@ -117,13 +117,13 @@ class StudioTimelineTest {
         String waiting = StudioTimeline.report(unknown);
         assertTrue(waiting.contains("已暂停"));
         assertTrue(waiting.contains("尚未确认请求是否受理"));
-        assertTrue(waiting.contains("已用 0 / 3 次  ·  另预留 1 次"));
+        assertTrue(waiting.contains("已用 0 / 3 轮  ·  另预留 1 轮"));
         assertFalse(waiting.contains(PRIVATE));
         var retry = unknown.reject(queued.pending().id(), PRIVATE).recover().resume().dispatch(PRIVATE, PRIVATE);
         String text = StudioTimeline.report(retry.interrupted(retry.pending().id(), PRIVATE));
-        assertTrue(text.contains("累计派发记录 2 条  ·  已发且确认受理 1 次  ·  有结果 0 次"));
+        assertTrue(text.contains("累计派发记录 2 条  ·  已发且确认受理 1 轮  ·  有结果 0 轮"));
         assertTrue(text.contains("未受理 1 次"));
-        assertTrue(text.contains("受理后中断 1 次"));
+        assertTrue(text.contains("受理后中断 1 轮"));
         assertTrue(text.indexOf("受理后中断，未取得结果") < text.indexOf("未受理，已释放预留"));
         assertFalse(text.contains(PRIVATE));
     }
@@ -135,7 +135,7 @@ class StudioTimelineTest {
                 List.of("缺少核验 · " + PRIVATE), List.of());
         var capped = queued.finish(queued.pending().id(), report);
         String text = StudioTimeline.report(capped);
-        assertTrue(text.contains("有结果 1 次"));
+        assertTrue(text.contains("有结果 1 轮"));
         assertTrue(text.contains("本组已达上限"));
         assertTrue(text.contains("全篇参考文献及引用") && text.contains("续组、暂停或停下"));
         assertFalse(text.contains("或跳过本步"));
@@ -148,7 +148,7 @@ class StudioTimelineTest {
         assertTrue(skipped.contains("人工跳过第 6 步，仍未核实"));
         assertTrue(skipped.contains("第 7 步"));
         assertFalse(skipped.contains("验收通过"));
-        assertTrue(StudioTimeline.report(capped.extend()).contains("第 2 组  ·  已用 0 / 1 次"));
+        assertTrue(StudioTimeline.report(capped.extend()).contains("第 2 组  ·  已用 0 / 1 轮"));
     }
 
     @Test
@@ -207,7 +207,7 @@ class StudioTimelineTest {
         String waiting = StudioTimeline.report(next);
         assertTrue(waiting.contains("受理后中断，未取得结果 · 连接中断"));
         assertFalse(waiting.contains("记录未说明断开的具体原因"));
-        assertTrue(waiting.contains("另预留 1 次") && waiting.contains("不能凭编号续接回复"));
+        assertTrue(waiting.contains("另预留 1 轮") && waiting.contains("不能凭编号续接回复"));
         assertEquals(1, next.total());
     }
 
@@ -244,7 +244,7 @@ class StudioTimelineTest {
         var retry = pending.reject(pending.pending().id(), PRIVATE).recover().pause().resume().dispatch(PRIVATE, PRIVATE);
         String resent = StudioTimeline.report(retry);
         assertTrue(resent.contains("解除阻碍后重新派发"));
-        assertTrue(resent.contains("已用 0 / 1 次  ·  另预留 1 次"));
+        assertTrue(resent.contains("已用 0 / 1 轮  ·  另预留 1 轮"));
         assertFalse(resent.contains(PRIVATE));
 
         var limit = retry.interrupted(retry.pending().id(), PRIVATE).recover().stop();
@@ -252,7 +252,7 @@ class StudioTimelineTest {
         String extended = StudioTimeline.report(limit.resume().extend().dispatch(PRIVATE, PRIVATE));
         assertTrue(extended.contains("本组已达上限，人工同意续至第 2 组"));
         assertTrue(extended.contains("新一组首次派发"));
-        assertTrue(extended.contains("累计派发记录 3 条  ·  已发且确认受理 1 次"));
+        assertTrue(extended.contains("累计派发记录 3 条  ·  已发且确认受理 1 轮"));
         assertFalse(extended.contains(PRIVATE));
     }
 
@@ -268,6 +268,38 @@ class StudioTimelineTest {
         var report = complete ? new StepReport(revision, done, StepReport.Meaning.COMPLETE,
                 done, List.of(), receipts) : StepReport.unverified(revision, PRIVATE);
         return sent.finish(sent.pending().id(), report);
+    }
+
+    @Test
+    void eventLimitsFollowTheirStepAndNeverUseTheGroupOfADerivedTarget() {
+        var first = finish(ResearchRun.start(PRIVATE, 1, 1), "v1", false).extend(3);
+        var pending = first.dispatch("v1", PRIVATE);
+        var collision = new StepReport("v1", PRIVATE, StepReport.Meaning.COLLISION, PRIVATE, List.of(),
+                List.of(new StepReport.Receipt(StepReport.Check.OVERLAP, "v1", PRIVATE, PRIVATE)));
+        var original = pending.finish(pending.pending().id(), collision);
+        assertTrue(StudioTimeline.report(original).contains("第 1 步  2 组 第 1 / 3 轮  ·  撞题"));
+        var derived = original.derive().dispatch("v2", PRIVATE);
+        var retry = derived.interrupted(derived.pending().id(), PRIVATE).recover().extend(2);
+        String text = StudioTimeline.report(retry.dispatch("v2", PRIVATE));
+        assertTrue(text.contains("第 2 组  ·  已用 0 / 2 轮  ·  另预留 1 轮"));
+        assertTrue(text.contains("第 1 步  2 组 第 1 / 2 轮  ·  新一组首次派发"));
+        assertTrue(text.contains("人工同意续至第 2 组，上限 3 轮"));
+        assertTrue(text.contains("人工同意续至第 2 组，上限 2 轮"));
+        assertTrue(text.contains("第 1 步  2 组 第 1 轮  ·  撞题"));
+        assertFalse(text.contains(PRIVATE));
+    }
+
+    @Test
+    void aSecondAuditRestartsTheLessonGroupsWithoutReinterpretingTheOldGrant() {
+        var lessons = finish(ResearchRun.start(PRIVATE, 6, 1), "v1", true);
+        var old = finish(finish(lessons, "v1", false).extend(3), "v1", false);
+        var audited = finish(old.reaudit(), "v1", true);
+        String text = StudioTimeline.report(finish(audited, "v1", false).extend(2).dispatch("v1", PRIVATE));
+        assertTrue(text.contains("第 6 步  2 组 第 1 / 1 轮  ·  本步验收通过"));
+        assertTrue(text.contains("第 7 步  2 组 第 1 / 2 轮  ·  新一组首次派发"));
+        assertTrue(text.contains("第 7 步  2 组 第 1 轮  ·  回复没有明确结论"));
+        assertTrue(text.contains("人工同意续至第 2 组，上限 3 轮"));
+        assertFalse(text.contains(PRIVATE));
     }
 
     @Test
@@ -329,7 +361,7 @@ class StudioTimelineTest {
         assertTrue(text.contains("第 4 步  本机形式化  ·  中断 1 次、需重试 1 次"));
         assertTrue(text.contains("第 5 步  审计与修稿  ·  需重试 2 次"));
         assertTrue(text.contains("人工跳过第 5 步"));
-        assertTrue(text.contains("第 8 组  ·  已用 0 / 2 次"));
+        assertTrue(text.contains("第 8 组  ·  已用 0 / 2 轮"));
         assertFalse(text.contains(PRIVATE));
         assertFalse(text.contains("frozen"));
 

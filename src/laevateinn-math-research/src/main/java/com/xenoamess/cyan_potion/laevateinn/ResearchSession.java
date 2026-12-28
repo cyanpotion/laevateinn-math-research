@@ -2466,7 +2466,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         return """
                 %s
-                仅委托本篇，从第 %d 步自动研究到上架。目标 %d%%。当前每步每组最多 %d 轮。
+                仅委托本篇，从第 %d 步自动研究到上架。目标 %d%%。第 %d 组最多 %d 轮，已用 %d 轮。新组默认 %d 轮。
                 执行方式　%s
                 %s
                 %s
@@ -2484,7 +2484,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 %s
                 %s
 
-                %s""".formatted(StudioResearch.PRINCIPLE, expected.step(), goal, expected.limit(), channel.description(),
+                %s""".formatted(StudioResearch.PRINCIPLE, expected.step(), goal, expected.group(), expected.groupLimit(),
+                        expected.used(), expected.limit(), channel.description(),
                         usage.roomLine(), usage.paperLine(), StudioResearch.SOURCE_CONSENT, continuation, paper.title(), question, String.join("\n", notes), manuscript);
     }
 

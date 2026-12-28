@@ -194,8 +194,8 @@ public final class ResearchInstructions {
         }
         String progress = "每轮须按实际证据说明采用的条款、修改、版本、产物位置、未决编号及恢复条件。由调度器核验并决定下一轮。\n"
                 + "第 %d 步，第 %d 组，本组第 %d/%d 次发送，计入本次后剩余 %d 次。\n"
-                .formatted(run.step(), run.group(), run.used() + 1, run.limit(), run.limit() - run.used() - 1);
-        if (run.used() + 1 == run.limit()) {
+                .formatted(run.step(), run.group(), run.used() + 1, run.groupLimit(), run.groupLimit() - run.used() - 1);
+        if (run.used() + 1 == run.groupLimit()) {
             progress += "先交回本次实际结果。仍未通过则等待玩家决定，不自行开启下一组。\n";
         }
         progress += "若确认前作已覆盖当前核心问题，立即暂停本篇，保存原文位置、条件、结论和疑点，等待玩家选择 A 或 C。\n";

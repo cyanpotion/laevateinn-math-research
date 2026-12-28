@@ -82,6 +82,63 @@ class ResearchRunTest {
     }
 
     @Test
+    void proofAndRevisionKeepSeparateRenewalsAcrossReloads() throws Exception {
+        var limit = send(ResearchRun.start("paper", 4, 1), UNVERIFIED);
+        assertFalse(new ObjectMapper().writeValueAsString(limit).contains("nextLimit"));
+        var proof = reload(limit.extend(3));
+        assertEquals(1, proof.limit());
+        assertEquals(3, proof.groupLimit());
+        assertEquals(limit.total(), proof.total());
+        assertEquals(limit.gaps(), proof.gaps());
+        var review = reload(prove(send(proof, UNVERIFIED), "v1"));
+        assertEquals(5, review.step());
+        assertEquals(1, review.groupLimit());
+        var last = revise(review, "v1", "v2");
+        assertEquals(Status.LIMIT, last.status());
+        var check = reload(last.extend(4));
+        assertEquals(4, check.step());
+        assertEquals(2, check.used());
+        assertEquals(3, check.groupLimit());
+        var back = reload(prove(check, "v2"));
+        assertEquals(5, back.step());
+        assertEquals(0, back.used());
+        assertEquals(4, back.groupLimit());
+        var exhausted = reload(revise(back, "v2", "v3"));
+        assertEquals(4, exhausted.step());
+        assertEquals(3, exhausted.used());
+        assertEquals(Status.LIMIT, exhausted.status());
+        var returned = reload(prove(exhausted.extend(2), "v3"));
+        assertEquals(5, returned.step());
+        assertEquals(1, returned.used());
+        assertEquals(4, returned.groupLimit());
+    }
+
+    @Test
+    void renewalExpiresAfterOneGroupAndRequiresAnExhaustedPaperStep() throws Exception {
+        var ready = ResearchRun.start("paper", 6, 2);
+        assertThrows(IllegalStateException.class, () -> ready.extend(1));
+        var capped = send(send(ready, UNVERIFIED), UNVERIFIED);
+        assertThrows(IllegalArgumentException.class, () -> capped.extend(0));
+        assertThrows(IllegalArgumentException.class, () -> capped.extend(1000));
+        assertThrows(IllegalStateException.class, () -> capped.pause().extend(1));
+        var draw = send(ResearchRun.start("draw", 0, 1), UNVERIFIED);
+        assertThrows(IllegalArgumentException.class, () -> draw.extend(1));
+        var pending = reload(capped.extend(1).dispatch("v1", "rules"));
+        var blocked = reload(pending.interrupted(pending.pending().id(), "中断"));
+        assertEquals(Status.BLOCKED, blocked.status());
+        assertEquals(1, blocked.groupLimit());
+        var recovered = reload(blocked.recover());
+        assertEquals(Status.LIMIT, recovered.status());
+        assertEquals(1, recovered.used());
+        var ordinary = reload(recovered.extend());
+        assertEquals(3, ordinary.group());
+        assertEquals(2, ordinary.groupLimit());
+        assertEquals(1, ordinary.groupLimit(6, 2));
+        assertEquals(0, ordinary.used());
+        assertEquals(999, capped.extend(999).groupLimit());
+    }
+
+    @Test
     void aRevisedManuscriptReturnsToTheEditingStepWithItsSpentRoundsAfterReload() throws Exception {
         for (int step : List.of(5, 6)) {
             var ready = send(after(step, 10).extend(), UNVERIFIED);

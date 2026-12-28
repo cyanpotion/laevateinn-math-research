@@ -99,6 +99,27 @@ final class StudioDeskTest {
         return canvas.frame.getRGB(x, y, width, height, null, 0, width);
     }
 
+    @Test void deskCounterChangesWhenOnlyTheGrantedRoundsDiffer() throws IOException {
+        var canvas = new StudioCanvas();
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.screen = ResearchSession.Screen.DESK;
+            s.kind = Notebook.Kind.NOTES;
+            s.edition = 1;
+            s.paper = new Paper("p", "Paths", home, List.of(new Version(1, home.resolve("v1"), Optional.empty())));
+            var sent = ResearchRun.start("p", 4, 1).dispatch("v1", "rules");
+            var limit = sent.finish(sent.pending().id(), StepReport.unverified("v1", "未核验"));
+            s.run = limit.extend();
+            canvas.paint(s);
+            var counter = pixels(canvas, 764, 516, 594, 30);
+            s.run = limit.extend(3);
+            canvas.paint(s);
+            assertFalse(java.util.Arrays.equals(counter, pixels(canvas, 764, 516, 594, 30)));
+            s.run = limit.extend(1);
+            canvas.paint(s);
+            assertArrayEquals(counter, pixels(canvas, 764, 516, 594, 30));
+        }
+    }
+
     @Test void deskOpensRulesAndBlockerHistoryWithoutDispatchOrRemoteDecision() throws Exception {
         var profile = home.resolve("profile");
         var notebook = new Notebook(home, profile);

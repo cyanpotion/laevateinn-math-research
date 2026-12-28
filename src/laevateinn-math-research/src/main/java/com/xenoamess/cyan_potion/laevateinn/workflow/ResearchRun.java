@@ -85,7 +85,13 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Original step and group, plus the applicable request, instruction, response and gaps. */
     public record Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
                         StepReport report, List<String> gaps,
-                        @JsonInclude(JsonInclude.Include.NON_NULL) InstructionReceipt instructionReceipt) {
+                        @JsonInclude(JsonInclude.Include.NON_NULL) InstructionReceipt instructionReceipt,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) Integer nextLimit) {
+        public Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
+                     StepReport report, List<String> gaps, InstructionReceipt instructionReceipt) {
+            this(action, step, group, attempt, instruction, report, gaps, instructionReceipt, null);
+        }
+
         public Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
                      StepReport report, List<String> gaps) {
             this(action, step, group, attempt, instruction, report, gaps, null);
@@ -93,6 +99,11 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
 
         public Event {
             Objects.requireNonNull(action);
+            if (nextLimit != null && (action != Action.EXTEND || step < 1 || step > 7 || group < 1
+                    || attempt != null || report != null || instruction != null || instructionReceipt != null
+                    || nextLimit < 1 || nextLimit > 999)) {
+                throw new IllegalArgumentException("只有论文续组可指定 1 至 999 轮");
+            }
             gaps = List.copyOf(gaps);
         }
     }
@@ -114,15 +125,37 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         Objects.requireNonNull(hold);
         gaps = List.copyOf(gaps);
         history = List.copyOf(history);
-        if (id.isBlank() || limit < 1 || step < 0 || step > 7 || group < 1 || used < 0 || used > limit
+        int rounds = groupLimit(history, limit, step, group);
+        if (id.isBlank() || limit < 1 || step < 0 || step > 7 || group < 1 || used < 0 || used > rounds
                 || phase == Status.PAUSED && hold == Hold.NONE || phase == Status.STOPPED
-                || phase == Status.READY && used >= limit || phase == Status.LIMIT && used != limit
+                || phase == Status.READY && used >= rounds || phase == Status.LIMIT && used != rounds
                 || (phase == Status.PENDING || phase == Status.UNKNOWN) != (pending != null)
-                || pending != null && (pending.step != step || pending.group != group || used >= limit
+                || pending != null && (pending.step != step || pending.group != group || used >= rounds
                 || pending.number != used + 1)
                 || !matchesDispatch(id, phase, pending, history) || !distinctCalls(history)) {
             throw new IllegalArgumentException("研究进度与请求记录不符");
         }
+    }
+
+    /** The paper default is immutable. An explicit extension affects only its newly granted group. */
+    public int groupLimit() {
+        return groupLimit(step, group);
+    }
+
+    /** A revision can send the paper back to a prior step with its own partially spent group. */
+    public int groupLimit(int forStep, int forGroup) {
+        return groupLimit(history, limit, forStep, forGroup);
+    }
+
+    private static int groupLimit(List<Event> history, int fallback, int step, int group) {
+        if (group <= 1 || step == 0) return fallback;
+        for (var event : history.reversed()) {
+            if (event.action == Action.DERIVE || step == 7 && event.action == Action.REAUDIT) break;
+            if (event.action == Action.EXTEND && event.step == step && event.group == group - 1) {
+                return event.nextLimit == null ? fallback : event.nextLimit;
+            }
+        }
+        return fallback;
     }
 
     // Holds and settlements repeat the same attempt. Only a dispatch allocates new call IDs.
@@ -285,7 +318,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         if (step == 1 && history.stream().anyMatch(e -> e.action == Action.DERIVE)
                 && report.uniqueCurrent(StepReport.Check.DERIVATIVE) == null) {
             missing.add("请另存衍生目标并重新查重");
-            if (count == limit || report.meaning() == StepReport.Meaning.BLOCKED) {
+            if (count == groupLimit() || report.meaning() == StepReport.Meaning.BLOCKED) {
                 return change(Action.COLLISION, Status.COLLISION, count, null, missing, report);
             }
         }
@@ -300,7 +333,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         if (report.meaning() == StepReport.Meaning.BLOCKED) {
             // A settled blocked answer still spent the last request. Expose the
             // end-of-group choices immediately, without forcing a fictitious recovery.
-            return change(Action.BLOCK, count == limit ? Status.LIMIT : Status.BLOCKED, count, null, missing, report);
+            return change(Action.BLOCK, count == groupLimit() ? Status.LIMIT : Status.BLOCKED, count, null, missing, report);
         }
         return change(Action.RETRY, next(count), count, null, missing, report).routeRevision();
     }
@@ -336,7 +369,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
             }
             if (!requiresRevisionProof(event)) return null;
             if (decision == null) return new Continuation(event.step, event.group, event.attempt.number);
-            if (event.attempt.number != limit) return null;
+            if (event.attempt.number != groupLimit(event.step, event.group)) return null;
             // Extending the editing step grants its next group. Skipping review still requires proof.
             return decision.action == Action.EXTEND ? new Continuation(event.step, event.group + 1, 0)
                     : new Continuation(6, 1, 0);
@@ -358,7 +391,8 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 break;
             }
         }
-        return new ResearchRun(id, limit, 4, proofGroup, spent, next(spent), hold, null,
+        var target = spent == groupLimit(4, proofGroup) ? Status.LIMIT : Status.READY;
+        return new ResearchRun(id, limit, 4, proofGroup, spent, target, hold, null,
                 List.of(REVISION_PROOF_GAP), history);
     }
 
@@ -422,6 +456,14 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         return record(Action.EXTEND, Status.READY, hold, step, group + 1, 0, null, gaps, null, null).routeRevision();
     }
 
+    /** A fresh local decision after exhaustion, separate from permission to send requests. */
+    public ResearchRun extend(int rounds) {
+        require(Status.LIMIT);
+        var events = new ArrayList<>(history);
+        events.add(new Event(Action.EXTEND, step, group, null, null, null, gaps, null, rounds));
+        return new ResearchRun(id, limit, step, group + 1, 0, Status.READY, hold, null, gaps, events).routeRevision();
+    }
+
     /** Reason this step requires a pass even at the group limit, or empty for optional steps. */
     public String skipBlock() {
         return switch (step) {
@@ -444,7 +486,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 || history.getLast().action != Action.PASS && history.getLast().action != Action.RESUME) {
             throw new IllegalStateException("当前没有待上架的经验回执");
         }
-        return change(Action.RECHECK, used == limit ? Status.LIMIT : Status.BLOCKED, used, null,
+        return change(Action.RECHECK, used == groupLimit() ? Status.LIMIT : Status.BLOCKED, used, null,
                 List.of("未上架。第 6 步引用核验与当前稿件或规范不符，请在「处理研究」中选择「重核引用」。"), null);
     }
 
@@ -547,7 +589,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     }
 
     private Status next(int count) {
-        return count == limit ? Status.LIMIT : Status.READY;
+        return count == groupLimit() ? Status.LIMIT : Status.READY;
     }
 
     private boolean matches(String attemptId) {

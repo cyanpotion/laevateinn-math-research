@@ -96,8 +96,8 @@ final class StudioDesk {
             }
         }
         c.text("第 " + run.step() + " 步   " + STEPS[run.step()] + "   ·   " + label(status), 764, 501, 21, INK);
-        c.text("第 " + run.group() + " 组     " + run.used() + " / " + run.limit()
-                + " 轮      本地指令 " + run.instructions().size() + " 条", 764, 537, 17, MUTED);
+        c.text(StudioResearch.attempts(run) + "      本地指令 " + run.instructions().size() + " 条",
+                764, 537, 17, MUTED);
         if (!editable) {
             if (latest && status == ResearchRun.Status.SHELVED) {
                 c.lines(StudioResearch.guidance(run, false, false), 764, 595, 594, 19, 2, INK);
@@ -153,7 +153,8 @@ final class StudioDesk {
             String hint = status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED
                     ? "进度和计数已保留。点「恢复研究」回到暂停前的状态。"
                     : StudioResearch.guidance(run, false, true);
-            c.lines(hint, 764, 669, 594, 17, 2, INK);
+            if (status == ResearchRun.Status.LIMIT) c.lines(hint, 764, 652, 594, 15, 4, INK);
+            else c.lines(hint, 764, 669, 594, 17, 2, INK);
             return;
         }
         c.text(s.formalArticle ? "正式稿每次改动都会重新编译并保存。" : "快速笔记只预览文字，正式排版会编译 TeX。", 764, 672, 17, MUTED);

@@ -23,6 +23,7 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
@@ -36,6 +37,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -112,15 +114,125 @@ public final class Notebook {
 
         // A phase field alone must never turn a restored notebook into an immutable shelf item.
         static boolean paperPhase(ResearchRun run) {
-            if (run.step() == 0 || run.phase() == ResearchRun.Status.POOL) return false;
+            if (run.step() == 0 || run.phase() == ResearchRun.Status.POOL || !validGroups(run)) return false;
             if (run.phase() != ResearchRun.Status.SHELVED) return true;
             if (run.step() != 7 || run.hold() != ResearchRun.Hold.NONE || run.history().isEmpty()) return false;
             var last = run.history().getLast();
             if (last.step() != 7 || last.group() != run.group()) return false;
-            if (last.action() == ResearchRun.Action.SKIP) return run.used() == run.limit();
+            if (last.action() == ResearchRun.Action.SKIP) return run.used() == run.groupLimit();
             // A successful reply can arrive during a pause and take effect only after resume.
             if (last.action() != ResearchRun.Action.PASS && last.action() != ResearchRun.Action.RESUME) return false;
             return finalReport(run) != null;
+        }
+
+        // Count reservations once, even if a pause or transport recovery repeats the attempt.
+        // Checking only the final counters would let a fabricated EXTEND enlarge a live grant.
+        private static final class Group {
+            int number = 1;
+            int limit;
+            int used;
+
+            Group(int limit) { this.limit = limit; }
+
+            void extend(int rounds) {
+                number++;
+                limit = rounds;
+                used = 0;
+            }
+        }
+
+        private static boolean validGroups(ResearchRun run) {
+            var history = run.history();
+            if (history.isEmpty()) return run.group() == 1 && run.used() == 0;
+            if (run.group() == 1 && run.phase() != ResearchRun.Status.SHELVED
+                    && history.stream().noneMatch(e -> e.group() != 1 || e.action() == Action.EXTEND)) return true;
+            // A standalone checkpoint can begin at any paper step. Track grants, not the old
+            // semantic pass rules, which may have changed since these answers were received.
+            Group[] groups = new Group[8];
+            Arrays.setAll(groups, i -> new Group(run.limit()));
+            int step = history.getFirst().step();
+            int returnTo = 0;
+            boolean held = false, late = false, blocked = false;
+            boolean proofSkipped = false, needsProof = false;
+            ResearchRun.Attempt pending = null;
+            for (var event : history) {
+                if (step < 1 || step > 7 || event.step() != step) return false;
+                Group current = groups[step];
+                if (event.group() != current.number) return false;
+                var action = event.action();
+                boolean answered = switch (action) {
+                    case RETRY, BLOCK, QUARANTINE, COLLISION, PASS -> true;
+                    default -> false;
+                };
+                if (answered != (event.report() != null)) return false;
+                if (action == Action.DISPATCH) {
+                    if (pending != null || held || late || blocked || current.used >= current.limit) return false;
+                    pending = event.attempt();
+                    if (pending == null || pending.step() != step || pending.group() != current.number
+                            || pending.number() != current.used + 1) return false;
+                    continue;
+                }
+                if (!Objects.equals(pending, event.attempt())) return false;
+                if (answered || action == Action.INTERRUPT || action == Action.REJECT) {
+                    if (pending == null) return false;
+                    pending = null;
+                    if (action != Action.REJECT) current.used++;
+                }
+                boolean advance = false;
+                switch (action) {
+                    case PAUSE, STOP -> held = true;
+                    case RESUME -> {
+                        held = false;
+                        advance = late && event.gaps().isEmpty();
+                        late = false;
+                    }
+                    case INSTRUCT -> late = false;
+                    case REJECT, INTERRUPT, COLLISION -> blocked = true;
+                    case RECOVER -> blocked = false;
+                    case BLOCK -> blocked = current.used < current.limit;
+                    case RECHECK -> { late = false; blocked = current.used < current.limit; }
+                    case PASS -> { late = held; advance = !held; }
+                    case RETRY -> needsProof = !proofSkipped && ResearchRun.requiresRevisionProof(event);
+                    case EXTEND, SKIP -> {
+                        if (pending != null || held || late || blocked || current.used != current.limit) return false;
+                        if (action == Action.EXTEND) {
+                            current.extend(event.nextLimit() == null ? run.limit() : event.nextLimit());
+                        } else {
+                            advance = true;
+                            if (step == 4) proofSkipped = true;
+                        }
+                    }
+                    case DERIVE -> {
+                        Arrays.setAll(groups, i -> new Group(run.limit()));
+                        step = 1;
+                        returnTo = 0;
+                        blocked = proofSkipped = needsProof = false;
+                    }
+                    case REAUDIT -> {
+                        if (step != 7) return false;
+                        groups[7] = new Group(run.limit());
+                        groups[6].extend(run.limit());
+                        step = 6;
+                        blocked = false;
+                    }
+                    default -> { }
+                }
+                if (advance) {
+                    if (step == 7) blocked = true; // Only RECHECK can reopen a late shelf decision.
+                    else step = step == 4 && returnTo != 0 ? returnTo : step + 1;
+                    returnTo = 0;
+                }
+                // At the last editing slot the player must extend or skip before re-proving.
+                // The earlier proof group can be full even when its final answer passed.
+                if (needsProof && (advance || current.used < current.limit)) {
+                    returnTo = step;
+                    step = 4;
+                    needsProof = false;
+                }
+            }
+            var active = groups[step];
+            return step == run.step() && active.number == run.group() && active.limit == run.groupLimit()
+                    && active.used == run.used() && Objects.equals(pending, run.pending());
         }
 
         static StepReport finalReport(ResearchRun run) {
@@ -971,7 +1083,11 @@ public final class Notebook {
         legacyAttempt(tree.path("run").path("pending"));
         for (var event : tree.path("run").path("history")) {
             legacyAttempt(event.path("attempt"));
-            if (event instanceof ObjectNode entry && !entry.has("instructionReceipt")) entry.putNull("instructionReceipt");
+            if (event instanceof ObjectNode entry) {
+                if (!entry.has("instructionReceipt")) entry.putNull("instructionReceipt");
+                // Old EXTEND events and all other actions have no override. Keep the original default.
+                if (!entry.has("nextLimit")) entry.putNull("nextLimit");
+            }
             // Pre-attribution reports have no trusted local gaps.
             if (event.path("report") instanceof ObjectNode report
                     && !report.has("localGapCount")) {

@@ -48,13 +48,13 @@ final class StudioTimeline {
         text.append(status(run));
         if (run.step() > 0 && run.pending() != null) text.append('\n').append(StudioReview.REQUEST_ID_HINT);
         text.append("\n第 ").append(run.group()).append(" 组  ·  已用 ")
-                .append(run.used()).append(" / ").append(run.limit()).append(" 次");
-        if (run.pending() != null) text.append("  ·  另预留 1 次");
+                .append(run.used()).append(" / ").append(run.groupLimit()).append(" 轮");
+        if (run.pending() != null) text.append("  ·  另预留 1 轮");
         text.append("\n累计派发记录 ").append(dispatches).append(" 条  ·  已发且确认受理 ")
-                .append(run.total()).append(" 次  ·  有结果 ").append(answers).append(" 次");
+                .append(run.total()).append(" 轮  ·  有结果 ").append(answers).append(" 轮");
         if (rejected + interrupted > 0) {
             text.append("\n未受理 ").append(rejected).append(" 次，不计入上限。受理后中断 ")
-                    .append(interrupted).append(" 次，计入上限。");
+                    .append(interrupted).append(" 轮，计入上限。");
         }
         var skippedSteps = run.skipped();
         String skipped = skippedSteps.stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
@@ -75,12 +75,24 @@ final class StudioTimeline {
         if (size == 0) return text.append("\n\n暂无研究事件。").toString();
         if (target.size() > EVENTS) appendEarlierIssues(text, target.subList(0, target.size() - EVENTS));
         text.append("\n\n最近记录  ·  从新到旧");
+        boolean priorAudit = false;
         for (int i = size; i > Math.max(0, size - EVENTS); i--) {
             var event = run.history().get(i - 1);
+            if (event.action() == ResearchRun.Action.REAUDIT) priorAudit = true;
             text.append('\n').append(i).append("  第 ").append(event.step()).append(" 步  ")
                     .append(event.group()).append(" 组");
-            if (event.attempt() != null) text.append(" 第 ").append(event.attempt().number()).append(" 次");
+            if (event.attempt() != null) {
+                text.append(" 第 ").append(event.attempt().number());
+                // Group numbers restart on a new target, and step 7 restarts after a fresh audit.
+                if (i > size - target.size() && !(priorAudit && event.step() == 7)) {
+                    text.append(" / ").append(run.groupLimit(event.step(), event.group()));
+                }
+                text.append(" 轮");
+            }
             text.append("  ·  ").append(describe(run.history(), i - 1, instructions));
+            if (event.action() == ResearchRun.Action.EXTEND) {
+                text.append("，上限 ").append(event.nextLimit() == null ? run.limit() : event.nextLimit()).append(" 轮");
+            }
             if (event.action() == ResearchRun.Action.INSTRUCT) instructions--;
         }
         if (size > EVENTS) text.append("\n另有 ").append(size - EVENTS).append(" 条更早的记录。");
@@ -128,7 +140,7 @@ final class StudioTimeline {
                     + "再到「研究记录 → 核对请求」处理，不自动重发。";
             case UNKNOWN -> "尚未确认请求是否受理。确认后台处理已停止后，到「研究记录 → 核对请求」处理，不自动重发。";
             case BLOCKED -> "遇到阻碍。核对并解决后到「研究记录 → 处理研究」选择「已解除」。"
-                    + (run.used() == run.limit() ? "本组已用完，解除后还须决定" + StudioReview.limitOptions(run) + "。" : "")
+                    + (run.used() == run.groupLimit() ? "本组已用完，解除后还须决定" + StudioReview.limitOptions(run) + "。" : "")
                     + run.skipBlock();
             case PAUSED -> run.needsNewPass() ? "原回执须重新核验，恢复后留在本步。" + run.skipBlock()
                     : "本步结果已通过，恢复后才推进。";
@@ -136,7 +148,7 @@ final class StudioTimeline {
             case LIMIT -> "本组已达上限，本步未通过。" + run.skipBlock()
                     + (run.hold() == ResearchRun.Hold.NONE ? "请选择" : "恢复后可选择")
                     + (run.skipBlock().isEmpty() ? "继续一组、停止或跳过本步" : StudioReview.limitOptions(run))
-                    + "。请到「研究记录 → 处理研究」决定。";
+                    + "。请到「研究记录 → 处理研究」决定。" + StudioResearch.extensionHint(run);
             case COLLISION -> "遇到撞题。到「研究记录 → 处理研究」决定寻找衍生问题，或保留文件并结束本篇。";
             case SHELVED -> "流程已结束，论文已上架。结论和引用仍以核验记录为准。";
             case POOL -> "本批已结束，仅保留核实的题卡。";
@@ -201,6 +213,7 @@ final class StudioTimeline {
 
     private static String dispatchLabel(List<ResearchRun.Event> history, int index) {
         for (int i = index - 1; i >= 0; i--) {
+            if (history.get(i).step() != history.get(index).step()) return "预留请求";
             switch (history.get(i).action()) {
                 case INSTRUCT, PAUSE, STOP, RESUME -> { }
                 case RECOVER -> { return "解除阻碍后重新派发，预留请求"; }

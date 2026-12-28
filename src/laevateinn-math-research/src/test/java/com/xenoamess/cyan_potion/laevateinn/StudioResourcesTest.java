@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.mcp.AutomationBridge;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -175,13 +176,17 @@ final class StudioResourcesTest {
         var sent = ResearchRun.start("paper", 1, 1).dispatch("v1", "rules");
         var pending = sent.uncertain(sent.pending().id());
         assertEquals("受理情况待核对", StudioResources.status(pending));
-        assertEquals("第 1 组    ·    已计 0 / 1 次    ·    累计 0 次", StudioResources.attempts(pending));
+        assertEquals("第 1 组    ·    已计 0 / 1 轮    ·    累计 0 轮", StudioResources.attempts(pending));
         var interrupted = pending.interrupted(pending.pending().id(), "模拟中断");
         assertEquals("等待处理", StudioResources.status(interrupted));
-        assertEquals("第 1 组    ·    已计 1 / 1 次    ·    累计 1 次", StudioResources.attempts(interrupted));
+        assertEquals("第 1 组    ·    已计 1 / 1 轮    ·    累计 1 轮", StudioResources.attempts(interrupted));
         var next = interrupted.recover().extend();
-        assertEquals("第 2 组    ·    已计 0 / 1 次    ·    累计 1 次", StudioResources.attempts(next));
+        assertEquals("第 2 组    ·    已计 0 / 1 轮    ·    累计 1 轮", StudioResources.attempts(next));
         assertEquals("已暂停", StudioResources.status(next.pause()));
+        var custom = interrupted.recover().extend(3).dispatch("v1", "rules");
+        assertEquals("第 2 组    ·    已计 0 / 3 轮    ·    累计 1 轮", StudioResources.attempts(custom));
+        var retry = custom.finish(custom.pending().id(), StepReport.unverified("v1", "未核验"));
+        assertEquals("第 2 组    ·    已计 1 / 3 轮    ·    累计 2 轮", StudioResources.attempts(retry));
     }
 
     @Test void reportsSystemFreeAndTotalMemoryIndependentlyOfJvmHeap() {
@@ -195,7 +200,7 @@ final class StudioResourcesTest {
     @Test void pausingCannotHideAReservedAttemptOrCountItTwice() {
         var first = ResearchRun.start("paper", 1).dispatch("v1", "rules");
         var sent = first.interrupted(first.pending().id(), "中断").recover().dispatch("v1", "rules");
-        assertTrue(StudioResources.reservation(sent.pause()).contains("第 2 次尚未计入"));
+        assertTrue(StudioResources.reservation(sent.pause()).contains("第 2 轮尚未计入"));
         var uncertain = sent.uncertain(sent.pending().id()).pause();
         assertTrue(StudioResources.reservation(uncertain).contains("受理情况待核对"));
         assertEquals(1, uncertain.total());
@@ -206,8 +211,8 @@ final class StudioResourcesTest {
         assertEquals("委托 0 篇    ·    执行 0 篇    ·    排队 0 篇", StudioResources.queue(0, 0));
         assertEquals("委托 9 篇    ·    执行 6 篇    ·    排队 3 篇", StudioResources.queue(9, 6));
         assertEquals("委托 1 篇    ·    执行 1 篇    ·    排队 0 篇", StudioResources.queue(1, 2));
-        assertEquals("并行上限 2 篇    ·    新论文每步每组最多 10 轮", StudioResources.limits(StudioSchedule.INITIAL));
-        assertEquals("并行上限 64 篇    ·    新论文每步每组最多 999 轮",
+        assertEquals("并行上限 2 篇    ·    新论文每步每组默认 10 轮", StudioResources.limits(StudioSchedule.INITIAL));
+        assertEquals("并行上限 64 篇    ·    新论文每步每组默认 999 轮",
                 StudioResources.limits(new StudioSchedule(64, 999)));
     }
 

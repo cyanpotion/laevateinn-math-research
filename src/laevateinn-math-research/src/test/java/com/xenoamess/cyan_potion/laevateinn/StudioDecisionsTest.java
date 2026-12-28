@@ -15,6 +15,7 @@ import java.util.List;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Drive the actual confirmation callbacks against a fresh notebook, without Swing or network calls. */
@@ -39,6 +40,25 @@ final class StudioDecisionsTest {
     private static String feedback(ResearchRun run, String choice) {
         var form = StudioReview.template(run).replaceFirst("选择=", "选择=" + choice);
         return StudioDecisions.decisionMessage(StudioReview.apply(run, form));
+    }
+
+    @Test void customRenewalRequiresTheCurrentFormAndLeavesTheNextSendToThePlayer() {
+        var queued = ResearchRun.start("paper", 4, 1).dispatch("v1", "rules");
+        var capped = queued.finish(queued.pending().id(), StepReport.unverified("v1", "缺少证据"));
+        var template = StudioReview.template(capped);
+        assertTrue(template.contains("续组 3"));
+        for (String invalid : List.of("续组 0", "续组 1000", "续组 -2", "续组 3 跳过", "续组 3\n选择=跳过")) {
+            assertThrows(IllegalArgumentException.class, () -> feedback(capped, invalid));
+        }
+        var form = template.replaceFirst("选择=", "选择=续组　３");
+        var renewed = StudioReview.apply(capped, form);
+        assertEquals(1, renewed.limit());
+        assertEquals(3, renewed.groupLimit());
+        assertEquals(ResearchRun.Status.READY, renewed.status());
+        assertTrue(StudioDecisions.decisionMessage(renewed).contains("第 2 组，可用 3 轮。未自动发送请求。"));
+        assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(renewed, form));
+        assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(capped, form + " "));
+        assertTrue(feedback(capped, "续组").contains("第 2 组，可用 1 次"));
     }
 
     @Test void finalInterruptedAttemptDoesNotPromiseAnotherRequestAfterRecovery() throws IOException {
