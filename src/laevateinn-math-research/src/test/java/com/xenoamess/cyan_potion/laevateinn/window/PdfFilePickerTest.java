@@ -21,13 +21,15 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /** Simulate a modal dialog without creating a desktop window or reading any document. */
 @Timeout(15)
 class PdfFilePickerTest {
-    private Path choose(Supplier<File[]> selection, boolean failClose) throws Exception {
+    private record Result(Path path, String warning) {}
+
+    private Result choose(Supplier<File[]> selection, boolean failClose) throws Exception {
         var events = new ArrayList<String>();
-        var result = new CompletableFuture<Path>();
+        var result = new CompletableFuture<Result>();
         EventQueue.invokeAndWait(() -> {
-            PdfFilePicker.choose(path -> {
+            PdfFilePicker.choose((path, warning) -> {
                 events.add("callback");
-                result.complete(path);
+                result.complete(new Result(path, warning));
             }, () -> {
                 events.add(EventQueue.isDispatchThread() ? "open" : "wrong thread");
                 return new PdfFilePicker.Dialog() {
@@ -44,28 +46,42 @@ class PdfFilePickerTest {
             });
             assertTrue(events.isEmpty(), "Choosing must defer the modal operation even on the EDT");
         });
-        var path = result.get(5, TimeUnit.SECONDS);
+        var reply = result.get(5, TimeUnit.SECONDS);
         EventQueue.invokeAndWait(() -> assertEquals(List.of("open", "select", "dispose", "callback"), events));
-        return path;
+        return reply;
     }
 
     @Test void onlyOnePdfIsReturnedAndThePathIsAbsoluteAndNormalized() throws Exception {
         var path = choose(() -> new File[]{new File("drafts/../论文 1.PdF")}, false);
-        assertEquals(Path.of("论文 1.PdF").toAbsolutePath(), path);
-        assertNull(choose(() -> new File[]{new File("paper.pdf.txt")}, false));
-        assertNull(choose(() -> new File[]{new File("one.pdf"), new File("two.pdf")}, false));
+        assertEquals(new Result(Path.of("论文 1.PdF").toAbsolutePath(), ""), path);
+        Path deep = Path.of("很长的文件夹/".repeat(45), "同名 文件.PDF").toAbsolutePath();
+        assertTrue(deep.toString().length() > 260);
+        assertEquals(new Result(deep, ""), choose(() -> new File[]{deep.toFile()}, false));
+    }
+
+    private static void assertWarning(Result reply) {
+        assertNull(reply.path());
+        assertFalse(reply.warning().isBlank());
+        assertFalse(reply.warning().contains("private"));
+    }
+
+    @Test void invalidSelectionsAreNotReportedAsCancellations() throws Exception {
+        assertWarning(choose(() -> new File[]{new File("private.pdf.txt")}, false));
+        assertWarning(choose(() -> new File[]{new File("one.pdf"), new File("two.pdf")}, false));
+        assertWarning(choose(() -> new File[]{new File("bad")}, false));
     }
 
     @Test void cancellationAndNativeFailuresAlwaysFinishAfterDisposal() throws Exception {
-        assertNull(choose(() -> new File[0], false));
-        assertNull(choose(() -> { throw new AWTError("unavailable"); }, false));
-        assertNull(choose(() -> new File[]{new File("one.pdf")}, true));
+        assertEquals(new Result(null, ""), choose(() -> new File[0], false));
+        assertWarning(choose(() -> { throw new AWTError("unavailable"); }, false));
+        assertWarning(choose(() -> { throw new UnsatisfiedLinkError(); }, false));
+        assertWarning(choose(() -> new File[]{new File("one.pdf")}, true));
     }
 
     @Test void unavailableDialogCompletesOnlyOnceEvenIfTheCallbackThrows() throws Exception {
         var calls = new AtomicInteger();
         var result = new CompletableFuture<Path>();
-        PdfFilePicker.choose(path -> {
+        PdfFilePicker.choose((path, warning) -> {
             calls.incrementAndGet();
             result.complete(path);
             throw new IllegalStateException("game already closed");

@@ -17,6 +17,7 @@ import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
+import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.mcp.AutomationTarget;
 
@@ -110,7 +111,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
     final StudioForm form = new StudioForm();
-    Consumer<Consumer<Path>> pdfChooser = com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker::choose;
+    Consumer<PdfFilePicker.Reply> pdfChooser = PdfFilePicker::choose;
     final StudioChoiceMenu picker = new StudioChoiceMenu();
     private int secretScope;
     final StudioApproval approval = new StudioApproval(this::accountUpdate);
@@ -1984,7 +1985,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     open(imported, 0, 0);
                 });
                 if (editor == approval && form.showing()) {
-                    form.pdfPicker(picked -> pdfChooser.accept(path -> accountUpdate(() -> picked.accept(path))));
+                    form.pdfPicker(picked -> pdfChooser.accept((path, warning) ->
+                            accountUpdate(() -> picked.complete(path, warning))));
                 }
             }
             case "folder" -> openPaperFolder();

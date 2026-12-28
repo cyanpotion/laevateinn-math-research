@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -8,7 +9,6 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.*;
@@ -18,7 +18,7 @@ final class StudioPdfFormTest {
     private static final String CHOOSE = "form_choose_pdf";
     private static final String TITLE = "导入 PDF  ·  选择文件或输入绝对路径";
     private final StudioForm form = new StudioForm(new Clipboard("isolated"));
-    private final List<Consumer<Path>> picks = new ArrayList<>();
+    private final List<PdfFilePicker.Reply> picks = new ArrayList<>();
     private final List<String> submitted = new ArrayList<>();
     private StudioCanvas canvas;
 
@@ -112,6 +112,19 @@ final class StudioPdfFormTest {
         picks.getLast().accept(home.resolve("twice.pdf"));
         click("form_confirm");
         assertEquals(List.of("second.pdf"), submitted);
+    }
+
+    @Test void invalidSelectionKeepsTheDraftAndAllowsAnImmediateRetry() throws Exception {
+        form.request(TITLE, "manual.pdf", submitted::add);
+        form.pdfPicker(picks::add);
+        click(CHOOSE);
+        picks.getFirst().complete(null, "请选择一个 PDF 文件。");
+        assertTrue(submitted.isEmpty());
+        click(CHOOSE);
+        picks.getLast().accept(home.resolve("replacement.pdf"));
+        click("form_undo");
+        click("form_confirm");
+        assertEquals(List.of("manual.pdf"), submitted);
     }
 
     @Test void unavailablePickerLeavesManualEntryUsable() throws Exception {

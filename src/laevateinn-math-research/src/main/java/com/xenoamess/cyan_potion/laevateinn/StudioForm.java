@@ -1,9 +1,10 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
+
 import java.awt.Color;
 import java.awt.GradientPaint;
 import java.awt.datatransfer.Clipboard;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -18,7 +19,7 @@ final class StudioForm implements ResearchSession.Prompt {
     private final StudioChatInput body, number;
     private StudioChatInput dragging;
     private Consumer<String> submit;
-    private Consumer<Consumer<Path>> pdfPicker;
+    private Consumer<PdfFilePicker.Reply> pdfPicker;
     private int pendingPick, articleLine;
     private String heading, instructions, original, hint;
     private List<String> notes;
@@ -68,7 +69,7 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     /** Only the local PDF import form opts in, independently of its caption. */
-    void pdfPicker(Consumer<Consumer<Path>> picker) {
+    void pdfPicker(Consumer<PdfFilePicker.Reply> picker) {
         if (!showing() || oversized) return;
         pdfPicker = picker;
         pendingPick = 0;
@@ -88,12 +89,14 @@ final class StudioForm implements ResearchSession.Prompt {
         nextScope();
         int ticket = pendingPick = scope();
         try {
-            pdfPicker.accept(path -> {
+            pdfPicker.accept((path, warning) -> {
                 if (pendingPick != ticket) return;
                 pendingPick = 0;
                 if (scope() != ticket) return;
                 nextScope();
-                if (path == null || !before.equals(body.text())) return;
+                if (!before.equals(body.text())) return;
+                hint = warning;
+                if (path == null) return;
                 String absolute = path.toAbsolutePath().toString();
                 if (absolute.codePoints().anyMatch(Character::isISOControl)) {
                     hint = "路径含无效字符，请重新选择。";
