@@ -69,7 +69,13 @@ public interface Stage {
 
     /** The transport certifies a completed search and allocates a fresh local request ID. */
     record Answer(JsonNode data, String requestId, boolean searched, Instant started, Instant submitted,
-                  boolean blindReadOnly, StepReport.Meaning meaning, List<String> searchSources, ProofSources sources) {
+                  boolean blindReadOnly, StepReport.Meaning meaning, List<String> searchSources, ProofSources sources,
+                  String reviewDigest) {
+        public Answer(JsonNode data, String requestId, boolean searched, Instant started, Instant submitted,
+                      boolean blindReadOnly, StepReport.Meaning meaning, List<String> searchSources, ProofSources sources) {
+            this(data, requestId, searched, started, submitted, blindReadOnly, meaning, searchSources, sources, null);
+        }
+
         public Answer(JsonNode data, String requestId, boolean searched, Instant started, Instant submitted,
                       boolean blindReadOnly, StepReport.Meaning meaning, List<String> searchSources) {
             this(data, requestId, searched, started, submitted, blindReadOnly, meaning, searchSources, null);

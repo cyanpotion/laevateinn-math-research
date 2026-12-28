@@ -178,7 +178,10 @@ public final class ReviewStage implements Stage {
                 不计算综合分，不输出历史评分、修订稿、作者身份、凭据或本机路径。
                 """;
         return """
-                逐条处理刚收到的独立审稿意见。外层 data 必须填写以下五个审稿字段，不能复述独立评分表。
+                对照本版全文、独立评审的结论、摘句、缺口和逐项评分，判断有无遗漏或矛盾，逐条处理审稿意见。
+                区分已修复的历史问题与本版仍需处理的事项。审阅不完整、依据矛盾或仍有待办时填 INCOMPLETE，
+                clear 填 false，将原因及待办写入 gaps。只有本版核对完成且无待办时才填 COMPLETE。
+                外层 data 必须填写以下五个审稿字段，不能复述独立评分表。
                 excerpt（原样摘录当前冻结稿中核对的英文正文）、
                 impact（单行中文说明受影响的陈述、证明、引用和实际复核，若修稿还须说明每项修改）、
                 clear（确实无待修意见及提升空间时为 true）、resolutions 数组和 replacement。
@@ -296,6 +299,10 @@ public final class ReviewStage implements Stage {
             form = sheet(template, reviewer, blind.data(), data, draft.get().body(), c, basis,
                     ReviewStageArchive.outstanding(c.notebook(), c.id(), c.profile()));
             OutboundMaterial.check(form, true);
+            if (blind.reviewDigest() != null || main.reviewDigest() != null) {
+                form = ReviewStageArchive.withDecision(form, reviewer, source(main),
+                        blind.meaning() == StepReport.Meaning.COMPLETE, blind.reviewDigest(), main.reviewDigest());
+            }
             check(c);
             if (step == 6 && !boundToReviewRules(c, main, blind)) {
                 return Evidence.awaiting(c, "审稿期间规范有变，请重新派审本版。");
@@ -396,7 +403,10 @@ public final class ReviewStage implements Stage {
                 rules = rulesVersion(c, step);
                 // A successful supplementary review still lacks the step-six reference checks.
                 var expected = step == 5 ? ResearchRun.Action.PASS : ResearchRun.Action.RETRY;
-                if (event.action() != expected || !event.report().gaps(5).isEmpty()) return false;
+                if (event.action() != expected || !event.report().gaps(5).isEmpty() || match.size() != 1) return false;
+                var binding = event.report().reviewBinding();
+                if (!ReviewStageArchive.matchesDecision(c.notebook(), c.id(), c.profile(), match.getFirst().source(),
+                        binding.coordinator(), binding.independentDigest(), binding.coordinatorDigest())) return false;
             }
             if (unfinishedIndependent(event.report()) || match.size() != 1 || event.attempt() == null
                     || !event.attempt().rulesVersion().equals(rules)

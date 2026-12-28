@@ -63,6 +63,15 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
 
     @Override public JsonNode data() { return data.deepCopy(); }
 
+    // Forward only checked envelope fields. Additional, unrecognized model output stays local.
+    String reviewConclusion() {
+        var result = JSON.createObjectNode();
+        result.put("status", meaning.name()).put("summary", summary).put("quote", quote);
+        var pending = result.putArray("gaps");
+        gaps.forEach(pending::add);
+        return result.toString();
+    }
+
     @Override public String toString() { return "StageReply[meaning=" + meaning + ", gaps=" + gaps.size() + "]"; }
 
     /** Every research step and both roles use the same envelope. Local stage checks decide what data means. */

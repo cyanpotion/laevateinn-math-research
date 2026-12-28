@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.auditdesk;
 
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.Test;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -33,6 +35,126 @@ class ReviewDeskTest {
     private static String clear(String filled) {
         return filled.replace("无建设性意见=", "无建设性意见=是")
                 .replace("无实质改进空间=", "无实质改进空间=是");
+    }
+
+    private static String decided(String form, String reviewer, boolean complete) {
+        return ReviewStageArchive.withDecision(form, reviewer, "auto-" + UUID.randomUUID(), complete,
+                "a".repeat(64), "b".repeat(64));
+    }
+
+    @Test
+    void automaticDecisionSurvivesReopeningBothCopiesAndResolvesAQuotedHistoricalDeferral() throws IOException {
+        var book = new Notebook(root, root);
+        String id = paper(book, "Finite trees");
+        String first = "auto-" + UUID.randomUUID();
+        String initial = fill(ReviewDesk.template(book, id, 1, HOME, root), first)
+                .replaceFirst("(?m)^意见=", "意见=请明确有限树的叶子数。")
+                .replace("无建设性意见=", "无建设性意见=否").replace("无实质改进空间=", "无实质改进空间=否");
+        var open = ReviewStageArchive.save(book, id, 1, HOME, root, first, decided(initial, first, true));
+        assertTrue(open.complete());
+        assertFalse(open.clear());
+        assertEquals(List.of("1.1"), List.copyOf(ReviewStageArchive.outstanding(book, id, root).keySet()));
+
+        book.saveDraft(id, "Finite trees", "Consider a finite tree with two leaves.");
+        String reviewer = "auto-" + UUID.randomUUID();
+        String coordinator = "auto-" + UUID.randomUUID();
+        String form = clear(fill(ReviewDesk.template(book, id, 2, HOME, root), reviewer))
+                .replace("本轮复核=", "本轮复核=首行 · 上版仅完成部分核对，本轮已核对全文。")
+                .replace("处理.1.1=", "处理.1.1=旧稿尚未修改叶子数，本轮已在首行补齐。 | with two leaves.")
+                + "\n# 协调者复核 with two leaves. · 旧稿仍需补充的条件已落实。\n";
+        var legacy = ReviewDesk.Sheet.read(form);
+        assertTrue(legacy.unfinished());
+        assertTrue(ReviewIssues.hasDeferredDisposition(legacy.comments()));
+        String marked = ReviewStageArchive.withDecision(form, reviewer, coordinator, true,
+                "a".repeat(64), "b".repeat(64));
+        for (String incomplete : List.of("说明缺证据", " | with two leaves.", "已按原文修改 | ")) {
+            String invalid = marked.replaceAll("(?m)^处理\\.1\\.1=.*$", "处理.1.1=" + incomplete);
+            assertThrows(IllegalArgumentException.class,
+                    () -> ReviewStageArchive.save(book, id, 2, HOME, root, reviewer, invalid));
+        }
+        var round = ReviewStageArchive.save(book, id, 2, HOME, root, reviewer, marked);
+        assertTrue(round.complete());
+        assertTrue(round.clear());
+        assertFalse(round.equal());
+        var reopened = new Notebook(root, root);
+        var last = new ReviewHistory(root, id).read().getLast();
+        var sheet = ReviewDesk.Sheet.read(last.comments());
+        assertEquals(new ReviewDecision(reviewer, coordinator, true, "a".repeat(64), "b".repeat(64)), sheet.decision());
+        assertTrue(ReviewStageArchive.matches(reopened, id, last));
+        assertTrue(ReviewStageArchive.stillSaved(reopened, id, 2, HOME, root, reviewer, marked));
+        var bytes = reopened.store().readCommittedEvidence(id, round.location()).orElseThrow();
+        assertEquals(sheet.comments(), new JsonMapper().readTree(bytes).required("issues").asText());
+        assertFalse(sheet.unfinished());
+        assertTrue(ReviewIssues.hasDisposition(sheet.comments()));
+        assertFalse(ReviewIssues.hasDeferredDisposition(sheet.comments()));
+        assertTrue(ReviewStageArchive.outstanding(reopened, id, root).isEmpty());
+        assertFalse(ReviewDesk.template(reopened, id, 2, HOME, root).contains("处理.1.1="));
+        assertFalse(ReviewDesk.excerpt(reopened, id, 2, HOME, root).contains(coordinator));
+        String independent = sheet.decision().independentDigest();
+        String main = sheet.decision().coordinatorDigest();
+        assertTrue(ReviewStageArchive.matchesDecision(reopened, id, root, reviewer, coordinator, independent, main));
+        assertFalse(ReviewStageArchive.matchesDecision(reopened, id, root, reviewer, coordinator, "", ""));
+        assertFalse(ReviewStageArchive.matchesDecision(reopened, id, root, first, coordinator, independent, main));
+        assertFalse(ReviewStageArchive.matchesDecision(reopened, id, root, reviewer, first, independent, main));
+        assertFalse(ReviewStageArchive.matchesDecision(reopened, id, root, reviewer, coordinator, main, main));
+        assertFalse(ReviewStageArchive.matchesDecision(reopened, id, root, reviewer, coordinator, independent, independent));
+        reopened.store().saveEvidence(id, round.location(), new byte[]{0});
+        assertFalse(ReviewStageArchive.matchesDecision(reopened, id, root, reviewer, coordinator, independent, main));
+    }
+
+    @Test
+    void incompleteIndependentDecisionBreaksBothPairsDespiteAffirmativeProse() throws IOException {
+        var book = new Notebook(root, root);
+        String id = paper(book, "Finite trees");
+        String previous = "";
+        for (int i = 1; i <= 4; i++) {
+            String reviewer = "auto-" + UUID.randomUUID();
+            String form = clear(fill(ReviewDesk.template(book, id, 1, HOME, root), reviewer))
+                    .replace("本轮复核=", "本轮复核=已完成全文核对，附录第 " + i + " 行。");
+            assertFalse(ReviewDesk.Sheet.read(form).unfinished());
+            var round = ReviewStageArchive.save(book, id, 1, HOME, root, reviewer, decided(form, reviewer, i != 2));
+            assertEquals(i != 2, round.complete());
+            assertEquals(i == 4, round.equal());
+            book = new Notebook(root, root);
+            assertEquals(i == 4, ReviewStageArchive.current(book, id, 1, HOME, root, reviewer, previous, null, null));
+            var decision = ReviewDesk.Sheet.read(new ReviewHistory(root, id).read().getLast().comments()).decision();
+            assertEquals(i != 2, ReviewStageArchive.matchesDecision(book, id, root, reviewer, decision.coordinator(),
+                    decision.independentDigest(), decision.coordinatorDigest()));
+            if (i == 2 || i == 3) {
+                assertFalse(new ReviewHistory(root, id).read().getLast().result().sameScores());
+                assertTrue(ReviewDesk.excerpt(book, id, 1, HOME, root).contains("尚未完成"));
+                assertFalse(ReviewDesk.report(book, id, 1, HOME, root).contains("满足初筛"));
+            }
+            previous = reviewer;
+        }
+    }
+
+    @Test
+    void manualSubmissionCannotImportAnAutomaticDecisionAndDamagedMetadataNeverFallsBack() throws IOException {
+        var book = new Notebook(root, root);
+        String id = paper(book, "Finite trees");
+        String reviewer = "auto-" + UUID.randomUUID();
+        String coordinator = "auto-" + UUID.randomUUID();
+        String raw = clear(fill(ReviewDesk.template(book, id, 1, HOME, root), reviewer));
+        String marked = decided(raw, reviewer, true);
+        assertThrows(IllegalArgumentException.class, () -> ReviewDesk.save(book, id, 1, HOME, root, marked));
+        assertThrows(IllegalArgumentException.class, () -> decided(marked, reviewer, true));
+        assertThrows(IllegalArgumentException.class, () -> decided(raw, coordinator, true));
+        assertThrows(IllegalArgumentException.class, () -> ReviewStageArchive.withDecision(raw, reviewer, reviewer,
+                true, "a".repeat(64), "b".repeat(64)));
+        assertThrows(IllegalArgumentException.class, () -> ReviewStageArchive.withDecision(raw, reviewer, coordinator,
+                true, "A".repeat(64), "b".repeat(64)));
+        String header = ReviewDesk.Sheet.read(marked).comments().lines().findFirst().orElseThrow();
+        for (String corrupt : List.of(marked + "\n" + header, marked.replace("/1 COMPLETE", "/2 COMPLETE"),
+                marked.replace("/1 COMPLETE", "/1 UNKNOWN"), marked.replace("b".repeat(64), "b".repeat(63)),
+                marked.replace(header, header.replace(reviewer, coordinator)))) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> ReviewStageArchive.save(book, id, 1, HOME, root, reviewer, corrupt));
+        }
+        assertTrue(new ReviewHistory(root, id).read().isEmpty());
+        assertTrue(book.store().readCommittedEvidence(id, "research/reviews/" + reviewer + ".json").isEmpty());
+        assertTrue(ReviewDesk.save(book, id, 1, HOME, root, raw).contains("已登记"));
+        assertNull(ReviewDesk.Sheet.read(new ReviewHistory(root, id).read().getLast().comments()).decision());
     }
 
     @Test
@@ -89,6 +211,10 @@ class ReviewDeskTest {
         assertFalse(automatic(reopened, id, resumed, "已核对来源第一节").equal());
         assertTrue(automatic(reopened, id, last, "已核对来源第二节").equal());
         assertTrue(ReviewStageArchive.current(reopened, id, 1, HOME, root, last, resumed, null, null));
+        assertTrue(ReviewStageArchive.matchesDecision(reopened, id, root, last, "", "", ""));
+        assertFalse(ReviewStageArchive.matchesDecision(reopened, id, root, last, "", null, null));
+        assertFalse(ReviewStageArchive.matchesDecision(reopened, id, root, last, "", "", "a".repeat(64)));
+        assertFalse(ReviewStageArchive.matchesDecision(reopened, id, root, last, "", "a".repeat(64), ""));
     }
 
     @Test

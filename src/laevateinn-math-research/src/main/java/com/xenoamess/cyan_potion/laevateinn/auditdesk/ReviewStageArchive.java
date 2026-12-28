@@ -47,11 +47,38 @@ public final class ReviewStageArchive {
         return result;
     }
 
+    /** Called only for the two validated automatic submissions. Manual desk entry rejects this header. */
+    public static String withDecision(String form, String reviewer, String coordinator, boolean complete,
+                                      String independentDigest, String coordinatorDigest) {
+        return new ReviewDecision(reviewer, coordinator, complete, independentDigest, coordinatorDigest).attach(form);
+    }
+
+    /** Cross-check the final workflow receipt against the latest desk entry and its committed copy. */
+    public static boolean matchesDecision(Notebook notebook, String id, Path profile, String reviewer,
+                                          String coordinator, String independentDigest, String coordinatorDigest)
+            throws IOException {
+        var archive = new ReviewHistory(profile, id);
+        var snapshot = archive.snapshot();
+        if (snapshot.entries().isEmpty() || !automatic(reviewer)) return false;
+        var last = snapshot.entries().getLast();
+        if (!reviewer.equals(last.result().input().reviewId())) return false;
+        var sheet = ReviewDesk.Sheet.read(last.comments());
+        if (!reviewer.equals(sheet.id()) || sheet.unfinished()) return false;
+        var decision = sheet.decision();
+        if (decision == null) {
+            // Legacy receipts have no reply hashes. Never pair a new receipt with a legacy sheet or vice versa.
+            if (!"".equals(independentDigest) || !"".equals(coordinatorDigest)) return false;
+        } else if (!decision.coordinator().equals(coordinator)
+                || !decision.independentDigest().equals(independentDigest)
+                || !decision.coordinatorDigest().equals(coordinatorDigest)) return false;
+        return matches(notebook, id, last) && archive.snapshot().digest().equals(snapshot.digest());
+    }
+
     /** Use the same template binding, issue tracking and built-in scorer as the desktop. */
     public static Round save(Notebook notebook, String id, int edition, Path home, Path profile,
                              String reviewId, String form) throws IOException {
         require(automatic(reviewId) && reviewId.equals(ReviewDesk.Sheet.read(form).id()));
-        ReviewDesk.save(notebook, id, edition, home, profile, form);
+        ReviewDesk.save(notebook, id, edition, home, profile, form, true);
         var archive = new ReviewHistory(profile, id);
         var snapshot = archive.snapshot();
         var history = snapshot.entries();

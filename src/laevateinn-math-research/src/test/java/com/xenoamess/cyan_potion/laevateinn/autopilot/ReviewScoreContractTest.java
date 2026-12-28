@@ -309,6 +309,106 @@ final class ReviewScoreContractTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"6,COMPLETE,COMPLETE", "5,INCOMPLETE,COMPLETE", "5,COMPLETE,GAP",
+            "6,GAP,COMPLETE", "6,COMPLETE,INCOMPLETE"})
+    void reopenedReviewNeedsBothCompletedRepliesAndNoExplicitGaps(int task, String reader, String coordinator,
+                                                                   @TempDir Path home) throws Exception {
+        assumeTrue(TexCompiler.available(), "Rechecking a scored pair requires a compiled article");
+        AuditJourneyTest.copyRules(home, 5);
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        var id = book.start(book.topics().add("Trees", "Count the edges.").id(), "", 2).id();
+        book.saveArticle(id, 0, "Trees", "# Introduction\n" + AuditJourneyTest.FIRST + "\n\n# Boundary case\n"
+                + SENTENCE + "\n\n# References\n[1] " + AuditJourneyTest.CITATION + " " + AuditJourneyTest.ORIGIN);
+        String revision = Stage.revisionOf(book, id);
+        var ready = book.saveRun(id, task == 5 ? AuditJourneyTest.afterProofSkip(id, revision, 2)
+                : afterOlderReview(id));
+        assertEquals(task, ready.step());
+        var context = new Stage.Context(book, home, profile, ready, 1, 70, revision);
+        var basis = ReviewBasis.read(context).orElseThrow().receiptId();
+        var rules = RuleLoader.selected(home, profile);
+        boolean complete = reader.equals("COMPLETE") && coordinator.equals("COMPLETE");
+        var calls = new ArrayList<Boolean>();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                assertEquals(task, step);
+                assertEquals(independent || task == 6, search);
+                boolean second = calls.size() >= 2;
+                calls.add(independent);
+                var data = independent
+                        ? AuditJourneyTest.review(book, id, 1, home, profile, second ? SENTENCE : AuditJourneyTest.FIRST,
+                                false).put("basis", basis)
+                        : AuditJourneyTest.respond(second ? AuditJourneyTest.FIRST : SENTENCE, false);
+                if (task == 6) {
+                    assertTrue(message.instructions().contains("仅补审"));
+                    var role = independent ? RuleLoader.Role.INDEPENDENT : RuleLoader.Role.COORDINATOR;
+                    data.put("reviewRules", rules.scoringSnapshot(5, role).digest());
+                }
+                if (second && !independent) {
+                    assertTrue(message.input().contains("\"quote\":\"审稿已完成\""));
+                    if (reader.equals("INCOMPLETE")) assertTrue(message.input().contains("\"status\":\"INCOMPLETE\""));
+                    if (reader.equals("GAP")) assertTrue(message.input().contains("\"gaps\":[\"" + ISSUE + "\"]"));
+                    if (complete) assertTrue(message.input().contains("“仍有建设性意见”是旧稿记录，本版已解决。"));
+                    assertFalse(message.input().contains("not_in_review_envelope"));
+                }
+                String outcome = !second ? "COMPLETE" : independent ? reader : coordinator;
+                String summary = "本轮审稿已完成。";
+                if (second && complete) summary += independent ? "“仍有建设性意见”是旧稿记录，本版已解决。"
+                        : "上轮“尚未解决”的单点情形已逐项核实，本版已补齐。";
+                var reply = JSON.createObjectNode().put("status", outcome.equals("GAP") ? "COMPLETE" : outcome)
+                        .put("summary", summary).put("quote", "审稿已完成");
+                var gaps = reply.putArray("gaps");
+                if (outcome.equals("GAP")) gaps.add(ISSUE);
+                if (independent) reply.put("ignored", "not_in_review_envelope");
+                reply.set("data", data);
+                return reply.toString();
+            }
+        };
+        Stage stage = task == 5 ? new ReviewStage() : new ReferenceStage();
+        ResearchRun stopped;
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(task, stage), ignored -> { })) {
+            stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+        }
+        var reopened = new Notebook(home, profile);
+        var saved = reopened.run(id).orElseThrow();
+        assertEquals(stopped, saved);
+        assertEquals(List.of(true, false, true, false), calls, saved.gaps()::toString);
+        assertEquals(ResearchRun.Status.LIMIT, saved.status());
+        assertEquals(task, saved.step());
+        var last = saved.history().getLast();
+        assertEquals(ResearchRun.Action.RETRY, last.action());
+        var report = last.report();
+        var replay = new Stage.Context(reopened, home, profile, saved, 1, 70, revision);
+        assertEquals(complete, report.gaps(5).isEmpty(), () -> report.gaps(5).toString());
+        assertEquals(complete, ReviewStage.current(replay));
+        if (task == 6) assertEquals(!complete, ReferenceStage.reviewDue(replay));
+        if (complete) {
+            assertEquals(StepReport.Meaning.COMPLETE, report.meaning());
+            assertTrue(report.reply().contains("“尚未解决”"));
+            assertFalse(report.gaps(6).isEmpty(), "补审不能代替引用核验");
+        }
+        if (reader.equals("GAP") || coordinator.equals("GAP")) assertTrue(report.unresolved().contains(ISSUE));
+        if (!reader.equals("COMPLETE")) assertTrue(report.unresolved().contains(ResearchPilot.INDEPENDENT_INCOMPLETE));
+        if (coordinator.equals("INCOMPLETE")) assertEquals(StepReport.Meaning.INCOMPLETE, report.meaning());
+    }
+
+    // An older edition reached step six. Neither of its archived scores counts toward the current pair.
+    private static ResearchRun afterOlderReview(String id) {
+        var run = AuditJourneyTest.afterProofSkip(id, "old", 2);
+        for (String source : List.of("first", "second")) {
+            var sent = run.dispatch("old", "old-policy");
+            var receipts = StepReport.required(5).stream()
+                    .map(check -> new StepReport.Receipt(check, "old", source, source + "/" + check)).toList();
+            run = sent.finish(sent.pending().id(), new StepReport("old", "审稿已完成。", StepReport.Meaning.COMPLETE,
+                    "审稿已完成", List.of(), receipts));
+        }
+        return run;
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void pauseOrPolicyChangePreventsEvenTheFirstScoreCorrection(boolean pause, @TempDir Path home) throws Exception {
         AuditJourneyTest.copyRules(home, 4);

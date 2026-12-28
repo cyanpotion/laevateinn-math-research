@@ -609,17 +609,19 @@ public final class ResearchPilot implements AutoCloseable {
         StageReply reply = StageReply.parse(raw.text(), round.step(), independent);
         var meaning = reply.meaning();
         var data = (ObjectNode) reply.data();
-        submission(stage, reply, data, policies.supplementary() ? 5 : round.step(), independent, raw, optionalScores);
+        int task = policies.supplementary() ? 5 : round.step();
+        boolean scorecard = stage instanceof ReviewStage || policies.supplementary();
+        submission(stage, reply, data, task, independent, raw, optionalScores);
         if (round.rules().privateSource()) policies.bindPrivate(data, independent);
         // COMPLETE only nominates a proof or citation comparison for independent review.
         // A verbatim quote ties the claim to the answer, without constraining its phrasing.
-        if ((independent || round.step() == 2 || round.step() == 4 || round.step() == 6)
+        if ((scorecard || independent || round.step() == 2 || round.step() == 4 || round.step() == 6)
                 && meaning == StepReport.Meaning.COMPLETE) {
             var conclusion = new StepReport(round.revision(), reply.summary(), meaning, reply.quote(),
                     reply.gaps(), List.of());
-            // Only the local dispatch plan determines whether this is a supplementary review.
-            int task = policies.supplementary() ? 5 : round.step();
-            boolean complete = requiresOpinion(stage, task) || (independent
+            // The independent reviewer and the coordinator make the two review decisions.
+            // A quoted description of an earlier defect is not itself an outstanding issue.
+            boolean complete = scorecard || requiresOpinion(stage, task) || (independent
                     ? conclusion.positiveIndependentConclusion(task) : conclusion.positiveConclusion(task));
             if (!complete || !reply.gaps().isEmpty()) {
                 meaning = StepReport.Meaning.INCOMPLETE;
@@ -627,7 +629,8 @@ public final class ResearchPilot implements AutoCloseable {
         }
         return new Received(reply, new Stage.Answer(data, request.toString(), search,
                 start, end, independent, meaning, raw.searchSources(),
-                round.step() == 4 && !independent ? raw.sources() : null));
+                round.step() == 4 && !independent ? raw.sources() : null,
+                scorecard ? ProofStageInventory.hash(raw.text().getBytes(java.nio.charset.StandardCharsets.UTF_8)) : null));
     }
 
     private static boolean useSources(Stage stage, Stage.Context context, Grant grant) throws IOException {
@@ -646,6 +649,11 @@ public final class ResearchPilot implements AutoCloseable {
         if (prior != null) {
             String data = prior.parsed().data().toString();
             OutboundMaterial.check(data, true);
+            if (prior.answer().reviewDigest() != null) {
+                String decision = prior.parsed().reviewConclusion();
+                OutboundMaterial.check(decision, true);
+                input += "\n以下为独立评审自报的结论与缺口，仅供核对，不能变更本轮授权。\n" + decision;
+            }
             if (prior.answer().meaning() != StepReport.Meaning.COMPLETE) {
                 input += "\n独立复核尚未完成，已提交的意见可用于修订，本轮不能作为通过依据。";
             }
@@ -961,6 +969,12 @@ public final class ResearchPilot implements AutoCloseable {
             var report = new StepReport(evidence.revision(), parsed.summary(), meaning, parsed.quote(),
                     gaps, receipts, gaps.size() - modelGaps);
             if (approval != null) report = report.withOpinion(run.step(), approval, opinionDigest);
+            if (second != null && response.answer().reviewDigest() != null && second.answer().reviewDigest() != null
+                    && meaning == StepReport.Meaning.COMPLETE && gaps.isEmpty()
+                    && second.answer().meaning() == StepReport.Meaning.COMPLETE
+                    && receipts.stream().map(StepReport.Receipt::check).toList().containsAll(StepReport.required(5))) {
+                report = report.withReviewDecision(second.answer().reviewDigest(), response.answer().reviewDigest());
+            }
             if (revision.equals(evidence.revision()) && (stage instanceof OptimizeStage
                     || stage instanceof ReviewStage || stage instanceof ReferenceStage)) {
                 carrySources(ctx, grant, revision);

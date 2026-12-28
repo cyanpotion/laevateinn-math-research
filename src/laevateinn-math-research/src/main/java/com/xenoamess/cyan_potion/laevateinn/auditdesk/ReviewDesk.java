@@ -280,7 +280,15 @@ public final class ReviewDesk {
     /** Recheck the frozen material and score the submitted sheet using the built-in scorer. */
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile,
                               String form) throws IOException {
+        return save(notebook, paperId, edition, gameHome, profile, form, false);
+    }
+
+    static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile,
+                       String form, boolean automatic) throws IOException {
         var sheet = Sheet.read(form);
+        if (!automatic && sheet.decision() != null) {
+            throw new IllegalArgumentException("手录表单不能填写自动审稿的判断记录。");
+        }
         var root = gameHome.resolve("math_research_public");
         var store = new ReviewHistory(profile, paperId);
         var snapshot = store.snapshot();
@@ -301,6 +309,10 @@ public final class ReviewDesk {
         var input = ScoreForm.parse(root, rules, paperId, revision, sheet.id(), sheet.scores());
         verifyPrevious(notebook, paperId, edition, history);
         var previous = history.isEmpty() ? null : history.getLast().result();
+        if (previous != null && (sheet.incompleteDecision() || Sheet.read(history.getLast().comments()).incompleteDecision())) {
+            // Preserve the scores for inspection without reporting this pair as two matching independent reviews.
+            previous = null;
+        }
         var result = scorer.evaluate(input, previous);
         if (!rules.digest().equals(result.rulesDigest()) || !rules.digest().equals(scorer.snapshot().digest())
                 || !revision.equals(ReviewRevision.current(notebook, paperId, edition))) {
@@ -358,7 +370,12 @@ public final class ReviewDesk {
         return sheets;
     }
 
-    record Sheet(String binding, String id, String scores, String comments) {
+    record Sheet(String binding, String id, String scores, String comments, ReviewDecision decision) {
+        Sheet(String binding, String id, String scores, String comments) {
+            this(binding, id, scores, comments, ReviewDecision.read(comments));
+            if (decision != null && !decision.reviewer().equals(id)) throw ReviewDecision.invalid();
+        }
+
         static final int REASSESSMENT_CHARS = 65_536;
         // A score row starts with the reviewer's own location, not a manuscript quote.
         private static final Pattern SCORE_SEPARATOR = Pattern.compile(" · (?:缺口 |把握度 )?");
@@ -373,7 +390,12 @@ public final class ReviewDesk {
                 + "|(?:仍需|还需|尚需|仍待|尚待|有待)要?(?:补|修|改|核对|复核|处理|解决|审阅|重审)"
                 + "|(?:仍|还|尚)有[^。！？,;]{0,20}(?:建设性|提升空间|改进空间|提高空间|待修|待核|未解决)");
 
+        private boolean incompleteDecision() {
+            return decision != null && !decision.complete();
+        }
+
         boolean unfinished() {
+            if (decision != null) return !decision.complete();
             return ReviewIssues.hasDeferredDisposition(comments)
                     || ScoreForm.observations(scores).anyMatch(item -> item.getKey().equals("本轮复核")
                             ? unfinishedNote(item.getValue())

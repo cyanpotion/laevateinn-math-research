@@ -156,11 +156,69 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
     // Versioned and length-delimited so a newline or separator in one field cannot move into another.
     private Receipt opinion(int step, UUID request, String evidence, List<Receipt> local) {
         String prefix = OPINION + step + ":" + evidence + ":";
+        return new Receipt(Check.MODEL_OPINION, revision, request.toString(),
+                prefix + digest(prefix, request.toString(), local));
+    }
+
+    // A review has two distinct existing participants. Bind their actual deliveries to the
+    // local recheck without issuing an extra opinion or replacing the scorer's Git evidence.
+    private static final String DECISION = "#review-v1:";
+    private static final Pattern REVIEW_LOCATION = Pattern.compile(
+            "(research/reviews/auto-[0-9a-f-]{36}\\.json)" + DECISION + "([0-9a-f]{64}):([0-9a-f]{64}):[0-9a-f]{64}");
+
+    public StepReport withReviewDecision(String independent, String coordinator) {
+        var check = uniqueCurrent(Check.RECHECKED);
+        if (check == null || check != receipts.getLast() || hasOpinion() || hasReviewDecision()) {
+            throw new IllegalArgumentException("须有同版的审稿补验记录。");
+        }
+        var sealed = new ArrayList<>(receipts);
+        sealed.set(sealed.size() - 1, decision(check, independent, coordinator));
+        var result = new StepReport(revision, reply, meaning, quote, unresolved, sealed, localGapCount);
+        if (!result.gaps(5).isEmpty()) throw new IllegalArgumentException("审稿结论、双方答复或本机补验不完整。");
+        return result;
+    }
+
+    private boolean hasReviewDecision() {
+        return receipts.stream().anyMatch(r -> r.location.contains(DECISION));
+    }
+
+    private Receipt decision(Receipt check, String independent, String coordinator) {
+        String prefix = check.location + DECISION + independent + ":" + coordinator + ":";
+        return new Receipt(Check.RECHECKED, revision, check.source,
+                prefix + digest(prefix, check.source, receipts.subList(0, receipts.size() - 1)));
+    }
+
+    private boolean validReviewDecision() {
+        if (meaning != Meaning.COMPLETE || !unresolved.isEmpty() || !reply.contains(quote)
+                || quote.codePoints().noneMatch(Character::isLetter) || receipts.size() != required(5).size()) return false;
+        var check = uniqueCurrent(Check.RECHECKED);
+        var independent = review();
+        if (independent == null || check == null || check != receipts.getLast()
+                || !check.source.matches("auto-[0-9a-f-]{36}") || check.source.equals(independent.source)) return false;
+        var match = REVIEW_LOCATION.matcher(check.location);
+        return match.matches() && match.group(1).equals(independent.location)
+                && independent.location.equals("research/reviews/" + independent.source + ".json")
+                && check.equals(decision(new Receipt(Check.RECHECKED, revision, check.source, match.group(1)),
+                        match.group(2), match.group(3)));
+    }
+
+    /** Old reports have no answer digests. The matching Git sheet must also be a legacy one. */
+    public record ReviewBinding(String coordinator, String independentDigest, String coordinatorDigest) {}
+
+    public ReviewBinding reviewBinding() {
+        if (!gaps(5).isEmpty()) throw new IllegalStateException("本轮审稿尚无有效补验记录。");
+        var check = uniqueCurrent(Check.RECHECKED);
+        var location = REVIEW_LOCATION.matcher(check.location);
+        return location.matches() ? new ReviewBinding(check.source, location.group(2), location.group(3))
+                : new ReviewBinding(check.source, "", "");
+    }
+
+    private String digest(String prefix, String source, List<Receipt> local) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             try (var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {
                 field(out, prefix);
-                field(out, request.toString());
+                field(out, source);
                 field(out, revision);
                 field(out, reply);
                 field(out, quote);
@@ -172,8 +230,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
                     field(out, receipt.location);
                 }
             }
-            return new Receipt(Check.MODEL_OPINION, revision, request.toString(),
-                    prefix + HexFormat.of().formatHex(digest.digest()));
+            return HexFormat.of().formatHex(digest.digest());
         } catch (IOException | NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
         }
@@ -338,7 +395,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
     }
 
     private boolean positiveConclusion(int step, boolean independent) {
-        if (hasOpinion()) return !independent && gaps(step).isEmpty();
+        if (hasOpinion() || hasReviewDecision()) return !independent && gaps(step).isEmpty();
         return meaning == Meaning.COMPLETE && unresolved.isEmpty() && hasQuote()
                 && completionConflict(step, independent) == null;
     }
@@ -348,6 +405,10 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
         var gaps = new ArrayList<>(unresolved);
         if (hasOpinion()) {
             if (!validOpinion(step)) gaps.add("独立模型复核回执与本版结论或凭据不符，请重新复核");
+        } else if (hasReviewDecision()) {
+            if (!validReviewDecision()) gaps.add("审稿结论与双方答复或同版补验不一致，请复核。");
+            else if (step == 6) gaps.add("已完成本版补审，请继续核验引用。");
+            else if (step != 5) gaps.add("审稿结论不能用于其他步骤。");
         } else if (meaning != Meaning.COMPLETE || !hasQuote()) {
             gaps.add("主任务尚无明确完成结论及原句");
         } else {

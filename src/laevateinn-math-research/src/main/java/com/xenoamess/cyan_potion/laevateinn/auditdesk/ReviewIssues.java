@@ -77,11 +77,12 @@ final class ReviewIssues {
 
     /** Call after replay has checked every disposition against the outstanding issues. */
     static boolean hasDisposition(String form) {
-        return dispositions(form).anyMatch(value -> !deferred(value));
+        boolean structured = ReviewDecision.read(form) != null;
+        return dispositions(form).anyMatch(value -> structured || !deferred(value));
     }
 
     static boolean hasDeferredDisposition(String form) {
-        return dispositions(form).anyMatch(ReviewIssues::deferred);
+        return ReviewDecision.read(form) == null && dispositions(form).anyMatch(ReviewIssues::deferred);
     }
 
     private static Stream<String> dispositions(String form) {
@@ -101,6 +102,7 @@ final class ReviewIssues {
         var seen = new HashSet<String>();
         boolean entered = false;
         if (form == null) throw new IllegalArgumentException("缺少审稿意见表。");
+        boolean structured = ReviewDecision.read(form) != null;
         for (var line : form.lines().map(String::strip).toList()) {
             if (line.isEmpty() || line.startsWith("#")) continue;
             int sep = line.indexOf('=');
@@ -121,12 +123,13 @@ final class ReviewIssues {
                     }
                     if (value.isEmpty()) continue;
                     String[] proof = value.split("\\|", 2);
-                    if (proof.length != 2 || missingDetail(proof[0]) || missingDetail(proof[1])) {
+                    if (proof.length != 2 || (structured ? proof[0].isBlank() || proof[1].isBlank()
+                            : missingDetail(proof[0]) || missingDetail(proof[1]))) {
                         throw new IllegalArgumentException("关闭意见须同时写明修改说明和复核依据，以 | 分隔。");
                     }
                     // Keep the original number available for a future verified resolution,
                     // including when replaying an older history that already contains this note.
-                    if (deferred(value)) continue;
+                    if (!structured && deferred(value)) continue;
                     pending.remove(key.substring(RESOLVE.length()));
                     closed++;
                 }

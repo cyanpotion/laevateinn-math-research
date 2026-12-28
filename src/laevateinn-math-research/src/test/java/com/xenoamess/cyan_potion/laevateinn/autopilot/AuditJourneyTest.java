@@ -86,6 +86,12 @@ final class AuditJourneyTest {
         book.saveArticle(id, 0, TITLE, BODY);
         assertTrue(book.articleBuildVerified(id, 1));
         String revision = Stage.revisionOf(book, id);
+        var run = book.saveRun(id, afterProofSkip(id, revision, limit));
+        registerSource(book, id, 1, home, profile);
+        return run;
+    }
+
+    static ResearchRun afterProofSkip(String id, String revision, int limit) {
         ResearchRun run = ResearchRun.start(id, 4, limit);
         while (run.status() == Status.READY) {
             var pending = run.dispatch(revision, "no-proof-environment");
@@ -93,10 +99,7 @@ final class AuditJourneyTest {
         }
         assertEquals(Status.LIMIT, run.status());
         run = LegacySkip.skip(run);
-        book.saveRun(id, run);
         assertEquals(Set.of(4), run.skipped());
-
-        registerSource(book, id, 1, home, profile);
         return run;
     }
 
@@ -201,6 +204,7 @@ final class AuditJourneyTest {
         private String execution;
         boolean closed;
         private boolean firstLessonIncomplete;
+        private boolean quoteReviewHistory;
 
         Script(Notebook book, String id, int edition, Path home, Path profile) {
             this(book, id, edition, home, profile, false);
@@ -266,6 +270,10 @@ final class AuditJourneyTest {
                 assertTrue(material.contains("C1 R1 "));
             }
             String summary = "本轮审稿已完成。";
+            if (quoteReviewHistory && scheduledStep == 5 && run.used() == 1) {
+                summary += independent ? "旧稿中“尚未解决”的单点情形已给出证明。"
+                        : "旧稿的“仍有建设性意见”已逐项复核，本版均已处理。";
+            }
             ObjectNode data;
             switch (role) {
                 case "5.1.independent", "5.2.independent" -> {
@@ -419,6 +427,7 @@ final class AuditJourneyTest {
         assumeTrue(TexCompiler.available(), "Integration requires a local TeX engine");
         var ready = prepare(10);
         var script = new Script(book, id, 1, home, profile);
+        script.quoteReviewHistory = true;
         var stages = Map.<Integer, Stage>of(5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
         String revision = Stage.revisionOf(book, id);
         Path head = book.store().open(id).directory().resolve(".git/refs/heads/master");
@@ -453,6 +462,7 @@ final class AuditJourneyTest {
         assertEquals(List.of(Action.RETRY, Action.PASS, Action.RETRY, Action.PASS, Action.PASS),
                 decisions.stream().map(ResearchRun.Event::action).toList());
         assertEquals(List.of(5, 5, 6, 6, 7), decisions.stream().map(ResearchRun.Event::step).toList());
+        assertTrue(decisions.get(1).report().reply().contains("“仍有建设性意见”"));
         for (var event : decisions) {
             assertEquals(revision, event.report().revision());
             var checks = event.report().receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet());

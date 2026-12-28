@@ -30,6 +30,58 @@ final class ReviewedStepReportTest {
         return new StepReport("v1", text, Meaning.COMPLETE, text, List.of(), receipts);
     }
 
+    private static StepReport review(String text) {
+        String reader = "auto-" + REQUEST;
+        String coordinator = "auto-115eba88-7260-4bc4-863a-dad9eaa13499";
+        String path = "research/reviews/" + reader + ".json";
+        return complete(text, List.of(
+                new Receipt(Check.REVIEW, "v1", reader, path),
+                new Receipt(Check.EQUAL_REVIEWS, "v1", "ReviewScorer", path),
+                new Receipt(Check.NO_IMPROVEMENTS, "v1", reader, path),
+                new Receipt(Check.RECHECKED, "v1", coordinator, path)));
+    }
+
+    @Test void resolvedHistoricalFindingsSurviveReopenButNeverCertifyTheReferenceAudit() throws Exception {
+        var old = review("审稿完成。原稿尚未完成的论证本版已补齐。");
+        rejected(5, old);
+        var current = old.withReviewDecision(EVIDENCE, "a".repeat(64));
+        var restored = JSON.readValue(JSON.writeValueAsBytes(current), StepReport.class);
+        assertEquals(current, restored);
+        assertTrue(restored.gaps(5).isEmpty());
+        assertTrue(restored.positiveConclusion(5));
+        assertEquals(EVIDENCE, restored.reviewBinding().independentDigest());
+        assertEquals("a".repeat(64), restored.reviewBinding().coordinatorDigest());
+        assertEquals(restored.receipts().getLast().source(), restored.reviewBinding().coordinator());
+        assertEquals("", review("本轮审稿完成。").reviewBinding().coordinatorDigest());
+        assertFalse(restored.positiveIndependentConclusion(5));
+        rejected(6, restored);
+        assertTrue(restored.gaps(6).contains("已完成本版补审，请继续核验引用。"));
+        assertThrows(IllegalArgumentException.class, () -> current.withReviewDecision(EVIDENCE, EVIDENCE));
+        assertThrows(IllegalArgumentException.class, () -> old.withReviewDecision("bad", EVIDENCE));
+    }
+
+    @Test void reviewRequiresExactTwoDeliveriesBothRolesAndAllLocalChecks() {
+        var old = review("本轮审稿已完成。");
+        var signed = old.withReviewDecision(EVIDENCE, "a".repeat(64));
+        rejected(5, complete("本轮已完成审稿。", signed.receipts()));
+        rejected(5, new StepReport("v1", old.reply(), Meaning.INCOMPLETE, old.quote(), List.of(), signed.receipts()));
+        rejected(5, new StepReport("v1", old.reply(), Meaning.COMPLETE, old.quote(), List.of("有待办"), signed.receipts()));
+        var local = new ArrayList<>(signed.receipts());
+        var seal = local.getLast();
+        for (String part : List.of(EVIDENCE, "a".repeat(64), seal.location().substring(seal.location().length() - 64))) {
+            local.set(local.size() - 1, new Receipt(Check.RECHECKED, "v1", seal.source(),
+                    seal.location().replace(part, "b".repeat(64))));
+            rejected(5, complete(old.reply(), local));
+        }
+        local.set(local.size() - 1, seal);
+        local.remove(1);
+        rejected(5, complete(old.reply(), local));
+        var same = new ArrayList<>(old.receipts());
+        same.set(3, new Receipt(Check.RECHECKED, "v1", same.getFirst().source(), same.getFirst().location()));
+        assertThrows(IllegalArgumentException.class, () ->
+                complete(old.reply(), same).withReviewDecision(EVIDENCE, EVIDENCE));
+    }
+
     private static StepReport legacy(int step) {
         return complete(step == 4 ? "本版全文所有数学结论均已完成形式化证明。"
                 : "本版全篇参考文献及引用均已核验完成，无遗留问题。", local(step));
