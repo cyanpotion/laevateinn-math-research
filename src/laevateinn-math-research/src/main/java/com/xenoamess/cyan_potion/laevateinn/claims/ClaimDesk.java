@@ -241,21 +241,35 @@ public final class ClaimDesk {
 
     /** Step four only. Point into the authorized manuscript without sharing the form or any free text. */
     public static String pendingLocations(Notebook notebook, String id, int edition, Path profile) throws IOException {
-        var pending = pendingRows(notebook, id, edition, profile);
+        return locations(pendingRows(notebook, id, edition, profile), profile, 0,
+                "仅供定位，请复核原文、前提和证据，重交完整清单和证明。");
+    }
+
+    /** Skip the saved prefix while retaining the original one-based candidate numbers. */
+    public static String pendingLocations(Notebook notebook, String id, int edition, Path profile, int offset)
+            throws IOException {
+        if (offset < 0) throw new IllegalArgumentException("已保存的候选数量不能为负数。");
+        return locations(pendingRows(notebook, id, edition, profile), profile, offset,
+                "仅供定位，请按原序号复核原文、前提和证据。");
+    }
+
+    private static String locations(Optional<PendingRows> pending, Path profile, int offset, String guidance)
+            throws IOException {
         if (pending.isEmpty()) return "";
         var page = pending.get().page;
         var rows = pending.get().rows;
         var body = pending.get().body;
-        var out = new StringBuilder("本版待审候选共 ").append(rows.size()).append(" 项，未核定，无证明草案。")
+        var out = new StringBuilder("本版待审候选共 ").append(rows.size())
+                .append(offset == 0 ? " 项，未核定，无证明草案。" : " 项，未核定，无完整证明草案。")
                 .append("按清单顺序列出正文行，方括号内为从 1 起的原文字符范围，箭头指向建议的证明起始行。")
-                .append("仅供定位，请复核原文、前提和证据，重交完整清单和证明。\n");
+                .append(guidance).append('\n');
         var proofLine = java.util.regex.Pattern.compile("正文第 ([1-9][0-9]{0,6}) 行");
-        int shown = 0;
-        for (var row : rows) {
-            if (out.length() > 3800) break;
+        int index = offset;
+        while (index < rows.size() && out.length() <= 3800) {
+            var row = rows.get(index++);
             String line = body.get(row.line() - 1);
             int start = line.indexOf(row.statement());
-            out.append(++shown).append(" L").append(row.line());
+            out.append(index).append(" L").append(row.line());
             if (line.indexOf(row.statement(), start + 1) < 0) {
                 int first = line.codePointCount(0, start);
                 out.append('[').append(first + 1).append('-')
@@ -268,7 +282,7 @@ public final class ClaimDesk {
             }
             out.append('\n');
         }
-        if (shown < rows.size()) out.append("还有 ").append(rows.size() - shown).append(" 项未列出。\n");
+        if (index < rows.size()) out.append("还有 ").append(rows.size() - index).append(" 项未列出。\n");
         var other = ClaimDeskFindings.read(profile, page.key, page.lines).unlistedLines(rows, body);
         if (!other.isEmpty()) {
             out.append("此前候选中另有 ").append(other.size()).append(" 项未按原文列入本清单，可能是改写或误报，请核对。");

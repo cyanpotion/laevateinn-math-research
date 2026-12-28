@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -44,6 +45,41 @@ final class ClaimDeskPendingTest {
         assertFalse(locations.contains("Base_9"));
         assertFalse(locations.contains("n ≥ 1"));
         assertFalse(locations.contains("Proof of Theorem 2"));
+    }
+
+    @Test void continuationSkipsSavedRowsWithoutRequestingTheCompleteListEvenAtZero() throws IOException {
+        assertTrue(ClaimDesk.pendingLocations(book, id, 1, profile).contains("重交完整清单和证明"));
+        var first = ClaimDesk.pendingLocations(book, id, 1, profile, 0);
+        assertFalse(first.contains("重交完整清单"));
+        assertTrue(first.contains("\n1 L1[10-24]→L3\n2 L2[12-26]\n"));
+        var next = ClaimDesk.pendingLocations(book, id, 1, profile, 1);
+        assertTrue(next.startsWith("本版待审候选共 2 项，未核定"));
+        assertFalse(next.contains("重交完整清单"));
+        assertEquals(List.of("2 L2[12-26]"), next.lines().skip(1).toList());
+        assertFalse(next.contains("Proof of Theorem 2"));
+        assertThrows(IllegalArgumentException.class, () -> ClaimDesk.pendingLocations(book, id, 1, profile, -1));
+    }
+
+    @Test void pagesResumeAtTheNextOriginalNumberAndKeepUnlistedFindingsSeparate() throws IOException {
+        var rows = IntStream.rangeClosed(1, 700).mapToObj(i -> new ClaimDesk.Row("C" + i, List.of(1),
+                "One equals one.", "Private premise", "正文第 3 行", "Example.item" + i)).toList();
+        ClaimDesk.propose(book, id, 1, profile, rows);
+        int offset = 0;
+        while (offset < rows.size()) {
+            String page = ClaimDesk.pendingLocations(book, id, 1, profile, offset);
+            assertTrue(page.startsWith("本版待审候选共 700 项，未核定"));
+            assertTrue(page.length() <= 4096);
+            assertTrue(page.contains("此前候选中另有 1 项"));
+            assertTrue(page.endsWith(" L2\n"));
+            assertFalse(page.contains("Private") || page.contains("Example"));
+            var locations = page.lines().filter(line -> Character.isDigit(line.charAt(0))).toList();
+            assertFalse(locations.isEmpty());
+            for (String location : locations) assertEquals(++offset + " L1[10-24]→L3", location);
+            int remaining = rows.size() - offset;
+            if (remaining > 0) assertTrue(page.contains("还有 " + remaining + " 项未列出。"));
+            else assertFalse(page.contains("项未列出"));
+        }
+        assertEquals(rows.size(), offset);
     }
 
     @Test void revisionDoesNotInheritCandidatesEvenWhenBothExcerptsStillMatch() throws IOException {
