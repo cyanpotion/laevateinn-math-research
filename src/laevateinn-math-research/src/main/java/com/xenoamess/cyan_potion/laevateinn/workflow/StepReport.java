@@ -1,12 +1,20 @@
 package com.xenoamess.cyan_potion.laevateinn.workflow;
 
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
@@ -45,7 +53,8 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
         METRICS("七项均达标或有不适用依据"), ZERO_ERRORS("三类错误及待核项清零"),
         FINAL_FILES("最终文件与回执一致"), COMMIT("本地提交与回读"),
         LESSON("本篇经验"), INDEX("经验索引"), CHECKLIST("下一篇检查表"),
-        OVERLAP("前作原文位置及覆盖范围"), DERIVATIVE("另存的衍生目标");
+        OVERLAP("前作原文位置及覆盖范围"), DERIVATIVE("另存的衍生目标"),
+        MODEL_OPINION("独立模型复核意见");
 
         private final String description;
 
@@ -101,6 +110,78 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
     /** Capture a raw reply when no independent local assessment is available. */
     public static StepReport unverified(String revision, String reply) {
         return new StepReport(revision, reply, Meaning.UNCLEAR, "", List.of(), List.of());
+    }
+
+    private static final String OPINION = "model-opinion-v1:";
+    private static final Pattern OPINION_LOCATION = Pattern.compile(OPINION + "[46]:([0-9a-f]{64}):[0-9a-f]{64}");
+
+    /** Only the trusted coordinator may issue this after an explicit independent approval. */
+    public StepReport withOpinion(int step, UUID request, String evidenceDigest) {
+        if ((step != 4 && step != 6) || request == null || evidenceDigest == null
+                || !evidenceDigest.matches("[0-9a-f]{64}") || hasOpinion()) {
+            throw new IllegalArgumentException("独立复核的步骤、请求号或材料摘要无效，或已有复核回执");
+        }
+        var reviewed = new ArrayList<>(receipts);
+        reviewed.add(opinion(step, request, evidenceDigest, receipts));
+        var result = new StepReport(revision, reply, meaning, quote, unresolved, reviewed, localGapCount);
+        if (!result.gaps(step).isEmpty()) {
+            throw new IllegalArgumentException("须有明确完成状态、逐字摘句、完整同版凭据及独立复核，且无待办");
+        }
+        return result;
+    }
+
+    private boolean hasOpinion() {
+        // Changing the check alone must not turn a reviewed report into a legacy one.
+        return receipts.stream().anyMatch(r -> r.check == Check.MODEL_OPINION
+                || r.location.startsWith(OPINION) && OPINION_LOCATION.matcher(r.location).matches());
+    }
+
+    private boolean validOpinion(int step) {
+        if ((step != 4 && step != 6) || meaning != Meaning.COMPLETE || !unresolved.isEmpty()
+                || !reply.contains(quote) || quote.codePoints().noneMatch(Character::isLetter)) return false;
+        Receipt receipt = uniqueCurrent(Check.MODEL_OPINION);
+        if (receipt == null || receipt != receipts.getLast()) return false;
+        var location = OPINION_LOCATION.matcher(receipt.location);
+        if (!location.matches()) return false;
+        var local = receipts.subList(0, receipts.size() - 1);
+        try {
+            UUID request = UUID.fromString(receipt.source);
+            return receipt.equals(opinion(step, request, location.group(1), local))
+                    && local.stream().allMatch(receipt::independentOf);
+        } catch (IllegalArgumentException malformedRequest) {
+            return false;
+        }
+    }
+
+    // Versioned and length-delimited so a newline or separator in one field cannot move into another.
+    private Receipt opinion(int step, UUID request, String evidence, List<Receipt> local) {
+        String prefix = OPINION + step + ":" + evidence + ":";
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            try (var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {
+                field(out, prefix);
+                field(out, request.toString());
+                field(out, revision);
+                field(out, reply);
+                field(out, quote);
+                out.writeInt(local.size());
+                for (var receipt : local) {
+                    field(out, receipt.check.name());
+                    field(out, receipt.revision);
+                    field(out, receipt.source);
+                    field(out, receipt.location);
+                }
+            }
+            return new Receipt(Check.MODEL_OPINION, revision, request.toString(),
+                    prefix + HexFormat.of().formatHex(digest.digest()));
+        } catch (IOException | NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    private static void field(DataOutputStream out, String text) throws IOException {
+        out.writeInt(text.length());
+        out.writeChars(text);
     }
 
     /** Minimum receipts. Step 3 also requires either TARGET or EXHAUSTED. */
@@ -246,7 +327,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
                 && directSpeech.contains(support);
     }
 
-    /** Semantic gate only. Advancing the workflow also requires all the local receipts in gaps(). */
+    /** A reviewed conclusion depends on its exact local receipts. Legacy conclusions use the text alone. */
     public boolean positiveConclusion(int step) {
         return positiveConclusion(step, false);
     }
@@ -257,6 +338,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
     }
 
     private boolean positiveConclusion(int step, boolean independent) {
+        if (hasOpinion()) return !independent && gaps(step).isEmpty();
         return meaning == Meaning.COMPLETE && unresolved.isEmpty() && hasQuote()
                 && completionConflict(step, independent) == null;
     }
@@ -264,7 +346,9 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
     /** Return actionable gaps for the next dispatch. Empty only when both gates pass. */
     public List<String> gaps(int step) {
         var gaps = new ArrayList<>(unresolved);
-        if (meaning != Meaning.COMPLETE || !hasQuote()) {
+        if (hasOpinion()) {
+            if (!validOpinion(step)) gaps.add("独立模型复核回执与本版结论或凭据不符，请重新复核");
+        } else if (meaning != Meaning.COMPLETE || !hasQuote()) {
             gaps.add("主任务尚无明确完成结论及原句");
         } else {
             String conflict = completionConflict(step, false);
