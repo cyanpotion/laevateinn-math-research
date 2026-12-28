@@ -925,13 +925,15 @@ public final class ResearchPilot implements AutoCloseable {
             if (!held && reviewMaterials != null && !reviewMaterials.equals(ReviewMaterials.freeze(ctx)))
                 throw new RulesChanged();
             var parsed = response.parsed();
+            var recovered = !held && proofFiles && retry == null
+                    ? ProofStage.recoveredChecks(ctx, response.answer()) : List.<StepReport.Receipt>of();
             var prior = retry != null && retry.instructions() == run.instructions().size()
-                    ? retry.receipts() : List.<StepReport.Receipt>of();
+                    ? retry.receipts() : recovered;
             AutomaticLeanTrial.Prepared prepared = null;
             // Only skip the preliminary compile. Installation still rechecks all receipts, and
             // a change after this check falls back to full replay before a fresh model opinion.
             if (!held && proofFiles && response.answer().meaning() == StepReport.Meaning.COMPLETE
-                    && !raw.sources().solution().isBlank()
+                    && recovered.isEmpty() && !raw.sources().solution().isBlank()
                     && !(retry != null && retry.inputs() != null && retry.inputs().canSkipTrial(ctx, response.answer(), prior))) {
                 update(ctx, "隔离试编解答并核对 Lean 退出码与诊断");
                 check(ctx, round, grant, policies);

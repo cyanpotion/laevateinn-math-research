@@ -457,13 +457,48 @@ public final class ProofStage implements Stage {
         }
     }
 
+    // An interrupted opinion can outlive its in-memory grant. Recover only a local result,
+    // never the old author response, authorization, or model decision. The new submission
+    // must describe the installed proof, including the exact source bytes and claim order.
+    static List<StepReport.Receipt> recoveredChecks(Context c, Answer next) throws IOException {
+        var run = c.run();
+        var pending = run.pending();
+        if (run.step() != 4 || run.status() != ResearchRun.Status.PENDING || pending == null
+                || next.sources() == null || next.meaning() != StepReport.Meaning.COMPLETE
+                || next.blindReadOnly() || next.data() == null || !next.data().path("claims").isArray()
+                || next.data().size() != 1 || next.data().path("claims").isEmpty()
+                || pending.instructionCount() != run.instructions().size()) return List.of();
+        for (var event : run.history().reversed()) {
+            if (event.step() != 4) break;
+            if (event.action() == ResearchRun.Action.DISPATCH && pending.equals(event.attempt())) continue;
+            if (event.action() == ResearchRun.Action.RECOVER || event.action() == ResearchRun.Action.EXTEND
+                    || event.action() == ResearchRun.Action.PAUSE || event.action() == ResearchRun.Action.RESUME) continue;
+            var previous = event.attempt();
+            if (event.action() != ResearchRun.Action.INTERRUPT || previous == null
+                    || !previous.revision().equals(pending.revision()) || !c.revision().equals(pending.revision())
+                    || !previous.rulesVersion().equals(pending.rulesVersion())
+                    || previous.instructionCount() != pending.instructionCount()) break;
+            var checked = currentResult(c);
+            if (checked.isEmpty() || !pending.rulesVersion().equals(rules(c))) break;
+            var installed = review(c).filter(ClaimDesk::automatic);
+            if (installed.isEmpty() || !installed.get().rows().equals(candidates(c, next.data().get("claims")))) break;
+            var store = c.notebook().store();
+            if (!Arrays.equals(store.readEvidence(c.id(), "lean/Challenge.lean").orElse(null),
+                    next.sources().challenge().getBytes(UTF_8))
+                    || !Arrays.equals(store.readEvidence(c.id(), "lean/Solution.lean").orElse(null),
+                    next.sources().solution().getBytes(UTF_8))) break;
+            return checked.get().receipts();
+        }
+        return List.of();
+    }
+
     private static Optional<Formalization.Result> matchingReplay(Context c, List<StepReport.Receipt> priorChecks) {
         return currentResult(c).filter(result -> result.receipts().equals(priorChecks));
     }
 
     private Evidence verifySubmission(Context c, List<StepReport.Receipt> priorChecks, AutomaticLeanTrial.Prepared prepared)
             throws IOException, InterruptedException {
-        // Only a retry after an independent objection can supply the previous local receipts.
+        // A retry after an objection or interruption may supply previous local receipts.
         // Revalidate every byte against the same observed session. Never reuse the model's decision.
         if (!priorChecks.isEmpty()) {
             var prior = matchingReplay(c, priorChecks);
