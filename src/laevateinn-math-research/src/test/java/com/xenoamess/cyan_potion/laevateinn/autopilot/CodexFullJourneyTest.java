@@ -33,7 +33,7 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ManuscriptJourneyTe
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** One synthetic Codex single draw and fifteen stdio turns. Git, TeX, the scorers and both proof tools run locally. */
+/** One synthetic Codex single draw and sixteen stdio turns. Git, TeX, the scorers and both proof tools run locally. */
 @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
 @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
@@ -56,6 +56,7 @@ final class CodexFullJourneyTest {
     private String id;
     private ManuscriptJourneyTest.Script author;
     private AuditJourneyTest.Script audit;
+    private final FullJourneyTest.Opinions opinions = new FullJourneyTest.Opinions();
 
     private static Article article() {
         String title = "Two Tallies of the Same Edge Set";
@@ -87,11 +88,14 @@ final class CodexFullJourneyTest {
 
     // The existing manuscript and audit scenarios supply only the simulated app-server's final text.
     private Reply answer(Request request, int step) throws IOException {
+        if (request.independent() && !request.search()) {
+            assertNull(request.tools());
+            opinions.observe(step, request.id(), request.message());
+        }
         if (step < 4) return new Reply(author.send(request.id(), request.message(), request.search(), request.independent(), step));
         if (step > 4) return new Reply(audit.send(request.id(), request.message(), request.search(), request.independent(), step));
         assertFalse(request.search());
         if (request.independent()) {
-            assertNull(request.tools());
             assertEquals(2, ClaimDesk.reviewed(book, id, 2, profile).orElseThrow().rows().size());
             return new Reply(FullJourneyTest.proofVerdict(request.message(), TOTAL));
         }
@@ -169,6 +173,8 @@ final class CodexFullJourneyTest {
             assertEquals(4, pilot.change(id, ResearchRun::recover).step());
             var finished = run(pilot, server);
             assertEquals(ResearchRun.Status.SHELVED, finished.status(), () -> finished.step() + " " + finished.gaps());
+            assertEquals(11, finished.total());
+            opinions.verify(finished, audit);
             assertEquals(List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
                     "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), audit.calls);
             server.verifyTurns(id);

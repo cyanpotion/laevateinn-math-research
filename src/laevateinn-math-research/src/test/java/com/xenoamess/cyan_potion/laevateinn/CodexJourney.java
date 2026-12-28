@@ -189,7 +189,16 @@ public final class CodexJourney {
     public ResearchPilot.Channel channel(String id, int target, int firstStep, Script script) throws IOException {
         var provider = new CodexResearchProvider(request -> {
             var server = new SyntheticCodexCheck();
-            int step = room.notebook.run(id).orElseThrow().step();
+            var run = room.notebook.run(id).orElseThrow();
+            int step = run.step();
+            if (step == 6 && !request.search()) {
+                assertTrue(request.independent());
+                assertEquals(2, run.pending().number());
+                assertNotEquals(run.pending().calls().coordinator(), request.id());
+                assertNotEquals(run.pending().calls().independent(), request.id());
+                assertTrue(request.message().input().lines()
+                        .anyMatch(line -> line.matches("executionSha256=[0-9a-f]{64}")));
+            }
             var answer = script.answer(request, step);
             var calls = calls(request, step, answer.files());
             turns.add(new Turn(server, request, step, calls));
@@ -203,9 +212,13 @@ public final class CodexJourney {
 
     public void verifyTurns(String id) throws IOException {
         var receipts = BudgetLog.load(room.profile).receipts();
-        assertEquals(List.of(1, 2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7), turns.stream().map(Turn::step).toList());
+        assertEquals(List.of(1, 2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7), turns.stream().map(Turn::step).toList());
         assertEquals(List.of(false, false, true), turns.stream().filter(turn -> turn.step() == 4)
                 .map(turn -> turn.request().independent()).toList());
+        var audit = turns.stream().filter(turn -> turn.step() == 6).map(Turn::request).toList();
+        assertEquals(List.of(false, true, false, true), audit.stream().map(Request::independent).toList());
+        assertEquals(List.of(true, true, true, false), audit.stream().map(Request::search).toList());
+        assertEquals(turns.size(), turns.stream().map(turn -> turn.request().id()).distinct().count());
         assertEquals(turns.size(), receipts.size());
         for (var turn : turns) {
             var request = turn.request();

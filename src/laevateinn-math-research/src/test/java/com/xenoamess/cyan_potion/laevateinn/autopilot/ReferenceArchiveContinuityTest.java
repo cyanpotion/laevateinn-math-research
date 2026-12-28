@@ -71,6 +71,7 @@ class ReferenceArchiveContinuityTest {
             var fresh = new AuditJourneyTest.Script(book, id, 1, home, profile);
             var result = pilot.start(reopened, 70, revision, fresh).toCompletableFuture().get(90, TimeUnit.SECONDS);
             assertEquals(List.of("6.1.main", "6.2.independent", "6.2.main"), fresh.calls);
+            assertTrue(fresh.opinions.isEmpty());
             assertEquals(6, result.step());
             assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("I1-C1-MATHEMATICS")), result.gaps()::toString);
         }

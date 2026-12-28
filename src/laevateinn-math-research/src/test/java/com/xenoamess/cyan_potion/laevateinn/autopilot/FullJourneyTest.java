@@ -33,6 +33,7 @@ import org.junit.jupiter.api.parallel.Resources;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +54,10 @@ final class FullJourneyTest {
     private static final String TOTAL = "Every natural edge count $m$ satisfies $m + m = (1 + 1)m$.";
     private static final String GENERAL = "Counts.total";
     private static final String ZERO = "Counts.zero";
+    private static final String PROOF_QUOTE = "本版全文所有数学结论均已完成形式化证明。";
+    private static final String PROOF_SUMMARY = PROOF_QUOTE + "定理一采用分配律，定理二核对零值情形。";
+    private static final String AUDIT_QUOTE = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+    private static final String AUDIT_SUMMARY = AUDIT_QUOTE + "共核对一条书目和一处引用。";
     private static final String NATIVE_ROOT = "laevateinn.proof.nativeRoot";
     private static final String FIRST_HEADER = "theorem " + GENERAL + " (m : Nat) : m + m = (1 + 1) * m := by";
     private static final String ZERO_HEADER = "theorem " + ZERO + " : (0 : Nat) + 0 = 0 ∧ (1 + 1) * (0 : Nat) = 0 := by";
@@ -68,7 +73,45 @@ final class FullJourneyTest {
     private Notebook book;
     private String id;
     private final Set<UUID> proofRequests = new HashSet<>();
-    private final Set<UUID> verdictRequests = new HashSet<>();
+    private final Opinions opinions = new Opinions();
+
+    /** Correlate the fresh, tool-free requests with the receipts saved in the original workflow rounds. */
+    static final class Opinions {
+        private record Seen(UUID request, String digest) {}
+        private final Map<Integer, Seen> seen = new HashMap<>();
+
+        void observe(int step, UUID request, Message message) {
+            var hashes = message.input().lines().filter(line -> line.matches("executionSha256=[0-9a-f]{64}")).toList();
+            assertEquals(1, hashes.size());
+            String digest = hashes.getFirst().substring("executionSha256=".length());
+            assertNull(seen.put(step, new Seen(request, digest)), "Duplicate independent opinion");
+        }
+
+        void verify(ResearchRun finished, AuditJourneyTest.Script audit) {
+            assertEquals(finished.skipped().contains(4) ? Set.of(6) : Set.of(4, 6), seen.keySet());
+            assertEquals(List.of(seen.get(6).request()), audit.opinions);
+            assertEquals(seen.size(), seen.values().stream().map(Seen::request).distinct().count());
+            for (var event : finished.history()) {
+                if (event.report() == null) continue;
+                var report = event.report();
+                var receipts = report.receipts().stream().filter(r -> r.check() == Check.MODEL_OPINION).toList();
+                var expected = seen.get(event.step());
+                if (expected == null || event.action() != Action.PASS) {
+                    assertTrue(receipts.isEmpty());
+                    continue;
+                }
+                assertEquals(event.step() == 4 ? PROOF_QUOTE : AUDIT_QUOTE, report.quote());
+                assertEquals(event.step() == 4 ? PROOF_SUMMARY : AUDIT_SUMMARY, report.reply());
+                assertEquals(1, receipts.size());
+                var opinion = receipts.getFirst();
+                assertEquals(report.revision(), opinion.revision());
+                assertEquals(expected.request().toString(), opinion.source());
+                assertTrue(opinion.location().matches("model-opinion-v1:" + event.step() + ":"
+                        + expected.digest() + ":[0-9a-f]{64}"));
+                assertTrue(report.gaps(event.step()).isEmpty());
+            }
+        }
+    }
 
     // The article states arithmetic identities. The cited tree definition supplies context.
     private static Article counting() {
@@ -110,6 +153,7 @@ final class FullJourneyTest {
 
         @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                 throws IOException {
+            if (independent && !search) opinions.observe(step, request, message);
             if (step < 4) return author.send(request, message, search, independent, step);
             if (step > 4) return audit.send(request, message, search, independent, step);
             assertEquals(4, step);
@@ -118,7 +162,6 @@ final class FullJourneyTest {
                 assertTrue(nativeProof);
                 assertEquals(2, proofRequests.size());
                 assertFalse(proofRequests.contains(request));
-                assertTrue(verdictRequests.add(request));
                 assertEquals(2, ClaimDesk.reviewed(book, id, 2, profile).orElseThrow().rows().size());
                 return proofVerdict(message, TOTAL);
             }
@@ -172,9 +215,8 @@ final class FullJourneyTest {
     }
 
     static String proofReply(ObjectNode data) {
-        String conclusion = "本版全文所有数学结论均已完成形式化证明。";
         var reply = JSON.createObjectNode().put("status", "COMPLETE")
-                .put("summary", conclusion).put("quote", conclusion);
+                .put("summary", PROOF_SUMMARY).put("quote", PROOF_QUOTE);
         reply.putArray("gaps");
         if (!data.has("claims")) data.putArray("claims");
         reply.set("data", data);
@@ -367,7 +409,7 @@ final class FullJourneyTest {
              var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> { })) {
             var first = new ThroughProof();
             var result = send(pilot, direct ? responses.channel(first) : first);
-            assertTrue(verdictRequests.isEmpty());
+            assertTrue(opinions.seen.isEmpty());
             if (direct) responses.verifyDraft();
             assertEquals(List.of(1, 2, 3, 3), first.author.steps);
             assertEquals(revised, book.draft(id, 2).orElseThrow().body());
@@ -381,7 +423,7 @@ final class FullJourneyTest {
             finished = send(pilot, direct ? responses.channel(continuation) : continuation);
             if (direct) responses.verifyTurns();
             assertEquals(Status.SHELVED, finished.status(), () -> finished.step() + " " + finished.gaps());
-            assertEquals(nativeProof ? 1 : 0, verdictRequests.size());
+            opinions.verify(finished, continuation.audit);
             assertEquals(List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
                     "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), continuation.audit.calls);
         }

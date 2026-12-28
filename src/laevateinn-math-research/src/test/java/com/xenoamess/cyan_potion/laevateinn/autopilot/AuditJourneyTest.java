@@ -54,6 +54,8 @@ final class AuditJourneyTest {
             + "\nIt has no pair of distinct vertices.\n\n# References\n[1] " + CITATION + " " + ORIGIN;
     private static final String INITIAL = "初核独有的检索笔记";
     private static final String BLIND = "盲核独有的检索笔记";
+    private static final String CONCLUSION = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+    private static final String SUMMARY = CONCLUSION + "共核对一条书目和一处引用。";
     @TempDir Path home;
     private Notebook book;
     private Path profile;
@@ -185,7 +187,9 @@ final class AuditJourneyTest {
         private final Path home;
         private final Path profile;
         final List<String> calls = new ArrayList<>();
+        final List<UUID> opinions = new ArrayList<>();
         final Set<UUID> ids = new HashSet<>();
+        private String execution;
         boolean closed;
         private boolean firstLessonIncomplete;
 
@@ -204,13 +208,25 @@ final class AuditJourneyTest {
             var run = book.run(id).orElseThrow();
             assertEquals(Status.PENDING, run.status());
             assertEquals(run.step(), scheduledStep);
-            assertEquals(run.step() == 6 || independent && run.step() == 5, search);
             assertTrue(ids.add(request));
-            String role = run.step() + "." + run.pending().number() + (independent ? ".independent" : ".main");
-            calls.add(role);
             String material = message.input();
             assertFalse(material.contains(home.toString()));
             assertFalse(material.contains("local-source.pdf"));
+            if (scheduledStep == 6 && independent && !search) {
+                assertEquals("6.2.main", calls.getLast());
+                assertNotEquals(run.pending().calls().independent(), request);
+                assertNotEquals(run.pending().calls().coordinator(), request);
+                var digest = Pattern.compile("(?m)^executionSha256=([0-9a-f]{64})$").matcher(material);
+                assertTrue(digest.find());
+                execution = digest.group(1);
+                assertTrue(material.contains(SUMMARY));
+                assertTrue(material.contains(BLIND));
+                opinions.add(request);
+                return ReferenceVerdictTest.pass(material);
+            }
+            assertEquals(run.step() == 6 || independent && run.step() == 5, search);
+            String role = run.step() + "." + run.pending().number() + (independent ? ".independent" : ".main");
+            calls.add(role);
             boolean verified = !run.skipped().contains(4);
             String boundary = verified ? ZERO : SECOND;
             if (independent) assertTrue(material.contains(boundary));
@@ -247,7 +263,7 @@ final class AuditJourneyTest {
                 case "6.2.main" -> {
                     assertTrue(material.contains(INITIAL) && material.contains(BLIND));
                     data = compare();
-                    summary = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+                    summary = SUMMARY;
                 }
                 case "7.1.main", "7.2.main" -> {
                     if (firstLessonIncomplete && run.used() == 0) {
@@ -262,8 +278,9 @@ final class AuditJourneyTest {
                 default -> throw new AssertionError(role + "  " + run.gaps());
             }
             boolean initial = role.equals("6.1.main");
+            String quote = role.equals("6.2.main") ? CONCLUSION : scheduledStep == 6 ? summary : "已完成";
             var response = JSON.createObjectNode().put("status", initial ? "INCOMPLETE" : "COMPLETE")
-                    .put("summary", summary).put("quote", scheduledStep == 6 ? summary : "已完成");
+                    .put("summary", summary).put("quote", quote);
             var gaps = response.putArray("gaps");
             if (initial) gaps.add("仍需独立盲核及对照。");
             response.set("data", data);
@@ -372,6 +389,8 @@ final class AuditJourneyTest {
         assertEquals(Status.SHELVED, finished.status(), script.calls + "  " + finished.gaps());
         assertEquals(List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
                 "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), script.calls);
+        assertEquals(1, script.opinions.size());
+        assertEquals(script.calls.size() + 1, script.ids.size());
 
         var reopened = new Notebook(home, profile);
         var saved = reopened.run(id).orElseThrow();
@@ -396,13 +415,23 @@ final class AuditJourneyTest {
             var checks = event.report().receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet());
             assertFalse(checks.contains(Check.LOCAL_PROOFS));
             if (event.action() == Action.PASS) {
-                assertEquals(StepReport.required(event.step()), checks);
+                var expected = new HashSet<>(StepReport.required(event.step()));
+                if (event.step() == 6) expected.add(Check.MODEL_OPINION);
+                assertEquals(expected, checks);
                 assertTrue(event.gaps().isEmpty());
             }
         }
         var initial = decisions.get(2).report().receipts();
         assertTrue(initial.stream().anyMatch(r -> r.check() == Check.INITIAL));
-        assertTrue(initial.stream().noneMatch(r -> r.check() == Check.BLIND));
+        assertTrue(initial.stream().noneMatch(r -> r.check() == Check.BLIND || r.check() == Check.MODEL_OPINION));
+        var comparison = decisions.get(3).report();
+        assertEquals(SUMMARY, comparison.reply());
+        assertEquals(CONCLUSION, comparison.quote());
+        assertEquals(1, comparison.receipts().stream().filter(r -> r.check() == Check.MODEL_OPINION).count());
+        var opinion = comparison.receipts().getLast();
+        assertEquals(Check.MODEL_OPINION, opinion.check());
+        assertEquals(script.opinions.getFirst().toString(), opinion.source());
+        assertTrue(opinion.location().startsWith("model-opinion-v1:6:" + script.execution + ":"));
         ReferenceStage.verifyPublication(reopened, id, decisions.get(3));
         var archived = new LessonBook(home).inspect(reopened.store(), id, 1);
         assertTrue(archived.indexed() && archived.checklistReady());

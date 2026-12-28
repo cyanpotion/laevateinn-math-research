@@ -118,13 +118,23 @@ public final class ResponsesJourney implements AutoCloseable {
         boolean search = body.path("tools").valueStream().anyMatch(t -> "web_search".equals(t.path("type").asText()));
         var tools = body.path("tools").valueStream().filter(t -> "namespace".equals(t.path("type").asText())
                 && "research_tools".equals(t.path("name").asText())).findFirst();
+        boolean referenceOpinion = false;
         if (input.size() == 1) {
             assertTrue(calls.isEmpty());
             var reserved = run.pending().calls();
-            independent = reserved != null ? request.equals(reserved.independent()) : step == 4 && tools.isEmpty();
+            // The opinion follows both reserved roles in the same attempt and has its own request ID.
+            referenceOpinion = step == 6 && !request.equals(reserved.independent())
+                    && !request.equals(reserved.coordinator());
+            independent = reserved != null ? referenceOpinion || request.equals(reserved.independent())
+                    : step == 4 && tools.isEmpty();
             if (reserved != null && !independent) assertEquals(reserved.coordinator(), request);
             turns.add(step);
             var message = new Message(body.path("instructions").textValue(), input.at("/0/content").textValue());
+            if (referenceOpinion || step == 4 && independent) {
+                assertEquals(2, run.pending().number());
+                assertTrue(body.path("tools").isEmpty());
+                assertTrue(message.input().lines().anyMatch(line -> line.matches("executionSha256=[0-9a-f]{64}")));
+            }
             if (!independent) {
                 read(message.input());
                 if (step == 4 && run.used() == 0) {
@@ -140,8 +150,7 @@ public final class ResponsesJourney implements AutoCloseable {
             calls.remove().check().accept(previous.path("output").textValue());
         }
         assertEquals(!independent, tools.isPresent());
-        if (step == 4 && independent) assertTrue(body.path("tools").isEmpty());
-        assertEquals(step <= 3 || step == 5 && independent || step == 6, search);
+        assertEquals(step <= 3 || step == 5 && independent || step == 6 && !referenceOpinion, search);
         posts.add(new Post(request, step, independent));
         var response = JSON.createObjectNode().put("id", "resp_" + number).put("status", "completed");
         response.putObject("usage").put("input_tokens", number).put("output_tokens", 2).put("total_tokens", number + 2);
@@ -212,10 +221,12 @@ public final class ResponsesJourney implements AutoCloseable {
 
     public synchronized void verifyTurns() throws IOException {
         if (failure != null) throw failure;
-        assertEquals(List.of(1, 2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7), turns);
+        assertEquals(List.of(1, 2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7), turns);
         assertEquals(1, posts.stream().filter(post -> post.step() == 4 && post.independent()).count());
-        // Fifteen role calls, eleven coordinator reads and four additional proof tools.
-        assertEquals(30, posts.size());
+        assertEquals(List.of(false, false, true, false, false, true), posts.stream()
+                .filter(post -> post.step() == 6).map(Post::independent).toList());
+        // Sixteen role calls, eleven coordinator reads and four additional proof tools.
+        assertEquals(31, posts.size());
         assertEquals(posts.size(), posts.stream().map(Post::request).distinct().count());
         var records = BudgetLog.load(room.profile).receipts();
         assertEquals(posts.size(), records.size());

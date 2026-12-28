@@ -551,15 +551,16 @@ public final class ResearchPilot implements AutoCloseable {
         var data = (ObjectNode) reply.data();
         submission(stage, reply, data, policies.supplementary() ? 5 : round.step(), independent, raw);
         if (round.rules().privateSource()) policies.bindPrivate(data, independent);
-        // Do not let a self-reported COMPLETE seal evidence before we have read the conclusion.
+        // COMPLETE only nominates a proof or citation comparison for independent review.
+        // A verbatim quote ties the claim to the answer, without constraining its phrasing.
         if ((independent || round.step() == 2 || round.step() == 4 || round.step() == 6)
                 && meaning == StepReport.Meaning.COMPLETE) {
             var conclusion = new StepReport(round.revision(), reply.summary(), meaning, reply.quote(),
                     reply.gaps(), List.of());
             // Only the local dispatch plan determines whether this is a supplementary review.
             int task = policies.supplementary() ? 5 : round.step();
-            boolean complete = independent ? conclusion.positiveIndependentConclusion(task)
-                    : conclusion.positiveConclusion(task);
+            boolean complete = requiresOpinion(stage, task) || (independent
+                    ? conclusion.positiveIndependentConclusion(task) : conclusion.positiveConclusion(task));
             if (!complete || !reply.gaps().isEmpty()) {
                 meaning = StepReport.Meaning.INCOMPLETE;
             }
@@ -596,22 +597,36 @@ public final class ResearchPilot implements AutoCloseable {
 
                     最后核对当前版本全文。只列出清单、局部证明、有限试算或仍有遗漏时，填 INCOMPLETE，
                     在 gaps 列出未覆盖的命题和下一轮需补的证明。只有全部结论均已给出完整形式化证明时，
-                    才用 COMPLETE，summary 与 quote 同写「本版全文所有数学结论均已完成形式化证明。」。
+                    才用 COMPLETE，用自己的话说明本版全文的形式化覆盖情况和实际依据。
                     本机另行核验并决定是否进入下一步。不得代报本机运行结果。
                     """;
         } else if (stage instanceof ReferenceStage && !ReferenceStage.reviewDue(context)) {
             contract += blind
-                    ? "\n全量独立盲核完成时，summary 与 quote 同写「本版全篇参考文献及引用的独立盲核已完成。」。"
+                    ? "\n用自己的话说明盲核覆盖范围、发现及是否查完。查出错误不妨碍盲核本身完成。"
                     : prior == null
                     ? "\n本轮填 INCOMPLETE。有漏引或其他可修问题时先用 revise 修稿，否则交初核表，说明尚需独立盲核和对照。"
                     : """
 
                       逐条核对本版全部书目、引用及支持关系。有待核或修订时填 INCOMPLETE，说明剩余问题。
-                      只有核验完成且当前版本全部无误时才用 COMPLETE，summary 与 quote 同写
-                      「本版全篇参考文献及引用均已核验完成，无遗留问题。」。
+                      只有核验完成且当前版本全部无误时才用 COMPLETE。用自己的话说明核验范围、
+                      裁决依据、修正结果和是否还有遗留问题。
                       """;
         }
         return new Message(source.instructions() + FormatRepair.POLICY + "\n" + StageReply.instruction(contract), input);
+    }
+
+    private static boolean requiresOpinion(Stage stage, int task) {
+        return task == 4 && stage instanceof ProofStage || task == 6 && stage instanceof ReferenceStage;
+    }
+
+    private record ReviewPacket(String context, String evidence) {
+        static ReviewPacket freeze(Stage.Context ctx, List<StepReport.Receipt> receipts) throws IOException {
+            if (ctx.run().step() == 6) return new ReviewPacket("", ReferenceStage.materialForCheck(ctx, receipts));
+            var material = ProofStage.materialForCheck(ctx);
+            return new ReviewPacket(material.context(), material.execution());
+        }
+
+        @Override public String toString() { return "ReviewPacket[private]"; }
     }
 
     private Result execute(ResearchRun run, Round round, Stage stage, Grant grant, Policies policies,
@@ -748,38 +763,50 @@ public final class ResearchPilot implements AutoCloseable {
             } else {
                 evidence = stage.apply(ctx, response.answer(), second == null ? null : second.answer());
             }
+            boolean needsOpinion = requiresOpinion(stage, policies.supplementary() ? 5 : run.step());
+            UUID approval = null;
+            String opinionDigest = null;
             if (!held && (run.step() == 4 || run.step() == 6)) {
                 String diagnostics = String.join("\n", evidence.gaps());
                 if (trial != null) diagnostics += "\n" + trial.feedback();
                 if (!independentReply.isBlank()) diagnostics += "\n独立报告\n" + independentReply;
                 if (!raw.searchSources().isEmpty()) diagnostics += "\n已检索来源\n" + String.join("\n", raw.searchSources());
-                if (stage instanceof ProofStage && run.step() == 4 && parsed.gaps().isEmpty()
+                int step = run.step();
+                if (needsOpinion && parsed.gaps().isEmpty() && blindGaps.isEmpty() && (step == 4 || second != null)
                         && response.answer().meaning() == StepReport.Meaning.COMPLETE
-                        && evidence.gaps().isEmpty() && !evidence.receipts().isEmpty()) {
-                    var material = ProofStage.materialForCheck(ctx);
-                    var prompt = ProofVerdict.prompt(principal.input() + material.context(), raw.text(), material.execution());
-                    var confirm = new Message("独立复核本机形式化证据。只依据提供的材料按约定返回结果。", prompt);
-                    update(ctx, "独立复核全文、证明和本机执行结果");
+                        && !evidence.requiresPlayer() && evidence.gaps().isEmpty()
+                        && evidence.receipts().stream().map(StepReport.Receipt::check).toList()
+                                .containsAll(StepReport.required(step))) {
+                    boolean proof = step == 4;
+                    var material = ReviewPacket.freeze(ctx, evidence.receipts());
+                    var prompt = proof
+                            ? ProofVerdict.prompt(principal.input() + material.context(), raw.text(), material.evidence())
+                            : ReferenceVerdict.prompt(principal.input(), raw.text(), independentReply, material.evidence());
+                    var confirm = new Message(proof
+                            ? "独立复核本机形式化证据。只依据提供的材料按约定返回结果。"
+                            : "独立复核全文引用与裁决。只依据提供的材料按约定返回结果。", prompt);
+                    update(ctx, proof ? "独立复核全文、证明和本机执行结果" : "独立复核全文引用、盲核与修正结果");
                     check(ctx, round, grant, policies);
-                    grant.channel.remember(4, request, ctx.revision(), raw.text(), diagnostics + "\n" + material.execution());
+                    grant.channel.remember(step, request, ctx.revision(), raw.text(), diagnostics + "\n" + material.evidence());
                     UUID opinionRequest = UUID.randomUUID();
                     sending = true;
-                    var opinion = grant.channel.sendObserved(opinionRequest, confirm, false, true, 4);
+                    var opinion = grant.channel.sendObserved(opinionRequest, confirm, false, true, step);
                     sending = false;
                     check(ctx, round, grant, policies);
-                    if (!material.equals(ProofStage.materialForCheck(ctx))) throw new RulesChanged();
+                    if (!material.equals(ReviewPacket.freeze(ctx, evidence.receipts()))) throw new RulesChanged();
                     ProofVerdict.Verdict decision;
                     try {
                         var fixed = FormatRepair.read(confirm, opinion.text(), text -> {
                             try {
-                                return ProofVerdict.read(text, material.execution());
+                                return proof ? ProofVerdict.read(text, material.evidence())
+                                        : ReferenceVerdict.read(text, material.evidence());
                             } catch (StageReply.Invalid format) {
                                 throw format;
                             } catch (IOException unsafe) {
                                 return null;
                             }
                         }, corrector(ctx, round, grant, policies, true));
-                        if (fixed.corrections() > 0 && !material.equals(ProofStage.materialForCheck(ctx)))
+                        if (fixed.corrections() > 0 && !material.equals(ReviewPacket.freeze(ctx, evidence.receipts())))
                             throw new RulesChanged();
                         decision = fixed.value();
                         opinion = repaired(opinion, fixed.text());
@@ -787,11 +814,19 @@ public final class ResearchPilot implements AutoCloseable {
                         return correction(grant.channel, ctx, opinionRequest, exhausted.last, exhausted.getMessage());
                     }
                     if (decision == null) {
-                        return correction(grant.channel, ctx, opinionRequest, opinion.text(),
-                                "未能确认模型已核对本版全文和两份执行证据，请继续复核。");
+                        return correction(grant.channel, ctx, opinionRequest, opinion.text(), proof
+                                ? "未能确认模型已核对本版全文和两份执行证据，请继续复核。"
+                                : "未能确认模型已核对本版全文引用、初核、盲核和裁决证据，请继续复核。");
                     }
-                    grant.channel.remember(4, opinionRequest, ctx.revision(), opinion.text(), decision.summary());
-                    if (!decision.passed()) evidence = Stage.Evidence.missing(ctx, decision.summary());
+                    grant.channel.remember(step, opinionRequest, ctx.revision(), opinion.text(), decision.summary());
+                    if (decision.passed()) {
+                        approval = opinionRequest;
+                        opinionDigest = ProofStageInventory.hash(material.evidence().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    } else {
+                        // Preserve the archival link for the next round. No passing receipts survive a rejection.
+                        var commits = evidence.receipts().stream().filter(r -> r.check() == StepReport.Check.COMMIT).toList();
+                        evidence = new Stage.Evidence(evidence.revision(), commits, List.of(decision.summary()));
+                    }
                 } else {
                     grant.channel.remember(run.step(), request, ctx.revision(), raw.text(), diagnostics);
                 }
@@ -809,7 +844,7 @@ public final class ResearchPilot implements AutoCloseable {
             // A model asking for another pass cannot stop a repairable audit. Local prerequisites,
             // player controls, actual delivery failures and the existing authorization limit still apply.
             if (!evidence.requiresPlayer() && (run.step() == 4 || run.step() == 6)
-                    && meaning == StepReport.Meaning.BLOCKED) {
+                    && (meaning == StepReport.Meaning.BLOCKED || needsOpinion && approval == null)) {
                 meaning = StepReport.Meaning.INCOMPLETE;
             }
             // Retain actual archival commits for reference repairs, never approval from an incomplete reader.
@@ -817,6 +852,7 @@ public final class ResearchPilot implements AutoCloseable {
                     .filter(receipt -> receipt.check() == StepReport.Check.COMMIT).toList();
             var report = new StepReport(evidence.revision(), parsed.summary(), meaning, parsed.quote(),
                     gaps, receipts, gaps.size() - modelGaps);
+            if (approval != null) report = report.withOpinion(run.step(), approval, opinionDigest);
             return Result.reply(revision, report);
         } catch (ReviewStage.Unavailable | RulesChanged invalid) {
             return accepted ? Result.interrupted(invalid.getMessage()) : Result.rejected(invalid.getMessage());

@@ -78,6 +78,7 @@ class ReferenceContinuationTest {
             var result = pilot.start(resumed, 70, Stage.revisionOf(book, id), channel)
                     .toCompletableFuture().get(90, TimeUnit.SECONDS);
             assertEquals(List.of("6.1.main", "6.2.independent", "6.2.main"), script.calls);
+            assertTrue(script.opinions.isEmpty());
             assertEquals(6, result.step());
             assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("I1-C1-PENDING")), result.gaps()::toString);
         }

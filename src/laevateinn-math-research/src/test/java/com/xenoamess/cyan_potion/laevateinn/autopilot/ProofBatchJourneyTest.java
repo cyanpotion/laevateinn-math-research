@@ -59,6 +59,9 @@ final class ProofBatchJourneyTest {
                 .put("summary", summary).put("quote", summary);
         var gaps = reply.putArray("gaps");
         if (!lastBatch) gaps.add("BatchPrivate gap");
+        // A declared open issue overrides COMPLETE. Free text is evaluated with the formal evidence,
+        // after player review, as exercised by ProofOpinionJourneyTest.
+        if (round == 4) gaps.add("一般情形尚未检查。");
         var data = reply.putObject("data");
         var claims = data.putArray("claims");
         if (round == 1) {

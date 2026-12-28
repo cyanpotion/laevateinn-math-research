@@ -54,7 +54,7 @@ public final class ProofStage implements Stage {
     private static final String INVALID = "Lean 候选未保存。请检查目标名、声明参数及证明策略是否符合支持的语法。";
     private static final String FIELDS = "清单含非法栏位，请核对正文、前提和目标。";
     private static final String APPROVED = "本版已核定，请仅复核清单，不再提交证明草案。";
-    private static final String UNFINISHED = "尚未明确完成全文形式化。请补齐漏项和证明并逐项核对，确实完成后再按指定原句报告。";
+    private static final String UNFINISHED = "尚未明确完成全文形式化。请补齐漏项和证明并逐项核对，确实完成后再用自己的话说明全文覆盖情况。";
     private static final List<String> CONTINUE = List.of(FORMAT, BATCH_FORMAT, BATCH_REFERENCE, BATCH_SIZE, BATCH_CHANGED,
             BATCH_INCOMPLETE, NO_PROGRESS, EMPTY, MISSING, COUNT, INVALID, FIELDS, APPROVED, UNFINISHED);
     private static final String POSITION = "([1-9][0-9]{0,9})";
@@ -115,7 +115,7 @@ public final class ProofStage implements Stage {
                 可以使用多行推导、局部 have、calc、多次归纳或嵌套归纳。不要导入 Challenge 或使用占位证明。
                 不写构建脚本、核验配置、证明回执或通过标记。不能因形式化困难而删减结论、弱化目标或添加假设。
                 未完成时标 INCOMPLETE，在 gaps 中说明剩余目标及具体障碍。只有全文全部结论的两份文件都完成时，
-                才标 COMPLETE，summary 与 quote 同写「本版全文所有数学结论均已完成形式化证明。」。
+                才标 COMPLETE，说明本版全文的形式化覆盖情况和实际依据，无须套用固定句式。
                 源码只作为候选。玩家确认并完成本机核验后才判定覆盖，不得代报核验结果。
                 """;
     }
