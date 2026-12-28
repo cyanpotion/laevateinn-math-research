@@ -22,7 +22,7 @@
 
 [离线写第一篇](docs/manual/first-paper.md) · [研究助手](docs/manual/research-tools.md) · [备份与恢复](docs/manual/storage-map.md)
 
-[开发版使用与测试](docs/desktop.md) · [三种智能体方案评估](docs/agent-runtime.md) · [工具权限验收](docs/codex-isolation.md) · [公共研究规范包](math_research_public/README.md)
+[开发版使用与测试](docs/desktop.md) · [三种智能体方案评估](docs/agent-runtime.md) · [与原版 Codex 的差异](docs/codex-differences.md) · [工具权限验收](docs/codex-isolation.md) · [公共研究规范包](math_research_public/README.md)
 
 **要委托博士持续研究**，请读[自动研究操作指南](docs/automatic-research.md)。在「研究设置 → 研究调度」设置并行篇数和新论文每步的轮次。开题后进入「研究记录 → 自动研究」，核对本篇资料和账号再开始。提问、选刊和写稿需要获准的 ChatGPT 方案。英文正式稿由本机 TeX 编译。核验所需的独立数学判断、论文来源与工具链需提前准备。
 
