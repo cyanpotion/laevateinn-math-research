@@ -34,7 +34,8 @@ public final class ProofDraft {
         SIZE("statement 限 4096 字，proof 限 8192 字。"),
         STATEMENT("statement 的参数或命题超出支持的语法。请核对变量名、类型和运算。"),
         LINES("proof 展开分支后最多 32 行。"),
-        INDUCTION("proof 归纳须指定显式 Nat 或 List Bool 参数，按类型分别写出两支并使用新变量名。");
+        LEGACY_INDUCTION("proof 归纳须指定显式 Nat 或 List Bool 参数，按类型分别写出两支并使用新变量名。"),
+        INDUCTION("proof 归纳须指定显式 Nat、List Bool 或 List (Option Bool) 参数，按类型分别写出两支并使用新变量名。");
 
         private final String message;
         Issue(String message) { this.message = message; }
@@ -106,6 +107,9 @@ public final class ProofDraft {
     private static final String PASCAL = "(Nat.rec (fun x : Nat => Nat.casesOn x 1 (fun _ => 0)) "
             + "(fun _ f x => Nat.casesOn x 1 (fun y => f y + f (Nat.succ y)))";
     private static final List<String> PASCAL_HEAD = List.copyOf(tokens(PASCAL));
+    private static final String POSITIONS = "List.filter (fun %1$s : Nat => BEq.beq (List.getD %2$s %1$s Option.none) %3$s) "
+            + "(List.range (List.length %2$s))";
+    private static final List<String> POSITION_SLOTS = List.copyOf(tokens(POSITIONS.formatted("j", "p", "value")));
     private static final Set<String> ARITHMETIC = Set.of("+", "-", "*", "/", "^", "%");
     private static final Set<String> BINARY = Set.of("+", "-", "*", "/", "^", "%", "=", "<", ">",
             "≤", "≥", "≠", "∣", "→", "↔", "∧", "∨");
@@ -126,6 +130,9 @@ public final class ProofDraft {
             "List.append_eq", "List.reverse_append", "List.reverse_cons", "List.append_assoc",
             "List.singleton_append", "List.reverse_reverse", "List.filterMap_reverse", "List.reverse_infix",
             "List.reverse_replicate", "List.count_reverse", "List.count_append", "List.length_reverse",
+            "List.count_eq_zero", "List.count_pos_iff", "List.count_eq_countP", "List.countP_map", "Function.comp_def",
+            "List.countP_eq_length_filter", "List.count_cons", "List.range_succ_eq_map", "List.countP_cons",
+            "List.count_filter", "List.count_range", "List.getElem?_append",
             "imp_not_comm", "Or.elim", "Exists.elim", "List.eq_nil_or_concat", "Bool.eq_false_or_eq_true");
     private static final List<String> SIMPLE = List.of("rfl", "trivial", "assumption", "decide", "constructor",
             "left", "right", "contradiction", "symm", "simp");
@@ -158,6 +165,11 @@ public final class ProofDraft {
                 对布尔列表 w 逐项取反可写 List.map Bool.not w，只接受这个固定函数后接一个变量。
                 例如 (w : List (Option Bool)) : List.length (List.filterMap id (List.reverse w)) = List.length (List.filterMap id w)
                 可用 rw [List.filterMap_reverse, List.length_reverse] 证明。
+                List.getD p i Option.none 按从 0 起的下标取值，默认值只能写 Option.none。列表用变量或括号内的列表，下标用变量或自然数。
+                在 List (Option Bool) 中按值列出位置，只接受固定模板 %s。
+                j 须为新名称，两处 p 须为同一变量。匹配值也可用 Option.none、(Option.some false) 或 (Option.some b)，b 已绑定。
+                List.map Option.some 只接一个列表变量或括号内的上述筛选。每条引理须在清单中有独立目标。
+                若 h 用显式 List.append 给出分解，处理 List.count 时优先试 simp [h]。
                 对 0 ≤ i < n 求和可用 List.sum (List.range n) 或 List.sum (List.map (fun i : Nat => 2 * i + 1) (List.range n))。
                 同一奇数和也可写作 (Nat.rec 0 (fun i s => s + (2 * i + 1)) n : Nat)。求和上限用已绑定变量，
                 也可加一或两层 (Nat.succ n)。索引 i 和累加器 s 须为新名字。求和项只用索引、外层变量、
@@ -171,15 +183,16 @@ public final class ProofDraft {
                 Lean 4.37.1 中先得到 b = true，再得到 b = false。两支各用不同的新名称引入等式，不写 cases、分支圆点或竖线。
                 例如 (b : Bool) : b = false ∨ b = true
                 "apply Or.elim (Bool.eq_false_or_eq_true b)\\nintro ht\\nright\\nexact ht\\nintro hf\\nleft\\nexact hf"
-                可对显式 Nat 或 List Bool 参数单次归纳。自然数用 induction n with，按 | zero => 和 | succ k ih => 分两支。
+                可对显式 Nat、List Bool 或 List (Option Bool) 参数单次归纳。自然数用 induction n with，按 | zero => 和 | succ k ih => 分两支。
                 若归纳假设须对另一显式 Nat 参数 k 的不同取值成立，可用 induction n generalizing k with。
-                布尔列表用 induction w with，按 | nil => 和 | cons b t ih => 分两支，b 为表头，t 为表尾。
+                两类列表用 induction w with，按 | nil => 和 | cons b t ih => 分两支，b 为表头，t 为表尾。
                 每支至少一行策略。仅第二支可用该支引入的变量和 ih。上面奇数和的递归写法等于 n * n 的示例
                 "induction n with\\n| zero => rfl\\n| succ k ih =>\\n  rw [Nat.mul_succ, Nat.succ_mul k k, ← ih, Nat.add_assoc]\\n  rw [← Nat.add_assoc k k 1, ← Nat.two_mul k]"
                 证明可引用已绑定变量及 %s。也可按本版清单顺序引用前项已证结论，先列引理再列推论。
                 前项目标名须以大写字母开头且含点，写全名，如 exact Example.identity n、rw [Example.identity n]。
                 不可在 statement 中引用清单目标。无法忠实表达或证明时报告缺口，禁止弱化命题、增添假设或声称通过。
-                """.formatted(String.join(" ", CONSTANTS), PASCAL, String.join(" ", SIMPLE), String.join(" ", LEMMAS));
+                """.formatted(String.join(" ", CONSTANTS), POSITIONS.formatted("j", "p", "(Option.some true)"),
+                PASCAL, String.join(" ", SIMPLE), String.join(" ", LEMMAS));
     }
 
     /** Check the entire inventory before accepting a partial draft. Positions are zero-based. */
@@ -283,7 +296,9 @@ public final class ProofDraft {
             if (i == items.size() || !expression(items.subList(first, i), locals, ref -> false)) return false;
             var type = items.subList(first, i);
             if (type.equals(List.of("Nat"))) names.forEach(name -> induction.put(name, SUCCESSOR));
-            if (type.equals(List.of("List", "Bool"))) names.forEach(name -> induction.put(name, CONS));
+            if (type.equals(List.of("List", "Bool")) || type.equals(List.of("List", "(", "Option", "Bool", ")"))) {
+                names.forEach(name -> induction.put(name, CONS));
+            }
             locals.addAll(names);
             i++;
         }
@@ -311,6 +326,22 @@ public final class ProofDraft {
             } else if (BINARY.contains(item) || depth > 0 && item.equals(":")) {
                 if (operand) return false;
                 operand = true;
+            } else if (item.equals("List.getD")) {
+                // Validate the shape here. The ordinary expression walk still checks the list itself.
+                if (!optionLookup(items, i, locals)) return false;
+                operand = true;
+            } else if (item.equals("List.filter")) {
+                i = positions(items, i, locals, depth);
+                if (i < 0) return false;
+                operand = false;
+            } else if (item.equals("List.map") && i + 2 < items.size() && items.get(i + 1).equals("Option.some")) {
+                i += 2;
+                if (items.get(i).equals("(")) {
+                    i = positions(items, i + 1, locals, depth + 1);
+                    if (i < 0 || ++i >= items.size() || !items.get(i).equals(")")) return false;
+                } else if (!locals.contains(items.get(i))) return false;
+                if (!endOfTerm(items, i)) return false;
+                operand = false;
             } else if (item.equals("List.replicate") || item.equals("List.filterMap")) {
                 // The size and projection are literals. Neither head may be passed as a function.
                 if (i + 2 >= items.size()) return false;
@@ -339,6 +370,48 @@ public final class ProofDraft {
             }
         }
         return !operand && depth == 0;
+    }
+
+    private static boolean endOfTerm(List<String> items, int last) {
+        if (last + 1 == items.size()) return true;
+        String next = items.get(last + 1);
+        return next.equals(")") || next.equals(":") || BINARY.contains(next);
+    }
+
+    private static boolean optionLookup(List<String> items, int at, Set<String> locals) {
+        int list = at + 1;
+        if (list >= items.size()) return false;
+        if (items.get(list).equals("(")) {
+            int open = 1;
+            while (open > 0 && ++list < items.size()) {
+                if (items.get(list).equals("(")) open++;
+                else if (items.get(list).equals(")")) open--;
+            }
+        } else if (!locals.contains(items.get(list))) return false;
+        if (list + 2 >= items.size()) return false;
+        String index = items.get(list + 1);
+        return (locals.contains(index) || NUMBER.matcher(index).matches())
+                && items.get(list + 2).equals("Option.none") && endOfTerm(items, list + 2);
+    }
+
+    // Match every token, including both occurrences of the list and the new, non-escaping index.
+    // The predicate and the range each add two levels of parentheses to the surrounding term.
+    private static int positions(List<String> items, int at, Set<String> locals, int depth) {
+        if (depth + 2 > 32 || at + POSITION_SLOTS.size() > items.size()) return -1;
+        String index = items.get(at + POSITION_SLOTS.indexOf("j"));
+        String list = items.get(at + POSITION_SLOTS.indexOf("p"));
+        if (!LOCAL.matcher(index).matches() || locals.contains(index) || !locals.contains(list)) return -1;
+        int match = at + POSITION_SLOTS.indexOf("value");
+        String value = "Option.none";
+        if (items.get(match).equals("(")) {
+            String flag = items.get(match + 2);
+            if (!flag.equals("true") && !flag.equals("false") && !locals.contains(flag)) return -1;
+            value = "(Option.some " + flag + ")";
+        }
+        var expected = tokens(POSITIONS.formatted(index, list, value));
+        int end = at + expected.size();
+        return !expected.isEmpty() && end <= items.size() && items.subList(at, end).equals(expected)
+                && endOfTerm(items, end - 1) ? end - 1 : -1;
     }
 
     // The entire closed Pascal recursor counts against the token and depth limits.
