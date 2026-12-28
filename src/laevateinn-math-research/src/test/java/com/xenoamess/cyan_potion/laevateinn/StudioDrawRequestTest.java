@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Diagnostic;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Receipt;
@@ -10,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.Stop;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
@@ -227,6 +229,70 @@ final class StudioDrawRequestTest {
         String summary = request.finish(new Stop(Stage.SEARCH, DrawProblem.SEQUENCE_INVALID));
         assertEquals("受理情况未知，等待受理时停止。检索回复的事件序号无效", summary);
         assertEquals(summary, StudioDrawRequest.previous(profile, id, 1));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "RESET_AFTER_COMPLETION, SOCKET_RESET, 已收到完成事件，随后, 连接被重置",
+            "RESET_AFTER_DONE, SOCKET_RESET, 已收到完成事件和结束标记, 连接被重置",
+            "RESET_DONE_ONLY, SOCKET_RESET, 仅收到结束标记，未收到完成事件, 连接被重置",
+            "INTERRUPTED_AFTER_COMPLETION, SOCKET_CLOSED, 已收到完成事件，随后, 连接已关闭",
+            "INTERRUPTED_AFTER_DONE, TRUNCATED_BODY, 已收到完成事件和结束标记, 数据提前结束",
+            "INTERRUPTED_DONE_ONLY, TIMEOUT, 仅收到结束标记，未收到完成事件, 超时",
+            "TRAILING_EVENT, MISSING_COMPLETION, 已收到完成事件, 后续事件残缺",
+            "TRUNCATED_EVENT, MISSING_COMPLETION, 事件中途结束, 未收到完成事件",
+            "STREAM_EOF_TIMEOUT, TIMEOUT, 已收到, 等待传输结束超时"
+    })
+    void interruptedStreamPreservesBothTheTerminalEvidenceAndCause(Diagnostic diagnostic, DrawProblem cause,
+                                                                  String evidence, String reason) throws Exception {
+        var request = new StudioDrawRequest(profile, output, false, 30);
+        request.bind(id);
+        request.activity(Phase.CONNECTING);
+        request.activity(Phase.ACCEPTED);
+        request.activity(Phase.SEARCHING);
+        request.receipt(new Receipt(id, "req_private", "resp_private", 51));
+        request.drawInterrupted(diagnostic);
+        String summary = request.finish(new Stop(Stage.SEARCH, cause));
+        assertEquals(summary, StudioDrawRequest.previous(profile, id, 30));
+        assertTrue(summary.contains(evidence) && summary.contains(reason), summary);
+        assertTrue(summary.contains("最后记录的事件序号为 51"), summary);
+        assertFalse(summary.contains("未收到完成信号"));
+        assertFalse(summary.contains("private"));
+        assertFalse(summary.contains(id.toString()));
+        assertEquals(List.of(id.toString(), "DIRECT", "30", "req_private", "resp_private", "51", "", ""), fields());
+        Path file = profile.resolve("draw-stops").resolve(id.toString());
+        String saved = Files.readString(file);
+        assertTrue(saved.matches("v1\t" + id + "\tACCEPTED:SEARCHING:SEARCH:" + cause + ":[A-Z_]+\t[0-9a-f]{64}"));
+        assertFalse(saved.contains("private"));
+        Files.writeString(file, saved.replaceFirst(":[A-Z_]+\\t", ":OTHER\t"));
+        assertEquals("受理情况和终止原因未知", StudioDrawRequest.previous(profile, id, 30));
+    }
+
+    @Test void anOldSocketReceiptCanShowItsSequenceButCannotImplyACompletion() throws Exception {
+        var request = new StudioDrawRequest(profile, output, false, 30);
+        request.bind(id);
+        request.activity(Phase.CONNECTING);
+        request.activity(Phase.ACCEPTED);
+        request.activity(Phase.SEARCHING);
+        request.receipt(new Receipt(id, "req_private", "resp_private", 51));
+        request.finish(new Stop(Stage.SEARCH, DrawProblem.SOCKET_INTERRUPTED));
+        String saved = Files.readString(profile.resolve("draw-stops").resolve(id.toString()));
+        assertTrue(saved.matches("v1\t" + id + "\tACCEPTED:SEARCHING:SEARCH:SOCKET_INTERRUPTED\t[0-9a-f]{64}"));
+        String summary = StudioDrawRequest.previous(profile, id, 30);
+        assertTrue(summary.contains("读取时连接异常，最后记录的事件序号为 51"), summary);
+        assertFalse(summary.contains("完成事件") || summary.contains("重置") || summary.contains("private"));
+    }
+
+    @Test void cancellationTakesPrecedenceOverALateTransportDiagnostic() {
+        var request = new StudioDrawRequest(profile, output, false, 1);
+        request.bind(id);
+        request.activity(Phase.CONNECTING);
+        request.drawInterrupted(Diagnostic.INTERRUPTED_AFTER_DONE);
+        String summary = request.finish(new Stop(Stage.SEARCH, DrawProblem.CANCELLED));
+        request.drawInterrupted(Diagnostic.RESET_AFTER_DONE);
+        assertEquals(summary, StudioDrawRequest.previous(profile, id, 1));
+        assertTrue(summary.contains("已取消"));
+        assertFalse(summary.contains("完成事件") || summary.contains("最后记录的事件序号"));
     }
 
     @Test void anInterruptedWorkerFlushesTheActualPhaseAndKeepsItsInterruptFlag() throws Exception {

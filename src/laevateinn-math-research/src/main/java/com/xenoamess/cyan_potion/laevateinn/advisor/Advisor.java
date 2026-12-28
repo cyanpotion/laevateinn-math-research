@@ -890,7 +890,8 @@ public final class Advisor implements AutoCloseable {
             return cause(status, code, shape);
         }
 
-        // Draw notices group failures by connection cause, independently of the last SSE frame.
+        // Preserve the original connection cause for DrawProblem. DrawDiagnostics receives
+        // the independently checked stream ending without any raw error data.
         private static Diagnostic cause(int status, String code, String shape) {
             if (code.equals("body_interrupted")) {
                 var read = LATE_READ.matcher(shape);
@@ -1223,6 +1224,11 @@ public final class Advisor implements AutoCloseable {
 
     private enum Lookup { OFF, OPTIONAL, REQUIRED, SOURCED, DRAW }
 
+    /** Optional local draw receipt. No response body, service message or identifiers. */
+    public interface DrawDiagnostics extends DrawSources {
+        void drawInterrupted(Diagnostic diagnostic);
+    }
+
     private MeteredRound send(UUID owner, String instructions, List<Turn> history, String input, Lookup lookup,
                               Consumer<String> delta, RoundState round, Choice override)
             throws IOException, InterruptedException {
@@ -1304,6 +1310,10 @@ public final class Advisor implements AutoCloseable {
             return answer;
         } catch (Failure failure) {
             if (round != null) round.failed(failure);
+            if (lookup == Lookup.DRAW && failure.kind() == ResponsesClient.Kind.INTERRUPTED
+                    && delta instanceof DrawDiagnostics trace && currentRequest() == request) {
+                trace.drawInterrupted(Diagnostic.from(failure));
+            }
             if (failure.kind() == ResponsesClient.Kind.MODEL) {
                 synchronized (this) {
                     if (catalog == snapshot && currentRequest() == request) rejected.add(selected);

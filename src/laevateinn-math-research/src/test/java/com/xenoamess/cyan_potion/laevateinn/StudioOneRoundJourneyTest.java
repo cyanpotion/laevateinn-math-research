@@ -12,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -41,6 +43,7 @@ final class StudioOneRoundJourneyTest {
     private record Request(String clientId, JsonNode body) {}
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     private final CompletableFuture<Boolean> completeStream = new CompletableFuture<>();
+    private volatile String interruptedSuffix;
     private HttpServer server;
     private ResearchSession room;
     private UUID owner;
@@ -122,6 +125,19 @@ final class StudioOneRoundJourneyTest {
             output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
                     .putArray("content").addObject().put("type", "output_text").put("text", text);
             byte[] prefix = ("data: " + start + "\n\ndata: " + delta + "\n\n").getBytes(UTF_8);
+            if (interruptedSuffix != null) {
+                // A sparse event number forces an immediate receipt write. The test waits for
+                // that write before breaking the HTTP body, even when the last SSE frame is valid.
+                done.put("sequence_number", 130);
+                byte[] terminal = ("data: " + done + "\n\n" + interruptedSuffix).getBytes(UTF_8);
+                exchange.sendResponseHeaders(200, prefix.length + terminal.length + 1);
+                var stream = exchange.getResponseBody();
+                stream.write(prefix);
+                stream.write(terminal);
+                stream.flush();
+                completeStream.orTimeout(30, TimeUnit.SECONDS).join();
+                return;
+            }
             byte[] end = ("data: " + done + "\n\n").getBytes(UTF_8);
             exchange.sendResponseHeaders(200, prefix.length + end.length);
             var body = exchange.getResponseBody();
@@ -280,6 +296,8 @@ final class StudioOneRoundJourneyTest {
         assertEquals(1, requests.size());
         String id = checkReceipt(1, 1);
         assertTrue(room.message.contains(id), () -> room.message);
+        assertTrue(room.message.contains("最后记录的事件序号为 1"), () -> room.message);
+        assertFalse(room.message.contains("已收到完成事件"));
         assertFalse(room.message.contains("实际收录 0 张"));
         assertTrue(room.lastDrawTranscript.contains("本次没有完整审核记录。 请求编号 " + id));
         room.close();
@@ -290,6 +308,43 @@ final class StudioOneRoundJourneyTest {
         assertTrue(room.notebook.topics().batches().isEmpty());
         assertTrue(room.notebook.topics().cards().isEmpty());
         assertEquals(1, requests.size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void losingTheHttpTailAfterCompletionNeverDealsCardsOrRetries(boolean done) throws Exception {
+        interruptedSuffix = done ? "data: [DONE]\n\n" : "";
+        preview(0);
+        click("approval_confirm");
+        await(() -> {
+            if (requests.isEmpty()) return false;
+            try {
+                var receipt = ProfileFiles.read(room.profile, "draw-requests", requests.getFirst().clientId(), 512);
+                return receipt.isPresent() && new String(receipt.get(), UTF_8).endsWith("\t130\t\t");
+            } catch (IOException writing) {
+                return false;
+            }
+        });
+        completeStream.complete(false);
+        await(() -> !room.drawing());
+        assertEquals(1, requests.size());
+        String id = checkReceipt(1, 130);
+        String summary = StudioDrawRequest.previous(room.profile, UUID.fromString(id), 10);
+        assertTrue(summary.contains("已收到完成事件"), summary);
+        assertEquals(done, summary.contains("和结束标记"), summary);
+        assertTrue(summary.contains("最后记录的事件序号为 130"), summary);
+        assertTrue(room.message.contains(summary) && room.message.contains("本轮未确认，未自动重发"), () -> room.message);
+        assertFalse(room.message.contains("resp_draw_1") || room.message.contains("req_draw_1"));
+        assertTrue(room.notebook.topics().batches().isEmpty());
+        assertTrue(room.notebook.topics().cards().isEmpty());
+        room.close();
+        openPool();
+        assertEquals(summary, StudioDrawRequest.previous(room.profile, UUID.fromString(id), 10));
+        preview(1);
+        click("approval_cancel");
+        assertEquals(1, requests.size());
+        assertTrue(room.notebook.topics().batches().isEmpty());
+        assertTrue(room.notebook.topics().cards().isEmpty());
     }
 
     @Test void aSingleDrawCanReopenItsStopLocallyWithoutResendingThePreviousTrace() throws Exception {
