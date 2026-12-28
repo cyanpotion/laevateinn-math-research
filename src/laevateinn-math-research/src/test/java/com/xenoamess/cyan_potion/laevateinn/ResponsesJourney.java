@@ -121,7 +121,7 @@ public final class ResponsesJourney implements AutoCloseable {
         if (input.size() == 1) {
             assertTrue(calls.isEmpty());
             var reserved = run.pending().calls();
-            independent = reserved != null && request.equals(reserved.independent());
+            independent = reserved != null ? request.equals(reserved.independent()) : step == 4 && tools.isEmpty();
             if (reserved != null && !independent) assertEquals(reserved.coordinator(), request);
             turns.add(step);
             var message = new Message(body.path("instructions").textValue(), input.at("/0/content").textValue());
@@ -140,7 +140,8 @@ public final class ResponsesJourney implements AutoCloseable {
             calls.remove().check().accept(previous.path("output").textValue());
         }
         assertEquals(!independent, tools.isPresent());
-        assertEquals(independent || step <= 3 || step == 6, search);
+        if (step == 4 && independent) assertTrue(body.path("tools").isEmpty());
+        assertEquals(step <= 3 || step == 5 && independent || step == 6, search);
         posts.add(new Post(request, step, independent));
         var response = JSON.createObjectNode().put("id", "resp_" + number).put("status", "completed");
         response.putObject("usage").put("input_tokens", number).put("output_tokens", 2).put("total_tokens", number + 2);
@@ -211,9 +212,10 @@ public final class ResponsesJourney implements AutoCloseable {
 
     public synchronized void verifyTurns() throws IOException {
         if (failure != null) throw failure;
-        assertEquals(List.of(1, 2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7), turns);
-        // Fourteen role calls, eleven coordinator reads and four additional proof tools.
-        assertEquals(29, posts.size());
+        assertEquals(List.of(1, 2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7), turns);
+        assertEquals(1, posts.stream().filter(post -> post.step() == 4 && post.independent()).count());
+        // Fifteen role calls, eleven coordinator reads and four additional proof tools.
+        assertEquals(30, posts.size());
         assertEquals(posts.size(), posts.stream().map(Post::request).distinct().count());
         var records = BudgetLog.load(room.profile).receipts();
         assertEquals(posts.size(), records.size());

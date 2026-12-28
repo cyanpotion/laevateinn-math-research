@@ -141,8 +141,8 @@ public final class CodexJourney {
             assertEquals(1, tools.size());
             assertEquals("namespace", tools.at("/0/type").asText());
             assertEquals("research_tools", tools.at("/0/name").asText());
-            assertEquals(List.of("read_file", "run_shell", "write_file"), tools.at("/0/tools").valueStream()
-                    .map(function -> function.path("name").asText()).sorted().toList());
+            assertEquals(List.of("apply_patch", "list_files", "read_file", "run_shell", "search_files", "write_file"),
+                    tools.at("/0/tools").valueStream().map(function -> function.path("name").asText()).sorted().toList());
         }
         for (int i = 0; i < calls.size(); i++) {
             var result = server.pipe.sent(2 + i);
@@ -203,7 +203,9 @@ public final class CodexJourney {
 
     public void verifyTurns(String id) throws IOException {
         var receipts = BudgetLog.load(room.profile).receipts();
-        assertEquals(List.of(1, 2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7), turns.stream().map(Turn::step).toList());
+        assertEquals(List.of(1, 2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7), turns.stream().map(Turn::step).toList());
+        assertEquals(List.of(false, false, true), turns.stream().filter(turn -> turn.step() == 4)
+                .map(turn -> turn.request().independent()).toList());
         assertEquals(turns.size(), receipts.size());
         for (var turn : turns) {
             var request = turn.request();

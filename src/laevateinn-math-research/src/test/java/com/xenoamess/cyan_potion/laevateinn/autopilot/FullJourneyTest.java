@@ -68,6 +68,7 @@ final class FullJourneyTest {
     private Notebook book;
     private String id;
     private final Set<UUID> proofRequests = new HashSet<>();
+    private final Set<UUID> verdictRequests = new HashSet<>();
 
     // The article states arithmetic identities. The cited tree definition supplies context.
     private static Article counting() {
@@ -112,7 +113,15 @@ final class FullJourneyTest {
             if (step < 4) return author.send(request, message, search, independent, step);
             if (step > 4) return audit.send(request, message, search, independent, step);
             assertEquals(4, step);
-            assertFalse(search || independent);
+            assertFalse(search);
+            if (independent) {
+                assertTrue(nativeProof);
+                assertEquals(2, proofRequests.size());
+                assertFalse(proofRequests.contains(request));
+                assertTrue(verdictRequests.add(request));
+                assertEquals(2, ClaimDesk.reviewed(book, id, 2, profile).orElseThrow().rows().size());
+                return proofVerdict(message, TOTAL);
+            }
             assertTrue(proofRequests.add(request));
             var run = book.run(id).orElseThrow();
             assertEquals(Status.PENDING, run.status());
@@ -138,6 +147,28 @@ final class FullJourneyTest {
                     .put("premises", "有限且非空的路径").put("evidenceLine", proof);
             return reply.toString();
         }
+    }
+
+    static String proofVerdict(Message message, String theorem) throws IOException {
+        assertEquals("独立复核本机形式化证据。只依据提供的材料按约定返回结果。", message.instructions());
+        String prompt = message.input();
+        var data = JSON.readTree(prompt.substring(prompt.lastIndexOf('\n') + 1));
+        assertTrue(data.path("context").asText().contains(theorem));
+        assertEquals(proofReply(JSON.createObjectNode()), data.path("originalReply").textValue());
+        var execution = JSON.readTree(data.path("execution").textValue());
+        assertEquals("native", execution.path("mode").textValue());
+        assertEquals(2, execution.path("claims").size());
+        var runs = execution.path("runs");
+        assertEquals(2, runs.size());
+        assertEquals(Set.of("LEAN", "COMPARATOR"), runs.valueStream()
+                .map(run -> run.path("tool").textValue()).collect(Collectors.toSet()));
+        for (var run : runs) {
+            assertEquals(0, run.path("exitCode").asInt(-1));
+            assertFalse(run.path("timedOut").asBoolean(true));
+            assertEquals(2, run.path("targets").size());
+            assertFalse(run.path("output").asText().isBlank());
+        }
+        return ProofVerdictTest.pass(prompt);
     }
 
     static String proofReply(ObjectNode data) {
@@ -336,6 +367,7 @@ final class FullJourneyTest {
              var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> { })) {
             var first = new ThroughProof();
             var result = send(pilot, direct ? responses.channel(first) : first);
+            assertTrue(verdictRequests.isEmpty());
             if (direct) responses.verifyDraft();
             assertEquals(List.of(1, 2, 3, 3), first.author.steps);
             assertEquals(revised, book.draft(id, 2).orElseThrow().body());
@@ -349,6 +381,7 @@ final class FullJourneyTest {
             finished = send(pilot, direct ? responses.channel(continuation) : continuation);
             if (direct) responses.verifyTurns();
             assertEquals(Status.SHELVED, finished.status(), () -> finished.step() + " " + finished.gaps());
+            assertEquals(nativeProof ? 1 : 0, verdictRequests.size());
             assertEquals(List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
                     "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), continuation.audit.calls);
         }

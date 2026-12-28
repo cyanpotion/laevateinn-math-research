@@ -791,6 +791,31 @@ public final class ProofStage implements Stage {
                 load(c, pin.inventory()), load(c, pin.replay()));
     }
 
+    record ReviewMaterial(String context, String execution) {
+        @Override public String toString() { return "Proof review material"; }
+    }
+
+    /** Bind the exact reviewed modules to the same receipt before and after the independent opinion. */
+    static ReviewMaterial materialForCheck(Context c) throws IOException {
+        if (!current(c)) throw new IOException("本版正式核验已失效。");
+        var profile = c.profile().toAbsolutePath().normalize();
+        var pin = JSON.readValue(ProfileFiles.read(profile, "proof-checks", key(c) + ".json", 4096)
+                .orElseThrow(IOException::new), Pin.class);
+        byte[] inventory = load(c, pin.inventory());
+        byte[] replay = load(c, pin.replay());
+        String execution = com.xenoamess.cyan_potion.laevateinn.formalization.ProofExecution.evidence(inventory, replay);
+        var frozen = JSON.readTree(execution).path("runs").get(1).path("inputs");
+        var files = c.notebook().store();
+        var context = new StringBuilder();
+        for (String name : List.of("Challenge", "Solution")) {
+            var bytes = files.readEvidence(c.id(), "lean/" + name + ".lean").orElseThrow(IOException::new);
+            if (!hash(bytes).equals(frozen.path(name.toLowerCase(java.util.Locale.ROOT) + "Sha256").asText()))
+                throw new IOException("待复核源码与执行证据不一致。");
+            context.append("\n").append(name).append(".lean\n").append(new String(bytes, UTF_8));
+        }
+        return new ReviewMaterial(context.toString(), execution);
+    }
+
     public static boolean current(Context c) throws IOException {
         return currentSummary(c).isPresent();
     }

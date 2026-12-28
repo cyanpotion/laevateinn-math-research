@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(20)
 class PaperWorkspaceTest {
     private static final String INPUT = "甲𝔸🙂乙";
+    private static final String MANUSCRIPT = "manuscript/main.tex";
     private static final String CHALLENGE = "theorem demo (a : ℕ) : a = a := by sorry\r\n";
     private static final String SOLUTION = "theorem demo (a : ℕ) : a = a := by rfl\n";
     @TempDir Path temp;
@@ -72,6 +73,72 @@ class PaperWorkspaceTest {
     private void denied(String name) throws Exception {
         assertTrue(read(name).contains("无法访问"), name);
         assertTrue(write(name, "replacement").contains("无法访问"), name);
+    }
+
+    @Test void aFirstManuscriptCanBeCreatedByPatchOrReplacedByTheFileTool() throws Exception {
+        try (var work = filesOnly()) {
+            work.restoreManuscript(null);
+            work.restoreManuscript("");
+            assertTrue(work.manuscript().isEmpty());
+            assertTrue(Files.notExists(root.resolve(MANUSCRIPT)));
+            String patch = "*** Begin Patch\n*** Add File: " + MANUSCRIPT + "\n+First draft.\n*** End Patch";
+            assertEquals("patched", call("apply_patch", JsonNodeFactory.instance.objectNode().put("patch", patch)));
+            assertEquals("First draft.\n", work.manuscript().orElseThrow());
+            assertEquals("saved", write(MANUSCRIPT, "Revised."));
+            assertEquals("Revised.", work.manuscript().orElseThrow());
+            assertEquals(INPUT, read("request.txt"));
+            assertEquals(new Draft("", ""), work.draft());
+        }
+    }
+
+    @Test void anExplicitReferenceCanReadTheRestoredBodyAndThenTheEditedBody() throws Exception {
+        try (var work = filesOnly()) {
+            String previous = "A lemma for 𝔸.\r\nProof.\r\n";
+            work.restoreManuscript(previous);
+            assertEquals(previous, read(MANUSCRIPT));
+            assertEquals(previous, work.manuscript().orElseThrow());
+            String patch = "*** Begin Patch\n*** Update File: " + MANUSCRIPT
+                    + "\n@@\n-Proof.\n+Proof by induction.\n*** End Patch";
+            assertEquals("patched", call("apply_patch", JsonNodeFactory.instance.objectNode().put("patch", patch)));
+            assertEquals(previous.replace("Proof.", "Proof by induction."), work.manuscript().orElseThrow());
+        }
+    }
+
+    @Test void bothDirectionsCheckTheEntireAnonymousManuscriptWithoutExposingRejectedText() throws Exception {
+        try (var work = filesOnly()) {
+            work.restoreManuscript("Original.");
+            for (String unsafe : List.of("  \n", "secret\0binary", "\\author{Secret}", "\\affiliation{Secret}",
+                    "Ordinary words.\n".repeat(1000) + "secret@example.test")) {
+                var failure = assertThrows(IOException.class, () -> work.restoreManuscript(unsafe));
+                assertFalse(failure.getMessage().toLowerCase(java.util.Locale.ROOT).contains("secret"));
+                assertEquals("Original.", work.manuscript().orElseThrow());
+                Files.writeString(root.resolve(MANUSCRIPT), unsafe);
+                assertThrows(IOException.class, work::manuscript);
+                work.restoreManuscript("Original.");
+            }
+            Files.write(root.resolve(MANUSCRIPT), new byte[]{(byte) 0xc3, 0x28});
+            assertThrows(IOException.class, work::manuscript);
+        }
+    }
+
+    @Test void manuscriptAccessRejectsLinksRevocationAndClosedWorkspaces() throws Exception {
+        var work = filesOnly();
+        try (work) {
+            Path original = Files.writeString(temp.resolve("original.tex"), "Original.");
+            Path linked = Files.createLink(Files.createDirectory(root.resolve("manuscript")).resolve("main.tex"), original);
+            assertThrows(IOException.class, work::manuscript);
+            assertThrows(IOException.class, () -> work.restoreManuscript("Modified."));
+            assertTrue(Files.isSameFile(original, linked));
+            assertEquals("Original.", Files.readString(original));
+            Files.delete(linked);
+            work.restoreManuscript("Local.");
+            valid.set(false);
+            assertThrows(IOException.class, work::manuscript);
+            assertThrows(IOException.class, () -> work.restoreManuscript("Modified."));
+        }
+        valid.set(true);
+        assertThrows(IOException.class, work::manuscript);
+        assertThrows(IOException.class, () -> work.restoreManuscript(""));
     }
 
     @Test void slicesUseUnicodeCodePointsAndReturnTheExactResumePosition() throws Exception {

@@ -33,7 +33,7 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ManuscriptJourneyTe
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** One synthetic Codex single draw and fourteen stdio turns. Git, TeX, the scorers and both proof tools run locally. */
+/** One synthetic Codex single draw and fifteen stdio turns. Git, TeX, the scorers and both proof tools run locally. */
 @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
 @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
@@ -89,7 +89,12 @@ final class CodexFullJourneyTest {
     private Reply answer(Request request, int step) throws IOException {
         if (step < 4) return new Reply(author.send(request.id(), request.message(), request.search(), request.independent(), step));
         if (step > 4) return new Reply(audit.send(request.id(), request.message(), request.search(), request.independent(), step));
-        assertFalse(request.search() || request.independent());
+        assertFalse(request.search());
+        if (request.independent()) {
+            assertNull(request.tools());
+            assertEquals(2, ClaimDesk.reviewed(book, id, 2, profile).orElseThrow().rows().size());
+            return new Reply(FullJourneyTest.proofVerdict(request.message(), TOTAL));
+        }
         assertTrue(request.message().input().contains(TOTAL));
         if (book.run(id).orElseThrow().used() == 1) {
             assertEquals(2, ClaimDesk.reviewed(book, id, 2, profile).orElseThrow().rows().size());

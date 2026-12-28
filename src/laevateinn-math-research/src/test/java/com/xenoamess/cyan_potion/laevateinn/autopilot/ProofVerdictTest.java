@@ -25,17 +25,29 @@ public final class ProofVerdictTest {
 
     /** Synthetic model response for a complete prompt from the proof review channel. */
     public static String pass(String prompt) {
+        return positive(prompt).toString();
+    }
+
+    public static String reject(String prompt, String check, String status, String problem) {
+        assertTrue(CHECKS.contains(check));
+        assertTrue("FAIL".equals(status) || "UNKNOWN".equals(status));
+        var result = positive(prompt).put("status", status).put("problem", problem);
+        result.withObject("checks").put(check, status);
+        return result.toString();
+    }
+
+    private static ObjectNode positive(String prompt) {
         var hash = Pattern.compile("(?m)^executionSha256=([a-f0-9]{64})$").matcher(prompt);
         assertTrue(hash.find(), "Missing execution digest in proof review prompt");
         var result = JSON.createObjectNode().put("executionSha256", hash.group(1)).put("status", "PASS").put("problem", "");
         var checks = result.putObject("checks");
         for (String field : CHECKS) checks.put(field, "PASS");
-        return result.toString();
+        return result;
     }
 
     private static ObjectNode reply() throws IOException {
         String prompt = ProofVerdict.prompt("全文结论。", "本轮答复。", EVIDENCE);
-        return (ObjectNode) JSON.readTree(pass(prompt));
+        return positive(prompt);
     }
 
     @Test void bindsTheExactUnmodifiedEvidenceAndQuotesAllMaterialsAsData() throws Exception {
@@ -60,6 +72,42 @@ public final class ProofVerdictTest {
                 EVIDENCE.replace("Counts.zero", "Counts.one"), EVIDENCE.replace("exitCode\":0", "exitCode\":1"))) {
             assertThrows(IOException.class, () -> ProofVerdict.read(response, changed));
         }
+    }
+
+    @Test void successfulToolsAndCoordinatorCannotOverruleAnIndependentObjection() throws Exception {
+        String prompt = ProofVerdict.prompt("对所有自然数 n 都有 n + 0 = n。", "本版证明已全部通过。", EVIDENCE);
+        String objection = "只核对了零值，尚未证明全称命题。";
+        var rejected = ProofVerdict.read(reject(prompt, "semantics", "FAIL", objection), EVIDENCE);
+        assertFalse(rejected.passed());
+        assertEquals("模型复核未通过。" + objection, rejected.summary());
+        String unclear = "无法确认附录中的结论是否已纳入清单。";
+        var uncertain = ProofVerdict.read(reject(prompt, "coverage", "UNKNOWN", unclear), EVIDENCE);
+        assertFalse(uncertain.passed());
+        assertEquals("模型复核依据不足。" + unclear, uncertain.summary());
+    }
+
+    private static String evidenceFor(String solution) throws Exception {
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(solution.getBytes(UTF_8)));
+        var evidence = JSON.readTree(EVIDENCE);
+        for (var run : evidence.path("runs")) ((ObjectNode) run).putObject("inputs").put("solutionSha256", digest);
+        return evidence.toString();
+    }
+
+    @Test void staleReviewsCannotBeReusedAfterChangingOnlyTheProofOfTheSameTarget() throws Exception {
+        String header = "theorem Counts.zero : (0 : Nat) + 0 = 0 := by ";
+        String first = evidenceFor(header + "rfl");
+        String revised = evidenceFor(header + "exact rfl");
+        String originalPrompt = ProofVerdict.prompt("零值恒等式。", "本版已证明。", first);
+        for (String response : List.of(pass(originalPrompt),
+                reject(originalPrompt, "premises", "FAIL", "旧版遗漏必要前提。"),
+                reject(originalPrompt, "axioms", "UNKNOWN", "旧版的传递依赖待核。"))) {
+            assertDoesNotThrow(() -> ProofVerdict.read(response, first));
+            var failure = assertThrows(IOException.class, () -> ProofVerdict.read(response, revised));
+            assertTrue(failure.getMessage().contains("程序证据不一致"));
+            assertFalse(failure.getMessage().contains("旧版"));
+        }
+        String currentPrompt = ProofVerdict.prompt("零值恒等式。", "本版已证明。", revised);
+        assertTrue(ProofVerdict.read(pass(currentPrompt), revised).passed());
     }
 
     @Test void anyNegativeOrUnconfirmedItemBlocksPassEvenIfOverallClaimsSuccess() throws Exception {

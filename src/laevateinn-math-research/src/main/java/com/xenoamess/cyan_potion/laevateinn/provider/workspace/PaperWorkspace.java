@@ -15,6 +15,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
@@ -54,18 +55,36 @@ public final class PaperWorkspace implements AutoCloseable {
 
     public static PaperWorkspace open(Path parent, String input, String leanLock, BooleanSupplier valid)
             throws IOException, InterruptedException {
+        return open(parent, input, leanLock, valid, OUTPUT);
+    }
+
+    // Fixed host operation only. Never expose the unfiltered child output through the research tools.
+    public static String trialSolution(Path parent, String lock, String solution, int outputBudget)
+            throws IOException, InterruptedException {
+        try (var work = open(parent, "", lock, () -> true, outputBudget)) {
+            work.restore(new ProofScratch.Draft("", solution));
+            String lean = WINDOWS ? "tools\\bin\\lean.exe" : "./tools/bin/lean";
+            String version = work.command(lean + " --version");
+            if (!version.matches("exit=0\nLean \\(version 4\\.37\\.1, [^\\r\\n]+\\)\\R?")) throw new IOException();
+            // The child can change its own copy. No command or file import may follow the trial.
+            return work.command(lean + " --root=lean --json lean/Solution.lean");
+        }
+    }
+
+    private static PaperWorkspace open(Path parent, String input, String leanLock, BooleanSupplier valid, int outputBudget)
+            throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
         if (!valid.getAsBoolean()) throw new IOException();
         if (WINDOWS) {
             var process = WindowsResearchProcess.create(parent);
             return initialize(process.workspace(), input, leanLock, valid, command -> {
-                var r = process.run(command, 120_000, OUTPUT);
+                var r = process.run(command, 120_000, outputBudget);
                 return output(r.exitCode(), r.output(), r.timedOut(), r.truncated());
             }, process::close);
         }
         var process = LinuxResearchProcess.create(parent);
         return initialize(process.workspace(), input, leanLock, valid, command -> {
-            var r = process.run(command, 120_000, OUTPUT);
+            var r = process.run(command, 120_000, outputBudget);
             return output(r.exitCode(), r.output(), r.timedOut(), r.truncated());
         }, process::close);
     }
@@ -315,8 +334,39 @@ public final class PaperWorkspace implements AutoCloseable {
         }
     }
 
+    private static final String MANUSCRIPT = "manuscript/main.tex";
     private static final String CHALLENGE = "lean/Challenge.lean";
     private static final String SOLUTION = "lean/Solution.lean";
+
+    private static void checkManuscript(String body) throws IOException {
+        if (body.isBlank() || body.indexOf('\0') >= 0) throw new IOException("请核对工作副本中的论文正文。");
+        OutboundMaterial.check(body, true);
+    }
+
+    /** Leave the path absent for a first draft so the coordinator can create it with Add File. */
+    public synchronized void restoreManuscript(String body) throws IOException {
+        check();
+        if (body == null || body.isEmpty()) return;
+        checkManuscript(body);
+        write(MANUSCRIPT, body);
+    }
+
+    /**
+     * Return the complete draft, including a restored draft explicitly referenced in this round.
+     * The caller compares it with the current manuscript before proposing any change.
+     */
+    public synchronized Optional<String> manuscript() throws IOException {
+        String body;
+        try {
+            body = read(MANUSCRIPT);
+        } catch (NoSuchFileException absent) {
+            check();
+            return Optional.empty();
+        }
+        checkManuscript(body);
+        check();
+        return Optional.of(body);
+    }
 
     public synchronized void restore(ProofScratch.Draft draft) throws IOException {
         if (!draft.challenge().isEmpty()) write(CHALLENGE, draft.challenge());
