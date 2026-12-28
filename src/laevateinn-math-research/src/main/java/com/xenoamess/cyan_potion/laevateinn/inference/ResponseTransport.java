@@ -122,11 +122,14 @@ final class ResponseTransport implements AutoCloseable {
 
     JsonNode respond(String token, JsonNode body, Stream stream,
                      Consumer<UsageWindows> windows) throws IOException, InterruptedException {
-        HttpRequest request = request(token, "responses").timeout(Duration.ofMinutes(10))
+        var builder = request(token, "responses").timeout(Duration.ofMinutes(10))
                 .header("Accept", "text/event-stream")
-                .header("Content-Type", "application/json")
-                .header("X-Client-Request-Id", stream.newRequest().toString())
-                .POST(singleUseBody(ResponseBounds.encode(body))).build();
+                .header("Content-Type", "application/json");
+        // Do not reserve a continuation if the tool result cannot fit in the request.
+        byte[] payload = ResponseBounds.encode(body);
+        checkActive();
+        HttpRequest request = builder.header("X-Client-Request-Id", stream.newRequest().toString())
+                .POST(singleUseBody(payload)).build();
         return exchange(request, stream, windows, (input, receipt) -> readStream(input, receipt, stream));
     }
 
@@ -400,6 +403,7 @@ final class ResponseTransport implements AutoCloseable {
         private final ResponseBounds deltas;
         private final Consumer<Progress> progress;
         private final ResponseActivity listener;
+        private final Set<UUID> requestIds = new HashSet<>();
         private ResponseActivity.Receipt trace;
         private final Map<Part, Preview> parts = new HashMap<>();
         private final BitSet withheld = new BitSet();
@@ -416,10 +420,15 @@ final class ResponseTransport implements AutoCloseable {
             deltas = new ResponseBounds(listener == null ? delta : ignored -> { });
         }
 
-        private UUID newRequest() {
-            // A local tool continuation is a distinct POST and must get its own UUID.
-            UUID id = listener != null && trace == null ? listener.clientRequestId() : null;
-            if (id == null) id = UUID.randomUUID();
+        private UUID newRequest() throws IOException, InterruptedException {
+            UUID id;
+            if (!requestIds.isEmpty() && progress instanceof ResponsesClient.RoundProgress observer) {
+                id = observer.beginRequest();
+            } else {
+                id = listener != null && requestIds.isEmpty() ? listener.clientRequestId() : null;
+                if (id == null) id = UUID.randomUUID();
+            }
+            if (id == null || !requestIds.add(id)) throw new Failure(Kind.BUDGET, "invalid_request_id");
             if (listener != null) trace = new ResponseActivity.Receipt(id, "", "", -1);
             return id;
         }
@@ -453,6 +462,10 @@ final class ResponseTransport implements AutoCloseable {
         private void search(Phase phase) {
             signal(search == phase ? Phase.HEARTBEAT : phase);
             search = phase;
+        }
+
+        void confirmSearch() {
+            if (search != Phase.SEARCHED) search(Phase.SEARCHED);
         }
 
         private void text(String value, Preview part) {
@@ -513,7 +526,7 @@ final class ResponseTransport implements AutoCloseable {
     void finish(Stream stream, String answer, boolean searched) throws Failure, InterruptedException {
         checkActive();
         if (stream.listener == null) return;
-        if (searched && stream.search != Phase.SEARCHED) stream.search(Phase.SEARCHED);
+        if (searched) stream.confirmSearch();
         stream.text(stream.displayed.suffix(answer), null);
         // A listener may cancel from the terminal preview, just as it may from a delta.
         checkActive();

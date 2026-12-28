@@ -1,0 +1,367 @@
+package com.xenoamess.cyan_potion.laevateinn.inference;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Queue;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+import static com.xenoamess.cyan_potion.laevateinn.inference.ResponseTransport.JSON;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+@Timeout(15)
+class ResponsesResearchToolsTest {
+    private static final String REASON = """
+            {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque-fixture"}""";
+    private static final String CALL = """
+            {"type":"function_call","namespace":"research_tools","name":"lean_compile","id":"fc_1","call_id":"call_1","status":"completed","arguments":"{\\"proof\\":\\"rfl\\"}"}""";
+    private static final String ANSWER = """
+            {"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"done"}]}""";
+    private static final String SEARCH = """
+            {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[{"type":"url","url":"https://Example.test/article?q=private"},{"type":"url","url":"http://127.0.0.1/private"}]}}""";
+
+    private record Request(UUID id, JsonNode body) {
+        @Override public String toString() { return "Research tools request"; }
+    }
+
+    private final Queue<Request> requests = new ConcurrentLinkedQueue<>();
+    private final Queue<String> replies = new ConcurrentLinkedQueue<>();
+    private final List<String> actions = new ArrayList<>();
+    private final List<String> previews = new ArrayList<>();
+    private final List<ResponseActivity.Phase> phases = new ArrayList<>();
+    private final List<ResponseActivity.Receipt> receipts = new ArrayList<>();
+    private final UUID firstId = UUID.randomUUID();
+    private UUID nextId = UUID.randomUUID();
+    private boolean denyTool;
+
+    private final ResponseActivity activity = new ResponseActivity() {
+        @Override public UUID clientRequestId() { return firstId; }
+        @Override public void receipt(Receipt receipt) { receipts.add(receipt); }
+        @Override public void activity(Phase phase) { phases.add(phase); }
+        @Override public void accept(String text) { previews.add(text); }
+    };
+    private final ResponsesClient.RoundProgress progress = new ResponsesClient.RoundProgress() {
+        @Override public void accept(Progress event) { actions.add(event.name()); }
+        @Override public void usage(long input, long output) { actions.add("usage " + input + "/" + output); }
+        @Override public void beforeTool() throws IOException {
+            actions.add("settle");
+            if (denyTool) throw new IOException("permission revoked");
+        }
+        @Override public UUID beginRequest() {
+            actions.add("reserve");
+            UUID reserved = nextId;
+            nextId = UUID.randomUUID();
+            return reserved;
+        }
+    };
+
+    private HttpServer server;
+    private ResponsesClient client;
+    private ResearchTools tools;
+
+    @BeforeEach void start() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/responses", exchange -> {
+            try (exchange) {
+                requests.add(new Request(UUID.fromString(exchange.getRequestHeaders().getFirst("X-Client-Request-Id")),
+                        JSON.readTree(exchange.getRequestBody())));
+                String events = replies.poll();
+                if (events == null) {
+                    exchange.sendResponseHeaders(500, -1);
+                    return;
+                }
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                byte[] body = events.getBytes(UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/");
+        client = new ResponsesClient(base, HttpClient.Builder.NO_PROXY);
+        tools = grant((name, args) -> {
+            actions.add(name);
+            assertEquals(JSON.readTree("{\"proof\":\"rfl\"}"), args);
+            return "compile-fixture";
+        });
+    }
+
+    @AfterEach void stop() {
+        client.close();
+        server.stop(0);
+    }
+
+    private static ResearchTools grant(ResearchTools.Handler handler) throws IOException {
+        var schema = JSON.readTree("""
+                {"type":"object","additionalProperties":false,"required":["proof"],"properties":{"proof":{"type":"string"}}}
+                """);
+        return new ResearchTools(List.of(new ResearchTools.Definition("lean_compile", "Compile a proof", schema)), handler);
+    }
+
+    private static String completed(String id, String... items) {
+        return "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"" + id
+                + "\",\"status\":\"completed\",\"output\":[" + String.join(",", items)
+                + "],\"usage\":{\"input_tokens\":7,\"output_tokens\":3,\"total_tokens\":10}}}\n\n";
+    }
+
+    private ResponsesClient.Result ask(int max) throws Exception {
+        return client.respondWithTools("fixture", "chosen", "high", "instructions", "question",
+                tools, max, activity, progress, null);
+    }
+
+    private ResponsesClient.Result askWithSearch() throws Exception {
+        return client.respondWithTools("fixture", "chosen", "high", "instructions", "question",
+                true, tools, 2, activity, progress, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void requiredWebSearchCanPrecedeOrFollowANamespacedCall(boolean searchFirst) throws Exception {
+        if (searchFirst) {
+            replies.add(completed("resp_one", SEARCH, REASON, CALL));
+            replies.add(completed("resp_two", ANSWER));
+        } else {
+            replies.add(completed("resp_one", REASON, CALL));
+            replies.add(completed("resp_two", SEARCH, ANSWER));
+        }
+        var answer = askWithSearch();
+        assertEquals(List.of("https://example.test/article"), answer.searchSources());
+        assertEquals(1, phases.stream().filter(p -> p == ResponseActivity.Phase.SEARCHED).count());
+        assertEquals(2, requests.size());
+        var first = requests.remove().body();
+        var second = requests.remove().body();
+        assertEquals("required", first.path("tool_choice").textValue());
+        assertEquals(!searchFirst, second.has("tool_choice"));
+        for (var request : List.of(first, second)) {
+            assertEquals(2, request.path("tools").size());
+            assertEquals("web_search", request.at("/tools/0/type").textValue());
+            assertEquals("namespace", request.at("/tools/1/type").textValue());
+            assertEquals("research_tools", request.at("/tools/1/name").textValue());
+            assertEquals("lean_compile", request.at("/tools/1/tools/0/name").textValue());
+            assertEquals(JSON.valueToTree(List.of("reasoning.encrypted_content", "web_search_call.action.sources")),
+                    request.path("include"));
+        }
+    }
+
+    @Test void localCallsAndProvisionalCitationsCannotReplaceVerifiedSearchEvidence() {
+        replies.add(completed("resp_one", CALL));
+        replies.add(completed("resp_two", ANSWER));
+        assertEquals("web_search_unverified", assertThrows(Failure.class, this::askWithSearch).code());
+        String provisional = ANSWER.replace("\"text\":",
+                "\"annotations\":[{\"type\":\"url_citation\",\"url\":\"https://example.test/draft\"}],\"text\":");
+        replies.add(completed("resp_three", provisional,
+                SEARCH.replace("Example.test", "localhost"), CALL.replace("call_1", "call_2")));
+        replies.add(completed("resp_four", ANSWER));
+        assertEquals("web_search_no_source", assertThrows(Failure.class, this::askWithSearch).code());
+        assertEquals(4, requests.size());
+    }
+
+    @Test void anExplicitSearchFailureStopsThePendingLocalCall() {
+        String failed = SEARCH.replace("\"action\":{", "\"action\":{\"status\":\"failed\",");
+        replies.add(completed("resp_failed", CALL, failed));
+        assertEquals("web_search_unverified", assertThrows(Failure.class, this::askWithSearch).code());
+        assertFalse(actions.contains("lean_compile"));
+        assertEquals(1, requests.size());
+    }
+
+    @Test void continuationReplaysEncryptedReasoningAndPairsTheCallWithItsResult() throws Exception {
+        replies.add("data: {\"type\":\"response.output_item.done\",\"item\":" + CALL + "}\n\n"
+                + completed("resp_one", REASON, CALL));
+        replies.add(completed("resp_two", ANSWER));
+        UUID continuation = nextId;
+        var result = ask(2);
+        assertEquals(List.of("SENDING", "ACCEPTED", "usage 7/3", "settle", "lean_compile",
+                "reserve", "SENDING", "ACCEPTED", "usage 7/3"), actions);
+        assertEquals(List.of("done"), previews);
+        assertEquals(2, result.requests());
+        assertEquals(14, result.inputTokens());
+        assertEquals(6, result.outputTokens());
+        assertEquals("done", result.text());
+        assertTrue(result.documentsRead().isEmpty());
+        assertTrue(result.searchSources().isEmpty());
+        assertEquals(2, requests.size());
+        var first = requests.remove();
+        var next = requests.remove();
+        assertEquals(firstId, first.id());
+        assertEquals(continuation, next.id());
+        assertNotEquals(first.id(), next.id());
+        assertEquals(List.of(first.id(), next.id()), receipts.stream()
+                .map(ResponseActivity.Receipt::clientRequestId).distinct().toList());
+        assertEquals(List.of("resp_one", "resp_two"), receipts.stream()
+                .map(ResponseActivity.Receipt::responseId).filter(id -> !id.isEmpty()).distinct().toList());
+        for (var request : List.of(first.body(), next.body())) {
+            assertFalse(request.path("store").asBoolean(true));
+            assertFalse(request.has("previous_response_id"));
+            assertFalse(request.has("conversation"));
+            assertFalse(request.path("parallel_tool_calls").asBoolean(true));
+            assertEquals(JSON.valueToTree(List.of("reasoning.encrypted_content")), request.path("include"));
+            assertEquals(1, request.path("tools").size());
+            var namespace = request.at("/tools/0");
+            assertEquals("namespace", namespace.path("type").textValue());
+            assertEquals("research_tools", namespace.path("name").textValue());
+            assertEquals(1, namespace.path("tools").size());
+            JsonNode function = namespace.at("/tools/0");
+            assertEquals("function", function.path("type").textValue());
+            assertEquals("lean_compile", function.path("name").textValue());
+            assertTrue(function.path("strict").booleanValue());
+            assertEquals(tools.definitions().getFirst().inputSchema(), function.path("parameters"));
+        }
+        assertEquals(1, first.body().path("input").size());
+        assertEquals(4, next.body().path("input").size());
+        assertEquals(first.body().at("/input/0"), next.body().at("/input/0"));
+        assertEquals(JSON.readTree(REASON), next.body().at("/input/1"));
+        assertEquals(JSON.readTree(CALL), next.body().at("/input/2"));
+        assertEquals(JSON.readTree("""
+                {"type":"function_call_output","call_id":"call_1","output":"compile-fixture"}"""),
+                next.body().at("/input/3"));
+    }
+
+    @Test void eachPostHasItsOwnReceiptAndOnlyItsOwnConfirmedUsage() throws Exception {
+        replies.add(completed("resp_one", CALL));
+        String second = CALL.replace("fc_1", "fc_2").replace("call_1", "call_2");
+        replies.add(completed("resp_two", second).replace("\"usage\":", "\"unavailable\":"));
+        replies.add(completed("resp_three", ANSWER));
+        var result = ask(3);
+        assertEquals(List.of("SENDING", "ACCEPTED", "usage 7/3", "settle", "lean_compile",
+                "reserve", "SENDING", "ACCEPTED", "settle", "lean_compile",
+                "reserve", "SENDING", "ACCEPTED", "usage 7/3"), actions);
+        assertEquals(3, result.requests());
+        assertEquals(-1, result.inputTokens());
+        assertEquals(-1, result.outputTokens());
+        var ids = requests.stream().map(Request::id).toList();
+        assertEquals(3, ids.stream().distinct().count());
+        assertEquals(ids, receipts.stream().map(ResponseActivity.Receipt::clientRequestId).distinct().toList());
+        var input = List.copyOf(requests).getLast().body().path("input");
+        assertEquals("call_1", input.at("/2/call_id").textValue());
+        assertEquals("call_2", input.at("/4/call_id").textValue());
+    }
+
+    @Test void optionalFunctionCanBeSkippedAndTheDefaultRoundHasNoLocalGrant() throws Exception {
+        replies.add(completed("resp_plain", ANSWER));
+        assertEquals("done", ask(1).text());
+        assertEquals(1, requests.remove().body().path("tools").size());
+        replies.add(completed("resp_unapproved", CALL));
+        assertEquals(Kind.TOOL, assertThrows(Failure.class, () -> client.respondRound("fixture",
+                "chosen", "high", "rules", "question", false, activity, progress)).kind());
+        var body = requests.remove().body();
+        assertFalse(body.has("tools"));
+        assertFalse(body.has("include"));
+        assertFalse(actions.contains("lean_compile"));
+    }
+
+    @Test void invalidOrAmbiguousCallsNeverReachTheHandler() {
+        var invalid = List.of(CALL.replace("lean_compile", "read_document"),
+                CALL.replace("\"call_1\"", "\"\""), CALL.replace("\"status\":\"completed\",", ""),
+                CALL.replace("completed", "in_progress"),
+                CALL.replace("research_tools", "other"), CALL.replace("\"namespace\":\"research_tools\",", ""),
+                CALL.replace("{\\\"proof\\\":\\\"rfl\\\"}", "[]"),
+                CALL.replace("rfl", "rfl\\\",\\\"proof\\\":\\\"dup"),
+                CALL.replace("rfl", "rfl\\\"} {\\\"extra\\\":\\\"dup"),
+                CALL + "," + CALL.replace("call_1", "call_2"));
+        for (var item : invalid) {
+            replies.add(completed("resp_invalid", item));
+            var failure = assertThrows(Failure.class, () -> ask(2));
+            assertEquals(Kind.TOOL, failure.kind());
+            assertNull(failure.getCause());
+        }
+        assertEquals(invalid.size(), requests.size());
+        assertFalse(actions.contains("lean_compile"));
+    }
+
+    @Test void waitForVerifiedCompletionAndUsableReasoningBeforeExecuting() {
+        String proposed = "data: {\"type\":\"response.output_item.done\",\"item\":" + CALL + "}\n\n";
+        for (var reply : List.of(proposed, proposed + completed("resp_missing", ANSWER),
+                proposed + completed("resp_conflict", CALL.replace("rfl", "decide")),
+                completed("resp_trailing", CALL) + "data: {",
+                completed("resp_missing_context", "{\"type\":\"reasoning\"}", CALL),
+                completed("resp_invalid", CALL, ANSWER.replace("assistant", "user")))) {
+            replies.add(reply);
+            assertThrows(Failure.class, () -> ask(2));
+        }
+        assertEquals(6, requests.size());
+        assertFalse(actions.contains("lean_compile"));
+    }
+
+    @Test void noToolRunsWithoutAnAvailableContinuation() {
+        assertEquals(Kind.BUDGET, assertThrows(Failure.class, () -> ask(0)).kind());
+        assertTrue(requests.isEmpty());
+        replies.add(completed("resp_exhausted", CALL));
+        assertEquals(Kind.BUDGET, assertThrows(Failure.class, () -> ask(1)).kind());
+        assertFalse(actions.contains("lean_compile"));
+        assertEquals(1, requests.size());
+    }
+
+    @Test void repeatedCallIdCannotExecuteAgainWithinOrAcrossRequestsOnTheSameGrant() {
+        replies.add(completed("resp_one", CALL));
+        replies.add(completed("resp_duplicate", CALL));
+        assertEquals(Kind.TOOL, assertThrows(Failure.class, () -> ask(3)).kind());
+        replies.add(completed("resp_reused", CALL));
+        assertEquals(Kind.TOOL, assertThrows(Failure.class, () -> ask(2)).kind());
+        assertEquals(1, actions.stream().filter("lean_compile"::equals).count());
+        assertEquals(3, requests.size());
+    }
+
+    @Test void cancellationDuringTheToolPreventsAnyFurtherPost() throws Exception {
+        tools = grant((name, arguments) -> {
+            Thread.currentThread().interrupt();
+            return "withheld";
+        });
+        replies.add(completed("resp_one", CALL));
+        assertThrows(InterruptedException.class, () -> ask(2));
+        assertFalse(actions.contains("reserve"));
+        assertEquals(1, requests.size());
+    }
+
+    @Test void settlementCanStopBothTheToolAndItsContinuation() {
+        denyTool = true;
+        replies.add(completed("resp_one", CALL));
+        assertThrows(IOException.class, () -> ask(2));
+        assertEquals(List.of("SENDING", "ACCEPTED", "usage 7/3", "settle"), actions);
+        assertEquals(1, requests.size());
+    }
+
+    @Test void aContinuationCannotReuseAnEarlierBudgetReceipt() {
+        nextId = firstId;
+        replies.add(completed("resp_one", CALL));
+        assertEquals("invalid_request_id", assertThrows(Failure.class, () -> ask(2)).code());
+        assertEquals("reserve", actions.getLast());
+        assertEquals(1, requests.size());
+    }
+
+    @Test void oversizedToolOutputNeverReservesOrSendsAContinuation() throws Exception {
+        tools = grant((name, arguments) -> "x".repeat(ResponseBounds.REQUEST_BYTES));
+        replies.add(completed("resp_one", CALL));
+        assertEquals("input_too_long", assertThrows(Failure.class, () -> ask(2)).code());
+        assertFalse(actions.contains("reserve"));
+        assertEquals(1, requests.size());
+    }
+
+    @Test void toolErrorsDoNotExposeLocalDetailsOrRetry() throws Exception {
+        tools = grant((name, arguments) -> { throw new IOException("private local details"); });
+        replies.add(completed("resp_one", CALL));
+        var failure = assertThrows(Failure.class, () -> ask(2));
+        assertEquals(Kind.TOOL, failure.kind());
+        assertNull(failure.getCause());
+        assertEquals("tool_failed", failure.code());
+        assertFalse(failure.toString().contains("private"));
+        assertEquals(1, requests.size());
+    }
+}

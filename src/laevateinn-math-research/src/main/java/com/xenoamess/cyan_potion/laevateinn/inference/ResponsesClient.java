@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
 import java.net.ProxySelector;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -30,6 +32,7 @@ import java.util.regex.Pattern;
  * No credentials, catalog, or conversation are cached between calls.
  */
 public final class ResponsesClient implements AutoCloseable {
+    private static final String RESEARCH_NAMESPACE = "research_tools";
     private static final Pattern ASTRA = Pattern.compile("gpt-([0-9]++(?:\\.[0-9]++)*+)-astra");
     private static final Pattern VERSION_PART = Pattern.compile("0*([0-9]++)");
     private static final Comparator<String> NUMERIC_ORDER = Comparator.comparingInt(String::length)
@@ -241,7 +244,7 @@ public final class ResponsesClient implements AutoCloseable {
             throws IOException, InterruptedException {
         return respond(accessToken, slug, effort, instructions, List.of(), prompt,
                 webSearch ? Search.OPTIONAL : Search.DISABLED, documents, maxRequests, delta, onDocumentRead,
-                ignored -> { }, null, null);
+                ignored -> { }, null, null, null);
     }
 
     /**
@@ -272,7 +275,7 @@ public final class ResponsesClient implements AutoCloseable {
             throws IOException, InterruptedException {
         return respond(token, slug, effort, instructions, history, input,
                 requireSearch ? Search.REQUIRED : Search.DISABLED, Map.of(), 1, delta,
-                ignored -> { }, ignored -> { }, windows, null);
+                ignored -> { }, ignored -> { }, windows, null, null);
     }
 
     /** One chat turn with optional server-side web search. An answer may have no search or sources. */
@@ -281,7 +284,7 @@ public final class ResponsesClient implements AutoCloseable {
                               Consumer<String> delta, Consumer<UsageWindows> windows)
             throws IOException, InterruptedException {
         return respond(token, slug, effort, instructions, history, input, Search.CHAT, Map.of(), 1, delta,
-                ignored -> { }, ignored -> { }, windows, null);
+                ignored -> { }, ignored -> { }, windows, null, null);
     }
 
     /** A search hit or citation is weaker evidence than a completed open or find on the page. */
@@ -300,7 +303,7 @@ public final class ResponsesClient implements AutoCloseable {
             throws IOException, InterruptedException {
         var opened = new LinkedHashSet<String>();
         Result result = respond(token, slug, effort, instructions, List.of(), input,
-                Search.REQUIRED, Map.of(), 1, delta, ignored -> { }, ignored -> { }, windows, opened);
+                Search.REQUIRED, Map.of(), 1, delta, ignored -> { }, ignored -> { }, windows, opened, null);
         return new DrawResult(result.text(), List.copyOf(opened),
                 result.searchSources().stream().filter(page -> !opened.contains(page)).toList());
     }
@@ -308,9 +311,15 @@ public final class ResponsesClient implements AutoCloseable {
     /** A request may be in flight without a server acknowledgment. HTTP 200 alone is insufficient. */
     public enum Progress { SENDING, ACCEPTED }
 
-    /** Optional receipt for a single research request, independent of whether its answer can be used. */
+    /** Per-POST receipts, independent of whether the final answer can be used. */
     public interface RoundProgress extends Consumer<Progress> {
         void usage(long inputTokens, long outputTokens);
+
+        /** Settle a completed request and recheck permission before executing its validated local call. */
+        default void beforeTool() throws IOException, InterruptedException { }
+
+        /** Reserve a fresh ID for a continuation. The caller already reserved the initial POST. */
+        default UUID beginRequest() throws IOException, InterruptedException { return UUID.randomUUID(); }
     }
 
     /**
@@ -330,7 +339,29 @@ public final class ResponsesClient implements AutoCloseable {
                                Consumer<UsageWindows> windows) throws IOException, InterruptedException {
         return respond(token, slug, effort, instructions, List.of(), input,
                 requireSearch ? Search.SOURCED : Search.DISABLED, Map.of(), 1, delta,
-                ignored -> { }, Objects.requireNonNull(progress), windows, null);
+                ignored -> { }, Objects.requireNonNull(progress), windows, null, null);
+    }
+
+    /**
+     * One isolated delegation with an explicit grant. The budget counts the initial POST and every
+     * continuation. Progress and usage callbacks describe individual POSTs. The result totals them.
+     */
+    public Result respondWithTools(String token, String slug, String effort, String instructions, String input,
+                                   ResearchTools tools, int maxRequests, Consumer<String> delta,
+                                   Consumer<Progress> progress, Consumer<UsageWindows> windows)
+            throws IOException, InterruptedException {
+        return respondWithTools(token, slug, effort, instructions, input, false, tools, maxRequests,
+                delta, progress, windows);
+    }
+
+    /** A required search must be evidenced within this delegation, including its continuations. */
+    public Result respondWithTools(String token, String slug, String effort, String instructions, String input,
+                                   boolean requireSearch, ResearchTools tools, int maxRequests,
+                                   Consumer<String> delta, Consumer<Progress> progress, Consumer<UsageWindows> windows)
+            throws IOException, InterruptedException {
+        return respond(token, slug, effort, instructions, List.of(), input,
+                requireSearch ? Search.SOURCED : Search.DISABLED, Map.of(), maxRequests, delta,
+                ignored -> { }, Objects.requireNonNull(progress), windows, null, Objects.requireNonNull(tools));
     }
 
     private enum Search { DISABLED, OPTIONAL, CHAT, REQUIRED, SOURCED }
@@ -339,7 +370,7 @@ public final class ResponsesClient implements AutoCloseable {
                            List<ChatTurns.Turn> history, String prompt, Search search,
                            Map<String, String> documents, int maxRequests,
                            Consumer<String> delta, Consumer<String> onDocumentRead, Consumer<Progress> progress,
-                           Consumer<UsageWindows> windows, Set<String> opened)
+                           Consumer<UsageWindows> windows, Set<String> opened, ResearchTools grant)
             throws IOException, InterruptedException {
         Objects.requireNonNull(delta);
         Objects.requireNonNull(onDocumentRead);
@@ -357,7 +388,25 @@ public final class ResponsesClient implements AutoCloseable {
         ArrayNode input = request.putArray("input");
         ChatTurns.append(input, history, prompt, instructions.length());
         boolean collectSources = search == Search.SOURCED || search == Search.CHAT;
-        if (search != Search.DISABLED || !approved.isEmpty()) {
+        if (grant != null) {
+            // The server stores no conversation. Replay its encrypted reasoning with the call.
+            var include = request.putArray("include").add("reasoning.encrypted_content");
+            request.put("parallel_tool_calls", false);
+            ArrayNode tools = request.putArray("tools");
+            if (search == Search.SOURCED) {
+                tools.addObject().put("type", "web_search");
+                request.put("tool_choice", "required");
+                include.add("web_search_call.action.sources");
+            }
+            ArrayNode functions = tools.addObject().put("type", "namespace")
+                    .put("name", RESEARCH_NAMESPACE).put("description", "Approved local research tools.")
+                    .putArray("tools");
+            for (var tool : grant.definitions()) {
+                functions.addObject().put("type", "function").put("name", tool.name())
+                        .put("description", tool.description()).put("strict", true)
+                        .set("parameters", tool.inputSchema());
+            }
+        } else if (search != Search.DISABLED || !approved.isEmpty()) {
             ArrayNode tools = request.putArray("tools");
             if (search != Search.DISABLED) {
                 tools.addObject().put("type", "web_search");
@@ -375,6 +424,8 @@ public final class ResponsesClient implements AutoCloseable {
 
         List<String> reads = new ArrayList<>();
         Set<String> calls = new HashSet<>();
+        var sources = new LinkedHashSet<String>();
+        boolean priorSearch = false;
         long in = 0;
         long out = 0;
         for (int round = 1; ; round++) {
@@ -384,21 +435,36 @@ public final class ResponsesClient implements AutoCloseable {
             out = addTokens(out, usage.path("output_tokens"));
             // The transport has verified the completed frame and clean EOF. A later source or
             // answer check can withhold the proposal without losing this request's service counts.
-            if (progress instanceof RoundProgress observer && in >= 0 && out >= 0 && in <= Long.MAX_VALUE - out
-                    && (!usage.has("total_tokens") || addTokens(0, usage.path("total_tokens")) == in + out)) {
-                observer.usage(in, out);
+            if (progress instanceof RoundProgress observer) {
+                long sent = addTokens(0, usage.path("input_tokens"));
+                long received = addTokens(0, usage.path("output_tokens"));
+                if (sent >= 0 && received >= 0 && sent <= Long.MAX_VALUE - received
+                        && (!usage.has("total_tokens") || addTokens(0, usage.path("total_tokens")) == sent + received)) {
+                    observer.usage(sent, received);
+                }
             }
             List<Read> pending = new ArrayList<>();
+            ToolCall toolCall = null;
+            boolean missingReasoning = false;
             Set<String> requested = new HashSet<>();
             StringBuilder text = new StringBuilder();
             boolean searched = false;
-            var sources = new LinkedHashSet<String>();
+            if (grant == null) sources.clear();
+            // Carry verified search metadata forward, never citations in a provisional tool turn.
+            boolean collectCitations = (collectSources || opened != null) && (grant == null
+                    || response.path("output").valueStream().noneMatch(item ->
+                            "function_call".equals(item.path("type").textValue())));
             // Older models omit phase entirely. When present, only final_answer is a result.
             boolean phased = response.path("output").valueStream().anyMatch(item ->
                     "message".equals(item.path("type").asText()) && item.hasNonNull("phase"));
             for (JsonNode item : response.path("output")) {
                 switch (item.path("type").asText()) {
                     case "function_call" -> {
+                        if (grant != null) {
+                            if (toolCall != null) throw new Failure(Kind.TOOL, "parallel_calls");
+                            toolCall = validateTool(item, grant, calls);
+                            continue;
+                        }
                         Read read = validateRead(item, approved.keySet(), calls);
                         if (!requested.add(read.id())) {
                             throw new Failure(Kind.TOOL, "duplicate_read");
@@ -425,7 +491,7 @@ public final class ResponsesClient implements AutoCloseable {
                             }
                             // Non-final phases can be replayed during a read, so validate those too.
                             if (phased && !"final_answer".equals(item.path("phase").textValue())) continue;
-                            if (collectSources || opened != null) {
+                            if (collectCitations) {
                                 collectPages(sources, part.path("annotations"), "url_citation");
                             }
                             String value = part.path("text").textValue();
@@ -441,7 +507,7 @@ public final class ResponsesClient implements AutoCloseable {
                         }
                         JsonNode action = item.path("action");
                         if (!item.has("status") || ResponseTransport.invalidItem(item)
-                                || search == Search.CHAT && ResponseTransport.invalidItem(action)) {
+                                || (search == Search.CHAT || grant != null) && ResponseTransport.invalidItem(action)) {
                             throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
                         }
                         if ((opened != null || search == Search.CHAT) && text.isEmpty() && !ResponseTransport.invalidItem(action)) {
@@ -462,19 +528,21 @@ public final class ResponsesClient implements AutoCloseable {
                         if (ResponseTransport.invalidItem(item)) {
                             throw new Failure(Kind.INCOMPLETE, "incomplete_reasoning");
                         }
+                        if (grant != null && (!item.path("encrypted_content").isTextual()
+                                || item.path("encrypted_content").textValue().isBlank())) missingReasoning = true;
                     }
                     default -> throw new Failure(Kind.UNSUPPORTED, "unknown_output_item");
                 }
             }
-            if ((search == Search.REQUIRED || search == Search.SOURCED) && !searched) {
-                throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
-            }
-            if (search == Search.SOURCED && sources.isEmpty()) {
-                throw new Failure(Kind.INCOMPLETE, "web_search_no_source");
-            }
             // A citation alone cannot establish that this chat turn used the search tool.
             if (search == Search.CHAT && !searched) sources.clear();
-            if (pending.isEmpty()) {
+            if (pending.isEmpty() && toolCall == null) {
+                if ((search == Search.REQUIRED || search == Search.SOURCED) && !searched && !priorSearch) {
+                    throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
+                }
+                if (search == Search.SOURCED && sources.isEmpty()) {
+                    throw new Failure(Kind.INCOMPLETE, "web_search_no_source");
+                }
                 String answer = text.toString();
                 if (answer.isBlank()) {
                     throw new Failure(Kind.INCOMPLETE, "no_answer");
@@ -488,6 +556,28 @@ public final class ResponsesClient implements AutoCloseable {
                 throw new Failure(Kind.BUDGET, "request_budget");
             }
             response.path("output").forEach(input::add);
+            if (toolCall != null) {
+                if (missingReasoning) throw new Failure(Kind.INCOMPLETE, "incomplete_reasoning");
+                transport.checkActive();
+                if (searched) {
+                    stream.confirmSearch();
+                    priorSearch = true;
+                    request.remove("tool_choice");
+                    transport.checkActive();
+                }
+                if (progress instanceof RoundProgress observer) observer.beforeTool();
+                transport.checkActive();
+                String result;
+                try {
+                    result = grant.call(toolCall.id(), toolCall.name(), toolCall.arguments());
+                } catch (IOException | RuntimeException failure) {
+                    transport.checkActive();
+                    throw new Failure(Kind.TOOL, "tool_failed");
+                }
+                transport.checkActive();
+                input.addObject().put("type", "function_call_output").put("call_id", toolCall.id())
+                        .put("output", result);
+            }
             for (Read read : pending) {
                 transport.checkActive();
                 onDocumentRead.accept(read.id());
@@ -577,6 +667,29 @@ public final class ResponsesClient implements AutoCloseable {
     }
 
     private record Read(String callId, String id) { }
+
+    private record ToolCall(String id, String name, JsonNode arguments) {
+        @Override public String toString() { return "Research tool call"; }
+    }
+
+    private static ToolCall validateTool(JsonNode item, ResearchTools grant, Set<String> calls) throws Failure {
+        String callId = item.path("call_id").textValue();
+        String name = item.path("name").textValue();
+        if (!"completed".equals(item.path("status").textValue()) || ResponseTransport.invalidItem(item)
+                || !RESEARCH_NAMESPACE.equals(item.path("namespace").textValue())
+                || callId == null || callId.isBlank() || !calls.add(callId)
+                || grant.definitions().stream().noneMatch(tool -> tool.name().equals(name))
+                || !item.path("arguments").isTextual()) {
+            throw new Failure(Kind.TOOL, "invalid_call");
+        }
+        try {
+            JsonNode arguments = ResponseTransport.JSON.readTree(item.path("arguments").textValue());
+            if (arguments.isObject()) return new ToolCall(callId, name, arguments);
+        } catch (IOException invalid) {
+            // Parser diagnostics can include private arguments.
+        }
+        throw new Failure(Kind.TOOL, "invalid_arguments");
+    }
 
     private static Read validateRead(JsonNode item, Set<String> ids, Set<String> calls) throws Failure {
         String callId = item.path("call_id").textValue();
