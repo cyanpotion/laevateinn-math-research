@@ -105,6 +105,7 @@ final class StudioDialogue {
         StudioChatArchive.Entry saved;
         Instant updatedAt = startedAt;
         Advisor.Choice choice;
+        boolean restoredWithoutChoice;
         Login lastLogin;
         int knownSuffix;
         String title = "未发送的草稿";
@@ -189,6 +190,7 @@ final class StudioDialogue {
             thread.startedAt = entry.startedAt();
             thread.updatedAt = entry.updatedAt();
             thread.choice = entry.choice();
+            thread.restoredWithoutChoice = entry.choice() == null;
             thread.autoSearch = entry.autoSearch();
             thread.includeHistory = entry.includeHistory();
             thread.saved = entry;
@@ -201,7 +203,10 @@ final class StudioDialogue {
     String storageNotice() {
         String note = store == null ? "" : store.notice();
         if (!note.isEmpty()) return note;
-        return current.replayFrom != 0 && !current.temporary ? "含隐私的回复及后续内容仅本次可见" : "";
+        if (current.replayFrom != 0 && !current.temporary) return "含隐私的回复及后续内容仅本次可见";
+        if (current.restoredWithoutChoice) return "已恢复问答，原模型设置未保存，请核对当前模型和推理强度";
+        return current.saved != null && current.saved.choice() == null && current.choice != null
+                ? "本段模型设置仅本次可用，问答仍会保存" : "";
     }
 
     boolean restored() { return current.lastLogin == null && !current.turns.isEmpty(); }
@@ -216,7 +221,8 @@ final class StudioDialogue {
 
     private void remember() {
         if (store == null || current.temporary || current.turns.isEmpty() || current.replayFrom != 0) return;
-        current.saved = new StudioChatArchive.Entry(current.startedAt, current.updatedAt, current.choice,
+        var choice = current.restoredWithoutChoice ? null : StudioChatArchive.preference(current.choice);
+        current.saved = new StudioChatArchive.Entry(current.startedAt, current.updatedAt, choice,
                 current.includeHistory, current.autoSearch, current.turns, current.sourcesByTurn);
         save();
     }
@@ -353,9 +359,13 @@ final class StudioDialogue {
     void choice(Advisor.Choice choice) {
         // Resolving the initial default on first display is not an edit.
         if (Objects.equals(choice, current.choice)) return;
-        if (current.choice != null) current.touch();
+        if (current.choice != null) {
+            current.touch();
+            current.restoredWithoutChoice = false;
+        }
         current.choice = choice;
-        remember();
+        // Merely showing the current account default does not replace a missing preference.
+        if (!current.restoredWithoutChoice) remember();
     }
 
     String draft() { return current.draft; }
@@ -428,6 +438,7 @@ final class StudioDialogue {
         int known = current.lastLogin != null && current.lastLogin.matches(selected) ? current.knownSuffix : 0;
         current.append(new Turn(sent, answer), new Sources(sources, searched, opened));
         current.lastLogin = login;
+        current.restoredWithoutChoice = false;
         current.knownSuffix = included ? current.context.size() : Math.min(known + 1, current.context.size());
         remember();
         return true;

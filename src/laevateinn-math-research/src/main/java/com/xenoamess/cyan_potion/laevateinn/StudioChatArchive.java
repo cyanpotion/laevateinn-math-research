@@ -30,7 +30,7 @@ final class StudioChatArchive {
     private static final String V1 = "chat-history-v1\t", V2 = "chat-history-v2\t";
     private static final int HEADER = V1.length() + 64 + 1;
     private static final String INVALID = "聊天历史格式或内容不完整，请核对本地记录。";
-    private static final Pattern NAME = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._:/-]*");
+    private static final Pattern NAME = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._:+/-]*");
     // Instant has a wider range than the local dates rendered by the history picker.
     private static final Instant EARLIEST = LocalDateTime.MIN.toInstant(ZoneOffset.MIN);
     private static final Instant LATEST = LocalDateTime.MAX.toInstant(ZoneOffset.MAX);
@@ -104,7 +104,7 @@ final class StudioChatArchive {
             for (int n = length(in); n > 0; n--) {
                 Instant started = instant(in);
                 Instant updated = instant(in);
-                Choice choice = flag(in) ? new Choice(text(in), text(in)) : null;
+                Choice choice = flag(in) ? preference(new Choice(text(in), text(in))) : null;
                 boolean history = flag(in);
                 boolean search = flag(in);
                 var turns = new ArrayList<Turn>();
@@ -132,15 +132,22 @@ final class StudioChatArchive {
         }
     }
 
+    // Only this optional preference can be omitted. Never discard the conversation
+    // or block another conversation's deletion because of a catalog identifier.
+    static Choice preference(Choice choice) {
+        if (choice == null || choice.equals(new Choice("", "xhigh"))) return choice;
+        return identifier(choice.slug()) && identifier(choice.effort()) ? choice : null;
+    }
+
+    private static boolean identifier(String value) {
+        return value != null && NAME.matcher(value).matches() && StudioDialogue.safe(value);
+    }
+
     private static void validate(Entry entry) throws IOException {
         if (entry.startedAt().isBefore(EARLIEST) || entry.updatedAt().isAfter(LATEST)
                 || entry.updatedAt().isBefore(entry.startedAt()) || entry.turns().isEmpty()
                 || entry.turns().size() != entry.sources().size()) throw new IOException(INVALID);
-        var choice = entry.choice();
-        if (choice != null && !choice.equals(new Choice("", "xhigh"))
-                && (!NAME.matcher(choice.slug()).matches() || !NAME.matcher(choice.effort()).matches())) {
-            throw new IOException(INVALID);
-        }
+        if (entry.choice() != null && preference(entry.choice()) == null) throw new IOException(INVALID);
         for (Sources sources : entry.sources()) {
             if (!sources.searched() && !sources.pages().isEmpty()) throw new IOException(INVALID);
             if (!sources.opened().isEmpty() && !new HashSet<>(sources.pages()).containsAll(sources.opened()))
