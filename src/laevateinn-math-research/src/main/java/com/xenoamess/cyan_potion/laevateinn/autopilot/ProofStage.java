@@ -91,7 +91,7 @@ public final class ProofStage implements Stage {
                 清点正文、附录、补编中的全部数学结论，
                 含未编号结果、反例与构造。保留假设、量词和边界。每项 claims 只填 line（正文从 1 起的行号）、
                 statement（该行原样摘录的英文结论，单行）、target（Lean 声明名）、premises（单行前提，
-                多条用全角分号分隔，无前提写「无」）、evidenceLine（证明或构造在正文中的起始行号，从 1 起）。
+                多条用全角分号分隔，不留空项、不重复，无前提写「无」）、evidenceLine（证明或构造在正文中的起始行号，从 1 起）。
                 每个独立断言单列一项，同一行可多项，声明名不重复，各段避开 example、theorem 等关键字。跨行时定位承载结论的原句或公式，
                 在 premises 交代符号、适用范围和关联行号。不要只摘引导语，也不要强拆为无意义的公式片段。
                 逐项检查前提能否同时成立，勿将待证的最短性、唯一性或其他结论列作前提。若前提不可能成立，
@@ -231,6 +231,8 @@ public final class ProofStage implements Stage {
         try {
             var batch = batch(c);
             if (batch != null) {
+                String error = premiseError(batch.original);
+                if (error != null) return error + "本轮请修正后重交清单。\n";
                 int offset = batch.prefix.size();
                 return (report.localGaps().contains(MISSING) || report.localGaps().contains(OLD_MISSING)
                         ? "上轮仅有结论清单，缺少证明。\n" : previous)
@@ -274,6 +276,15 @@ public final class ProofStage implements Stage {
 
     private record Batch(String key, List<ClaimDesk.Row> original, List<ClaimDesk.Row> rows, ArrayNode prefix) {
         @Override public String toString() { return "ProofStage.Batch"; }
+    }
+
+    // Earlier versions could cache a list that failed only when KnowledgeIndex registered it.
+    private static String premiseError(List<ClaimDesk.Row> rows) {
+        for (int i = 0; i < rows.size(); i++) {
+            if (ProofStageInventory.invalidPremises(rows.get(i).premises()))
+                return Problem.PREMISE_LIST.reject(i + 1).error();
+        }
+        return null;
     }
 
     private static Batch batch(Context c) throws IOException {
@@ -503,6 +514,8 @@ public final class ProofStage implements Stage {
         }
         if (batch == null || !batch.key.equals(part.get("key").textValue())
                 || batch.prefix.size() + 1 != part.get("start").intValue()) return Evidence.missing(c, BATCH_CHANGED);
+        String error = premiseError(batch.original);
+        if (error != null) return Evidence.missing(c, error);
         if (part.get("items").isEmpty()) {
             return Evidence.missing(c, meaning == StepReport.Meaning.INCOMPLETE ? NO_PROGRESS : BATCH_FORMAT);
         }
@@ -694,6 +707,7 @@ public final class ProofStage implements Stage {
         DETAILS("缺少证明所需的 target、premises 或 evidenceLine。请补齐全部清单字段和对应的 declarations。"),
         PREMISES("的前提 premises 须为非空单行文本，不含首尾空白、控制符或「｜」。无前提写「无」。",
                 "的前提 premises 须为单行文本，最多 1500 字，不含首尾空白、控制符或「｜」。无前提写「无」。"),
+        PREMISE_LIST(ProofSubmission.PREMISE_LIST),
         EVIDENCE("的证明行 evidenceLine 须为从 1 起的整数，指向证明或构造的非空起始行。");
 
         private final String reason;
@@ -741,6 +755,7 @@ public final class ProofStage implements Stage {
                 if (premises == null || premises.isBlank()
                         || !premises.equals(premises.strip()) || INVALID_FIELD.matcher(premises).find())
                     return Problem.PREMISES.reject(index);
+                if (ProofStageInventory.invalidPremises(premises)) return Problem.PREMISE_LIST.reject(index);
                 int proof = item.get("evidenceLine").intValue();
                 if (!item.get("evidenceLine").isInt() || proof < 1 || proof > lines.size()
                         || lines.get(proof - 1).isBlank()) return Problem.EVIDENCE.reject(index);
@@ -795,6 +810,10 @@ public final class ProofStage implements Stage {
         String policy = rules(c);
         if (c.run().step() == 4 && !policy.equals(c.run().pending().rulesVersion()))
             return Evidence.awaiting(c, RULES_CHANGED);
+        if (ClaimDesk.automatic(approved.get())) {
+            String error = premiseError(approved.get().rows());
+            if (error != null) return Evidence.missing(c, error);
+        }
         var session = UUID.randomUUID().toString();
         Formalization.Inventory inventory;
         try {

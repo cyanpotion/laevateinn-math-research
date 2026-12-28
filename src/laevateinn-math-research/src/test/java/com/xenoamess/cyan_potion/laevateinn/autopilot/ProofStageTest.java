@@ -512,12 +512,90 @@ class ProofStageTest {
     }
 
     private static ProofStage missingRuntime() {
+        return emptyReplay(true);
+    }
+
+    private static ProofStage emptyReplay(boolean environmentUnavailable) {
         return new ProofStage((root, inventory) -> {
             byte[] bytes = JSON.writeValueAsBytes(inventory);
             byte[] replay = JSON.writeValueAsBytes(new Replay(inventory.revision(), inventory.session(), hash(bytes), List.of()));
             return new LocalProofVerifier.Outcome(
-                    Formalization.verify(root, inventory.revision(), inventory.session(), bytes, replay), bytes, replay, true);
+                    Formalization.verify(root, inventory.revision(), inventory.session(), bytes, replay),
+                    bytes, replay, environmentUnavailable);
         });
+    }
+
+    private static Stage.Context retry(Stage.Context c, List<String> gaps) throws IOException {
+        var report = new StepReport(c.revision(), "尚未完成。", StepReport.Meaning.INCOMPLETE,
+                "尚未完成。", gaps, List.of(), gaps.size());
+        var next = c.notebook().saveRun(c.id(), c.run().finish(c.run().pending().id(), report));
+        assertEquals(ResearchRun.Action.RETRY, next.history().getLast().action());
+        var run = c.notebook().saveRun(c.id(), next.dispatch(c.revision(), c.run().pending().rulesVersion()));
+        return new Stage.Context(c.notebook(), c.home(), c.profile(), run, c.edition(), c.targetPercent(), c.revision());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"full,n 为自然数；", "full,n 为自然数；n 为自然数",
+            "sources,n 为自然数；", "sources,n 为自然数；n 为自然数",
+            "cached,n 为自然数；", "cached,n 为自然数；n 为自然数"})
+    void badPremiseListsReturnToTheModelBeforeAutomaticInstallation(String mode, String premises) throws Exception {
+        var c = start(BODY + "\n" + SECOND);
+        var data = (ObjectNode) JSON.readTree(WITH_DRAFT);
+        var second = data.withArray("claims").addObject().put("line", 2).put("statement", SECOND)
+                .put("target", "Example.playerName").put("premises", premises).put("evidenceLine", 2);
+        var declarations = data.withArray("declarations");
+        declarations.addObject().put("target", "Example.playerName")
+                .put("statement", ": (2 : Nat) = 2").put("proof", "rfl");
+        boolean sources = mode.equals("sources");
+        if (sources) data.remove("declarations");
+        var files = sources ? new ProofSources(CHALLENGE + HEADER_TWO + " := by sorry\n",
+                SOLUTION + HEADER_TWO + " := by rfl\n") : null;
+        Stage.Answer answer;
+        if (mode.equals("cached")) {
+            // Seed a prefix written before the premises check, bypassing today's reply validation.
+            var rows = List.of(new ClaimDesk.Row("V1C1", List.of(1), BODY, "无", "正文第 1 行", "Example.identity"),
+                    new ClaimDesk.Row("V1C2", List.of(2), SECOND, premises, "正文第 2 行", "Example.playerName"));
+            ClaimDesk.propose(c.notebook(), c.id(), 1, home, rows);
+            String rules = c.run().pending().rulesVersion();
+            ProofBatchStore.save(c, rules, rows, JSON.createArrayNode().add(declarations.get(0)));
+            String key = ProofBatchStore.load(c, rules, rows).key().substring(0, 16);
+            c = retry(c, List.of("已暂存第 1 项。"));
+            var hint = noTools().context(c);
+            assertTrue(hint.contains("第 2 项") && hint.contains("premises"), hint);
+            assertFalse(hint.contains("start=2"));
+            var batch = (ObjectNode) JSON.readTree(EMPTY);
+            batch.putObject("proofBatch").put("key", key).put("start", 2).putArray("items")
+                    .addObject().put("statement", ": (2 : Nat) = 2").put("proof", "rfl");
+            answer = new Stage.Answer(batch, "test", false);
+        } else {
+            String error = assertThrows(IOException.class, () -> ProofSubmission.validate(data, sources)).getMessage();
+            assertTrue(error.contains("第 2 项") && error.contains("premises"), error);
+            answer = new Stage.Answer(data, "test", false, Instant.EPOCH, Instant.EPOCH,
+                    false, StepReport.Meaning.COMPLETE, List.of(), files);
+        }
+        var rejected = noTools().applyAutomatic(c, answer, List.of());
+        assertFalse(rejected.requiresPlayer());
+        assertTrue(rejected.receipts().isEmpty());
+        assertTrue(rejected.gaps().stream().anyMatch(g -> g.contains("第 2 项") && g.contains("premises")),
+                rejected.gaps().toString());
+        assertTrue(c.notebook().store().readEvidence(c.id(), CANDIDATE).isEmpty());
+        assertTrue(c.notebook().store().readEvidence(c.id(), CLAIMS).isEmpty());
+        for (String path : INPUT_FILES) assertTrue(c.notebook().store().readEvidence(c.id(), path).isEmpty());
+
+        c = retry(c, rejected.gaps());
+        String correction = sources ? ProofStage.sourceContext(c) : noTools().context(c);
+        assertTrue(correction.contains("第 2 项") && correction.contains("premises"), correction);
+        assertFalse(correction.contains(premises));
+        second.put("premises", "无");
+        ProofSubmission.validate(data, sources);
+        var fixed = new Stage.Answer(data, "fixed", false, Instant.EPOCH, Instant.EPOCH,
+                false, StepReport.Meaning.COMPLETE, List.of(), files);
+        var resumed = emptyReplay(false).applyAutomatic(c, fixed, List.of());
+        assertFalse(resumed.requiresPlayer(), resumed.gaps().toString());
+        assertEquals(List.of(StepReport.Check.INVENTORY),
+                resumed.receipts().stream().map(StepReport.Receipt::check).toList());
+        assertEquals("无", ClaimDesk.automatic(c.notebook(), c.id(), 1, home).orElseThrow().rows().get(1).premises());
+        assertTrue(ClaimDesk.reviewed(c.notebook(), c.id(), 1, home).isEmpty());
     }
 
     @ParameterizedTest

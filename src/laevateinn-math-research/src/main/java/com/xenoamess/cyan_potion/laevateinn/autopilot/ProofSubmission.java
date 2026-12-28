@@ -18,6 +18,8 @@ final class ProofSubmission {
     private static final Pattern FIELD = Pattern.compile("[｜\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private static final Pattern TARGET = Pattern.compile("[A-Za-z_][A-Za-z0-9_']*(?:\\.[A-Za-z_][A-Za-z0-9_']*)*");
 
+    static final String PREMISE_LIST = "的 premises 用「；」分隔后有空项或重复项。请删去多余的分号或重复的前提，无前提写「无」。";
+
     private ProofSubmission() {}
 
     static void validate(JsonNode data, boolean sourceFiles) throws IOException {
@@ -85,6 +87,7 @@ final class ProofSubmission {
         String premises = item.get("premises").textValue();
         if (!singleLine(premises) || !premises.equals(premises.strip()))
             throw new IOException(at + "的 premises 须为非空单行字符串，不含首尾空白、控制符或「｜」。无前提写「无」。");
+        if (ProofStageInventory.invalidPremises(premises)) throw new IOException(at + PREMISE_LIST);
         if (!positive(item.get("evidenceLine")))
             throw new IOException(at + "的 evidenceLine 须为从 1 起的整数，填写证明或构造在正文中的起始行号。");
     }

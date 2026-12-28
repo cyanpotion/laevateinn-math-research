@@ -68,6 +68,21 @@ class ProofSubmissionTest {
         reject(data, false, "premises", "evidenceLine");
     }
 
+    @Test void flagsUnregistrablePremisesForFormatRepairWithoutEchoingTheText() throws IOException {
+        for (boolean files : new boolean[]{false, true}) {
+            var data = files ? inventory("Demo.a", "Demo.b") : full();
+            var row = (ObjectNode) data.at("/claims/1");
+            for (String value : new String[]{"Private；", "；Private", "A；　；Private", "Private；B；Private"}) {
+                row.put("premises", value);
+                reject(data, files, "第 2 项", "premises", "空项", "重复");
+            }
+            row.put("premises", "n 为自然数；n > 0；P(n; x)");
+            accept(data, files);
+            row.put("premises", "无");
+            accept(data, files);
+        }
+    }
+
     @Test void requiresDistinctNamesAndACompleteBijectionButDoesNotRunProofs() throws IOException {
         var data = full();
         accept(data, false);

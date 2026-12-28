@@ -36,6 +36,20 @@ final class ProofStageInventory {
     static final String CLAIMS = "research/claims.json";
     private ProofStageInventory() {}
 
+    private static List<String> premises(String text) {
+        return text.equals("无") ? List.of() : List.of(text.split("；", -1));
+    }
+
+    // Keep the exact premise text and order used to pin claims in existing manuscripts.
+    static boolean invalidPremises(String text) {
+        if (text.indexOf('；') < 0) return text.isBlank();
+        var seen = new HashSet<String>();
+        for (String part : premises(text)) {
+            if (part.isBlank() || !seen.add(part)) return true;
+        }
+        return false;
+    }
+
     static String hash(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
@@ -64,7 +78,7 @@ final class ProofStageInventory {
                     || row.statement().isBlank() || row.evidence().isBlank() || row.premises().isBlank())
                 throw new IOException();
             claimsByTarget.put(row.target(), new Formalization.Claim(row.id(), row.target(), head, true));
-            var premises = row.premises().equals("无") ? List.<String>of() : List.of(row.premises().split("；", -1));
+            var premises = premises(row.premises());
             // Preserve only manuscript coordinates, never a private path typed in the proof-location field.
             rows.add(new KnowledgeIndex.Claim(row.id(), row.target(), "", row.statement(), premises,
                     KnowledgeIndex.Status.UNCHECKED, "", List.of(), row.lines().stream().map(n -> "L" + n).toList(),
