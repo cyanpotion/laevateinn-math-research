@@ -145,9 +145,9 @@ public final class ProofDraft {
                 """.formatted(String.join(" ", CONSTANTS), String.join(" ", SIMPLE), String.join(" ", LEMMAS));
     }
 
-    public static ProofDraft assemble(List<String> expectedTargets, JsonNode declarations) throws IOException {
-        require(expectedTargets != null && !expectedTargets.isEmpty() && expectedTargets.size() <= 1000
-                && declarations != null && declarations.isArray() && declarations.size() == expectedTargets.size(),
+    /** Check the entire inventory before accepting a partial draft. Positions are zero-based. */
+    public static Map<String, Integer> validateTargets(List<String> expectedTargets) throws IOException {
+        require(expectedTargets != null && !expectedTargets.isEmpty() && expectedTargets.size() <= 1000,
                 "请按本版全部目标逐项提供声明候选，每批限 1 至 1000 项。");
         var positions = new HashMap<String, Integer>();
         for (String target : expectedTargets) {
@@ -158,6 +158,13 @@ public final class ProofDraft {
                 require(SEGMENT.matcher(part).matches() && !RESERVED.contains(part), "请使用普通英文声明名，避开关键字。");
             }
         }
+        return Collections.unmodifiableMap(positions);
+    }
+
+    public static ProofDraft assemble(List<String> expectedTargets, JsonNode declarations) throws IOException {
+        var positions = validateTargets(expectedTargets);
+        require(declarations != null && declarations.isArray() && declarations.size() == positions.size(),
+                "请按本版全部目标逐项提供声明候选，每批限 1 至 1000 项。");
         var parsed = new HashMap<String, Declaration>();
         int index = 0;
         int characters = 0;
