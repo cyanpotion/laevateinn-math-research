@@ -402,13 +402,21 @@ final class StudioCanvas {
         boolean idle = s.progress.isEmpty();
         lines(idle ? s.message : s.progress, 241, 827, s.canSteer() ? 794 : 860, 21, 1, PAPER);
         if (s.canSteer()) button("steer", "插话", 1068, 795, 118, 47, true, true);
-        if (!idle) button("cancel", "取消", 1207, 795, 144, 47, false, true);
+        if (s.committingCollection()) disabledButton("保存中", 1207, 795, 144, 47);
+        else if (!idle) button("cancel", "取消", 1207, 795, 144, 47, false, true);
         else button("chat", "和博士聊聊", 1194, 795, 158, 47, true,
                 s.screen != ResearchSession.Screen.ROOM || s.advisor.signedIn());
         if (!idle && s.chat.busy()) button("chat", "回到对话", 1044, 795, 146, 47, true, true);
     }
 
     private void dialogue(ResearchSession s) {
+        if (s.switchingCollection()) {
+            controls.clear();
+            g.setColor(new Color(5, 23, 19, 66));
+            g.fillRect(0, 0, 1440, 900);
+            dialogueBar(s);
+            return;
+        }
         if (s.screen == ResearchSession.Screen.READER && compactReader && (s.progress.isEmpty() || s.chat.busy()))
             StudioReaderCorner.paint(this, s, portrait(s.expression()));
         else dialogueBar(s);

@@ -91,22 +91,7 @@ final class StudioTransfer {
                         + "\n\n原样确认后改用新库，并尝试带上阅读位置。取消则保留原设置。";
                 room.edit("切换到新论文库 · 不删除原库", prompt, answer -> {
                     if (!answer.equals(prompt) || !idle(room, source)) return;
-                    room.async("切换前重新核对原库和副本…", () -> {
-                        Path verified;
-                        try {
-                            verified = copy.verifyForSwitch();
-                        } catch (IOException failure) {
-                            return () -> room.message = failure.getMessage();
-                        }
-                        return () -> {
-                            if (!idle(room, source)) return;
-                            try {
-                                room.switchCollection(verified, true);
-                            } catch (IOException | RuntimeException failed) {
-                                room.message = "未能确认切换结果。请在设置中核对论文目录，两个库均已保留。";
-                            }
-                        };
-                    });
+                    room.beginCollectionSwitch(target, copy);
                 });
             };
         });

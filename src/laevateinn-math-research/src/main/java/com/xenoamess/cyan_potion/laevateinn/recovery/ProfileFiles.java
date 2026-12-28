@@ -68,7 +68,10 @@ public final class ProfileFiles {
          * @throws IOException on malformed data or a redirected setting
          */
         public Optional<String> read(Path profile) throws IOException {
-            var value = load(path(profile), MAX_BYTES);
+            return decode(load(path(profile), MAX_BYTES));
+        }
+
+        private static Optional<String> decode(Optional<byte[]> value) throws IOException {
             if (value.isEmpty()) return Optional.empty();
             var text = java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(value.get()));
             return Optional.of(text.toString().strip());
@@ -82,6 +85,20 @@ public final class ProfileFiles {
          */
         public void save(Path profile, String value) throws IOException {
             updateFile(path(profile), ignored -> value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+
+        /** A short, read-only check. Throw to reject the replacement. Never write another profile record here. */
+        @FunctionalInterface
+        public interface Check {
+            void verify(Optional<String> current) throws IOException;
+        }
+
+        /** Check the current preference and any external preconditions after acquiring the profile lock. */
+        public void saveChecked(Path profile, String value, Check check) throws IOException {
+            updateFile(path(profile), current -> {
+                check.verify(decode(current));
+                return value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            });
         }
     }
 

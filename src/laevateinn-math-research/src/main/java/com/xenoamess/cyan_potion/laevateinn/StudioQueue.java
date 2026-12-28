@@ -43,15 +43,26 @@ final class StudioQueue implements AutoCloseable {
     }
 
     void attach() {
+        attach(readSelection(profile, room.collection));
+    }
+
+    record Selection(TopicQueue store, Snapshot snapshot) {}
+
+    static Selection readSelection(Path profile, Path collection) {
+        var store = new TopicQueue(profile, collection);
+        try {
+            return new Selection(store, store.read());
+        } catch (IOException damaged) {
+            return new Selection(store, null); // A damaged list must not be overwritten.
+        }
+    }
+
+    void attach(Selection selection) {
         hide();
         cards.clear();
         status.clear();
-        store = new TopicQueue(profile, room.collection);
-        try {
-            snapshot = store.read();
-        } catch (IOException damaged) {
-            snapshot = null; // A damaged list must neither prevent startup nor be overwritten.
-        }
+        store = selection.store();
+        snapshot = selection.snapshot();
     }
 
     boolean showing() { return page >= 0 && room.screen == ResearchSession.Screen.POOL; }

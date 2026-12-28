@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.migration.CollectionMigration;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
@@ -16,6 +17,7 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Inventory;
 import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
 import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -147,7 +149,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     int helperPage;
     private Screen reportOrigin = Screen.PAPER_TOOLS;
     String report = "", reportTitle = "本机检查";
-    final StudioCareer career;
+    StudioCareer career;
     final StudioStory story;
     final StudioConsent consent;
     final StudioHandoff handoff = new StudioHandoff();
@@ -437,7 +439,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void refreshTopics(StudioTopicFilter filter, boolean keepCard) throws IOException {
-        var pool = notebook.topics().inventory();
+        applyTopics(notebook.topics().inventory(), filter, keepCard);
+    }
+
+    private void applyTopics(Inventory pool, StudioTopicFilter filter, boolean keepCard) {
         var rejected = pool.discards();
         discardCount = rejected.size();
         pendingReviewCount = (int) rejected.stream().filter(Card::pendingReview).count();
@@ -469,20 +474,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void refresh() throws IOException {
         refreshTopics(topicFilter, true);
-        var readable = new java.util.ArrayList<Paper>();
-        var labels = new java.util.ArrayList<Notebook.Kind>();
-        int skipped = 0;
-        for (Paper book : notebook.store().list()) {
-            try {
-                labels.add(notebook.kind(book.id()));
-                readable.add(book);
-            } catch (IOException unreadable) {
-                skipped++;
-            }
-        }
-        unavailable = skipped;
-        papers = List.copyOf(readable);
-        kinds = List.copyOf(labels);
+        applyShelf(StudioCollectionSwitch.Shelf.read(notebook));
+    }
+
+    private void applyShelf(StudioCollectionSwitch.Shelf loaded) {
+        unavailable = loaded.unavailable();
+        papers = loaded.papers();
+        kinds = loaded.kinds();
         shelf = Math.clamp(shelf, 0, Math.max(0, (papers.size() - 1) / 6));
     }
 
@@ -1055,7 +1053,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         StudioCommands.check(command, args);
         render();
         try {
-            if (!local && !command.equals("quit") && (privateReading() || modal()
+            if (!local && !command.equals("quit") && (privateReading() || modal() || switchingCollection()
                     || chatOpen() && chat.dialogue.hasPrivateContent())) throw new IllegalStateException();
             if (!command.equals("ui_key") || screen != Screen.ROOM) touches.clearFocus();
             switch (command) {
@@ -1104,6 +1102,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void key(String key, boolean local) throws IOException {
+        if (switchingCollection()) {
+            if (local && key.equals("ESCAPE") && switchPhase == SwitchPhase.CHECKING) press("cancel", true);
+            return;
+        }
         if (executionOpen) {
             if (local && key.equals("ESCAPE")) StudioExecutionPage.handle(this, "execution_back");
             return;
@@ -1276,7 +1278,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private boolean acceptsNavigation() {
-        return !modal() && !textOpen() && accounts.test == null && !accounts.login.active() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
+        return !switchingCollection() && !modal() && !textOpen() && accounts.test == null && !accounts.login.active()
+                && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
     }
 
     /** The only actions assignable to shortcuts open a screen. No native dialogs or external effects. */
@@ -1702,28 +1705,70 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         };
     }
 
+    private enum SwitchPhase { CHECKING, CANCELLED, COMMITTING }
+    private SwitchPhase switchPhase;
+
+    boolean switchingCollection() { return switchPhase != null; }
+    boolean committingCollection() { return switchPhase == SwitchPhase.COMMITTING; }
+
+    private boolean canSwitch(Path path) {
+        if (screen != Screen.SETTINGS || !path.isAbsolute()) throw new IllegalArgumentException();
+        if (!quit && !researchInProgress()) return true;
+        message = "请先暂停正在研究的论文，等请求结束后再切换论文集合。";
+        return false;
+    }
+
+    /** Synchronous entry for headless callers. Desktop actions use beginCollectionSwitch. */
     void switchCollection(Path path, boolean verifiedCopy) throws IOException {
-        if (screen != Screen.SETTINGS || !path.isAbsolute() || !Files.isDirectory(path))
-            throw new IllegalArgumentException();
-        DesktopPaths.checkCollection(home, profile, path);
-        if (researchInProgress()) {
-            message = "请先暂停正在研究的论文，等请求结束后再切换论文集合。";
-            return;
-        }
-        var replacement = new Notebook(home, profile, path);
-        replacement.store().list();
-        var previous = collection;
-        boolean indexed = true;
-        try {
-            notebook.topics().rememberShelf(notebook.topicShelf().localExclusions());
-        } catch (IOException unavailable) {
-            // Do not strand a player on an unavailable drive. The old records are never overwritten.
-            indexed = false;
-        }
-        Preference.COLLECTION.save(profile, path.toString());
+        if (!canSwitch(path)) return;
+        applyCollection(StudioCollectionSwitch.prepare(home, profile, notebook, path, null).commit(verifiedCopy));
+    }
+
+    void beginCollectionSwitch(Path path, CollectionMigration.Verified copy) {
+        if (!canSwitch(path)) return;
+        var source = notebook;
+        switchPhase = SwitchPhase.CHECKING;
+        async(copy == null ? "正在核对论文目录和书架…" : "切换前重新核对原库和副本…", () -> {
+            StudioCollectionSwitch.Prepared prepared;
+            try {
+                prepared = StudioCollectionSwitch.prepare(home, profile, source, path, copy);
+            } catch (IOException | RuntimeException failed) {
+                return () -> abortSwitch("未能核对论文库。请检查盘符、路径或两边文件的变化，当前目录未切换。");
+            }
+            // The player may have cancelled after the worker queued its result but before this tick.
+            return () -> {
+                if (switchPhase != SwitchPhase.CHECKING || quit || screen != Screen.SETTINGS
+                        || notebook != source || researchInProgress()) {
+                    abortSwitch("当前状态已变化，未切换论文集合。");
+                    return;
+                }
+                switchPhase = SwitchPhase.COMMITTING;
+                // The idle scheduler may still need to join its threads. Do not wait for them in tick().
+                var previousPilot = pilot;
+                pilot = null;
+                async("正在保存论文目录并刷新本机档案…", () -> {
+                    try {
+                        if (previousPilot != null) previousPilot.close();
+                        var result = prepared.commit(copy != null);
+                        return () -> applyCollection(result);
+                    } catch (IOException | RuntimeException failed) {
+                        return () -> abortSwitch("未能确认切换结果。请在设置中核对论文目录，两个库均已保留。");
+                    }
+                });
+            };
+        });
+    }
+
+    private void abortSwitch(String reason) {
+        message = switchPhase == SwitchPhase.CANCELLED ? "已取消切换，当前论文目录未改变。" : reason;
+        switchPhase = null;
+    }
+
+    private void applyCollection(StudioCollectionSwitch.Result result) {
+        switchPhase = null;
         leaveReading();
         zenodoSettingsVisit = null;
-        collection = path;
+        collection = result.notebook().collection();
         clearTranscript();
         helperNote = "";
         if (pilot != null) pilot.close();
@@ -1734,8 +1779,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         handoff.clear();
         automationStatus.clear();
         cancelWatch();
-        notebook = replacement;
-        queue.attach();
+        notebook = result.notebook();
+        queue.attach(result.queue());
         paper = null;
         activePaperMode = null;
         formalArticle = false;
@@ -1745,24 +1790,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         pdf = null;
         kind = null;
         pages = page = edition = 0;
-        refresh();
-        updateCareer();
-        message = "已切换论文集合，旧目录和思维池中的关联保持不变。";
-        if (verifiedCopy) {
-            try {
-                var mark = StudioLibraryMark.load(profile, previous).orElse(null);
-                if (mark != null) {
-                    var copy = notebook.store().open(mark.paperId());
-                    if (mark.edition() > copy.versions().size()
-                            || copy.versions().get(mark.edition() - 1).pdf().isEmpty()) throw new IOException();
-                    StudioLibraryMark.save(profile, collection, mark.paperId(), mark.edition(), mark.page());
-                    message = "新库与原库核对一致。已切换到新库并保留阅读位置。";
-                }
-            } catch (IOException unavailable) {
-                message = "已切换至新库。阅读位置无法核对，请从书架重新打开。";
-            }
-        }
-        if (!indexed) message = "已切换论文集合。未能补记原集合的查重信息，请核对原稿和本机档案。";
+        applyTopics(result.pool(), topicFilter, true);
+        applyShelf(result.shelf());
+        career = result.career();
+        affection = career.affection();
+        message = result.message();
     }
 
     private void openPaperFolder() throws IOException {
@@ -1829,6 +1861,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
             }
             case "cancel" -> {
+                if (committingCollection()) return;
+                if (switchingCollection()) switchPhase = SwitchPhase.CANCELLED;
                 if (openingReading) {
                     leaveReading();
                     message = "已取消本机伴读预览。";
@@ -2001,7 +2035,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "copy_collection" -> StudioTransfer.request(this, home, profile);
             case "collection" -> edit("输入现有论文集合的绝对路径  ·  仅切换，不搬移文件",
-                    collection.toString(), value -> switchCollection(Path.of(value.strip()), false));
+                    collection.toString(), value -> beginCollectionSwitch(Path.of(value.strip()), null));
             case "identity" -> {
                 var identity = new com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook(profile);
                 edit("本地身份卡  ·  ORCID 仅核对格式  ·  不会自动署名或上传", identity.template(), value -> {

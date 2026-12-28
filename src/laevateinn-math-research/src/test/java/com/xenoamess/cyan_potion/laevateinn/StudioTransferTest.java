@@ -138,6 +138,7 @@ class StudioTransferTest {
 
             Files.move(offline, reconnected);
             choose(room, "collection", relocated);
+            await(room);
             assertEquals(relocated, room.collection, () -> room.message);
             assertTrue(Files.isDirectory(original));
         }
