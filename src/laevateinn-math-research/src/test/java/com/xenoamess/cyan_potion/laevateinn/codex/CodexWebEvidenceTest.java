@@ -122,7 +122,9 @@ final class CodexWebEvidenceTest {
 
     @Test void malformedIdsAreRejectedAndLateDuplicatePagesKeepFirstSeenOrder() {
         page(" ", FIRST);
-        page("x".repeat(257), FIRST);
+        observe(START, start("number").put("id", 4));
+        observe(UI, ui("4", FIRST));
+        observe(RAW, raw("4", FIRST));
         for (int i = 0; i < 512; i++) page("page-" + i, SECOND);
         page("last", FIRST);
         assertEquals(List.of(SECOND, FIRST), evidence.pages(0, sequence + 1));
@@ -265,6 +267,31 @@ final class CodexWebEvidenceTest {
             "items":[{"type":"agentMessage","id":"message","phase":"final_answer","text":"verified"}]}}}
             """.strip().replace("\n", "") + "\n";
 
+    @Test void progressEvidenceAndSummaryRequireTheEntireLongId(@TempDir Path root) throws Exception {
+        String prefix = "p".repeat(1024);
+        String search = prefix + "s";
+        String message = prefix + "m";
+        String started = TURN + frame(START, start(search)) + frame(UI, ui(search, FIRST));
+        for (String mismatch : List.of("none", "raw", "summary")) {
+            String rawId = mismatch.equals("raw") ? prefix + "other" : search;
+            String summaryId = mismatch.equals("summary") ? prefix + "other" : message;
+            String events = started + frame(RAW, raw(rawId, FIRST))
+                    + PENDING_ANSWER.replace("message", message) + SUMMARY.replace("message", summaryId);
+            try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, events, true)) {
+                server.startRoundThread("chosen", "Read a public page.");
+                server.startTurn("Check.", "high");
+                var progress = new Progress();
+                var answer = server.awaitCompletion(Duration.ofSeconds(3), progress);
+                assertTrue(progress.phases.contains(Phase.SEARCHING));
+                assertEquals(search.equals(rawId), progress.phases.contains(Phase.SEARCHED));
+                boolean valid = mismatch.equals("none");
+                assertEquals(valid, answer.successful());
+                assertEquals(valid ? "verified" : "", answer.text());
+                assertEquals(valid ? List.of(FIRST) : List.of(), answer.searchSources());
+            }
+        }
+    }
+
     @Test void aRetrySummaryNeedsBothFreshSearchConfirmationsAndANewMessageStart(@TempDir Path root)
             throws Exception {
         String previous = frames("page", FIRST) + PENDING_ANSWER + """
@@ -367,6 +394,8 @@ final class CodexWebEvidenceTest {
                 page + PENDING_ANSWER + SUMMARY.replace("\"final_answer\"", "null"),
                 page + PENDING_ANSWER + SUMMARY.replace("\"phase\"", "\"status\":\"incomplete\",\"phase\""),
                 page + PENDING_ANSWER + SUMMARY.replace("\"message\"", "\"other\""),
+                page + (PENDING_ANSWER + SUMMARY).replace("\"message\"", "\" \""),
+                page + (PENDING_ANSWER + SUMMARY).replace("\"message\"", "4"),
                 page + PENDING_ANSWER + SUMMARY.replace("final_answer", "commentary"),
                 page + PENDING_ANSWER + SUMMARY.replace("summary", "notLoaded"),
                 page + PENDING_ANSWER + SUMMARY.replace("\"completed\"", "\"interrupted\""),

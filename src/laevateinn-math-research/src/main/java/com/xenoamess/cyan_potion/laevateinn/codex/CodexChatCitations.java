@@ -18,7 +18,7 @@ final class CodexChatCitations {
 
     void observe(JsonNode item, long sequence) {
         String id = item.path("id").textValue();
-        if (id == null || id.length() > 256 || id.isBlank()) return;
+        if (id == null || id.isBlank()) return;
         // Reserve even rejected IDs. A repeated completion cannot replace or revive one.
         if (messages.containsKey(id)) {
             messages.put(id, null);

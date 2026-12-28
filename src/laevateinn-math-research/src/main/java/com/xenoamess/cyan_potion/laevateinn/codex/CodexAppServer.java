@@ -615,7 +615,7 @@ public final class CodexAppServer implements AutoCloseable {
     private static String terminalAnswer(JsonNode turn, String pendingId, MessageStart start, boolean phased) {
         JsonNode items = turn.path("items");
         if (!"summary".equals(turn.path("itemsView").textValue()) || !items.isArray() || items.size() != 1
-                || pendingId.isBlank() || pendingId.length() > 256 || turn.hasNonNull("error")
+                || pendingId.isBlank() || turn.hasNonNull("error")
                 || start.phase() != null && !"final_answer".equals(start.phase())) return null;
         JsonNode item = items.get(0);
         if (phased || start.phase() != null || item.hasNonNull("phase")) {
@@ -856,7 +856,7 @@ public final class CodexAppServer implements AutoCloseable {
                     String id = item.path("id").textValue();
                     if (onDelta instanceof ResponseActivity && "item/started".equals(method)
                             && frame.sequence() > Math.max(turnStarted, Math.max(lastRetry, lastSteer))
-                            && id != null && !id.isBlank() && id.length() <= 256
+                            && id != null && !id.isBlank()
                             && pendingSearches.putIfAbsent(id, frame.sequence()) == null) {
                         signal(onDelta, Phase.SEARCHING);
                     }

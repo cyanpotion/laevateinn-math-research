@@ -600,9 +600,7 @@ final class ResponseTransport implements AutoCloseable {
                     || item.hasNonNull("phase") && !"final_answer".equals(item.path("phase").textValue())) {
                 // An output_text label cannot make a known reasoning or tool item public.
                 String id = item.path("id").textValue();
-                if (id != null && !id.isBlank() && id.length() <= 512) {
-                    withheldIds.add(id);
-                }
+                if (id != null && !id.isBlank()) withheldIds.add(id);
                 if (index >= 0) withheld.add(index);
                 outputIndex = index;
                 return;
@@ -852,7 +850,7 @@ final class ResponseTransport implements AutoCloseable {
             if (!usable) return;
             String id = event.path("item_id").textValue();
             int index = itemIndex(event);
-            if (id == null || id.isBlank() || id.length() > 512 || event.has("output_index") && index < 0) {
+            if (id == null || id.isBlank() || event.has("output_index") && index < 0) {
                 usable = false;
                 return;
             }
@@ -867,7 +865,7 @@ final class ResponseTransport implements AutoCloseable {
             int i = itemIndex(event);
             String id = item.path("id").textValue();
             String type = item.path("type").asText("");
-            if (i < 0 || id == null || id.isBlank() || id.length() > 512
+            if (i < 0 || id == null || id.isBlank()
                     || !("web_search_call".equals(type) || "message".equals(type) || "reasoning".equals(type))) {
                 usable = false;
                 return;

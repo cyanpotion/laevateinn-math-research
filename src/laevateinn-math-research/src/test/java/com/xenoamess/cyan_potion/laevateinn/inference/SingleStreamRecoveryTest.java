@@ -63,6 +63,7 @@ class SingleStreamRecoveryTest {
     private static final String ITEMS = START + SEARCH_EVENTS + MESSAGE_EVENTS;
     private static final String EMPTY = terminal("");
     private static final String DONE = "data: [DONE]\n\n";
+    private static final String LONG_PREFIX = "item_".repeat(200);
 
     private static String item(int index, String state, String value) {
         return "data: {\"type\":\"response.output_item." + state + "\",\"output_index\":" + index
@@ -225,6 +226,16 @@ class SingleStreamRecoveryTest {
         assertEquals(List.of("one card"), previews);
     }
 
+    @Test void longIdsSurviveRecoveryAndStillHidePrivateSnapshotsByIdAlone() throws Exception {
+        String hidden = PART_DONE.replace("msg_1", "ws_1").replace("one card", "private")
+                .replace("\"output_index\":1,", "");
+        String events = (START + SEARCH_EVENTS + MESSAGE_ADDED + hidden + MESSAGE_DONE + EMPTY)
+                .replace("ws_1", LONG_PREFIX + "s").replace("msg_1", LONG_PREFIX + "m");
+        assertEquals("one card", draw(events).text());
+        assertEquals(List.of("one card"), previews);
+        assertEquals(Phase.COMPLETED, phases.getLast());
+    }
+
     @Test void oversizedSupplementarySnapshotCannotRejectAValidTerminalAnswer() throws Exception {
         String oversized = PART_DONE.replace("one card", "A".repeat(SmallBuffer.TEXT_CHARS + 1));
         assertEquals("one card", draw(START + SEARCH_EVENTS + oversized + terminal(SEARCH + "," + MESSAGE)).text());
@@ -260,6 +271,12 @@ class SingleStreamRecoveryTest {
                         + MESSAGE_DONE.replace("\"output_index\":1,", "") + EMPTY),
                 arguments("missing item id", beforeMessageDone
                         + MESSAGE_DONE.replace("\"id\":\"msg_1\",", "") + EMPTY),
+                arguments("non-string id", ITEMS.replace("\"msg_1\"", "1") + EMPTY),
+                arguments("non-string search signal", ITEMS.replace("\"item_id\":\"ws_1\"", "\"item_id\":1")
+                        .replace("ws_1", "1") + EMPTY),
+                arguments("blank id", ITEMS.replace("msg_1", " ") + EMPTY),
+                arguments("different suffix on long id", beforeMessageDone.replace("msg_1", LONG_PREFIX + "a")
+                        + MESSAGE_DONE.replace("msg_1", LONG_PREFIX + "b") + EMPTY),
                 arguments("repeated start", prefix + MESSAGE_ADDED + MESSAGE_EVENTS + EMPTY),
                 arguments("repeated finished index", ITEMS + MESSAGE_DONE + EMPTY),
                 arguments("two items at one index", prefix

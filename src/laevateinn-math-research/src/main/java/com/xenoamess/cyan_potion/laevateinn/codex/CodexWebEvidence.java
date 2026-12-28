@@ -23,8 +23,8 @@ final class CodexWebEvidence {
     private final Map<String, Call> calls = new LinkedHashMap<>();
 
     void observe(JsonNode item, String method, long sequence) {
-        String id = item.path("id").asText("");
-        if (!item.path("id").isTextual() || id.isBlank() || id.length() > 256) return;
+        String id = item.path("id").textValue();
+        if (id == null || id.isBlank()) return;
         if ("item/started".equals(method)) {
             var previous = calls.putIfAbsent(id, new Call(sequence));
             if (previous != null) previous.invalid = true;

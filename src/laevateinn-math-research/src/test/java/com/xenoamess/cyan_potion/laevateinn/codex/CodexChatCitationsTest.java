@@ -51,10 +51,21 @@ final class CodexChatCitationsTest {
                 message("role").put("role", "user"), message("phase").put("phase", "commentary"),
                 message("badPhase").put("phase", false), message("status").put("status", "failed"),
                 message("error").put("error", "failure"), message("partial").put("incomplete_details", "partial"),
-                message(" "), message("x".repeat(257)), message("number").put("id", 4))) {
+                message(" "), message("null").putNull("id"), message("number").put("id", 4))) {
             citations.observe(item, 4);
             assertTrue(citations.pages(item.path("id").asText(), "answer", 1).isEmpty());
         }
+    }
+
+    @Test void longIdsMustMatchInFullAndOnlyRepeatedIdsLoseTheirCitations() {
+        String prefix = "m".repeat(1024);
+        citations.observe(message(prefix + "a"), 2);
+        assertEquals(List.of(FIRST), citations.pages(prefix + "a", "answer", 1));
+        assertTrue(citations.pages(prefix + "b", "answer", 1).isEmpty());
+        citations.observe(message(prefix + "b"), 3);
+        citations.observe(message(prefix + "a"), 4);
+        assertTrue(citations.pages(prefix + "a", "answer", 1).isEmpty());
+        assertEquals(List.of(FIRST), citations.pages(prefix + "b", "answer", 1));
     }
 
     @Test void everyPartMustBeValidEvenAfterManyCitations() {
