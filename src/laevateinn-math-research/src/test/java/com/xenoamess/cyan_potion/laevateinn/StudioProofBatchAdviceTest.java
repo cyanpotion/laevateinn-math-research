@@ -84,6 +84,24 @@ final class StudioProofBatchAdviceTest {
         assertTrue(StudioReview.guidance(retry(4, 1, List.of(issue + " secret"), 1)).isEmpty());
     }
 
+    @Test void aVerifiedPartialSaveDisplaysItsMatchingRejectionOnly() {
+        String progress = PROGRESS.formatted(1, 71, 2);
+        String rejected = "declarations 第 2 项未通过检查。statement 的参数或命题超出支持的语法。请核对变量名、类型和运算。";
+        for (int limit : List.of(1, 2)) {
+            var report = retry(4, limit, List.of("Private", progress, rejected), 2);
+            var hints = StudioReview.guidance(report);
+            assertEquals(2, hints.size());
+            assertTrue(hints.getFirst().contains("已暂存 1 项"));
+            assertEquals(rejected, hints.getLast());
+            assertFalse(StudioTimeline.report(report).contains("Private"));
+        }
+        for (String fault : List.of(rejected.replace("第 2 项", "第 3 项"), rejected + " Private", LAST)) {
+            var hints = StudioReview.guidance(retry(4, 1, List.of(progress, fault), 2));
+            assertFalse(hints.toString().contains("已暂存") || hints.toString().contains("Private"));
+        }
+        assertFalse(StudioReview.guidance(retry(4, 1, List.of(progress, rejected), 1)).toString().contains("已暂存"));
+    }
+
     @Test void conflictingLocalResultsCannotBePresentedAsASavedBatch() {
         String progress = PROGRESS.formatted(1, 71, 2);
         assertTrue(StudioReview.guidance(retry(4, 1, List.of(progress, LAST), 2)).isEmpty());

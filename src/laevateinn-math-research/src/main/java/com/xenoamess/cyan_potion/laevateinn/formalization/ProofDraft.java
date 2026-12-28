@@ -59,13 +59,19 @@ public final class ProofDraft {
     /** Only a bounded row, an optional normalized tactic line and fixed guidance may enter a later prompt. */
     public static final class InvalidDeclaration extends IOException {
         private static final Set<String> DETAILS = details();
+        private final int row;
+
+        /** One-based input position. Never infer this from localized text. */
+        public int row() { return row; }
 
         private InvalidDeclaration(int row, Issue issue) {
             super("第 " + row + " 项未通过检查。" + issue.message);
+            this.row = row;
         }
 
         private InvalidDeclaration(int row, TacticIssue issue, int line) {
             super("第 " + row + " 项未通过检查。" + issue.detail(line));
+            this.row = row;
         }
 
         private static Set<String> details() {

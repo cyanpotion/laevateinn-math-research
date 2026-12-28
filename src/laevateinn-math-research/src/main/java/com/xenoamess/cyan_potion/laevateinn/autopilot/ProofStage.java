@@ -177,13 +177,12 @@ public final class ProofStage implements Stage {
         }
     }
 
-    // A rejected first declaration discards the entire proposed segment. Repair it before spending
-    // the next response on unrelated later proofs. Model-supplied gaps cannot trigger this guidance.
+    // Only a local diagnostic at the current starting position can focus the next segment.
     private static String repairHint(StepReport report, int start) {
         String prefix = "declarations 第 " + start + " 项" + REJECTED;
         for (String gap : report.localGaps()) {
             if (gap.startsWith(prefix) && !nativeFailureAdvice(gap).isEmpty())
-                return "上次在本段首项即被拒绝，整段未保存。本轮请只为第 " + start
+                return "上次未保存这一项和随后的证明。本轮请只为第 " + start
                         + " 项提交 proofBatch，items 只列这一项。请按原文重新核对并写出完整声明与证明。"
                         + "不能忠实表达时报告具体限制，不可改成较弱命题。全文尚未完成时仍标 INCOMPLETE。\n";
         }
@@ -252,6 +251,17 @@ public final class ProofStage implements Stage {
         if (saved >= total || next != saved + 1) return "";
         return "上轮记录显示，本机已暂存 " + saved + " 项声明，共 " + total
                 + " 项。尚未验证。续接起点以当前论文库重新核对的结果为准。";
+    }
+
+    /** A partial save must point at the same row as the local validation failure. */
+    public static List<String> partialBatchAdvice(String saved, String rejected) {
+        if (saved == null || rejected == null) return List.of();
+        var match = BATCH_PROGRESS.matcher(saved);
+        if (!match.matches() || !rejected.startsWith("declarations 第 " + match.group(3) + " 项" + REJECTED))
+            return List.of();
+        String progress = batchHint(saved);
+        String diagnostic = nativeFailureAdvice(rejected);
+        return progress.isEmpty() || diagnostic.isEmpty() ? List.of() : List.of(progress, diagnostic);
     }
 
     private static String lastCorrection(StepReport report) {
@@ -334,11 +344,25 @@ public final class ProofStage implements Stage {
                 return Evidence.missing(c, BATCH_REFERENCE);
             }
         }
+        var targets = batch.rows.stream().map(ClaimDesk.Row::target).toList();
         ArrayNode merged;
+        String correction = null;
         try {
-            merged = ProofBatch.append(batch.rows.stream().map(ClaimDesk.Row::target).toList(), batch.prefix, items);
+            merged = ProofBatch.append(targets, batch.prefix, items);
         } catch (ProofDraft.InvalidDeclaration invalid) {
-            return Evidence.missing(c, "declarations " + invalid.getMessage());
+            correction = "declarations " + invalid.getMessage();
+            // A well-formed partial response is ordered. Before the first invalid row, the
+            // declarations can stand alone. Keep final submissions atomic.
+            int accepted = invalid.row() - 1 - batch.prefix.size();
+            if (accepted <= 0 || accepted >= items.size()
+                    || batch.prefix.size() + items.size() == targets.size()) return Evidence.missing(c, correction);
+            var earlier = JSON.createArrayNode();
+            for (int i = 0; i < accepted; i++) earlier.add(items.get(i));
+            try {
+                merged = ProofBatch.append(targets, batch.prefix, earlier);
+            } catch (IOException invalidPrefix) {
+                return Evidence.missing(c, INVALID);
+            }
         } catch (IOException invalid) {
             return Evidence.missing(c, INVALID);
         }
@@ -358,8 +382,10 @@ public final class ProofStage implements Stage {
             return Evidence.awaiting(c, BATCH_BLOCKED);
         }
         guard(c);
-        return Evidence.missing(c, "已暂存 " + merged.size() + " 项声明，共 " + batch.rows.size()
-                + " 项。尚未验证，下轮从第 " + (merged.size() + 1) + " 项继续。");
+        String progress = "已暂存 " + merged.size() + " 项声明，共 " + batch.rows.size()
+                + " 项。尚未验证，下轮从第 " + (merged.size() + 1) + " 项继续。";
+        return correction == null ? Evidence.missing(c, progress)
+                : new Evidence(c.revision(), List.of(), List.of(progress, correction));
     }
 
     private static Evidence pending(Context c, List<ClaimDesk.Row> rows, String problem)

@@ -10,6 +10,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -211,6 +213,59 @@ final class ProofBatchJourneyTest {
             assertEquals(original, ProofBatchStore.load(context, policy, rows).prefix());
             assertTrue(book.store().readEvidence(id, CANDIDATE).isEmpty());
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,2,true", "0,3,false", "1,3,true"})
+    void aRejectedItemDoesNotDiscardEarlierWorkOrSkipAhead(int prior, int end, boolean badStatement) throws Exception {
+        var book = open();
+        String id = book.start(book.topics().add("Identities", "Equalities.").id(), "leanprover/lean4:v4.37.1").id();
+        book.saveDraft(id, "Identities", String.join("\n", CLAIMS) + "\nProof.");
+        var rows = new java.util.ArrayList<ClaimDesk.Row>();
+        for (int i = 0; i < CLAIMS.size(); i++) {
+            rows.add(new ClaimDesk.Row("V1C" + (i + 1), List.of(i + 1), CLAIMS.get(i), "无",
+                    "正文第 5 行", PROOFS.get(i).target()));
+        }
+        ClaimDesk.propose(book, id, 1, profile, rows);
+        String policy = book.rules().snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+        String revision = Stage.revisionOf(book, id);
+        var first = ResearchRun.start(id, 4).dispatch(revision, policy);
+        var report = new StepReport(revision, "尚未完成。", StepReport.Meaning.INCOMPLETE, "未完成", List.of("缺少证明"), List.of());
+        var run = first.finish(first.pending().id(), report).dispatch(revision, policy);
+        book.saveRun(id, run);
+        var c = new Stage.Context(book, GAME, profile, run, 1, 70, revision);
+        if (prior > 0) ProofBatchStore.save(c, policy, rows, JSON.valueToTree(PROOFS.subList(0, prior)));
+        var stage = new ProofStage((_, _) -> { throw new AssertionError(); });
+        var position = POSITION.matcher(stage.context(c));
+        assertTrue(position.find());
+        var data = JSON.createObjectNode();
+        data.putArray("claims");
+        var part = data.putObject("proofBatch").put("key", position.group(1)).put("start", prior + 1);
+        var items = part.putArray("items");
+        int failedRow = prior + 2;
+        for (int i = prior; i < end; i++) {
+            boolean invalid = i == failedRow - 1;
+            items.addObject().put("statement", invalid && badStatement ? ": private" : PROOFS.get(i).statement())
+                    .put("proof", invalid && !badStatement ? "private tactic" : PROOFS.get(i).proof());
+        }
+        var now = java.time.Instant.now();
+        var result = stage.apply(c, new Stage.Answer(data, "batch", false, now, now, false, StepReport.Meaning.INCOMPLETE), null);
+        assertEquals(2, result.gaps().size());
+        assertTrue(result.gaps().getFirst().contains("暂存 " + (failedRow - 1) + " 项"));
+        assertTrue(result.gaps().getLast().startsWith("declarations 第 " + failedRow + " 项未通过检查。"));
+        assertTrue(result.receipts().isEmpty());
+        assertFalse(result.gaps().toString().contains("private"));
+        var failed = new StepReport(revision, "尚未完成。", StepReport.Meaning.INCOMPLETE, "未完成", result.gaps(), List.of(), 2);
+        var saved = book.saveRun(id, run.finish(run.pending().id(), failed));
+        var reopened = open();
+        var resumed = new Stage.Context(reopened, GAME, profile, saved, 1, 70, revision);
+        var prefix = ProofBatchStore.load(resumed, policy, rows).prefix();
+        assertEquals(JSON.valueToTree(PROOFS.subList(0, failedRow - 1)), prefix);
+        String material = stage.context(resumed);
+        assertTrue(material.contains("start=" + failedRow) && material.contains("只为第 " + failedRow + " 项提交 proofBatch"));
+        assertFalse(material.contains("整段未保存") || material.contains("private"));
+        assertTrue(ClaimDesk.reviewed(reopened, id, 1, profile).isEmpty());
+        assertTrue(reopened.store().readEvidence(id, CANDIDATE).isEmpty());
     }
 
     @Test void resumeAfterRestartAndOnlyCommitTheCompleteMergedCandidate() throws Exception {

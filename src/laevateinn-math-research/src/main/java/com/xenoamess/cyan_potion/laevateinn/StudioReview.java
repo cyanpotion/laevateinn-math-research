@@ -281,10 +281,14 @@ final class StudioReview {
                 case BLOCK, RETRY -> {
                     if (event.report() == null || !event.gaps().equals(run.gaps())) return List.of();
                     var local = event.report().localGaps();
-                    // A batch awaiting continuation emits one local gap without any verification receipts.
-                    if (event.step() == 4 && local.size() == 1 && event.report().receipts().isEmpty()) {
-                        String hint = ProofStage.batchHint(local.getFirst());
-                        if (!hint.isEmpty()) return List.of(hint);
+                    if (event.step() == 4 && event.report().receipts().isEmpty()) {
+                        if (local.size() == 1) {
+                            String hint = ProofStage.batchHint(local.getFirst());
+                            if (!hint.isEmpty()) return List.of(hint);
+                        } else if (local.size() == 2) {
+                            var hints = ProofStage.partialBatchAdvice(local.getFirst(), local.getLast());
+                            if (!hints.isEmpty()) return hints;
+                        }
                     }
                     if (betweenBatches) return List.of();
                     // The checklist cannot offer final approval until a declaration is available.
