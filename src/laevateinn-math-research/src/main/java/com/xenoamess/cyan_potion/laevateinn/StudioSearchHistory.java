@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -21,7 +23,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -40,11 +41,13 @@ final class StudioSearchHistory {
     private static final String LISTED = "列出此页 |";
     private static final List<String> SOURCES = List.of("分区来源", "同类成果来源", "AI研究来源", "AI写作来源",
             "AI披露来源", "AI署名来源", "AI代投来源", "名额来源", "冷却来源", "费用来源", "录用估计来源");
-    private static final JsonMapper JSON = JsonMapper.builder()
+    private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build()).build())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+    // find() only needs the last character before the slash. Scanning every suffix of a long word is quadratic.
     private static final Pattern PRIVATE_TEXT = Pattern.compile(
-            "(?i)[\\p{C}\\p{Zl}\\p{Zp}\\\\{}]|://|[a-z]:/|(?:^|\\s)/|\\.{1,2}/|[\\p{L}._-]+/[\\p{L}._-]+/");
+            "(?i)[\\p{C}\\p{Zl}\\p{Zp}\\\\{}]|://|[a-z]:/|(?:^|\\s)/|\\.{1,2}/|[\\p{L}._-]/[\\p{L}._-]++/");
     private static final String HIDDEN = "（内容已隐藏）";
 
     private StudioSearchHistory() {}
@@ -55,7 +58,7 @@ final class StudioSearchHistory {
             String id = run.id();
             require(notebook.run(id).filter(run::equals).isPresent());
             try {
-                require(store.readCommittedEvidence(id, "research/workflow/state.json", 64 << 20).isPresent());
+                require(store.readCommittedEvidence(id, "research/workflow/state.json").isPresent());
             } catch (IOException unavailable) {
                 return "当前研究记录暂时无法与本机 Git 核对，未展示检索对照。可继续查看研究历程。";
             }
@@ -83,7 +86,7 @@ final class StudioSearchHistory {
 
     private static String section(Notebook book, ResearchRun run, int start, int current, int step) {
         if (run.skipped().contains(step)) return "已人工跳过，本步未核验。";
-        int rejected = 0;
+        boolean rejected = false;
         for (int i = run.history().size() - 1; i >= start; i--) {
             Event event = run.history().get(i);
             if (event.step() != step || event.report() == null || event.attempt() == null) continue;
@@ -124,7 +127,7 @@ final class StudioSearchHistory {
                     boolean legacy = location.equals(path);
                     require((legacy || location.startsWith(path + "#")) && (!overlap || event.action() == Action.COLLISION)
                             && (event.action() != Action.PASS || edition > 0));
-                    byte[] bytes = book.store().readCommittedEvidence(run.id(), path, 4 << 20).orElseThrow(IOException::new);
+                    byte[] bytes = book.store().readCommittedEvidence(run.id(), path).orElseThrow(IOException::new);
                     require(legacy || location.equals(path + "#" + digest(bytes)));
                     details = (legacy ? "旧回执未记录内容摘要，仅展示当前本机已提交版本。\n" : "")
                             + opening(bytes, overlap, event.action() == Action.PASS);
@@ -136,14 +139,15 @@ final class StudioSearchHistory {
                     var comparison = OptimizeStage.searchReport(book, run.id(), event);
                     details = comparison.isEmpty() ? "本轮优化旧存档没有来源对照表。" : optimization(comparison.get());
                 }
-                return (rejected == 0 ? "" : "较新的记录未能核对，以下为最近可核对的历史调查。\n")
+                return (rejected ? "较新的记录未能核对，以下为最近可核对的历史调查。\n" : "")
                         + version + status + "\n" + details;
             } catch (IOException | RuntimeException invalid) {
                 // Opening attempts have separate files. The journal survey has just one current pair.
-                if (++rejected >= 8 || step == 2) break;
+                rejected = true;
+                if (step == 2) break;
             }
         }
-        if (rejected != 0) return switch (step) {
+        if (rejected) return switch (step) {
             case 1 -> "开题回执与本机存档无法核对，未展示。";
             case 2 -> "选刊回执、存档摘要或对照表无法核对，未展示。";
             default -> "优化回执与本机对照表无法核对，未展示。";
@@ -154,7 +158,9 @@ final class StudioSearchHistory {
     private static String optimization(String comparison) throws IOException {
         // The optimization reader verifies both digests. Omit its file reference and filter free-text notes.
         var out = new StringJoiner("\n");
-        for (String line : comparison.lines().toList()) {
+        var lines = comparison.lines().iterator();
+        while (lines.hasNext()) {
+            String line = lines.next();
             if (line.startsWith("对应本轮修订记录 ")) continue;
             out.add(line.startsWith("    ") ? text(line.strip()) : StudioAssistantActions.checkedExcerpt(line));
         }
@@ -178,22 +184,23 @@ final class StudioSearchHistory {
         }
         String line = lines.next();
         boolean indexed = line.equals("## 本轮检索页来源（客户端回传）");
-        var pages = new ArrayList<String>();
+        var pages = new HashMap<String, Integer>();
         if (indexed) {
             require(lines.next().startsWith("按去除查询参数和片段的公开网址比对。"));
             line = lines.next();
             boolean noPages = line.equals("无可用回传");
             if (noPages) line = lines.next();
-            if (line.equals("仅核对前 128 条回传记录。")) {
+            boolean truncated = line.equals("仅核对前 128 条回传记录。");
+            if (truncated) {
                 out.append("\n仅核对前 128 条回传记录。");
                 line = lines.next();
             }
             while (line.startsWith("检索页 ")) {
-                String prefix = "检索页 " + (pages.size() + 1) + "  ";
-                require(line.startsWith(prefix) && pages.size() < 128);
+                int index = pages.size() + 1;
+                String prefix = "检索页 " + index + "  ";
+                require(line.startsWith(prefix) && (!truncated || index <= 128));
                 String page = ResponsesClient.publicPage(line.substring(prefix.length())).orElseThrow(IOException::new);
-                require(!pages.contains(page));
-                pages.add(page);
+                require(pages.putIfAbsent(page, index) == null);
                 out.append('\n').append(prefix).append(safe(page));
                 line = lines.next();
             }
@@ -213,14 +220,14 @@ final class StudioSearchHistory {
                 require(indexed && !lines.hasNext() && line.equals("未匹配编号 " + missing));
                 break;
             }
-            require(++number <= 100 && line.startsWith("## [" + number + "] "));
+            require(line.startsWith("## [" + (++number) + "] "));
             int space = line.lastIndexOf(' ');
             String reference = line.substring(line.indexOf("] ") + 2, space);
             String page = ResponsesClient.publicPage(line.substring(space + 1)).orElseThrow(IOException::new);
-            int index = pages.indexOf(page);
-            String status = index >= 0 ? "匹配（检索页 " + (index + 1) + "）" : pages.isEmpty() ? "无可用回传" : "无匹配";
+            Integer index = pages.get(page);
+            String status = index != null ? "匹配（检索页 " + index + "）" : pages.isEmpty() ? "无可用回传" : "无匹配";
             if (indexed) require(value(lines, "检索页对照 ").equals(status));
-            if (index < 0) missing.add("[" + number + "]");
+            if (index == null) missing.add("[" + number + "]");
             out.append("\n\n[").append(number).append("] ").append(text(reference))
                     .append('\n').append(safe(page)).append("\n检索页对照 ").append(status);
             for (String field : List.of("原文定位 ", "假设 ", "结论 ", "覆盖关系 ", "与目标的比较 ")) {
@@ -254,13 +261,12 @@ final class StudioSearchHistory {
         }
         if (sourceDigest.isPresent()) require(sourceDigest.get().equals(digest(companion.get())));
         // A complete comparison contains eleven source rows per route. Stream the verified report.
-        var lines = UTF_8.newDecoder().decode(ByteBuffer.wrap(companion.get())).toString().lines()
-                .filter(line -> !line.isBlank()).iterator();
+        var lines = lines(companion.get());
         require(lines.next().equals("# 选刊来源对照"));
         var date = LocalDate.parse(value(lines, "第 " + edition + " 版 · "));
         require(lines.next().equals("对应选刊记录 `first-choice.json` 的 SHA-256 为 `" + hash + "`。"));
         String summary = lines.next();
-        var pages = Pattern.compile("^本轮检索元数据共列出 ([1-9][0-9]{0,3}) 个可比对页面。").matcher(summary);
+        var pages = Pattern.compile("^本轮检索元数据共列出 ([1-9][0-9]*) 个可比对页面。").matcher(summary);
         boolean hasPages = pages.find();
         require(hasPages || summary.startsWith("本轮未回传检索来源网址。")
                 || summary.startsWith("本轮回传的网址均不可用于公开页面比对。"));
@@ -354,10 +360,8 @@ final class StudioSearchHistory {
     }
 
     private static Iterator<String> lines(byte[] bytes) throws IOException {
-        var lines = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().lines()
-                .filter(line -> !line.isBlank()).limit(1201).toList();
-        require(lines.size() <= 1200 && lines.stream().noneMatch(line -> line.length() > 4096));
-        return lines.iterator();
+        return UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().lines()
+                .filter(line -> !line.isBlank()).iterator();
     }
 
     private static String value(Iterator<String> lines, String field) throws IOException {
@@ -367,7 +371,7 @@ final class StudioSearchHistory {
     }
 
     private static String text(String field) {
-        return field.length() > 1500 || PRIVATE_TEXT.matcher(Normalizer.normalize(field, Normalizer.Form.NFKC)).find()
+        return PRIVATE_TEXT.matcher(Normalizer.normalize(field, Normalizer.Form.NFKC)).find()
                 ? HIDDEN : safe(field);
     }
 

@@ -87,7 +87,7 @@ public final class FailureReviews {
             var origin = book.origin(paperId).orElseThrow(IOException::new);
             if (book.topics().cards().stream().noneMatch(card -> card.id().equals(origin.id())
                     && paperId.equals(card.paperId())) || !equals(pending(run, origin.id()))
-                    || store.readCommittedEvidence(paperId, "research/workflow/state.json", 64 << 20).isEmpty()) {
+                    || store.readCommittedEvidence(paperId, "research/workflow/state.json").isEmpty()) {
                 throw new IOException("待复盘的目标或本机记录已改变。");
             }
             if (!revision.equals("opening-" + paperId)) {
@@ -96,7 +96,7 @@ public final class FailureReviews {
                 if (edition > store.open(paperId).versions().size()
                         || !revision.equals(LessonBook.archivedRevision(store, paperId, edition))) throw new IOException();
             }
-            var bytes = store.readCommittedEvidence(paperId, path(dispatch), 4 << 20).orElseThrow(IOException::new);
+            var bytes = store.readCommittedEvidence(paperId, path(dispatch)).orElseThrow(IOException::new);
             if (!digest.equals(sha256(bytes)) || book.run(paperId).filter(run::equals).isEmpty()) throw new IOException();
             return bytes;
         }
@@ -165,7 +165,7 @@ public final class FailureReviews {
         var origin = book.origin(id).orElseThrow(IOException::new);
         if (!canReview(run) || !chosen.targetId().equals(Career.targetId(origin.id(), run))
                 || book.topics().cards().stream().noneMatch(card -> card.id().equals(origin.id()) && id.equals(card.paperId()))
-                || book.store().readCommittedEvidence(id, "research/workflow/state.json", 64 << 20).isEmpty()) {
+                || book.store().readCommittedEvidence(id, "research/workflow/state.json").isEmpty()) {
             throw new IOException("研究状态已变化，请刷新档案。");
         }
         var view = new ConjectureBook(profile, book.store()).inspect(chosen.pageId());

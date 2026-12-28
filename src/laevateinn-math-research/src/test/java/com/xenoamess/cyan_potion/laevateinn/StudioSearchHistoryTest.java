@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -44,6 +45,10 @@ class StudioSearchHistoryTest {
     }
 
     private ResearchRun collide(List<String> sources, boolean legacy) throws Exception {
+        return collide(sources, legacy, 2, "已覆盖有限树");
+    }
+
+    private ResearchRun collide(List<String> sources, boolean legacy, int count, String comparison) throws Exception {
         String revision = Stage.revisionOf(book, id);
         var from = book.run(id).orElseThrow();
         var run = book.saveRun(id, from.dispatch(revision, "opening"));
@@ -51,12 +56,12 @@ class StudioSearchHistoryTest {
         var data = JSON.createObjectNode().put("channels", "合成期刊目录").put("terms", "path length")
                 .put("limits", "尚未查阅非英文文献");
         var prior = data.putArray("prior");
-        for (int n = 1; n <= 2; n++) {
+        for (int n = 1; n <= count; n++) {
             prior.addObject().put("reference", "A. Example, Paths " + n + " (2024).")
                     .put("url", "https://example.org/path" + n + "#section")
                     .put("locator", "p. 3, Theorem " + n).put("assumptions", "简单无向图")
                     .put("result", "树上两点间的路径唯一").put("relation", n == 1 ? "covered" : "partial")
-                    .put("comparison", "已覆盖有限树");
+                    .put("comparison", comparison);
         }
         var answer = new Stage.Answer(data, "private-request", true, Instant.now(), Instant.now(),
                 false, Meaning.COLLISION, sources);
@@ -72,6 +77,39 @@ class StudioSearchHistoryTest {
         var finished = book.saveRun(id, run.finish(run.pending().id(), report));
         assertEquals(ResearchRun.Status.COLLISION, finished.status());
         return finished;
+    }
+
+    @Test void largeOpeningRemainsVerifiableInBothHistoryAndCareerReview() throws Exception {
+        var sources = IntStream.rangeClosed(1, 200).mapToObj(i -> "https://example.org/path" + i).toList();
+        String comparison = "树上唯一路径".repeat(1250) + "核对完毕";
+        var run = collide(sources, false, 200, comparison);
+        String path = run.history().getLast().report().receipts().getFirst().location().split("#")[0];
+        assertTrue(book.store().readCommittedEvidence(id, path).orElseThrow().length > (4 << 20));
+        String view = StudioSearchHistory.report(book, run);
+        assertTrue(view.contains("[200] A. Example, Paths 200 (2024)."));
+        assertTrue(view.contains("检索页对照 匹配（检索页 200）"));
+        assertTrue(view.contains("与目标的比较 " + comparison));
+        assertTrue(view.contains("未匹配编号 无"));
+        book.saveRun(id, run.abandon());
+        var career = new StudioCareer(profile);
+        career.refresh(book);
+        assertFalse(career.review(book, "career_review"));
+        assertTrue(career.review(book, "career_review_done"));
+    }
+
+    @Test void largeJournalPageCountsAreComparedWithoutAFormatCutoff() throws Exception {
+        var pages = IntStream.range(0, 10_000).mapToObj(i -> "https://synthetic.invalid/page-" + i).toList();
+        String view = StudioSearchHistory.report(book, journal(pages));
+        assertTrue(view.contains("本轮检索元数据共列出 10000 个可比对页面。"));
+        assertTrue(view.contains("共 33 栏，其中 0 栏的网址在清单中"));
+    }
+
+    @Test void aLargeJournalFindingDoesNotHideTheTableOrExposeTheFinding() throws Exception {
+        var data = sample();
+        ((ObjectNode) data.at("/routes/1")).put("理由", "Tree lemma ".repeat(1_820_000));
+        String view = StudioSearchHistory.report(book, journal(List.of(), data));
+        assertTrue(view.contains("第 2 条【其他候选】冲刺"));
+        assertFalse(view.contains("Tree lemma"));
     }
 
     @Test void actualOpeningReceiptShowsOnlyPublicFieldsAndDoesNotFollowTheOldTarget() throws Exception {
@@ -124,14 +162,16 @@ class StudioSearchHistoryTest {
         String path = run.history().getLast().report().receipts().getFirst().location();
         Path file = book.store().open(id).directory().resolve(path);
         String original = Files.readString(file);
-        String dirty = original.replace("合成期刊目录", "viewer@example.org")
-                .replace("path length", "F:\\local\\home").replace("简单无向图", "token: private-value");
+        String dirty = original.replace("合成期刊目录", "合成目录".repeat(1500) + "viewer@example.org")
+                .replace("path length", "F:\\local\\home").replace("简单无向图", "token: private-value")
+                .replace("尚未查阅非英文文献", "文献".repeat(3000) + "local/path/private");
         book.store().saveEvidence(id, path, dirty.getBytes(UTF_8));
         String view = StudioSearchHistory.report(book, run);
         assertTrue(view.contains("旧回执未记录内容摘要"), view);
         assertTrue(view.contains("内容已隐藏"), view);
         assertTrue(view.contains("树上两点间的路径唯一"));
-        for (String hidden : List.of("viewer@", "F:", "private-value")) assertFalse(view.contains(hidden));
+        for (String hidden : List.of("viewer@", "F:", "private-value", "合成目录", "local/path", "文献文献"))
+            assertFalse(view.contains(hidden));
         Files.writeString(file, original);
         String uncommitted = StudioSearchHistory.report(book, run);
         assertTrue(uncommitted.contains("无法核对"), uncommitted);
@@ -152,6 +192,9 @@ class StudioSearchHistoryTest {
         var report = run.history().getLast().report();
         String path = report.receipts().getFirst().location();
         byte[] bytes = book.store().readCommittedEvidence(id, path, 4 << 20).orElseThrow();
+        String truncated = new String(bytes, UTF_8).replace("\n无可用回传\n", "\n无可用回传\n仅核对前 128 条回传记录。\n");
+        assertTrue(StudioSearchHistory.opening(truncated.getBytes(UTF_8), true, false)
+                .contains("仅核对前 128 条回传记录。"));
         String legacy = new String(bytes, UTF_8)
                 .replaceFirst("(?s)## 本轮检索页来源.*?以下前作信息与比较来自模型答复", "以下对照来自本轮联网检索答复")
                 .replaceAll("(?m)^检索页对照 .*$|^未匹配编号 .*$", "");

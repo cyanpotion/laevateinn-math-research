@@ -104,6 +104,8 @@
 
 ## 本机如何验收
 
+打开研究记录中的「[研究历程](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioSearchHistory.java)」，翻到「第 3 步 · 优化来源对照」。先看对应版次和本轮是否通过，再看估计区间、依据与待核对页面。
+
 1. 先核对授权、版本、绑定码和首投资料。对照真实正文核实摘录。修改后新建一版并编译，同版复核沿用现有构建，两者都要回读题名、正文、PDF 和构建记录。
 2. 在 `research/optimization/round-<序号>.json` 留下首投、目标、前后版次、本轮请求和规则、前次估计、比较和检索对照摘要。首次同版复核的前后版次相同，不会产生空白修订。
 3. 同目录的 `round-<序号>-sources.md` 对照前后估计、依据、风险与本轮回传检索页。网址匹配只说明这次检索回传了该页。无回传页、没有匹配或政策未查明都会提示复核。
@@ -111,8 +113,8 @@
 
 ## 版本差异与源码
 
-基线 `23a94666a` 已支持实际修订和两种同版复核，文字说明与摘录受 4096 字符限制。工作区已移除这项收件限制和优化报告单独设置的固定回读上限。检索对照仍分别展示至多 128 个不同页面和 128 条引用线索。
+基线 `23a94666a` 已支持实际修订和两种同版复核，文字说明与摘录受 4096 字符限制。检索对照分别展示至多 128 个不同页面和 128 条引用线索。工作区已移除这些固定限制和优化报告单独设置的回读上限。页面比对范围仍取决于本轮客户端实际回传的资料。
 
-工作区另有完整稿格式检查和文件交付实现。仅当本轮明确提供编辑指令且确有新稿时，才在工作区编辑 `manuscript/main.tex`，在 `body` 填 `@manuscript/main.tex`。保留原稿的同版复核仍直接填写原正文。
+工作区提供[完整稿格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptSubmission.java)和[正文文件标记](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)。仅当本轮明确提供编辑指令且确有新稿时，才在工作区编辑 `manuscript/main.tex`，在 `body` 填 `@manuscript/main.tex`。保留原稿的同版复核仍直接填写原正文。
 
 可对照[优化派发与归档](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStage.java)、[修订与停止条件](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStageProposal.java)、[检索对照](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStageSearchReport.java)、[首投核对](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/JournalStage.java)和[步骤回执](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java)。

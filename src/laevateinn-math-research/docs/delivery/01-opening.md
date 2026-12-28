@@ -60,6 +60,8 @@
 
 ## 在本机看什么
 
+打开研究记录中的「[研究历程](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioSearchHistory.java)」，翻到「第 1 步 · 开题与前作对照」。可检查前作编号、检索页和覆盖关系。若本轮保留了未核验的正文，可在「阶段稿 · 只读」查看。
+
 - `research/opening/attempt-<序号>-prior.txt` 保存前作对照、回传检索页和未匹配编号。`PRIOR_WORK` 回执绑定这份文件的摘要。回传页匹配仅便于定位，不能证明已读完原文。撞题时签发的是 `OVERLAP`。
 - 通过的衍生目标保存在 `research/opening/goal-<摘要>.txt`，另有 `DERIVATIVE` 回执。回读失败时，后续步骤不能擅用新目标。
 - `editions/v001/` 是第一版的例子。程序回读 `main.tex` 中的题名、正文和书目，核对 `main.pdf` 与 `build.json`，检查 PDF 首页可读性和全文引文编号。相应回执为 `MANUSCRIPT`、`BIBLIOGRAPHY`、`PDF`、`BUILD`。文献内容仍要在第 6 步核验。
@@ -67,8 +69,8 @@
 
 ## 版本差异与源码
 
-基线 `23a94666a` 的开题收件限制为前作最多 100 条，检索三栏各最多 32 项，合并后每栏及各单行资料最多 1500 字符。工作区已移除这些固定限制，仍逐项检查类型、内容和隐私。检索页对照仍只看客户端前 128 条回传记录。正文还须通过本机排版检查。
+基线 `23a94666a` 的开题收件限制为前作最多 100 条，检索三栏各最多 32 项，合并后每栏及各单行资料最多 1500 字符。工作区已移除这些固定限制，仍逐项检查类型、内容和隐私。开题归档会核对客户端实际回传的全部可用页面，旧档若只核对了前 128 条会保留提示。正文还须通过本机排版检查。
 
-工作区另有完整稿格式检查和工作区正文标记的实现。仅当本轮明确给出文件编辑指令时，才按指令编辑 `manuscript/main.tex`，在 `body` 填 `@manuscript/main.tex`。文件仍写上述英文正文。普通回复直接填全文。
+工作区提供[完整稿格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptSubmission.java)和[正文文件标记](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)。仅当本轮明确给出文件编辑指令时，才按指令编辑 `manuscript/main.tex`，在 `body` 填 `@manuscript/main.tex`。文件仍写上述英文正文。普通回复直接填全文。
 
 可对照[开题判定](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OpeningStage.java)、[前作与检索记录](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OpeningStageSearch.java)、[未核验阶段稿](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OpeningDraft.java)、[衍生目标](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/OpeningGoal.java)、[正文排版](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleSource.java)和[流程状态](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/ResearchRun.java)。

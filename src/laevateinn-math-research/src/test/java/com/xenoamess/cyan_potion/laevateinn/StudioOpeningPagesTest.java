@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.awt.Font;
 import java.awt.FontMetrics;
@@ -68,13 +70,15 @@ final class StudioOpeningPagesTest {
         assertEquals(text, recovered.toString());
     }
 
-    @Test void canvasCanTurnBeyondTwentyThousandRowsAndReplaceTheDraft(@TempDir Path home) throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {StudioOpeningDraft.TITLE, "研究历程"})
+    void canvasCanTurnBeyondTwentyThousandRowsAndReplaceTheReport(String title, @TempDir Path home) throws Exception {
         var profile = home.resolve("player");
         var advisor = SyntheticAdvisor.open(home, profile, (owner, browser) -> {});
         try (var room = new ResearchSession(home, profile, false, advisor)) {
             room.accounts.refresh.close();
             room.reportFromHere("A\n".repeat(20_000) + "Last row.");
-            room.reportTitle = StudioOpeningDraft.TITLE;
+            room.reportTitle = title;
             room.reportPage = 1249;
             assertTrue(room.execute("press", JSON.createObjectNode().put("id", "report_next")).path("ok").asBoolean());
             assertFalse(room.state().path("controls").valueStream()
@@ -87,6 +91,26 @@ final class StudioOpeningPagesTest {
             assertEquals(0, room.reportPage);
             assertFalse(room.state().path("controls").valueStream()
                     .anyMatch(c -> c.path("id").asText().equals("report_next")));
+        }
+    }
+
+    @Test void switchingFromAReportToALongReplyReindexesTheText(@TempDir Path home) throws Exception {
+        var profile = home.resolve("player");
+        var advisor = SyntheticAdvisor.open(home, profile, (owner, browser) -> {});
+        try (var room = new ResearchSession(home, profile, false, advisor)) {
+            room.accounts.refresh.close();
+            String text = "A\n".repeat(20_000) + "Last row.";
+            room.reportFromHere(text);
+            room.reply = text;
+            assertTrue(room.execute("press", JSON.createObjectNode().put("id", "reply")).path("ok").asBoolean());
+            room.replyPage = 1249;
+            assertTrue(room.execute("press", JSON.createObjectNode().put("id", "next")).path("ok").asBoolean());
+            assertEquals(1250, room.replyPage);
+            assertEquals(1251, room.replyPages);
+            room.reply = "Short reply.";
+            room.render();
+            assertEquals(0, room.replyPage);
+            assertEquals(1, room.replyPages);
         }
     }
 }

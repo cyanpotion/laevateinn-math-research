@@ -147,7 +147,7 @@ final class OpeningStageTest {
         assertEquals(ResearchRun.Status.COLLISION, settled(c, evidence, Meaning.COLLISION).status());
     }
 
-    @Test void unavailableOrExcessSourceMetadataCannotChangeTheBibliography() throws Exception {
+    @Test void sourceMetadataBeyondTheOldCutoffCanMatchWithoutChangingTheBibliography() throws Exception {
         var data = proposal();
         data.putArray("searchSources").add("https://example.org/paths");
         var date = LocalDate.of(2026, 1, 1);
@@ -156,13 +156,13 @@ final class OpeningStageTest {
         assertFalse(none.report().contains("private"));
         var many = IntStream.rangeClosed(1, 129).mapToObj(i -> i == 129
                 ? "https://example.org/paths" : "https://example.org/other-" + i).toList();
-        var bounded = OpeningStageSearch.parse(data, date, many);
-        assertTrue(bounded.report().contains("仅核对前 128 条"));
-        assertTrue(bounded.report().contains("检索页对照 无匹配"));
-        assertTrue(bounded.report().contains("未匹配编号 [1]"));
+        var all = OpeningStageSearch.parse(data, date, many);
+        assertFalse(all.report().contains("仅核对前"));
+        assertTrue(all.report().contains("检索页对照 匹配（检索页 129）"));
+        assertTrue(all.report().contains("未匹配编号 无"));
         var match = OpeningStageSearch.parse(data, date, List.of("https://example.org/paths?ref=sample#page-1"));
         assertTrue(match.report().contains("未匹配编号 无"));
-        assertEquals(none.references(), bounded.references());
+        assertEquals(none.references(), all.references());
         assertEquals(none.references(), match.references());
         assertEquals("# References\n[1] A. Example, Counting edges on paths (2024). https://example.org/paths",
                 match.references());

@@ -19,9 +19,8 @@ final class OptimizeStageSearchReport {
     private static final Pattern URL = Pattern.compile("(?i)https?://[^\\s，。；、（）《》“”<>`|]+");
     private static final Pattern PRIVATE = Pattern.compile(
             "(?i)姓名|邮箱|手机号|身份证|账号|帐号|口令|密码|令牌|凭据|密钥|投稿号|orcid|affiliation|"
-                    + "@|\\\\|[a-z]+:/|(?:^|\\s)(?:~|\\.\\.?|)/|(?:机构|单位|住址|地址|作者)\\s*[:：=]|"
+                    + "@|\\\\|[a-z]:/|(?:^|\\s)(?:~|\\.\\.?|)/|(?:机构|单位|住址|地址|作者)\\s*[:：=]|"
                     + "(?:auth|token|passwd|password|secret|cookie|api[ _-]?key|credential|signature|sig)\\s*[:=]");
-    private static final int DISPLAY_LIMIT = 128;
     private final Map<String, Integer> pages = new LinkedHashMap<>();
     private final Set<Link> links = new LinkedHashSet<>();
     private final Set<String> reminders = new LinkedHashSet<>();
@@ -29,10 +28,6 @@ final class OptimizeStageSearchReport {
 
     private OptimizeStageSearchReport(Stage.Answer answer) {
         for (String address : answer.searchSources()) {
-            if (pages.size() == DISPLAY_LIMIT) {
-                reminders.add("仅展示前 " + DISPLAY_LIMIT + " 个不同的检索页面。");
-                break;
-            }
             ResponsesClient.publicPage(address).ifPresent(page -> pages.putIfAbsent(page, pages.size() + 1));
         }
         if (!answer.searched()) reminders.add("本轮没有已确认的检索记录，需另行核查公开资料。");
@@ -50,10 +45,6 @@ final class OptimizeStageSearchReport {
     }
 
     private void add(String kind, String raw) {
-        if (links.size() >= DISPLAY_LIMIT) {
-            reminders.add("仅展示前 " + DISPLAY_LIMIT + " 条不同的引用线索。");
-            return;
-        }
         var page = ResponsesClient.publicPage(raw == null ? null : raw.strip());
         if (page.isEmpty()) reminders.add(kind + "含无法公开比对的网址，原地址已略去。");
         else links.add(new Link(kind, page.get()));

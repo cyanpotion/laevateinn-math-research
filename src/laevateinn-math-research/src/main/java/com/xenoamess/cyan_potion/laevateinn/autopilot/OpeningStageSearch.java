@@ -18,7 +18,6 @@ import java.util.regex.Pattern;
 
 /** A record of the search and the model's comparisons, never a claim that the cited sources were independently read. */
 record OpeningStageSearch(String report, String references, int count, boolean covered) {
-    private static final int MAX_SOURCES = 128;
     private static final Pattern INVALID = Pattern.compile("[\\p{C}\\p{Zl}\\p{Zp}]");
     private static final Pattern YEAR = Pattern.compile("(?<![0-9])[12][0-9]{3}(?![0-9])");
     private static final Pattern ABSENT = Pattern.compile("[\\p{P}\\p{Z}]*暂?无[\\p{P}\\p{Z}]*");
@@ -42,7 +41,6 @@ record OpeningStageSearch(String report, String references, int count, boolean c
                 .append("按去除查询参数和片段的公开网址比对。网页出现在检索结果中不等于已核实全文。")
                 .append("无匹配或无可用回传也不能据此判断是否撞题，请核对原文的假设和结论。\n");
         if (pages.isEmpty()) report.append("无可用回传\n");
-        if (searchSources.size() > MAX_SOURCES) report.append("仅核对前 ").append(MAX_SOURCES).append(" 条回传记录。\n");
         pages.forEach((page, index) -> report.append("检索页 ").append(index).append("  ").append(page).append('\n'));
         report.append("\n以下前作信息与比较来自模型答复，原文及引用仍需另行核验。\n");
         var unmatched = new StringJoiner("、").setEmptyValue("无");
@@ -93,8 +91,7 @@ record OpeningStageSearch(String report, String references, int count, boolean c
     // Only transport metadata can populate this index. Do not echo rejected addresses or read model-added fields.
     private static Map<String, Integer> publicPages(List<String> sources) {
         var pages = new LinkedHashMap<String, Integer>();
-        for (String raw : sources.subList(0, Math.min(MAX_SOURCES, sources.size()))) {
-            if (raw.length() > 4096) continue;
+        for (String raw : sources) {
             ResponsesClient.publicPage(raw).ifPresent(page -> pages.putIfAbsent(page, pages.size() + 1));
         }
         return pages;

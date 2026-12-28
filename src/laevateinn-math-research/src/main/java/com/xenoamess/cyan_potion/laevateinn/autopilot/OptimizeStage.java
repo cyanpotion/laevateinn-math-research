@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage.FirstChoice;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStageProposal.Comparison;
@@ -28,7 +30,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Step three. Archive the verified edit or same-edition review before considering either exit. */
 public final class OptimizeStage implements Stage {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build()).build());
     private static final String DIRECTORY = "research/optimization/";
 
     private record Input(FirstChoice firstChoice, int targetPercent, String revision, int round, Comparison previous) {

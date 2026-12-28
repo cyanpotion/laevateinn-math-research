@@ -26,7 +26,10 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.sha;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -610,6 +613,40 @@ class OptimizeStageTest {
         var text = Files.readString(context.notebook().store().open(context.id()).directory().resolve(file));
         assertTrue(text.contains(Path.of(receipt.location()).getFileName().toString()));
         return text;
+    }
+
+    @Test void aLargeComparisonKeepsItsLastVerifiedPageAndIgnoresPrivateLinks() throws Exception {
+        var context = start();
+        var data = sample("bound");
+        var links = data.putObject("sources").putArray("estimate");
+        var pages = IntStream.rangeClosed(1, 200).mapToObj(i -> "https://example.org/paper-" + i).toList();
+        pages.forEach(links::add);
+        links.add("https://example.org/private?session=hidden");
+        var answer = new Stage.Answer(data, "coordinator", true, Instant.now(), Instant.now(),
+                false, StepReport.Meaning.COMPLETE, pages);
+        var comparison = read(data).comparison();
+        int round = context.run().history().size();
+        String search = OptimizeStageSearchReport.render(context, answer, null, null, comparison, false, round);
+        assertTrue(search.contains("本轮估计依据 | `https://example.org/paper-200` | 检索页 200"));
+        assertTrue(search.contains("本轮估计依据含无法公开比对的网址"));
+        assertFalse(search.contains("hidden"));
+
+        // This explanatory field is archived with the revision but never shown in the source table.
+        var event = context.run().pending();
+        var report = JSON.createObjectNode().put("attempt", event.id()).put("rulesVersion", event.rulesVersion())
+                .put("revision", context.revision()).put("searchDigest", sha(search.getBytes(UTF_8)));
+        ObjectNode notes = JSON.valueToTree(comparison);
+        report.set("comparison", notes.put("deferred", "Other tree case ".repeat(1_260_000)));
+        byte[] bytes = JSON.writeValueAsBytes(report);
+        var book = context.notebook();
+        String location = "research/optimization/round-" + round;
+        book.store().saveEvidence(context.id(), location + ".json", bytes);
+        book.store().saveEvidence(context.id(), location + "-sources.md", search.getBytes(UTF_8));
+        var receipt = new StepReport.Receipt(Check.REVISIONS, context.revision(), "optimization-" + sha(bytes),
+                location + ".json");
+        var retry = book.saveRun(context.id(), context.run().finish(event.id(), new StepReport(context.revision(),
+                "需要复核", StepReport.Meaning.INCOMPLETE, "需要复核", List.of("复核主线"), List.of(receipt))));
+        assertEquals(search, OptimizeStage.searchReport(book, context.id(), retry.history().getLast()).orElseThrow());
     }
 
     @Test void realUnknownSurveyCanCloseWithDocumentedRisksEvenWhenNoPagesWereReturned() throws Exception {

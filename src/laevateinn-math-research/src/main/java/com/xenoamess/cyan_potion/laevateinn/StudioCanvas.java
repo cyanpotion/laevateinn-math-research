@@ -37,7 +37,8 @@ final class StudioCanvas {
     boolean hovered(String id) { return id.equals(hover); }
 
     private String hover = "";
-    private StudioOpeningPages draftPages;
+    private StudioOpeningPages readingPages;
+    private ResearchSession.Screen readingScreen;
     private final Font serif = family("SimSun", "Noto Serif CJK SC", "Serif");
     private final Font sans = family("Microsoft YaHei", "Noto Sans CJK SC", "Dialog");
 
@@ -172,8 +173,7 @@ final class StudioCanvas {
     }
 
     void paint(ResearchSession s, LocalDateTime now) {
-        if (draftPages != null && (!s.privateDraftReport() || !draftPages.matches(s.report)))
-            draftPages = null;
+        if (s.screen != readingScreen) readingPages = null;
         g = frame.createGraphics();
         try {
             hover = s.hovered;
@@ -361,22 +361,15 @@ final class StudioCanvas {
                 : report ? s.report : s.reply;
         if (content.isBlank()) content = report ? "还没有检查结果。" : "稍等，我再想一想……";
         int fontSize = report ? 19 : 20;
-        int page, pages;
-        List<String> rows;
-        if (report && s.privateDraftReport()) {
-            // The report font and logical width are fixed for the lifetime of this canvas.
-            var fm = metrics(fontSize);
-            if (draftPages == null) draftPages = new StudioOpeningPages(content, 752 - 6, fm);
-            pages = draftPages.count();
-            page = Math.clamp(s.reportPage, 0, pages - 1);
-            rows = draftPages.rows(content, page, fm);
-        } else {
-            var all = wrap(content, report ? 752 : 727, fontSize, 20000);
-            pages = Math.ceilDiv(all.size(), StudioOpeningPages.ROWS);
-            page = Math.clamp(report ? s.reportPage : s.replyPage, 0, pages - 1);
-            int start = page * StudioOpeningPages.ROWS;
-            rows = all.subList(start, Math.min(start + StudioOpeningPages.ROWS, all.size()));
+        // Reports and replies have different fixed widths and fonts. Only index a new text or layout once.
+        var fm = metrics(fontSize);
+        if (readingPages == null || !readingPages.matches(content)) {
+            readingScreen = s.screen;
+            readingPages = new StudioOpeningPages(content, (report ? 752 : 727) - 6, fm);
         }
+        int pages = readingPages.count();
+        int page = Math.clamp(report ? s.reportPage : s.replyPage, 0, pages - 1);
+        var rows = readingPages.rows(content, page, fm);
         if (report) {
             s.reportPage = page;
         } else {
