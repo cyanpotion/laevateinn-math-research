@@ -19,9 +19,9 @@ final class ReferenceStageSources {
     private static final String NUMBER = ReferenceStageInventory.NUMBER;
     private static final Pattern IDS = Pattern.compile("R" + NUMBER + "(?:、R" + NUMBER + ")*+");
 
-    private static final Pattern PDF_PAGE = Pattern.compile("(?i)PDF\\h+p\\.\\h*([1-9][0-9]{0,2})");
+    private static final Pattern PDF_PAGE = Pattern.compile("(?i)PDF\\h+p\\.\\h*(" + NUMBER + ")");
     private static final String OUTSIDE = " 页不在登记范围内，请核对版本和实际页序，按原件补登记。";
-    private static final Pattern PAGE_GAP = Pattern.compile("[RC]" + NUMBER + " 指定的 PDF 第 [1-9][0-9]{0,2}"
+    private static final Pattern PAGE_GAP = Pattern.compile("[RC]" + NUMBER + " 指定的 PDF 第 (" + NUMBER + ")"
             + Pattern.quote(OUTSIDE));
 
     private ReferenceStageSources() { }
@@ -68,7 +68,16 @@ final class ReferenceStageSources {
     static int physicalPage(String locator) {
         if (locator == null) return 0;
         var match = PDF_PAGE.matcher(locator.strip());
-        return match.matches() ? Integer.parseInt(match.group(1)) : 0;
+        return match.matches() ? pageNumber(match.group(1)) : 0;
+    }
+
+    private static int pageNumber(String digits) {
+        try {
+            return Integer.parseInt(digits);
+        } catch (NumberFormatException overflow) {
+            // An explicit impossible page must fail the match, even if the quotation exists elsewhere.
+            return -1;
+        }
     }
 
     static final class OutsideRegistration extends IOException {
@@ -94,7 +103,8 @@ final class ReferenceStageSources {
 
     static boolean guidance(String text) {
         if (text == null) return false;
-        if (PAGE_GAP.matcher(text).matches()) return true;
+        var page = PAGE_GAP.matcher(text);
+        if (page.matches()) return pageNumber(page.group(1)) > 0;
         int split = text.indexOf(' ');
         if (split < 0 || !IDS.matcher(text.substring(0, split)).matches()) return false;
         String detail = text.substring(split + 1);

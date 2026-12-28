@@ -85,6 +85,7 @@ class PdfReadingBoundaryTest {
         assertEquals(300, PaperPdf.preview(valid, 2, 100).image().getHeight());
         byte[] missingSecondPage = nestedPages(1);
         assertThrows(IOException.class, () -> PaperPdf.validate(missingSecondPage));
+        assertThrows(IOException.class, () -> PaperPdf.readSource(missingSecondPage, PDDocument::getNumberOfPages));
         assertThrows(IOException.class, () -> PaperPdf.preview(missingSecondPage, 1, 100));
     }
 

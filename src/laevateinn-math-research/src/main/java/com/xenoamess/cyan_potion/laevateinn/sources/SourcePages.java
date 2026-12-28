@@ -1,7 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.sources;
 
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
@@ -9,9 +8,9 @@ import org.apache.pdfbox.text.TextPosition;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.text.Normalizer;
-import java.util.BitSet;
 import java.util.Locale;
 import java.util.StringJoiner;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 /** Search one verified snapshot in memory. Only page numbers leave this reader. */
@@ -20,14 +19,14 @@ final class SourcePages extends PDFTextStripper {
     private static final Pattern PAGE_NUMBER = Pattern.compile(
             "(?iU)(?:pdf\\h++)?(?:page\\h++|p\\.\\h*+|第\\h*+)?\\d++(?:\\h*+(?:of|/)\\h*+\\d++)?(?:\\h*+页)?\\.?");
     private final Pattern term;
-    private final BitSet quotePages;
+    private final Ranges quotePages;
     private final StringWriter page = new StringWriter();
     private final StringJoiner hits = new StringJoiner("、");
     private int extracted, matchedPage;
     private long characters, capacity = 500_000;
     private boolean searchable;
 
-    private SourcePages(int first, int last, String term, BitSet quotePages) {
+    private SourcePages(int first, int last, String term, Ranges quotePages) {
         this.term = quotePages == null ? Pattern.compile(term, Pattern.LITERAL)
                 : term == null ? null : quotation(term);
         this.quotePages = quotePages;
@@ -68,22 +67,39 @@ final class SourcePages extends PDFTextStripper {
 
     record Search(boolean searchable, int matchedPage) { }
 
-    // A null quote probes the same authorized pages without returning or retaining any text.
-    static Search inspect(byte[] bytes, BitSet pages, String quote) throws IOException {
-        PaperPdf.validate(bytes);
-        try (var document = Loader.loadPDF(bytes)) {
-            int last = pages.length() - 1;
-            if (last > document.getNumberOfPages()) throw new IOException();
-            var reader = new SourcePages(pages.nextSetBit(1), last, quote, pages);
-            reader.writeText(document, reader.page);
-            return new Search(reader.searchable, reader.matchedPage);
+    // Index the union by the number of registrations, never by a page number from the archive.
+    static final class Ranges {
+        private final TreeMap<Integer, Integer> ends = new TreeMap<>();
+
+        void add(int first, int last) {
+            var left = ends.floorEntry(first);
+            if (left != null && left.getValue() >= first) first = left.getKey();
+            var right = ends.floorEntry(last);
+            if (right != null) last = Math.max(last, right.getValue());
+            ends.subMap(first, true, last, true).clear();
+            ends.put(first, last);
+        }
+
+        boolean contains(int page) {
+            var range = ends.floorEntry(page);
+            return range != null && page <= range.getValue();
         }
     }
 
-    static String locate(byte[] bytes, int first, int last, String term) throws IOException {
-        PaperPdf.validate(bytes);
-        try (var document = Loader.loadPDF(bytes)) {
-            if (last > document.getNumberOfPages()) throw new IOException();
+    // A null quote probes the same authorized pages without returning or retaining any text.
+    static Search inspect(byte[] bytes, int count, Ranges pages, String quote) throws IOException {
+        return PaperPdf.readSource(bytes, document -> {
+            int last = pages.ends.lastEntry().getValue();
+            if (count != document.getNumberOfPages() || last > count) throw new IOException();
+            var reader = new SourcePages(pages.ends.firstKey(), last, quote, pages);
+            reader.writeText(document, reader.page);
+            return new Search(reader.searchable, reader.matchedPage);
+        });
+    }
+
+    static String locate(byte[] bytes, int count, int first, int last, String term) throws IOException {
+        return PaperPdf.readSource(bytes, document -> {
+            if (count != document.getNumberOfPages() || last > count) throw new IOException();
             var reader = new SourcePages(first, last, term, null);
             reader.writeText(document, reader.page);
             if (Thread.currentThread().isInterrupted()) throw new IOException();
@@ -93,13 +109,13 @@ final class SourcePages extends PDFTextStripper {
                     : "在可读取的文字中没有匹配。";
             if (missing > 0) result += "另有 " + missing + " 页未提取到文字。";
             return result + "\n仅供定位。请回到原件核对公式、前提和引用位置。";
-        }
+        });
     }
 
     @Override public void processPage(PDPage current) throws IOException {
         if (Thread.currentThread().isInterrupted()) throw new IOException();
         if (quotePages != null) {
-            if (!quotePages.get(getCurrentPageNo())) return;
+            if (!quotePages.contains(getCurrentPageNo())) return;
             // PDFBox holds glyph positions for the current page. Reserve space for the positions,
             // their text and the document without charging later pages for earlier ones.
             var vm = Runtime.getRuntime();

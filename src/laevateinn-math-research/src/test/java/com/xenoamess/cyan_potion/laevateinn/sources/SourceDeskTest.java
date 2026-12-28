@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Optional;
 
@@ -169,6 +170,56 @@ class SourceDeskTest {
 
     private Availability probe(String origin) throws IOException {
         return SourceDesk.probe(book, "example", 1, profile, origin);
+    }
+
+    @Test void aLongLocalBookKeepsDisjointRegistrationsAndFullFileIdentity() throws Exception {
+        String origin = "https://example.org/book";
+        String repeated = "Every tree is connected.";
+        var lines = new String[1001];
+        Arrays.fill(lines, "");
+        lines[300] = repeated;
+        lines[998] = "Private appendix.";
+        lines[999] = "Boundary case.";
+        lines[1000] = repeated;
+        writeTextPdf(lines);
+        byte[] original = Files.readAllBytes(pdf);
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(original));
+        String input = form().replace("Publisher 2026", origin).replace("页码=2-3", "页码=1001");
+        assertTrue(save(input).contains("共 1001 页"));
+        assertTrue(report().contains("第 1001 页"));
+        assertEquals(Availability.READY, probe(origin));
+        assertEquals(Optional.of("sha256:" + digest + "#page=1001"), quote(origin, repeated));
+        assertTrue(save("操作=定位\n编号=S1\n关键词=connected").contains("文字匹配 PDF 第 1001 页"));
+        assertThrows(SourceDesk.UnregisteredPage.class,
+                () -> SourceDesk.matchQuote(book, "example", 1, profile, origin, repeated, 301));
+        for (String invalid : new String[]{"1002", "1001-1000", "1000-1002", "2147483647", "2147483648"}) {
+            assertThrows(IOException.class, () -> save(input.replace("页码=1001", "页码=" + invalid)));
+        }
+        save(input.replace("编号=S1", "编号=S2").replace("页码=1001", "页码=301-302"));
+        save(input.replace("编号=S1", "编号=S3").replace("页码=1001", "页码=1000-1001"));
+        book = new Notebook(home, profile);
+        assertTrue(quote(origin, "Boundary case.").orElseThrow().endsWith("#page=1000"));
+        assertTrue(quote(origin, "Private appendix.").isEmpty());
+        assertThrows(SourceDesk.UnregisteredPage.class,
+                () -> SourceDesk.matchQuote(book, "example", 1, profile, origin, "Private appendix.", 999));
+        assertTrue(SourceDesk.matchQuote(book, "example", 1, profile, origin, repeated, 1001).isEmpty());
+        assertArrayEquals(original, Files.readAllBytes(pdf));
+    }
+
+    @Test void sparseAndOverlappingIntervalsCannotAllocateByOrOverflowTheLastPage() {
+        var pages = new SourcePages.Ranges();
+        pages.add(Integer.MAX_VALUE, Integer.MAX_VALUE);
+        pages.add(1001, 1020);
+        pages.add(2000, 2020);
+        pages.add(1010, 2010);
+        pages.add(1011, 1012);
+        assertFalse(pages.contains(1000));
+        assertTrue(pages.contains(1001));
+        assertTrue(pages.contains(1800));
+        assertTrue(pages.contains(2020));
+        assertFalse(pages.contains(2021));
+        assertFalse(pages.contains(Integer.MAX_VALUE - 1));
+        assertTrue(pages.contains(Integer.MAX_VALUE));
     }
 
     @Test void availabilityIsSpecificToTheAuthorizedOriginAndDoesNotDependOnTheProposedQuote() throws Exception {

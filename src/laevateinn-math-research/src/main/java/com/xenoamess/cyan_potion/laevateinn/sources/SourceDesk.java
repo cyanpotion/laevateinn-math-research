@@ -6,7 +6,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
-import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -20,7 +20,6 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -47,7 +46,7 @@ public final class SourceDesk {
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
             .build();
     private static final List<String> KEYS = List.of("操作", "编号", "题名", "来源", "版本", "用途", "页码", "PDF", "确认码", "关键词");
-    private static final Pattern PAGES = Pattern.compile("([1-9][0-9]{0,2})(?:-([1-9][0-9]{0,2}))?");
+    private static final Pattern PAGES = Pattern.compile("([1-9][0-9]*+)(?:-([1-9][0-9]*+))?");
     private static final Pattern DOI = Pattern.compile("(?i)(?:doi:\\s*|https?://(?:dx\\.)?doi\\.org/)?(10\\.\\d{4,9}/\\S+)");
     private static final Pattern REFERENCE = Pattern.compile("^\\[[1-9][0-9]*+\\]\\h+(.+)\\h+(https://\\S+)$");
     private static final Pattern CACHE_NAME = Pattern.compile("public-[0-9a-f]{64}\\.pdf");
@@ -65,7 +64,7 @@ public final class SourceDesk {
         }
 
         boolean sameDocument(Source other) {
-            return version.equals(other.version) && path.equals(other.path)
+            return count == other.count && version.equals(other.version) && path.equals(other.path)
                     && identity.equals(other.identity) && sha256.equals(other.sha256);
         }
     }
@@ -225,7 +224,7 @@ public final class SourceDesk {
         Path file = index(notebook, paperId, edition, profile);
         Map<String, Source> entries = read(file);
         Source selected = null;
-        var pages = new BitSet();
+        var pages = new SourcePages.Ranges();
         for (Source source : entries.values()) {
             if (!key.equals(originKey(source.origin))) continue;
             // Separate registrations can authorize non-contiguous pages of the same file.
@@ -233,11 +232,9 @@ public final class SourceDesk {
                 return new Lookup(Availability.AMBIGUOUS);
             }
             selected = source;
-            var range = PAGES.matcher(source.pages);
-            if (!range.matches()) return new Lookup(Availability.STALE);
-            int first = Integer.parseInt(range.group(1));
-            int last = range.group(2) == null ? first : Integer.parseInt(range.group(2));
-            pages.set(first, last + 1);
+            var range = range(source.pages);
+            if (range == null) return new Lookup(Availability.STALE);
+            pages.add(range.first, range.last);
         }
         if (selected == null) return new Lookup(Availability.MISSING);
         checkCancelled();
@@ -245,7 +242,7 @@ public final class SourceDesk {
         try {
             byte[] bytes = verifiedBytes(file, selected);
             if (bytes == null) return new Lookup(Availability.STALE);
-            search = SourcePages.inspect(bytes, pages, quote);
+            search = SourcePages.inspect(bytes, selected.count, pages, quote);
             if (!selected.identity.equals(identity(selected.file(file)))) return new Lookup(Availability.STALE);
         } catch (AccessDeniedException | SecurityException denied) {
             checkCancelled();
@@ -260,7 +257,7 @@ public final class SourceDesk {
         }
         checkCancelled();
         if (!search.searchable()) return new Lookup(Availability.NO_TEXT);
-        if (physicalPage > 0 && physicalPage <= selected.count && !pages.get(physicalPage)) {
+        if (physicalPage > 0 && physicalPage <= selected.count && !pages.contains(physicalPage)) {
             throw new UnregisteredPage();
         }
         if (search.matchedPage() <= 0 || physicalPage > 0 && physicalPage != search.matchedPage()) {
@@ -700,12 +697,10 @@ public final class SourceDesk {
         try {
             byte[] bytes = verifiedBytes(file, source);
             if (bytes == null) return "文件内容或记录已变。请重新核对并登记后定位。";
-            var pages = PAGES.matcher(source.pages);
-            if (!pages.matches()) throw new IOException();
-            int first = Integer.parseInt(pages.group(1));
-            int last = pages.group(2) == null ? first : Integer.parseInt(pages.group(2));
+            var pages = range(source.pages);
+            if (pages == null) throw new IOException();
             return id + " · 仅查登记的第 " + source.pages + " 页\n"
-                    + SourcePages.locate(bytes, first, last, term);
+                    + SourcePages.locate(bytes, source.count, pages.first, pages.last, term);
         } catch (IOException | RuntimeException unreadable) {
             return Thread.currentThread().isInterrupted() ? "已取消定位。"
                     : "未完成定位。原件或文字层不可读，或文字量超过限制。请对照原件。";
@@ -760,32 +755,43 @@ public final class SourceDesk {
         if (title.isBlank() || origin.isBlank() || version.isBlank() || path.isBlank()) {
             throw new IOException("首次登记请填写题名、公开来源、版本、页码和本机 PDF 路径。");
         }
-        if (!PAGES.matcher(pages).matches()) throw new IOException("页码请用正整数或连续范围，如 5-8。");
+        if (range(pages) == null) throw new IOException("页码请用正整数或连续范围，如 5-8。");
         Source selected;
         try {
             boolean useRegistered = old != null && !fields.containsKey("PDF");
             Path pdf = useRegistered ? old.file(registry) : local(path);
             String stamp = identity(pdf);
             byte[] content = RecoveryFiles.read(pdf, PDF_LIMIT);
-            PaperPdf.validate(content);
-            try (var document = Loader.loadPDF(content)) {
-                selected = new Source(title, origin, version, purpose, pages, useRegistered ? old.path : pdf.toString(),
-                        document.getNumberOfPages(),
-                        hash(content), stamp);
-            }
+            int count = PaperPdf.readSource(content, PDDocument::getNumberOfPages);
+            selected = new Source(title, origin, version, purpose, pages, useRegistered ? old.path : pdf.toString(),
+                    count, hash(content), stamp);
             if (!stamp.equals(identity(pdf))) throw new IOException();
+        } catch (InterruptedIOException cancelled) {
+            throw cancelled;
         } catch (IOException | RuntimeException invalid) {
-            throw new IOException("请指定可读、未加密的本机 PDF。限 32 MiB 和 300 页，不支持网络路径或链接。");
+            throw new IOException("请指定可读、未加密且不超过 32 MiB 的本机 PDF，核对可用内存。不支持网络路径或链接。");
         }
         return selected;
     }
 
+    private record Range(int first, int last) {}
+
+    private static Range range(String pages) {
+        var match = PAGES.matcher(pages);
+        if (!match.matches()) return null;
+        try {
+            int first = Integer.parseInt(match.group(1));
+            int last = match.group(2) == null ? first : Integer.parseInt(match.group(2));
+            return first <= last ? new Range(first, last) : null;
+        } catch (NumberFormatException overflow) {
+            return null;
+        }
+    }
+
     private static boolean validPages(Source source) {
-        var range = PAGES.matcher(source.pages);
-        if (!range.matches() || source.count < 1 || source.count > 300) return false;
-        int start = Integer.parseInt(range.group(1));
-        int end = range.group(2) == null ? start : Integer.parseInt(range.group(2));
-        return start <= end && end <= source.count;
+        if (CACHE_NAME.matcher(source.path).matches() && source.count > PaperPdf.MAX_PAGES) return false;
+        var pages = range(source.pages);
+        return pages != null && pages.last <= source.count;
     }
 
     private enum Status {

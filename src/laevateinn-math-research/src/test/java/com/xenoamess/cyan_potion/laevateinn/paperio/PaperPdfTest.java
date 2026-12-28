@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 class PaperPdfTest {
     @TempDir
@@ -304,6 +305,8 @@ class PaperPdfTest {
         }
         assertTrue(assertThrows(IOException.class, () -> PaperPdf.readValidated(file))
                 .getMessage().contains("32 MiB"));
+        assertTrue(assertThrows(IOException.class, () -> PaperPdf.readSource(
+                new byte[32 * 1024 * 1024 + 1], PDDocument::getNumberOfPages)).getMessage().contains("32 MiB"));
         assertThrows(IOException.class, () -> PaperPdf.draft("Title", " "));
         assertThrows(IOException.class, () -> PaperPdf.draft("Title", "a\n".repeat(12000)));
     }
@@ -318,12 +321,16 @@ class PaperPdfTest {
             doc.save(file.toFile());
             var limit = assertThrows(PaperPdf.PageLimitExceeded.class, () -> PaperPdf.pageCount(file));
             assertEquals("PDF 共 301 页，超过单卷 300 页上限。", limit.getMessage());
-            for (long declared : new long[]{0, 1, (1L << 32) + 301}) {
+            int pages = PaperPdf.readSource(Files.readAllBytes(file), PDDocument::getNumberOfPages);
+            assertEquals(301, pages);
+            for (long declared : new long[]{0, 1, Integer.MAX_VALUE, (1L << 32) + 301}) {
                 doc.getPages().getCOSObject().setLong(COSName.COUNT, declared);
                 Path inconsistent = folder.resolve("inconsistent-" + declared + ".pdf");
                 doc.save(inconsistent.toFile());
                 var invalid = assertThrows(IOException.class, () -> PaperPdf.readValidated(inconsistent));
-                assertFalse(invalid instanceof PaperPdf.PageLimitExceeded);
+                assertEquals(declared == Integer.MAX_VALUE, invalid instanceof PaperPdf.PageLimitExceeded);
+                assertThrows(IOException.class, () -> PaperPdf.readSource(Files.readAllBytes(inconsistent),
+                        ignored -> fail("Unverified page tree reached a reader")));
             }
         }
     }
@@ -339,6 +346,8 @@ class PaperPdfTest {
             }
             assertTrue(assertThrows(IOException.class, () -> PaperPdf.readValidated(file))
                     .getMessage().contains("Encrypted"));
+            assertThrows(IOException.class, () -> PaperPdf.readSource(Files.readAllBytes(file),
+                    ignored -> fail("Encrypted original reached a reader")));
             assertThrows(IOException.class, () -> PaperPdf.render(file, 0, 600));
         }
     }

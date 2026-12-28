@@ -11,8 +11,12 @@ import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -39,6 +43,10 @@ class ReferencePageScopeTest {
     private String id, revision;
 
     private ResearchRun ready(int limit) throws Exception {
+        return ready(limit, 2);
+    }
+
+    private ResearchRun ready(int limit, int quotePage) throws Exception {
         assumeTrue(TexCompiler.available(), "A real TeX engine is required to freeze the manuscript");
         profile = root.resolve("profile");
         book = new Notebook(root, profile);
@@ -53,9 +61,21 @@ class ReferencePageScopeTest {
         }
         run = run.skip();
         book.saveRun(id, run);
-        pdf = Files.write(root.resolve("private-source.pdf"), PaperPdf.draft("Trees",
-                INTRO + "\n" + "Background\n".repeat(56) + QUOTE));
-        assertEquals(2, PaperPdf.pageCount(pdf));
+        pdf = root.resolve("private-source.pdf");
+        byte[] source = PaperPdf.draft("Trees", INTRO + "\n" + "Background\n".repeat(56) + QUOTE);
+        if (quotePage == 2) {
+            Files.write(pdf, source);
+            assertEquals(2, PaperPdf.pageCount(pdf));
+        } else {
+            try (var document = Loader.loadPDF(source)) {
+                assertEquals(2, document.getNumberOfPages());
+                var last = document.getPage(1);
+                document.removePage(1);
+                for (int page = 2; page < quotePage; page++) document.addPage(new PDPage());
+                document.addPage(last);
+                document.save(pdf.toFile());
+            }
+        }
         register(1);
         assertEquals(SourceDesk.Availability.READY, SourceDesk.probe(book, id, 1, profile, ORIGIN));
         assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, QUOTE).isEmpty());
@@ -99,8 +119,11 @@ class ReferencePageScopeTest {
         return stage.apply(c, answer, null);
     }
 
-    @Test void knownPhysicalPageOutsideRegistrationPausesOnceAndResumesWithUpdatedScope() throws Exception {
-        var run = ready(3);
+    @ParameterizedTest
+    @ValueSource(ints = {2, 1001})
+    void knownPhysicalPageOutsideRegistrationPausesOnceAndResumesWithUpdatedScope(int quotePage) throws Exception {
+        var run = ready(3, quotePage);
+        String locator = "PDF p." + quotePage;
         var script = new ResearchPilot.Channel() {
             int calls;
             @Override public boolean valid() { return true; }
@@ -111,7 +134,7 @@ class ReferencePageScopeTest {
                 var reply = JSON.createObjectNode().put("status", "COMPLETE").put("summary", "本轮初核已完成。")
                         .put("quote", "已完成");
                 reply.putArray("gaps");
-                reply.set("data", table("PDF p.2"));
+                reply.set("data", table(locator));
                 return reply.toString();
             }
         };
@@ -124,16 +147,17 @@ class ReferencePageScopeTest {
             var gaps = last.report().localGaps();
             assertTrue(gaps.contains("C1 缺原文"));
             String hint = gaps.stream().filter(ReferenceStage::sourceGuidance).findFirst().orElseThrow();
-            assertTrue(hint.contains("C1 指定的 PDF 第 2 页不在登记范围"));
+            assertTrue(hint.contains("C1 指定的 PDF 第 " + quotePage + " 页不在登记范围"));
+            assertFalse(ReferenceStage.sourceGuidance(hint.replace("第 " + quotePage + " 页", "第 2147483648 页")));
             assertFalse(ReferenceStage.sourceGuidance(hint + " 私人记录"));
             assertFalse(ReferenceStage.sourceGuidance(hint.replace("C1", "C0")));
             assertFalse(gaps.toString().contains(QUOTE) || gaps.toString().contains(ORIGIN)
                     || gaps.toString().contains(pdf.getFileName().toString()));
             assertEquals(JSON.valueToTree(gaps), ReferenceStageArchive.committed(book, id, last).path("sourceGaps"));
-            register(2);
-            assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, INTRO, 2).isEmpty());
-            assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, QUOTE, 2).isPresent());
-            var next = apply(dispatch(blocked.recover()), "PDF p.2");
+            register(quotePage);
+            assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, INTRO, quotePage).isEmpty());
+            assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, QUOTE, quotePage).isPresent());
+            var next = apply(dispatch(blocked.recover()), locator);
             assertFalse(next.requiresPlayer());
             assertTrue(next.receipts().stream().anyMatch(r -> r.check() == StepReport.Check.INITIAL), next.gaps().toString());
         }
@@ -141,8 +165,10 @@ class ReferencePageScopeTest {
 
     @Test void onlyAnExplicitPhysicalPageCanRestrictTheQuoteMatch() {
         assertEquals(2, ReferenceStageSources.physicalPage("PDF p. 2"));
+        assertEquals(9999, ReferenceStageSources.physicalPage("PDF p.9999"));
+        assertEquals(-1, ReferenceStageSources.physicalPage("PDF p.2147483648"));
         for (String locator : List.of("p.2", "printed p.2", "PDF p.2-3", "PDF p.2 or p.3", "PDF p.2.1",
-                "PDF p.0", "PDF p.023", "PDF p.9999", "Chapter 1 (PDF p.2)")) {
+                "PDF p.0", "PDF p.023", "Chapter 1 (PDF p.2)")) {
             assertEquals(0, ReferenceStageSources.physicalPage(locator), locator);
         }
     }
