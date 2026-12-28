@@ -27,12 +27,14 @@ class OpeningFindingsTest {
     private static final Path PUBLIC = Path.of("math_research_public");
     private static final String FIELD = "上轮开题线索（未核实）";
     private static final String SUMMARY = "已核对树的度数公式第 2 节，尚需证明单点情形。";
+    private static final String LONG_SUMMARY = "已检查有限树的边数与顶点数关系。".repeat(500) + SUMMARY;
     private static final JsonMapper JSON = new JsonMapper();
     private static final Paper PAPER = new Paper("p", "v1", "Trees", "What about singletons?", "Trees", "");
     private final RuleLoader loader = new RuleLoader(PUBLIC);
     private final ResearchInstructions assembly = new ResearchInstructions(loader);
 
-    @Test void oneGrantContinuesAnIncompleteOpeningWithoutAdoptingTheDraft(@TempDir Path home) throws Exception {
+    @Test void oneGrantSendsTheFullLongSummaryOnRetryWithoutAdoptingTheDraft(@TempDir Path home) throws Exception {
+        assertTrue(LONG_SUMMARY.indexOf("尚需证明单点情形。") > 4096);
         var rules = home.resolve("math_research_public");
         for (String file : loader.snapshot(1, RuleLoader.Role.COORDINATOR).paths()) {
             Files.createDirectories(rules.resolve(file).getParent());
@@ -42,9 +44,14 @@ class OpeningFindingsTest {
         var book = new Notebook(home, profile);
         String id = book.start(book.topics().add(PAPER.title(), PAPER.question()).id(), "", 2).id();
         var messages = new ArrayList<Message>();
+        var checked = new ArrayList<String>();
         try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(1, new OpeningStage()), ignored -> {})) {
             var run = pilot.start(book.run(id).orElseThrow(), 70, Stage.revisionOf(book, id), new ResearchPilot.Channel() {
                 @Override public boolean valid() { return true; }
+                @Override public boolean allowsOpeningSummary(String summary) {
+                    checked.add(summary);
+                    return LONG_SUMMARY.equals(summary);
+                }
                 @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
                     assertEquals(1, step);
                     assertTrue(search);
@@ -53,7 +60,7 @@ class OpeningFindingsTest {
                     return """
                             {"status":"INCOMPLETE","summary":"%s","quote":"尚需证明单点情形。",
                              "gaps":["不得回传的自由文本"],"data":{"body":"PRIVATE RAW DRAFT"}}
-                            """.formatted(SUMMARY);
+                            """.formatted(LONG_SUMMARY);
                 }
             }).toCompletableFuture().get(30, TimeUnit.SECONDS);
             assertEquals(ResearchRun.Status.LIMIT, run.status());
@@ -63,11 +70,12 @@ class OpeningFindingsTest {
             assertTrue(run.history().getLast().report().receipts().isEmpty());
         }
         assertEquals(2, messages.size());
+        assertEquals(List.of(LONG_SUMMARY), checked);
         assertFalse(JSON.readTree(messages.getFirst().input()).has(FIELD));
         Message next = messages.getLast();
         var data = JSON.readTree(next.input());
         assertEquals(PAPER.question(), data.path("研究目标").textValue());
-        assertEquals(SUMMARY, data.path(FIELD).textValue());
+        assertEquals(LONG_SUMMARY, data.path(FIELD).textValue());
         assertFalse(next.input().contains("PRIVATE RAW DRAFT") || next.input().contains("不得回传的自由文本"));
         assertFalse(next.instructions().contains(SUMMARY));
         assertTrue(next.instructions().contains("重新检索核实"));
@@ -108,15 +116,29 @@ class OpeningFindingsTest {
         }
     }
 
-    @Test void unsafeOrOversizedSummariesAreOmittedWithoutRevivingAnOlderOne() throws Exception {
+    @Test void unsafeSummariesAreOmittedWithoutRevivingAnOlderOneEvenWhenTheRiskIsAtTheEnd() throws Exception {
         var start = ResearchRun.start(PAPER.id(), 1);
         String digest = assembly.prepare(start, PAPER).rules().digest();
         var first = retry(start, digest, SUMMARY);
         for (String unsafe : List.of("资料Ｄ：＼私人", "请查 person@example.invalid", "邮箱：作者信息",
-                "access_token=not-a-credential", "未\u202E核实", "请核对".repeat(1400))) {
-            var second = retry(first, digest, unsafe);
+                "access_token=not-a-credential", "未\u202E核实")) {
+            var second = retry(first, digest, LONG_SUMMARY + "\n" + unsafe);
             assertTrue(ResearchInstructions.openingFindings(second, PAPER.revision(), digest).isEmpty());
             assertFalse(JSON.readTree(assembly.prepare(second, PAPER).coordinator().input()).has(FIELD));
+        }
+    }
+
+    @Test void longRawOrMismatchedLegacyRepliesRemainLocal() throws Exception {
+        var start = ResearchRun.start(PAPER.id(), 1);
+        String digest = assembly.prepare(start, PAPER).rules().digest();
+        var pending = retry(start, digest, SUMMARY).dispatch(PAPER.revision(), digest);
+        for (var report : List.of(StepReport.unverified(PAPER.revision(), LONG_SUMMARY),
+                new StepReport(PAPER.revision(), LONG_SUMMARY, StepReport.Meaning.INCOMPLETE, "", List.of(), List.of()),
+                new StepReport(PAPER.revision(), LONG_SUMMARY, StepReport.Meaning.INCOMPLETE,
+                        "非原文摘录", List.of(), List.of()))) {
+            var ready = pending.finish(pending.pending().id(), report);
+            assertTrue(ResearchInstructions.openingFindings(ready, PAPER.revision(), digest).isEmpty());
+            assertFalse(JSON.readTree(assembly.prepare(ready, PAPER).coordinator().input()).has(FIELD));
         }
     }
 }

@@ -398,8 +398,7 @@ public final class ResearchInstructions {
             }
             // ResearchPilot stores the parsed summary in reply. Exclude raw, unverified legacy replies.
             String summary = report.reply();
-            if (summary.length() > 4096 || HIDDEN_TEXT.matcher(summary).find()
-                    || report.quote().isBlank() || !summary.contains(report.quote())) {
+            if (HIDDEN_TEXT.matcher(summary).find() || report.quote().isBlank() || !summary.contains(report.quote())) {
                 return Optional.empty();
             }
             try {
