@@ -1,0 +1,189 @@
+package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
+
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.lean.NativeLeanInventory;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.List;
+import java.util.regex.Pattern;
+
+import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.CREATE_NEW;
+
+/** A disposable Lean type checker. Only the isolated process may execute the resulting files. */
+final class LeanWorkspaceKit implements AutoCloseable {
+    private static final String RELEASE = "v4.37.1";
+    private static final String ROOT = "laevateinn.proof.nativeRoot";
+    private static final String INVALID = "需要已安装的本机 Lean 4.37.1 和独立的研究副本。";
+    private static final boolean WINDOWS = File.separatorChar == '\\';
+    private static final String EXE = WINDOWS ? "lean.exe" : "lean";
+    private static final byte[] PROGRAM = (WINDOWS ? "MZ" : "\177ELF").getBytes(US_ASCII);
+    private static final byte[] MODULE = ("olean\004\001" + RELEASE.substring(1) + "\0").getBytes(US_ASCII);
+    private static final Pattern NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,100}");
+    private final ArrayDeque<Path> created = new ArrayDeque<>();
+    private final Path tools;
+    private final Object key;
+    private final byte[] buffer = new byte[64 * 1024];
+    private long remaining = 1536L * 1024 * 1024;
+    private int entries = 12000;
+
+    private LeanWorkspaceKit(Path workspace) throws IOException {
+        tools = create(workspace.resolve("tools"));
+        key = RecoveryFiles.fileKey(tools);
+    }
+
+    /** Call once before handing a fresh workspace to the shell. */
+    static void install(Path workspace, String lock) throws IOException, InterruptedException {
+        try {
+            interrupted();
+            require(RELEASE.equals(LeanToolchains.choose(lock).version()));
+            Path source = source();
+            require(!source.startsWith(workspace) && !workspace.startsWith(source));
+            var work = RecoveryFiles.inspect(workspace);
+            require(work.attributes().isDirectory());
+            Object original = RecoveryFiles.fileKey(source);
+            try (var kit = new LeanWorkspaceKit(workspace)) {
+                kit.copy(source);
+                require(original.equals(RecoveryFiles.fileKey(source)) && work.key().equals(RecoveryFiles.fileKey(workspace)));
+                interrupted();
+                kit.created.clear();
+            }
+        } catch (IOException | IllegalArgumentException | DirectoryIteratorException | SecurityException failure) {
+            interrupted();
+            // Neither the configured installation nor the workspace path belongs in a model response.
+            throw new IOException(INVALID);
+        }
+    }
+
+    // As for native proof replay, an explicit root takes precedence. Never run Elan or search PATH.
+    private static Path source() throws IOException {
+        String configured = System.getProperty(ROOT);
+        Path root = configured == null ? installed() : Path.of(configured);
+        require(root.getParent() != null && root.toString().indexOf(File.pathSeparatorChar) < 0
+                && RecoveryFiles.attributes(root).isDirectory());
+        for (Path dir = root; dir != null; dir = dir.getParent())
+            require(Files.notExists(dir.resolve("paper.json"), NOFOLLOW_LINKS));
+        var inventory = NativeLeanInventory.inspect(root, RELEASE);
+        require(inventory.lib() && inventory.version() != NativeLeanInventory.Version.CONFLICT
+                && inventory.version() != NativeLeanInventory.Version.UNREADABLE);
+        Path executable = root.resolve("bin").resolve(EXE);
+        require(RecoveryFiles.attributes(executable).isRegularFile() && Files.isExecutable(executable)
+                && Files.notExists(root.resolve(WINDOWS ? "bin/elan.exe" : "bin/elan"), NOFOLLOW_LINKS));
+        return root;
+    }
+
+    private static Path installed() throws IOException {
+        // Check the local parent before enumerating toolchains, including an explicit ELAN_HOME.
+        String home = System.getenv("ELAN_HOME");
+        Path elan = home == null || home.isBlank() ? Path.of(System.getProperty("user.home"), ".elan") : Path.of(home);
+        require(RecoveryFiles.attributes(elan.resolve("toolchains")).isDirectory());
+        return LeanToolchains.installed().stream().filter(choice -> RELEASE.equals(choice.version()))
+                .map(choice -> Path.of(choice.localRoot())).findFirst().orElseThrow(IOException::new);
+    }
+
+    private void copy(Path root) throws IOException, InterruptedException {
+        Path bin = create(tools.resolve("bin"));
+        Path lib = create(tools.resolve("lib"));
+        Path modules = create(lib.resolve("lean"));
+        Path source = root.resolve("lib/lean");
+        // The command-line checker needs neither Lake nor the C/LLVM toolchain.
+        for (String name : List.of("libInit_shared", "libleanshared", "libleanshared_1", "libleanshared_2",
+                "libleanshared_3")) {
+            String library = name + (WINDOWS ? ".dll" : ".so");
+            Path original = (WINDOWS ? root.resolve("bin") : source).resolve(library);
+            if (!WINDOWS && name.startsWith("libleanshared_") && Files.notExists(original, NOFOLLOW_LINKS)) continue;
+            file(original, (WINDOWS ? bin : modules).resolve(library), PROGRAM);
+        }
+        for (String group : List.of("Init", "Std")) {
+            if (group.equals("Std") && Files.notExists(source.resolve("Std.olean"), NOFOLLOW_LINKS)) continue;
+            module(source, modules, group);
+            directory(source.resolve(group), modules.resolve(group), 0);
+        }
+        Path exe = bin.resolve(EXE);
+        file(root.resolve("bin").resolve(EXE), exe, PROGRAM);
+        if (!WINDOWS) Files.setAttribute(exe, "posix:permissions", PosixFilePermissions.fromString("rwx------"),
+                NOFOLLOW_LINKS);
+    }
+
+    private void directory(Path source, Path destination, int depth) throws IOException, InterruptedException {
+        interrupted();
+        require(depth < 24 && RecoveryFiles.attributes(source).isDirectory());
+        create(destination);
+        try (var children = Files.newDirectoryStream(source)) {
+            for (Path child : children) {
+                interrupted();
+                require(--entries >= 0);
+                String name = child.getFileName().toString();
+                if (name.endsWith(".olean")) {
+                    String stem = name.substring(0, name.length() - ".olean".length());
+                    if (NAME.matcher(stem).matches()) module(source, destination, stem);
+                } else if (NAME.matcher(name).matches() && Files.isDirectory(child, NOFOLLOW_LINKS)) {
+                    directory(child, destination.resolve(name), depth + 1);
+                }
+            }
+        }
+    }
+
+    private void module(Path source, Path destination, String name) throws IOException, InterruptedException {
+        for (String suffix : List.of(".olean", ".olean.server", ".olean.private"))
+            file(source.resolve(name + suffix), destination.resolve(name + suffix), MODULE);
+    }
+
+    private void file(Path source, Path destination, byte[] header) throws IOException, InterruptedException {
+        interrupted();
+        var before = RecoveryFiles.inspect(source);
+        long size = before.attributes().size();
+        require(before.attributes().isRegularFile() && size > header.length && size <= remaining);
+        remaining -= size;
+        try (var in = Files.newInputStream(source, NOFOLLOW_LINKS)) {
+            require(Arrays.equals(header, in.readNBytes(header.length)));
+            // Fresh files inherit the workspace's permissions. Never copy ACLs, links or metadata.
+            try (var out = Files.newOutputStream(destination, CREATE_NEW, NOFOLLOW_LINKS)) {
+                created.push(destination);
+                out.write(header);
+                long left = size - header.length;
+                for (int n; (n = in.read(buffer)) >= 0;) {
+                    interrupted();
+                    require((left -= n) >= 0);
+                    out.write(buffer, 0, n);
+                }
+                require(left == 0);
+            }
+        }
+        var after = RecoveryFiles.inspect(source);
+        require(before.key().equals(after.key()) && size == after.attributes().size()
+                && before.attributes().lastModifiedTime().equals(after.attributes().lastModifiedTime()));
+    }
+
+    private Path create(Path directory) throws IOException {
+        created.push(Files.createDirectory(directory));
+        return directory;
+    }
+
+    // On failure the caller can still offer a plain shell. Undo only this attempt's new files.
+    @Override public void close() throws IOException {
+        if (created.isEmpty()) return;
+        require(key.equals(RecoveryFiles.fileKey(tools)));
+        for (Path path : created) {
+            RecoveryFiles.attributes(path);
+            Files.delete(path);
+        }
+    }
+
+    private static void require(boolean ok) throws IOException {
+        if (!ok) throw new IOException(INVALID);
+    }
+
+    private static void interrupted() throws InterruptedException {
+        if (Thread.interrupted()) throw new InterruptedException();
+    }
+}
