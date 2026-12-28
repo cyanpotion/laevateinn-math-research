@@ -15,19 +15,19 @@
 
 | 执行路径 | 何时使用 | 能力与限制 |
 | --- | --- | --- |
-| [原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProvider.java) `openai.codex` | 本篇固定为 Codex，须安装指定版本 | 独立会话。授权协调轮通过 `dynamicTools` 调用游戏工具，原生 Shell 保持关闭。按请求启用 `WEB_SEARCH`。运行中的协调会话可尝试即时接收插话（`LIVE_STEER`） |
-| [Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java) `openai.responses` | 本篇固定为直连 | 游戏按请求启用 `WEB_SEARCH`。授权协调轮可使用函数调用，回传结果的每个 POST 单独记账。插话留到后续轮次读取 |
+| [原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProvider.java) `openai.codex` | 本篇固定为 Codex，须安装指定版本 | 按角色通过 `dynamicTools` 注册获准的游戏工具，原生 Shell 保持关闭。按请求启用 `WEB_SEARCH`。运行中的协调会话可尝试即时接收插话（`LIVE_STEER`） |
+| [Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java) `openai.responses` | 本篇固定为直连 | 游戏按请求启用 `WEB_SEARCH`。按角色提供获准的函数，回传工具结果的每个 POST 单独记账。插话留到后续轮次读取 |
 
-两条通道都把[本机工具](agent-runtime.md#协调轮怎样使用本机工具)交给游戏执行。协调者可读写隔离副本和执行 Shell 命令，模型会收到工具结果。独立评审和盲核不使用这些工具。
+两条通道都把[本机工具](agent-runtime.md#协调轮怎样使用本机工具)交给游戏执行。协调者可读写隔离副本和执行 Shell 命令，模型会收到工具结果。第 5 步审稿和第 6 步补审时，主笔与独立审稿人还可用 `read_evidence` 分页查阅[同版稿件和可用的证明材料](delivery/05-review.md#审稿和补审能查哪些材料)。独立审稿人的本机权限仅限这一项，不能改稿、执行命令或读取主笔历史。引用盲核、最终独立复核和格式修正不使用本机工具。
 
-例如，第 5 步先由独立评审检索，再由协调者在禁用检索的请求中修稿。两个角色使用本篇同一通道，各有会话和用量记录。独立评审不接收插话。**缺少固定版 Codex、启动失败、检索证据不足或请求中断时都不会自动改道。**
+第 5 步审稿和第 6 步补审中，独立审稿者须检索并先交表。主笔可在获准通道上按需补查公开来源，依据充分时可以不检索。通道不支持主笔检索时不另换通道。两个角色使用本篇同一通道，各有会话和用量记录。独立评审不接收插话。**缺少固定版 Codex、启动失败、必需的检索证据不足或请求中断时都不会自动改道。**
 
 ## 怎样认定检索证据
 
-自动研究要求检索时，协调者和独立复核人各自提交本次请求的证据，不能共用上轮的来源。
+自动研究要求检索时，各角色都须取得本次请求的证据。主笔的按需检索不能替代独立审稿人的检索记录。第 6 步转到引用初核、盲核和协调对照后，每个请求都须检索。
 
 - **原版 Codex。** [CodexWebEvidence](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebEvidence.java) 核对同一线程、同轮、同一调用编号的开始事件、工具完成事件和原始响应完成事件。原始状态须为 `completed`，两份完成记录须指向同一公开页面和同一种操作，即打开页面或页内查找。核对范围在本轮开始、最近一次已确认插话或重试之后，最终回答开始之前。单有搜索词、结果列表、界面显示完成或轮次末尾的快照都不足以证明打开了页面。
-- **Responses 直连。** [ResponsesClient](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java) 的自动研究请求要求完成 `web_search_call` 中的 `search` 操作，还须从工具返回的 `action.sources` 或最终答复的 `url_citation` 注记中取得可用公开网址。只有正文中的链接不能通过。
+- **Responses 直连。** [ResponsesClient](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java) 在必须检索的自动研究请求中要求完成 `web_search_call` 中的 `search` 操作，还须从工具返回的 `action.sources` 或最终答复的 `url_citation` 注记中取得可用公开网址。只有正文中的链接不能通过。
 
 两条通道都在本机筛选公开页面地址，去除普通查询参数和片段，排除带凭据或签名等敏感信息的链接。地址比对本身不会访问网页，也不能证明来源支持文中的每项主张。引用仍须结合本版来源原文和具体位置核验。以上是接收条件，实际订阅服务能否提供完整证据须另行验收。
 
