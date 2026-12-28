@@ -344,6 +344,11 @@ public final class ProofStage implements Stage {
     }
 
     @Override public Evidence apply(Context c, Answer coordinator, Answer independent) throws IOException, InterruptedException {
+        return apply(c, coordinator, independent, List.of());
+    }
+
+    Evidence apply(Context c, Answer coordinator, Answer independent, List<StepReport.Receipt> priorChecks)
+            throws IOException, InterruptedException {
         guard(c);
         if (c.run().step() != 4 || c.edition() < 1) return Evidence.awaiting(c, "请先在第 4 步核对本版英文稿。");
         if (!c.run().pending().revision().equals(c.revision())
@@ -375,6 +380,15 @@ public final class ProofStage implements Stage {
             }
             if (sources != null || data.has("declarations")) return Evidence.missing(c, APPROVED);
             if (coordinator.meaning() != StepReport.Meaning.COMPLETE) return Evidence.missing(c, UNFINISHED);
+            // Only a retry after an independent objection can supply the previous local receipts.
+            // Revalidate every byte against the same observed session. Never reuse the model's decision.
+            if (!priorChecks.isEmpty()) {
+                var prior = currentResult(c).filter(result -> result.receipts().equals(priorChecks));
+                if (prior.isPresent()) {
+                    guard(c);
+                    return new Evidence(c.revision(), prior.get().receipts(), List.of());
+                }
+            }
             return replay(c);
         }
         if (rows.isEmpty()) return pending(c, rows, EMPTY);
@@ -833,6 +847,10 @@ public final class ProofStage implements Stage {
 
     /** Read-only revalidation against the same edition, reviewed statement bytes, policy and local files. */
     public static Optional<String> currentSummary(Context c) {
+        return currentResult(c).map(Formalization.Result::summary);
+    }
+
+    private static Optional<Formalization.Result> currentResult(Context c) {
         if (c.edition() < 1) return Optional.empty();
         try {
             if (!c.revision().equals(c.currentRevision())) return Optional.empty();
@@ -849,7 +867,7 @@ public final class ProofStage implements Stage {
             }
             var checked = verify(c, pin);
             return checked.passed() && c.revision().equals(c.currentRevision()) && pin.policy().equals(rules(c))
-                    ? Optional.of(checked.summary()) : Optional.empty();
+                    ? Optional.of(checked) : Optional.empty();
         } catch (IllegalArgumentException | IOException damaged) {
             return Optional.empty();
         }

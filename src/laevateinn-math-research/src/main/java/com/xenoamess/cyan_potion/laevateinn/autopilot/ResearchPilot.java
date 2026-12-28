@@ -275,12 +275,16 @@ public final class ResearchPilot implements AutoCloseable {
         }
     }
 
+    private record ProofRetry(int instructions, List<StepReport.Receipt> receipts) {}
+
     private final class Grant {
         final int target;
         final Channel channel;
         final String selection;
         volatile String revision;
         volatile Coordinator coordinator;
+        // Single-use, confined to one paper's active grant. A new grant starts without receipts.
+        volatile ProofRetry proofRetry;
 
         Grant(int target, Channel channel, String revision) throws IOException {
             this.target = target;
@@ -635,6 +639,8 @@ public final class ResearchPilot implements AutoCloseable {
         boolean accepted = false;
         boolean sending = false;
         Unavailable.Issue reviewFailure = null;
+        var retry = grant.proofRetry;
+        grant.proofRetry = null;
         try {
             Stage.Context ctx = context(run, grant);
             if (!Objects.equals(policies.review(), ReviewStage.dispatchRules(ctx, stage))
@@ -760,6 +766,9 @@ public final class ResearchPilot implements AutoCloseable {
             } else if (trial != null && trial.ran() && !trial.clean()) {
                 // A broken draft must stay editable, without locking the player into approval.
                 evidence = Stage.Evidence.missing(ctx, "解答未通过隔离试编。请按本机诊断继续修正并重新检查全文。");
+            } else if (stage instanceof ProofStage proof && second == null && retry != null
+                    && retry.instructions() == run.instructions().size()) {
+                evidence = proof.apply(ctx, response.answer(), null, retry.receipts());
             } else {
                 evidence = stage.apply(ctx, response.answer(), second == null ? null : second.answer());
             }
@@ -823,7 +832,8 @@ public final class ResearchPilot implements AutoCloseable {
                         approval = opinionRequest;
                         opinionDigest = ProofStageInventory.hash(material.evidence().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     } else {
-                        // Preserve the archival link for the next round. No passing receipts survive a rejection.
+                        if (proof) grant.proofRetry = new ProofRetry(run.instructions().size(), evidence.receipts());
+                        // Only the archival link belongs in the rejected report, never a passing receipt.
                         var commits = evidence.receipts().stream().filter(r -> r.check() == StepReport.Check.COMMIT).toList();
                         evidence = new Stage.Evidence(evidence.revision(), commits, List.of(decision.summary()));
                     }

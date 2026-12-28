@@ -1,17 +1,20 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -50,7 +53,10 @@ final class ProofOpinionJourneyTest {
         return reply.toString();
     }
 
-    @Test void nativeSuccessOnAWeakerClaimDoesNotAdvanceAfterAnIndependentObjection(@TempDir Path home)
+    enum Next { INCOMPLETE, SAME_FILES, DAMAGED_RECEIPT }
+
+    @ParameterizedTest @EnumSource(Next.class)
+    void nativeSuccessOnAWeakerClaimDoesNotAdvanceAfterAnIndependentObjection(Next next, @TempDir Path home)
             throws Exception {
         AuditJourneyTest.copyRules(home, 4);
         var profile = home.resolve("profile");
@@ -73,8 +79,8 @@ final class ProofOpinionJourneyTest {
                 calls.add(request);
                 var pending = book.run(id).orElseThrow().pending();
                 if (independent) {
-                    assertEquals(2, pending.number());
-                    assertEquals(3, calls.size());
+                    assertTrue(pending.number() == 2 || pending.number() == 3);
+                    assertEquals(2 * pending.number() - 1, calls.size());
                     var prompt = message.input();
                     var packet = JSON.readTree(prompt.substring(prompt.lastIndexOf('\n') + 1));
                     assertTrue(packet.required("context").asText().contains(CLAIM));
@@ -96,6 +102,13 @@ final class ProofOpinionJourneyTest {
                 if (pending.number() < 3) return complete(pending.number() == 1);
                 assertTrue(previousAttempts(4).contains(FEEDBACK));
                 assertTrue(message.input().contains(FEEDBACK));
+                if (next == Next.DAMAGED_RECEIPT) {
+                    var ctx = new Stage.Context(book, home, profile, book.run(id).orElseThrow(), 1, 70, revision);
+                    assertTrue(ProofStage.current(ctx));
+                    ProfileFiles.write(profile, "proof-checks", ProofStageInventory.key(ctx) + ".json", new byte[]{0});
+                    assertFalse(ProofStage.current(ctx));
+                }
+                if (next != Next.INCOMPLETE) return complete(false);
                 return """
                         {"status":"INCOMPLETE","summary":"尚未修复量词。","quote":"尚未修复量词。",
                          "gaps":["需将零值推广至任意自然数。"],"data":{"claims":[]}}
@@ -112,7 +125,12 @@ final class ProofOpinionJourneyTest {
             }
         };
         String previous = System.setProperty(NATIVE_ROOT, System.getProperty("laevateinn.test.nativeLean"));
-        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(4, new ProofStage()), ignored -> {})) {
+        var checks = new ArrayList<String>();
+        var stage = new ProofStage((root, inventory) -> {
+            checks.add(inventory.session());
+            return LocalProofVerifier.verifyForProfile(profile, root, inventory);
+        });
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(4, stage), ignored -> {})) {
             var proposed = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
             assertEquals(ResearchRun.Status.BLOCKED, proposed.status(), proposed.gaps()::toString);
             String form = ClaimDesk.template(book, id, 1, home, profile);
@@ -122,7 +140,9 @@ final class ProofOpinionJourneyTest {
             assertTrue(ClaimDesk.reviewed(book, id, 1, profile).isPresent());
             var resumed = pilot.change(id, ResearchRun::recover);
             var stopped = pilot.start(resumed, 70, revision, channel).toCompletableFuture().get(300, TimeUnit.SECONDS);
-            assertEquals(4, calls.size(), stopped.gaps()::toString);
+            assertEquals(next == Next.INCOMPLETE ? 4 : 5, calls.size(), stopped.gaps()::toString);
+            assertEquals(next == Next.DAMAGED_RECEIPT ? 2 : 1, checks.size());
+            assertEquals(checks.size(), checks.stream().distinct().count());
             assertEquals(ResearchRun.Status.LIMIT, stopped.status());
             assertEquals(4, stopped.step());
             assertTrue(stopped.history().stream().noneMatch(e -> e.step() == 5 || e.action() == ResearchRun.Action.PASS));
