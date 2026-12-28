@@ -212,7 +212,7 @@ Windows 无窗口回环直接加载 `bb2016588` 随包的 Java、依赖和游戏
 | 通道 | Windows 合成回环 | Windows 真实账号与订阅 |
 | --- | --- | --- |
 | 原版 Codex | 协议替身，243.0 秒 | `55786b68b` 的[第 8 组选刊](harness-comparison.md#原版-codex-第-8-组选刊)首次通过第 2 步（`PASS`），取得 5 项本机凭据，将 *Elemente der Mathematik* 登记为首投期刊。第 3 步保存了第 3 版，按原回复在离线副本重判后进入第 4 步。[形式化首组](harness-comparison.md#原版-codex-第-4-步首轮)保留 71 条候选和 14 项未决，未核定。 |
-| Responses 直连 | 本机回环，238.2 秒 | `bc0c71ea2` 的[第 3 组选刊](harness-comparison.md#responses-直连第-3-组选刊)受理后中断。后续[第 8 组](harness-comparison.md#responses-直连第-8-组选刊)登记首投 *Elemente der Mathematik*。[第 3 步首轮](harness-comparison.md#responses-直连第-3-步首轮优化)采用主线收束并完成第 2 版，重开进入第 4 步。 |
+| Responses 直连 | 本机回环，238.2 秒 | `bc0c71ea2` 的[第 3 组选刊](harness-comparison.md#responses-直连第-3-组选刊)受理后中断。后续[第 8 组](harness-comparison.md#responses-直连第-8-组选刊)登记首投 *Elemente der Mathematik*。[第 3 步首轮](harness-comparison.md#responses-直连第-3-步首轮优化)采用主线收束并完成第 2 版。[形式化首轮](harness-comparison.md#responses-直连第-4-步首轮)收到 88 条候选和 21 项缺口，未核定。 |
 
 另在隔离副本明确跳过第 4 步，保留未核验标记。[第 5 步第 2 组](harness-comparison.md#原版-codex-第-5-步隔离副本第-2-组)两次受理，审稿表与 Git 一致，但修订未生成新版，重开仍然暂停。单份评分表不足以完成独立复审。
 
@@ -245,7 +245,7 @@ Windows 614 项、Linux 488 项清单逐文件核过 SHA-256。与 `e188577c7` �
 
 - Windows 真窗口和无窗口 MCP 分别通过首次 35 条事件和重开 6 条事件。普通启动也单独测试过。新档显示第 1/12 句序章，按 Esc 进入研究室后没有卡片或论文，保存退出再开直接进入研究室。旧档带一张卡和一篇论文，打开后原稿摘要与 Lean 设置未变。
 - 真窗口阅读 PDF 第 2/4 页并滚动到 520，宽度从 1152 缩至 960，再还原和缩小。两次点击右下角头像都进入聊天。未发送草稿保留，宽窗恢复后图像摘要一致。另验托盘窗口恢复和退出。独立原版 Codex 通过 8 进程本地握手，没有发送模型请求。
-- 两条通道都用合成模型回复，从单抽走到第 7 步上架再重开。使用本机 Git、TeX、Lean 和 Comparator。真实订阅同题试验仍停在直连第 2 步与原版 Codex 第 4 步，没有据此推定全文核验或投稿成功。
+- 两条通道都用合成模型回复，从单抽走到第 7 步上架再重开。使用本机 Git、TeX、Lean 和 Comparator。当时的真实订阅同题试验停在直连第 2 步与原版 Codex 第 4 步，没有据此推定全文核验或投稿成功。
 - 在新包重放旧百连 T1 的真实回复及开页记录，原题编号保留，后作可定位，判为 F。另见[新批次 16 张 F 的逐题核对](topic-freeze-results.md)。其中 12 题有公开肯定结论，2 题有公开反例，另两题分别为直接推论和可手算否定的命题。新三十连共 12 题，有 8 题取自同一篇文献。
 
 ### 直连单抽的停止位置
