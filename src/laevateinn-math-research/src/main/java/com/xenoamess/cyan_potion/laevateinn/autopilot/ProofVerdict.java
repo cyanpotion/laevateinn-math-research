@@ -1,11 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.StageReply.Invalid;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 
 import java.io.IOException;
@@ -16,14 +18,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** A read-only second opinion on an already verified local replay. It never issues a program receipt. */
 final class ProofVerdict {
-    private static final int MAX_REPLY = 4096;
-    private static final int MAX_PROBLEM = 240;
+    private static final List<String> FIELDS = List.of("executionSha256", "checks", "status", "problem");
     private static final List<String> CHECKS = List.of("coverage", "semantics", "targets", "premises", "axioms",
             "placeholders", "leanOutput", "comparatorOutput", "exitCodes");
     private static final Pattern HIDDEN = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
-            .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(4).maxTokenCount(64)
-                    .maxNameLength(64).maxStringLength(MAX_REPLY).build())
+            .streamReadConstraints(StreamReadConstraints.builder()
+                    .maxNameLength(Integer.MAX_VALUE).maxStringLength(Integer.MAX_VALUE).build())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .disable(StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
@@ -37,7 +38,7 @@ final class ProofVerdict {
     static String prompt(String context, String originalReply, String execution) throws IOException {
         checkMaterial(context);
         checkMaterial(originalReply);
-        checkMaterial(execution);
+        String hash = digest(execution);
         var data = JSON.createObjectNode().put("context", context).put("originalReply", originalReply)
                 .put("execution", execution);
         return """
@@ -64,55 +65,93 @@ final class ProofVerdict {
                 checks 是对象，恰含 %s。每项填字符串 PASS、FAIL 或 UNKNOWN。
                 只有该项对全部适用结论和运行都核实无误才能填 PASS，发现错误填 FAIL，证据不足填 UNKNOWN。
                 status 是总判定。任一项 FAIL 则填 FAIL，否则有 UNKNOWN 填 UNKNOWN，全部 PASS 才填 PASS。
-                problem 通过时必须是空字符串。否则用一行中文说明具体问题或缺失的证据，至多 %d 字，
+                problem 通过时必须是空字符串。否则用一行中文说明具体问题或缺失的证据。
                 不要抄录原文、日志、路径或凭据。不要返回代码、工具调用或其他研究步骤的答复。
                 executionSha256=%s
                 待核数据
-                """.formatted(String.join("、", CHECKS), MAX_PROBLEM, digest(execution)) + JSON.writeValueAsString(data);
+                """.formatted(String.join("、", CHECKS), hash) + JSON.writeValueAsString(data);
     }
 
     static Verdict read(String response, String execution) throws IOException {
-        if (response == null || response.isBlank() || response.length() > MAX_REPLY) throw invalid();
+        String expected = digest(execution);
+        if (response == null || response.isBlank()) throw new Invalid("证明复核回复为空，请提交完整的 JSON 对象。");
         JsonNode root;
         try {
             root = JSON.readTree(response);
-        } catch (IOException | RuntimeException malformed) {
-            // Do not propagate parser excerpts from a private reply.
-            throw invalid();
+        } catch (JsonProcessingException malformed) {
+            checkPrivacy(response);
+            throw StageReply.syntax(malformed);
+        } catch (RuntimeException malformed) {
+            checkPrivacy(response);
+            throw new Invalid("证明复核 JSON 无法解析，请检查字段类型并重新提交完整对象。");
         }
-        if (root == null || !root.isObject() || root.size() != 4 || !root.path("checks").isObject()
-                || root.path("checks").size() != CHECKS.size() || !root.path("problem").isTextual()) throw invalid();
-        if (!digest(execution).equals(root.path("executionSha256").textValue())) {
-            throw new IOException("证明复核回复与本轮程序证据不一致。");
+        // Check decoded strings, including unused fields, before offering a retry for a format error.
+        try (var tokens = root.traverse()) {
+            while (tokens.nextToken() != null) {
+                switch (tokens.currentToken()) {
+                    case FIELD_NAME -> checkPrivacy(tokens.currentName() + "=");
+                    case VALUE_STRING -> checkPrivacy(tokens.getText());
+                    default -> { }
+                }
+            }
         }
+        if (!root.isObject()) throw new Invalid("复核回复顶层须是 JSON 对象，包含 " + String.join("、", FIELDS) + "。");
+        if (root.has("executionSha256") && !expected.equals(root.get("executionSha256").textValue())) {
+            throw new IOException("证明复核回复中的 executionSha256 与本轮程序证据不一致。");
+        }
+        fields(root, FIELDS, "顶层对象");
+        var checks = root.get("checks");
+        if (!checks.isObject()) throw new Invalid("checks 必须是逐项判断的 JSON 对象，不能填写数组或字符串。");
+        fields(checks, CHECKS, "checks 对象");
         String overall = "PASS";
         for (String check : CHECKS) {
-            JsonNode item = root.path("checks").path(check);
-            if (!item.isTextual()) throw invalid();
-            switch (item.textValue()) {
+            switch (checks.get(check).textValue()) {
                 case "PASS" -> { }
                 case "UNKNOWN" -> { if (!overall.equals("FAIL")) overall = "UNKNOWN"; }
                 case "FAIL" -> overall = "FAIL";
-                default -> throw invalid();
+                case null, default -> throw new Invalid("checks." + check + " 只能填字符串 PASS、FAIL 或 UNKNOWN。");
             }
         }
-        if (!overall.equals(root.path("status").textValue())) throw invalid();
-        String problem = root.path("problem").textValue();
+        if (!overall.equals(root.get("status").textValue())) {
+            throw new Invalid("status 必须反映 checks 的实际判断。有 FAIL 填 FAIL，否则有 UNKNOWN 填 UNKNOWN，全部 PASS 才填 PASS。");
+        }
+        String problem = root.get("problem").textValue();
+        if (problem == null) throw new Invalid("problem 必须是字符串。通过时填空字符串。");
         if (overall.equals("PASS")) {
             // A positive summary comes only from the unanimous checks. Free text cannot contradict it.
-            if (!problem.isEmpty()) throw invalid();
+            if (!problem.isEmpty()) throw new Invalid("problem 与通过判定不符。若有疑点请修正 checks 和 status，确实通过才填空字符串。");
             return new Verdict(true, "模型已逐项复核全文结论、证明及两项工具的执行记录，全部通过。");
         }
-        if (problem.codePointCount(0, problem.length()) > MAX_PROBLEM || HIDDEN.matcher(problem).find()
-                || problem.codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)) {
-            throw invalid();
+        if (HIDDEN.matcher(problem).find()) throw new Invalid("problem 应为一行文字，请去掉换行、制表符及隐藏字符。");
+        if (problem.codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)) {
+            throw new Invalid("problem 缺少中文说明，请写出未通过的具体问题或无法确认的证据。");
         }
-        OutboundMaterial.check(problem, true);
         return new Verdict(false, (overall.equals("FAIL") ? "模型复核未通过。" : "模型复核依据不足。") + problem.strip());
     }
 
+    private static void fields(JsonNode object, List<String> expected, String label) throws Invalid {
+        var missing = expected.stream().filter(field -> !object.has(field)).toList();
+        if (!missing.isEmpty()) throw new Invalid(label + "中缺少 " + String.join("、", missing) + "，请补齐后重交。");
+        int position = 0;
+        for (var field : object.properties()) {
+            position++;
+            if (!expected.contains(field.getKey())) {
+                throw new Invalid(label + "中第 " + position + " 个字段多余，请移除该字段。");
+            }
+        }
+    }
+
+    private static void checkPrivacy(String value) throws IOException {
+        try {
+            StageReply.checkedText(value);
+        } catch (Invalid sensitive) {
+            throw new IOException("证明复核回复可能含凭据或隐藏字符，请核对隐私后再继续。");
+        }
+        OutboundMaterial.check(value, true);
+    }
+
     private static String digest(String execution) throws IOException {
-        if (execution == null || execution.isBlank() || !UTF_8.newEncoder().canEncode(execution)) throw invalid();
+        checkMaterial(execution);
         return ProofStageInventory.hash(execution.getBytes(UTF_8));
     }
 
@@ -121,9 +160,5 @@ final class ProofVerdict {
             throw new IOException("缺少证明复核所需的完整材料。");
         }
         OutboundMaterial.check(text, true);
-    }
-
-    private static IOException invalid() {
-        return new IOException("证明复核回复格式有误或总判定与分项结论不一致。");
     }
 }

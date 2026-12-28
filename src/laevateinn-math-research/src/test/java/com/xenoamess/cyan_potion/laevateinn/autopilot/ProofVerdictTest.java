@@ -2,12 +2,15 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.security.MessageDigest;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -70,7 +73,7 @@ public final class ProofVerdictTest {
         assertTrue(accepted.summary().contains("通过"));
         for (String changed : List.of(EVIDENCE.strip(), EVIDENCE.replace("\n", "\r\n"),
                 EVIDENCE.replace("Counts.zero", "Counts.one"), EVIDENCE.replace("exitCode\":0", "exitCode\":1"))) {
-            assertThrows(IOException.class, () -> ProofVerdict.read(response, changed));
+            assertThrowsExactly(IOException.class, () -> ProofVerdict.read(response, changed));
         }
     }
 
@@ -102,7 +105,7 @@ public final class ProofVerdictTest {
                 reject(originalPrompt, "premises", "FAIL", "旧版遗漏必要前提。"),
                 reject(originalPrompt, "axioms", "UNKNOWN", "旧版的传递依赖待核。"))) {
             assertDoesNotThrow(() -> ProofVerdict.read(response, first));
-            var failure = assertThrows(IOException.class, () -> ProofVerdict.read(response, revised));
+            var failure = assertThrowsExactly(IOException.class, () -> ProofVerdict.read(response, revised));
             assertTrue(failure.getMessage().contains("程序证据不一致"));
             assertFalse(failure.getMessage().contains("旧版"));
         }
@@ -115,7 +118,7 @@ public final class ProofVerdictTest {
             for (String status : List.of("FAIL", "UNKNOWN")) {
                 var response = reply();
                 response.withObject("checks").put(field, status);
-                assertThrows(IOException.class, () -> ProofVerdict.read(response.toString(), EVIDENCE), field);
+                correction(response.toString(), "status");
                 response.put("status", status).put("problem", "无法确认本条推论对应的证据。");
                 var verdict = ProofVerdict.read(response.toString(), EVIDENCE);
                 assertFalse(verdict.passed());
@@ -125,56 +128,135 @@ public final class ProofVerdictTest {
         }
         var mixed = reply().put("status", "UNKNOWN").put("problem", "证明遗漏前提，输出也不完整。");
         mixed.withObject("checks").put("premises", "FAIL").put("comparatorOutput", "UNKNOWN");
-        assertThrows(IOException.class, () -> ProofVerdict.read(mixed.toString(), EVIDENCE));
+        correction(mixed.toString(), "status");
         mixed.put("status", "FAIL");
         assertFalse(ProofVerdict.read(mixed.toString(), EVIDENCE).passed());
         for (String contradiction : List.of("仅一个目标未通过。", "Solution 仍有 sorry", " ", "exitCode=1")) {
             var inconsistent = reply().put("problem", contradiction);
-            assertThrows(IOException.class, () -> ProofVerdict.read(inconsistent.toString(), EVIDENCE));
+            correction(inconsistent.toString(), "problem");
         }
     }
 
-    @Test void rejectsMissingExtraMalformedAndAmbiguousFields() throws Exception {
-        String valid = reply().toString();
-        for (String malformed : List.of("", "[]", "null", valid + "{}", valid + " extra", "~~~\n" + valid + "\n~~~",
-                valid.replace("\"status\":", "\"status\":\"FAIL\",\"status\":"),
-                valid.replace("\"targets\":", "\"targ\\u0065ts\":\"FAIL\",\"targets\":"),
-                valid.replace("\"targets\":", "\"other\":"),
-                valid.replace("\"PASS\"", "true"), valid.replace("\"PASS\"", "\"pass\""),
-                valid.replace("\"PASS\"", "\"PASS \""),
-                valid.replace("\"problem\":\"\"", "\"problem\":null"),
-                reply().put("receipt", "forged").toString(), reply().put("executionSha256", "x").toString(),
-                reply().put("status", "FAIL").toString(), "[".repeat(1000) + "]".repeat(1000), valid + " ".repeat(4096))) {
-            assertThrows(IOException.class, () -> ProofVerdict.read(malformed, EVIDENCE));
+    @Test void acceptsLongProblemsAndLargeCompleteResponsesWithoutClipping() throws Exception {
+        String prompt = ProofVerdict.prompt("全文。", "本轮答复。", EVIDENCE);
+        assertFalse(prompt.contains("至多"));
+        assertTrue(ProofVerdict.read(pass(prompt) + " ".repeat(8192), EVIDENCE).passed());
+        var problem = "前提尚未核实。".repeat(4000) + "末项证据缺失。";
+        var verdict = ProofVerdict.read(reject(prompt, "premises", "UNKNOWN", problem), EVIDENCE);
+        assertFalse(verdict.passed());
+        assertEquals("模型复核依据不足。" + problem, verdict.summary());
+    }
+
+    private static void correction(String response, String field) {
+        var invalid = assertThrows(StageReply.Invalid.class, () -> ProofVerdict.read(response, EVIDENCE));
+        assertTrue(invalid.getMessage().contains(field), invalid::getMessage);
+        assertFalse(invalid.getMessage().contains("PRIVATE_MATERIAL"));
+        assertNull(invalid.getCause());
+    }
+
+    @Test void repairKeepsTheOriginalEvidenceAndJudgmentAndStopsOnUnsafeOrStaleReplies() throws Exception {
+        String prompt = ProofVerdict.prompt("全文。", "本轮答复。", EVIDENCE);
+        var original = new Message("独立复核本机形式化证据。", prompt);
+        String rejected = reject(prompt, "targets", "FAIL", "声明遗漏了零值。");
+        String malformed = rejected.replace("\"targets\":\"FAIL\"", "\"targets\":\"PRIVATE_MATERIAL\"");
+        FormatRepair.Parser<ProofVerdict.Verdict> parse = text -> ProofVerdict.read(text, EVIDENCE);
+        var fixed = FormatRepair.read(original, malformed, parse, (request, message, attempt) -> {
+            assertTrue(message.input().startsWith(prompt));
+            assertTrue(message.instructions().contains("checks.targets"));
+            assertFalse(message.instructions().contains("PRIVATE_MATERIAL"));
+            return attempt < 10 ? malformed : rejected;
+        });
+        assertEquals(10, fixed.corrections());
+        assertFalse(fixed.value().passed());
+        assertTrue(fixed.value().summary().contains("声明遗漏了零值。"));
+        var calls = new HashSet<UUID>();
+        var exhausted = assertThrows(FormatRepair.Exhausted.class,
+                () -> FormatRepair.read(original, malformed, parse, (request, message, attempt) -> {
+                    assertTrue(calls.add(request));
+                    assertEquals(calls.size(), attempt);
+                    assertTrue(attempt <= 10);
+                    return malformed;
+                }));
+        assertEquals(10, calls.size());
+        assertTrue(exhausted.getMessage().contains("checks.targets"));
+        assertFalse(exhausted.getMessage().contains("PRIVATE_MATERIAL"));
+        for (String unsafe : List.of(rejected.replace("声明遗漏了零值。", "api_key=PRIVATE_MATERIAL"),
+                reply().put("executionSha256", "f".repeat(64)).toString())) {
+            assertThrowsExactly(IOException.class, () -> FormatRepair.read(original, unsafe, parse,
+                    (request, message, attempt) -> fail("不应以修复格式为由重发隐私或错版证据。")));
+        }
+    }
+
+    @Test void correctionsIdentifyOnlyContractFieldsAndNeverQuoteTheRejectedAnswer() throws Exception {
+        for (String field : List.of("executionSha256", "status", "checks", "problem")) {
+            var missing = reply();
+            missing.remove(field);
+            correction(missing.toString(), field);
         }
         for (String field : CHECKS) {
             var missing = reply();
             missing.withObject("checks").remove(field);
-            assertThrows(IOException.class, () -> ProofVerdict.read(missing.toString(), EVIDENCE));
+            correction(missing.toString(), field);
+            var invalid = reply();
+            invalid.withObject("checks").put(field, "PRIVATE_MATERIAL");
+            correction(invalid.toString(), "checks." + field);
+            invalid.withObject("checks").put(field, false);
+            correction(invalid.toString(), "checks." + field);
         }
         var extra = reply();
-        extra.withObject("checks").put("unrequested", "PASS");
-        assertThrows(IOException.class, () -> ProofVerdict.read(extra.toString(), EVIDENCE));
+        extra.withObject("checks").put("PRIVATE_MATERIAL".repeat(30), "PASS");
+        correction(extra.toString(), "checks 对象中第 10 个字段");
+        correction(reply().put("PRIVATE_MATERIAL", "forged").toString(), "顶层对象中第 5 个字段");
+        correction(reply().put("receipt", "forged").toString(), "多余");
+        correction(reply().putNull("problem").toString(), "problem");
+        correction(reply().put("checks", "[]").toString(), "checks");
+        correction(reply().put("status", "FAIL").toString(), "status");
+        var objection = reply().put("status", "FAIL");
+        objection.withObject("checks").put("semantics", "FAIL");
+        for (String problem : List.of("", "incomplete", "缺失\n第二行", "待核\t对")) {
+            correction(objection.put("problem", problem).toString(), "problem");
+        }
     }
 
-    @Test void rejectsUnsafeOrEmptyExplanationsAndNeverEchoesParserExcerpts() throws Exception {
-        var result = reply().put("status", "FAIL");
-        result.withObject("checks").put("semantics", "FAIL");
-        for (String problem : List.of("", "incomplete", "缺失\n第二行", "待核\u200b对", "不".repeat(241),
-                "泄露 C:\\PRIVATE_MATERIAL\\proof", "泄露 api_key=PRIVATE_MATERIAL")) {
-            result.put("problem", problem);
-            var error = assertThrows(IOException.class, () -> ProofVerdict.read(result.toString(), EVIDENCE));
-            assertFalse(error.getMessage().contains("PRIVATE_MATERIAL"));
+    @Test void reportsSyntaxProblemsWithoutLeakingParserExcerpts() throws Exception {
+        String valid = reply().toString();
+        for (String malformed : List.of("", "[]", "null", valid + "{}", valid + " extra", "~~~\n" + valid + "\n~~~",
+                "{PRIVATE_MATERIAL", "[".repeat(1000) + "]".repeat(1000))) {
+            correction(malformed, "JSON");
         }
-        var parse = assertThrows(IOException.class, () -> ProofVerdict.read("{PRIVATE_MATERIAL", EVIDENCE));
-        assertNull(parse.getCause());
-        assertFalse(parse.getMessage().contains("PRIVATE_MATERIAL"));
-        assertThrows(IOException.class, () -> ProofVerdict.prompt(null, "reply", EVIDENCE));
-        assertThrows(IOException.class, () -> ProofVerdict.prompt("text", " ", EVIDENCE));
-        assertThrows(IOException.class, () -> ProofVerdict.prompt("text", "reply\ud800", EVIDENCE));
-        assertThrows(IOException.class, () -> ProofVerdict.prompt("text", "reply", ""));
-        assertThrows(IOException.class, () -> ProofVerdict.prompt("text", "reply", "C:\\PRIVATE_MATERIAL\\proof"));
-        assertThrows(IOException.class, () -> ProofVerdict.read(null, EVIDENCE));
-        assertThrows(IOException.class, () -> ProofVerdict.read(reply().toString(), null));
+        correction(valid.replace("\"status\":", "\"status\":\"FAIL\",\"status\":"), "重复");
+        correction(valid.replace("\"targets\":", "\"targ\\u0065ts\":\"FAIL\",\"targets\":"), "重复");
+        correction(valid.replace("\"targets\":", "\"other\":"), "targets");
+        for (String wrong : List.of("true", "\"pass\"", "\"PASS \"")) {
+            correction(valid.replace("\"PASS\"", wrong), "checks.coverage");
+        }
+    }
+
+    @Test void wrongDigestPrivateFieldsAndInvalidExecutionCannotTriggerFormatRepair() throws Exception {
+        for (String wrong : List.of("", "x", "0".repeat(64))) {
+            var stale = reply().put("executionSha256", wrong).putNull("checks");
+            assertThrowsExactly(IOException.class, () -> ProofVerdict.read(stale.toString(), EVIDENCE));
+        }
+        assertThrowsExactly(IOException.class, () -> ProofVerdict.read(reply().putNull("executionSha256").toString(), EVIDENCE));
+        for (String privateReply : List.of("api_key=PRIVATE_MATERIAL",
+                reply().put("problem", "泄露 C:\\PRIVATE_MATERIAL\\proof").toString(),
+                reply().put("problem", "泄露 api_key=PRIVATE_MATERIAL").toString(),
+                reply().put("extra", "PRIVATE_MATERIAL@example.invalid").toString(),
+                reply().put("problem", "待核\u200b对").toString(),
+                reply().put("password", "PRIVATE_MATERIAL").toString().replace("password", "p\\u0061ssword"))) {
+            var failure = assertThrowsExactly(IOException.class, () -> ProofVerdict.read(privateReply, EVIDENCE));
+            assertFalse(failure.getMessage().contains("PRIVATE_MATERIAL"));
+            assertNull(failure.getCause());
+        }
+        assertThrowsExactly(IOException.class, () -> ProofVerdict.prompt(null, "reply", EVIDENCE));
+        assertThrowsExactly(IOException.class, () -> ProofVerdict.prompt("text", " ", EVIDENCE));
+        assertThrowsExactly(IOException.class, () -> ProofVerdict.prompt("text", "reply\ud800", EVIDENCE));
+        assertThrowsExactly(IOException.class, () -> ProofVerdict.prompt("text", "reply", ""));
+        assertThrowsExactly(IOException.class, () -> ProofVerdict.prompt("text", "reply", "C:\\PRIVATE_MATERIAL\\proof"));
+        assertThrowsExactly(IOException.class, () -> ProofVerdict.read(null, null));
+        for (String broken : List.of(" ", "\ud800", "C:\\PRIVATE_MATERIAL\\proof")) {
+            assertThrowsExactly(IOException.class, () -> ProofVerdict.read("bad json", broken));
+        }
+        correction(null, "为空");
     }
 }

@@ -1,0 +1,322 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Offline format repairs with real rule snapshots, scheduler reservations and paper checkpoints. */
+@Timeout(180)
+final class ResearchPilotFormatTest {
+    private static final String COMPLETE = """
+            {"status":"COMPLETE","summary":"本轮核对完成。","quote":"核对完成。","gaps":[],"data":{"done":true}}
+            """;
+    private static final String BLOCKED = """
+            {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{}}
+            """;
+    private static final List<String> SEARCH = List.of("https://synthetic.invalid/original");
+    @TempDir Path home;
+    private Path profile;
+    private Notebook notebook;
+    private String id;
+    private String revision;
+    private final List<Stage.Answer> applied = new ArrayList<>();
+
+    @BeforeEach void prepare() throws IOException {
+        var source = Path.of("math_research_public");
+        var loader = new RuleLoader(source);
+        var files = new HashSet<String>();
+        for (int step : List.of(1, 2, 5)) files.addAll(loader.snapshot(step, RuleLoader.Role.COORDINATOR).paths());
+        for (String name : files) {
+            Path target = home.resolve(source).resolve(name);
+            Files.createDirectories(target.getParent());
+            Files.copy(source.resolve(name), target);
+        }
+        profile = home.resolve("profile");
+        notebook = new Notebook(home, profile);
+        id = notebook.start(notebook.topics().add("Trees", "How many edges does a finite tree have?").id(), "").id();
+        notebook.saveDraft(id, 0, "Trees", "A singleton tree has no edges.");
+        revision = Stage.revisionOf(notebook, id);
+    }
+
+    private class LocalStage implements Stage {
+        @Override public String format(boolean independent) { return "在 data 中填写 done。"; }
+
+        @Override public Evidence apply(Context context, Answer main, Answer blind) throws IOException {
+            context.ensureCurrent();
+            assertNull(blind);
+            applied.add(main);
+            if (main.meaning() != Meaning.COMPLETE) return Evidence.missing(context, "待核对");
+            assertTrue(main.data().path("done").asBoolean());
+            var receipts = StepReport.required(context.run().step()).stream().map(check ->
+                    new StepReport.Receipt(check, context.revision(), main.requestId(), "fixture/" + check)).toList();
+            return new Evidence(context.revision(), receipts, List.of());
+        }
+    }
+
+    private class LocalChannel implements ResearchPilot.Channel {
+        final Set<UUID> requests = new HashSet<>();
+        final List<Integer> steps = new ArrayList<>();
+        final List<String> retained = new ArrayList<>();
+        ResearchRun reservation;
+        ResearchPilot pilot;
+        UUID originalRequest;
+        Message original;
+        String last;
+        int corrections;
+        boolean closed;
+
+        @Override public boolean valid() { return !closed; }
+        @Override public void close() { closed = true; }
+        @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+            return fail("A response must preserve the original search evidence");
+        }
+
+        @Override public ResearchPilot.Response coordinate(UUID request, Message message, boolean search, int step,
+                                                           String current, boolean proofFiles) throws IOException {
+            assertTrue(valid() && requests.add(request));
+            assertTrue(search);
+            assertFalse(proofFiles);
+            assertEquals(revision, current);
+            var checkpoint = notebook.run(id).orElseThrow();
+            assertEquals(Status.PENDING, checkpoint.status());
+            assertEquals(step, checkpoint.step());
+            steps.add(step);
+            if (steps.size() == 1) {
+                reservation = checkpoint;
+                originalRequest = request;
+                original = message;
+                last = malformed(0);
+                return new ResearchPilot.Response(last, SEARCH);
+            }
+            assertEquals(2, steps.size());
+            assertEquals(10, corrections);
+            assertEquals(1, checkpoint.total());
+            return new ResearchPilot.Response(BLOCKED, SEARCH);
+        }
+
+        @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
+                                                             boolean independent, int step) throws IOException {
+            assertTrue(valid() && requests.add(request));
+            assertFalse(search || independent);
+            assertEquals(1, step);
+            assertEquals(reservation, notebook.run(id).orElseThrow());
+            assertTrue(applied.isEmpty() && retained.isEmpty());
+            corrections++;
+            assertTrue(corrections <= 10);
+            assertTrue(message.instructions().contains("第 " + corrections + " 次修正"));
+            assertTrue(message.input().startsWith(original.input()));
+            inspect(message);
+            last = repair(corrections);
+            // A correction must not replace the original search evidence.
+            return new ResearchPilot.Response(last, List.of("https://synthetic.invalid/correction"));
+        }
+
+        String malformed(int index) { return "{\"data\":{\"draft\":" + index + "}}"; }
+        String repair(int attempt) throws IOException { return attempt == 10 ? COMPLETE : malformed(attempt); }
+
+        void inspect(Message message) {
+            assertTrue(message.input().contains(last));
+            assertTrue(message.instructions().contains("顶层缺少 status"));
+        }
+
+        @Override public void remember(int step, UUID request, String current, String text, String evidence) {
+            assertEquals(1, step);
+            assertEquals(10, corrections);
+            assertEquals(originalRequest, request);
+            assertEquals(revision, current);
+            assertTrue(evidence.contains("修正格式 10 次"));
+            retained.add(text);
+        }
+    }
+
+    private ResearchRun run(Stage stage, LocalChannel channel, Consumer<ResearchPilot.Progress> progress)
+            throws Exception {
+        var ready = notebook.run(id).orElseThrow();
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1,
+                Map.of(ready.step(), stage, 2, new LocalStage()), progress)) {
+            channel.pilot = pilot;
+            var result = pilot.start(ready, 70, revision, channel)
+                    .toCompletableFuture().get(150, TimeUnit.SECONDS);
+            assertFalse(pilot.active(id));
+            assertTrue(channel.closed);
+            assertEquals(result, new Notebook(home, profile).run(id).orElseThrow());
+            assertEquals(revision, Stage.revisionOf(notebook, id));
+            return result;
+        }
+    }
+
+    @Test void tenthCorrectionCanStillPassAndOnlyTheOriginalNodeIsCharged() throws Exception {
+        var channel = new LocalChannel();
+        var result = run(new LocalStage(), channel, ignored -> {});
+        assertEquals(List.of(1, 2), channel.steps);
+        assertEquals(12, channel.requests.size());
+        assertTrue(channel.retained.isEmpty());
+        assertEquals(List.of(Meaning.COMPLETE, Meaning.BLOCKED), applied.stream().map(Stage.Answer::meaning).toList());
+        var first = applied.getFirst();
+        assertEquals(channel.originalRequest.toString(), first.requestId());
+        assertTrue(first.searched());
+        assertEquals(SEARCH, first.searchSources());
+        assertEquals(Status.BLOCKED, result.status());
+        assertEquals(2, result.total());
+        assertEquals(List.of(Action.PASS, Action.BLOCK), result.history().stream()
+                .filter(e -> e.report() != null).map(ResearchRun.Event::action).toList());
+    }
+
+    @Test void tenInvalidManuscriptCorrectionsThenOneFreshDispatchAtTheSameStep() throws Exception {
+        var channel = new LocalChannel() {
+            @Override String malformed(int index) { return COMPLETE.replace("\"done\":true", "\"draft\":" + index); }
+            @Override String repair(int attempt) { return malformed(attempt); }
+            @Override void inspect(Message message) {
+                assertTrue(message.input().contains(last));
+                assertTrue(message.instructions().contains("data.title"));
+            }
+        };
+        var result = run(new OpeningStage(), channel, ignored -> {});
+        assertEquals(List.of(1, 1), channel.steps);
+        assertEquals(12, channel.requests.size());
+        assertEquals(List.of(channel.malformed(10)), channel.retained);
+        assertEquals(Status.BLOCKED, result.status());
+        assertEquals(2, result.used());
+        var events = result.history().stream().filter(e -> e.report() != null).toList();
+        assertEquals(List.of(Action.RETRY, Action.BLOCK), events.stream().map(ResearchRun.Event::action).toList());
+        var report = events.getFirst().report();
+        assertEquals(Meaning.INCOMPLETE, report.meaning());
+        assertTrue(report.receipts().isEmpty());
+        assertTrue(report.localGaps().getFirst().contains("修正格式 10 次"));
+        assertTrue(report.localGaps().getFirst().contains("data.title"));
+    }
+
+    @Test void escapedPrivateMaterialNeverEntersCorrectionsOrRetainedAttempts() throws Exception {
+        var channel = new LocalChannel() {
+            @Override String malformed(int index) { return "{\"data\":{\"note\":\"s\\u006b-FAKE_PRIVATE_MARKER\"}}"; }
+            @Override String repair(int attempt) { return malformed(attempt); }
+            @Override void inspect(Message message) {
+                assertFalse((message.instructions() + message.input()).contains("FAKE_PRIVATE_MARKER"));
+            }
+        };
+        var result = run(new LocalStage(), channel, ignored -> {});
+        assertEquals(List.of(1, 1), channel.steps);
+        assertEquals(1, channel.retained.size());
+        assertFalse(channel.retained.getFirst().contains("FAKE_PRIVATE_MARKER"));
+        for (var event : result.history()) {
+            assertFalse(event.gaps().toString().contains("FAKE_PRIVATE_MARKER"));
+            if (event.report() != null) assertFalse(event.report().reply().contains("FAKE_PRIVATE_MARKER"));
+        }
+        assertEquals(List.of(Meaning.BLOCKED), applied.stream().map(Stage.Answer::meaning).toList());
+    }
+
+    @Test void blindRepairKeepsItsRoleAndOnlyTheCorrectedStudyReachesTheCoordinator() throws Exception {
+        notebook.saveRun(id, ResearchRun.start(id, 5).instruct("private", "私下指令仅给协调人"));
+        var channel = new LocalChannel() {
+            @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
+                                                                 boolean independent, int step) throws IOException {
+                assertTrue(independent && requests.add(request));
+                assertEquals(5, step);
+                assertFalse((message.input() + message.instructions()).contains("私下指令仅给协调人"));
+                if (search) {
+                    reservation = notebook.run(id).orElseThrow();
+                    assertEquals(reservation.pending().calls().independent(), request);
+                    assertEquals("Trees\nA singleton tree has no edges.", message.input());
+                    return new ResearchPilot.Response("{\"draft\":\"DiscardedStudy\"}", SEARCH);
+                }
+                assertEquals(reservation, notebook.run(id).orElseThrow());
+                assertTrue(message.input().contains("DiscardedStudy"));
+                return new ResearchPilot.Response(COMPLETE.replace("\"done\":true", "\"study\":\"FinalStudy\""),
+                        List.of());
+            }
+
+            @Override public ResearchPilot.Response coordinate(UUID request, Message message, boolean search, int step,
+                                                               String current, boolean proofFiles) {
+                assertFalse(search || proofFiles);
+                assertTrue(requests.add(request));
+                assertEquals(5, step);
+                assertEquals(reservation.pending().calls().coordinator(), request);
+                assertTrue(message.input().contains("FinalStudy"));
+                assertFalse(message.input().contains("DiscardedStudy"));
+                return new ResearchPilot.Response(BLOCKED, List.of());
+            }
+        };
+        var stage = new LocalStage() {
+            @Override public Evidence apply(Context context, Answer main, Answer blind) throws IOException {
+                context.ensureCurrent();
+                assertTrue(blind.blindReadOnly() && blind.searched());
+                assertEquals(context.run().pending().calls().independent().toString(), blind.requestId());
+                assertEquals(SEARCH, blind.searchSources());
+                assertEquals("FinalStudy", blind.data().path("study").textValue());
+                applied.add(blind);
+                return Evidence.awaiting(context, "待玩家核对");
+            }
+        };
+        var result = run(stage, channel, ignored -> {});
+        assertEquals(Status.BLOCKED, result.status());
+        assertEquals(1, result.total());
+        assertEquals(1, applied.size());
+        assertEquals(3, channel.requests.size());
+    }
+
+    @Test void cancellationWithUnknownDeliveryKeepsTheSingleOriginalReservation() throws Exception {
+        var channel = new LocalChannel() {
+            @Override String repair(int attempt) throws IOException {
+                throw ResearchPilot.Unavailable.unconfirmed(ResearchPilot.Unavailable.Issue.CANCELLED);
+            }
+        };
+        var result = run(new LocalStage(), channel, ignored -> {});
+        assertEquals(Status.UNKNOWN, result.status());
+        assertEquals(channel.reservation.pending(), result.pending());
+        assertEquals(0, result.total());
+        assertEquals(1, channel.corrections);
+        assertEquals(List.of(1), channel.steps);
+        assertTrue(applied.isEmpty() && channel.retained.isEmpty());
+    }
+
+    @Test void pauseAtTheRepairBoundaryWithdrawsPermissionBeforeAnyCorrectionIsSent() throws Exception {
+        var channel = new LocalChannel();
+        var result = run(new LocalStage(), channel, progress -> {
+            if (progress.activity().startsWith("正在修正交付格式"))
+                assertDoesNotThrow(() -> channel.pilot.change(id, ResearchRun::pause));
+        });
+        assertEquals(Status.PAUSED, result.status());
+        assertEquals(List.of(1), channel.steps);
+        assertEquals(1, channel.requests.size());
+        assertEquals(0, channel.corrections);
+        assertTrue(applied.isEmpty() && channel.retained.isEmpty());
+    }
+
+    @Test void budgetRejectionDuringRepairStopsAfterTheAlreadyAcceptedAnswer() throws Exception {
+        var channel = new LocalChannel() {
+            @Override String repair(int attempt) throws IOException {
+                throw ResearchPilot.Unavailable.budget();
+            }
+        };
+        var result = run(new LocalStage(), channel, ignored -> {});
+        assertEquals(Status.BLOCKED, result.status());
+        assertEquals(Action.INTERRUPT, result.history().getLast().action());
+        assertEquals(1, result.total());
+        assertEquals(List.of(1), channel.steps);
+        assertEquals(1, channel.corrections);
+        assertTrue(applied.isEmpty() && channel.retained.isEmpty());
+    }
+}

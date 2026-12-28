@@ -499,12 +499,56 @@ public final class ResearchPilot implements AutoCloseable {
 
     private record Received(StageReply parsed, Stage.Answer answer) { }
 
-    private static Received receive(Response raw, UUID request, Instant start, boolean search, boolean independent,
+    private static boolean standard(Stage stage) {
+        return stage instanceof OpeningStage || stage instanceof JournalStage || stage instanceof OptimizeStage
+                || stage instanceof ProofStage || stage instanceof ReviewStage || stage instanceof ReferenceStage
+                || stage instanceof LessonsStage;
+    }
+
+    private static void submission(Stage stage, StageReply reply, ObjectNode data, int effective, boolean blind, Response original)
+            throws StageReply.Invalid {
+        if (!standard(stage)) return;
+        try {
+            if (!blind) ManuscriptDelivery.resolve(effective, data, original.manuscript());
+            if (reply.meaning() != StepReport.Meaning.COMPLETE) {
+                if (effective == 6 && !blind && reply.meaning() == StepReport.Meaning.INCOMPLETE)
+                    ReferenceSubmission.progress(data);
+                return;
+            }
+            switch (effective) {
+                case 1, 3 -> ManuscriptSubmission.validate(effective, data);
+                case 2 -> JournalSubmission.validate(data);
+                case 4 -> ProofSubmission.validate(data, original.sources() != null);
+                case 5 -> ReviewSubmission.validate(data, blind);
+                case 6 -> ReferenceSubmission.validate(data, blind);
+                case 7 -> LessonSubmission.validate(data);
+                default -> throw new IOException("请核对本步交付要求。");
+            }
+        } catch (IOException field) {
+            // Only the dedicated, local schema validators provide messages for a correction turn.
+            throw new StageReply.Invalid(field.getMessage());
+        }
+    }
+
+    private FormatRepair.Corrector corrector(Stage.Context ctx, Round round, Grant grant,
+                                             Policies policies, boolean blind) {
+        return (id, message, attempt) -> {
+            check(ctx, round, grant, policies);
+            update(ctx, "正在修正交付格式 " + attempt + " / " + FormatRepair.ATTEMPTS);
+            check(ctx, round, grant, policies);
+            var fixed = grant.channel.sendObserved(id, message, false, blind, round.step());
+            check(ctx, round, grant, policies);
+            return fixed.text();
+        };
+    }
+
+    private static Received receive(Stage stage, Response raw, UUID request, Instant start, boolean search, boolean independent,
                                     Round round, Policies policies) throws IOException {
         Instant end = Instant.now();
         StageReply reply = StageReply.parse(raw.text(), round.step(), independent);
         var meaning = reply.meaning();
         var data = (ObjectNode) reply.data();
+        submission(stage, reply, data, policies.supplementary() ? 5 : round.step(), independent, raw);
         if (round.rules().privateSource()) policies.bindPrivate(data, independent);
         // Do not let a self-reported COMPLETE seal evidence before we have read the conclusion.
         if ((independent || round.step() == 2 || round.step() == 4 || round.step() == 6)
@@ -566,7 +610,7 @@ public final class ResearchPilot implements AutoCloseable {
                       「本版全篇参考文献及引用均已核验完成，无遗留问题。」。
                       """;
         }
-        return new Message(source.instructions() + "\n" + StageReply.instruction(contract), input);
+        return new Message(source.instructions() + FormatRepair.POLICY + "\n" + StageReply.instruction(contract), input);
     }
 
     private Result execute(ResearchRun run, Round round, Stage stage, Grant grant, Policies policies,
@@ -599,12 +643,14 @@ public final class ResearchPilot implements AutoCloseable {
                 sending = false;
                 accepted = true;
                 reviewFailure = Unavailable.Issue.INDEPENDENT_FORMAT;
-                independentReply = raw.text();
                 try {
-                    second = receive(raw, request, started, true, true, round, policies);
-                } catch (IllegalArgumentException | IOException invalid) {
-                    if (run.step() != 6) throw invalid;
-                    return correction(grant.channel, ctx, request, independentReply, "独立复核答复无法核对，请重做本轮核验。");
+                    var fixed = FormatRepair.read(blind, raw.text(),
+                            text -> receive(stage, repaired(raw, text), request, started, true, true, round, policies),
+                            corrector(ctx, round, grant, policies, true));
+                    independentReply = fixed.text();
+                    second = fixed.value();
+                } catch (FormatRepair.Exhausted failure) {
+                    return correction(grant.channel, ctx, request, failure.last, failure.getMessage());
                 }
                 reviewFailure = Unavailable.Issue.INDEPENDENT_REPLY;
                 if (second.answer().meaning() != StepReport.Meaning.COMPLETE) {
@@ -626,6 +672,10 @@ public final class ResearchPilot implements AutoCloseable {
 
             boolean proofFiles = useSources(stage, ctx, grant);
             var principal = format(ctx, round.coordinator(), stage, false, second, proofFiles);
+            if (grant.channel.workspaces() && Set.of(1, 3, 5, 6).contains(run.step())) {
+                principal = new Message(principal.instructions() + "\n"
+                        + ManuscriptDelivery.instruction(policies.supplementary() ? 5 : run.step()), principal.input());
+            }
             if (run.step() == 4 || run.step() == 6) {
                 String previous = grant.channel.previousAttempts(run.step());
                 if (!previous.isBlank()) {
@@ -655,10 +705,14 @@ public final class ResearchPilot implements AutoCloseable {
             if (second != null) reviewFailure = Unavailable.Issue.COORDINATOR_FORMAT;
             Received response;
             try {
-                response = receive(raw, request, started, search, false, round, policies);
-            } catch (IllegalArgumentException | IOException invalid) {
-                if (run.step() != 4 && run.step() != 6) throw invalid;
-                return correction(grant.channel, ctx, request, raw.text(), "本轮答复无法核对，请保留前面的工作并补齐缺失的内容。");
+                Response original = raw;
+                var fixed = FormatRepair.read(principal, original.text(),
+                        text -> receive(stage, repaired(original, text), request, started, search, false, round, policies),
+                        corrector(ctx, round, grant, policies, false));
+                response = fixed.value();
+                raw = repaired(original, fixed.text());
+            } catch (FormatRepair.Exhausted failure) {
+                return correction(grant.channel, ctx, request, failure.last, failure.getMessage());
             }
             if (second != null) reviewFailure = Unavailable.Issue.LOCAL_REVIEW;
             try {
@@ -697,8 +751,23 @@ public final class ResearchPilot implements AutoCloseable {
                     if (!material.equals(ProofStage.materialForCheck(ctx))) throw new RulesChanged();
                     ProofVerdict.Verdict decision;
                     try {
-                        decision = ProofVerdict.read(opinion.text(), material.execution());
-                    } catch (IOException invalid) {
+                        var fixed = FormatRepair.read(confirm, opinion.text(), text -> {
+                            try {
+                                return ProofVerdict.read(text, material.execution());
+                            } catch (StageReply.Invalid format) {
+                                throw format;
+                            } catch (IOException unsafe) {
+                                return null;
+                            }
+                        }, corrector(ctx, round, grant, policies, true));
+                        if (fixed.corrections() > 0 && !material.equals(ProofStage.materialForCheck(ctx)))
+                            throw new RulesChanged();
+                        decision = fixed.value();
+                        opinion = repaired(opinion, fixed.text());
+                    } catch (FormatRepair.Exhausted exhausted) {
+                        return correction(grant.channel, ctx, opinionRequest, exhausted.last, exhausted.getMessage());
+                    }
+                    if (decision == null) {
                         return correction(grant.channel, ctx, opinionRequest, opinion.text(),
                                 "未能确认模型已核对本版全文和两份执行证据，请继续复核。");
                     }
@@ -760,10 +829,23 @@ public final class ResearchPilot implements AutoCloseable {
         }
     }
 
+    private static Response repaired(Response original, String text) {
+        return new Response(text, original.searchSources(), original.sources(), original.manuscript());
+    }
+
     private static Result correction(Channel channel, Stage.Context ctx, UUID request,
                                      String text, String issue) throws IOException {
         ctx.ensureCurrent();
-        channel.remember(ctx.run().step(), request, ctx.revision(), text, issue);
+        String material;
+        try {
+            if (text == null) throw new IOException();
+            StageReply.checkForRepair(text);
+            OutboundMaterial.check(text, true);
+            material = text;
+        } catch (IOException unsafe) {
+            material = "上次交付因隐私检查未通过，原文未带入本轮。";
+        }
+        channel.remember(ctx.run().step(), request, ctx.revision(), material, issue);
         return Result.reply(new StepReport(ctx.revision(), issue, StepReport.Meaning.INCOMPLETE,
                 issue, List.of(issue), List.of(), 1));
     }
