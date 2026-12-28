@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.formalization.AutomaticLeanTrial;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
@@ -727,11 +728,29 @@ public final class ResearchPilot implements AutoCloseable {
             checkRules(round, grant, policies);
             if (!grant.active()) throw new IOException("委托失效。");
             var parsed = response.parsed();
-            Stage.Evidence evidence = held
-                    ? Stage.Evidence.awaiting(ctx, "本轮曾暂停或停止，回复仅供核对，未采纳提案。")
-                    : stage.apply(ctx, response.answer(), second == null ? null : second.answer());
+            AutomaticLeanTrial.Result trial = null;
+            if (!held && proofFiles && response.answer().meaning() == StepReport.Meaning.COMPLETE
+                    && !raw.sources().solution().isBlank()) {
+                update(ctx, "隔离试编解答并核对 Lean 退出码与诊断");
+                check(ctx, round, grant, policies);
+                trial = AutomaticLeanTrial.check(ctx.notebook().store().open(ctx.id()).directory(),
+                        raw.sources().solution());
+                held = ctx.heldReplyOnly();
+                checkRules(round, grant, policies);
+                if (!grant.active()) throw new IOException("委托失效。");
+            }
+            Stage.Evidence evidence;
+            if (held) {
+                evidence = Stage.Evidence.awaiting(ctx, "本轮曾暂停或停止，回复仅供核对，未采纳提案。");
+            } else if (trial != null && trial.ran() && !trial.clean()) {
+                // A broken draft must stay editable, without locking the player into approval.
+                evidence = Stage.Evidence.missing(ctx, "解答未通过隔离试编。请按本机诊断继续修正并重新检查全文。");
+            } else {
+                evidence = stage.apply(ctx, response.answer(), second == null ? null : second.answer());
+            }
             if (!held && (run.step() == 4 || run.step() == 6)) {
                 String diagnostics = String.join("\n", evidence.gaps());
+                if (trial != null) diagnostics += "\n" + trial.feedback();
                 if (!independentReply.isBlank()) diagnostics += "\n独立报告\n" + independentReply;
                 if (!raw.searchSources().isEmpty()) diagnostics += "\n已检索来源\n" + String.join("\n", raw.searchSources());
                 if (stage instanceof ProofStage && run.step() == 4 && parsed.gaps().isEmpty()
