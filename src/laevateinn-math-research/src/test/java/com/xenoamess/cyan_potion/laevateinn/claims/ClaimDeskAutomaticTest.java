@@ -166,6 +166,19 @@ final class ClaimDeskAutomaticTest {
         assertTrue(new ClaimStore(profile).read(id, 1).isEmpty());
     }
 
+    @Test void resumingDoesNotStartANewInstallOrReplaceAnEditedFile() throws IOException {
+        stage(1, ANSWER);
+        assertTrue(ClaimDesk.resumeAutomatic(book, id, 1, profile));
+        assertTrue(book.store().readEvidence(id, SOLUTION).isEmpty());
+        assertTrue(draft(1).installAutomatic(book, id, 1));
+        Path edited = book.store().open(id).directory().resolve(SOLUTION);
+        String text = ANSWER + "-- player edit\n";
+        Files.writeString(edited, text);
+        assertFalse(ClaimDesk.resumeAutomatic(book, id, 1, profile));
+        assertEquals(text, Files.readString(edited));
+        assertTrue(ClaimDesk.automatic(book, id, 1, profile).isEmpty());
+    }
+
     @Test void manuallyEnabledInputsStayUnderPlayerControlAcrossRevisions() throws IOException {
         stage(1, ANSWER);
         ClaimDesk.save(book, id, 1, home, profile, form().replace("# 启用候选=否 ", "# 启用候选=是 "));

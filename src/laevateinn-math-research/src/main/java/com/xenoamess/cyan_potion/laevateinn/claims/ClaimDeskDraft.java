@@ -259,6 +259,13 @@ final class ClaimDeskDraft {
         return Optional.of(parse(notebook, profile, id, edition, key, lines, source));
     }
 
+    static Optional<String> interruptedAutomatic(Notebook notebook, Path profile, String id, int edition)
+            throws IOException {
+        var marker = Journal.of(notebook, profile, id).read();
+        return marker.interrupted() && marker.pendingEdition == edition && !marker.staged.isEmpty()
+                ? Optional.of(marker.pending) : Optional.empty();
+    }
+
     static boolean earlierInputs(Notebook notebook, Path profile, String id, int edition) throws IOException {
         var journal = Journal.of(notebook, profile, id);
         var previous = journal.read();

@@ -165,7 +165,15 @@ public final class ClaimDesk {
     /** Install or resume only the exact complete proposal staged here. Never create a player record. */
     public static Optional<Review> activateAutomatic(Notebook notebook, String id, int edition, Path profile)
             throws IOException {
-        return automatic(notebook, id, edition, profile, true);
+        return automatic(notebook, id, edition, profile, true, null);
+    }
+
+    /** Finish the exact Git installation interrupted before its journal was finalized.
+     * Never activate a different proposal, begin a fresh install or touch manual work here. */
+    public static boolean resumeAutomatic(Notebook notebook, String id, int edition, Path profile)
+            throws IOException {
+        var pending = ClaimDeskDraft.interruptedAutomatic(notebook, profile, id, edition);
+        return pending.isEmpty() || automatic(notebook, id, edition, profile, true, pending.get()).isPresent();
     }
 
     /** A prior machine-owned edition is safe to leave in place while drafting. It never proves the new text. */
@@ -177,11 +185,11 @@ public final class ClaimDesk {
     /** Read an installed automatic proposal without enabling or repairing files. */
     public static Optional<Review> automatic(Notebook notebook, String id, int edition, Path profile)
             throws IOException {
-        return automatic(notebook, id, edition, profile, false);
+        return automatic(notebook, id, edition, profile, false, null);
     }
 
     private static Optional<Review> automatic(Notebook notebook, String id, int edition, Path profile,
-                                              boolean install) throws IOException {
+                                              boolean install, String pendingToken) throws IOException {
         if (edition < 1 || notebook.store().open(id).versions().size() != edition
                 || notebook.kind(id) == Notebook.Kind.IMPORTED) return Optional.empty();
         var page = load(notebook, id, edition, new ClaimStore(profile));
@@ -189,6 +197,7 @@ public final class ClaimDesk {
         var candidate = ClaimDeskDraft.read(notebook, profile, id, edition, page.key, page.lines);
         if (candidate.isEmpty()) return Optional.empty();
         var draft = candidate.get();
+        if (pendingToken != null && !pendingToken.equals(draft.token())) return Optional.empty();
         var rows = draft.rows();
         if (rows.isEmpty() || rows.stream().anyMatch(e -> e.premises().isBlank() || e.evidence().isBlank()
                 || e.lean().isBlank())) return Optional.empty();

@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.claims.InterruptedProofInstall;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.migration.CollectionMigration;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -53,6 +54,26 @@ final class ProofStageSourcesTest {
 
     private static Stage.Answer reply(ObjectNode data, ProofSources files, StepReport.Meaning meaning) {
         return new Stage.Answer(data, "test", false, Instant.now(), Instant.now(), false, meaning, List.of(), files);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void incompleteFollowupResumesOnlyAnInterruptedAutomaticInstall(boolean automatic) throws Exception {
+        var c = start();
+        var candidate = stage.apply(c, reply(data(), FILES, StepReport.Meaning.COMPLETE), null);
+        assertTrue(candidate.requiresPlayer());
+        InterruptedProofInstall.begin(c.notebook(), c.id(), home, automatic);
+        var book = new Notebook(GAME, home, home.resolve("collection"));
+        assertTrue(ClaimDesk.automatic(book, c.id(), 1, home).isEmpty());
+        var reopened = new Stage.Context(book, GAME, home, c.run(), 1, 70, c.revision());
+        var retry = stage.applyAutomatic(reopened,
+                reply(data(), FILES, StepReport.Meaning.INCOMPLETE), List.of());
+        assertEquals(!automatic, retry.requiresPlayer(), retry.gaps().toString());
+        assertTrue(retry.receipts().isEmpty());
+        assertTrue(ClaimDesk.reviewed(book, c.id(), 1, home).isEmpty());
+        assertEquals(automatic, ClaimDesk.automatic(book, c.id(), 1, home).isPresent());
+        assertEquals(SOLUTION, new String(book.store().readCommittedEvidence(c.id(), "lean/Solution.lean")
+                .orElseThrow(), UTF_8));
     }
 
     @Test void largePendingSourceInventoryCanRetryAndMove() throws Exception {

@@ -438,6 +438,15 @@ public final class ProofStage implements Stage {
                 || data.size() != 1 && (sources != null || data.size() != 2
                     || !data.path("declarations").isArray() && !data.has("proofBatch")))
             return Evidence.missing(c, sources == null ? FORMAT : SOURCE_FORMAT);
+        // A previous complete answer may have installed only a prefix before shutdown.
+        // Finish that exact install before processing even an incomplete follow-up. This
+        // grants no verification receipt and leaves manual or unstarted proposals alone.
+        if (submission != null) {
+            guard(c);
+            if (!ClaimDesk.resumeAutomatic(c.notebook(), c.id(), c.edition(), c.profile()))
+                return Evidence.awaiting(c, "上次自动写入未完成，文件已变化。请在「整理结论」核对差异。");
+            guard(c);
+        }
         if (data.has("proofBatch")) {
             if (manual(c).isPresent()) return Evidence.missing(c, APPROVED);
             if (!data.get("claims").isEmpty()) return Evidence.missing(c, BATCH_FORMAT);
