@@ -137,11 +137,42 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
 
     private enum Part { DECLARATION, HEADER, BY, TACTIC, PROOF }
 
+    // A type may contain named arguments, default values and dependent let/have bindings.
+    // Keep those assignments in the signed header. Stop before inspecting any tactic text.
+    private static final class Header {
+        private static final String OPEN = "([{⟨⦃⟦";
+        private static final String CLOSE = ")]}⟩⦄⟧";
+        private static final Pattern TOKEN = Pattern.compile(
+                "(?U)(?<![\\w'.])(?:let|have)I?(?![\\w'])|:=|[()\\[\\]{}⟨⟩⦃⦄⟦⟧]");
+        private final StringBuilder stack = new StringBuilder();
+        private int bindings;
+
+        int separator(String line, int offset) throws IOException {
+            var tokens = TOKEN.matcher(line).region(offset, line.length());
+            while (tokens.find()) {
+                char ch = line.charAt(tokens.start());
+                int opening = OPEN.indexOf(ch);
+                if (opening >= 0) {
+                    stack.append(CLOSE.charAt(opening));
+                } else if (CLOSE.indexOf(ch) >= 0) {
+                    require(!stack.isEmpty() && stack.charAt(stack.length() - 1) == ch, UNSUPPORTED);
+                    stack.setLength(stack.length() - 1);
+                } else if (stack.isEmpty()) {
+                    if (ch != ':') bindings++;
+                    else if (bindings == 0) return tokens.start();
+                    else bindings--;
+                }
+            }
+            return -1;
+        }
+    }
+
     // Slice the original text so internal line breaks, indentation and spaces all count toward the digest.
     private static Map<String, String> headers(byte[] bytes, boolean challenge) throws IOException {
         String source = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         var result = new LinkedHashMap<String, String>();
         Part part = Part.DECLARATION;
+        var boundary = new Header();
         int start = -1;
         var lines = LINE.matcher(source);
         while (lines.find() && lines.start() < source.length()) {
@@ -164,7 +195,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
                     require(line.startsWith(THEOREM) || line.startsWith("public " + THEOREM), UNSUPPORTED);
                     start = lines.start() + raw.indexOf(THEOREM);
                 }
-                int separator = raw.indexOf(":=");
+                int separator = boundary.separator(raw, Math.max(0, start - lines.start()));
                 if (separator < 0) {
                     part = Part.HEADER;
                     continue;

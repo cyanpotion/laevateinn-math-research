@@ -43,6 +43,39 @@ class ProofSourceCoverageTest {
                         new Claim("B", "Trial.last", sha256(LAST.getBytes(UTF_8)), true)));
     }
 
+    @Test void assignmentsInsideTheStatementArePartOfTheReviewedClaim() throws Exception {
+        var header = """
+                theorem Trial.nested (n : Nat) (k : Nat := 0) :
+                  let f := fun i : Nat => i + k
+                  let g := Nat.rec
+                    (motive := fun _ => Nat) 0 (fun _ x => x + 1) n
+                  f g = f g""";
+        String proof = " := by\n  have h : n = n := by rfl\n  rfl\n";
+        var challenge = (header + " := by sorry\n").getBytes(UTF_8);
+        var solution = (header + proof).getBytes(UTF_8);
+        var expected = Map.of("Trial.nested", sha256(header.getBytes(UTF_8)));
+        assertEquals(expected, ProofSource.challengeHeaders(challenge));
+        assertEquals(expected, LocalProofVerifier.reviewHeaders(challenge, solution));
+        for (var changed : List.of(header.replace("i + k", "i + n"), header.replace("x + 1", "x + 2"),
+                header.replace("k : Nat := 0", "k : Nat := 1"), header.replace("f g = f g", "f g = f n"))) {
+            assertThrows(IOException.class, () ->
+                    LocalProofVerifier.reviewHeaders(challenge, (changed + proof).getBytes(UTF_8)));
+        }
+        for (var invalid : List.of(" := by sorry", " := by admit", " := by", " := by native_decide")) {
+            assertThrows(IOException.class, () ->
+                    LocalProofVerifier.reviewHeaders(challenge, (header + invalid).getBytes(UTF_8)));
+        }
+    }
+
+    @Test void byInsideAStatementDoesNotCutOffTheRemainingTypeOrLeakIntoTheNextHeader() throws Exception {
+        String first = "theorem Trial.local (n : Nat) :\n  have h : n = n := by rfl\n  n = n";
+        String second = "theorem Trial.next (letter : Nat) : (let x := letter; x) = letter";
+        byte[] challenge = (first + " := by sorry\n" + second + " := by sorry").getBytes(UTF_8);
+        byte[] solution = (first + " := by rfl\n" + second + " := by rfl").getBytes(UTF_8);
+        assertEquals(Map.of("Trial.local", sha256(first.getBytes(UTF_8)), "Trial.next", sha256(second.getBytes(UTF_8))),
+                LocalProofVerifier.reviewHeaders(challenge, solution));
+    }
+
     @Test void everySolutionNeedsItsOwnProofBeforeReplay() throws Exception {
         var inventory = reviewed();
         var frozen = ProofSource.freeze(new ProofInputs(root), inventory);
