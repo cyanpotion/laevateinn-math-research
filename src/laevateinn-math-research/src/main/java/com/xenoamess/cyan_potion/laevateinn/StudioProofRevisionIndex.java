@@ -25,6 +25,7 @@ final class StudioProofRevisionIndex {
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final Pattern THEOREM = Pattern.compile("(?m)^\\h*+(?:public\\h++)?theorem\\h++([^\\s:({\\[]++)");
+    private static final int TAIL_LENGTH = 800;
     private static final String COLUMNS = "oldClaim\toldTarget\toldLine\tline\toldEvidenceLine\tevidenceLine"
             + "\tchallengeOffset\tchallengeLength\tsolutionOffset\tsolutionLength\thint\n";
 
@@ -37,8 +38,44 @@ final class StudioProofRevisionIndex {
                 + "核对本版源码末段和待办对应的声明，按实际文件续写，避免重复证明。"
                 + "以下是编辑前的定位提示，按 Unicode 码点从 0 计。匹配的 theorem 行数不能证明覆盖或通过。\n"
                 + tail("Challenge.lean", current.challenge()) + tail("Solution.lean", current.solution())
-                + (current.claims().isBlank() ? "本版工作区尚无清单内容。请逐步建立 lean/claims.json。\n"
-                        : "已有结论清单草稿 lean/claims.json，续写前请核对内容与声明顺序。\n");
+                + inventory(current);
+    }
+
+    private static String inventory(Draft current) {
+        String text = current.claims();
+        if (text.isBlank()) return "本版工作区尚无清单内容。请逐步建立 lean/claims.json。\n";
+        int length = text.codePointCount(0, text.length());
+        String tail = "已有结论清单草稿 lean/claims.json，共 " + length + " 个码点，末段 offset="
+                + Math.max(0, length - TAIL_LENGTH) + "。";
+        JsonNode claims;
+        try {
+            claims = JSON.readTree(text);
+        } catch (IOException unfinished) {
+            // A partial write still has a readable tail. Never echo parser diagnostics or draft text.
+            claims = null;
+        }
+        if (claims == null || !claims.isArray()) return tail + "请先核对 JSON 数组格式。\n";
+        return tail + "数组有 " + claims.size() + " 项，续写前请核对内容与声明顺序。\n" + next(current, claims);
+    }
+
+    private static String next(Draft current, JsonNode claims) {
+        int listed = claims.size();
+        try {
+            var headers = LocalProofVerifier.reviewHeaders(
+                    current.challenge().getBytes(UTF_8), current.solution().getBytes(UTF_8));
+            if (listed >= headers.size()) return "";
+            var names = List.copyOf(headers.keySet());
+            for (int i = 0; i < listed; i++) {
+                if (!names.get(i).equals(claims.get(i).path("target").textValue())) return "";
+            }
+            int[] questions = offsets(current.challenge(), names);
+            int[] proofs = offsets(current.solution(), names);
+            if (questions == null || proofs == null) return "";
+            return "按声明名顺序，下一未列项为第 " + (listed + 1) + " 项，lean/Challenge.lean offset="
+                    + questions[listed] + "，lean/Solution.lean offset=" + proofs[listed] + "。\n";
+        } catch (IOException incomplete) {
+            return "";
+        }
     }
 
     private static String tail(String file, String source) {
