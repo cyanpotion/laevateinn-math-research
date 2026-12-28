@@ -37,6 +37,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private final String selectionRevision;
     private final boolean privateRules;
     private volatile String approvedSummary;
+    private StudioBudget.Preview budgetPreview;
     private volatile boolean receivedOpening;
     private volatile ResearchPilot.Unavailable.Issue issue = ResearchPilot.Unavailable.Issue.UNKNOWN;
     private volatile boolean closed;
@@ -70,6 +71,13 @@ final class StudioChannel implements ResearchPilot.Channel {
     StudioExecution.Mode mode() { return mode; }
 
     void previewSummary(String summary) { approvedSummary = summary; }
+
+    StudioBudget.Preview previewBudget() throws IOException {
+        var current = budget.preview(id);
+        if (budgetPreview == null) budgetPreview = current;
+        if (!budgetPreview.matches(current)) throw new IOException("研究预算或占用已变化，请再次核对。");
+        return budgetPreview;
+    }
 
     @Override public boolean allowsOpeningSummary(String summary) {
         // Subsequent retries may only use the latest checked reply produced within this delegation.

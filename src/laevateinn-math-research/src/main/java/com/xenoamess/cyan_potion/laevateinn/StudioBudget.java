@@ -307,6 +307,30 @@ final class StudioBudget {
         return summaries().apply(paper);
     }
 
+    // Elapsed time shown to the player is a snapshot. Compare the actual request
+    // counts, policy and time ceiling instead of comparing a ticking display.
+    record Allowance(int concurrent, int requests, Limits limits, boolean timeExhausted) {
+        static Allowance at(Summary usage, Limits limits) {
+            return new Allowance(usage.concurrent(), usage.requests(), limits,
+                    usage.activeTime().compareTo(limits.time()) >= 0);
+        }
+    }
+
+    record Preview(UUID revision, Allowance room, Allowance paper, String roomLine, String paperLine) {
+        boolean matches(Preview current) {
+            return revision.equals(current.revision) && room.equals(current.room) && paper.equals(current.paper);
+        }
+    }
+
+    synchronized Preview preview(String paper) throws IOException {
+        refresh();
+        if (blocked) throw new IOException(DAMAGED);
+        var all = meter.summary(Scope.ROOM);
+        var one = meter.summary(Scope.paper(paper));
+        return new Preview(log.revision(), Allowance.at(all, log.room()), Allowance.at(one, paperLimit(paper)),
+                line(null, all, log), line(paper, one, log));
+    }
+
     private static String tokens(long known, int missing, int ended) {
         String total = known < 0 ? "总量未知" : String.valueOf(known);
         if (missing == 0) return total;

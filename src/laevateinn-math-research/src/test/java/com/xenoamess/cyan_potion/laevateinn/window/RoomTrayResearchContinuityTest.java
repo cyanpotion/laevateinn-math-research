@@ -173,8 +173,11 @@ final class RoomTrayResearchContinuityTest {
             room.nativeCollision(review -> tray.collision(review, (title, body) -> messages.add(title + " / " + body)));
             click(room, "library", "book_0", "research_record", "auto_start", "approval_confirm");
             assertTrue(firstWaiting.await(15, TimeUnit.SECONDS));
-            click(room, "library", "book_1", "research_record", "auto_start", "approval_confirm");
-            assertTrue(waiting.await(15, TimeUnit.SECONDS));
+            click(room, "library", "book_1", "research_record", "auto_start");
+            // Let the first paper accrue a full second of room usage while the player reads the second preview.
+            assertFalse(waiting.await(1_100, TimeUnit.MILLISECONDS), "The second paper must wait for approval");
+            click(room, "approval_confirm");
+            assertTrue(waiting.await(15, TimeUnit.SECONDS), "Elapsed room time must not invalidate the second approval");
             var pending = book.run(second).orElseThrow();
             assertEquals(ResearchRun.Status.PENDING, pending.status());
             tray.park(() -> true);

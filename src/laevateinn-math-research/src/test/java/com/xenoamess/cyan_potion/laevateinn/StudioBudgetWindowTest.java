@@ -28,6 +28,35 @@ final class StudioBudgetWindowTest {
         return room.begin(owner, paper, 2, false, "test", UUID.randomUUID());
     }
 
+    @Test void aRunningClockAloneCannotInvalidateAnotherPapersPreview() throws Exception {
+        var room = new StudioBudget(profile, clock);
+        room.save(null, room.template(null).replace("全室活跃分钟=不限", "全室活跃分钟=1"));
+        var idle = room.preview("two");
+        try (var first = send(room, "one")) {
+            var shown = room.preview("two");
+            assertFalse(idle.matches(shown));
+            now = now.plusSeconds(59);
+            var later = room.preview("two");
+            assertNotEquals(shown.roomLine(), later.roomLine());
+            assertTrue(shown.matches(later));
+            now = now.plusSeconds(1);
+            assertFalse(shown.matches(room.preview("two")));
+            assertThrows(IOException.class, () -> send(room, "two"));
+            first.finish(Outcome.COMPLETED);
+        }
+        assertFalse(idle.matches(room.preview("two")));
+    }
+
+    @Test void anotherWindowsEditInvalidatesThePreviewEvenIfTheLimitIsRestored() throws Exception {
+        var reader = new StudioBudget(profile, clock);
+        var writer = new StudioBudget(profile, clock);
+        var initial = reader.preview("two");
+        writer.save("two", writer.template("two").replace("本篇累计请求=不限", "本篇累计请求=1"));
+        assertFalse(initial.matches(reader.preview("two")));
+        writer.save("two", writer.template("two").replace("本篇累计请求=1", "本篇累计请求=不限"));
+        assertFalse(initial.matches(reader.preview("two")));
+    }
+
     @Test void authorizationReadsLimitsAndUsageSavedByAnotherWindowAcrossMidnight() throws Exception {
         var preview = new StudioBudget(profile, clock);
         var writer = new StudioBudget(profile, clock);
