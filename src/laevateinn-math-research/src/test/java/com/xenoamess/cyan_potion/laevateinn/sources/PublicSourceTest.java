@@ -46,7 +46,12 @@ class PublicSourceTest {
         profile = home.resolve("profile");
         book = new Notebook(home, profile);
         paper = book.start(book.topics().add("Trees", "A question about trees").id(), "stable").id();
+        pdf = original(2);
+    }
+
+    private static byte[] original(int pages) throws IOException {
         try (var document = Loader.loadPDF(PublicPreprintTest.stamped(VERSION, FIRST))) {
+            for (int i = 2; i < pages; i++) document.addPage(new PDPage());
             var page = new PDPage();
             document.addPage(page);
             try (var content = new PDPageContentStream(document, page)) {
@@ -58,7 +63,7 @@ class PublicSourceTest {
             }
             var bytes = new ByteArrayOutputStream();
             document.save(bytes);
-            pdf = bytes.toByteArray();
+            return bytes.toByteArray();
         }
     }
 
@@ -116,6 +121,27 @@ class PublicSourceTest {
         assertTrue(SourceDesk.matchQuote(book, paper, 2, profile, ORIGIN, SECOND).orElseThrow().endsWith("#page=2"));
         assertFalse(attach(1, ORIGIN));
         assertArrayEquals(pdf, Files.readAllBytes(cache()));
+    }
+
+    @Test void longCachedOriginalKeepsExactPageAndDigestAcrossRestartAndCarry() throws Exception {
+        pdf = original(1001);
+        book.saveDraft(paper, "Original", PINNED);
+        assertTrue(attach(1, ALIAS));
+        book = new Notebook(home, profile);
+        assertArrayEquals(pdf, Files.readAllBytes(cache()));
+        assertTrue(SourceDesk.excerpt(book, paper, 1, home, profile).contains("1-1001"));
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(pdf));
+        String locator = "sha256:" + digest + "#page=1001";
+        assertEquals(locator, SourceDesk.matchQuote(book, paper, 1, profile, ALIAS, SECOND, 1001).orElseThrow());
+        for (int page : new int[]{301, 1000, 1002}) {
+            assertTrue(SourceDesk.matchQuote(book, paper, 1, profile, ALIAS, SECOND, page).isEmpty());
+        }
+        book.saveDraft(paper, "Corrected", CORRECTED);
+        assertEquals(1, SourceDesk.carryUnchanged(book, paper, 2, profile));
+        assertEquals(locator, SourceDesk.matchQuote(book, paper, 2, profile, ALIAS, SECOND, 1001).orElseThrow());
+        Files.write(cache(), original(1000));
+        assertEquals(Availability.STALE, SourceDesk.probe(book, paper, 2, profile, ALIAS));
+        assertTrue(SourceDesk.matchQuote(book, paper, 2, profile, ALIAS, FIRST, 1).isEmpty());
     }
 
     @Test void noIndexOrPdfForUnverifiedBytesVersionOrBibliography() throws IOException {

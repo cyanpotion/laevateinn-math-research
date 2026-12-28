@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.sources;
 
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -170,7 +172,7 @@ public final class PublicPreprintTest {
         assertThrows(IOException.class, () -> PublicPreprint.verify(DOI, stamped("2401.12346v1", TEXT)));
     }
 
-    @Test void followsTheSamePageCeilingAsTheSourceDesk() throws Exception {
+    @Test void aLongDownloadMustStillPassVersionAndPageTreeChecks() throws Exception {
         try (var document = Loader.loadPDF(stamped(ID + "v1", TEXT))) {
             for (int i = 1; i < 300; i++) document.addPage(new PDPage());
             var output = new ByteArrayOutputStream();
@@ -179,7 +181,21 @@ public final class PublicPreprintTest {
             document.addPage(new PDPage());
             output.reset();
             document.save(output);
-            assertThrows(IOException.class, () -> PublicPreprint.verify(URL, output.toByteArray()));
+            byte[] original = output.toByteArray();
+            var result = PublicPreprint.fetch(URL, () -> true, (request, _) -> CompletableFuture.completedFuture(
+                    new Reply(request, request.uri(), 200, PDF, original)), TIMEOUT).orElseThrow();
+            assertEquals(301, result.pages());
+            assertEquals(ID + "v1", result.version());
+            assertArrayEquals(original, result.pdf());
+            assertThrows(IOException.class, () -> PublicPreprint.verify(URL + "v2", original));
+            assertThrows(PaperPdf.PageLimitExceeded.class, () -> PaperPdf.validate(original));
+
+            for (long count : new long[]{300, 302, (1L << 32) + 301}) {
+                document.getPages().getCOSObject().setLong(COSName.COUNT, count);
+                output.reset();
+                document.save(output);
+                assertThrows(IOException.class, () -> PublicPreprint.verify(URL, output.toByteArray()));
+            }
         }
     }
 

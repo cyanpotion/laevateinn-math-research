@@ -31,7 +31,7 @@ import java.util.IdentityHashMap;
  */
 public final class PaperPdf {
     private static final int MAX_BYTES = 32 * 1024 * 1024;
-    /** Page limit for library imports and downloaded originals. */
+    /** Page limit for library imports. */
     public static final int MAX_PAGES = 300;
     private enum Kind { IMPORT, SOURCE, COMPILED }
 
@@ -108,10 +108,10 @@ public final class PaperPdf {
     }
 
     /**
-     * Read a player-selected local reference under the external file size and strict PDF checks.
+     * Read a local or downloaded reference under the external file size and strict PDF checks.
      * The validated document stays open only for this call. The reader must respect the registered
      * page ranges and must not retain or close the document.
-     * @param bytes verified local snapshot, up to 32 MiB
+     * @param bytes reference snapshot, up to 32 MiB
      * @param reader operation on the validated document
      * @param <T> result type
      * @return the reader's result
@@ -128,8 +128,8 @@ public final class PaperPdf {
 
     /**
      * Check the local article compiler's output, including every branch of the page tree.
-     * Use {@link #validate(byte[])} for imports and downloads, and {@link #readSource(byte[], Reader)}
-     * for a player-selected local reference.
+     * Use {@link #validate(byte[])} for library imports and {@link #readSource(byte[], Reader)}
+     * for local or downloaded references.
      * @param bytes a fresh build or a snapshot matched to its registered source and build receipt
      * @return the number of validated pages
      * @throws IOException if the document fails validation

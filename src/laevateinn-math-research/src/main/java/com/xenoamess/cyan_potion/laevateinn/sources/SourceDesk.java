@@ -847,7 +847,6 @@ public final class SourceDesk {
     }
 
     private static boolean validPages(Source source) {
-        if (CACHE_NAME.matcher(source.path).matches() && source.count > PaperPdf.MAX_PAGES) return false;
         var pages = range(source.pages);
         return pages != null && pages.last <= source.count;
     }

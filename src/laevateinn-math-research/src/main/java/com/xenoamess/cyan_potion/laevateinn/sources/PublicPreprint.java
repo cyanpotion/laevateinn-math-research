@@ -1,7 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.sources;
 
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
-import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
@@ -18,6 +17,7 @@ import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.io.Writer;
 import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -213,15 +213,14 @@ public final class PublicPreprint {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException(CANCELLED);
         byte[] snapshot = pdf.clone();
         try {
-            PaperPdf.validate(snapshot);
-            try (var document = Loader.loadPDF(snapshot)) {
+            return PaperPdf.readSource(snapshot, document -> {
                 var reader = new Stamp();
-                reader.getText(document);
+                reader.writeText(document, Writer.nullWriter());
                 var stamp = Stamp.FORMAT.matcher(reader.margin.toString().strip());
                 if (!reader.body || !stamp.matches() || !expected.id.equals(stamp.group(1))
                         || !expected.suffix.isEmpty() && !expected.suffix.equals(stamp.group(2))) throw new IOException();
                 return new PublicPreprint(expected.id + stamp.group(2), snapshot, document.getNumberOfPages());
-            }
+            });
         } catch (IOException | RuntimeException invalid) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException(CANCELLED);
             // Do not propagate parser diagnostics, body text or transport details into a request or report.
