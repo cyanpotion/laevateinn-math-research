@@ -168,6 +168,20 @@ public final class ProfileFiles {
         return file(profile, "topic-queues", "queue-" + scope + ".txt");
     }
 
+    /** Read the complete private chat archive without creating a directory or lock in an older profile. */
+    public static Optional<byte[]> readChats(Path profile) throws IOException {
+        return readComplete(chatFile(profile));
+    }
+
+    /** Edit the complete archive under its own category lock. The chat codec owns its format and checksum. */
+    public static void updateChats(Path profile, Edit edit) throws IOException {
+        updateFile(chatFile(profile), edit, true);
+    }
+
+    private static Path chatFile(Path profile) throws IOException {
+        return file(profile, "chat-history", "conversations.bin");
+    }
+
     private static Optional<byte[]> readComplete(Path target) throws IOException {
         synchronized (guard(target)) {
             return loadComplete(target);

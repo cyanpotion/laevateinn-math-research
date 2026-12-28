@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.migration;
 
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -209,8 +210,59 @@ final class ProfileRecordsTest {
         assertPrivate(book, root.resolve("copy"), profile);
     }
 
+    private static byte[] chats() {
+        String body = "\0private conversation";
+        return ("chat-history-v1\t" + LegacyCopyIndex.sha(body.getBytes(UTF_8)) + "\n" + body).getBytes(UTF_8);
+    }
+
+    @Test void excludeChatsByOriginalNamesAndRenamedContentAcrossReadBoundaries() throws Exception {
+        assertTrue(ProfileRecords.named(Path.of("Chat-History")));
+        assertTrue(ProfileRecords.named(Path.of("Conversations.BIN")));
+        assertTrue(ProfileRecords.contains("40000 Chat-History\0"));
+        assertTrue(ProfileRecords.contains("100644 Conversations.BIN\0"));
+        assertTrue(ProfileRecords.contains("100755 conversations.bin\0"));
+        assertFalse(ProfileRecords.named(Path.of("chat-history-notes")));
+        assertFalse(ProfileRecords.named(Path.of("conversations.bin.bak")));
+        assertFalse(ProfileRecords.contains("A note on chat-history-v1"));
+        var scanner = new CollectionHistory.CredentialCheck();
+        var blocked = assertThrows(IOException.class, () -> {
+            for (byte b : chats()) scanner.accept(new byte[]{b}, 1);
+        });
+        assertEquals(CollectionMigration.PRIVATE, blocked.getMessage());
+
+        Path old = root.resolve("old");
+        Path paper = Files.createDirectories(old.resolve("papers/Entry"));
+        Files.writeString(paper.resolve("main.tex"), "Trees");
+        Files.writeString(paper.resolve("Conversations.BIN"), "torn");
+        Files.writeString(Files.createDirectory(paper.resolve("Chat-History")).resolve("partial.txt"), "torn");
+        Files.write(paper.resolve("renamed.txt"), chats());
+        var preview = LegacyPreview.scan(old).papers().getFirst();
+        assertTrue(preview.issues().contains(LegacyPreview.Issue.PRIVATE_OMITTED));
+        assertEquals(List.of("main.tex"), preview.items().stream().map(LegacyPreview.Item::path).toList());
+        var material = LegacyCopy.prepare(old, preview);
+        Path history = Files.createDirectory(root.resolve("history"));
+        material.copyTo(history);
+        assertEquals(material.fingerprint(), LegacyCopy.verify(history));
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"DRAW-REQUESTS", "DRAW-STOPS", "READING-ARCHIVE", "PROOF-BATCHES"})
+    @ValueSource(strings = {"research/notes.txt", "research/Conversations.BIN"})
+    void chatsRemainLocalAndCannotMigrateEvenInGitHistory(String path) throws Exception {
+        Path profile = root.resolve("player");
+        var book = new Notebook(root, profile);
+        var paper = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable");
+        ProfileFiles.updateChats(profile, old -> chats());
+        Path target = root.resolve("copy");
+        CollectionMigration.preview(book.collection(), target, profile);
+        byte[] record = path.endsWith(".txt") ? ProfileFiles.readChats(profile).orElseThrow() : "torn".getBytes(UTF_8);
+        book.store().saveEvidence(paper.id(), path, record);
+        assertPrivate(book, target, profile);
+        Files.delete(paper.directory().resolve(path));
+        assertPrivate(book, target, profile);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DRAW-REQUESTS", "DRAW-STOPS", "READING-ARCHIVE", "PROOF-BATCHES", "CHAT-HISTORY"})
     void incompleteRecordsBlockMigrationByDirectoryAndHistoricalTreeName(String directory) throws Exception {
         Path profile = root.resolve("player");
         var book = new Notebook(root, profile);
