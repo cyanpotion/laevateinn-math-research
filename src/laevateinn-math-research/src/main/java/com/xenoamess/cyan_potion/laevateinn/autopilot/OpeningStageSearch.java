@@ -119,10 +119,12 @@ record OpeningStageSearch(String report, String references, int count, boolean c
     }
 
     private static String checked(String value, String key) throws IOException {
+        // An explicit negative answer about assumptions is different from missing evidence.
+        boolean noAssumptions = key.equals("assumptions") && value.equals("无");
         if (value.isBlank() || INVALID.matcher(value).find()
                 || value.codePoints().noneMatch(Character::isLetterOrDigit)
                 || EMPTY.matcher(Normalizer.normalize(value, Normalizer.Form.NFKC)).matches()
-                || !key.equals("limits") && ABSENT.matcher(value).matches()) {
+                || !key.equals("limits") && !noAssumptions && ABSENT.matcher(value).matches()) {
             throw invalidField(key);
         }
         OutboundMaterial.check(value, true);

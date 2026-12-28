@@ -135,13 +135,14 @@ final class OpeningStageTest {
         assertEquals(Check.OVERLAP, receipt.check());
         var report = boundComparison(c, evidence, Check.OVERLAP);
         assertTrue(report.contains("检索页 1  https://example.org/paths\n检索页 2  https://example.org/extra\n"));
-        assertFalse(report.contains("检索页 3"));
+        assertTrue(report.contains("检索页 3  https://example.org/" + "x".repeat(5000) + "\n"));
+        assertFalse(report.contains("检索页 4"));
         assertTrue(report.contains("检索页对照 匹配（检索页 1）"));
         assertTrue(report.contains("检索页对照 无匹配"));
         assertTrue(report.contains("未匹配编号 [2]"));
         assertTrue(report.contains("不等于已核实全文"));
         assertTrue(report.contains("不能据此判断是否撞题"));
-        for (String hidden : List.of("redacted", "duplicate", "#p2", "spoof.org", "x".repeat(100))) {
+        for (String hidden : List.of("redacted", "duplicate", "#p2", "spoof.org")) {
             assertFalse(report.contains(hidden));
         }
         assertEquals(ResearchRun.Status.COLLISION, settled(c, evidence, Meaning.COLLISION).status());
@@ -167,6 +168,34 @@ final class OpeningStageTest {
         assertEquals("# References\n[1] A. Example, Counting edges on paths (2024). https://example.org/paths",
                 match.references());
         assertFalse(match.covered());
+    }
+
+    @Test void derivativeComparisonPreservesMathematicalConditionsAndIgnoresCosmeticChanges() {
+        String original = OpeningStage.targetKey("Count paths for n < 2.");
+        assertEquals(original, OpeningStage.targetKey("COUNT paths for ｎ＜２？"));
+        for (String other : List.of("n>2", "n≤2", "n≥2", "n=2", "n≠2", "n<-2", "n2")) {
+            assertNotEquals(original, OpeningStage.targetKey("Count paths for " + other), other);
+        }
+        assertEquals(OpeningStage.targetKey("n<=2"), OpeningStage.targetKey("n ≤ 2"));
+        assertEquals(OpeningStage.targetKey("n>=2"), OpeningStage.targetKey("n ≥ 2"));
+        assertEquals(OpeningStage.targetKey("n!=2"), OpeningStage.targetKey("n ≠ 2"));
+        assertNotEquals(OpeningStage.targetKey("n!=2"), OpeningStage.targetKey("n=2"));
+    }
+
+    @Test void noExtraAssumptionsSurviveManuscriptValidationAndSourceComparison() throws Exception {
+        var data = proposal();
+        var work = (ObjectNode) data.at("/prior/0");
+        var date = LocalDate.now();
+        var pages = List.of(work.get("url").textValue());
+        var baseline = OpeningStageSearch.parse(data, date, pages);
+        for (String answer : List.of("无", "无需附加条件")) {
+            work.put("assumptions", answer);
+            ManuscriptSubmission.validate(1, data);
+            var search = OpeningStageSearch.parse(data, date, pages);
+            assertEquals(baseline.references(), search.references());
+            assertEquals(baseline.report().replace("假设 有限无向路径\n", "假设 " + answer + "\n"), search.report());
+            assertFalse(search.covered());
+        }
     }
 
     @Test void onlyConfirmedOverlapCanStopForAOrCAndNoManuscriptIsWritten() throws Exception {

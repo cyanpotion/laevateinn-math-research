@@ -34,7 +34,7 @@ final class OpeningStageCollisionTest {
 
     @Test void placeholdersCannotStandInForLocatedEvidence() {
         for (String key : List.of("locator", "assumptions", "result", "comparison")) {
-            for (String placeholder : List.of("待核。", "（未知）", "ＴＢＤ！", "N/A.", "无", "null")) {
+            for (String placeholder : List.of("待核。", "（未知）", "ＴＢＤ！", "N/A.", "暂无", "null", "")) {
                 var data = comparison();
                 ((ObjectNode) data.at("/prior/0")).put(key, placeholder);
                 var error = assertThrows(IOException.class,
@@ -42,6 +42,25 @@ final class OpeningStageCollisionTest {
                 assertTrue(error.getMessage().contains(key));
             }
         }
+    }
+
+    @Test void anExplicitLackOfAssumptionsDoesNotReplaceOtherCollisionEvidence() throws Exception {
+        var data = comparison();
+        var work = (ObjectNode) data.at("/prior/0");
+        work.put("assumptions", "无");
+        var search = OpeningStageSearch.parse(data, LocalDate.now(), PAGES);
+        assertTrue(search.covered());
+        assertTrue(search.report().contains("假设 无\n"));
+        assertTrue(search.report().contains("匹配（检索页 1）"));
+        for (String key : List.of("locator", "result", "comparison")) {
+            var invalid = data.deepCopy();
+            ((ObjectNode) invalid.at("/prior/0")).put(key, "无");
+            assertThrows(IOException.class, () -> OpeningStageSearch.parse(invalid, LocalDate.now(), PAGES), key);
+        }
+        work.remove("assumptions");
+        assertThrows(IOException.class, () -> OpeningStageSearch.parse(data, LocalDate.now(), PAGES));
+        work.put("assumptions", "无 private@example.invalid");
+        assertThrows(IOException.class, () -> OpeningStageSearch.parse(data, LocalDate.now(), PAGES));
     }
 
     @Test void multipleLocationsOfOnePaperCannotGiveItConflictingCoverage() throws Exception {

@@ -106,7 +106,8 @@ public final class OpeningStage implements Stage {
                 在 data 同一层还要提供 prior，按书目顺序排列的对象数组，列出最强前作和其余引用。
                 同一文献合并为一条，每项提供以下单行字符串
                 reference（书目原文，含作者、题名及四位年份，不带编号或链接）、url（该文具体 HTTPS 永久链接，不带查询参数）、
-                locator（原文定理号或页码）、assumptions（假设）、result（原结论）、comparison（与本题的条件、结论及剩余差异）、
+                locator（原文定理号或页码）、assumptions（假设，核实原文确无额外假设时可填“无”）、result（原结论）、
+                comparison（与本题的条件、结论及剩余差异）、
                 relation（covered 已解决核心问题，partial 部分重合，different 不同）。说明和对照用中文，不得伪造文献。
                 发现核心已被覆盖时，报告 COLLISION 并指出文献位置和覆盖证据，立即停止写稿，等玩家选择 A 或 C。
                 否则完整写出 title（英文题名）和 body（英文正文）。body 从单行 # Abstract 开始，另起段落写摘要，
@@ -206,8 +207,8 @@ public final class OpeningStage implements Stage {
 
         if (!derivative.isEmpty()) {
             var card = context.notebook().origin(context.id()).orElseThrow(() -> new IOException("无法核对原选题。"));
-            String target = normalize(derivative);
-            if (target.isEmpty() || target.equals(normalize(card.title())) || target.equals(normalize(card.question()))) {
+            String target = targetKey(derivative);
+            if (target.isEmpty() || target.equals(targetKey(card.title())) || target.equals(targetKey(card.question()))) {
                 return Evidence.missing(context, "衍生目标仍是原问题，请另找有价值的差异并重新查重。");
             }
         }
@@ -312,9 +313,12 @@ public final class OpeningStage implements Stage {
                 cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN);
     }
 
-    private static String normalize(String value) {
+    // This guard compares spelling only. Ignoring mathematical signs would collapse distinct conditions.
+    static String targetKey(String value) {
         return Normalizer.normalize(value, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
-                .replaceAll("[^\\p{L}\\p{N}]", "");
+                .replace("<=", "≤").replace(">=", "≥").replace("!=", "≠")
+                .replaceAll("-(?=[0-9])", "−")
+                .replaceAll("[^\\p{L}\\p{N}\\p{Sm}]", "");
     }
 
     private static void archive(Context context, String location, byte[] data) throws IOException, InterruptedException {
