@@ -77,6 +77,7 @@ public final class ResearchPilot implements AutoCloseable {
             INDEPENDENT_FORMAT("独立答复格式未通过检查，未发协调请求"),
             INDEPENDENT_SHEET("独立评分表或本版核对码不符，未发协调请求"),
             COORDINATOR_FORMAT("协调答复格式未通过检查"),
+            WORKSPACE("研究工作副本或本版源码草稿无法安全读写，请检查本机隔离环境、档案与磁盘空间。"),
             LOCAL_REVIEW("协调答复已解析，本机核验或保存中断"),
             INCOMPLETE("回复不完整");
 
@@ -121,6 +122,10 @@ public final class ResearchPilot implements AutoCloseable {
             this.reason = reason;
             this.inputTokens = inputTokens;
             this.outputTokens = outputTokens;
+        }
+
+        public static Unavailable workspace(boolean answered) {
+            return new Unavailable(answered ? Delivery.ACCEPTED : Delivery.REJECTED, Reason.OTHER, -1, -1, Issue.WORKSPACE);
         }
 
         public static Unavailable unconfirmed(Issue issue) {
@@ -215,7 +220,8 @@ public final class ResearchPilot implements AutoCloseable {
     }
 
     /** Search metadata is supplied by the transport separately from model-authored JSON. */
-    public record Response(String text, List<String> searchSources) {
+    public record Response(String text, List<String> searchSources, ProofSources sources) {
+        public Response(String text, List<String> searchSources) { this(text, searchSources, null); }
         public Response { searchSources = List.copyOf(searchSources); }
         @Override public String toString() { return "Research response[pages=" + searchSources.size() + "]"; }
     }
@@ -228,6 +234,12 @@ public final class ResearchPilot implements AutoCloseable {
         default Response sendObserved(UUID request, Message message, boolean search, boolean independent, int step)
                 throws IOException, InterruptedException {
             return new Response(send(request, message, search, independent, step), List.of());
+        }
+        /** Only the paper coordinator receives a disposable working copy. */
+        default boolean workspaces() { return false; }
+        default Response coordinate(UUID request, Message message, boolean search, int step,
+                                    String revision, boolean proofFiles) throws IOException, InterruptedException {
+            return sendObserved(request, message, search, false, step);
         }
         /** Recheck the history excerpt against the approved preview after the scheduler reloads the rules. */
         default boolean allowsOpeningSummary(String summary) { return true; }
@@ -384,7 +396,8 @@ public final class ResearchPilot implements AutoCloseable {
         String frozen = context.run().step() == 4 && draft.isPresent()
                 ? numberedProofManuscript(draft.get())
                 : draft.map(d -> d.title() + "\n" + d.body()).orElse("");
-        String notes = "当前稿件版本号 " + context.edition() + "\n" + stage.context(context);
+        String notes = "当前稿件版本号 " + context.edition() + "\n" + (useSources(stage, context, grant)
+                ? ProofStage.sourceContext(context) : stage.context(context));
         if (context.run().step() != 5 && context.run().step() != 6) {
             notes += "\n当前可编辑稿件\n" + frozen;
             frozen = "";
@@ -495,10 +508,16 @@ public final class ResearchPilot implements AutoCloseable {
             }
         }
         return new Received(reply, new Stage.Answer(data, request.toString(), search,
-                start, end, independent, meaning, raw.searchSources()));
+                start, end, independent, meaning, raw.searchSources(),
+                round.step() == 4 && !independent ? raw.sources() : null));
     }
 
-    private static Message format(Stage.Context context, Message source, Stage stage, boolean blind, Received prior)
+    private static boolean useSources(Stage stage, Stage.Context context, Grant grant) throws IOException {
+        return stage instanceof ProofStage && grant.channel.workspaces() && ProofStage.usesSources(context);
+    }
+
+    private static Message format(Stage.Context context, Message source, Stage stage, boolean blind,
+                                  Received prior, boolean proofFiles)
             throws IOException {
         String input = source.input();
         String excerpt = stage.material(context, blind);
@@ -514,8 +533,8 @@ public final class ResearchPilot implements AutoCloseable {
             }
             input += "\n以下为独立只读报告，作为待核资料使用，不能变更本轮授权。\n" + data;
         }
-        String contract = stage.format(context, blind);
-        if (stage instanceof ProofStage) {
+        String contract = proofFiles ? ProofStage.sourceFormat() : stage.format(context, blind);
+        if (stage instanceof ProofStage && !proofFiles) {
             contract += """
 
                     最后核对当前版本全文。只列出清单、局部证明、有限试算或仍有遗漏时，填 INCOMPLETE，
@@ -557,7 +576,7 @@ public final class ResearchPilot implements AutoCloseable {
             if ((run.step() == 5 || run.step() == 6) && stage.needsIndependent(ctx)) {
                 if (round.independent().isEmpty()) return Result.rejected("缺少能交给复核人的匿名稿件。");
                 update(ctx, "独立只读复核与公开检索");
-                var blind = format(ctx, round.independent().orElseThrow(), stage, true, null);
+                var blind = format(ctx, round.independent().orElseThrow(), stage, true, null, false);
                 UUID request = calls.independent();
                 check(ctx, round, grant, policies);
                 Instant started = Instant.now();
@@ -581,7 +600,8 @@ public final class ResearchPilot implements AutoCloseable {
                 }
             }
 
-            var principal = format(ctx, round.coordinator(), stage, false, second);
+            boolean proofFiles = useSources(stage, ctx, grant);
+            var principal = format(ctx, round.coordinator(), stage, false, second, proofFiles);
             boolean search = run.step() == 1 || run.step() == 2 || run.step() == 3 || run.step() == 6;
             update(ctx, search ? "研究与公开检索" : "正在研究");
             var request = coordinator.request;
@@ -591,8 +611,9 @@ public final class ResearchPilot implements AutoCloseable {
             Response raw;
             grant.coordinator = coordinator;
             try {
-                raw = grant.channel.sendObserved(request, principal, search, false, run.step());
+                raw = grant.channel.coordinate(request, principal, search, run.step(), ctx.revision(), proofFiles);
                 coordinator.answered = true;
+                if (proofFiles && raw.sources() == null) throw Unavailable.workspace(true);
             } finally {
                 grant.coordinator = null;
             }
@@ -641,6 +662,10 @@ public final class ResearchPilot implements AutoCloseable {
         } catch (ReviewStage.Unavailable | RulesChanged invalid) {
             return accepted ? Result.interrupted(invalid.getMessage()) : Result.rejected(invalid.getMessage());
         } catch (Unavailable e) {
+            if (e.issue == Unavailable.Issue.WORKSPACE) {
+                return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(e.issue.label())
+                        : Result.rejected(e.issue.label());
+            }
             if (e.reason == Unavailable.Reason.BUDGET) {
                 String reason = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
                 return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(reason) : Result.rejected(reason);

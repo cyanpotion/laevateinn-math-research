@@ -48,6 +48,8 @@ class StudioRouteDescriptionTest {
         var routes = new ResearchRoutes(List.of(codex, responses));
         String text = preview(2, routes);
         assertTrue(text.startsWith(routes.description()), text);
+        assertTrue(text.contains("隔离 Shell") && text.contains("结果会发回模型"), text);
+        assertTrue(text.contains("本机暂存 Lean 源码") && text.contains("独立复核无本机工具"), text);
         assertTrue(text.contains("公开检索　Responses　第 2 至 3 步、第 5 步独立审稿、第 6 步引用核验及按需补审"), text);
         assertTrue(text.contains("不检索　" + codex.label() + "　第 4 步形式化、第 5 步协调修稿、第 7 步整理经验"), text);
         assertTrue(text.contains("第 2 至 7 步　fixture · high"), text);
@@ -73,7 +75,7 @@ class StudioRouteDescriptionTest {
         room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.CODEX);
         for (var routes : List.of(new ResearchRoutes(List.of(codex)), new ResearchRoutes(List.of(codex, responses)))) {
             String text = preview(7, routes);
-            assertTrue(text.startsWith(codex.label() + " 只读　第 7 步整理经验，不检索"), text);
+            assertTrue(text.startsWith(codex.label() + "　第 7 步整理经验，不检索"), text);
             assertFalse(text.contains("Responses") || text.contains("无可用通道") || text.contains("第 6"), text);
         }
     }
