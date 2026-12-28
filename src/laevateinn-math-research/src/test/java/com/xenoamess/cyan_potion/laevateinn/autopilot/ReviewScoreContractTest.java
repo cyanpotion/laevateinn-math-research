@@ -153,7 +153,7 @@ final class ReviewScoreContractTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"5,4.5", "5,不适用", "5,错标签", "6,不适用"})
+    @CsvSource({"5,4.5", "5,不适用", "5,错标签", "6,不适用", "5,错摘录", "6,错摘录"})
     void bothRolesCanRepairWithinOneRoundAndArchiveOnlyTheCorrectedSheet(int task, String invalid,
                                                                         @TempDir Path home) throws Exception {
         if (task == 6) assumeTrue(TexCompiler.available(), "Supplementary review requires a compiled article");
@@ -183,7 +183,10 @@ final class ReviewScoreContractTest {
         String corrected = blind.toString();
         String correctedData = review.toString();
         boolean wrongLabel = invalid.equals("错标签");
-        if (wrongLabel) {
+        boolean wrongExcerpt = invalid.equals("错摘录");
+        if (wrongExcerpt) {
+            review.put("excerpt", "PRIVATE_EXCERPT not in this version.");
+        } else if (wrongLabel) {
             ((ObjectNode) blind).put("status", "INCOMPLETE");
             var scores = (ObjectNode) review.required("scores");
             scores.set("基础·旧版标签", scores.remove("基础·研究效率"));
@@ -206,11 +209,14 @@ final class ReviewScoreContractTest {
                 if (index == 0) return blind.toString();
                 if (index == 1) {
                     assertTrue(message.input().endsWith(blind.toString()));
-                    assertTrue(message.instructions().contains(wrongLabel ? "的键与本轮量表不符" : ".score 应为"));
+                    assertTrue(message.instructions().contains(wrongExcerpt ? "data.excerpt 与本版不符"
+                            : wrongLabel ? "的键与本轮量表不符" : ".score 应为"));
+                    assertFalse(message.instructions().contains("PRIVATE_EXCERPT"));
                     assertFalse(message.instructions().contains("旧版标签"));
                     return corrected;
                 }
                 assertTrue(message.input().contains(correctedData));
+                assertFalse(message.input().contains("PRIVATE_EXCERPT"));
                 assertFalse(message.input().contains(blind.required("data").toString()));
                 if (index == 2) return missingImpact;
                 assertEquals(3, index);

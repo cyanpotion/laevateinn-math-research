@@ -522,6 +522,16 @@ public final class ReviewStage implements Stage {
         return false;
     }
 
+    /** Correct a misquoted sentence with the original reviewer before disclosing any review to the coordinator. */
+    static void checkBlindExcerpt(Answer blind, String body) throws StageReply.Invalid {
+        if (!reviewConclusion(blind) || !blind.data().has("excerpt")) return;
+        try {
+            quote(blind.data(), body);
+        } catch (IllegalArgumentException invalid) {
+            throw new StageReply.Invalid("独立审稿的 data.excerpt 与本版不符，请从本轮冻结稿逐字摘录至少 8 个字符的连续单行原文。");
+        }
+    }
+
     /** Do not spend a coordinator request on an independent sheet we already know cannot be recorded. */
     static void checkIndependent(Context c, Answer blind) throws IOException {
         require(identified(blind) && reviewConclusion(blind) && blind.blindReadOnly());

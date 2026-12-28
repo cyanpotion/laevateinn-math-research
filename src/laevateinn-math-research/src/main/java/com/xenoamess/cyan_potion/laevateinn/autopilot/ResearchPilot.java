@@ -700,6 +700,8 @@ public final class ResearchPilot implements AutoCloseable {
                 boolean scorecard = stage instanceof ReviewStage || policies.supplementary();
                 var optionalScores = scorecard ? ReviewDesk.optionalScores(ctx.home(), review)
                         : Map.<String, Boolean>of();
+                String frozenBody = scorecard
+                        ? ctx.notebook().draft(ctx.id(), ctx.edition()).orElseThrow(IOException::new).body() : "";
                 UUID request = calls.independent();
                 check(ctx, round, grant, policies);
                 Instant started = Instant.now();
@@ -711,8 +713,12 @@ public final class ResearchPilot implements AutoCloseable {
                 reviewFailure = Unavailable.Issue.INDEPENDENT_FORMAT;
                 try {
                     var fixed = FormatRepair.read(blind, raw.text(),
-                            text -> receive(stage, repaired(raw, text), request, started, true, true, round, policies,
-                                    optionalScores),
+                            text -> {
+                                var received = receive(stage, repaired(raw, text), request, started, true, true, round,
+                                        policies, optionalScores);
+                                if (scorecard) ReviewStage.checkBlindExcerpt(received.answer(), frozenBody);
+                                return received;
+                            },
                             corrector(ctx, round, grant, policies, true));
                     independentReply = fixed.text();
                     second = fixed.value();
