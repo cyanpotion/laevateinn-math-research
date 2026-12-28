@@ -1,0 +1,151 @@
+# 第 4 步　形式化证明与全文复核
+
+**看这一版的每个数学结论，能否在原文、独立题面、解答和两项本机检查中一一对应。** 博士先交候选。你核定全文后，本机重放 Lean 并运行 Comparator。自动研究还要取得针对同一份证据的独立模型复核意见。游戏只记录本机结果，官方核验未执行。
+
+## 这一轮交什么
+
+博士在本步不做公开检索。当前桌面通道提供文件工作区。先看本轮给出的工作区和清单状态，按下表选择一种方式。除另有说明，示例只展示 `data` 的值。
+
+| 本轮情况 | 要交的内容 | 何时继续 |
+| --- | --- | --- |
+| 通道提供文件工作区，已有可编辑英文稿，尚未核定 | `claims` 数组和工作区里的两份 Lean 文件 | 两份文件都覆盖全稿后交给玩家预览 |
+| 没有文件工作区，尚未核定 | `claims` 和 `declarations` 两个数组。写不全时可先交完整 `claims` | 收到清单码和起点后可以分批续写 |
+| 本轮明确给出分批续写提示 | 空的 `claims` 和一个 `proofBatch` 对象 | 只续写连续的一段，末段合并后整份检查 |
+| 已核定本版 | 只交 `claims` 数组，复查漏项 | 新增未登记结论要先由玩家处理。无遗漏时可交 `{"claims":[]}` |
+
+仅当全文所有结论均已完成形式化证明，才报 `COMPLETE`，`summary` 与 `quote` 同写「本版全文所有数学结论均已完成形式化证明。」并清空 `gaps`。只交清单、写完部分证明、未读到稿件末尾或仍有疑点时，报 `INCOMPLETE`，在 `gaps` 说明位置、剩余目标和障碍。模型不能代填核验回执、执行命令、通过标志或玩家的核定决定。
+
+## 清单怎样对应原文
+
+题名不编号。正文从 `L1` 开始，空行计数，行号字段只填整数。正文、附录、补编中的公式、未编号结论、反例、构造和推论都要逐一清点。一行可以有多项。跨行结论选能表达结论的原句或公式，并在前提里解释关联行、符号和范围。
+
+| `claims` 中每个对象的字段 | 约束 |
+| --- | --- |
+| `line` | 从 1 起的整数，指向非空正文行。 |
+| `statement` | 该行中逐字连续的英文原文或公式，保留标点与空格，去掉行号和制表符。非空单行字符串，不能含控制符、隐藏格式符或全角竖线「｜」。 |
+| `target` | 不重复的 Lean 声明名字符串，最长 240 个字符。可用点分段，每段以英文字母或下划线开头，其后可用英文字母、数字、下划线或单引号。避开关键字、内核原语和公理名。 |
+| `premises` | 非空单行字符串，无首尾空白，禁用字符同 `statement`。多条用全角分号分隔，无前提填「无」。不得添加假设、把结论当成前提或以矛盾前提替代论证。 |
+| `evidenceLine` | 从 1 起的整数，指向本项证明或构造开始的非空正文行。 |
+
+新候选只填这五个字段。**核定后复查**只需 `line`、`statement`、`target`，未知声明名填空字符串。兼容原有五字段记录，后两项须同时出现。空清单仅能表示此次没有补项，不能凭空建立一份核定记录。
+
+以下例子假设正文第一行是 `Every natural number equals itself.`，第二行是 `Proof. By reflexivity.`。源码模式的最终答复交这份清单。
+
+```json
+{
+  "claims": [
+    {
+      "line": 1,
+      "statement": "Every natural number equals itself.",
+      "target": "Demo.identity",
+      "premises": "无",
+      "evidenceLine": 2
+    }
+  ]
+}
+```
+
+## 源码模式的两份文件
+
+先用 `research_tools.read_file` 读取已有草稿。`research_tools.write_file` 每次替换整份文件，保留已写对的部分。下面分别是两次写入的参数，不放进最终答复。
+
+```json
+{"path":"lean/Challenge.lean","content":"theorem Demo.identity (n : Nat) : n = n := by sorry\n"}
+```
+
+```json
+{"path":"lean/Solution.lean","content":"theorem Demo.identity (n : Nat) : n = n := by\n  rfl\n"}
+```
+
+- 两份 UTF-8 文件按清单顺序写同名顶层 `theorem`。从 `theorem` 到命题结尾的声明头逐字一致，内部空格、换行和缩进都影响比对。声明续行和证明策略要缩进。
+- 题面用 `by sorry` 留出待证位置。解答在 `by` 后换行写完整策略，可使用局部 `have`、`calc` 和嵌套归纳。辅助引理留在证明内。需要导入时用 `import Init` 或 `import Std`。不得导入题面、自设公理、增加顶层命令或在解答里使用占位证明。
+- 同一账号、同一通道、同篇同版可从本机暂存续写。工作区里的 `lean --version` 和 `lean lean/Solution.lean` 用来检查环境、修正错误。工具结果会发给模型。试编成功时仍须核定题面、重放源码并比对目标。
+
+## 兼容整份声明与分批续写
+
+整份交付时，`declarations` 与 `claims` 数量相同。每个声明恰有三个字符串字段。`target` 和清单逐项配对，每个名字只用一次。`statement` 是单行 Lean 参数和命题，`proof` 是非空策略字符串，多行用 `\n`，省去定理名、赋值符和开头的 `by`。游戏按清单顺序拼装，按[受限语法](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraft.java)检查变量作用域、策略和对前项的引用。
+
+```json
+{
+  "claims": [
+    {"line":1,"statement":"Every natural number equals itself.","target":"Demo.identity","premises":"无","evidenceLine":2}
+  ],
+  "declarations": [
+    {"target":"Demo.identity","statement":"(n : Nat) : n = n","proof":"rfl"}
+  ]
+}
+```
+
+分批时只用本轮给出的 `key` 和 `start`。下面假定这一项就是起点，清单码仅为示意。
+
+```json
+{
+  "claims": [],
+  "proofBatch": {
+    "key": "0123456789abcdef",
+    "start": 1,
+    "items": [{"statement":"(n : Nat) : n = n","proof":"rfl"}]
+  }
+}
+```
+
+- `key` 是本机给出的 16 位十六进制字符串，`start` 是已保存项数加一的整数。`items` 按清单连续排列，每项只有 `statement` 和 `proof`，本机补上声明名。只有这里的 `proof` 可以用 `#1` 等全清单序号引用已有完整限定名的前项。
+- 不跳项、不覆盖。起点尚未推完时保留清单码和起点，填 `items` 为空数组并报 `INCOMPLETE`。非末段也报 `INCOMPLETE`。暂存数量只代表通过草案检查的连续前段。若中段在某一项未通过受限语法检查，本机可能只保留它之前的合格项，以下轮实际起点为准。
+- 末段要连同已存前段一起检查，未能确认全文完成时不保存末段。前段或清单要改动时，重交完整 `claims` 和全部 `declarations`。清单码失效时先核对本版进度。暂存损坏或无法安全写入时，检查本机档案或整份重交。
+
+## 玩家核定和本机验收
+
+1. 在[整理结论](../claims-desktop.md)预览本篇 Git 中的 `research/proofs/candidates/v<版号>.json`。核对命题强度、量词、前提、依赖和证据位置，逐一处理补项与误报。`# 启用候选=是` 和 `# 全文核定=是` 可一次保存，也可分开决定。发现冲突时保留原件。启用只安装题面、解答、`lean/lake-manifest.json` 和 `lean/comparator.json`，不签发回执。
+2. 在[形式化准备](../local-proof-checks.md)核对本篇 Lean 版本锁和工具链，再继续研究。游戏对照核定清单、题面声明头与 `research/claims.json`，绑定版次、稿源、核定记录、规范和本次会话。缺少锁定版本或清单不符时暂停核对，已有独立登记不会被自动覆盖。
+3. 本机检查干净构建、编译、内核重放、依赖和公理，运行 Comparator 逐项目标比对。每项均须对应同一编号、声明名和声明摘要。解答不得缺定义或使用占位，允许的公理只有 `propext`、`Classical.choice`、`Quot.sound`。命令超时、退出码异常、缺少某项目标或任一检查失败都会留下缺口。
+4. 游戏在 `research/proofs/<摘要>.json` 分别归档清单和重放记录，回读后比对本轮回执。`INVENTORY` 表示全文清点核对通过，`LOCAL_PROOFS` 要求非空清单中每一项同时通过两项本机检查。两项分别通过的数目不能代替交集。成功后本机保存 `proof-checks` 关联记录。稿件、核定记录、输入或规范变化时须重新核对。
+5. 自动研究确认本轮报告完成、没有缺口且有本机回执后，另请模型只读复核。复核前后再次对照材料。复核有疑点时，本轮不能进入下一步。模型意见不能签发或补齐本机回执。
+
+## 独立复核如何交付
+
+复核请求带三个字符串。`context` 含获准的匿名资料和两份核定源码，`originalReply` 是本轮协调答复，`execution` 是程序执行证据。复核者不调用工具、不联网、不改文件。游戏核对的证据层次如下。
+
+| 位置 | 内容 |
+| --- | --- |
+| `mode`、`claims[]` | `native` 或 `sandbox` 表示执行记录的类型。每项目标含 `id`、`target`、`statementSha256`、`exact`。是否隔离另看运行记录。 |
+| `runs[]` | 分别记录 `tool`、`inputs`、`toolVersion`、`lakeVersion`、`host`、`platform`、`local`、`isolated`、`cleanBuild`、`command`、`output`、`exitCode`、`timedOut`、`targets`。 |
+| `runs[].inputs` | `toolchain`、`manifestSha256`、`challengeModule`、`challengeSha256`、`solutionModule`、`solutionSha256`、`configSha256`。Lean 的比较配置摘要为空，Comparator 绑定实际配置。 |
+| `runs[].targets[]` | `id`、`target`、`statementSha256`、`accepted`、`replayedFromSource`、`statementMatches`、`dependenciesAudited`、`hasPlaceholders`、`missingDefinitions`、`axioms`。 |
+| 原生记录另带 `nativeAudit` | `reviewedDeclarations`、`toolSha256`、`commands`、`failure`。每条命令有 `name`、`elapsedMillis`、`exitCode`、`timedOut`、`oleanSha256`、`stderrSha256`、`diagnostics`。两项工具可共用原生日志。若比较器标为跳过构建或导出，须能在原生步骤和两份导出摘要中核实。 |
+
+复核者只交下列四字段对象。示例展示证据不足时的填写方式，摘要需换成该轮 `execution` 字符串按 UTF-8 计算的 SHA-256 小写十六进制值。
+
+```json
+{
+  "executionSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "checks": {
+    "coverage": "UNKNOWN",
+    "semantics": "PASS",
+    "targets": "PASS",
+    "premises": "PASS",
+    "axioms": "PASS",
+    "placeholders": "PASS",
+    "leanOutput": "PASS",
+    "comparatorOutput": "PASS",
+    "exitCodes": "PASS"
+  },
+  "status": "UNKNOWN",
+  "problem": "附录中的推论与清单尚未逐项对应。"
+}
+```
+
+`checks` 九项依次核对全文覆盖、原文语义、目标映射、前提及依赖、公理、占位、Lean 输出、Comparator 输出和全部退出码。每项只填 `PASS`、`FAIL` 或 `UNKNOWN`。`status` 优先取 `FAIL`，无失败但有疑点取 `UNKNOWN`，全部确认才取 `PASS`。通过时 `problem` 必须是空字符串，否则写单行中文说明，不复制原文、日志、路径或凭据。证据摘要不一致、输出缺失或截断时不能通过。
+
+## 基线和工作区差异
+
+基线 `23a94666a` 已有双文件、受限声明、分批暂存、人工核定、本机重放及九项模型复核。工作区先检查报 `COMPLETE` 的候选格式，再查稿与保存。报 `INCOMPLETE` 的进展由原流程处理。游戏取消了原句 4096 字、前提 1500 字、清单每行 8192 字以及独立复核回复 4096 字和问题说明 240 字的旧长度限制。旧提示仍可识别。既有核定解答若定理顺序不同，按目标与声明摘要核对，新源码候选须与清单同序。旧稿跳过本步时保留未核验标记，后续改版须按本版状态处理。
+
+工作区新增 Windows 隔离核验路径。原生模式可以逐字节重建的受限输入仍能在可信工具链上执行。Windows 遇到无法按受限语法重建的源码或命令行过长时，须使用锁定的 Lean 4.37.1 和可用的隔离环境，无法隔离时不能直接运行任意源码。
+
+工作区另有 [AutomaticLeanTrial](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/AutomaticLeanTrial.java)，可判读单份解答的隔离试编结果并过滤敏感输出。当前第 4 步自动流程没有调用它。[工作区工具试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)、[玩家手动试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProofCorrection.java)和[正式双项核验](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/LocalProofVerifier.java)各有独立入口，不能据此推断每轮都自动试编过。
+
+## 对照源码
+
+- [请求与复核顺序](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java) · [静态交付检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofSubmission.java) · [清单及证明接收](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java) · [分批进度](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofBatchStore.java)
+- [候选预览与启用](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/claims/ClaimDeskDraft.java) · [冻结清单](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStageInventory.java) · [声明头核对](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofSource.java) · [原生运行方式](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeProofReplay.java)
+- [双项验收](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/Formalization.java) · [复核用执行证据](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofExecution.java) · [独立复核答复](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofVerdict.java)

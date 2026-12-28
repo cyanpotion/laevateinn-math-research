@@ -1,0 +1,146 @@
+# 第 6 步　核验全部书目与引用
+
+进入第 7 步前，最新版必须有**已封存的初核表、独立盲核表、逐项对照结果和本机回执**。你可以从研究历程找到当前版本和缺口。每个 `R` 代表一条书目，每个 `C` 代表正文里的一次引用。同一篇文献在正文中用了三次，就要查一条书目和三处主张。
+
+## 先判断这一轮要交什么
+
+| 当前情况 | 交付者与 `data` | 本轮能确认什么 |
+| --- | --- | --- |
+| 本版缺第 5 步审稿依据，且未跳过第 5 步 | 独立审稿者和协调者按[第 5 步格式](05-review.md)补审。公开规范在各自 `data` 中另填字符串 `reviewRules`，原样复制本轮给出的第 5 步规范摘要。私人规范由本机绑定，不回填 | 补足本版审稿依据后另轮初核。补审结论只适用于审稿 |
+| 初核 | 协调者交 `mode="audit"`，结论填 `INCOMPLETE` | 清点本版全部引用并封存首表 |
+| 盲核 | 新的独立只读会话交自己的 `mode="audit"`，只看同版稿件与索引，不读初核表和历史结论 | 全查完才填 `COMPLETE`。已查实的错误仍须列出。尚未查明时填 `INCOMPLETE` |
+| 对照 | 盲核交表后，协调者交 `mode="compare"` | 所有分歧和旧问题都已解决才填 `COMPLETE`，本机随后核验 |
+| 修稿 | 协调者交 `mode="revise"`，结论填 `INCOMPLETE`。初核前或拿到盲核后均可修订 | 编译并保存新版，旧表失效，重走本版核验 |
+
+以下示例只展示 `data`。示例文献和链接均为虚构，实际交付须逐篇查阅原件。会话标识、读写权限、检索记录、时间和本机回执由游戏记录。
+
+## 冻结稿和编号
+
+- 在完整英文正文末列 `# References`。每行一条，按 `[1]`、`[2]` 连续编号，含作者、题名、年份和行末唯一的 HTTPS 来源链接。来源不能重复或含登录信息，每条至多给出一个 DOI。
+- 正文标记放在所支持主张的同行、同句、句末标点之前。多篇并引写成 `[1][2]`，逐条展开范围。数学区间和下标放入公式。每条书目都须被引用，每处引用都须能找到书目。不同主张分别标引。
+- `R1` 对应书目 `[1]`。`C1`、`C2` 按正文出现顺序编号。索引的 `P1` 指稿件 PDF 第 1 页。模型另查所引原文并填写原文位置。
+- 下列 `R`、`C` 编号均为前缀加正整数字符串。编号数组内部不可重复。`pending` 列仍待核的编号。`omissions` 列应引未引的正文行号，按修改前的正文从 1 起算，题名不计，空行占行号。不能指向空行、标题或书目。同一行两处漏引写 `[2,2]`。各表查清为空才交 `[]`。
+
+## 初核表与独立盲核表
+
+| 字段 | 填写要求 |
+| --- | --- |
+| `mode`、`rows` | `"audit"` 和对象数组。每条书目、每次引用各交一行，`id` 唯一且与冻结稿对应 |
+| 每行的 `quote`、`locator` | 所引原文同一页内连续短引 10 至 200 个字符，以及原文位置。确知 PDF 实际页序时单独写 `PDF p.2`，从 1 起计。只有印刷页码或章节时如实写明 |
+| `R` 行的 `origin`、`corrections` | 前者逐字复制该书目末尾来源，后者填写实际查阅的勘误或撤稿渠道。两者都用 HTTPS |
+| `C` 行的 `ref`、`claim`、`use` | 对应的 `R` 编号、同句连续原文主张和用途。主张至少 5 个字符，不能只抄编号。用途见下表 |
+| 每行的 `checks` | 对象，键恰好覆盖本行适用指标。每个值含 `result` 和 `basis`。结论取 `PASS`、`FAIL` 或 `PENDING`。逐项依据至少 5 个字符，写清版本、日期、原文核对范围和影响，数学项还要核对假设、边界和结论 |
+| `faults` | 对象，三个键都要填编号数组。`UNDISCLOSED_SECONDARY` 为未披露二手转引，`FABRICATION_OR_ATTRIBUTION` 为虚构或错误归属，`SUBSTANTIVE_ERROR` 为实质性引用错误 |
+| `pending`、`omissions` | 分别交待核编号数组和漏引行号数组 |
+
+| 行或用途 | `checks` 中逐项交付的键 |
+| --- | --- |
+| 书目 | `AUTHENTICITY` 真实性、`METADATA` 书目信息、`CORRESPONDENCE` 双向对应、`CORRECTIONS` 撤稿与勘误。书目给了 DOI 时另加 `DOI` |
+| `NAVIGATION` 导读 | `CORRESPONDENCE` |
+| `SUBSTANTIVE` 实质性引用 | `CORRESPONDENCE`、`ORIGINAL_TEXT` |
+| `MATHEMATICAL` 数学引用 | `CORRESPONDENCE`、`ORIGINAL_TEXT`、`MATHEMATICS` |
+
+```json
+{
+  "mode": "audit",
+  "rows": [
+    {
+      "id": "R1",
+      "origin": "https://example.org/trees",
+      "corrections": "https://example.org/trees/updates",
+      "quote": "Every tree is connected.",
+      "locator": "PDF p.2",
+      "checks": {
+        "AUTHENTICITY": {"result": "PASS", "basis": "2026-01-02 查阅出版方第一版全文。"},
+        "METADATA": {"result": "PASS", "basis": "作者、题名、年份与第一版题名页相符。"},
+        "CORRESPONDENCE": {"result": "PASS", "basis": "正文第一处引用指向本条书目。"},
+        "CORRECTIONS": {"result": "PASS", "basis": "2026-01-02 查出版方更新页，无影响此结论的勘误。"}
+      }
+    },
+    {
+      "id": "C1",
+      "ref": "R1",
+      "claim": "Every tree is connected",
+      "use": "MATHEMATICAL",
+      "quote": "Every tree is connected.",
+      "locator": "PDF p.2",
+      "checks": {
+        "CORRESPONDENCE": {"result": "PASS", "basis": "正文标记与树的定义来自同一版。"},
+        "ORIGINAL_TEXT": {"result": "PASS", "basis": "第一版第二页原句陈述树的连通性。"},
+        "MATHEMATICS": {"result": "PASS", "basis": "两文均以连通无环图定义树，推论包括单顶点树。"}
+      }
+    }
+  ],
+  "faults": {"UNDISCLOSED_SECONDARY": [], "FABRICATION_OR_ATTRIBUTION": [], "SUBSTANTIVE_ERROR": []},
+  "pending": [],
+  "omissions": []
+}
+```
+
+## 对照与旧问题复查
+
+- `mode` 填 `"compare"`。`compared` 逐一列出全部 `R` 和 `C`，并提交 `pending`、`omissions`。
+- `rulings` 是对象数组。只为两表在同一编号、同一指标上的 `PASS` 与 `FAIL` 分歧各交一次裁定。`id` 填编号，`metric` 填指标键。有一方待核时须补查。
+- `rechecks` 也是对象数组。每个旧问题和本轮三类错误中仅一方提出的问题各交一次。`id` 照抄清单问题号，`now` 填当前编号。同版问题仍对应原编号。`I2-C1-MATHEMATICS` 指第 2 版第 1 处数学引用问题，`I2-L5-OMISSION1` 指该版第 5 行第一处漏引，补引后须对应新版 `C` 编号。旧档直接列 `R1` 或 `C1` 时也照抄。条目合并后每个旧问题仍须单独复查。
+- 两种对象都另交 `quote`、`locator`、`result`、`basis`，要求同上。以下假设盲核质疑数学适用条件，且第 2 版遗留一处漏引。
+
+```json
+{
+  "mode": "compare",
+  "compared": ["R1", "C1"],
+  "rulings": [
+    {"id": "C1", "metric": "MATHEMATICS", "quote": "Every tree is connected.", "locator": "PDF p.2",
+     "result": "PASS", "basis": "核对定义，单顶点树也满足连通条件。"}
+  ],
+  "rechecks": [
+    {"id": "I2-L5-OMISSION1", "now": "C1", "quote": "Every tree is connected.", "locator": "PDF p.2",
+     "result": "PASS", "basis": "新版已在原主张句末补引第一条书目。"}
+  ],
+  "pending": [],
+  "omissions": []
+}
+```
+
+## 修订交付
+
+`mode` 填 `"revise"`。`issues` 列出本轮改动涉及的旧 `R` 或 `C` 编号。仅修无编号漏引时交 `[]`，把漏引列在 `omissions`。`pending` 单列仍待核的旧编号。`reason` 至少 10 个字符，说明原因、来源位置和影响。`title` 是单行英文题名，`body` 是有实际改动的完整英文正文和书目，不能只给差异。不得删去必要引用或缩减主张来取得通过。
+
+```json
+{
+  "mode": "revise",
+  "issues": ["C1"],
+  "pending": [],
+  "omissions": [],
+  "reason": "原标记与主张分属两句，依据第一版第二页移回原句，结论不变。",
+  "title": "Trees",
+  "body": "# Introduction\nEvery tree is connected [1].\n# References\n[1] A. Example. Trees. 2025. https://example.org/trees"
+}
+```
+
+修订稿用普通段落和 `#` 至 `###` 节标题。行内公式 `$...$` 不跨行，独立式 `$$...$$` 不放题名或节标题。只用本轮列出的公式命令，不加文档外壳、宏、环境或代码围栏。若本轮明确提供[工作区交稿方式](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)，协调者可在 `manuscript/main.tex` 交完整正文和书目，并把 `body` 精确填为 `"@manuscript/main.tex"`，题名仍单独填写。初核和对照不选用该文件。
+
+修稿时可按本轮提示附 `proofDraft` 对象。公开规范含 `rulesVersion` 和 `data`，私人规范只交 `data`。内层按[第 4 步候选格式](04-proof.md)，行号对应新正文。未改稿、不能覆盖全部目标或没有该项要求时省略整个对象。草案仍须经本机核定与证明检查。
+
+## 本机怎样验收
+
+1. **核定范围。** 游戏按本版正文和正式 PDF 逐页比对引用的数量、顺序、页序，关联构建记录。两份表须覆盖同一份清单，各处用途一致，摘录的正文主张须有重叠。
+2. **核对证据。** 游戏用登记的同版来源 PDF 检查短引是否唯一定位到登记页。原件留在本机。检索结果中的勘误网址只供对照，不能证明已读原文。模型填 `PASS` 却在依据中写明未核实，也要重新查证。
+3. **核对独立性和结果。** 初核封存后才可开始独立盲核，盲核提交后才能对照。两表和对照必须有各自实际检索和提交记录。七项指标按各自适用范围全数通过，零分母须有不适用依据。三类错误均为零，分歧和旧问题逐项解决，无待核、漏引或缺失证据。协调者的最终结论须明确覆盖本版全部书目和引用且无遗留问题。
+4. **复核并归档。** 游戏复核本版证明与适用的审稿记录，在本篇 `references/` 保存核验材料并核对提交回执。进入后续步骤时还会回查初核、盲核、对照、稿件 PDF、构建记录和摘要。单独一张表不能替代这些证据。
+
+| 遇到的缺口 | 后续处理 |
+| --- | --- |
+| 表格缺项、裁定遗漏、短引未匹配或两表主张不一致 | 原件可用时核准原句、版本和页码，补查后再交完整表。双方确认的错误要修稿 |
+| 漏引、引用错位、公式或排版预检失败 | 按原行号或编号修正并交完整新稿。预检未通过时保留原稿。编译另存后需重新核定新版，按需补审，再做全量初核和盲核 |
+| 来源未登记、失效、不可访问、对应多版、登记页无可搜索文字，或指定页超出范围 | 在「研究记录 → 研究助手 → 资料档案 → 登记资料」核对本版原件、出处、版本、权限和页码。详见[补齐来源原文](../automatic-research.md#第-6-步怎样补齐来源原文) |
+| 缺正式 PDF、构建或存档无法确认，本版证明待核定，或需要你授权 | 按「处理研究」提示核对本版和本机环境后再继续。第 6 步不能跳过 |
+
+## 基线与工作区
+
+基线 `23a94666a` 已有上述分轮核验、问题追踪和本机验收。该版书目和引文合计超过 1,000 条时会中止，漏引、编号数组和勘误网址对照也有条目限制。当前工作区撤去这些条目限制、核验表单行字段的 2,000 字符上限和核验记录的 4 MiB 门槛，支持五位以上编号，仍逐项核对。单行字段仍须非空且不含控制符，原文短引仍限 10 至 200 个字符。修订稿另须通过[正式排版检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleSource.java)。旧表省略 `omissions`、旧修订省略 `pending` 时可兼容读取。
+
+五位及以上编号需要改变相邻书目的分行时，新稿使用第 4 版排版模板。已存档的稿件按各自的原模板重建，不会仅因模板升级而改写。
+
+工作区新增的[格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceSubmission.java)可指出字段位置和填写要求。协调者填 `INCOMPLETE` 时，只检查已交初核表或修订稿的格式。仅汇报待核项、漏引或空表时，仍须判断是否缺少本机资料。是否调用取决于[本轮交付流程](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)和所用版本。工作区改动尚不能说明当前客户端已启用该功能。
+
+实际验收可查[分轮流程](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStage.java)、[冻结稿索引](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStageInventory.java)、[核验表和对照](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStageTable.java)、[漏引追踪](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceOmissions.java)、[原文匹配](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/sources/SourceDesk.java)、[七项指标和三类错误](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/references/ReferenceAudit.java)及[本机存档](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStageArchive.java)。

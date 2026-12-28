@@ -1,0 +1,118 @@
+# 第 3 步　优化与收束
+
+**先核对这轮针对哪一版、哪本期刊和哪条投稿路线，再看为什么可以停。** 可以凭本稿估计区间的下界达到目标结束，也可以在主线已讲透且没有可执行的实质改进时结束。两种情况都要留下能回读的依据。估计只表达主观判断，不保证录用。
+
+## 本轮如何与上一轮衔接
+
+本步由协调者执行，每轮要求公开检索。有首投计划时，核查现行政策、同类论文及其与本稿的可比性。开题时设置的目标是 0 到 100 的整数百分比，默认 70。
+
+本机提供 `revision`、`round`、`targetPercent`、`firstChoice`、`previous` 和本轮绑定码。`firstChoice` 含 `journal`、`route`、`division`、`low`、`high`、`basis`、`uncertainty` 和对应的 `revision`。上下界均为 `-1` 表示缺少可靠估计。`previous` 是同刊同路线下、本版可核对的上次修订比较，缺少时为 `null`。这些信息供博士对照，无需把整个对象回填。
+
+| 做法 | 正文和证据如何填写 |
+|---|---|
+| 实际修订 | 写出修改后的完整题名和正文。`before` 取自旧稿，`after` 须为旧稿没有的新增或改写论证。只改空白、标点或题名不能说明贡献 |
+| 未改稿，`previous` 为空 | 只在已经满足结束条件时复核。逐字保留当前题名和正文，`before` 和 `after` 摘录同一段现有论证，`impact` 解释它如何回答疑点。估计完整照录本版首投的区间、依据和不确定性。首投资料版本不同或没有可靠估计时填 `null` |
+| 未改稿，复核已有修订 | 逐字保留当前题名、正文和 `previous` 的 `before`、`after`、`estimate`。如查明原估计已失去依据，可撤回为 `null`，另写不同的 `assessment` 解释原因，并提交完整的主线收束排查 |
+| 已跳过选刊且没有人工首投 | `firstChoice` 为空，`journal`、`route`、`estimate` 均填 `null`。可以继续改稿，或按主线收束。已有人工首投时须先核对该计划 |
+
+## 博士交回的字段
+
+| `data` 中的字段 | 格式和用途 |
+|---|---|
+| `binding`、`journal`、`route`、`targetPercent` | 原样填写本轮绑定码、首投刊名、路线和整数目标。换刊、换路线或换稿后须读新资料 |
+| `question`、`deferred`、`weakness` | 用中文逐项说明主问题、暂缓的旁支、主线最关键的薄弱点 |
+| `title`、`body` | 单行英文标题和完整英文稿。保留摘要、引言、证明、书目。即使期刊不收摘要，内部稿仍保留 `# Abstract`，在 `assessment` 说明投稿前的排版需要 |
+| `claim`、`support` | 分别逐字摘录当前提交稿的核心结论与支撑证据，两句须不同 |
+| `before`、`after` | 对照上表选取修订前后的原句。四项摘录各用一个连续英文字符串，取自书目之前，去掉空白和标点后各至少 8 个字符。不得自行补引号或省略号 |
+| `impact`、`assessment` | 用中文解释证据的变化或复核结果、同刊估计的依据与变动、无法估计的原因。每项中文说明至少 4 个有效字符，不填占位文字 |
+| `estimate` | 无充分依据或首投资料没有可核对的本稿估计时写 `null`。有依据时写对象，`low` 和 `high` 为 0 到 100 的整数且下界不大于上界，`basis` 和 `uncertainty` 分别写本稿依据与不确定性。不得用评分、全刊统计或裸网址换算本稿概率 |
+| `sources` | 对象内的 `estimate`、`policy`、`comparable` 依次是本轮采用的估计依据、期刊政策和同类论文的公开网址字符串数组。去掉查询参数与登录信息。查无明文或样本时该数组填 `[]`，另在 `assessment` 写清检索范围和风险 |
+| `stop`、`closure` | 按下面的停止条件填写。除主线收束外，`closure` 填 `null` |
+
+正文沿用普通段落、`#` 至 `###` 节标题和游戏支持的数学公式。`# References` 下从 `[1]` 起连续编号，每条都要引用。每行一条书目，含作者、题名、四位年份及末尾唯一的公开 HTTPS 来源。正文引文紧跟对应主张，放在句末标点之前，逐条写成 `[1][2]`。
+
+## 怎样决定继续或结束
+
+- `continue` 用于仍有实质工作时。指出没解决的证明漏洞、影响结论的来源疑点和可执行改进。实际修订可以保留，后续继续本步。
+- `target` 要求同刊同路线的本稿估计下界至少达到目标，且结论和说明相符。只有上界达标、擅自调高数字或仍有可修漏洞都不能通过。
+- `exhausted` 要求主线已充分展开，且没有可执行的实质改进。即使不能可靠估计也可据此结束。若保留数字，下界须低于目标。须明确写出未达目标，估计未知时在 `assessment` 和 `closure.risks` 说明。不能一面报告已经达标，一面声称未达标。
+
+只有后两种理由证据充分且本步没有缺口时才可报告完成。编译、归档和后续审稿由游戏分别核验。
+
+## 一份实际改稿的示例
+
+沿用[开题示例](01-opening.md)，本轮专门补充单顶点情形。刊名、网址、估计和绑定码都是合成值，真实交付须使用本轮材料。
+
+```json
+{
+  "binding": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "journal": "Example Journal",
+  "route": "regular",
+  "targetPercent": 35,
+  "question": "有限路径的顶点度数之和是多少",
+  "deferred": "暂缓边带权的推广",
+  "weakness": "原论证省略了单顶点的边界情形",
+  "title": "Counting incidences on finite paths",
+  "body": "# Abstract\nWe count vertex-edge incidences on finite paths.\n\n# Introduction\nWe use the definition of a finite path in [1].\n\nTheorem. Let a path have $n$ vertices, where $n \\ge 1$. The sum of the vertex degrees is $2(n-1)$.\n\nProof. If $n=1$, the only vertex has degree zero. Suppose now that $n \\ge 2$. Each of the $n-1$ edges contributes one incidence at each end. This gives the stated degree sum.\n\n# References\n[1] A. Example, A Definition of Finite Paths (2020). https://example.org/finite-paths",
+  "claim": "The sum of the vertex degrees is $2(n-1)$.",
+  "support": "Each of the $n-1$ edges contributes one incidence at each end.",
+  "before": "The path has $n-1$ edges.",
+  "after": "If $n=1$, the only vertex has degree zero.",
+  "impact": "分开讨论单顶点和至少两个顶点，补齐零边情形",
+  "assessment": "合成样本要求覆盖退化情形，补充证明后下界达到目标",
+  "estimate": {
+    "low": 35,
+    "high": 44,
+    "basis": "同刊相似短文明确处理了单顶点情形",
+    "uncertainty": "样本较少，编辑可能认为结果过于基础"
+  },
+  "sources": {
+    "estimate": [
+      "https://example.org/study"
+    ],
+    "policy": [
+      "https://example.org/policy"
+    ],
+    "comparable": [
+      "https://example.org/article"
+    ]
+  },
+  "stop": "target",
+  "closure": null
+}
+```
+
+若没有可靠估计，且进一步推广会改变主问题，可将上例的评估和停止字段改为下列形式。还应按真实检索结果调整 `sources`。`closure` 的六段中文须分别说明正确性、原创性、可复现性、期刊适配、停止依据和剩余风险。两个布尔值必须如实为 `true`，分别确认未达目标和没有实质改进可执行。
+
+```json
+{
+  "assessment": "同刊缺少可比样本，无法估计录用概率，主线已充分展开",
+  "estimate": null,
+  "stop": "exhausted",
+  "closure": {
+    "correctness": "逐点检查了单顶点与一般路径的度数计数",
+    "originality": "已逐条比较前作中的定义和本文的计数结论",
+    "reproducibility": "读者可沿边枚举两端并复算总和",
+    "fit": "已核对该刊短文范围与篇幅",
+    "reason": "继续推广到带权路径会改变本题的研究对象",
+    "risks": "录用概率未知，编辑可能认为贡献过窄",
+    "targetUnmet": true,
+    "noActionableChange": true
+  }
+}
+```
+
+## 本机如何验收
+
+1. 先核对授权、版本、绑定码和首投资料。对照真实正文核实摘录。修改后新建一版并编译，同版复核沿用现有构建，两者都要回读题名、正文、PDF 和构建记录。
+2. 在 `research/optimization/round-<序号>.json` 留下首投、目标、前后版次、本轮请求和规则、前次估计、比较和检索对照摘要。首次同版复核的前后版次相同，不会产生空白修订。
+3. 同目录的 `round-<序号>-sources.md` 对照前后估计、依据、风险与本轮回传检索页。网址匹配只说明这次检索回传了该页。无回传页、没有匹配或政策未查明都会提示复核。
+4. 本版须有 `REVISIONS`、`BUILD`，并且只有一个有效结束回执 `TARGET` 或 `EXHAUSTED`。有真实修订但依据不足时可只保留前两项，留在第 3 步。指令、稿件或首投变化时须重新核对。报告缺失或摘要不符时不能沿用旧比较。
+
+## 版本差异与源码
+
+基线 `23a94666a` 已支持实际修订和两种同版复核，文字说明与摘录受 4096 字符限制。工作区已移除这项收件限制和优化报告单独设置的固定回读上限。检索对照仍分别展示至多 128 个不同页面和 128 条引用线索。
+
+工作区另有完整稿格式检查和文件交付实现。仅当本轮明确提供编辑指令且确有新稿时，才在工作区编辑 `manuscript/main.tex`，在 `body` 填 `@manuscript/main.tex`。保留原稿的同版复核仍直接填写原正文。
+
+可对照[优化派发与归档](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStage.java)、[修订与停止条件](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStageProposal.java)、[检索对照](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStageSearchReport.java)、[首投核对](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/JournalStage.java)和[步骤回执](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java)。
