@@ -1,0 +1,266 @@
+package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
+
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch.Draft;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Exercise the real tool grant and disposable files without starting Lean or a research process. */
+@Timeout(20)
+class PaperWorkspaceTest {
+    private static final String INPUT = "甲𝔸🙂乙";
+    private static final String CHALLENGE = "theorem demo (a : ℕ) : a = a := by sorry\r\n";
+    private static final String SOLUTION = "theorem demo (a : ℕ) : a = a := by rfl\n";
+    @TempDir Path temp;
+    private Path root;
+    private final AtomicBoolean valid = new AtomicBoolean(true);
+    private final AtomicInteger cleanups = new AtomicInteger();
+    private final AtomicInteger calls = new AtomicInteger();
+    private ResearchTools grant;
+
+    @BeforeEach void directory() throws IOException {
+        root = Files.createDirectory(temp.resolve("copy"));
+    }
+
+    private PaperWorkspace open(PaperWorkspace.Shell shell) throws IOException {
+        var workspace = PaperWorkspace.initialize(root, INPUT, "", valid::get, shell, cleanups::incrementAndGet);
+        grant = workspace.tools();
+        return workspace;
+    }
+
+    private PaperWorkspace filesOnly() throws IOException {
+        return open(command -> fail("Unexpected shell call"));
+    }
+
+    private static ObjectNode path(String name) {
+        return JsonNodeFactory.instance.objectNode().put("path", name);
+    }
+
+    private String call(String tool, ObjectNode args) throws IOException, InterruptedException {
+        return grant.call("call-" + calls.incrementAndGet(), tool, args);
+    }
+
+    private String read(String name) throws IOException, InterruptedException {
+        return call("read_file", path(name));
+    }
+
+    private String write(String name, String content) throws IOException, InterruptedException {
+        return call("write_file", path(name).put("content", content));
+    }
+
+    private String run(String command) throws IOException, InterruptedException {
+        return call("run_shell", JsonNodeFactory.instance.objectNode().put("command", command));
+    }
+
+    private void denied(String name) throws Exception {
+        assertTrue(read(name).contains("无法访问"), name);
+        assertTrue(write(name, "replacement").contains("无法访问"), name);
+    }
+
+    @Test void slicesUseUnicodeCodePointsAndReturnTheExactResumePosition() throws Exception {
+        try (var workspace = filesOnly()) {
+            assertEquals(INPUT, read("request.txt"));
+            assertEquals("𝔸🙂\n[next offset=3]", call("read_file", path("request.txt").put("offset", 1).put("length", 2)));
+            assertEquals("乙", call("read_file", path("request.txt").put("offset", 3).put("length", Integer.MAX_VALUE)));
+            assertEquals("", call("read_file", path("request.txt").put("offset", 4)));
+            String page = "x".repeat(12 * 1024 - 1) + "🙂";
+            assertEquals("saved", write("long.txt", page + "尾"));
+            assertEquals(page + "\n[next offset=12288]", read("long.txt"));
+            assertEquals("尾", call("read_file", path("long.txt").put("offset", 12288)));
+            for (var bad : List.of(path("request.txt").put("offset", -1), path("request.txt").put("offset", 5),
+                    path("request.txt").put("length", 0), path("request.txt").put("length", 1.5),
+                    path("request.txt").put("offset", "1"), path("request.txt").put("length", Long.MAX_VALUE))) {
+                assertTrue(call("read_file", bad).contains("无法访问"));
+            }
+        }
+    }
+
+    @Test void nestedWritesReplaceOnlyTheRequestedFileAndPreservePartialDrafts() throws Exception {
+        try (var workspace = filesOnly()) {
+            assertEquals(new Draft("", ""), workspace.draft());
+            assertTrue(Files.notExists(root.resolve("lean")));
+            workspace.restore(new Draft(CHALLENGE, ""));
+            assertEquals(new Draft(CHALLENGE, ""), workspace.draft());
+            assertEquals(CHALLENGE, read("lean\\Challenge.lean"));
+            assertEquals("saved", write("lean/Solution.lean", "partial"));
+            assertEquals("saved", write("lean\\Solution.lean", SOLUTION));
+            assertEquals(new Draft(CHALLENGE, SOLUTION), workspace.draft());
+            assertEquals("saved", write("说明/notes/β.txt", INPUT));
+            assertEquals(INPUT, Files.readString(root.resolve("说明/notes/β.txt")));
+            try (var files = Files.list(root.resolve("lean"))) {
+                assertEquals(2, files.count());
+            }
+        }
+        assertEquals(1, cleanups.get());
+    }
+
+    @Test void malformedEncodingOrExcessiveUtf8BytesCannotReplaceAGoodFile() throws Exception {
+        try (var workspace = filesOnly()) {
+            assertTrue(write("request.txt", "\ud800").contains("无法访问"));
+            assertTrue(write("request.txt", "🙂".repeat(2 * 1024 * 1024 + 1)).contains("无法访问"));
+            assertEquals(INPUT, read("request.txt"));
+            Files.write(Files.createDirectory(root.resolve("lean")).resolve("Solution.lean"),
+                    new byte[]{(byte) 0xc3, 0x28});
+            assertTrue(read("lean/Solution.lean").contains("无法访问"));
+            assertThrows(IOException.class, workspace::draft);
+        }
+    }
+
+    @Test void pathsMustStayRelativeAndOutsideReservedTreesAndDeviceNames() throws Exception {
+        Path outside = Files.writeString(temp.resolve("outside.txt"), "untouched");
+        try (var workspace = filesOnly()) {
+            for (var name : List.of("", "../outside.txt", "..\\outside.txt", outside.toString(), "/outside.txt",
+                    "a/../../outside.txt", "./request.txt", "a//b", "request.txt/child", "request.txt:stream",
+                    ".GiT/config", "lean/ToOls/data", "Packages/cache", "bad\0name", "bad\tname",
+                    "trailing ", "trailing.", "NUL.txt", "com1", "LPT².log", "CONOUT$.dat")) {
+                denied(name);
+            }
+            assertEquals(INPUT, read("request.txt"));
+            assertEquals("untouched", Files.readString(outside));
+        }
+    }
+
+    @Test void hardLinksCannotSupplyOrReplaceADraft() throws Exception {
+        Path original = Files.writeString(temp.resolve("original.lean"), "untouched");
+        try (var workspace = filesOnly()) {
+            Path linked = Files.createLink(Files.createDirectory(root.resolve("lean")).resolve("Solution.lean"), original);
+            denied("lean/Solution.lean");
+            assertThrows(IOException.class, workspace::draft);
+            assertThrows(IOException.class, () -> workspace.restore(new Draft("", SOLUTION)));
+            assertTrue(Files.isSameFile(original, linked));
+            assertEquals("untouched", Files.readString(original));
+        }
+    }
+
+    @Test void aRedirectedParentCannotExposeOrCreateFilesOutsideTheCopy() throws Exception {
+        Path outside = Files.createDirectory(temp.resolve("outside"));
+        Path original = Files.writeString(outside.resolve("Challenge.lean"), "untouched");
+        try (var workspace = filesOnly()) {
+            Path link = root.resolve("lean");
+            if (java.io.File.separatorChar == '\\') {
+                var child = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+                        link.toString(), outside.toString()).start();
+                assertEquals(0, child.waitFor());
+            } else {
+                Files.createSymbolicLink(link, outside);
+            }
+            try {
+                denied("lean/Challenge.lean");
+                denied("lean/new/file");
+                assertThrows(IOException.class, workspace::draft);
+                assertThrows(IOException.class, () -> workspace.restore(new Draft("", SOLUTION)));
+                assertEquals("untouched", Files.readString(original));
+                assertTrue(Files.notExists(outside.resolve("new")));
+                assertTrue(Files.notExists(outside.resolve("Solution.lean")));
+            } finally {
+                Files.delete(link);
+            }
+        }
+    }
+
+    @Test void replacingTheWorkspaceRootInvalidatesExistingHandles() throws Exception {
+        try (var workspace = filesOnly()) {
+            Files.move(root, temp.resolve("original"));
+            Path substitute = Files.writeString(Files.createDirectory(root).resolve("request.txt"), "other");
+            assertThrows(IOException.class, () -> read("request.txt"));
+            assertThrows(IOException.class, () -> write("request.txt", "replacement"));
+            assertThrows(IOException.class, () -> run("test"));
+            assertThrows(IOException.class, workspace::draft);
+            assertEquals("other", Files.readString(substitute));
+        }
+    }
+
+    @Test void aRevokedGrantDiscardsInFlightOutputAndDeniesSubsequentAccess() throws Exception {
+        var executions = new AtomicInteger();
+        try (var workspace = open(command -> {
+            executions.incrementAndGet();
+            valid.set(false);
+            return "withheld output";
+        })) {
+            assertThrows(IOException.class, () -> run("first"));
+            assertThrows(IOException.class, () -> run("second"));
+            assertThrows(IOException.class, () -> read("request.txt"));
+            assertThrows(IOException.class, () -> write("new", "replacement"));
+            assertThrows(IOException.class, () -> workspace.restore(new Draft(CHALLENGE, SOLUTION)));
+            assertThrows(IOException.class, workspace::draft);
+            assertTrue(Files.notExists(root.resolve("new")));
+            assertEquals(1, executions.get());
+        }
+    }
+
+    @Test void fileAndCommandOutputPassThroughTheSamePrivacyCheck() throws Exception {
+        String secret = "synthetic@example.test";
+        try (var workspace = open(command -> switch (command) {
+            case "check" -> "exit=1\nSolution.lean:2: type mismatch";
+            case "sensitive" -> "exit=0\n" + secret;
+            case "broken" -> throw new IOException(secret);
+            default -> fail("Invalid command dispatched");
+        })) {
+            assertEquals("saved", write("note", secret));
+            String withheld = read("note");
+            assertTrue(withheld.contains("未回传"));
+            assertFalse(withheld.contains(secret));
+            assertEquals(withheld, run("sensitive"));
+            assertEquals("exit=1\nSolution.lean:2: type mismatch", run("check"));
+            for (var command : List.of("broken", " ", "bad\0command")) {
+                String failure = run(command);
+                assertTrue(failure.contains("无法运行"));
+                assertFalse(failure.contains(secret));
+            }
+        }
+    }
+
+    @Test void interruptionCancelsACommandWithoutReturningAResult() throws Exception {
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var workspace = open(command -> {
+            started.countDown();
+            release.await();
+            return "late output";
+        })) {
+            var task = new FutureTask<>(() -> run("wait"));
+            Thread worker = Thread.startVirtualThread(task);
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                worker.interrupt();
+                var stopped = assertThrows(ExecutionException.class, () -> task.get(5, TimeUnit.SECONDS));
+                assertInstanceOf(InterruptedException.class, stopped.getCause());
+            } finally {
+                release.countDown();
+            }
+        }
+        assertEquals(1, cleanups.get());
+    }
+
+    @Test void failedInitializationAndRepeatedCloseEachCleanUpOnce() throws Exception {
+        valid.set(false);
+        assertThrows(IOException.class, this::filesOnly);
+        assertTrue(Files.notExists(root.resolve("request.txt")));
+        assertEquals(1, cleanups.get());
+        valid.set(true);
+        var workspace = filesOnly();
+        workspace.close();
+        workspace.close();
+        assertEquals(2, cleanups.get());
+        assertThrows(IOException.class, () -> read("request.txt"));
+        assertThrows(IOException.class, () -> run("late"));
+        assertThrows(IOException.class, workspace::draft);
+    }
+}

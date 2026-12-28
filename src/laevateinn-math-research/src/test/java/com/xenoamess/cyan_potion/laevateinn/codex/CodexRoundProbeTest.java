@@ -94,9 +94,8 @@ public class CodexRoundProbeTest {
         var rpc = new CodexStdio(process.start());
         try (var server = new CodexAppServer(rpc, process, webSearch)) {
             var client = Map.of("name", NAME, "version", "1");
-            var init = rpc.request("initialize", webSearch
-                    ? Map.of("clientInfo", client, "capabilities", Map.of("experimentalApi", true))
-                    : Map.of("clientInfo", client));
+            var init = rpc.request("initialize",
+                    Map.of("clientInfo", client, "capabilities", Map.of("experimentalApi", true)));
             CodexAppServer.verifyUserAgent(init.path("userAgent").asText());
             rpc.send(Map.of("method", "initialized"));
             var config = rpc.request("config/read", Map.of("includeLayers", false)).path("config");
