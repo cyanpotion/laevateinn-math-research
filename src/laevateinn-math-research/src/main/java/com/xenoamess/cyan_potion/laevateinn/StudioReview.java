@@ -98,7 +98,9 @@ final class StudioReview {
         if (skippedSteps.contains(run.step())) {
             text.append("# 本步已跳过，未验证。以下仅保留当时的核对记录。\n");
         } else if (!run.gaps().isEmpty() && run.phase() != ResearchRun.Status.COLLISION) {
-            text.append("# 本步未验证，还有 ").append(run.gaps().size()).append(" 项待核对。\n");
+            String review = reviewNotice(run);
+            if (review.isEmpty()) text.append("# 本步未验证，还有 ").append(run.gaps().size()).append(" 项待核对。\n");
+            else text.append("# ").append(review).append("。待核记录可能重叠，不能据此计算论文错误数。\n");
         }
         appendRounds(run, text);
         summarizeLastRound(run, text);
@@ -517,6 +519,42 @@ final class StudioReview {
         };
     }
 
+    private record ReviewCounts(int replies, int feedback, int checks) {
+        String summary() {
+            return "答复列出 " + replies + " 条 · 本机核验 " + (feedback + checks) + " 条";
+        }
+    }
+
+    // Older reports have no source boundary. A reply can quote any local diagnostic verbatim.
+    private static ReviewCounts reviewCounts(ResearchRun.Event event) {
+        if (event.step() != 5 || (event.action() != ResearchRun.Action.RETRY
+                && event.action() != ResearchRun.Action.BLOCK)) return null;
+        var report = event.report();
+        if (report == null || report.localGapCount() == 0 || event.attempt() == null
+                || !event.attempt().revision().equals(report.revision())) return null;
+        int size = report.unresolved().size();
+        if (size > event.gaps().size() || !event.gaps().subList(0, size).equals(report.unresolved())) return null;
+        return new ReviewCounts(size - report.localGapCount(), report.localGapCount(), event.gaps().size() - size);
+    }
+
+    static String reviewNotice(ResearchRun run) {
+        if (run.step() != 5 || run.gaps().isEmpty()) return "";
+        for (var event : run.history().reversed()) {
+            if (event.step() != 5 || !event.gaps().equals(run.gaps())) return "";
+            switch (event.action()) {
+                case PAUSE, STOP, RESUME, DISPATCH, EXTEND, RECOVER -> { continue; }
+                default -> {
+                    var counts = reviewCounts(event);
+                    if (counts == null || run.pending() != null
+                            && (!event.report().revision().equals(run.pending().revision())
+                            || !event.attempt().rulesVersion().equals(run.pending().rulesVersion()))) return "";
+                    return "上轮审稿待核 · " + counts.summary();
+                }
+            }
+        }
+        return "";
+    }
+
     private static String roundResult(ResearchRun.Event event) {
         var report = event.report();
         if (report == null) return "缺少本轮报告，请核对研究记录";
@@ -529,7 +567,9 @@ final class StudioReview {
             case COLLISION -> "疑似撞题，缺少可确认覆盖的原句或唯一同版回执";
         };
         var result = new StringBuilder(verdict);
-        if (!report.unresolved().isEmpty()) result.append(" · 待处理 ").append(report.unresolved().size()).append(" 项");
+        var review = reviewCounts(event);
+        if (review != null) result.append(" · ").append(review.summary());
+        else if (!report.unresolved().isEmpty()) result.append(" · 待处理 ").append(report.unresolved().size()).append(" 项");
         // The model can supply arbitrary gaps. Only inspect the suffix added by the local verifier.
         var checks = localChecks(event);
         var missing = EnumSet.noneOf(Check.class);
@@ -640,7 +680,11 @@ final class StudioReview {
     private static void summarizeGaps(ResearchRun.Event event, StringBuilder text) {
         var report = event.report();
         if (report.meaning() == StepReport.Meaning.BLOCKED) text.append("# 主任务遇到阻碍，本轮已计次。\n");
-        if (!report.unresolved().isEmpty()) {
+        var review = reviewCounts(event);
+        if (review != null) {
+            text.append("# 主笔和独立审稿人共列出 ").append(review.replies()).append(" 条。本机反馈 ")
+                    .append(review.feedback()).append(" 条，验收条件 ").append(review.checks()).append(" 条。\n");
+        } else if (!report.unresolved().isEmpty()) {
             text.append("# 本轮另列 ").append(report.unresolved().size()).append(" 项未解决事项，请核对原记录。\n");
         }
         // finish() appends its own checks after the report's free-form unresolved entries.

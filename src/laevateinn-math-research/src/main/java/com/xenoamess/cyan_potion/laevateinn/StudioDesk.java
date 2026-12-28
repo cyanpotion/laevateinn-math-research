@@ -107,6 +107,8 @@ final class StudioDesk {
                 764, 501, 21, INK);
         c.text(StudioResearch.attempts(run) + "      本地指令 " + run.instructions().size() + " 条",
                 764, 537, 17, MUTED);
+        String review = latest ? StudioReview.reviewNotice(run) : "";
+        if (!review.isEmpty()) c.lines(review, 764, 563, 594, 17, 1, INK);
         if (!editable) {
             if (latest && status == ResearchRun.Status.SHELVED) {
                 c.lines(StudioResearch.guidance(run, false, false), 764, 595, 594, 19, 2, INK);

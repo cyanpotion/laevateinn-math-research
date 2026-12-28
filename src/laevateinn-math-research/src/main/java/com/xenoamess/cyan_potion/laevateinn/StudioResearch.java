@@ -158,7 +158,10 @@ final class StudioResearch {
         var parts = new java.util.StringJoiner("   ·   ");
         if (run.pending() != null) parts.add("第 " + run.pending().number() + " 轮已预留，未计入");
         if (heldReply(run)) parts.add("本轮已计入，提案未采纳");
-        if (!run.gaps().isEmpty()) parts.add("本步待核 " + run.gaps().size() + " 项");
+        if (!run.gaps().isEmpty()) {
+            String review = StudioReview.reviewNotice(run);
+            parts.add(review.isEmpty() ? "本步待核 " + run.gaps().size() + " 项" : review);
+        }
         String skipped = skippedSteps(run);
         if (!skipped.isEmpty()) parts.add("跳过第 " + skipped + " 步，仍未核验");
         return parts.toString();

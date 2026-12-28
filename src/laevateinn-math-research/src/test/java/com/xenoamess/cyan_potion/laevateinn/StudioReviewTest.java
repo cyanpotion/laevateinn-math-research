@@ -40,6 +40,42 @@ class StudioReviewTest {
         return views;
     }
 
+    @Test void theSameEditionSeparatesReviewItemsFromLocalFeedbackAndRequiredChecks() {
+        var request = ResearchRun.start("paper", 5, 2).dispatch("v8", "rules");
+        var issues = java.util.Collections.nCopies(11, SENSITIVE + "缺少核验 · 独立审稿原分");
+        var report = new StepReport("v8", SENSITIVE, StepReport.Meaning.INCOMPLETE, SENSITIVE, issues, List.of(), 2);
+        var retry = request.finish(request.pending().id(), report);
+        assertEquals(5, retry.step());
+        assertEquals(17, retry.gaps().size());
+        String expected = "上轮审稿待核 · 答复列出 9 条 · 本机核验 8 条";
+        assertEquals(expected, StudioResearch.notice(retry));
+        assertTrue(StudioStepChecklist.report(retry).contains("答复列出 9 项 · 本机反馈 2 项 · 验收条件 6 项"));
+        var next = retry.dispatch("v8", "rules");
+        assertTrue(StudioResearch.notice(next).contains(expected));
+        assertTrue(StudioResearch.notice(next.pause()).contains(expected));
+        var limit = next.finish(next.pending().id(), report);
+        var form = StudioReview.template(limit);
+        assertTrue(form.contains(expected) && form.contains("不能据此计算论文错误数"));
+        assertTrue(form.contains("主笔和独立审稿人共列出 9 条。本机反馈 2 条，验收条件 6 条"));
+        assertFalse(form.contains("11 项未解决事项") || form.contains("待处理 11 项") || form.contains("17 项待核对"));
+        assertFalse(form.contains("synthetic_token") || form.contains("选择=跳过"));
+        assertEquals(limit.extend(), choose(limit, "续组"));
+
+        var legacy = new StepReport("v8", SENSITIVE, StepReport.Meaning.INCOMPLETE, SENSITIVE, issues, List.of());
+        for (var stale : List.of(request.finish(request.pending().id(), legacy), retry.dispatch("v9", "rules"),
+                retry.dispatch("v8", "other"), next.uncertain(next.pending().id()),
+                next.reject(next.pending().id(), BUDGET), retry.instruct("note", SENSITIVE))) {
+            assertEquals("", StudioReview.reviewNotice(stale));
+            assertFalse(StudioResearch.notice(stale).contains("上轮审稿"));
+        }
+        var revised = new StepReport("v9", SENSITIVE, StepReport.Meaning.INCOMPLETE, SENSITIVE,
+                List.of(SENSITIVE, ResearchRun.REVISION_PROOF_GAP), List.of(), 1);
+        var proof = request.finish(request.pending().id(), "v9", revised);
+        assertEquals(4, proof.step());
+        assertEquals("", StudioReview.reviewNotice(proof));
+        assertTrue(StudioDesk.proofProgress(proof).contains("新版待补证"));
+    }
+
     @Test void heldReplyGuidanceRequiresTheExactLocalDiagnosisAndNeverQuotesTheAnswer() {
         String notice = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
         for (int step = 1; step <= 7; step++) {

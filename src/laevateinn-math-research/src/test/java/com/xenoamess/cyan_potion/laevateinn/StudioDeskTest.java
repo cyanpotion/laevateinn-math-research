@@ -120,6 +120,29 @@ final class StudioDeskTest {
         }
     }
 
+    @Test void theDeskShowsTheReviewSplitBetweenTheCounterAndActionButtons() throws IOException {
+        var canvas = new StudioCanvas();
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.screen = ResearchSession.Screen.DESK;
+            s.kind = Notebook.Kind.NOTES;
+            s.edition = 1;
+            s.paper = new Paper("p", "Paths", home, List.of(new Version(1, home.resolve("v1"), Optional.empty())));
+            var sent = ResearchRun.start("p", 5, 1).dispatch("v1", "rules");
+            var notes = List.of("private", "private");
+            s.run = sent.finish(sent.pending().id(), new StepReport("v1", "private",
+                    StepReport.Meaning.BLOCKED, "", notes, List.of()));
+            canvas.paint(s);
+            var original = pixels(canvas, 764, 544, 594, 31);
+            var buttons = pixels(canvas, 764, 577, 594, 54);
+            s.run = sent.finish(sent.pending().id(), new StepReport("v1", "private",
+                    StepReport.Meaning.BLOCKED, "", notes, List.of(), 1));
+            canvas.paint(s);
+            assertTrue(StudioReview.reviewNotice(s.run).contains("答复列出 1 条"));
+            assertFalse(java.util.Arrays.equals(original, pixels(canvas, 764, 544, 594, 31)));
+            assertArrayEquals(buttons, pixels(canvas, 764, 577, 594, 54));
+        }
+    }
+
     @Test void deskOpensRulesAndBlockerHistoryWithoutDispatchOrRemoteDecision() throws Exception {
         var profile = home.resolve("profile");
         var notebook = new Notebook(home, profile);
