@@ -40,7 +40,7 @@
 
 - 正向转换写作 `List.map Nat.succ (List.map Bool.toNat w)`。
 - 反向转换写作 `List.map (Nat.beq 2) a`，其中 `a : List Nat`。
-- 限定部件范围写作 `a ⊆ List.cons 1 (List.cons 2 List.nil)`。左侧也可以是加括号的正向转换。
+- 限定部件范围写作 `a ⊆ List.cons 1 (List.cons 2 List.nil)`。左侧可写变量或正向转换，两者都可以加括号。额外的括号计入 32 层上限，原文保留。
 
 两种转换各自接一个已绑定的变量，也可以相互嵌套一次，内层加括号。受限语法不接受任意映射函数或一般子集运算。[独立小稿](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativeCompositionTest.java)用一条声明核对合法范围、双向还原和总步长，涵盖空词与任意长度。将双步权重误写为 3 时，本机核验会拒绝。
 

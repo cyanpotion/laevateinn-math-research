@@ -136,7 +136,7 @@ public final class ProofDraft {
             CompositionTerm.of(ENCODE.formatted("(" + DECODE.formatted("x") + ")")),
             CompositionTerm.of(DECODE.formatted("(" + ENCODE.formatted("x") + ")")),
             CompositionTerm.of(PARTS.formatted("x")),
-            CompositionTerm.of(PARTS.formatted("(" + ENCODE.formatted("x") + ")")));
+            CompositionTerm.of(PARTS.formatted(ENCODE.formatted("x"))));
     private static final String UNFOLD = "simp only [MathCoreV1.words, MathCoreV1.fib] at ih ⊢";
     private static final Set<String> ARITHMETIC = Set.of("+", "-", "*", "/", "^", "%");
     private static final Set<String> BINARY = Set.of("+", "-", "*", "/", "^", "%", "=", "<", ">",
@@ -203,7 +203,7 @@ public final class ProofDraft {
                 可用 rw [List.filterMap_reverse, List.length_reverse] 证明。
                 布尔词和有序组成可用 %s（false 变 1，true 变 2）和 %s（判断部件是否为 2）。
                 两式只接已绑定变量，或互套一次并给内式加括号。%s 要求每项都是 1 或 2，
-                左侧只用已绑定变量或括号内的正向映射。证明双射需验证范围和双向还原。若涉及权重，还需证明部件之和等于原词权重。
+                左侧只用已绑定变量或正向映射，两种都可以加括号。证明双射需验证范围和双向还原。若涉及权重，还需证明部件之和等于原词权重。
                 List.getD p i Option.none 按从 0 起的下标取值，默认值只能写 Option.none。列表用变量或括号内的列表，下标用变量或自然数。
                 List.take i w 取前 i 项，List.drop i w 去掉前 i 项。下标只用 0、1、i、(i + 1)、(List.length l) 或
                 (List.length l + 1)，i、l 须已绑定。列表用变量或括号内的列表。标记下标 i 的 false 可写
@@ -487,41 +487,77 @@ public final class ProofDraft {
         return next.equals(")") || next.equals(":") || BINARY.contains(next);
     }
 
-    // Each form has a single hole for an in-scope name. Keep ⊆ and the new map functions
-    // out of the general vocabulary, and count the skipped parentheses against the depth bound.
-    private record CompositionTerm(List<String> shape, int variable, int nesting) {
+    // Match only these two maps, their inverse compositions and the fixed subset predicate.
+    // Additional grouping never changes stored bytes or permits an arbitrary application.
+    private record CompositionTerm(List<String> shape, boolean subset) {
         static CompositionTerm of(String text) {
             var shape = List.copyOf(tokens(text));
-            int depth = 0, nesting = 0;
-            for (String token : shape) {
-                if (token.equals("(")) nesting = Math.max(nesting, ++depth);
-                if (token.equals(")")) depth--;
-            }
-            return new CompositionTerm(shape, shape.indexOf("x"), nesting);
+            return new CompositionTerm(shape, shape.contains("⊆"));
         }
 
-        boolean matches(List<String> items, int at, Set<String> locals, int depth) {
-            int end = at + shape.size();
-            if (depth + nesting > 32 || end > items.size() || !endOfTerm(items, end - 1)) return false;
-            if (!locals.contains(items.get(at + variable))) return false;
-            for (int i = 0; i < shape.size(); i++) {
-                if (i != variable && !shape.get(i).equals(items.get(at + i))) return false;
+        int end(List<String> items, int at, Set<String> locals, int depth) {
+            // A subset's left side may be bare or grouped. All other outer parentheses
+            // are counted by the usual expression loop. Each inner argument still needs
+            // its mandatory delimiters, even when the author adds more pairs around it.
+            int left = at;
+            if (subset) while (at < items.size() && items.get(at).equals("(")) at++;
+            int outer = at - left;
+            if (depth + outer > 32) return -1;
+            depth += outer;
+            int[] groups = new int[3]; // deepest shape: encode(decode(x))
+            int open = 0;
+            for (String expected : shape) {
+                if (at < 0) return -1;
+                if (expected.equals("⊆")) {
+                    at = close(items, at, outer);
+                    depth -= outer;
+                }
+                if (at < 0 || at >= items.size()) return -1;
+                if (expected.equals("(")) {
+                    int start = at;
+                    while (at < items.size() && items.get(at).equals("(")) at++;
+                    int count = at - start;
+                    depth += count;
+                    if (count == 0 || depth > 32) return -1;
+                    groups[open++] = count;
+                } else if (expected.equals(")")) {
+                    int count = groups[--open];
+                    at = close(items, at, count);
+                    depth -= count;
+                } else if (expected.equals("x") || expected.equals("Nat.succ") || expected.equals("Bool.toNat")) {
+                    int start = at;
+                    while (at < items.size() && items.get(at).equals("(")) at++;
+                    int count = at - start;
+                    if (depth + count > 32 || at == items.size()) return -1;
+                    String actual = items.get(at++);
+                    if (expected.equals("x") ? !locals.contains(actual) : !expected.equals(actual)) return -1;
+                    at = close(items, at, count);
+                } else if (!expected.equals(items.get(at++))) return -1;
             }
-            return true;
+            return at > 0 && endOfTerm(items, at - 1) ? at - 1 : -1;
+        }
+
+        private static int close(List<String> items, int at, int count) {
+            while (count-- > 0) {
+                if (at >= items.size() || !items.get(at++).equals(")")) return -1;
+            }
+            return at;
         }
     }
 
     private static int compositionEnd(List<String> items, int at, Set<String> locals, int depth) {
         if (at + 1 >= items.size()) return -1;
         String first = items.get(at), next = items.get(at + 1);
-        if (!first.equals("List.map") && !next.equals("⊆") && !(first.equals("(") && next.equals("List.map"))) return -1;
+        if (!first.equals("List.map") && !next.equals("⊆") && !first.equals("(")) return -1;
         if (at > 0) {
             String previous = items.get(at - 1);
             if (!previous.equals("(") && !previous.equals(":") && !previous.equals("¬")
                     && !BINARY.contains(previous)) return -1;
         }
         for (var term : COMPOSITIONS) {
-            if (term.matches(items, at, locals, depth)) return at + term.shape.size() - 1;
+            if (first.equals("(") && !term.subset()) continue;
+            int end = term.end(items, at, locals, depth);
+            if (end >= 0) return end;
         }
         return -1;
     }
