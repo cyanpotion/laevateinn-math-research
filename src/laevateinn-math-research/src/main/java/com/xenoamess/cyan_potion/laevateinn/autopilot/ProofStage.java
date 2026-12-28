@@ -209,7 +209,10 @@ public final class ProofStage implements Stage {
         int saved = Integer.parseInt(progress.group(1));
         int total = Integer.parseInt(progress.group(2));
         int next = Integer.parseInt(progress.group(3));
-        return saved < total && next == saved + 1 ? "本机" + gap : "";
+        // The original record is historical. A different library may not have the same local prefix.
+        if (saved >= total || next != saved + 1) return "";
+        return "上轮记录显示，本机已暂存 " + saved + " 项声明，共 " + total
+                + " 项。尚未验证。续接起点以当前论文库重新核对的结果为准。";
     }
 
     private static String lastCorrection(StepReport report) {

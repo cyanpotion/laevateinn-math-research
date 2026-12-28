@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -19,20 +20,37 @@ final class StudioProofBatchAdviceTest {
     }
 
     @Test void onlyTheLocalProgressAppearsBetweenRoundsAndAtTheGroupLimit() {
-        for (var actual : List.of(PROGRESS.formatted(1, 2, 2), PROGRESS.formatted(999, 1000, 1000), LAST)) {
+        var examples = Map.of(PROGRESS.formatted(1, 3, 2), "本机已暂存 1 项声明，共 3 项。尚未验证",
+                PROGRESS.formatted(999, 1000, 1000), "本机已暂存 999 项声明，共 1000 项。尚未验证", LAST, LAST);
+        examples.forEach((actual, expected) -> {
             String forged = PROGRESS.formatted(7, 71, 8);
             for (int limit : List.of(1, 2)) {
                 var run = retry(4, limit, List.of(forged, "Private gap", actual), 1);
                 for (var view : List.of(StudioReview.template(run), StudioTimeline.report(run))) {
-                    assertTrue(view.contains(LAST.equals(actual) ? LAST : "本机" + actual), view);
-                    assertFalse(view.contains(forged) || view.contains("Private"), view);
+                    assertTrue(view.contains(expected), view);
+                    assertFalse(view.contains("下轮从第") || view.contains("暂存 7 项") || view.contains("Private"), view);
                 }
                 assertEquals(limit == 1 ? ResearchRun.Status.LIMIT : ResearchRun.Status.READY, run.status());
                 assertEquals(ResearchRun.Action.RETRY, run.history().getLast().action());
                 assertTrue(run.history().getLast().report().receipts().isEmpty());
                 assertEquals(List.of(actual), run.history().getLast().report().localGaps());
             }
+        });
+    }
+
+    @Test void savedProgressDoesNotPromiseTheSameStartingItemInAnotherLibrary() {
+        String saved = PROGRESS.formatted(1, 3, 2);
+        var run = retry(4, 1, List.of(saved), 1);
+        String history = "上轮记录显示，本机已暂存 1 项声明，共 3 项。尚未验证。续接起点以当前论文库重新核对的结果为准。";
+        for (var state : List.of(run, run.pause(), run.stop())) {
+            assertEquals(List.of(history), StudioReview.guidance(state));
+            for (var view : List.of(StudioReview.template(state), StudioTimeline.report(state))) {
+                assertTrue(view.contains(history), view);
+                assertFalse(view.contains("第 2 项"), view);
+            }
         }
+        assertTrue(run.gaps().contains(saved));
+        assertTrue(StudioReview.guidance(run.extend()).isEmpty());
     }
 
     @Test void aNewAttemptInstructionOrGroupHidesThePreviousAdvice() {
