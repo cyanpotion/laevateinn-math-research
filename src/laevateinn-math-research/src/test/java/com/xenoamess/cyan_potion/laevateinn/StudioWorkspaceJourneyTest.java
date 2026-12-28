@@ -228,13 +228,44 @@ class StudioWorkspaceJourneyTest {
         assertEquals(PROOF, proof(tools -> assertEquals(PROOF, read(tools, SOLUTION))).sources().solution());
     }
 
+    @Test void invalidProofCharactersCanBeCorrectedBeforeTheSameDelegationEnds() throws Exception {
+        proof(tools -> write(tools, SOLUTION, PROOF));
+        var corrected = new ProofSources(STATEMENT + "-- x y\r\n", PROOF + "-- checked\n");
+        var response = proof(tools -> {
+            assertTrue(write(tools, SOLUTION, "bad\0source").contains("未写入"));
+            assertEquals(PROOF, read(tools, SOLUTION));
+            String rejected = write(tools, CHALLENGE, STATEMENT + "-- x\ty\r\n");
+            assertTrue(rejected.contains("第 2 行") && rejected.contains("制表符"), rejected);
+            assertTrue(read(tools, CHALLENGE).contains("无法访问"));
+            assertEquals("saved", write(tools, CHALLENGE, corrected.challenge()));
+            assertEquals("saved", write(tools, SOLUTION, corrected.solution()));
+        });
+        assertEquals(corrected, response.sources());
+        assertEquals(corrected, proof(tools -> {
+            assertEquals(corrected.challenge(), read(tools, CHALLENGE));
+            assertEquals(corrected.solution(), read(tools, SOLUTION));
+        }).sources());
+    }
+
     @Test void rejectedSaveKeepsLastGoodDraftAndBothCompletedReceipts() throws Exception {
         proof(tools -> write(tools, SOLUTION, PROOF));
         int previous = BudgetLog.load(profile).receipts().size();
-        var invalid = assertThrows(Unavailable.class,
-                () -> proof(tools -> assertEquals("saved", write(tools, SOLUTION, "bad\0source"))));
+        Path record;
+        try (var records = Files.list(profile.resolve("proof-scratch"))) {
+            record = records.filter(p -> p.toString().endsWith(".bin")).findFirst().orElseThrow();
+        }
+        byte[] before = Files.readAllBytes(record);
+        Path link = home.resolve("linked-draft.bin");
+        var invalid = assertThrows(Unavailable.class, () -> proof(tools -> {
+            assertEquals("saved", write(tools, SOLUTION, PROOF + "-- change\n"));
+            // The original was readable on restore but can no longer be replaced safely.
+            Files.createLink(link, record);
+        }));
         assertEquals(Delivery.ACCEPTED, invalid.delivery());
         assertEquals(Unavailable.Issue.WORKSPACE, invalid.issue());
+        assertArrayEquals(before, Files.readAllBytes(record));
+        assertTrue(Files.isSameFile(record, link));
+        Files.delete(link);
         var receipts = BudgetLog.load(profile).receipts();
         assertEquals(previous + 2, receipts.size());
         assertEquals(new Usage(Outcome.COMPLETED, 15, 5), receipts.get(previous).usage());

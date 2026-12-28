@@ -81,8 +81,17 @@ public final class ProofScratch {
         checkModule(draft.solution);
     }
 
+    // Report only a position. Never include an untrusted line from a proposed proof in a tool result.
+    static int unsafeLine(String source) {
+        var match = UNSAFE.matcher(source);
+        if (!match.find()) return 0;
+        int line = 1;
+        for (int i = 0; i < match.start(); i++) if (source.charAt(i) == '\n') line++;
+        return line;
+    }
+
     private static void checkModule(String source) throws IOException {
-        if (UNSAFE.matcher(source).find())
+        if (unsafeLine(source) != 0)
             throw new IOException("Lean 源码草稿含无法安全恢复的字符。");
         OutboundMaterial.check(source, true);
     }

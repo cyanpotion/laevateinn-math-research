@@ -197,13 +197,9 @@ public final class PaperWorkspace implements AutoCloseable {
                     String old;
                     try { old = read(path); }
                     catch (NoSuchFileException absent) { old = null; }
-                    write(path, patch.apply(old));
-                    yield "patched";
+                    yield writeProposal(path, patch.apply(old), "patched");
                 }
-                case "write_file" -> {
-                    write(field(args, "path"), field(args, "content"));
-                    yield "saved";
-                }
+                case "write_file" -> writeProposal(field(args, "path"), field(args, "content"), "saved");
                 case "run_shell" -> command(field(args, "command"));
                 default -> throw new IOException();
             };
@@ -318,8 +314,23 @@ public final class PaperWorkspace implements AutoCloseable {
         }
     }
 
-    private void write(String name, String content) throws IOException {
+    // Check the entire proposed module before replacing a recoverable draft. A tool can retry in this turn.
+    private String writeProposal(String name, String content, String success) throws IOException {
         Path target = file(name, true);
+        if (target.equals(root.resolve(CHALLENGE)) || target.equals(root.resolve(SOLUTION))) {
+            int line = ProofScratch.unsafeLine(content);
+            if (line > 0) return "未写入。Lean 源码第 " + line + " 行含无法保存的字符。请用空格代替制表符，"
+                    + "删除其他控制字符或不可见格式字符，换行用 LF 或 CRLF，修正后重试。";
+        }
+        write(target, content);
+        return success;
+    }
+
+    private void write(String name, String content) throws IOException {
+        write(file(name, true), content);
+    }
+
+    private void write(Path target, String content) throws IOException {
         Path temp = Files.createTempFile(target.getParent(), "writing-", ".tmp");
         try {
             try (var out = Files.newBufferedWriter(temp, UTF_8, NOFOLLOW_LINKS)) {

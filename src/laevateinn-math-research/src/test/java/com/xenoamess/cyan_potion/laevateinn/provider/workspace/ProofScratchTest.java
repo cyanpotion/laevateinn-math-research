@@ -71,6 +71,7 @@ class ProofScratchTest {
         scratch().save(BOTH);
         for (var bad : List.of(new Draft("", ""), new Draft(null, SOLUTION), new Draft("bad\0split", ""),
                 new Draft("⊢".repeat(350_000) + "\0", ""), new Draft("", "x".repeat(1024 * 1024 + 1) + "\t"),
+                new Draft(CHALLENGE + "-- x\ty", ""), new Draft("", SOLUTION + "-- \u200b"),
                 new Draft("-- C:\\Users\\local\\data", ""), new Draft("", "-- api_key=private-test"),
                 new Draft("", "-- \\affiliation{Example}"))) {
             var failure = assertThrows(IOException.class, () -> scratch().save(bad));

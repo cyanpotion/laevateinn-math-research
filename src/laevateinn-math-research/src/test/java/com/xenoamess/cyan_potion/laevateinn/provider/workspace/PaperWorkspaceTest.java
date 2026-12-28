@@ -184,6 +184,32 @@ class PaperWorkspaceTest {
         assertEquals(1, cleanups.get());
     }
 
+    @Test void unsafeProofWritesKeepThePreviousModulesAndPointToTheLineToFix() throws Exception {
+        try (var work = filesOnly()) {
+            String path = "lean\\Challenge.lean";
+            var original = new Draft(CHALLENGE, SOLUTION);
+            work.restore(original);
+            for (String bad : List.of("\t", "\0", "\r", "\u0085", "\u200b", "\u2028", "\u2029", "\ud800")) {
+                String rejected = write(path, CHALLENGE + "-- private" + bad + "note\n");
+                assertTrue(rejected.contains("未写入") && rejected.contains("第 2 行"), rejected);
+                assertTrue(rejected.contains("空格") && rejected.contains("制表符"));
+                assertFalse(rejected.contains("private"));
+                assertEquals(original, work.draft());
+            }
+            var patch = "*** Begin Patch\n*** Update File: lean/Solution.lean\n@@\n"
+                    + "+-- private\tnote\n*** End of File\n*** End Patch";
+            var args = JsonNodeFactory.instance.objectNode().put("patch", patch);
+            String rejected = call("apply_patch", args);
+            assertTrue(rejected.contains("未写入") && rejected.contains("第 2 行"), rejected);
+            assertFalse(rejected.contains("private"));
+            assertEquals(original, work.draft());
+            assertEquals("patched", call("apply_patch", args.put("patch", patch.replace('\t', ' '))));
+            assertEquals(new Draft(CHALLENGE, SOLUTION + "-- private note\n"), work.draft());
+            assertEquals("saved", write("notes.tsv", "id\tstatement\n"));
+            assertEquals("id\tstatement\n", read("notes.tsv"));
+        }
+    }
+
     @Test void malformedEncodingCannotReplaceAGoodFile() throws Exception {
         try (var workspace = filesOnly()) {
             assertTrue(write("request.txt", "\ud800").contains("无法访问"));
