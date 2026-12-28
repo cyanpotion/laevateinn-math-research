@@ -148,7 +148,7 @@ class NativeCompositionTest {
         var incorrect = new Declaration(BIJECTION.target(), BIJECTION.statement().replace("2 *", "3 *"), BIJECTION.proof());
         var c = propose(root, incorrect);
         var result = replay(c);
-        assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("本机 Lean 核验未完成（audit）")), result.gaps()::toString);
+        assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("本机 Lean 核验未完成（solution）")), result.gaps()::toString);
         assertTrue(result.receipts().stream().noneMatch(r -> r.check() == StepReport.Check.LOCAL_PROOFS));
         assertFalse(ProofStage.current(c));
     }

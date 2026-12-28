@@ -140,7 +140,7 @@ final class NativeProofReplay {
         require(plan.size() == 9 && observations.size() == (leanOnly ? 8 : 9)
                 && observations.stream().allMatch(Observation::ok), "本机重放步骤未全部成功。");
         var versions = LocalProofVerifier.versions(observations.get(0), observations.get(1), source.inputs().toolchain());
-        var targets = LocalProofVerifier.audited(inventory, observations.get(2));
+        var targets = LocalProofVerifier.audited(inventory, observations.get(4));
         require(names.equals(targets.stream().map(Formalization.Target::target).toList()),
                 "公理审计与目标清单不一致。");
         StringBuilder trace = new StringBuilder(leanOnly ? NativeComparatorReport.LEAN_ONLY : "");

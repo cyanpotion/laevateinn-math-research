@@ -144,6 +144,29 @@ class ProofExecutionTest {
         }));
     }
 
+    /** Convert a real trace into the pre-module order, preserving every command and its output. */
+    private static void checkHistoricalOrder(Outcome attempt) throws Exception {
+        var old = JSON.readTree(attempt.replayBytes());
+        for (var run : old.path("runs")) {
+            String trace = run.path("output").textValue();
+            String lean = "Windows".equals(run.path("platform").asText()) ? "lean.exe" : "lean";
+            int solution = trace.indexOf("\n" + lean + " -o Solution.olean ");
+            int challenge = trace.indexOf("\n" + lean + " -o Challenge.olean ");
+            int audit = trace.indexOf("\n" + lean + " Audit.lean ");
+            int export = trace.indexOf("\nleanexport", audit);
+            assertTrue(0 < solution && solution < challenge && challenge < audit && audit < export);
+            ((ObjectNode) run).put("output", trace.substring(0, solution) + trace.substring(audit, export)
+                    + trace.substring(challenge, audit) + trace.substring(solution, challenge) + trace.substring(export));
+        }
+        // The new command journal cannot vouch for a historical trace.
+        assertThrows(IOException.class, () -> ProofExecution.evidence(attempt.inventoryBytes(), JSON.writeValueAsBytes(old)));
+        var steps = (ArrayNode) old.at("/nativeAudit/commands");
+        var build = steps.get(2);
+        steps.set(2, steps.get(4));
+        steps.set(4, build);
+        assertDoesNotThrow(() -> ProofExecution.evidence(attempt.inventoryBytes(), JSON.writeValueAsBytes(old)));
+    }
+
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     void realNativeReceiptMustAgreeWithBothLogsAndTheCompleteCommandJournal() throws Exception {
         String previous = System.setProperty(NativeProofReplay.ROOT, System.getProperty("laevateinn.test.nativeLean"));
@@ -155,6 +178,7 @@ class ProofExecutionTest {
             else System.setProperty(NativeProofReplay.ROOT, previous);
         }
         var result = evidence(attempt, "native");
+        checkHistoricalOrder(attempt);
         assertEquals(9, result.at("/nativeAudit/commands").size());
         assertTrue(result.at("/runs/0/output").asText().contains(WARNING));
         var previousFormat = JSON.readTree(attempt.replayBytes());

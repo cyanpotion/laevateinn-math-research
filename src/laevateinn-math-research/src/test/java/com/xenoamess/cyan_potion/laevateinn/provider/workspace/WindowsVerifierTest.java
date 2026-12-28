@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class WindowsVerifierTest {
     private static final List<String> COMPILE = List.of("lean.exe", "-o", "Solution.olean", "Solution.lean");
+    private static final List<String> AUDIT = List.of("lean.exe", "Audit.lean");
     private static final List<String> COMPARE = List.of("lake.exe", "comparator", "--json",
             "--challenge-from-export", "Challenge.ndjson", "--solution-from-export", "Solution.ndjson",
             "--inadvisably-no-sandbox");
@@ -137,13 +138,44 @@ class WindowsVerifierTest {
         assertThrows(IOException.class, () -> fingerprints(COMPARE, Map.of("Solution.ndjson", data), ""));
     }
 
+    private static Map<String, byte[]> auditFiles(byte[] module) {
+        byte[] script = "import Solution\n#print axioms Trial.identity\n".getBytes(UTF_8);
+        return Map.of("Audit.lean", script, "Solution.olean", module);
+    }
+
+    @Test void auditRequiresOnlyTheScriptAndCompiledSolution() throws Exception {
+        byte[] module = {1};
+        var files = auditFiles(module);
+        var prepared = prepare(AUDIT, files, "");
+        assertFalse(prepared.exporter());
+        assertEquals(files.keySet(), prepared.files().keySet());
+        assertEquals(files.keySet(), prepared.hashes().keySet());
+        var digest = MessageDigest.getInstance("SHA-256");
+        files.forEach((name, bytes) -> {
+            assertArrayEquals(digest.digest(bytes), prepared.hashes().get(name));
+            assertThrows(IOException.class, () -> prepare(AUDIT, Map.of(name, bytes), ""));
+            var empty = new HashMap<>(files);
+            empty.put(name, new byte[0]);
+            assertThrows(IOException.class, () -> prepare(AUDIT, empty, ""));
+        });
+        assertThrows(IOException.class, () -> prepare(AUDIT, files, "Solution.olean"));
+        assertThrows(IOException.class, () -> prepare(List.of("lean.exe", "Audit.lean", "--run"), files, ""));
+        for (String other : List.of("Solution.lean", "Challenge.olean", "../Solution.olean", "solution.olean")) {
+            var extra = new HashMap<>(files);
+            extra.put(other, module);
+            assertThrows(IOException.class, () -> prepare(AUDIT, extra, ""));
+            extra.remove("Solution.olean");
+            assertThrows(IOException.class, () -> prepare(AUDIT, extra, ""));
+        }
+    }
+
     @Test void largeUserInputsUseTheirActualLengthsWithoutAClaimOrSourceQuota() throws Exception {
         byte[] source = new byte[(8 << 20) + 1];
         source[source.length - 1] = 1;
         byte[] expected = MessageDigest.getInstance("SHA-256").digest(source);
         assertArrayEquals(expected, fingerprints(COMPILE, Map.of("Solution.lean", source), "").get("Solution.lean"));
-        var audit = List.of("lean.exe", "Audit.lean");
-        assertArrayEquals(expected, fingerprints(audit, Map.of("Audit.lean", source), "").get("Audit.lean"));
+        var audit = Map.of("Audit.lean", source, "Solution.olean", new byte[]{1});
+        assertArrayEquals(expected, fingerprints(AUDIT, audit, "").get("Audit.lean"));
         var compare = Map.of("Solution.ndjson", new byte[]{1}, "Challenge.ndjson", new byte[]{1},
                 "comparator.json", source);
         assertArrayEquals(expected, fingerprints(COMPARE, compare, "").get("comparator.json"));
@@ -185,6 +217,14 @@ class WindowsVerifierTest {
             assertEquals(0, compiled.exitCode());
             assertFalse(compiled.timedOut() || compiled.truncated());
             assertTrue(compiled.artifact().length > 0);
+            try (var files = Files.list(root)) { assertEquals(0, files.count()); }
+
+            var audit = WindowsVerifier.run(tools, AUDIT, auditFiles(compiled.artifact()), "", 30000, 4096);
+            assertEquals(0, audit.exitCode());
+            assertFalse(audit.timedOut() || audit.truncated());
+            assertTrue(audit.output().contains("'Trial.identity' does not depend on any axioms"));
+            assertTrue(audit.stderr().isEmpty());
+            assertEquals(0, audit.artifact().length);
             try (var files = Files.list(root)) { assertEquals(0, files.count()); }
 
             // leanexport 4.37.1 can produce a zero status and metadata even for a missing declaration.

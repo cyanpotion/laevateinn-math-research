@@ -56,7 +56,7 @@ final class WindowsProofReplay {
             material.put("Challenge.lean", challenge);
             material.put("Solution.lean", solution);
             material.put("comparator.json", config);
-            material.put("Audit.lean", text);
+            material.put("Audit.lean", NativeLeanCommands.moduleAudit(targets));
         } catch (IllegalArgumentException malformed) {
             throw new LocalProofVerifier.Diagnostic(INVALID);
         }
@@ -78,7 +78,7 @@ final class WindowsProofReplay {
     private Map<String, byte[]> inputs(String action) throws IOException {
         List<String> names = switch (action) {
             case "leanVersion", "lakeVersion" -> List.of();
-            case "audit" -> List.of("Audit.lean");
+            case "audit" -> List.of("Audit.lean", "Solution.olean");
             case "challenge" -> List.of("Challenge.lean");
             case "solution" -> List.of("Solution.lean");
             case "exportChallenge" -> List.of("Challenge.olean", "Symbols.txt");
@@ -89,7 +89,10 @@ final class WindowsProofReplay {
         };
         var files = new HashMap<String, byte[]>();
         for (var name : names) {
-            var data = action.equals("replay") || name.equals("Symbols.txt") ? material.get(name) : material.remove(name);
+            // The exporter must read exactly the module we supplied to the axiom check.
+            boolean retain = action.equals("replay") || name.equals("Symbols.txt")
+                    || action.equals("audit") && name.equals("Solution.olean");
+            var data = retain ? material.get(name) : material.remove(name);
             require(data != null && data.length > 0, INVALID);
             files.put(name, data);
         }

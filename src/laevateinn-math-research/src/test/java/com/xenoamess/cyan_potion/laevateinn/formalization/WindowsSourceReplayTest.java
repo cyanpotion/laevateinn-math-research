@@ -42,8 +42,8 @@ class WindowsSourceReplayTest {
                 (0 + n) + 0 = 0 + n := Nat.add_zero _
                 _ = n := h
             """;
-    private static final List<String> COMMANDS = List.of("leanVersion", "lakeVersion", "audit",
-            "challenge", "solution", "exportChallenge", "exportSolution", "replay", "compare");
+    private static final List<String> COMMANDS = List.of("leanVersion", "lakeVersion", "solution",
+            "challenge", "audit", "exportChallenge", "exportSolution", "replay", "compare");
     @TempDir Path root;
 
     Formalization.Inventory reviewed(boolean correct) throws IOException {
@@ -127,7 +127,7 @@ class WindowsSourceReplayTest {
         assertEquals(Formalization.Isolation.YES, saved.isolation());
     }
 
-    @Test void wrongLocalEvidenceStopsAtAuditWithoutAProofReceipt() throws Exception {
+    @Test void wrongLocalEvidenceStopsAtSolutionWithoutAProofReceipt() throws Exception {
         var outcome = verify(false);
         var result = outcome.result();
         assertTrue(result.inventoryVerified(), result::report);

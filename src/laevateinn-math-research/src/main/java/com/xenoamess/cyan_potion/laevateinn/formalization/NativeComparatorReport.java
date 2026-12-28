@@ -28,6 +28,30 @@ final class NativeComparatorReport {
     // A standalone kernel replay has its own format. Never infer it from a truncated nine-step log.
     static final String LEAN_ONLY = "[lean-only:v1]\n";
 
+    /** Read both recorded orders. The parser below still requires every exact command boundary. */
+    static List<NativeLeanCommands.Invocation> tracePlan(Run run, List<String> targets, Set<String> axioms)
+            throws IOException {
+        boolean windows = "Windows".equals(run.platform());
+        var plan = windows && run.isolated() ? NativeLeanCommands.isolatedPlan(targets, axioms)
+                : NativeLeanCommands.recordedPlan(windows, targets, axioms);
+        // Historical releases compiled the full solution in Audit.lean before building Solution.olean.
+        String marker = " [exit=0]\n";
+        String log = run.output();
+        int offset = 0;
+        for (int i = 0; i < 3; i++) {
+            int boundary = log.indexOf(marker, offset);
+            require(boundary >= 0);
+            offset = boundary + marker.length();
+        }
+        String audit = "\n" + String.join(" ", plan.get(4).argv()) + marker;
+        if (log.startsWith(audit, offset - audit.length())) {
+            var historical = new java.util.ArrayList<>(plan);
+            java.util.Collections.swap(historical, 2, 4);
+            return List.copyOf(historical);
+        }
+        return plan;
+    }
+
     static List<String> checkedExports(Run run, Inventory inventory, Set<String> axioms) throws IOException {
         var log = run.output();
         boolean leanOnly = log.startsWith(LEAN_ONLY);
@@ -38,8 +62,7 @@ final class NativeComparatorReport {
         var targets = inventory.claims().stream().map(Formalization.Claim::target).toList();
         boolean library = run.isolated() && "Windows".equals(run.platform());
         if (library) require(run.tool() != Tool.LEAN || "4.37.1".equals(run.toolVersion()));
-        var plan = library ? NativeLeanCommands.isolatedPlan(targets, axioms)
-                : NativeLeanCommands.recordedPlan(command.getFirst().endsWith(".exe"), targets, axioms);
+        var plan = tracePlan(run, targets, axioms);
         require(command.equals(plan.get(run.tool() == Tool.LEAN ? 7 : 8).argv()));
 
         if (leanOnly) {
@@ -61,7 +84,8 @@ final class NativeComparatorReport {
         }
         var versions = LocalProofVerifier.versions(observations[0], observations[1], run.inputs().toolchain());
         require(versions.lake().equals(run.lakeVersion()));
-        require(LocalProofVerifier.audited(inventory, observations[2]).equals(run.targets()));
+        int audit = plan.get(2).name().equals("audit") ? 2 : 4;
+        require(LocalProofVerifier.audited(inventory, observations[audit]).equals(run.targets()));
         // The extra marker prevents pairing a standalone result with any other run's comparison.
         if (leanOnly) return List.of(observations[5].output(), observations[6].output(), LEAN_ONLY);
         if (library) WindowsLakeComparator.verify(observations[8].output(), targets, axioms);

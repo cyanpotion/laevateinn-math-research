@@ -321,7 +321,7 @@ class LocalProofVerifierTest {
             assertFalse(outcome.result().passed());
             assertEquals(List.of(StepReport.Check.INVENTORY),
                     outcome.result().receipts().stream().map(StepReport.Receipt::check).toList());
-            assertTrue(outcome.result().report().contains("（audit）"), outcome.result()::report);
+            assertTrue(outcome.result().report().contains("（solution）"), outcome.result()::report);
         } finally {
             if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
             else System.setProperty(NativeProofReplay.ROOT, previous);

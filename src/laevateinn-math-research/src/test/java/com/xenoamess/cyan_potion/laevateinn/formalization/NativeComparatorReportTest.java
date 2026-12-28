@@ -221,7 +221,7 @@ class NativeComparatorReportTest {
     private static final String FIRST = "sha256:" + "a".repeat(64), SECOND = "sha256:" + "b".repeat(64);
     private static final List<Observation> OBSERVATIONS = List.of(
             "Lean (version 4.37.1)", "Lake version 5.0 (Lean version 4.37.1)",
-            AUDIT, "Challenge.lean: synthetic warning\n", "", FIRST, SECOND, "", MATCH).stream()
+            "", "Challenge.lean: synthetic warning\n", AUDIT, FIRST, SECOND, "", MATCH).stream()
             .map(output -> new Observation(0, false, output)).toList();
 
     @Test void missingNativeEvidenceCannotBeReplacedBySuccessfulTargetFlags(@TempDir Path root) throws IOException {

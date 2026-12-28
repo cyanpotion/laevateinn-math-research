@@ -103,7 +103,7 @@ final class NativeLeanProcessTest {
         Path work = Files.createTempDirectory(home, "work-");
         Path tools = home.resolve("tools with spaces");
         var env = NativeLeanProcess.environment(tools, work);
-        assertEquals(tools.resolve("lib/lean") + File.pathSeparator + work, env.get("LEAN_PATH"));
+        assertEquals(work + File.pathSeparator + tools.resolve("lib/lean"), env.get("LEAN_PATH"));
         for (String name : List.of("HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR")) {
             assertEquals(work.toString(), env.get(name));
         }

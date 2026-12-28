@@ -72,9 +72,9 @@ final class NativeLeanCommands {
         var steps = List.of(
                 new Invocation("leanVersion", List.of(lean, "--version"), ""),
                 new Invocation("lakeVersion", List.of(lake, "--version"), ""),
-                new Invocation("audit", List.of(lean, "Audit.lean"), ""),
-                new Invocation("challenge", List.of(lean, "-o", "Challenge.olean", "Challenge.lean"), ""),
                 new Invocation("solution", List.of(lean, "-o", "Solution.olean", "Solution.lean"), ""),
+                new Invocation("challenge", List.of(lean, "-o", "Challenge.olean", "Challenge.lean"), ""),
+                new Invocation("audit", List.of(lean, "Audit.lean"), ""),
                 export(exporter, "Challenge", symbols),
                 export(exporter, "Solution", symbols),
                 new Invocation("replay", List.of(checker, "--silent", "--from-export", "Solution.ndjson"), ""),
@@ -95,6 +95,13 @@ final class NativeLeanCommands {
         }
         plan.set(8, new Invocation("compare", WindowsLakeComparator.command(), ""));
         return List.copyOf(plan);
+    }
+
+    /** Import only the solution built in this run. The target names have already passed symbols(). */
+    static byte[] moduleAudit(List<String> targets) {
+        var audit = new StringBuilder("import Solution\n");
+        for (String target : targets) audit.append("#print axioms ").append(target).append('\n');
+        return audit.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
 
     static boolean library(List<String> command) {

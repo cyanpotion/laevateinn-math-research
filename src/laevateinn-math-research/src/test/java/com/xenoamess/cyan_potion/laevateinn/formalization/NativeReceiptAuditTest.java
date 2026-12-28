@@ -92,8 +92,12 @@ class NativeReceiptAuditTest {
         }
         assertEquals("", log.get("failure").textValue());
         var steps = log.get("commands");
-        assertEquals(9, steps.size());
-        for (JsonNode item : steps) {
+        var names = List.of("leanVersion", "lakeVersion", "solution", "challenge", "audit", "exportChallenge",
+                "exportSolution", "replay", "compare");
+        assertEquals(names.size(), steps.size());
+        for (int i = 0; i < steps.size(); i++) {
+            JsonNode item = steps.get(i);
+            assertEquals(names.get(i), item.get("name").textValue());
             assertTrue(item.get("elapsedMillis").longValue() >= 0);
             assertEquals(0, item.get("exitCode").intValue());
             assertEquals("", item.get("diagnostics").textValue());
@@ -117,22 +121,24 @@ class NativeReceiptAuditTest {
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     void unsuccessfulAuditRetainsOnlyAttemptedCommandsAndNoProofVerdict() throws Exception {
         var attempt = check(Path.of(System.getProperty("laevateinn.test.nativeLean")), false);
-        assertAuditRejected(attempt);
+        assertSolutionRejected(attempt);
         String error = audit(attempt).at("/commands/2/diagnostics").textValue();
-        assertTrue(error.contains("Audit.lean:2:") && error.contains("error:") && error.contains("rfl"));
+        assertTrue(error.contains("Solution.lean:2:") && error.contains("error:") && error.contains("rfl"));
         assertFalse(error.contains(root.toString()) || error.contains("sorryAx"));
     }
 
-    private static void assertAuditRejected(LocalProofVerifier.Outcome attempt) throws Exception {
+    private static void assertSolutionRejected(LocalProofVerifier.Outcome attempt) throws Exception {
         assertTrue(attempt.result().inventoryVerified());
         assertFalse(attempt.result().passed());
         var log = audit(attempt);
         var steps = log.get("commands");
         assertEquals(3, steps.size());
-        assertEquals("audit", steps.get(2).get("name").textValue());
+        assertEquals("leanVersion", steps.get(0).get("name").textValue());
+        assertEquals("lakeVersion", steps.get(1).get("name").textValue());
+        assertEquals("solution", steps.get(2).get("name").textValue());
         assertNotEquals(0, steps.get(2).get("exitCode").intValue());
         assertTrue(attempt.result().report().contains("最后一条退出码"));
-        assertTrue(log.get("failure").asText().contains("（audit）"));
+        assertTrue(log.get("failure").asText().contains("（solution）"));
         assertTrue(JSON.readValue(attempt.replayBytes(), Formalization.Replay.class).runs().isEmpty());
     }
 
@@ -144,7 +150,7 @@ class NativeReceiptAuditTest {
                 + " : ¬ List.count Option.none w = 0";
         // In Lean 4.37.1 the rewrite pattern uses ++ and misses the explicit List.append.
         var failed = check(tools, text, new Declaration("Path.noMark", statement, "rw [h, List.count_append]\nsimp"));
-        assertAuditRejected(failed);
+        assertSolutionRejected(failed);
 
         var fixed = check(tools, text, new Declaration("Path.noMark", statement, "simp [h]"));
         assertArrayEquals(failed.inventoryBytes(), fixed.inventoryBytes());
@@ -169,7 +175,7 @@ class NativeReceiptAuditTest {
         String statement = "(w : List Bool) (i : Nat) : List.append (List.take i w) (List.drop i w) = w";
         String name = "Cut.reconstruct";
         var failed = check(tools, text, new Declaration(name, statement, "rw [List.take_append_drop]"));
-        assertAuditRejected(failed);
+        assertSolutionRejected(failed);
 
         assertTrue(ProofDraft.instructions().contains("先用 List.append_eq 改写"));
         var fixed = check(tools, text, new Declaration(name, statement, "rw [List.append_eq, List.take_append_drop]"));
@@ -195,7 +201,7 @@ class NativeReceiptAuditTest {
         String name = "Cut.weightChoices";
         String incomplete = "rw [List.count_eq_countP, List.countP_eq_length_filter]\nsimp [Nat.add_comm]";
         var failed = check(tools, text, new Declaration(name, statement, incomplete));
-        assertAuditRejected(failed);
+        assertSolutionRejected(failed);
 
         String proof = """
                 induction p with

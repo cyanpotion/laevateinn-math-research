@@ -163,7 +163,7 @@ class NativeWordCountTest {
         assertNotEquals(COUNT.statement(), wrong);
         var c = propose(root, new Declaration(COUNT.target(), wrong, COUNT.proof()));
         var result = replay(c);
-        assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("本机 Lean 核验未完成（audit）")),
+        assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("本机 Lean 核验未完成（solution）")),
                 result.gaps()::toString);
         assertTrue(result.receipts().stream().noneMatch(r -> r.check() == StepReport.Check.LOCAL_PROOFS));
         assertFalse(ProofStage.current(c));

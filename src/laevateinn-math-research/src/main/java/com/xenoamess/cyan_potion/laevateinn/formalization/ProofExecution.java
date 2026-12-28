@@ -99,8 +99,7 @@ public final class ProofExecution {
     private static void nativeEvidence(Inventory inv, Run lean, Run comparison, JsonNode audit) throws IOException {
         boolean windows = "Windows".equals(lean.host());
         var names = inv.claims().stream().map(Claim::target).toList();
-        var plan = lean.isolated() && windows ? NativeLeanCommands.isolatedPlan(names, Formalization.AXIOMS)
-                : NativeLeanCommands.recordedPlan(windows, names, Formalization.AXIOMS);
+        var plan = NativeComparatorReport.tracePlan(lean, names, Formalization.AXIOMS);
         require(lean.host().equals(lean.platform()) && lean.isolated() == comparison.isolated() && (!lean.isolated() || windows)
                 && lean.output().equals(comparison.output()) && lean.command().equals(plan.get(7).argv())
                 && comparison.command().equals(plan.get(8).argv())

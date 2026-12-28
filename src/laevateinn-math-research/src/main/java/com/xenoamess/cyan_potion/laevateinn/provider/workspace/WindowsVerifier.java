@@ -163,7 +163,7 @@ public final class WindowsVerifier {
         require(artifact.isEmpty());
         if ((program.equals("lean.exe") || program.equals("lake.exe")) && argument.equals("--version"))
             return Set.of();
-        if (program.equals("lean.exe") && argument.equals("Audit.lean")) return Set.of("Audit.lean");
+        if (command.equals(List.of("lean.exe", "Audit.lean"))) return Set.of("Audit.lean", "Solution.olean");
         if (program.equals("leanexport.exe") && (argument.equals("Challenge") || argument.equals("Solution")))
             return Set.of(argument + ".olean");
         if (program.equals("leanchecker.exe") && argument.equals("--silent"))

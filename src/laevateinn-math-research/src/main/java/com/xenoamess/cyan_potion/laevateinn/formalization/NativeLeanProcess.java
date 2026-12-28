@@ -150,7 +150,7 @@ final class NativeLeanProcess {
                 var env = environment(tools, work);
                 Files.write(work.resolve("Challenge.lean"), inputs.challenge(), CREATE_NEW);
                 Files.write(work.resolve("Solution.lean"), inputs.solution(), CREATE_NEW);
-                Files.write(work.resolve("Audit.lean"), inputs.audit(), CREATE_NEW);
+                Files.write(work.resolve("Audit.lean"), NativeLeanCommands.moduleAudit(inputs.targets()), CREATE_NEW);
                 Files.write(work.resolve("comparator.json"), inputs.config(), CREATE_NEW);
                 var completed = new ArrayList<Observation>();
                 for (var action : plan.subList(0, plan.size() - 1)) {
@@ -294,7 +294,7 @@ final class NativeLeanProcess {
     static Map<String, String> environment(Path tools, Path work) throws IOException {
         var env = new HashMap<String, String>();
         for (String name : List.of("HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR")) env.put(name, work.toString());
-        env.put("LEAN_PATH", tools.resolve("lib/lean") + File.pathSeparator + work);
+        env.put("LEAN_PATH", work + File.pathSeparator + tools.resolve("lib/lean"));
         env.put("LEAN_NUM_THREADS", "2");
         var search = new LinkedHashSet<String>();
         search.add(tools.resolve("bin").toString());

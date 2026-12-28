@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class NativeLeanCommandsTest {
     private static final List<String> TARGETS = List.of("Trees.case_2", "Other.first");
+    private static final List<String> COMMANDS = List.of("leanVersion", "lakeVersion", "solution", "challenge",
+            "audit", "exportChallenge", "exportSolution", "replay", "compare");
     @TempDir Path home;
 
     @Test void fixedProgramOrderAndIndependentExportsMatchTheArithmeticProbe() throws IOException {
@@ -30,8 +32,7 @@ final class NativeLeanCommandsTest {
         assertFalse(Files.exists(tools));
         assertFalse(steps.toString().contains("PRIVATE"));
         assertFalse(steps.toString().contains("Trees"));
-        assertEquals(List.of("leanVersion", "lakeVersion", "audit", "challenge", "solution", "exportChallenge",
-                "exportSolution", "replay", "compare"), steps.stream().map(Invocation::name).toList());
+        assertEquals(COMMANDS, steps.stream().map(Invocation::name).toList());
         assertEquals(List.of("", "", "", "", "", "Challenge.ndjson", "Solution.ndjson", "", ""),
                 steps.stream().map(Invocation::output).toList());
         String suffix = File.separatorChar == '\\' ? ".exe" : "";
@@ -39,9 +40,9 @@ final class NativeLeanCommandsTest {
         String lake = bin.resolve("lake" + suffix).toString();
         assertEquals(List.of(lean, "--version"), steps.get(0).argv());
         assertEquals(List.of(lake, "--version"), steps.get(1).argv());
-        assertEquals(List.of(lean, "Audit.lean"), steps.get(2).argv());
+        assertEquals(List.of(lean, "-o", "Solution.olean", "Solution.lean"), steps.get(2).argv());
         assertEquals(List.of(lean, "-o", "Challenge.olean", "Challenge.lean"), steps.get(3).argv());
-        assertEquals(List.of(lean, "-o", "Solution.olean", "Solution.lean"), steps.get(4).argv());
+        assertEquals(List.of(lean, "Audit.lean"), steps.get(4).argv());
 
         String symbols = "Nat.add Nat.sub Nat.mul Nat.pow Nat.gcd Nat.div Nat.mod Nat.beq Nat.ble "
                 + "Nat.land Nat.lor Nat.xor Nat.shiftLeft Nat.shiftRight String.ofList Char.ofNat List "
@@ -57,6 +58,12 @@ final class NativeLeanCommandsTest {
                 "Solution.ndjson"), steps.get(7).argv());
         assertEquals(List.of(lake, "comparator", "--json", "--challenge-from-export", "Challenge.ndjson",
                 "--solution-from-export", "Solution.ndjson", "--inadvisably-no-sandbox"), steps.get(8).argv());
+    }
+
+    @Test void auditInspectsTheBuiltModuleInTargetOrderWithoutRepeatingTheSolution() {
+        String expected = "import Solution\n#print axioms Trees.case_2\n#print axioms Other.first\n";
+        assertArrayEquals(expected.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                NativeLeanCommands.moduleAudit(TARGETS));
     }
 
     @Test void snapshotsCannotBeEditedAndASubsetNeverExpands() throws IOException {
@@ -108,6 +115,7 @@ final class NativeLeanCommandsTest {
         var large = IntStream.range(0, 20_001).mapToObj(i -> "n".repeat(26) + i).toList();
         assertTrue(plan(home, large, AXIOMS).get(5).argv().contains(large.getLast()));
         var isolated = NativeLeanCommands.isolatedPlan(large, AXIOMS);
+        assertEquals(COMMANDS, isolated.stream().map(Invocation::name).toList());
         assertEquals(4, isolated.get(5).argv().size());
         assertEquals(4, isolated.get(6).argv().size());
         assertTrue(NativeLeanCommands.library(isolated.getLast().argv()));
