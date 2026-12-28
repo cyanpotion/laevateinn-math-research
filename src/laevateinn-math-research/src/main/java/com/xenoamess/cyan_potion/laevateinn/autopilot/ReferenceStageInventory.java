@@ -166,13 +166,22 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     }
 
     static void checkStructure(String body) throws IOException {
+        var proposed = structure(body);
+        for (int i = 0; i < proposed.origins().size(); i++) {
+            require(https(proposed.origins().get(i)), "R" + (i + 1) + " 来源网址端口无效，请核对原文的 HTTPS 地址。");
+        }
+    }
+
+    private static ReferenceStageInventory structure(String body) throws IOException {
         // Reject detached markers before saving a new draft. Keep older editions readable for repair.
+        var index = parse("", "", body, Map.of());
         var checked = new HashSet<String>();
-        for (var use : parse("", "", body, Map.of()).uses()) {
+        for (var use : index.uses()) {
             if (checked.add(use.text())) {
                 require(use.supportsClaim(use.text()), use.id() + " 缺少同句主张。请把引用标记放在主张同行、句末标点之前。");
             }
         }
+        return index;
     }
 
     /** Validate the edit and return the original positions eligible for pending findings. */
@@ -215,7 +224,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     /** Revisions must retain an auditable structure once established. Older notes may need several repair passes. */
     static void preserveStructure(String original, String proposed) throws IOException {
         try {
-            checkStructure(original);
+            structure(original);
         } catch (Missing legacy) {
             return;
         }
@@ -223,11 +232,20 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     }
 
     static boolean https(String url) {
+        var address = httpsAddress(url);
+        // URI also accepts an empty port and numbers outside the range accepted by publicPage.
+        return address != null && !address.getRawAuthority().endsWith(":")
+                && address.getPort() != 0 && address.getPort() <= 65535;
+    }
+
+    // Keep the numbering and edit targets of older manuscripts, even if a new submission must fix a port.
+    private static URI httpsAddress(String url) {
         try {
             var address = URI.create(url);
-            return "https".equals(address.getScheme()) && address.getHost() != null && address.getUserInfo() == null;
+            return "https".equals(address.getScheme()) && address.getHost() != null && address.getUserInfo() == null
+                    ? address : null;
         } catch (IllegalArgumentException invalid) {
-            return false;
+            return null;
         }
     }
 
@@ -301,7 +319,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                 require(!MARKER.matcher(description).find() && !LINK.matcher(description).find(),
                         "同一书目行含额外编号或链接，请每行只列一条书目和一个末尾来源。");
                 String origin = row.group(3);
-                require(seen.add(origin) && https(origin), "书目来源重复或含私人标识，请逐条核对。");
+                require(seen.add(origin) && httpsAddress(origin) != null, "书目来源重复或含私人标识，请逐条核对。");
                 var dois = DOI.matcher(line).results().map(m -> m.group().replaceFirst("[.,;]+$", "")).toList();
                 require(dois.size() <= 1, "同一条目提供多个 DOI，请逐个核验并整理后复查。");
                 String id = "R" + row.group(1);
