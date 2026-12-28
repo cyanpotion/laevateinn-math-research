@@ -354,6 +354,11 @@ public final class PaperWorkspace implements AutoCloseable {
             if (failure != null) return failure;
             edits.add(new Edit(target, original, text));
         }
+        applyEdits(edits);
+        return "patched";
+    }
+
+    private void applyEdits(List<Edit> edits) throws IOException {
         check();
         try (var batch = new PatchBatch()) {
             for (var edit : edits) batch.prepare(edit);
@@ -361,7 +366,6 @@ public final class PaperWorkspace implements AutoCloseable {
             batch.checkActive();
             batch.rollback.clear();
         }
-        return "patched";
     }
 
     private record Staged(Edit edit, Path replacement, RecoveryFiles.Entry fresh,
@@ -539,6 +543,31 @@ public final class PaperWorkspace implements AutoCloseable {
         if (!draft.challenge().isEmpty()) write(CHALLENGE, draft.challenge());
         if (!draft.solution().isEmpty()) write(SOLUTION, draft.solution());
         if (!draft.claims().isEmpty()) write(CLAIMS, draft.claims());
+    }
+
+    /** Attach only the authorized previous edition's files. Nothing under previous/ is collected by draft(). */
+    public synchronized void restoreReference(ProofScratch.Draft draft) throws IOException {
+        check();
+        if (draft == null) throw new IOException();
+        var edits = new ArrayList<Edit>();
+        reference(edits, CHALLENGE, draft.challenge());
+        reference(edits, SOLUTION, draft.solution());
+        reference(edits, CLAIMS, draft.claims());
+        if (!edits.isEmpty()) applyEdits(edits);
+    }
+
+    private void reference(List<Edit> edits, String name, String text) throws IOException {
+        if (text == null) throw new IOException();
+        if (text.isEmpty()) return;
+        if (name.equals(CLAIMS)) {
+            ProofScratch.checkClaims(text);
+        } else {
+            if (ProofScratch.unsafeLine(text) != 0) throw new IOException("上版 Lean 源码含无法安全恢复的字符。");
+            OutboundMaterial.check(text, true);
+        }
+        Path target = destination("previous/" + name);
+        if (existing(target) != null) throw new IOException("上版参考文件已存在，未覆盖。");
+        edits.add(new Edit(target, null, text));
     }
 
     private String optional(String path) throws IOException {

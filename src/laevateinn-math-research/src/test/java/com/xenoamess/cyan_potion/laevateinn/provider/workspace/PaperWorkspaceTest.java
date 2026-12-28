@@ -190,6 +190,68 @@ class PaperWorkspaceTest {
         assertEquals(1, cleanups.get());
     }
 
+    @Test void previousProofFilesAreSearchableAndPagedButNeverCollectedAsANewDraft() throws Exception {
+        String page = "-- " + "𝔸".repeat(12 * 1024 - 4) + "\n";
+        String claims = "[\n\t{\"statement\":\"previous claim\"}\n]";
+        try (var work = filesOnly()) {
+            work.restoreReference(new Draft(CHALLENGE, page + SOLUTION, claims));
+            assertEquals("previous/lean/Challenge.lean\nprevious/lean/Solution.lean\nprevious/lean/claims.json\nrequest.txt\n",
+                    call("list_files", JsonNodeFactory.instance.objectNode().putNull("offset")));
+            assertEquals(CHALLENGE, read("previous/lean/Challenge.lean"));
+            assertEquals(claims, read("previous/lean/claims.json"));
+            assertEquals(page + "\n[next offset=12288]", read("previous/lean/Solution.lean"));
+            assertEquals(SOLUTION, call("read_file", path("previous/lean/Solution.lean").put("offset", 12288)));
+            assertEquals("previous/lean/Solution.lean:2: " + SOLUTION,
+                    call("search_files", JsonNodeFactory.instance.objectNode().put("literal", "by rfl")));
+            assertEquals(INPUT, read("request.txt"));
+            assertTrue(Files.notExists(root.resolve("lean")));
+            assertEquals(new Draft("", ""), work.draft());
+            assertEquals("saved", write("lean/Solution.lean", "new attempt"));
+            assertEquals(new Draft("", "new attempt"), work.draft());
+        }
+    }
+
+    @Test void previousProofSkipsEmptyFilesAndPreservesBothExistingTrees() throws Exception {
+        try (var work = filesOnly()) {
+            var current = new Draft("new challenge", "new solution", "[]");
+            work.restore(current);
+            work.restoreReference(new Draft("", ""));
+            assertTrue(Files.notExists(root.resolve("previous")));
+            work.restoreReference(new Draft("", SOLUTION));
+            assertThrows(IOException.class, () -> work.restoreReference(new Draft(CHALLENGE, "replacement", "[]")));
+            assertEquals(SOLUTION, read("previous/lean/Solution.lean"));
+            assertTrue(Files.notExists(root.resolve("previous/lean/Challenge.lean")));
+            assertTrue(Files.notExists(root.resolve("previous/lean/claims.json")));
+            assertEquals(current, work.draft());
+        }
+    }
+
+    @Test void anUnsafeReferenceIsRejectedInFullBeforeAnyFilesBecomeVisible() throws Exception {
+        try (var work = filesOnly()) {
+            for (var unsafe : List.of(new Draft("private-test@example.test", SOLUTION),
+                    new Draft(CHALLENGE, SOLUTION.repeat(500) + "\\affiliation{private-test}"),
+                    new Draft(CHALLENGE, "private-test\tbad"),
+                    new Draft(CHALLENGE, SOLUTION, "{\"password\":\"private-test\"}"))) {
+                var failure = assertThrows(IOException.class, () -> work.restoreReference(unsafe));
+                assertFalse(failure.getMessage().contains("private-test"));
+                assertTrue(Files.notExists(root.resolve("previous")));
+            }
+            assertEquals(new Draft("", ""), work.draft());
+        }
+    }
+
+    @Test void revokingTheGrantDuringReferencePublicationLeavesNoPartialCopy() throws Exception {
+        try (var work = PaperWorkspace.initialize(root, INPUT, "", () -> {
+            if (Files.exists(root.resolve("previous/lean/Challenge.lean"))) valid.set(false);
+            return valid.get();
+        }, command -> fail(), cleanups::incrementAndGet)) {
+            assertThrows(IOException.class, () -> work.restoreReference(new Draft(CHALLENGE, SOLUTION, "[]")));
+            assertFalse(valid.get());
+            assertTrue(Files.notExists(root.resolve("previous")));
+            assertEquals(INPUT, Files.readString(root.resolve("request.txt")));
+        }
+    }
+
     @Test void aClaimsFileCanBeStartedFirstAndContinuedInANewWorkspace() throws Exception {
         var store = new ProofScratch(temp, "paper", "v2", "account", "DIRECT");
         String prefix = "[\n" + "\t{\"statement\":\"公式 𝔸\",\"line\":1},\n".repeat(20_001);
