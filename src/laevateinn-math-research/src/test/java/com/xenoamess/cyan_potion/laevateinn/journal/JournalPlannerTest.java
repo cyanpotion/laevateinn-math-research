@@ -76,6 +76,23 @@ class JournalPlannerTest {
         new SubmissionLedger(profile).record(id, Event.decision(UUID.randomUUID(), type, null, new Evidence("entry", true)));
     }
 
+    @Test void aDifferentRouteAtTheSameJournalNeedsFreshReviewAndCannotReplaceTheOldSlot() throws Exception {
+        var prior = planner().select(request("paper", normal(B))).registered().orElseThrow();
+        var lastDay = new Source(SOURCE.link(), "检查到今天", TODAY, TODAY);
+        var expires = new Price(false, BigDecimal.ZERO, "USD", lastDay);
+        var alternative = new Target(A.journal(), "second");
+        var request = request("paper", route(A, LIMITS, expires, null), normal(alternative));
+        var reviewed = planner().compare(request);
+        assertEquals(A, reviewed.recommendation().orElseThrow().candidate().target());
+        var tomorrow = new JournalPlanner(profile, new RuleLoader(PUBLIC),
+                Clock.fixed(CLOCK.instant().plusSeconds(86400), ZoneOffset.UTC));
+        var fresh = tomorrow.compare(request);
+        assertEquals(alternative, fresh.recommendation().orElseThrow().candidate().target());
+        assertThrows(SelectionChanged.class, () -> tomorrow.selectReviewed(request, reviewed));
+        assertEquals(prior, planner().compare(request).registered().orElseThrow());
+        assertEquals(alternative, tomorrow.selectReviewed(request, fresh).registered().orElseThrow().target());
+    }
+
     @Test void previewConsumesNothingAndSamePaperDoesNotCompeteWithItself() throws Exception {
         var planner = planner();
         var req = request("first", normal(A), normal(B));
@@ -211,6 +228,36 @@ class JournalPlannerTest {
         assertEquals(B, planner().compare(request("one", normal(A))).registered().orElseThrow().target());
         planner.release(updated);
         assertTrue(planner().compare(request("one", normal(A))).registered().isEmpty());
+    }
+
+    @Test void concurrentReservationsDoNotRedirectTheLosingPaperToAnUnreviewedFallback() throws Exception {
+        var single = new Limits(1, SOURCE, 0, "投稿日", Applicability.DOES_NOT_APPLY, null, SOURCE);
+        var first = route(A, single, FREE, null);
+        var left = request("one", first, normal(B));
+        var right = request("two", first, normal(B));
+        var one = planner();
+        var two = planner();
+        var reviewedLeft = one.compare(left);
+        var reviewedRight = two.compare(right);
+        var start = new CountDownLatch(1);
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var a = workers.submit(() -> { start.await(); return one.selectReviewed(left, reviewedLeft); });
+            var b = workers.submit(() -> { start.await(); return two.selectReviewed(right, reviewedRight); });
+            start.countDown();
+            int changed = 0;
+            for (var future : List.of(a, b)) {
+                try {
+                    assertEquals(A, future.get().registered().orElseThrow().target());
+                } catch (java.util.concurrent.ExecutionException failed) {
+                    assertInstanceOf(SelectionChanged.class, failed.getCause());
+                    changed++;
+                }
+            }
+            assertEquals(1, changed);
+        }
+        var occupancy = planner().compare(request("third", normal(A), normal(B))).comparison();
+        assertEquals(1, occupancy.getFirst().occupied().size());
+        assertTrue(occupancy.getLast().occupied().isEmpty());
     }
 
     @Test void concurrentLastSlotHasOnlyOneWinner() throws Exception {

@@ -225,15 +225,13 @@ public final class VenueAutomation {
         if (!id.equals(proposal.request().paperId()) || !revision.equals(proposal.request().revision()))
             throw new IOException("首投计划与本篇稿件或版本不符，请重新核对。");
         proposal.selected();
+        if (saved != null && (saved.release() || !budget().equals(proposal.request().budget())))
+            throw new SelectionChanged();
         if (!local.rulesDigest().equals(rulesDigest) || !proposal.decision().rulesDigest().equals(rulesDigest)
                 || !proposal.decision().playerChoice().equals(local.playerChoice())) {
             throw new IOException("选刊规范或人工首投指令已更新，请重新核对。");
         }
-        if (saved != null && saved.choice() != null) {
-            var manual = deskPlan().selected();
-            if (!manual.candidate().target().equals(proposal.selected().candidate().target()))
-                throw new IOException("与人工首投信息不一致，请核对期刊标识与路线。");
-        }
+        if (saved != null && saved.choice() != null) deskPlan().decision().requireSameSelection(proposal.decision());
         String preserved = saved == null || refreshGenerated ? proposal.survey() : snapshot.form();
         requireCurrentRevision();
         // Another window may have reserved a newer edition while we waited for the writer lock.
@@ -241,9 +239,15 @@ public final class VenueAutomation {
         return store.save(snapshot.token(), preserved, () -> {
             requireCurrentRevision();
             rules.recheck();
+            // Recheck after waiting for the form writer, before replacing even the local survey.
+            var current = compare(proposal.survey());
+            if (!current.request().equals(proposal.request())) throw new SelectionChanged();
+            current.decision().requireSameSelection(proposal.decision());
         }, () -> {
-            var decision = planner.select(proposal.request());
+            // Manual submissions can still change independently of the form writer.
+            var decision = planner.selectReviewed(proposal.request(), proposal.decision());
             var read = compare(proposal.survey());
+            read.decision().requireSameSelection(proposal.decision());
             var verified = store.read();
             if (!decision.registered().equals(read.decision().registered()) || !read.decision().rulesDigest().equals(rulesDigest)
                     || !read.decision().playerChoice().equals(local.playerChoice()) || !verified.form().equals(preserved)) {

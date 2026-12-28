@@ -235,10 +235,26 @@ public final class JournalPlanner {
         }
     }
 
+    /** A fresh survey is required before reserving a different journal or publication route. */
+    public static final class SelectionChanged extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+
+        public SelectionChanged() {
+            super("首投路线或选刊条件已变化，请重新核对期刊、费用、名额和冷却期。");
+        }
+    }
+
     /** Recommendation can be absent while a previously registered plan remains in force. */
     public record Decision(String rulesDigest, int projectLimit, LocalDate date, List<Assessment> comparison,
                            Optional<Target> playerChoice, Optional<Assessment> recommendation,
-                           Optional<Slot> registered, String reason) { }
+                           Optional<Slot> registered, String reason) {
+        public void requireSameSelection(Decision reviewed) throws SelectionChanged {
+            if (!rulesDigest.equals(reviewed.rulesDigest) || !playerChoice.equals(reviewed.playerChoice)
+                    || recommendation.isEmpty() || reviewed.recommendation.isEmpty()
+                    || !recommendation.get().candidate().target().equals(reviewed.recommendation.get().candidate().target()))
+                throw new SelectionChanged();
+        }
+    }
 
     private final RuleLoader rules;
     private final Clock clock;
@@ -255,22 +271,27 @@ public final class JournalPlanner {
 
     /** Preview the current choice without consuming capacity. */
     public Decision compare(Request request) throws IOException {
-        return decide(request, false, null, false);
+        return decide(request, false, null, false, null);
     }
 
     /** Automatically choose among feasible routes, respecting any existing player instruction. */
     public Decision select(Request request) throws IOException {
-        return decide(request, true, null, false);
+        return decide(request, true, null, false, null);
+    }
+
+    /** Recompute under the ledger lock and reserve only the reviewed route. */
+    public Decision selectReviewed(Request request, Decision reviewed) throws IOException {
+        return decide(request, true, null, false, Objects.requireNonNull(reviewed));
     }
 
     /** Save a player instruction even if blocked. Keep the old slot until the switch succeeds. */
     public Decision override(Request request, Target choice) throws IOException {
-        return decide(request, true, Objects.requireNonNull(choice), false);
+        return decide(request, true, Objects.requireNonNull(choice), false, null);
     }
 
     /** Withdraw a player instruction and re-evaluate the automatic choice. */
     public Decision resumeAutomatic(Request request) throws IOException {
-        return decide(request, true, null, true);
+        return decide(request, true, null, true, null);
     }
 
     /** Cancel a local plan only. The submission ledger owns all manual events and closures. */
@@ -322,7 +343,8 @@ public final class JournalPlanner {
         return live;
     }
 
-    private Decision decide(Request req, boolean write, Target choice, boolean automatic) throws IOException {
+    private Decision decide(Request req, boolean write, Target choice, boolean automatic, Decision reviewed)
+            throws IOException {
         return ledger.update(write, state -> {
             var snapshot = rules.snapshot(2, RuleLoader.Role.COORDINATOR);
             int limit = projectLimit(snapshot.text());
@@ -365,8 +387,11 @@ public final class JournalPlanner {
                 }
             }
             if (write && !timelines.equals(submissions.timelines())) throw new IOException("投稿档案已更新，请重新核对名额及冷却期");
-            return new Decision(snapshot.digest(), limit, now.toLocalDate(), reviews, Optional.ofNullable(desired),
+            var decision = new Decision(snapshot.digest(), limit, now.toLocalDate(), reviews, Optional.ofNullable(desired),
                     recommendation, Optional.ofNullable(live.get(id)), reason);
+            // JournalLedger writes the transaction only after this callback returns successfully.
+            if (reviewed != null) decision.requireSameSelection(reviewed);
+            return decision;
         });
     }
 

@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.venues;
 
+import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.SelectionChanged;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import org.junit.jupiter.api.Test;
@@ -30,12 +31,61 @@ class VenueAutomationBindingTest {
     }
 
     private static VenueAutomation.Plan survey(VenueAutomation desk, String journal) throws IOException {
+        return desk.survey(List.of(route(journal)));
+    }
+
+    private static Map<String, String> route(String journal) {
         var route = new HashMap<>(Map.of("期刊", journal, "路线", "regular", "级别", "主投", "分区体系", "样例",
                 "学科", "数学", "分区版本", "样本", "分区", "三区", "匹配", "是", "理由", "学科一致", "开放获取", "否"));
         route.putAll(Map.of("AI研究", "允许", "AI写作", "允许", "AI披露", "要求", "AI署名", "禁止", "AI代投", "禁止",
                 "费用", "0", "币种", "USD", "名额", "1", "冷却天数", "0", "冷却适用", "否"));
         route.put("来源", "https://synthetic.invalid/guide | 练习指南全页 | 2000-01-01 | 2099-12-31");
-        return desk.survey(List.of(route));
+        return route;
+    }
+
+    @Test void anotherPaperTakingTheReviewedSlotDoesNotReserveTheFallbackOrWriteItsForm() throws IOException {
+        var store = notebook().store();
+        for (String id : List.of("waiting", "other")) {
+            store.create(id, "Synthetic " + id);
+            store.saveDraft(id, "A sample lemma", null);
+        }
+        var waiting = desk("waiting", 1);
+        var routes = List.of(route("First Journal"), route("Fallback Journal"));
+        var reviewed = waiting.survey(routes);
+        assertEquals("First Journal", reviewed.selected().candidate().target().journal().name());
+        var rules = reviewed.decision().rulesDigest();
+        var other = desk("other", 1);
+        var taken = other.reserve(survey(other, "First Journal"), rules, true).plan().checkedSlot();
+        assertThrows(SelectionChanged.class, () -> waiting.reserve(reviewed, rules, true));
+        var reopened = desk("waiting", 1);
+        assertEquals(waiting.generation(), reopened.generation());
+        assertFalse(reopened.hasRecord());
+        assertTrue(reopened.registered().isEmpty());
+        assertEquals(taken, desk("other", 1).registered().orElseThrow());
+        var fresh = reopened.survey(routes);
+        assertEquals("Fallback Journal", fresh.selected().candidate().target().journal().name());
+        assertEquals(fresh.selected().candidate().target(), reopened.reserve(fresh, rules, true).plan().checkedSlot().target());
+    }
+
+    @Test void aReopenedDeskCannotReuseAProposalFromBeforeThePlayerChangedTheBudget() throws IOException {
+        var book = notebook();
+        book.store().create("paper", "Synthetic");
+        book.store().saveDraft("paper", "A sample lemma", null);
+        var route = route("Paid Journal");
+        route.put("费用", "100");
+        var before = desk("paper", 1);
+        var proposal = before.survey(List.of(route));
+        var rules = proposal.decision().rulesDigest();
+        var header = VenueDesk.template(book, "paper", 1, HOME, profile).lines().findFirst().orElseThrow();
+        var form = header + "\n" + proposal.survey().replace("费用偏好=优先免费", "费用偏好=只投免费");
+        assertTrue(VenueDesk.save(book, "paper", 1, HOME, profile, form).startsWith("已保存"));
+        var current = desk("paper", 1);
+        assertTrue(current.registered().isEmpty());
+        assertThrows(IOException.class, () -> before.reserve(proposal, rules, true));
+        assertThrows(SelectionChanged.class, () -> current.reserve(proposal, rules, true));
+        var after = desk("paper", 1);
+        assertEquals(current.generation(), after.generation());
+        assertTrue(after.registered().isEmpty());
     }
 
     @Test void aLateSurveyCannotRollBackThePlanSavedFromANewerEdition() throws IOException {
