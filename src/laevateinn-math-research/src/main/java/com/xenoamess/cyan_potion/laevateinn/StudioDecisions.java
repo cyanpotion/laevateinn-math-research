@@ -172,8 +172,8 @@ final class StudioDecisions {
                 if (!revision.equals(event.report().revision()) || !revision.equals(event.attempt().revision())
                         || !policy.equals(event.attempt().rulesVersion())) return "";
                 int saved = s.stagedProofCount(notebook, paper.id(), edition);
-                if (saved < 1 || saved >= 1000 || !run.equals(notebook.run(paper.id()).orElse(null))) return "";
-                return "\n本机已暂存 " + saved + " 项声明，尚未验证。下轮从第 " + (saved + 1) + " 项继续。";
+                if (saved < 1 || !run.equals(notebook.run(paper.id()).orElse(null))) return "";
+                return "\n本机已暂存 " + saved + " 项声明，尚未验证。下轮从第 " + (saved + 1L) + " 项继续。";
             } catch (IOException | IllegalArgumentException unavailable) {
                 return "";
             }
