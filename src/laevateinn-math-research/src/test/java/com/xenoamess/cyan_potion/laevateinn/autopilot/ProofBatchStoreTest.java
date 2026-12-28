@@ -191,6 +191,127 @@ class ProofBatchStoreTest {
         }
     }
 
+    private void prepareRepair(int count) throws IOException {
+        var book = c.notebook();
+        String id = book.start(book.topics().add("Identities", "Check identities.").id(), "leanprover/lean4:v4.37.1").id();
+        book.saveDraft(id, "Identities", "Private claim\nSecond\nThird");
+        var run = book.saveRun(id, ResearchRun.start(id, 4).instruct("all", "Review all claims."));
+        c = new Stage.Context(book, root, c.profile(), run, 1, 70, Stage.revisionOf(book, id));
+        save(c, RULES, ROWS, prefix(count));
+    }
+
+    private static ArrayNode edit(int count, int index, String field, String value) {
+        var edited = prefix(count);
+        ((ObjectNode) edited.get(index)).put(field, value);
+        return edited;
+    }
+
+    @Test void repairOnlyChangesProofsAndPreservesTheContinuationPoint() throws IOException {
+        prepareRepair(2);
+        var before = load(c, RULES, ROWS);
+        var archive = snapshot(c.notebook().collection());
+        var edited = edit(2, 0, "proof", "exact Eq.refl n");
+        repair(c, RULES, ROWS, before, edited);
+        var saved = load(c, RULES, ROWS);
+        assertEquals(before.key(), saved.key());
+        assertEquals(before.draft(), saved.draft());
+        assertEquals(prefix(2), before.prefix());
+        assertEquals(edited, saved.prefix());
+        assertEquals("exact Example.first n", saved.prefix().get(1).get("proof").textValue());
+        edited.removeAll();
+        assertEquals(saved, load(c, RULES, ROWS));
+        assertThrows(IOException.class, () -> save(c, RULES, ROWS, before.prefix()));
+        assertThrows(IOException.class, () -> repair(c, RULES, ROWS, before, prefix(2)));
+        var last = JSON.createArrayNode().add(prefix(3).get(2));
+        assertEquals(3, ProofBatch.append(ROWS.stream().map(Row::target).toList(), saved.prefix(), last).size());
+        assertEquals(archive, snapshot(c.notebook().collection()));
+        assertFalse(Files.exists(c.profile().resolve("claims")));
+        assertFalse(Files.exists(c.profile().resolve("proof-checks")));
+    }
+
+    @Test void repairRechecksAllRowsAndKeepsNamesStatementsAndCountExact() throws IOException {
+        prepareRepair(2);
+        var before = load(c, RULES, ROWS);
+        var file = file(RULES);
+        var bytes = Files.readAllBytes(file);
+        for (var invalid : List.of(prefix(0), prefix(1), prefix(3),
+                edit(2, 0, "target", SECOND.target()), edit(2, 1, "statement", "(n : Nat) : n  = n"),
+                edit(2, 1, "statement", ": True"), edit(2, 0, "extra", "Private"),
+                edit(2, 0, "proof", "exact Example.second n"), edit(2, 1, "proof", "exact Example.second n"),
+                edit(2, 1, "proof", "Private.unsupported"))) {
+            var error = assertThrows(IOException.class, () -> repair(c, RULES, ROWS, before, invalid));
+            assertFalse(error.getMessage().contains("Private"));
+            assertArrayEquals(bytes, Files.readAllBytes(file));
+        }
+        var edited = edit(2, 1, "proof", "rfl");
+        var changed = List.of(FIRST, SECOND, new Row("C3", List.of(3), "Third", "none", "Proof",
+                "Example.third", List.of("C2")));
+        assertThrows(IOException.class, () -> repair(c, RULES, changed, before, edited));
+        assertThrows(IOException.class, () -> repair(c, "other", ROWS, before, edited));
+        assertThrows(IOException.class, () -> repair(c, RULES, ROWS, new Snapshot(before.key(), changed, before.prefix()), edited));
+        assertArrayEquals(bytes, Files.readAllBytes(file));
+    }
+
+    @Test void repairCannotRestoreAnOldPrefixOrReplaceMissingOrDamagedRecords() throws IOException {
+        prepareRepair(1);
+        var before = load(c, RULES, ROWS);
+        var edited = edit(1, 0, "proof", "symm\nrfl");
+        save(c, RULES, ROWS, prefix(2));
+        assertThrows(IOException.class, () -> repair(c, RULES, ROWS, before, edited));
+        var latest = load(c, RULES, ROWS);
+        assertEquals(prefix(2), latest.prefix());
+        var file = file(RULES);
+        Files.writeString(file, "Private damaged proof");
+        var failure = assertThrows(IOException.class, () -> repair(c, RULES, ROWS, latest, prefix(2)));
+        assertFalse(failure.getMessage().contains("Private"));
+        assertNull(failure.getCause());
+        assertEquals("Private damaged proof", Files.readString(file));
+        Files.delete(file);
+        assertThrows(IOException.class, () -> repair(c, RULES, ROWS, latest, prefix(2)));
+        assertFalse(Files.exists(file));
+    }
+
+    @Test void repairRequiresTheCurrentIdleCheckpointAndOriginalCollection() throws IOException {
+        prepareRepair(1);
+        var before = load(c, RULES, ROWS);
+        var edited = edit(1, 0, "proof", "symm\nrfl");
+        var book = new Notebook(root, c.profile(), Files.createDirectories(root.resolve("other")));
+        var other = new Stage.Context(book, root, c.profile(), c.run(), 1, 70, c.revision());
+        save(other, RULES, ROWS, prefix(1));
+        assertThrows(IOException.class, () -> repair(other, RULES, ROWS, before, edited));
+        assertEquals(prefix(1), load(other, RULES, ROWS).prefix());
+        var run = c.notebook().saveRun(c.id(), c.run().dispatch(c.revision(), RULES));
+        assertThrows(IOException.class, () -> repair(c, RULES, ROWS, before, edited));
+        var pending = new Stage.Context(c.notebook(), root, c.profile(), run, 1, 70, c.revision());
+        assertThrows(IOException.class, () -> repair(pending, RULES, ROWS, before, edited));
+        assertEquals(before, load(c, RULES, ROWS));
+    }
+
+    @Test void concurrentRepairsFromTheSameSnapshotNeverSilentlyOverwrite() throws Exception {
+        prepareRepair(2);
+        var before = load(c, RULES, ROWS);
+        var a = edit(2, 0, "proof", "exact Eq.refl n");
+        var b = edit(2, 1, "proof", "rfl");
+        var start = new CountDownLatch(1);
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var left = threads.submit(() -> tryRepair(start, before, a));
+            var right = threads.submit(() -> tryRepair(start, before, b));
+            start.countDown();
+            assertNotEquals(left.get(), right.get());
+            assertEquals(left.get() ? a : b, load(c, RULES, ROWS).prefix());
+        }
+    }
+
+    private boolean tryRepair(CountDownLatch start, Snapshot expected, ArrayNode edited) throws InterruptedException {
+        start.await();
+        try {
+            repair(c, RULES, ROWS, expected, edited);
+            return true;
+        } catch (IOException rejected) {
+            return false;
+        }
+    }
+
     @Test void rejectsAndPreservesDamagedOversizedOrResealedInvalidDraftsWithoutLeakingContent() throws Exception {
         save(c, RULES, ROWS, prefix(1));
         Path file = file(RULES);

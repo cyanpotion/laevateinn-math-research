@@ -84,10 +84,7 @@ final class ProofBatchStore {
         var binding = bind(c, rules, rows);
         if (emptyDestination != null && !emptyDestination.equals(binding.key())) throw new IOException(CHANGED);
         var checked = binding.validate(prefix);
-        var record = JSON.createObjectNode().put("key", binding.key()).put("sha256", digest(binding.key(), checked));
-        record.set("prefix", checked);
-        byte[] bytes = JSON.writeValueAsBytes(record);
-        if (bytes.length > LIMIT) throw new IOException("本版分批声明草稿过长。");
+        byte[] bytes = encode(binding, checked);
         ProfileFiles.update(profile(c), CATEGORY, binding.key() + ".json", current -> {
             if (current.isPresent()) {
                 if (emptyDestination != null) throw new IOException(CHANGED);
@@ -101,6 +98,43 @@ final class ProofBatchStore {
             return bytes;
         });
         binding.check(c);
+    }
+
+    /** A local edit may replace proofs only in the exact partial batch the player inspected. */
+    static void repair(Stage.Context c, String rules, List<ClaimDesk.Row> rows, Snapshot expected,
+                       ArrayNode replacement) throws IOException {
+        if (c.run().step() != 4 || c.run().pending() != null || c.edition() < 1
+                || expected == null || expected.prefix() == null || replacement == null) throw new IOException(CHANGED);
+        var binding = bind(c, rules, rows);
+        if (!binding.key().equals(expected.key()) || !binding.draft().equals(expected.draft()))
+            throw new IOException(CHANGED);
+        var before = expected.prefix().deepCopy();
+        var checked = binding.validate(replacement.deepCopy());
+        if (before.isEmpty() || before.size() != checked.size()) throw new IOException(CHANGED);
+        for (int i = 0; i < checked.size(); i++) {
+            var saved = before.get(i);
+            var edited = checked.get(i);
+            if (!saved.path("target").equals(edited.path("target"))
+                    || !saved.path("statement").equals(edited.path("statement"))) throw new IOException(CHANGED);
+        }
+        byte[] bytes = encode(binding, checked);
+        // Notebook checks can acquire paper locks. Never nest them inside the profile update.
+        c.ensureCurrent();
+        ProfileFiles.update(profile(c), CATEGORY, binding.key() + ".json", current -> {
+            if (current.isEmpty() || !before.equals(decode(binding, current.get()))) throw new IOException(CHANGED);
+            binding.check(c);
+            return bytes;
+        });
+        binding.check(c);
+        c.ensureCurrent();
+    }
+
+    private static byte[] encode(Binding binding, ArrayNode checked) throws IOException {
+        var record = JSON.createObjectNode().put("key", binding.key()).put("sha256", digest(binding.key(), checked));
+        record.set("prefix", checked);
+        byte[] bytes = JSON.writeValueAsBytes(record);
+        if (bytes.length > LIMIT) throw new IOException("本版分批声明草稿过长。");
+        return bytes;
     }
 
     private static String digest(String key, ArrayNode prefix) throws IOException {
