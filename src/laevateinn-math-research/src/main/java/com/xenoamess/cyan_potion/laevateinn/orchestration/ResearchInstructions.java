@@ -205,7 +205,9 @@ public final class ResearchInstructions {
                 + "第 %d 步，第 %d 组，本组第 %d/%d 次发送，计入本次后剩余 %d 次。\n"
                 .formatted(run.step(), run.group(), run.used() + 1, run.groupLimit(), run.groupLimit() - run.used() - 1);
         if (run.used() + 1 == run.groupLimit()) {
-            progress += "先交回本次实际结果。仍未通过则等待玩家决定，不自行开启下一组。\n";
+            progress += run.step() >= 4 && run.step() <= 6
+                    ? "先交回本次实际结果。调度器按授权处理核验续组和修稿补验，不自行开启下一组。\n"
+                    : "先交回本次实际结果。仍未通过则等待玩家决定，不自行开启下一组。\n";
         }
         progress += "若确认前作已覆盖当前核心问题，立即暂停本篇，保存原文位置、条件、结论和疑点，等待玩家选择 A 或 C。\n";
         if (!run.gaps().isEmpty()) {

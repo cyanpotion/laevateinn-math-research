@@ -82,13 +82,15 @@ final class ProofOpinionJourneyTest {
         var book = new Notebook(home, profile);
         String version = System.getProperty("laevateinn.test.nativeVersion", "4.37.1");
         String lock = LeanToolchains.resolve(LeanToolchains.choose(version), LeanToolchains.offline()).orElseThrow();
-        String id = book.start(book.topics().add("Addition", "Does adding zero preserve every number?").id(), lock, 2).id();
+        int limit = next == Next.CORRECTED ? 1 : 2;
+        String id = book.start(book.topics().add("Addition", "Does adding zero preserve every number?").id(), lock, limit).id();
         book.saveArticle(id, 0, "Addition", CLAIM + "\nProof. Apply the defining equation for addition.");
         String revision = Stage.revisionOf(book, id);
-        var ready = book.saveRun(id, ResearchRun.start(id, 4, 2).instruct("all", "请核对定理的完整量词。"));
+        var ready = book.saveRun(id, ResearchRun.start(id, 4, limit).instruct("all", "请核对定理的完整量词。"));
         var calls = new ArrayList<UUID>();
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
+            @Override public boolean continueVerification() { return next == Next.CORRECTED; }
 
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
@@ -102,7 +104,7 @@ final class ProofOpinionJourneyTest {
                 assertFalse(calls.contains(request));
                 calls.add(request);
                 var run = book.run(id).orElseThrow();
-                int round = run.pending().number();
+                int round = (run.group() - 1) * limit + run.pending().number();
                 assertEquals(independent ? 2 * round : 2 * round - 1, calls.size());
                 assertTrue(ClaimDesk.reviewed(book, id, 1, profile).isEmpty());
                 String statement = round == 2 && next == Next.CORRECTED ? GENERAL : WEAK;
@@ -163,6 +165,8 @@ final class ProofOpinionJourneyTest {
             var second = decisions.getLast();
             if (next == Next.CORRECTED) {
                 assertEquals(5, saved.step(), saved.gaps()::toString);
+                assertEquals(1, saved.history().stream().filter(e -> e.action() == ResearchRun.Action.EXTEND).count());
+                assertEquals(2, second.group());
                 assertEquals(ResearchRun.Action.PASS, second.action());
                 assertTrue(second.report().gaps(4).isEmpty());
                 var receipts = second.report().receipts();

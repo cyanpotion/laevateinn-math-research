@@ -259,7 +259,9 @@ final class AuditJourneyTest {
                 return ReferenceVerdictTest.pass(material);
             }
             assertEquals(run.step() == 6 || independent && run.step() == 5, search);
-            String role = run.step() + "." + run.pending().number() + (independent ? ".independent" : ".main");
+            int turn = run.pending().number();
+            if (scheduledStep == 6 && run.limit() == 1 && run.group() > 1) turn = run.group();
+            String role = run.step() + "." + turn + (independent ? ".independent" : ".main");
             calls.add(role);
             String origin = repairBlindQuote ? PREPRINT : ORIGIN;
             boolean verified = !run.skipped().contains(4);

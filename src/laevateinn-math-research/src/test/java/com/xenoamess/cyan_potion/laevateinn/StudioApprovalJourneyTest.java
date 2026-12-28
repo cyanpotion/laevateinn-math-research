@@ -180,6 +180,27 @@ final class StudioApprovalJourneyTest {
         unchanged(null);
     }
 
+    @Test void previewLimitsAutomaticExtensionsToRepairableChecksInThisDelegation() throws IOException {
+        for (int step : List.of(1, 4, 5, 6, 7)) {
+            var run = ResearchRun.start(initial.id(), step, 2);
+            try (var channel = new StudioChannel(room, run.id(), room.profile, 70, step)) {
+                String text = room.authorizationText(run, 70, channel);
+                assertTrue(text.contains("第 1 组最多 2 轮，已用 0 轮。新组默认 2 轮。"));
+                assertTrue(text.contains("预算不足、权限变化、撞题、遇到无法继续的阻碍或你暂停时会停下"));
+                assertTrue(text.contains("暂停后恢复或重启游戏须再次授权"));
+                assertFalse(text.contains("次数用尽会停下"));
+                assertEquals(step == 7, text.contains("第 7 步达到本组轮次上限会停下"));
+                for (String term : List.of("第 4、6 步未通过且可修复时", "本组轮次用尽后自动续组，直至通过",
+                        "必要时自动回第 4 步补验，通过后返回原步骤", "也会为补验续组", "其他步骤达到本组轮次上限会停下",
+                        "续组不增加预算，也不扩大授权范围")) {
+                    assertEquals(step < 7, text.contains(term), term);
+                }
+                assertTrue(text.indexOf("预算不足、权限变化") < text.indexOf("执行方式　"));
+            }
+        }
+        unchanged(null);
+    }
+
     @Test void approvalExplainsTheFinalReviewAndItsOwnLastBudgetSlot() throws Exception {
         var local = new ResearchProvider() {
             @Override public String id() { return "test"; }

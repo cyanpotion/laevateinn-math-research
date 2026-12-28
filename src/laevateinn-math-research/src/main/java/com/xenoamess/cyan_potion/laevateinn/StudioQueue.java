@@ -292,6 +292,7 @@ final class StudioQueue implements AutoCloseable {
         String payload = """
                 %s
                 本次只委托下列 %d 篇，每篇从第 1 步研究至上架。最多同时研究 %d 篇，每步每组最多 %d 轮。
+                %s
                 列表按顺序选取最多 100 篇可开题的新题。另有 %d 张冲突或待核题卡未纳入。
                 %s
                 有空位时才创建独立本机 Git。Lean 选择 %s。模型会收到各篇题名、问题、后续英文稿、
@@ -303,7 +304,8 @@ final class StudioQueue implements AutoCloseable {
                 工具结果会发送给模型。使用直连时，每次回传工具结果另计一次请求。
                 盲核不使用本机工具。不投稿或发布预印本。暂停递补只会停止尚未委托的论文。
                 已委托的论文可单独插话或暂停。退出后待开题项须重新授权。请逐篇核对题目，原样确认。"""
-                .formatted(StudioResearch.authorizationHeading(1), list.size(), schedule.parallel(), schedule.attempts(), skipped, budgets.apply(null), lean,
+                .formatted(StudioResearch.authorizationHeading(1), list.size(), schedule.parallel(), schedule.attempts(),
+                        StudioApproval.researchLimits(1), skipped, budgets.apply(null), lean,
                         StudioResearch.SOURCE_CONSENT)
                 + preview;
         long permission = ++ticket;

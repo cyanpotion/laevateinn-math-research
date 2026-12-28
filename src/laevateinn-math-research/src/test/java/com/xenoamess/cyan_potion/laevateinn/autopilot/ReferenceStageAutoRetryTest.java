@@ -49,16 +49,19 @@ final class ReferenceStageAutoRetryTest {
         }
     }
 
-    @Test void malformedPortsAreCorrectedByEachReaderBeforeComparisonAndOpinion(@TempDir Path home) throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 3})
+    void malformedPortsAreCorrectedByEachReaderBeforeComparisonAndOpinion(int limit, @TempDir Path home)
+            throws Exception {
         assumeTrue(TexCompiler.available());
         AuditJourneyTest.copyRules(home, 6);
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
-        String id = book.start(book.topics().add("Trees", "What happens on one vertex?").id(), "", 3).id();
+        String id = book.start(book.topics().add("Trees", "What happens on one vertex?").id(), "", limit).id();
         book.saveArticle(id, 0, "Trees", BODY + AuditJourneyTest.ORIGIN);
         AuditJourneyTest.registerSource(book, id, 1, home, profile);
         String revision = Stage.revisionOf(book, id);
-        var run = ResearchRun.start(id, 4, 3);
+        var run = ResearchRun.start(id, 4, limit);
         while (run.step() < 6) {
             while (run.status() == ResearchRun.Status.READY) {
                 run = run.dispatch(revision, "legacy");
@@ -71,6 +74,7 @@ final class ReferenceStageAutoRetryTest {
         var repairs = new ArrayList<String>();
         var channel = new ResearchPilot.Channel() {
             private String corrected;
+            @Override public boolean continueVerification() { return limit == 1; }
             @Override public boolean valid() { return true; }
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
@@ -112,6 +116,9 @@ final class ReferenceStageAutoRetryTest {
         }
         assertEquals(ResearchRun.Status.SHELVED, result.status(), result.gaps()::toString);
         assertEquals(List.of("initial", "blind"), repairs);
+        assertEquals(limit == 1 ? 1 : 0, result.history().stream()
+                .filter(e -> e.step() == 6 && e.action() == ResearchRun.Action.EXTEND).count());
+        assertEquals(result, new Notebook(home, profile).run(id).orElseThrow());
         assertEquals(List.of("6.1.main", "6.2.independent", "6.2.main"), script.calls);
         assertEquals(1, script.opinions.size());
         var decisions = result.history().stream().filter(e -> e.step() == 6 && e.report() != null).toList();

@@ -2471,6 +2471,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         return """
                 %s
                 仅委托本篇，从第 %d 步自动研究到上架。目标 %d%%。第 %d 组最多 %d 轮，已用 %d 轮。新组默认 %d 轮。
+                %s
                 执行方式　%s
                 %s
                 %s
@@ -2483,7 +2484,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 自动启用本篇生成的证明，执行受限本机核验并由独立模型复核全文，
                 在游戏目录更新经验并上架。不向期刊投稿，不发布预印本。Shell 仅限本轮隔离副本。
                 %s
-                可暂停或插话。撞题、客观阻碍、授权变化或次数用尽会停下，重新启动游戏后须再次授权。
+                你可随时暂停或插话。
                 %s要修改资料请取消，回研究桌编辑。原样确认即开始。
 
                 %s
@@ -2491,7 +2492,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 %s
 
                 %s""".formatted(StudioResearch.authorizationHeading(expected.step()), expected.step(), goal, expected.group(), expected.groupLimit(),
-                        expected.used(), expected.limit(), channel.description(),
+                        expected.used(), expected.limit(), StudioApproval.researchLimits(expected.step()), channel.description(),
                         usage.roomLine(), usage.paperLine(), StudioResearch.SOURCE_CONSENT, continuation, paper.title(), question, String.join("\n", notes), manuscript);
     }
 

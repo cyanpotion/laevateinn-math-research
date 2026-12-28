@@ -91,6 +91,14 @@ public final class ResearchScheduler implements AutoCloseable {
             return new Result(ResearchRun::uncertain);
         }
 
+        /** Renew only the group that this authorized reply just exhausted, atomically with its receipt. */
+        public Result withVerificationContinuation() {
+            return new Result((run, id) -> {
+                var next = settle.apply(run, id);
+                return next != run && next.canContinueVerification() ? next.continueVerification() : next;
+            });
+        }
+
         /** Co-commit acknowledgements with their original result, without a second checkpoint write. */
         public Result withInstructionReceipt(ResearchRun.Attempt attempt, ResearchRun.InstructionReceipt receipt) {
             return new Result((run, id) -> {

@@ -378,7 +378,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     }
 
     private ResearchRun routeRevision() {
-        // An edit on the last authorized round waits for the player's decision on that step first.
+        // An edit on the last round must settle the editing group's limit before routing to proof.
         if (phase != Status.READY || (step != 5 && step != 6)
                 || revisionContinuation() == null || skipped().contains(4)) return this;
         int proofGroup = 1;
@@ -462,6 +462,40 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         var events = new ArrayList<>(history);
         events.add(new Event(Action.EXTEND, step, group, null, null, null, gaps, null, rounds));
         return new ResearchRun(id, limit, step, group + 1, 0, Status.READY, hold, null, gaps, events).routeRevision();
+    }
+
+    /** Eligibility only. The caller must still hold the active delegation for this settlement. */
+    public boolean canContinueVerification() {
+        if (status() != Status.LIMIT || step < 4 || step > 6 || history.size() < 2) return false;
+        // A later decision, interruption, unknown delivery or intervention breaks this pair.
+        var retry = history.getLast();
+        var sent = history.get(history.size() - 2);
+        var attempt = retry.attempt;
+        if (retry.action != Action.RETRY || retry.report == null || attempt == null || retry.gaps.isEmpty()
+                || sent.action != Action.DISPATCH || !attempt.equals(sent.attempt)
+                || sent.step != retry.step || sent.group != retry.group
+                || attempt.step != retry.step || attempt.group != retry.group
+                || !attempt.id.equals(id + "-attempt-" + (history.size() - 1))) return false;
+        var meaning = retry.report.meaning();
+        if (meaning != StepReport.Meaning.INCOMPLETE && meaning != StepReport.Meaning.COMPLETE) return false;
+
+        boolean revised = requiresRevisionProof(retry) && !skipped().contains(4);
+        if (retry.step != step) {
+            // A mid-group edit returned to a proof group whose last slot had already passed.
+            return step == 4 && revised && attempt.number < groupLimit(retry.step, retry.group)
+                    && gaps.equals(List.of(REVISION_PROOF_GAP));
+        }
+        // A review merits an extension only to route a locally confirmed new edition back to proof.
+        if (retry.group != group || attempt.number != used) return false;
+        return revised || (step != 5 && attempt.revision.equals(retry.report.revision()));
+    }
+
+    /** Continue mandatory verification without granting a pass, skipping a check or reserving a call. */
+    public ResearchRun continueVerification() {
+        if (!canContinueVerification()) throw new IllegalStateException("当前研究进度不允许自动续组。");
+        // A last-slot edit first renews its own group. Its separate proof group may also be full.
+        var next = extend();
+        return next.step == 4 && next.status() == Status.LIMIT ? next.extend() : next;
     }
 
     /** Reason this step requires a pass even at the group limit, or empty for optional steps. */

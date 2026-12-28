@@ -294,6 +294,8 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     @Override public boolean workspaces() { return true; }
 
+    @Override public boolean continueVerification() { return true; }
+
     @Override public boolean carryRegisteredSources() { return true; }
 
     @Override public Optional<ResearchPilot.Preprints> preprints() {

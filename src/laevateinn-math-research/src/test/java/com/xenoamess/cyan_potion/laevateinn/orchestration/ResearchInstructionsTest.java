@@ -361,7 +361,8 @@ class ResearchInstructionsTest {
         assertTrue(main.instructions().contains("无需等待我的确认，持续推进直至完成"));
         assertTrue(main.instructions().contains("每轮交回结果，由调度器核对同版证据并续发"));
         assertTrue(main.instructions().contains("第 2/2 次发送，计入本次后剩余 0 次"));
-        assertTrue(main.instructions().contains("等待玩家决定"));
+        assertTrue(main.instructions().contains("调度器按授权处理核验续组和修稿补验"));
+        assertFalse(main.instructions().contains("仍未通过则等待玩家决定"));
         var data = new ObjectMapper().readTree(main.input());
         assertTrue(data.path("人工跳过步骤与缺口").has("5"));
         assertTrue(data.path("本步待处理项").toString().contains("独立只读全量盲核表"));

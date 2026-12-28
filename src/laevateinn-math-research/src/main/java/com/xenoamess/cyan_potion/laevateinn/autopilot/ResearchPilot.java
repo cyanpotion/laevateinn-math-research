@@ -276,6 +276,8 @@ public final class ResearchPilot implements AutoCloseable {
                 throws IOException { }
         /** Only the paper coordinator receives a disposable working copy. */
         default boolean workspaces() { return false; }
+        /** Applies only while a delegation explicitly covering mandatory verification is active. */
+        default boolean continueVerification() { return false; }
         /** The delegation explicitly covers local reuse of unchanged, previously registered source pages. */
         default boolean carryRegisteredSources() { return false; }
         /** Separate opt-in for anonymous public PDF retrieval. A local carry never implies network access. */
@@ -418,7 +420,11 @@ public final class ResearchPilot implements AutoCloseable {
                     }
                     var coordinator = new Coordinator(reserved.pending());
                     try {
-                        return coordinator.attach(execute(reserved, round, stage, grant, policies, coordinator));
+                        var result = coordinator.attach(execute(reserved, round, stage, grant, policies, coordinator));
+                        if (ready.step() >= 4 && ready.step() <= 6 && !closed
+                                && grant.channel.continueVerification() && grant.active())
+                            return result.withVerificationContinuation();
+                        return result;
                     } catch (InterruptedException cancelled) {
                         Thread.currentThread().interrupt();
                         return coordinator.attach(Result.unknown());

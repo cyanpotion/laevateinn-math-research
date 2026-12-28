@@ -4,6 +4,17 @@ import java.util.function.Consumer;
 
 /** Desktop-only confirmation of a fixed payload. The callback may itself open a new approval. */
 final class StudioApproval implements ResearchSession.Prompt {
+    static String researchLimits(int firstStep) {
+        String rounds = firstStep == 7 ? "第 7 步达到本组轮次上限会停下。\n" : """
+                本次委托中，第 4、6 步未通过且可修复时，本组轮次用尽后自动续组，直至通过。
+                第 5、6 步正式改稿后，必要时自动回第 4 步补验，通过后返回原步骤。若本轮用完组内次数，也会为补验续组。
+                其他步骤达到本组轮次上限会停下。续组不增加预算，也不扩大授权范围。
+                """;
+        return rounds + """
+                预算不足、权限变化、撞题、遇到无法继续的阻碍或你暂停时会停下。
+                暂停后恢复或重启游戏须再次授权。""";
+    }
+
     private final Consumer<Runnable> onGameThread;
     private ResearchSession.Prompt input;
     private StudioApprovalPanel panel;
