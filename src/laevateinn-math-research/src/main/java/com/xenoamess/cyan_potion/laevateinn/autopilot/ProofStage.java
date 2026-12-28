@@ -945,6 +945,17 @@ public final class ProofStage implements Stage {
                         || LeanToolchains.readLock(root).isEmpty()));
     }
 
+    /** Only the local result of a completed replay followed by a negative independent review.
+     * The text after the label is untrusted and never supplies a verdict. */
+    public static String previousOpinion(StepReport report) {
+        if (report.meaning() != StepReport.Meaning.INCOMPLETE || !report.receipts().isEmpty()
+                || report.unresolved().size() != 1 || report.localGapCount() != 1) return "";
+        String result = report.localGaps().getFirst();
+        if (result.startsWith(ProofVerdict.FAILED)) return "上轮本机核验通过，独立复核未通过。";
+        if (result.startsWith(ProofVerdict.UNCERTAIN)) return "上轮本机核验通过，独立复核认为证据不足。";
+        return "";
+    }
+
     /** Render only known local stage failures. Never copy process output into the player guidance. */
     public static String nativeFailureAdvice(String gap) {
         if (gap == null) return "";

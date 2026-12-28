@@ -242,6 +242,8 @@ final class StudioDesk {
                 return reason + (run.pending() == null ? "，新版待补证。" : "，正在为新版补证。");
             }
             var local = report.localGaps();
+            String opinion = ProofStage.previousOpinion(report);
+            if (!opinion.isEmpty()) return opinion + proofNotes(local);
             if (report.receipts().isEmpty()) {
                 if (local.size() == 1) {
                     String batch = ProofStage.batchHint(local.getFirst());

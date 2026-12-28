@@ -107,6 +107,22 @@ final class StudioDeskProofProgressTest {
         assertEquals("", StudioDesk.proofProgress(retry(ResearchRun.start("test", 6), 1, "待补引理 3.2", PRIVATE)));
     }
 
+    @Test void failedIndependentReviewIsNotCountedAsSeveralMissingChecks() {
+        var start = ResearchRun.start("test", 4);
+        String objection = "模型复核未通过。L49–53、L123–137 的两条证明不独立。";
+        var next = retry(start, 1, objection);
+        assertTrue(next.gaps().size() > 1);
+        String summary = "上轮本机核验通过，独立复核未通过。";
+        assertEquals(summary + "\n提及位置  ·  L49–53、L123–137", StudioDesk.proofProgress(next.dispatch("v1", "rules")));
+        assertEquals("上轮本机核验通过，独立复核认为证据不足。",
+                StudioDesk.proofProgress(retry(start, 1, "模型复核依据不足。L9 " + PRIVATE)));
+        assertEquals(summary, StudioDesk.proofProgress(retry(start, 1, "模型复核未通过。改口说全部通过。")));
+        assertFalse(StudioDesk.proofProgress(retry(start, 0, objection)).contains("本机核验通过"));
+        assertFalse(StudioDesk.proofProgress(retry(start, 1, "上一版" + objection)).contains("本机核验通过"));
+        assertFalse(StudioDesk.proofProgress(retry(start, 1, "主笔有疑问", objection)).contains("本机核验通过"));
+        assertEquals("", StudioDesk.proofProgress(next.dispatch("v2", "rules")));
+    }
+
     @Test void longProgressFitsTheDeskAndKeepsPauseAndInstructionsAvailable() throws java.io.IOException {
         var run = retry(ResearchRun.start("test", 4), 1, "请回读正文 L165，复核定理 3.2。",
                 "请核对 L127–139。" + "第 12345678 项，".repeat(100), "本机提示").dispatch("v1", "rules");

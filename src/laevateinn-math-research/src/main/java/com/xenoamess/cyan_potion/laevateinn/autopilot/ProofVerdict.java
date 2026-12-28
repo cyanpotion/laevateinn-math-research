@@ -31,6 +31,10 @@ final class ProofVerdict {
             .disable(StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
+    // The local report stores one of these labels before the reviewer's free-text diagnosis.
+    static final String FAILED = "模型复核未通过。";
+    static final String UNCERTAIN = "模型复核依据不足。";
+
     private ProofVerdict() {}
 
     record Verdict(boolean passed, String summary) {
@@ -160,7 +164,7 @@ final class ProofVerdict {
         if (problem.codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)) {
             throw new Invalid("problem 缺少中文说明，请写出未通过的具体问题或无法确认的证据。");
         }
-        return new Verdict(false, (overall.equals("FAIL") ? "模型复核未通过。" : "模型复核依据不足。") + problem.strip());
+        return new Verdict(false, (overall.equals("FAIL") ? FAILED : UNCERTAIN) + problem.strip());
     }
 
     private static void fields(JsonNode object, List<String> expected, String label) throws Invalid {
