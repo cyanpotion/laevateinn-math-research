@@ -206,7 +206,8 @@ final class ReviewScoreContractTest {
 
     @ParameterizedTest
     @CsvSource({"5,4.5", "5,不适用", "5,错标签", "6,不适用", "5,错摘录", "6,错摘录",
-            "5,错核对码", "6,错核对码", "6,错规范"})
+            "5,错核对码", "6,错核对码", "6,错规范", "5,多余规范",
+            "5,漏摘录", "6,漏摘录", "5,意见类型", "6,意见类型"})
     void bothRolesCanRepairWithinOneRoundAndArchiveOnlyTheCorrectedSheet(int task, String invalid,
                                                                         @TempDir Path home) throws Exception {
         boolean wrongBasis = invalid.equals("错核对码");
@@ -243,7 +244,17 @@ final class ReviewScoreContractTest {
         String correctedData = review.toString();
         boolean wrongLabel = invalid.equals("错标签");
         boolean wrongExcerpt = invalid.equals("错摘录");
-        if (wrongBasis) {
+        boolean missingExcerpt = invalid.equals("漏摘录");
+        boolean wrongIssues = invalid.equals("意见类型");
+        boolean extraRules = invalid.equals("多余规范");
+        if (missingExcerpt || wrongIssues) {
+            ((ObjectNode) blind).put("status", "INCOMPLETE");
+            if (missingExcerpt) review.remove("excerpt");
+            else review.put("issues", "[]");
+            main.put("status", "INCOMPLETE");
+        } else if (extraRules) {
+            review.put("reviewRules", "3".repeat(64));
+        } else if (wrongBasis) {
             review.put("basis", "EXT1-" + "1".repeat(64));
         } else if (wrongRules) {
             review.put("reviewRules", "2".repeat(64));
@@ -257,6 +268,7 @@ final class ReviewScoreContractTest {
             ((ObjectNode) review.at("/scores/基础·数学正确性")).put("score", invalid);
         }
         String missingImpact = main.toString();
+        main.put("status", "COMPLETE");
         data.put("impact", "已复核单点树陈述与证明，定义排除自环。");
         var sent = new ArrayList<UUID>();
         var channel = new ResearchPilot.Channel() {
@@ -273,6 +285,9 @@ final class ReviewScoreContractTest {
                 if (index == 1) {
                     assertTrue(message.input().endsWith(blind.toString()));
                     assertTrue(message.instructions().contains(wrongBasis ? "data.basis 与本版核对码不符"
+                            : missingExcerpt ? "缺少必填字段 excerpt"
+                            : wrongIssues ? "data.issues 必须是"
+                            : extraRules ? "第 5 步请省略 data.reviewRules"
                             : wrongRules ? "data.reviewRules 与本轮补审规范不符"
                             : wrongExcerpt ? "data.excerpt 与本版不符"
                             : wrongLabel ? "的键与本轮量表不符" : ".score 应为"));

@@ -597,19 +597,24 @@ public final class ResearchPilot implements AutoCloseable {
         if (!standard(stage)) return;
         try {
             if (!blind) ManuscriptDelivery.resolve(effective, data, original.manuscript());
-            if (reply.meaning() != StepReport.Meaning.COMPLETE) {
-                if (reply.meaning() == StepReport.Meaning.INCOMPLETE) {
-                    if (effective == 6 && !blind) ReferenceSubmission.progress(data);
-                    if (effective == 5 && blind && data.has("scores"))
-                        ReviewSubmission.scores(data.get("scores"), optionalScores);
-                }
+            // Open questions do not invalidate a sheet. Repair its format on the original
+            // evidence. A progress report without a sheet needs a new search instead.
+            boolean partialSheet = effective == 5 && reply.meaning() == StepReport.Meaning.INCOMPLETE
+                    && (blind ? data.has("scores") : data.has("clear") || data.has("replacement"));
+            if (reply.meaning() != StepReport.Meaning.COMPLETE && !partialSheet) {
+                if (reply.meaning() == StepReport.Meaning.INCOMPLETE && effective == 6 && !blind)
+                    ReferenceSubmission.progress(data);
                 return;
             }
             switch (effective) {
                 case 1, 3 -> ManuscriptSubmission.validate(effective, data);
                 case 2 -> JournalSubmission.validate(data);
                 case 4 -> ProofSubmission.validateDelivery(data, original.sources());
-                case 5 -> ReviewSubmission.validate(data, blind, optionalScores);
+                case 5 -> {
+                    if (stage instanceof ReviewStage && data.has("reviewRules"))
+                        throw new IOException("第 5 步请省略 data.reviewRules，仅公开规范的第 6 步补审需要填写。");
+                    ReviewSubmission.validate(data, blind, optionalScores);
+                }
                 case 6 -> ReferenceSubmission.validate(data, blind);
                 case 7 -> LessonSubmission.validate(data);
                 default -> throw new IOException("请核对本步交付要求。");
