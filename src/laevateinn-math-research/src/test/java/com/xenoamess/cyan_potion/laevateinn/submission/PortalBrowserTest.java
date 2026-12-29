@@ -129,6 +129,12 @@ class PortalBrowserTest {
                 window.attachChecked("document.querySelector('#spare')", file);
                 assertEquals("sample", window.evaluate("document.querySelector('#spare').files[0].text()").asText());
 
+                var nested = Files.createDirectories(home.resolve("paper-".repeat(20)).resolve("v3-".repeat(40)));
+                var attachment = Files.writeString(nested.resolve("main.tex"), "long path content");
+                window.attachChecked("document.querySelector('#spare')", attachment);
+                assertEquals("main.tex", window.evaluate("document.querySelector('#spare').files[0].name").asText());
+                assertEquals("long path content", window.evaluate("document.querySelector('#spare').files[0].text()").asText());
+
                 // Same host but a different port. Do not silently authorize the redirected page.
                 window.evaluate("setTimeout(() => location.href = 'http://127.0.0.1:"
                         + second.getAddress().getPort() + "/login', 20)");

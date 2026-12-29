@@ -194,7 +194,12 @@ public final class PortalBrowser implements AutoCloseable {
         String id = input.path("objectId").textValue();
         if (id == null) throw new IOException("附件栏已变化或不可用，请重新检查。");
         try {
-            cdp.call("DOM.setFileInputFiles", Map.of("objectId", id, "files", List.of(real.toString())));
+            String path = real.toString();
+            // On Windows Chromium can report a selected but unreadable, zero-byte file past MAX_PATH.
+            if (java.io.File.separatorChar == '\\' && path.length() >= 260 && !path.startsWith("\\\\?\\")) {
+                path = path.startsWith("\\\\") ? "\\\\?\\UNC\\" + path.substring(2) : "\\\\?\\" + path;
+            }
+            cdp.call("DOM.setFileInputFiles", Map.of("objectId", id, "files", List.of(path)));
         } finally {
             try {
                 cdp.call("Runtime.releaseObject", Map.of("objectId", id));
