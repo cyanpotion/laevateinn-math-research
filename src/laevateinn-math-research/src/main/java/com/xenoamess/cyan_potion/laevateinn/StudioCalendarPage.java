@@ -50,6 +50,7 @@ final class StudioCalendarPage {
     private final Map<LocalDate, List<Entry>> days = new HashMap<>();
     private final List<Entry> archive = new ArrayList<>();
     private LocalDate selected;
+    private int preferredDay;
     private LocalDate first;
     private boolean all, summary;
     private int page;
@@ -122,9 +123,15 @@ final class StudioCalendarPage {
     }
 
     private void select(LocalDate date) {
-        if (!selectable(date)) return;
-        selected = date;
-        first = date.withDayOfMonth(1).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        showMonth(date, date.getDayOfMonth());
+    }
+
+    private void showMonth(LocalDate month, int day) {
+        if (!selectable(month)) return;
+        // A short month only clips the displayed date. Keep the chosen day for the next turn.
+        preferredDay = day;
+        selected = month.withDayOfMonth(Math.min(day, month.lengthOfMonth()));
+        first = month.withDayOfMonth(1).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         page = 0;
         all = false;
     }
@@ -134,8 +141,8 @@ final class StudioCalendarPage {
     boolean key(String key) {
         if (summary) return false;
         switch (key) {
-            case "LEFT" -> select(selected.minusMonths(1));
-            case "RIGHT" -> select(selected.plusMonths(1));
+            case "LEFT" -> showMonth(selected.minusMonths(1), preferredDay);
+            case "RIGHT" -> showMonth(selected.plusMonths(1), preferredDay);
             case "UP" -> scroll(-1);
             case "DOWN" -> scroll(1);
             default -> { return false; }
@@ -152,7 +159,7 @@ final class StudioCalendarPage {
                 select(book.opened());
                 s.message = GUIDE;
             }
-            case "calendar_day" -> select(selected);
+            case "calendar_day" -> { all = false; page = 0; }
             case "calendar_all" -> { all = true; page = 0; }
             case "calendar_back" -> { summary = false; s.message = GUIDE; }
             case "calendar_summary" -> {
@@ -221,7 +228,10 @@ final class StudioCalendarPage {
         refresh(s);
         s.message = result;
         if (next != null && result.startsWith("已保存")) {
-            if (!all || original == null || !original.date().equals(next.date())) select(next.date());
+            if (original == null || !original.date().equals(next.date())) {
+                if (selected.equals(next.date())) all = false;
+                else select(next.date());
+            }
             var entries = entries();
             for (int i = 0; i < entries.size(); i++) {
                 if (next.equals(entries.get(i).reminder())) {

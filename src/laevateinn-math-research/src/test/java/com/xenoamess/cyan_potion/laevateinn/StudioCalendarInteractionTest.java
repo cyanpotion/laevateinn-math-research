@@ -89,6 +89,48 @@ class StudioCalendarInteractionTest {
         }
     }
 
+    @Test void browsingThroughFebruaryKeepsTheChosenDayUntilAnotherDayIsPicked() throws Exception {
+        var december = LocalDate.of(2027, 12, 31);
+        var leap = LocalDate.of(2028, 2, 29);
+        String form = StudioCalendar.template(profile(), december) + december + " | 待办 | 年末整理\n";
+        assertTrue(StudioCalendar.save(profile(), december, form).startsWith("已保存"));
+        try (var room = new ResearchSession(home, profile(), false)) {
+            room.nativeEditor();
+            press(room, "daily");
+            press(room, "calendar");
+            press(room, "calendar_all");
+            press(room, "calendar_jump_0");
+            key(room, "RIGHT");
+            assertEquals(december.plusMonths(1), room.calendar.selected());
+            press(room, "calendar_next");
+            assertEquals(leap, room.calendar.selected());
+            click(room, "calendar_add", true);
+            room.chatText("二月复核\n23:50");
+            click(room, "form_confirm", true);
+            key(room, "RIGHT");
+            assertEquals(december.plusMonths(3), room.calendar.selected());
+            press(room, "calendar_prev");
+            click(room, "calendar_note_0", true);
+            room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+            room.chatText("二月复核\n23:55");
+            click(room, "form_confirm", true);
+            key(room, "LEFT");
+            assertEquals(december.plusMonths(1), room.calendar.selected());
+            press(room, "calendar_next");
+            press(room, "calendar_cell_" + (leap.toEpochDay() - room.calendar.cell(0).toEpochDay()));
+            press(room, "calendar_next");
+            assertEquals(leap.plusMonths(1), room.calendar.selected());
+        }
+        try (var room = new ResearchSession(home, profile(), false)) {
+            press(room, "daily");
+            press(room, "calendar");
+            press(room, "calendar_all");
+            press(room, "calendar_jump_1");
+            assertEquals(leap, room.calendar.selected());
+            assertEquals("23:55", room.calendar.entries().getFirst().time());
+        }
+    }
+
     @Test void desktopFormAndToggleAffectOnlyTheChosenReminderAndSurviveReopening() throws Exception {
         try (var room = new ResearchSession(home, profile(), false)) {
             room.nativeEditor();
