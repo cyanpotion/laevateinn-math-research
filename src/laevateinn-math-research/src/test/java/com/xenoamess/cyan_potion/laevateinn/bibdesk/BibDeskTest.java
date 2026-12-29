@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.concurrent.Executors;
+import java.util.stream.IntStream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -64,6 +65,49 @@ class BibDeskTest {
         assertTrue(result.contains("新增 1 条"), result);
         assertTrue(result.contains("\\cite{Key2}"));
         assertFalse(template().contains("Other"));
+    }
+
+    @Test void aLargePasteAndSelectionRoundTripThroughTheTemplateAndTheManuscript() throws IOException {
+        String stem = "key" + "x".repeat(84);
+        var keys = IntStream.rangeClosed(1, 6000).mapToObj(i -> stem + i).toList();
+        var batch = new StringBuilder(template());
+        for (String key : keys) batch.append("@book{").append(key).append(",title={Volume ").append(key).append("}}\n");
+        assertTrue(batch.length() > 524288);
+        String feedback = save(batch.toString());
+        assertTrue(feedback.contains("新增 6000 条"), feedback);
+        byte[] before = Files.readAllBytes(archive());
+        String preview = template();
+        assertTrue(preview.contains("\\cite{" + keys.getLast() + "}"));
+        String selection = String.join(",", keys.reversed());
+        assertTrue(selection.length() > 524288);
+        String result = save(preview + "引用=" + selection + "，" + keys.getFirst() + "," + keys.getLast());
+        String command = result.substring(result.lastIndexOf('\n') + 1);
+        assertTrue(command.equals("\\cite{" + selection + "}"), "保留全部键及首次指定的顺序");
+
+        Path profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        String id = book.start(book.topics().add("Trees", "Count the trees.").id(), "").id();
+        book.store().saveDraft(id, 0, "\\begin{document}\n" + command + "\n\\end{document}", null);
+        String report = BibDesk.report(new Notebook(home, profile), id, 1, home, profile);
+        assertTrue(report.contains("库中匹配 6000 个，未匹配 0 个"), report);
+        assertFalse(report.contains("盘点不完整"));
+        assertArrayEquals(before, Files.readAllBytes(archive()));
+    }
+
+    @Test void lateSelectionAndPasteErrorsReturnNoPartialCommandOrWrite() throws IOException {
+        save(NEXT);
+        byte[] before = Files.readAllBytes(archive());
+        String repeated = "引用=" + "Key2,".repeat(110_000);
+        assertTrue(save(repeated + "Key2").endsWith("\\cite{Key2}"));
+        for (String suffix : new String[]{"", "key2", "missing", "，Key2"}) {
+            String response = save(repeated + suffix);
+            assertTrue(response.contains("未保存"));
+            assertFalse(response.contains("\\cite"));
+        }
+        String head = "@comment{" + "a".repeat(524288) + "}\n" + FIRST;
+        assertTrue(save(head + NEXT.replace("Two", "Changed")).contains("冲突"));
+        assertTrue(save(head + "@book{invalid").contains("未保存"));
+        assertArrayEquals(before, Files.readAllBytes(archive()));
     }
 
     @Test void canonicalDoiKeepsTheOriginalKeyAndVersion() throws IOException {
@@ -181,6 +225,10 @@ class BibDeskTest {
         assertFalse(template().contains("\\cite{key1}"));
         assertTrue(save("目录=2").contains("\\cite{key1}"));
         assertTrue(save("目录=3").contains("最多 2 页"));
+        assertTrue(save("目录=10000").contains("最多 2 页"));
+        for (String invalid : new String[]{"0", "02", "-1", "+1", "1.5", "2147483648", "9".repeat(100)}) {
+            assertTrue(save("目录=" + invalid).contains("未保存"), invalid);
+        }
         assertTrue(save("查找=Volume").contains("缩小搜索范围"));
     }
 
