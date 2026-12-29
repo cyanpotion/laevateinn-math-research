@@ -113,6 +113,15 @@ final class StudioDirectHandoffTest {
                 assertTrue(requests.isEmpty());
             }
             click(room, "transfer_open");
+            String changed = "Verify the singleton case under the revised rules.";
+            Files.writeString(rules.resolve("opening.md"), changed);
+            click(room, "transfer_confirm");
+            assertFalse(room.researchInProgress());
+            assertTrue(requests.isEmpty(), "A changed rule must not reach the new account without a fresh preview");
+            assertEquals(first, consent.binding(paper));
+            assertTrue(new DiscussionLedger(profile).pending(next, paper).isEmpty());
+
+            click(room, "transfer_open");
             assertTrue(requests.isEmpty());
             click(room, "transfer_confirm");
             while (room.researchInProgress()) {
@@ -124,9 +133,15 @@ final class StudioDirectHandoffTest {
             var request = requests.remove();
             assertEquals("Bearer synthetic-" + next, request.authorization());
             assertTrue(request.body().path("tools").isEmpty());
+            assertFalse(request.body().has("previous_response_id"));
+            assertFalse(request.body().has("conversation"));
+            assertFalse(request.body().toString().contains(first.toString()));
+            assertEquals(1, request.body().path("input").size());
             var input = request.body().path("input").toString();
             assertTrue(input.contains(QUESTION) && input.contains("Partial reasoning."));
             assertFalse(input.contains("Responses 直连"));
+            assertFalse(input.contains("内置公共规范"));
+            assertTrue(request.body().path("instructions").asText().contains(changed));
             assertTrue(room.reply.contains(ANSWER), () -> room.message);
             assertTrue(new DiscussionLedger(profile).pending(next, paper).isEmpty());
             assertEquals(interrupted.run(), room.notebook.run(paper).orElseThrow());

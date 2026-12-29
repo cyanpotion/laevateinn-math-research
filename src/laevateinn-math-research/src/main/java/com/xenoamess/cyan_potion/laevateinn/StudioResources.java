@@ -99,10 +99,19 @@ final class StudioResources {
     }
 
     static String subscription(Profile profile, Instant now) {
+        return subscription(profile, now, ignored -> "");
+    }
+
+    private static String subscription(Profile profile, Instant now, Function<UUID, String> refreshStatus) {
         if (profile.usageLimited()) return PAUSED;
         if (profile.availableForNewTask()) {
             var reading = profile.windows().flatMap(w -> w.summary(now));
             if (reading.isPresent()) return reading.get() + " · 仅供参考";
+            String status = refreshStatus.apply(profile.id());
+            if (!status.isBlank()) {
+                return profile.windows().isEmpty() ? "ChatGPT  ·  " + status
+                        : status + " · " + StudioAccounts.state(profile, now);
+            }
         }
         return "ChatGPT  ·  " + StudioAccounts.state(profile, now);
     }
@@ -111,14 +120,18 @@ final class StudioResources {
         int preferred = StudioAccounts.chatPosition(profiles);
         if (preferred > 0) {
             String prefix = profiles.size() > 1 ? "首选第 " + preferred + " 位 · " : "";
-            var profile = profiles.get(preferred - 1);
-            String status = profile.windows().isEmpty() ? refreshStatus.apply(profile.id()) : "";
-            return prefix + (status.isBlank() ? subscription(profile, now) : "ChatGPT  ·  " + status);
+            return prefix + subscription(profiles.get(preferred - 1), now, refreshStatus);
         }
         var signedIn = profiles.stream().filter(p -> p.identity().isPresent()).toList();
         if (signedIn.isEmpty()) return subscription(false, false, false);
         if (signedIn.stream().noneMatch(Profile::enabled)) return "ChatGPT  ·  已登录账号均已禁用";
         return subscription(true, false, signedIn.stream().anyMatch(p -> p.enabled() && p.usageLimited()));
+    }
+
+    static int usageSize(StudioCanvas c, String usage) {
+        int size = 18;
+        while (size > 14 && c.width(usage, size) > 471) size--;
+        return size;
     }
 
     static String runtime(boolean present) {
@@ -164,7 +177,7 @@ final class StudioResources {
         String usage = profiles.isEmpty() ? subscription(ai.signedIn(), ai.planEnabled(), ai.usageLimited())
                 : subscription(profiles, Instant.now(), s.accounts.refresh::status);
         c.title("研究室任务", 81, 367, 24, INK);
-        c.lines(usage, 224, 365, 477, c.width(usage, 18) > 471 ? 16 : 18, 1, PAUSED.equals(usage) ? GOLD : MUTED);
+        c.lines(usage, 224, 365, 477, usageSize(c, usage), 1, PAUSED.equals(usage) ? GOLD : MUTED);
         if (profiles.stream().anyMatch(p -> p.identity().isPresent())) {
             c.button("account_limits", "用量详情", 706, 340, 123, 36, false, true);
         }

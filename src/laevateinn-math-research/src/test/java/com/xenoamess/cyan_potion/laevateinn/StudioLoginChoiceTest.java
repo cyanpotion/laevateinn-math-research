@@ -157,6 +157,22 @@ class StudioLoginChoiceTest {
         }
     }
 
+    @Test void cancellationRejectsLateReplacementBeforeTheLoginWorkerUnwinds() throws Exception {
+        try (var room = open(clipboard)) {
+            awaitCopy(room);
+            // Hold the worker in Advisor.run's cleanup after the desktop has issued the interrupt.
+            synchronized (room.advisor) {
+                click(room, "cancel");
+                clipboard.setContents(new StringSelection("draft"), null);
+                assertThrows(IOException.class, () -> callback.open(URI.create("https://example.invalid/retry")));
+                assertEquals("draft", clipboard.getData(DataFlavor.stringFlavor));
+            }
+            awaitClosed(room);
+            assertEquals("draft", clipboard.getData(DataFlavor.stringFlavor));
+            assertTrue(room.advisor.selectedAccount().isEmpty());
+        }
+    }
+
     @Test void clipboardFailureRetiresTheCallbackWithoutDisplayingTheLink() throws Exception {
         var busy = new Clipboard("busy") {
             boolean unavailable = true;

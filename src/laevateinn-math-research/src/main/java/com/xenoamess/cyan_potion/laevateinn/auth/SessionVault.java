@@ -37,6 +37,7 @@ final class SessionVault implements AutoCloseable {
     private static final int LIMIT = 65536;
     private static final byte[] EMPTY = new byte[0];
     private final Path directory;
+    private final Path bindingDirectory;
     private final FileChannel channel;
     private final FileLock lock;
     private final boolean windows = System.getProperty("os.name", "").startsWith("Windows");
@@ -46,6 +47,9 @@ final class SessionVault implements AutoCloseable {
         this.directory = directory.toAbsolutePath().normalize();
         // Use the same path validation as the protected records before opening the advisory lock.
         if (!RecoveryFiles.attributes(this.directory).isDirectory()) throw unavailable();
+        // Windows paths compare case-insensitively. Use the spelling on disk for saved logins.
+        bindingDirectory = windows ? this.directory.toRealPath(LinkOption.NOFOLLOW_LINKS) : this.directory;
+        if (!this.directory.equals(bindingDirectory)) throw unavailable();
         readRecord();
         Path guard = this.directory.resolve(".renewal.lock");
         channel = FileChannel.open(guard, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
@@ -76,11 +80,11 @@ final class SessionVault implements AutoCloseable {
         return ProfileFiles.read(directory, CATEGORY, FILE, LIMIT * 2).filter(bytes -> bytes.length > 0);
     }
 
-    private byte[] binding(String host, String client, String subject) throws IOException {
+    private byte[] binding(Path path, String host, String client, String subject) throws IOException {
         if (!lock.isValid() || host == null || client == null || subject == null) throw unavailable();
         try {
             var hash = MessageDigest.getInstance("SHA-256");
-            for (String field : new String[]{"laevateinn-session-v1", directory.toString(), host, client, subject}) {
+            for (String field : new String[]{"laevateinn-session-v1", path.toString(), host, client, subject}) {
                 hash.update(field.getBytes(StandardCharsets.UTF_8));
                 hash.update((byte) 0);
             }
@@ -93,10 +97,16 @@ final class SessionVault implements AutoCloseable {
     Optional<byte[]> load(String host, String client, String subject) throws IOException {
         var entry = readRecord();
         if (entry.isEmpty()) return Optional.empty();
-        byte[] entropy = binding(host, client, subject);
+        byte[] entropy = binding(bindingDirectory, host, client, subject);
         byte[] data;
         if (windows) {
-            data = WindowsUserProtection.unprotect(entry.get(), entropy);
+            try {
+                data = WindowsUserProtection.unprotect(entry.get(), entropy);
+            } catch (IOException failure) {
+                // Older clients bound the record to the exact path supplied at launch.
+                if (directory.toString().equals(bindingDirectory.toString())) throw failure;
+                data = WindowsUserProtection.unprotect(entry.get(), binding(directory, host, client, subject));
+            }
         } else if (linux && Arrays.equals(entry.get(), entropy)) {
             data = LinuxSessionKeyring.load(HexFormat.of().formatHex(entropy)).orElseThrow(SessionVault::unavailable);
         } else {
@@ -111,7 +121,7 @@ final class SessionVault implements AutoCloseable {
 
     void save(String host, String client, String subject, byte[] data) throws IOException {
         if (data.length == 0 || data.length > LIMIT) throw unavailable();
-        byte[] entropy = binding(host, client, subject);
+        byte[] entropy = binding(bindingDirectory, host, client, subject);
         if (windows) {
             ProfileFiles.write(directory, CATEGORY, FILE, WindowsUserProtection.protect(data, entropy));
         } else if (linux) {
@@ -129,7 +139,7 @@ final class SessionVault implements AutoCloseable {
     }
 
     void clear(String host, String client, String subject) throws IOException {
-        byte[] entropy = binding(host, client, subject);
+        byte[] entropy = binding(bindingDirectory, host, client, subject);
         if (readRecord().isEmpty()) return;
         ProfileFiles.write(directory, CATEGORY, FILE, EMPTY);
         if (linux) LinuxSessionKeyring.clear(HexFormat.of().formatHex(entropy));

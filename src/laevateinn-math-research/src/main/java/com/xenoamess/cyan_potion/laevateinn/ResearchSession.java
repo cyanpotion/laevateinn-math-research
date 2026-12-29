@@ -1976,6 +1976,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     chat.stop(this, worker);
                     return;
                 }
+                // A late browser handoff must not replace the player's clipboard while login unwinds.
+                if (accounts.login.active()) accounts.login.retireLink();
                 ResearchAgent agent = running;
                 if (agent == null) worker.interrupt();
                 else Thread.startVirtualThread(() -> {
@@ -2265,7 +2267,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     // Keep only local version identifiers in the dialog, never filenames or private excerpts.
-    private record AdviceRules(int step, String revision, String digest, boolean privateSource) {
+    record AdviceRules(int step, String revision, String digest, boolean privateSource) {
         static AdviceRules read(RuleLoader rules, int step) {
             try {
                 String revision = rules.selectionRevision();
@@ -2769,7 +2771,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         discuss(content, embedded, notebook.rules().snapshot(run.step(), RuleLoader.Role.COORDINATOR).digest());
     }
 
-    private void discuss(String content, boolean embedded, String digest) throws IOException {
+    void discuss(String content, boolean embedded, String digest) throws IOException {
         var mode = activePaperMode;
         if (mode == null || !notebook.exists(paper.id()) || paperMode(paper.id()) != mode) {
             throw new StudioConsent.Unavailable("无法核对本篇固定通道，请重开论文。");

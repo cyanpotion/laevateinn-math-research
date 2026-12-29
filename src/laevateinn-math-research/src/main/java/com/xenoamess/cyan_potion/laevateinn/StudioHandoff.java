@@ -218,14 +218,23 @@ final class StudioHandoff {
                 s.message = "讨论材料可能含身份或凭据信息。未交接，请核对后另开讨论。";
                 return;
             }
+            var policy = ResearchSession.AdviceRules.read(source.rules(), run.step());
+            if (!policy.ready()) {
+                s.message = "本步规范未就绪，未交接。请核对「本步规范」后重新预览。";
+                return;
+            }
             String summary = mode == StudioExecution.Mode.CODEX ? DISCUSSION_SUMMARY : DIRECT_SUMMARY;
-            String content = "模型   " + choice.slug() + "  ·  " + choice.effort() + "\n" + material;
+            String content = "模型   " + choice.slug() + "  ·  " + choice.effort()
+                    + "  ·  " + policy.label() + "\n" + material;
             panel = new StudioTransferPanel("交接讨论", from, to, prefix + summary, content, interrupted.accepted());
             start = () -> {
                 if (interruptedDiscussions.get(id) != interrupted || !choice.equals(s.advisor.resolveChoice(null))
                         || s.unresolvedForTransfer(prior.id(), id)
                         || s.unresolvedForTransfer(next.id(), id)) throw new IOException();
-                s.discuss(material, true);
+                if (!policy.equals(ResearchSession.AdviceRules.read(source.rules(), run.step()))) {
+                    throw new StudioConsent.Unavailable("本步规范已变化，未交接。请核对「本步规范」后重新预览。");
+                }
+                s.discuss(material, true, policy.digest());
             };
         } else {
             int goal = StudioGoal.target(s.profile, id);

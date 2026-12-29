@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.dispatch.DiscussionLedger;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -212,7 +213,9 @@ final class StudioDiscussionTransferTest {
 
     // Compare the displayed body and acceptance warning on every page without exporting private text.
     private void assertPreview(String material, boolean accepted) throws IOException {
-        var expected = new StudioTransferPanel("", "", "", "", "模型   gpt-6-astra  ·  xhigh\n" + material, accepted);
+        String digest = room.notebook.rules().snapshot(room.run.step(), RuleLoader.Role.COORDINATOR).digest();
+        String header = "模型   gpt-6-astra  ·  xhigh  ·  内置公共规范 · 版本 " + digest.substring(0, 12);
+        var expected = new StudioTransferPanel("", "", "", "", header + "\n" + material, accepted);
         var canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();
         try {
@@ -245,6 +248,21 @@ final class StudioDiscussionTransferTest {
         click("transfer_open");
         assertIdle(original);
         assertEquals(pending, ledger.pending(owner, paper).orElseThrow());
+    }
+
+    @Test void unavailableRulesKeepTheOriginalDiscussionUntilAValidPreview() throws Exception {
+        var interrupted = stopped(STEERING, PARTIAL, true);
+        Path rule = home.resolve("math_research_public/opening.md");
+        Files.delete(rule);
+        click("transfer_open");
+        assertIdle(original);
+        assertTrue(room.message.contains("本步规范"));
+        Files.writeString(rule, "Check the opening conditions.");
+        click("transfer_open");
+        assertPreview(interrupted.material(), true);
+        click("transfer_cancel");
+        assertIdle(original);
+        assertTrue(ledger.pending(backup, paper).isEmpty());
     }
 
     @Test void losingThePinnedCodexInstallationCannotSilentlySwitchTheTransferToDirect() throws Exception {

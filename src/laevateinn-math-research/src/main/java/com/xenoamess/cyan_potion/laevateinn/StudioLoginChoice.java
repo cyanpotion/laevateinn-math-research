@@ -26,8 +26,12 @@ final class StudioLoginChoice {
         this.row = row;
     }
 
-    void close() {
+    void retireLink() {
         if (link != null) link.close();
+    }
+
+    void close() {
+        retireLink();
         link = null;
         row = null;
         waiting = copied = false;

@@ -100,6 +100,7 @@ final class StudioSettingsRefreshTest {
     @Test void failureIsDistinctFromMissingDataAndCannotReplaceAValidReading() throws Exception {
         reply(request(), null);
         await(() -> hint().contains("失败"));
+        assertTrue(requests.isEmpty(), "A background retry would consume the manual reply");
         click(point("models"));
         var success = request();
         assertEquals("正在刷新模型…", hint());
@@ -143,6 +144,8 @@ final class StudioSettingsRefreshTest {
                     {"models":[{"slug":"%s","display_name":"Test","visibility":"list",
                      "supported_reasoning_levels":["xhigh","high"]}]}
                     """.formatted(slug)).getBytes(UTF_8);
+            // Keep this failed refresh distinct from the next manual one. Retry after the catalog deadline.
+            if (slug == null) call.getResponseHeaders().set("Retry-After", "60");
             call.sendResponseHeaders(slug == null ? 503 : 200, payload.length);
             call.getResponseBody().write(payload);
         }

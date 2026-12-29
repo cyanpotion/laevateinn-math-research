@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
@@ -14,11 +15,13 @@ import org.junit.jupiter.api.io.TempDir;
 import java.awt.Rectangle;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -101,6 +104,40 @@ final class StudioResourcesTest {
         assertTrue(StudioResources.subscription(List.of(disabled), now, id -> "").contains("已禁用"));
         assertTrue(StudioResources.subscription(List.of(disabled, StudioAccountsTest.metered(now, true)), now, id -> "")
                 .contains("用量限制，已暂停"));
+    }
+
+    @Test void resourcePanelShowsRefreshStatusAndReasonWhenThePreferredReadingExpires() throws IOException {
+        var now = Instant.parse("2026-03-15T10:00:00Z");
+        var reset = now.plusSeconds(60);
+        var headers = HttpHeaders.of(Map.of(
+                "x-codex-primary-used-percent", List.of("12"),
+                "x-codex-primary-window-minutes", List.of("300"),
+                "x-codex-primary-reset-at", List.of(Long.toString(reset.getEpochSecond()))),
+                (name, value) -> true);
+        var backup = StudioAccountsTest.metered(now, false);
+        var preferred = new Profile(UUID.randomUUID(), "首选", backup.identity(), Optional.empty(),
+                false, false, Optional.empty(), UsageWindows.fromHeaders(headers, now));
+        var profiles = List.of(preferred, backup);
+        var live = StudioResources.subscription(profiles, reset.minusNanos(1), id -> fail("Still valid"));
+        assertTrue(live.contains("88%"), live);
+
+        var retired = Map.of(reset, "窗口已重置，等待新读数", now.plusSeconds(300), "用量读数已过期",
+                now.minusNanos(1), "本机时间早于读数接收时间");
+        var canvas = new StudioCanvas();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            retired.forEach((time, reason) -> {
+                for (String status : List.of("正在刷新模型…", "刷新失败，稍后重试", "模型已更新 · 无用量数据")) {
+                    String label = StudioResources.subscription(profiles, time,
+                            id -> id.equals(preferred.id()) ? status : fail("Wrong login"));
+                    assertTrue(label.contains(status) && label.contains(reason), label);
+                    assertFalse(label.contains("%"), label);
+                    assertTrue(canvas.width(label, StudioResources.usageSize(canvas, label)) <= 471, label);
+                }
+            });
+        } finally {
+            canvas.g.dispose();
+        }
     }
 
     @Test void signedInRegistrationHasANativeDetailsButtonOnBothPages() throws Exception {

@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.math.BigInteger;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
@@ -51,15 +53,31 @@ final class OpenAiOidc {
         }
     }
 
+    // HttpClient silently connects directly for unsupported proxy types. Pin only a valid first choice.
+    private ProxySelector route(URI endpoint) throws IOException {
+        try {
+            var first = proxy.select(endpoint).getFirst();
+            if (first == Proxy.NO_PROXY) return HttpClient.Builder.NO_PROXY;
+            if (first.type() == Proxy.Type.HTTP && first.address() instanceof InetSocketAddress address
+                    && address.getPort() > 0 && !address.getHostString().isBlank()) {
+                return ProxySelector.of(address);
+            }
+        } catch (RuntimeException unavailable) {
+            // A selector diagnostic may reveal the player's proxy configuration.
+        }
+        throw new IOException();
+    }
+
     private HttpResponse<byte[]> request(String path, Map<String, String> form)
             throws IOException, InterruptedException {
-        var builder = HttpRequest.newBuilder(server.resolve(path)).timeout(Duration.ofSeconds(15));
+        var endpoint = server.resolve(path);
+        var builder = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(15));
         if (!form.isEmpty()) {
             builder.header("Content-Type", "application/x-www-form-urlencoded")
                     .POST(HttpRequest.BodyPublishers.ofString(LoopbackLogin.encode(form)));
         }
         // Each OAuth exchange uses the selected route, even after the player changed settings.
-        try (var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).proxy(proxy)
+        try (var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).proxy(route(endpoint))
                 .followRedirects(HttpClient.Redirect.NEVER).build()) {
             return http.send(builder.build(), HttpResponse.BodyHandlers.limiting(
                     HttpResponse.BodyHandlers.ofByteArray(), 1_048_576));
