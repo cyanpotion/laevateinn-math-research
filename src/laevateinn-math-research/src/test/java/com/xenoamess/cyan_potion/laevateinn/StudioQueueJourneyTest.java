@@ -238,7 +238,7 @@ final class StudioQueueJourneyTest {
         var cancelled = preview();
         assertTrue(cancelled.title().contains("合成队列账号"));
         for (String field : List.of(FIRST, SECOND, "gpt-6-astra", "xhigh", "Responses 直连",
-                "每步每组最多 1 轮", "第 4、6 步未通过且可修复时", "本组轮次用尽后自动续组，直至通过",
+                "每步每组最多 1 轮", "第 4、6 步未通过且可修复时", "第 5 步已保存独立审稿表", "本组轮次用尽后自动续组，直至通过",
                 "必要时自动回第 4 步补验", "其他步骤达到本组轮次上限会停下", "续组不增加预算",
                 "预算不足、权限变化", "暂停后恢复或重启游戏须再次授权",
                 "自动研究协调轮", "隔离副本中读写文件", "执行 Shell 命令", "工具结果会发送给模型",

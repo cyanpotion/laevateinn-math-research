@@ -493,9 +493,27 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
             return step == 4 && revised && attempt.number < groupLimit(retry.step, retry.group)
                     && gaps.equals(List.of(REVISION_PROOF_GAP));
         }
-        // A review merits an extension only to route a locally confirmed new edition back to proof.
         if (retry.group != group || attempt.number != used) return false;
-        return revised || (step != 5 && attempt.revision.equals(retry.report.revision()));
+        if (revised) return true;
+        if (!attempt.revision.equals(retry.report.revision())) return false;
+        if (step != 5) return true;
+
+        // A saved automatic review still needs its second opinion or further work on earlier issues.
+        // Only the response pair for this reservation can renew the active delegation.
+        var receipt = retry.instructionReceipt;
+        if (attempt.calls == null || receipt == null || !receipt.answered
+                || !attempt.calls.coordinator.equals(receipt.coordinator)) return false;
+        var review = retry.report.uniqueCurrent(StepReport.Check.REVIEW);
+        String reviewer = automaticReviewer(attempt.calls.independent.toString());
+        return review != null && review.source().equals(reviewer)
+                && review.location().equals("research/reviews/" + reviewer + ".json")
+                && (retry.report.uniqueCurrent(StepReport.Check.EQUAL_REVIEWS) == null
+                || retry.report.uniqueCurrent(StepReport.Check.NO_IMPROVEMENTS) == null);
+    }
+
+    public static String automaticReviewer(String request) {
+        return "auto-" + UUID.nameUUIDFromBytes(request.toLowerCase(java.util.Locale.ROOT)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     /** Continue mandatory verification without granting a pass, skipping a check or reserving a call. */

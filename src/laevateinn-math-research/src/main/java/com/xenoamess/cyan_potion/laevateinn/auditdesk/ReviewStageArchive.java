@@ -20,7 +20,8 @@ public final class ReviewStageArchive {
     private ReviewStageArchive() {}
 
     /** The caller must also match the preceding independent request in the workflow journal. */
-    public record Round(String location, String previousId, boolean complete, boolean equal, boolean clear) {}
+    public record Round(String location, String previousId, boolean complete, boolean equal, boolean clear,
+                        boolean manualPending) {}
 
     /** An unresolved automatic comment and the edition on which it was made. */
     public record Issue(int edition, String text) {}
@@ -146,7 +147,12 @@ public final class ReviewStageArchive {
                     && ScoreForm.freshEvidence(old.scores(), sheet.scores()) && matches(notebook, id, prior);
         }
         var issues = issues(history);
-        return new Round(path(result.input().reviewId()), before, complete, equal, issues.clear() && issues.improvementsExhausted());
+        boolean manualPending = issues.pending().stream().anyMatch(number -> {
+            int index = Integer.parseInt(number.substring(0, number.indexOf('.'))) - 1;
+            return !automatic(history.get(index).result().input().reviewId());
+        });
+        return new Round(path(result.input().reviewId()), before, complete, equal,
+                issues.clear() && issues.improvementsExhausted(), manualPending);
     }
 
     private static ReviewIssues.Status issues(List<Entry> history) {

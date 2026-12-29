@@ -190,7 +190,7 @@ final class StudioApprovalJourneyTest {
                 assertTrue(text.contains("暂停后恢复或重启游戏须再次授权"));
                 assertFalse(text.contains("次数用尽会停下"));
                 assertEquals(step == 7, text.contains("第 7 步达到本组轮次上限会停下"));
-                for (String term : List.of("第 4、6 步未通过且可修复时", "本组轮次用尽后自动续组，直至通过",
+                for (String term : List.of("第 4、6 步未通过且可修复时", "第 5 步已保存独立审稿表", "本组轮次用尽后自动续组，直至通过",
                         "必要时自动回第 4 步补验，通过后返回原步骤", "也会为补验续组", "其他步骤达到本组轮次上限会停下",
                         "续组不增加预算，也不扩大授权范围")) {
                     assertEquals(step < 7, text.contains(term), term);

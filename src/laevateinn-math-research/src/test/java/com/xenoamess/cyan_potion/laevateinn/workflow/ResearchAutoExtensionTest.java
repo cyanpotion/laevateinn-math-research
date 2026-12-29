@@ -140,6 +140,41 @@ class ResearchAutoExtensionTest {
         assertEquals(0, back.used());
     }
 
+    @Test void onlyTheSavedSheetAndAnsweredCoordinatorOfThisAttemptRenewReview() throws Exception {
+        var calls = ResearchRun.CallIds.random();
+        var run = ResearchRun.start("paper", 5, 1).dispatch("v1", "rules", calls);
+        var reviewer = ResearchRun.automaticReviewer(calls.independent().toString());
+        var sheet = new StepReport.Receipt(StepReport.Check.REVIEW, "v1", reviewer,
+                "research/reviews/" + reviewer + ".json");
+        var ack = new ResearchRun.InstructionReceipt(calls.coordinator(), true, List.of());
+        String id = run.pending().id();
+        for (var meaning : List.of(Meaning.COMPLETE, Meaning.INCOMPLETE)) {
+            var answer = new StepReport("v1", "已读。", meaning, "已读。", List.of("待核"), List.of(sheet));
+            var bare = run.finish(id, answer);
+            mustWait(bare);
+            mustWait(bare.withInstructionReceipt(run.pending(),
+                    new ResearchRun.InstructionReceipt(calls.coordinator(), false, List.of())));
+            var exhausted = reload(bare.withInstructionReceipt(run.pending(), ack));
+            assertTrue(exhausted.canContinueVerification());
+            var next = reload(exhausted.continueVerification());
+            assertEquals(5, next.step());
+            assertEquals(2, next.group());
+            assertEquals(0, next.used());
+            assertEquals(exhausted.gaps(), next.gaps());
+            mustWait(exhausted.pause().resume());
+            mustWait(exhausted.instruct("new", "补查边界"));
+        }
+        var foreign = new StepReport.Receipt(StepReport.Check.REVIEW, "v1", "other", sheet.location());
+        var wrong = new StepReport.Receipt(StepReport.Check.REVIEW, "v1", reviewer, "other");
+        var stale = new StepReport.Receipt(StepReport.Check.REVIEW, "v0", reviewer, sheet.location());
+        for (var receipts : List.of(List.of(foreign), List.of(wrong), List.of(stale), List.of(sheet, sheet))) {
+            var reply = new StepReport("v1", "待核。", Meaning.INCOMPLETE, "待核。", List.of("待核"), receipts);
+            mustWait(run.finish(id, reply).withInstructionReceipt(run.pending(), ack));
+        }
+        var blocked = new StepReport("v1", "待处理。", Meaning.BLOCKED, "待处理。", List.of("手录"), List.of(sheet));
+        mustWait(run.finish(id, blocked).withInstructionReceipt(run.pending(), ack));
+    }
+
     @Test void anOrdinaryReviewOrModelQuotedMarkerCannotAuthorizeProof() {
         for (int step : List.of(0, 1, 2, 3, 5, 7)) mustWait(retry(ResearchRun.start("paper", step, 1)));
         var review = editingAfterFullProofGroup(5);

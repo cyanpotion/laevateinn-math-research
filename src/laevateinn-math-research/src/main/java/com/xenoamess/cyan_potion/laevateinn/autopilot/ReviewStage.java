@@ -28,8 +28,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
-
 /** Each independent assessment belongs to the pre-edit edition. A revision starts a new pair. */
 public final class ReviewStage implements Stage {
     public static final String PREPARATION_FAILED = "审稿规范或评分依据不可用，请核对第 5 步所选规范和内置量表。";
@@ -397,10 +395,12 @@ public final class ReviewStage implements Stage {
         } else {
             gaps.add("请在同一冻结稿上独立复审，核对两轮证据基准、原分、精确综合分与本轮新增复核依据。");
         }
+        if (round.manualPending())
+            return new Evidence(c.revision(), receipts, List.of("请在审稿桌处理手录意见后再继续自动审稿。"), true);
         if (round.clear() && clear) {
             receipts.add(new Receipt(Check.NO_IMPROVEMENTS, c.revision(), reviewer, round.location()));
         } else {
-            gaps.add("仍有可改进项或未关闭意见，请逐项核实，按需修改并复核。手录意见须在审稿桌处理。");
+            gaps.add("仍有可改进项或未关闭意见，请逐项核实，按需修改并复核。");
         }
         if (gaps.isEmpty()) {
             if (!c.notebook().articleBuildVerified(c.id(), c.edition())) {
@@ -562,7 +562,7 @@ public final class ReviewStage implements Stage {
     }
 
     private static String source(Answer answer) {
-        return "auto-" + UUID.nameUUIDFromBytes(answer.requestId().toLowerCase(Locale.ROOT).getBytes(UTF_8));
+        return ResearchRun.automaticReviewer(answer.requestId());
     }
 
     // Older journals could retain a REVIEW receipt despite a local veto. Before gap provenance

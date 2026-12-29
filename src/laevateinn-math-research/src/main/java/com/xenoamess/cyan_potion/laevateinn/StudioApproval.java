@@ -7,6 +7,7 @@ final class StudioApproval implements ResearchSession.Prompt {
     static String researchLimits(int firstStep) {
         String rounds = firstStep == 7 ? "第 7 步达到本组轮次上限会停下。\n" : """
                 本次委托中，第 4、6 步未通过且可修复时，本组轮次用尽后自动续组，直至通过。
+                第 5 步已保存独立审稿表，还需同版复审或处理意见时，也会自动续组。
                 第 5、6 步正式改稿后，必要时自动回第 4 步补验，通过后返回原步骤。若本轮用完组内次数，也会为补验续组。
                 其他步骤达到本组轮次上限会停下。续组不增加预算，也不扩大授权范围。
                 """;
