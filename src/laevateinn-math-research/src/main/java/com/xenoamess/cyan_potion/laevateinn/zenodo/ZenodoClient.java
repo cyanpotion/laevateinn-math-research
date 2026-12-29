@@ -197,13 +197,15 @@ public final class ZenodoClient implements AutoCloseable {
         private final int size;
         private final ObjectNode metadata;
         private final Receipt previous;
+        private final int previousSize;
         private final Recheck recheck;
 
-        private Plan(Object session, Edition edition, Path pdf, Metadata metadata, Receipt previous, Recheck recheck)
-                throws IOException {
+        private Plan(Object session, Edition edition, Path pdf, Metadata metadata, Receipt previous,
+                     int previousSize, Recheck recheck) throws IOException {
             this.session = session;
             this.edition = edition;
             this.previous = previous;
+            this.previousSize = previousSize;
             this.recheck = Objects.requireNonNull(recheck);
             this.pdf = pdf.toAbsolutePath();
             this.metadata = DepositMetadata.encode(metadata);
@@ -230,7 +232,7 @@ public final class ZenodoClient implements AutoCloseable {
 
         private byte[] readPdf() throws IOException {
             try {
-                return PaperPdf.readValidated(pdf);
+                return PaperPdf.readBook(pdf);
             } catch (IOException | SecurityException failure) {
                 throw new IOException("无法核对 PDF，请检查文件和读取权限。");
             }
@@ -369,14 +371,21 @@ public final class ZenodoClient implements AutoCloseable {
     /** Bind an optional last verified version and the desktop's local approval checks to one release. */
     public Plan prepare(String paperId, String version, Path pdf, Metadata metadata, Receipt previous, Recheck recheck)
             throws IOException {
+        return prepare(paperId, version, pdf, metadata, previous, 0, recheck);
+    }
+
+    /** Bind the verified archive length to inherited downloads. Zero means only a receipt is available. */
+    public Plan prepare(String paperId, String version, Path pdf, Metadata metadata, Receipt previous,
+                        int previousSize, Recheck recheck) throws IOException {
         var edition = new Edition(required(paperId), required(version));
+        if (previousSize < 0 || previous == null && previousSize != 0) throw new IOException("上一版 PDF 大小无效。");
         if (previous != null && (previous.stage() != Stage.VERIFIED || previous.site() != site
                 || !edition.paperId.equals(previous.paperId()) || edition.version.equals(previous.version())
                 || !previous.hasValidIdentifiers() || previous.version() == null || previous.version().isBlank()
                 || previous.sha256() == null || !previous.sha256().matches("[0-9a-f]{64}"))) {
             throw new IOException("上一版的站点、论文、版本或发布回执不符。");
         }
-        return new Plan(session, edition, pdf, metadata, previous, recheck);
+        return new Plan(session, edition, pdf, metadata, previous, previousSize, recheck);
     }
 
     /**
@@ -526,9 +535,20 @@ public final class ZenodoClient implements AutoCloseable {
                 || links.hasNonNull("latest_draft")) {
             throw new IOException("请在原站点核对上一版、系列编号与已有草稿。");
         }
-        mainFile(parent);
+        inheritedSize(plan, parent);
         api.filePath(parent);
         return parent;
+    }
+
+    private static int inheritedSize(Plan plan, JsonNode record) throws IOException {
+        JsonNode file = mainFile(record);
+        int size = file.path("filesize").asInt(file.path("size").asInt());
+        // Older callers may have only a receipt. Bound their declared download by available memory.
+        if (size <= 0 || !matchesFileField(file, "filesize", "size", Integer.toString(size))
+                || (plan.previousSize == 0 ? size > PaperPdf.bookByteBudget() : size != plan.previousSize)) {
+            throw new IOException("无法核对上一版 PDF 的字节数，请检查原记录和本机归档。");
+        }
+        return size;
     }
 
     // The action returns the original record. Follow only a same-site, numeric latest_draft.
@@ -554,8 +574,9 @@ public final class ZenodoClient implements AutoCloseable {
         String next = DEPOSITS + "/" + id;
         var draft = api.json("GET", next, null, 200, plan::unchangedPdf);
         checkDraftIdentity(draft, plan, id, 1);
-        mainFile(draft);
-        if (identifier(draft.path("owner")) != owner || identifier(draft.path("conceptrecid")) != series) {
+        int size = inheritedSize(plan, draft);
+        if (size != inheritedSize(plan, parent) || identifier(draft.path("owner")) != owner
+                || identifier(draft.path("conceptrecid")) != series) {
             throw new IOException("新版草稿归属或附件与上次公开记录不符，未覆盖任何附件。");
         }
         // New versions can receive a new publication date. Do not overwrite unrelated edits.
@@ -567,8 +588,8 @@ public final class ZenodoClient implements AutoCloseable {
         }
         String file = api.filePath(draft);
         if (file.equals(api.filePath(parent))) throw new IOException("新版草稿仍指向旧版文件，未覆盖任何附件。");
-        byte[] inherited = api.download(file, 32 * 1024 * 1024, plan::unchangedPdf);
-        if (!prior.sha256().equals(digest("SHA-256", inherited))) {
+        byte[] inherited = api.download(file, size, plan::unchangedPdf);
+        if (inherited.length != size || !prior.sha256().equals(digest("SHA-256", inherited))) {
             throw new IOException("继承文件与上次公开记录不符，请核对草稿。");
         }
         String md5 = digest("MD5", inherited);

@@ -20,6 +20,9 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoVersionTest.Sandbox;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -29,6 +32,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -342,6 +346,42 @@ final class StudioZenodoTest {
             assertEquals(List.of("GET /api/records/123", "GET /api/records/123/files/main.pdf/content"),
                     server.requests.subList(sent, server.requests.size()));
             assertTrue(selection.preview().verified());
+        }
+    }
+
+    @Test void largeArchiveIsReviewedInFullAndCanBeFollowedByASmallerEdition() throws Exception {
+        Path file = home.resolve("large.pdf");
+        try (var document = new PDDocument()) {
+            for (int i = 0; i < 301; i++) document.addPage(new PDPage());
+            var padding = new PDStream(document);
+            try (var output = padding.createOutputStream()) {
+                byte[] block = new byte[64 * 1024];
+                Arrays.fill(block, (byte) ' ');
+                for (int i = 0; i < 512; i++) output.write(block);
+            }
+            document.getPage(300).setContents(padding);
+            document.save(file.toFile());
+        }
+        byte[] pdf = Files.readAllBytes(file);
+        assertTrue(pdf.length > 32 << 20);
+        try (var credentials = new ZenodoCredentials(server)) {
+            setup(credentials);
+            book.store().saveDraft(id, STATEMENT, pdf);
+            prepareEdition(credentials, 2);
+            var edition = PreprintDesk.publication(book, id, 2, home.resolve("player"));
+            assertEquals(pdf.length, edition.size());
+            assertEquals(digest(pdf), edition.sha256());
+            try (var client = server.apply(SANDBOX, "mock".toCharArray())) {
+                var plan = client.prepare(id, "v2", edition.pdf(), edition.metadata());
+                assertEquals(edition.size(), plan.size());
+                assertEquals(edition.sha256(), plan.sha256());
+            }
+            book.store().saveDraft(id, STATEMENT, PaperPdf.draft("Trees", "Shorter"));
+            var current = prepareEdition(credentials, 3);
+            signIn(credentials);
+            book.saveRun(id, pass(sha));
+            assertTrue(current.preview().fresh());
+            assertTrue(server.requests.isEmpty());
         }
     }
 

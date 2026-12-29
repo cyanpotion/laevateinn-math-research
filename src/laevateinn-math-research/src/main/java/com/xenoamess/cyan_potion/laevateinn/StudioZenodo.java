@@ -216,6 +216,8 @@ final class StudioZenodo {
         void verify(Notebook book, String id, ResearchRun.Event pass) throws IOException;
     }
 
+    private record Prior(Receipt receipt, int size) {}
+
     record Selection(Notebook book, String id, int edition, Path home, Path profile, ZenodoCredentials credentials,
                      ArchiveCheck archive) {
         Selection(Notebook book, String id, int edition, Path home, Path profile, ZenodoCredentials credentials) {
@@ -245,10 +247,10 @@ final class StudioZenodo {
                     id, "v" + version, hash);
         }
 
-        private Receipt previous(Publication pub) throws IOException {
+        private Prior previous(Publication pub) throws IOException {
             var versions = book.store().open(id).versions();
             for (int n = edition - 1; n > 0; n--) {
-                String hash;
+                byte[] pdf;
                 try {
                     if (versions.get(n - 1).pdf().isEmpty()) {
                         // The shelf also omits missing registered files. Only skip a source-only
@@ -256,16 +258,16 @@ final class StudioZenodo {
                         book.store().verifyArchivedPdf(id, n);
                         if (book.store().pdf(id, n).isEmpty()) continue;
                     }
-                    hash = digest(book.store().readPdf(id, n, 32 * 1024 * 1024));
+                    pdf = book.store().readPdf(id, n);
                 } catch (IOException unreadable) {
                     throw new Notice("无法核对第 " + n + " 版归档 PDF。请核对原文件，缺失时从本机历史或备份恢复后重试。");
                 }
-                var history = journal(pub, n, hash).history();
+                var history = journal(pub, n, digest(pdf)).history();
                 if (history.isEmpty()) continue;
                 var prior = history.getLast().receipt();
                 if (prior.stage() == Stage.CREATE_REJECTED) continue;
                 if (prior.stage() != Stage.VERIFIED) throw new Notice("前一版发布状态未确认，请先核对已有草稿或公开记录。");
-                return prior;
+                return new Prior(prior, pdf.length);
             }
             return null;
         }
@@ -380,12 +382,12 @@ final class StudioZenodo {
         private final PublicationJournal journal;
         private final List<PublicationJournal.Checkpoint> confirmedHistory;
         private final Receipt current;
-        private final Receipt prior;
+        private final Prior prior;
         private final Evidence evidence;
         private final AtomicBoolean used = new AtomicBoolean();
 
         private Preview(Selection selection, Publication pub, long token, PublicationJournal journal,
-                        List<PublicationJournal.Checkpoint> confirmedHistory, Receipt current, Receipt prior, Evidence evidence) {
+                        List<PublicationJournal.Checkpoint> confirmedHistory, Receipt current, Prior prior, Evidence evidence) {
             this.selection = selection;
             this.pub = pub;
             this.token = token;
@@ -410,9 +412,10 @@ final class StudioZenodo {
 
         private String previousRecord() {
             if (prior == null) return "";
-            return "\n上一份已核验记录 " + prior.version() + " · 原版 DOI " + prior.doi()
-                    + (prior.conceptDoi().isEmpty() ? "\n原系列 DOI 未记录，请在原站点核对。"
-                    : "\n原系列 DOI " + prior.conceptDoi());
+            var receipt = prior.receipt();
+            return "\n上一份已核验记录 " + receipt.version() + " · 原版 DOI " + receipt.doi()
+                    + (receipt.conceptDoi().isEmpty() ? "\n原系列 DOI 未记录，请在原站点核对。"
+                    : "\n原系列 DOI " + receipt.conceptDoi());
         }
 
         String form() {
@@ -528,7 +531,8 @@ final class StudioZenodo {
             if (!fresh() && !answer.equals(form() + challenge())) throw new Notice("查询未确认，未发送请求。");
             var destination = pub.destination();
             try (var client = selection.credentials.open(destination.site(), destination.account(), token)) {
-                var plan = client.prepare(selection.id, "v" + selection.edition, pub.pdf(), pub.metadata(), prior, this::recheck);
+                var plan = client.prepare(selection.id, "v" + selection.edition, pub.pdf(), pub.metadata(),
+                        prior == null ? null : prior.receipt(), prior == null ? 0 : prior.size(), this::recheck);
                 if (!plan.sha256().equals(pub.sha256()) || plan.size() != pub.size()) throw new Notice(CHANGED);
                 if (!fresh()) {
                     if (current.depositId() == 0) {

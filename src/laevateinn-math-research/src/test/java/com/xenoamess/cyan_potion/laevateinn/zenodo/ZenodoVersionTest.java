@@ -107,8 +107,10 @@ public final class ZenodoVersionTest {
                     yield new ZenodoApi.Reply(201, new byte[0]);
                 }
                 case "GET /api/files/123/main.pdf", "GET /api/files/124/main.pdf",
-                     "GET /api/records/123/files/main.pdf/content", "GET /api/records/124/files/main.pdf/content" ->
-                        new ZenodoApi.Reply(200, pdf.clone());
+                     "GET /api/records/123/files/main.pdf/content", "GET /api/records/124/files/main.pdf/content" -> {
+                    assertEquals(draft.at("/files/0/filesize").asInt(), limit);
+                    yield new ZenodoApi.Reply(200, pdf.clone());
+                }
                 case "POST /api/deposit/depositions/123/actions/publish",
                      "POST /api/deposit/depositions/124/actions/publish" -> {
                     draft.put("submitted", true).put("doi", "10.5072/zenodo." + id).put("conceptdoi", "10.5072/zenodo.122");
@@ -235,6 +237,23 @@ public final class ZenodoVersionTest {
             int sent = server.requests.size();
             assertThrows(IOException.class, () -> publish(client, plan));
             assertTrue(server.requests.stream().skip(sent).allMatch(request -> request.startsWith("GET ")));
+        }
+    }
+
+    @Test void remoteSizeCannotOverrideTheVerifiedPriorArchiveLength(@TempDir Path home) throws IOException {
+        var server = new Sandbox();
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            var original = plan(client, home, null);
+            var first = publish(client, original);
+            var pdf = Files.write(home.resolve("v2.pdf"), PaperPdf.draft("Trees", "v2"));
+            var next = client.prepare("paper", "v2", pdf, metadata("v2"), first, original.size(), () -> {});
+            var file = (ObjectNode) server.draft.at("/files/0");
+            server.requests.clear();
+            file.put("filesize", original.size() + 1);
+            assertThrows(IOException.class, () -> publish(client, next));
+            assertEquals(List.of("GET /api/deposit/depositions/123"), server.requests);
+            file.put("filesize", original.size());
+            assertEquals(Stage.VERIFIED, publish(client, next).stage());
         }
     }
 

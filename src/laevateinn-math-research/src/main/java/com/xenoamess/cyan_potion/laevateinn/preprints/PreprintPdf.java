@@ -28,7 +28,7 @@ record PreprintPdf(String sha256, int size, boolean clear, String summary) {
         // Parse, review and fingerprint the exact bytes verified by the archive.
         byte[] bytes = snapshot(notebook, paperId, edition);
         try {
-            PaperPdf.validate(bytes);
+            PaperPdf.readBook(bytes, document -> document.getNumberOfPages());
         } catch (IOException | RuntimeException invalid) {
             throw new IOException("本版 PDF 无法解析。请核对文件格式、加密状态和页数。");
         }
@@ -43,10 +43,10 @@ record PreprintPdf(String sha256, int size, boolean clear, String summary) {
     private static byte[] snapshot(Notebook notebook, String id, int edition) throws IOException {
         if (edition < 1) throw new IOException("请选择已归档的论文版本。");
         try {
-            return notebook.store().readPdf(id, edition, 32 * 1024 * 1024);
+            return notebook.store().readPdf(id, edition);
         } catch (IOException | RuntimeException unsafe) {
             // Storage diagnostics can include a private path or identifier.
-            throw new IOException("无法核对本版 PDF。请检查归档是否完整、文件是否可读且不超过 32 MiB，并核对摘要。");
+            throw new IOException("无法核对本版 PDF。请检查归档是否完整、文件是否可读，并核对摘要。");
         }
     }
 
