@@ -5,15 +5,17 @@ import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site;
 import java.awt.Color;
 import java.awt.Toolkit;
 import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.StringSelection;
 import java.awt.datatransfer.UnsupportedFlavorException;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static org.lwjgl.glfw.GLFW.*;
 
-/** One native-only canvas prompt. No text model, clipboard export, history or automatic submit. */
+/** One native-only canvas prompt. No text model, secret export, history or automatic submit. */
 final class ZenodoCredentialDialog implements AutoCloseable {
     enum Choice { SAVE, TEST, CLEAR, CANCEL }
 
@@ -25,6 +27,8 @@ final class ZenodoCredentialDialog implements AutoCloseable {
     private final String label;
     private final boolean configured;
     private final Supplier<String> paste;
+    private final Consumer<String> copyAddress;
+    private String guidance = "";
     private final char[] input = new char[ZenodoCredentials.MAX_LENGTH];
     private int length, caret, anchor, first;
     private String error = "";
@@ -36,6 +40,13 @@ final class ZenodoCredentialDialog implements AutoCloseable {
     }
 
     ZenodoCredentialDialog(Site site, String label, boolean configured, Supplier<String> paste) {
+        this(site, label, configured, paste, address -> Toolkit.getDefaultToolkit()
+                .getSystemClipboard().setContents(new StringSelection(address), null));
+    }
+
+    ZenodoCredentialDialog(Site site, String label, boolean configured, Supplier<String> paste,
+                           Consumer<String> copyAddress) {
+        this.copyAddress = copyAddress;
         this.site = site;
         this.label = label;
         this.configured = configured;
@@ -136,6 +147,14 @@ final class ZenodoCredentialDialog implements AutoCloseable {
     synchronized void press(String id) {
         if (choice != null) return;
         switch (id) {
+            case "secret_link" -> {
+                try {
+                    copyAddress.accept(site.tokenPage());
+                    guidance = "网址已复制，请在浏览器打开并创建令牌。";
+                } catch (RuntimeException unavailable) {
+                    guidance = "无法复制。请在本站账号设置里打开 Applications。";
+                }
+            }
             case "secret_input" -> caret = anchor = length;
             case "secret_cancel" -> finish(Choice.CANCEL);
             case "secret_clear" -> { if (configured) finish(Choice.CLEAR); }
@@ -173,11 +192,12 @@ final class ZenodoCredentialDialog implements AutoCloseable {
         c.g.drawLine(366, 223, 826, 223);
         c.title("Zenodo 个人访问令牌", 94, 287, 36, INK);
         c.text("本机账号　" + label, 96, 327, 20, INK);
-        c.text(configured ? "已有令牌。输入新令牌可替换，留空不会清除。" : "请使用当前站点的令牌，沙盒和正式站需分别设置。",
+        c.text(!guidance.isEmpty() ? guidance : configured ? "已有令牌。输入新令牌可替换，留空不会清除。" : "请使用当前站点的令牌，沙盒和正式站需分别设置。",
                 96, 364, 19, MUTED);
         field(c);
         if (error.isEmpty()) c.text("Ctrl + V 粘贴    ·    Esc 取消    ·    令牌仅在本次游戏中保留", 96, 475, 18, GOLD);
         else c.text(error, 96, 475, 18, ALERT);
+        c.button("secret_link", "复制申请网址", 642, 248, 184, 48, false, true);
         c.text("测试会读取本站的草稿列表，不会上传或公开论文。", 96, 523, 19, INK);
         c.text("发布需要 deposit:write 和 deposit:actions 权限。", 96, 558, 18, MUTED);
         c.g.setColor(RULE);

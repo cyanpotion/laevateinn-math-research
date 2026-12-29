@@ -53,6 +53,11 @@ public final class ZenodoClient implements AutoCloseable {
             this.origin = origin;
             this.doiPrefix = doiPrefix;
         }
+
+        /** Public account settings URL, independent of the current user, manuscript and token. */
+        public String tokenPage() {
+            return origin + "/account/settings/applications/tokens/new/";
+        }
     }
 
     /**

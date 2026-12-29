@@ -28,13 +28,45 @@ class ZenodoCredentialDialogTest {
         try {
             dialog.paint(c);
             assertTrue(c.controls.stream().allMatch(button -> button.nativeOnly() && button.id().startsWith("secret_")));
-            for (String id : new String[]{"secret_input", "secret_save", "secret_test", "secret_cancel"}) {
+            for (String id : new String[]{"secret_input", "secret_link", "secret_save", "secret_test", "secret_cancel"}) {
                 assertNotNull(c.find(id));
             }
             assertEquals(configured, c.find("secret_clear") != null);
             return ((DataBufferInt) c.frame.getRaster().getDataBuffer()).getData();
         } finally {
             c.g.dispose();
+        }
+    }
+
+    @Test void creationLinkIsSiteSpecificPublicAndIndependentOfEnteredToken() throws Exception {
+        for (var site : java.util.List.of(SANDBOX, PRODUCTION)) {
+            var written = new AtomicReference<String>();
+            try (var d = new ZenodoCredentialDialog(site, "private-alias", false, () -> "fake-token", written::set)) {
+                d.key(GLFW_KEY_V, GLFW_MOD_CONTROL);
+                assertNull(written.get());
+                d.press("secret_link");
+                assertEquals("https://" + (site == SANDBOX ? "sandbox." : "")
+                        + "zenodo.org/account/settings/applications/tokens/new/", written.get());
+                assertNotEquals(0, d.scope());
+                d.press("secret_save");
+                assertEquals(SAVE, d.ask());
+                assertArrayEquals("fake-token".toCharArray(), d.takePassword());
+                written.set(null);
+                d.press("secret_link");
+                assertNull(written.get());
+            }
+        }
+    }
+
+    @Test void unavailableClipboardDoesNotDiscardOrBlockAValidToken() throws Exception {
+        try (var d = new ZenodoCredentialDialog(PRODUCTION, "lab", true, () -> "",
+                address -> { throw new IllegalStateException("private"); })) {
+            d.type("test-token");
+            d.press("secret_link");
+            paint(d, true);
+            d.press("secret_test");
+            assertEquals(TEST, d.ask());
+            assertArrayEquals("test-token".toCharArray(), d.takePassword());
         }
     }
 

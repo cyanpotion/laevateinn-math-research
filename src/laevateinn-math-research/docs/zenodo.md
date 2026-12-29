@@ -16,7 +16,7 @@
 
 **书架为空时也能配置令牌。** 打开「研究设置 → Zenodo 令牌」，填写站点和本机账号别名，点「确认」。这个入口每次都从沙盒和空白账号开始，不会改动论文的发布目标。切换页面或身份卡后请重新打开设置。有了稿件后，在「填写信息」里选择相同的站点和别名，即可使用本次游戏中保存的对应令牌。
 
-在令牌面板核对站点、域名和本机账号，在 [Zenodo 正式站](https://zenodo.org/account/settings/applications/tokens/new/)或 [Zenodo Sandbox](https://sandbox.zenodo.org/)使用本人账号创建对应站点的个人访问令牌。游戏提示发布需要 `deposit:write` 和 `deposit:actions`，可查阅 [Zenodo API 说明](https://developers.zenodo.org/)。
+在令牌面板核对站点、域名和本机账号。点「复制申请网址」，在已登录对应账号的浏览器里打开。按钮只复制本站的公开网址，会覆盖原剪贴板内容。也可在 [Zenodo 正式站](https://zenodo.org/account/settings/applications/tokens/new/)或 [Zenodo Sandbox](https://sandbox.zenodo.org/account/settings/applications/tokens/new/)使用本人账号创建对应站点的个人访问令牌。游戏提示发布需要 `deposit:write` 和 `deposit:actions`，可查阅 [Zenodo API 说明](https://developers.zenodo.org/)。
 
 **只在该面板的掩码框内输入令牌。** 可用 `Ctrl+V` 粘贴，不能从框内复制或剪切。请点击下方按钮操作，按回车不会提交，`Esc` 取消。不要把令牌填进本机账号、普通表单、聊天、论文或确认行。
 
