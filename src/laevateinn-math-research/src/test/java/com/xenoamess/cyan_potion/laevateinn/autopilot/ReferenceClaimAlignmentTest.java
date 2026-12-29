@@ -7,6 +7,11 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -69,6 +74,12 @@ class ReferenceClaimAlignmentTest {
         var freeze = new ReferenceAudit.Freeze(id, ctx.revision(), "round", index.manifest());
         var first = ReferenceStageTable.read(ctx, index, freeze, audit(1, initial), "1".repeat(64));
         var second = ReferenceStageTable.read(ctx, index, freeze, audit(3, blind), "2".repeat(64));
+        return compare(ctx, index, freeze, first, second);
+    }
+
+    private static ReferenceAudit.Result compare(Stage.Context ctx, ReferenceStageInventory index,
+                                                 ReferenceAudit.Freeze freeze, ReferenceStageTable first,
+                                                 ReferenceStageTable second) throws IOException {
         var data = JSON.createObjectNode().put("mode", "compare");
         index.sites().keySet().forEach(data.putArray("compared")::add);
         for (String field : List.of("pending", "rulings", "rechecks")) data.putArray(field);
@@ -123,5 +134,91 @@ class ReferenceClaimAlignmentTest {
         var result = verify(FIRST + " [1] and " + SECOND + " [1].",
                 List.of(FIRST, SECOND), List.of("are finite", "trees are connected [1]"));
         assertTrue(result.passed(), result.gaps().toString());
+    }
+
+    private static final String REPEATED = FIRST + " and " + SECOND + ".";
+
+    private static void makeSource(Path pdf) throws IOException {
+        try (var document = new PDDocument()) {
+            var serif = new PDType1Font(Standard14Fonts.FontName.TIMES_ROMAN);
+            var sans = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            for (String text : List.of(REPEATED + "\n" + REPEATED, REPEATED, "Unrelated appendix.",
+                    FIRST + " and\ntrees are connected.\nEnd of proof.")) {
+                var page = new PDPage();
+                document.addPage(page);
+                try (var out = new PDPageContentStream(document, page)) {
+                    out.beginText();
+                    out.setFont(document.getNumberOfPages() == 4 ? sans : serif, 12);
+                    out.newLineAtOffset(36, 720);
+                    out.setLeading(16);
+                    for (String line : text.split("\n")) {
+                        out.showText(line);
+                        out.newLine();
+                    }
+                    out.endText();
+                }
+            }
+            document.save(pdf.toFile());
+        }
+    }
+
+    @Test void twoUsesOfOneWorkKeepSeparatePageEvidenceAndMismatchDetails() throws IOException {
+        var profile = root.resolve("profile");
+        var book = new Notebook(root, profile);
+        var id = book.start(book.topics().add("Graphs", "Which graphs are connected?").id(), "").id();
+        String body = FIRST + " [1] and " + SECOND + " [1]." + BIB;
+        book.saveDraft(id, 0, "Graphs", body);
+        var pdf = root.resolve("source.pdf");
+        makeSource(pdf);
+        for (String pages : List.of("1", "3-4")) {
+            String form = "操作=登记\n编号=S" + pages.charAt(0) + "\n题名=Graphs\n来源=" + ORIGIN
+                    + "\n版本=v1\n页码=" + pages + "\nPDF=" + pdf;
+            assertTrue(SourceDesk.save(book, id, 1, root, profile, form).contains("已登记"));
+        }
+        var ctx = new Stage.Context(book, root, profile, book.run(id).orElseThrow(), 1, 70, Stage.revisionOf(book, id));
+        var index = ReferenceStageInventory.scan("a".repeat(64), "b".repeat(64), body, "[1]\f[1]\f[1]");
+        var freeze = new ReferenceAudit.Freeze(id, ctx.revision(), "round", index.manifest());
+        assertEquals(2, index.sites().get("C2").page());
+        var a = audit(1, List.of(FIRST, SECOND));
+        ((ObjectNode) a.data().at("/rows/1")).put("quote", REPEATED);
+        ((ObjectNode) a.data().at("/rows/2")).put("quote", REPEATED).put("locator", "PDF p.4");
+        var first = ReferenceStageTable.read(ctx, index, freeze, a, "1".repeat(64));
+        String sha = "sha256:" + ReferenceStageInventory.sha(Files.readAllBytes(pdf));
+        assertEquals(sha + "#page=1", first.locations().get("C1"));
+        assertEquals(sha + "#page=4", first.locations().get("C2"));
+        var b = audit(3, List.of("are finite", "trees are connected [1]"));
+        var row = (ObjectNode) b.data().at("/rows/2");
+        row.put("quote", REPEATED).put("locator", "p.4");
+        var ambiguous = assertThrows(ReferenceStageIssues.SourceMismatch.class,
+                () -> ReferenceStageTable.read(ctx, index, freeze, b, "2".repeat(64)));
+        assertEquals("C2 缺原文", ambiguous.getMessage());
+        row.put("locator", "PDF p.2");
+        assertThrows(ReferenceStageSources.OutsideRegistration.class,
+                () -> ReferenceStageTable.read(ctx, index, freeze, b, "2".repeat(64)));
+        row.put("locator", "Proof");
+        var parts = row.putArray("quote");
+        parts.addObject().put("page", 4).put("text", REPEATED);
+        var last = parts.addObject().put("page", 3).put("text", "End of proof.");
+        var wrong = assertThrows(ReferenceStageIssues.SourceMismatch.class,
+                () -> ReferenceStageTable.read(ctx, index, freeze, b, "2".repeat(64)));
+        var packet = JSON.createObjectNode();
+        wrong.record(packet);
+        assertEquals("C2", packet.at("/sourceRepair/id").asText());
+        assertEquals(2, packet.at("/sourceRepair/position").asInt());
+        assertEquals(3, packet.at("/sourceRepair/page").asInt());
+        assertEquals("PAGE", packet.at("/sourceRepair/kind").asText());
+        last.put("page", 4);
+        var second = ReferenceStageTable.read(ctx, index, freeze, b, "2".repeat(64));
+        assertEquals(sha + "#page=4,4", second.locations().get("C2"));
+        var result = compare(ctx, index, freeze, first, second);
+        assertTrue(result.passed(), result.gaps().toString());
+        assertEquals(2, result.rates().get(ReferenceAudit.Metric.MATHEMATICS).counted());
+    }
+
+    @Test void citationBeforeANumericSentenceCannotSupplyItsClaimToTheNextUse() {
+        String line = FIRST + " [1]. 3 edges suffice to connect four vertices [1].";
+        var gap = assertThrows(ReferenceStageInventory.Missing.class,
+                () -> verify(line, List.of(FIRST, FIRST), List.of(FIRST, FIRST)));
+        assertTrue(gap.getMessage().startsWith("C2 "));
     }
 }

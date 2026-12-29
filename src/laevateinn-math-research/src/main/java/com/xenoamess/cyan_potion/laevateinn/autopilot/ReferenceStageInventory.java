@@ -52,7 +52,10 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
             + "|[(（]\\s*+" + TODO + MISSING_CITATION + "\\s*+[)）]");
     private static final Pattern RANGE = Pattern.compile("(?U)" + MARKER + "\\s*+(?:[\\p{Pd}−]++|\\.{2,3}|…)\\s*+" + MARKER);
     private static final Pattern AUTHOR_CITATION = Pattern.compile("(?i)\\bet\\h++al\\.(?=\\h++" + MARKER + ")");
-    private static final Pattern SENTENCE_END = Pattern.compile("(?<!\\b\\p{L})[.!?]\\h++(?=[A-Z·\\[])|;\\h++");
+    // A sentence ending in a citation can be followed by a number or a lowercase variable.
+    // Keep abbreviations such as "Fig. 3" intact elsewhere.
+    private static final Pattern SENTENCE_END = Pattern.compile(
+            "(?<=\\d\\])[.!?]\\h++|(?<!\\b\\p{L})[.!?]\\h++(?=[A-Z·\\[])|;\\h++");
     private static final Pattern DOI = Pattern.compile("(?i)\\b10\\.[0-9]{4,9}/[^\\s]+");
     private static final Pattern YEAR = Pattern.compile("\\b[12][0-9]{3}\\b");
 

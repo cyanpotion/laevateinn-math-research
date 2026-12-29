@@ -68,4 +68,19 @@ class ReferenceAnchorTest {
             assertTrue(old.uses().stream().allMatch(use -> use.supportsClaim(use.text())));
         }
     }
+
+    @Test void aSentenceAfterANumberedCitationHasItsOwnClaim() throws IOException {
+        String first = "See Fig. 3 for the example";
+        for (String next : List.of("3 edges suffice", "x is fixed", "(A) is immediate")) {
+            String body = first + " [1]. " + next + " [1]." + REFERENCES;
+            var index = ReferenceStageInventory.scan("", "", body, "[1]\f[1]\f[1]");
+            var a = index.uses().getFirst();
+            var b = index.uses().getLast();
+            assertTrue(a.supportsClaim(first));
+            assertFalse(a.supportsClaim(next));
+            assertTrue(b.supportsClaim(next));
+            assertFalse(b.supportsClaim(first));
+            assertEquals(2, index.sites().get("C2").page());
+        }
+    }
 }
