@@ -108,6 +108,15 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     'licenses/dependencies/commonx-java9/AtomicBooleanx.java', 'runtime/java/conf/management/jmxremote.password.template',
     'runtime/java/conf/security/policy/unlimited/default_US_export.policy', 'runtime/java/legal/java.base/asm.md'];
   const sums = names.map(row).join('\n') + '\n';
+  test(platform + ' requires each bundled Codex notice independently of the checksum list', async t => {
+    const { source } = await fixture(t, [], []);
+    await mkdir(source);
+    for (const missing of codexNotices) {
+      await writeFile(join(source, 'SHA256SUMS'), sums.replace(row(missing) + '\n', ''));
+      await assert.rejects(verifyInventory(source, platform), { message: 'Missing required release file: ' + missing });
+    }
+  });
+
   test(platform + ' verifies a clean candidate offline and refuses unlisted player directories', async t => {
     const { source } = await fixture(t, names, []);
     const index = 'jar\tlicense or notice\nlib/java-jwt-4.5.0.jar\tjar!/META-INF/LICENSE\n';

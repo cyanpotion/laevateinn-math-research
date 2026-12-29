@@ -13,6 +13,7 @@ const codexBinary = `${codexRoot}/bin/codex.exe`;
 // package.py adds these notices to both platforms independently of the official runtime archive.
 const codexNotices = [
   'Apache-2.0.txt', 'NOTICE', 'SOURCES.md', 'Ratatui-LICENSE.txt', 'WezTerm-LICENSE.txt',
+  'NATIVE-SOURCES.md', 'V8-LICENSE.txt', 'rusty_v8-LICENSE.txt', 'OpenSSL-LICENSE.txt',
   'ripgrep-COPYING.txt', 'ripgrep-LICENSE-MIT.txt', 'ripgrep-UNLICENSE.txt', 'PCRE2-LICENCE.md',
   'pcre2-sys-LICENSE-MIT.txt', 'sljit-LICENSE.txt', 'bubblewrap-COPYING.txt', 'libcap-License.txt',
   'libcap-NOTICE.txt',

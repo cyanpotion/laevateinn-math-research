@@ -7,6 +7,7 @@
 - [Apache-2.0.txt](Apache-2.0.txt) 和 [NOTICE](NOTICE) 分别来自该提交的 [LICENSE](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/LICENSE) 和 [NOTICE](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/NOTICE)。
 - NOTICE 提及的 Ratatui 使用 MIT 许可。[Ratatui-LICENSE.txt](Ratatui-LICENSE.txt) 取自 [ratatui 0.30.2 源码包](https://static.crates.io/crates/ratatui/ratatui-0.30.2.crate)的 `LICENSE`。包的 SHA-256 与 [Cargo.lock](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/Cargo.lock) 中的 `3274ba0a2c5e1bcad2a2005d20f4dc59dad26b2eb0940fb094500dba4099d57d` 一致。
 - [WezTerm-LICENSE.txt](WezTerm-LICENSE.txt) 来自 [Codex 随附的 WezTerm MIT 许可](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/third_party/wezterm/LICENSE)。
+- 两个平台的代码模式宿主使用 V8 15.2.124.1 和 Rust 绑定 152.2.0。Linux x64 另含 OpenSSL 3.6.4。各自的许可、源码提交和文件摘要见[原生组件索引](NATIVE-SOURCES.md)。
 
 | 官方发行归档 | SHA-256 |
 | --- | --- |

@@ -49,6 +49,21 @@ class PackageTest(unittest.TestCase):
         with patch.object(package, "HERE", stage), self.assertRaises((ValueError, OSError)):
             package.codex_notices(self.root / "missing")
 
+    def test_codex_native_licenses_match_upstream_bytes_and_source_index(self):
+        package.codex_notices(self.root)
+        supplied = self.root / "licenses/codex"
+        self.assertIn("](NATIVE-SOURCES.md)", (supplied / "SOURCES.md").read_text("utf-8"))
+        index = (supplied / "NATIVE-SOURCES.md").read_text("utf-8").splitlines()
+        expected = {
+            "V8-LICENSE.txt": "6ab33af8774a0f396ee3aeeb761e3229057682d6f9fa7f572e390c2cb3a6e509",
+            "rusty_v8-LICENSE.txt": "1c6356fb751d45f0c53093ebf8a7f5e580e802f51999178e19d60f3ec39e147d",
+            "OpenSSL-LICENSE.txt": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+        }
+        for name, sha256 in expected.items():
+            with self.subTest(name=name):
+                self.assertEqual(sha256, package.digest(supplied / name))
+                self.assertTrue(any(f"]({name})" in row and sha256 in row for row in index))
+
     def test_public_list_excludes_extra_files_and_does_not_expand_on_manifest_change(self):
         public = self.root / "public"
         for name in package.PUBLIC:
