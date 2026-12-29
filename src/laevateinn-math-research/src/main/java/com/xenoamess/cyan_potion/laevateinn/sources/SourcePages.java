@@ -22,7 +22,7 @@ final class SourcePages extends PDFTextStripper {
     private static final Pattern PAGE_NUMBER = Pattern.compile(
             "(?iU)(?:pdf\\h++)?(?:page\\h++|p\\.\\h*+|第\\h*+)?\\d++(?:\\h*+(?:of|/)\\h*+\\d++)?(?:\\h*+页)?\\.?");
     private static final Pattern AMS_A = Pattern.compile("(?:[A-Z]{6}\\+)?MSAM(?:5|6|7|8|9|10)");
-    private final Pattern term;
+    private final String term;
     private final Ranges quotePages;
     private SourceSpacing spacing;
     private final StringWriter page = new StringWriter();
@@ -33,8 +33,7 @@ final class SourcePages extends PDFTextStripper {
     private String publicExcerpt;
 
     private SourcePages(int first, int last, String term, Ranges quotePages) {
-        this.term = quotePages == null ? Pattern.compile(term, Pattern.LITERAL)
-                : term == null ? null : quotation(term);
+        this.term = term;
         this.quotePages = quotePages;
         setStartPage(first);
         setEndPage(last);
@@ -58,17 +57,11 @@ final class SourcePages extends PDFTextStripper {
                 && text.codePoints().anyMatch(c -> Character.getType(c) == Character.MATH_SYMBOL);
     }
 
-    // Don't turn "length 20" or "length 2.5" into evidence for "length 2".
-    private static Pattern quotation(String text) {
-        int first = text.codePointAt(0), last = text.codePointBefore(text.length());
-        String left = Character.isLetterOrDigit(first) ? "(?<!\\w)" : "";
-        String right = Character.isLetterOrDigit(last) ? "(?!\\w)" : "";
-        if (Character.isDigit(first)) left += "(?<!\\d\\.)";
-        if (Character.isDigit(last)) right += "(?!\\.\\d)";
-        if (text.endsWith(".") && text.length() > 1 && Character.isDigit(text.codePointBefore(text.length() - 1))) {
-            right += "(?!\\d)";
-        }
-        return Pattern.compile(left + Pattern.quote(text) + right, Pattern.UNICODE_CHARACTER_CLASS);
+    // Keep overlapping occurrences. A clipped first hit may precede a complete one.
+    private boolean matchesQuotation(String text) {
+        for (int at = text.indexOf(term); at >= 0; at = text.indexOf(term, at + 1))
+            if (SourceSpacing.intact(text, at, at + term.length())) return true;
+        return false;
     }
 
     record Search(boolean searchable, int matchedPage, java.util.List<Integer> spaces, boolean clipped) { }
@@ -162,6 +155,11 @@ final class SourcePages extends PDFTextStripper {
         int offset = 0;
         for (var glyph : positions) {
             String value = glyph.getUnicode();
+            // PDFBox can expand a Latin ligature (e.g. ffi) in the same word as an AMS glyph.
+            // Align only that glyph against the emitted text. Never fold the quote or the formula.
+            if (value != null && value.length() == 1 && value.charAt(0) >= '\ufb00'
+                    && value.charAt(0) <= '\ufb06' && !text.startsWith(value, offset))
+                value = Normalizer.normalize(value, Normalizer.Form.NFKC);
             if (value == null || !text.startsWith(value, offset)) {
                 super.writeString(text, positions);
                 return;
@@ -229,14 +227,14 @@ final class SourcePages extends PDFTextStripper {
         extracted++;
         for (var line : blocks) {
             if (quotePages == null) {
-                if (!term.matcher(line.toLowerCase(Locale.ROOT)).find()) continue;
+                if (!line.toLowerCase(Locale.ROOT).contains(term)) continue;
                 hits.add(Integer.toString(getCurrentPageNo()));
                 return;
             }
             if (!hasContent(line)) continue;
             searchable = true;
             if (spacing != null && matchedPage == 0) spacing.accept(line);
-            if (term != null && term.matcher(line).find()) {
+            if (term != null && matchesQuotation(line)) {
                 matchedPage = matchedPage == 0 ? getCurrentPageNo() : -1;
                 return;
             }

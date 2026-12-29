@@ -42,6 +42,16 @@ class SourceSpacingTest {
         assertTrue(hint("e\u0301 + 1", "é+ 1").isEmpty());
     }
 
+    @Test void neverSuggestsSpacingForClippedSuperscriptsOrSubscripts() {
+        for (String expression : List.of("x²", "x₂", "x⁻¹", "x₊₁", "xⁿ", "xₙ")) {
+            assertTrue(hint("a +x", "a+" + expression).isEmpty(), expression);
+            assertEquals(List.of(new Edit(1, false)), hint("a +" + expression, "a+" + expression));
+        }
+        assertTrue(hint("a +𝑥²", "a+𝑥²³").isEmpty());
+        assertTrue(hint("𝑥 +y", "x₂𝑥+y").isEmpty());
+        assertTrue(hint("₁ +y", "x₊₁+y").isEmpty());
+    }
+
     @Test void neverSplicesLinesOrPagesOrFillsInOmittedWords() {
         for (String separator : List.of("\n", "\r", "\r\n", "\f", "\u000B", "\u0085", "\u2028", "\u2029")) {
             assertTrue(hint("x + 1", "x+" + separator + "1").isEmpty());

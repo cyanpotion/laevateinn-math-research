@@ -152,21 +152,40 @@ final class SourceSpacing {
         return widths;
     }
 
+    // Unicode identifier classes omit superscript and subscript digits and signs.
+    private static boolean word(int c) {
+        return Character.isUnicodeIdentifierPart(c) || Character.isAlphabetic(c)
+                || Character.getType(c) == Character.ENCLOSING_MARK
+                || "¹²³⁰⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎".indexOf(c) >= 0;
+    }
+
     private static boolean bounded(String text, int start, int end) {
+        int next = end == text.length() ? -1 : text.codePointAt(end);
+        if (text.codePointBefore(end) == '.' && (next == '.' || word(next))) return false;
+        return intact(text, start, end);
+    }
+
+    // Exact quotations and spacing advice must use the same word, sign and decimal boundaries.
+    static boolean intact(String text, int start, int end) {
         int first = text.codePointAt(start), last = text.codePointBefore(end);
         int before = start == 0 ? -1 : text.codePointBefore(start);
         int next = end == text.length() ? -1 : text.codePointAt(end);
-        if (last == '.' && (next == '.' || Character.isUnicodeIdentifierPart(next))) return false;
-        if (Character.isUnicodeIdentifierPart(first) && Character.isUnicodeIdentifierPart(before)
-                || Character.isUnicodeIdentifierPart(last) && Character.isUnicodeIdentifierPart(next)) return false;
-        if (Character.isDigit(first) && decimal(before) && start > 1
-                && Character.isDigit(text.codePointBefore(start - 1))) return false;
+        if (word(first) && word(before) || word(last) && word(next)) return false;
+        if (Character.isDigit(first)) {
+            if (decimal(before) && start > 1 && Character.isDigit(text.codePointBefore(start - 1))) return false;
+            if (precededByMinus(text, decimal(before) ? start - 1 : start)) return false;
+        }
         if (Character.isDigit(last) && decimal(next) && end + 1 < text.length()
                 && Character.isDigit(text.codePointAt(end + 1))) return false;
-        if (decimal(first) && Character.isDigit(before) && end > start + 1
-                && Character.isDigit(text.codePointAt(start + 1))) return false;
+        if (decimal(first) && end > start + 1 && Character.isDigit(text.codePointAt(start + 1))
+                && (Character.isDigit(before) || precededByMinus(text, start))) return false;
         return !(decimal(last) && Character.isDigit(next) && end > start + 1
                 && Character.isDigit(text.codePointBefore(end - 1)));
+    }
+
+    private static boolean precededByMinus(String text, int start) {
+        while (start > 0 && horizontal(text.codePointBefore(start))) start--;
+        return start > 0 && (text.charAt(start - 1) == '−' || text.charAt(start - 1) == '-');
     }
 
     private static boolean decimal(int c) {
