@@ -60,7 +60,7 @@ public final class PriorDesk {
     /** Save to the player's private profile. No manuscript, Git commit or workflow state is modified. */
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile,
                               String form) throws IOException {
-        if (form == null || form.length() > 140_000) return "未保存。请核对表单长度。";
+        if (form == null) return "未保存。缺少前作表单。";
         if (notebook.store().open(paperId).versions().size() != edition) return "未保存。请打开最新版本。";
         Sheet sheet = open(notebook, paperId, edition, gameHome, profile);
         if (sheet.rules.blocked()) return "未保存。" + sheet.warning();

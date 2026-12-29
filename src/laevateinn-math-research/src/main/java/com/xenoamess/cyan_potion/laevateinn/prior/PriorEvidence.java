@@ -9,12 +9,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /** Local, player-supplied prior work. Parsing an identifier never verifies its contents. */
 final class PriorEvidence {
     private static final Set<String> FIELDS = Set.of("题名", "来源", "定位", "范围", "差异", "关系");
     private static final Set<String> RELATIONS = Set.of("待核", "已覆盖", "部分重合", "不同");
-    private static final int MAX_FORM = 131_072;
     private static final int MAX_BARE_IDENTIFIER = 2048;
     private static final Pattern PRIVATE_PARAMETER = Pattern.compile(
             "(?i)(?:^|[?&#;])\\s*(?:(?:access|refresh|id)[_-]?token|token|api[_-]?key|"
@@ -58,8 +58,8 @@ final class PriorEvidence {
     }
 
     private static String sourceField(String value) {
-        // Keep full paths and queries for indexing and credential checks within the sheet budget.
-        return field(value, value != null && isHttps(value.stripLeading()) ? MAX_FORM : MAX_BARE_IDENTIFIER);
+        // Keep full paths and queries for indexing and credential checks.
+        return field(value, value != null && isHttps(value.stripLeading()) ? Integer.MAX_VALUE : MAX_BARE_IDENTIFIER);
     }
 
     private static String field(String value, int max) {
@@ -69,12 +69,11 @@ final class PriorEvidence {
     }
 
     static String template(List<Entry> entries) {
-        if (entries.size() > 100) throw new IllegalArgumentException("每版最多记录 100 条前作。");
         StringBuilder out = new StringBuilder("""
                 # 每项占一行。题名和来源必填，来源可用 DOI、arXiv 编号或公开 HTTPS 链接。
                 # 定位写版本和定理号，范围写前提与结论，差异写本篇新意。
                 # 关系由你判断，可填待核、已覆盖、部分重合或不同。仅在本机记录。
-                # 另起一行写 --- 再复制下方六行可追加前作，最多 100 条。
+                # 另起一行写 --- 再复制下方六行可追加前作。
                 """);
         if (entries.isEmpty()) out.append("题名=\n来源=\n定位=\n范围=\n差异=\n关系=\n");
         for (int i = 0; i < entries.size(); i++) {
@@ -84,17 +83,17 @@ final class PriorEvidence {
                     .append("\n定位=").append(e.location()).append("\n范围=").append(e.scope())
                     .append("\n差异=").append(e.difference()).append("\n关系=").append(e.relation()).append('\n');
         }
-        if (out.length() > MAX_FORM) throw new IllegalArgumentException("前作表过长，请精简内容。");
         return out.toString();
     }
 
     static List<Entry> parse(String form) {
-        if (form == null || form.length() > MAX_FORM) throw new IllegalArgumentException("请核对前作表的长度。");
+        if (form == null) throw new IllegalArgumentException("缺少前作表。");
         var entries = new ArrayList<Entry>();
         var seen = new HashSet<List<String>>();
         var fields = new HashMap<String, String>();
-        for (String raw : (form + "\n---").lines().toList()) {
-            String line = raw.strip();
+        var lines = Stream.concat(form.lines(), Stream.of("---")).iterator();
+        while (lines.hasNext()) {
+            String line = lines.next().strip();
             if (line.isEmpty() || line.startsWith("#")) continue;
             if (!line.equals("---")) {
                 int separator = line.indexOf('=');
@@ -115,7 +114,6 @@ final class PriorEvidence {
             }
             fields.clear();
         }
-        template(entries); // Check that the full editable form, including omitted fields, fits on reopening.
         return List.copyOf(entries);
     }
 

@@ -73,13 +73,31 @@ class PriorLedgerTest {
         }
     }
 
-    @Test void unsafeOrOversizedInputsCannotChangeArchive() throws Exception {
+    @Test void unsafeOrMalformedInputsCannotChangeArchive() throws Exception {
         assertThrows(IOException.class, () -> PriorLedger.write(temp, "../outside", 1, SHA, "", "unsafe"));
         assertThrows(IOException.class, () -> PriorLedger.read(temp, "p", 0, SHA));
         assertThrows(IOException.class, () -> PriorLedger.read(temp, "p", 1, "../"));
         assertTrue(Files.notExists(temp.resolve("prior")));
         PriorLedger.write(temp, "p", 1, SHA, "", "saved");
-        assertThrows(IOException.class, () -> PriorLedger.write(temp, "p", 1, SHA, "saved", "字".repeat(800_000)));
+        assertThrows(IOException.class, () -> PriorLedger.write(temp, "p", 1, SHA, "saved", null));
+        assertThrows(IOException.class, () -> PriorLedger.write(temp, "p", 1, SHA, "saved", "invalid\ud800"));
         assertEquals("saved", PriorLedger.read(temp, "p", 1, SHA));
+    }
+
+    @Test void multibyteBodyBeyondTwoMiBPreservesTheOriginalArchiveFormat() throws Exception {
+        String body = "字".repeat(800_000) + "\r\n∃ 𝔸";
+        PriorLedger.write(temp, "p", 1, SHA, "", body);
+        assertEquals(body, PriorLedger.read(temp, "p", 1, SHA));
+        try (var files = Files.list(temp.resolve("prior"))) {
+            Path file = files.filter(path -> path.toString().endsWith(".txt")).findFirst().orElseThrow();
+            var sha = java.security.MessageDigest.getInstance("SHA-256");
+            String expected = java.util.HexFormat.of().formatHex(sha.digest(
+                    (file.getFileName() + "\n" + body).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            assertEquals(expected + "\n" + body, Files.readString(file));
+            Files.writeString(file, expected + "\n" + body + "!");
+            assertThrows(IOException.class, () -> PriorLedger.read(temp, "p", 1, SHA));
+            assertThrows(IOException.class, () -> PriorLedger.write(temp, "p", 1, SHA, body, "new"));
+            assertEquals(expected + "\n" + body + "!", Files.readString(file));
+        }
     }
 }

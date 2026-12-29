@@ -1,7 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn.prior;
 
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,6 +17,7 @@ import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.EnumSet;
@@ -26,7 +33,6 @@ import static java.nio.file.StandardOpenOption.WRITE;
 
 /** A local evidence sheet bound to the exact paper revision. Readers never create profile entries. */
 final class PriorLedger {
-    private static final int LIMIT = 2 * 1024 * 1024;
     private static final int HEADER = 65; // SHA-256 in ASCII hex and one LF
 
     private PriorLedger() { }
@@ -39,9 +45,7 @@ final class PriorLedger {
     static synchronized void write(Path profile, String paperId, int edition, String digest,
                                    String previous, String replacement) throws IOException {
         var file = location(profile, paperId, edition, digest);
-        if (replacement == null || replacement.length() > LIMIT || replacement.getBytes(UTF_8).length > LIMIT) {
-            throw new IOException("前作证据表缺失或超过 2 MiB");
-        }
+        if (replacement == null) throw new IOException("缺少前作证据表。");
         var folder = Files.createDirectories(file.getParent());
         checkDirectory(folder);
         try (var channel = FileChannel.open(folder.resolve("save.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
@@ -53,7 +57,9 @@ final class PriorLedger {
             var temp = Files.createTempFile(folder, "save-", ".tmp");
             try {
                 restrict(temp);
-                Files.writeString(temp, encode(file, replacement), UTF_8, WRITE, NOFOLLOW_LINKS);
+                encode(temp, file, replacement);
+                if (Files.size(temp) > Formalization.readBudget())
+                    throw new IOException("当前可用内存不足以回读前作证据表，未保存。");
                 Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING);
             } finally {
                 Files.deleteIfExists(temp);
@@ -66,19 +72,43 @@ final class PriorLedger {
         if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || !file.equals(file.toRealPath())) {
             throw new IOException("请核对前作证据表文件");
         }
-        try (var in = Files.newInputStream(file, NOFOLLOW_LINKS)) {
-            byte[] bytes = in.readNBytes(HEADER + LIMIT + 1);
-            if (bytes.length > HEADER + LIMIT) throw new IOException("前作证据表过大");
-            String data = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-            if (data.length() < HEADER) throw new IOException("前作证据表不完整");
-            String body = data.substring(HEADER);
-            if (!data.equals(encode(file, body))) throw new IOException("前作证据表损坏或版本不符");
-            return body;
+        byte[] bytes;
+        try {
+            bytes = RecoveryFiles.read(file, Formalization.readBudget());
+        } catch (IOException unavailable) {
+            throw new IOException("无法完整读取前作证据表，请检查文件和本机可用内存。", unavailable);
+        }
+        if (bytes.length < HEADER) throw new IOException("前作证据表不完整");
+        var digest = checksum(file);
+        digest.update(bytes, HEADER, bytes.length - HEADER);
+        if (!new String(bytes, 0, HEADER, UTF_8).equals(header(digest)))
+            throw new IOException("前作证据表损坏或版本不符");
+        return UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, HEADER, bytes.length - HEADER)).toString();
+    }
+
+    // Preserve the original header while hashing exactly the UTF-8 bytes written to the private temp file.
+    private static void encode(Path temp, Path file, String body) throws IOException {
+        var digest = checksum(file);
+        try (var out = FileChannel.open(temp, WRITE, NOFOLLOW_LINKS);
+             var writer = new BufferedWriter(new OutputStreamWriter(
+                     new DigestOutputStream(Channels.newOutputStream(out), digest), UTF_8.newEncoder()))) {
+            out.position(HEADER);
+            writer.write(body);
+            writer.flush();
+            out.position(0);
+            var prefix = UTF_8.encode(header(digest));
+            while (prefix.hasRemaining()) out.write(prefix);
         }
     }
 
-    private static String encode(Path file, String body) {
-        return sha256(file.getFileName() + "\n" + body) + "\n" + body;
+    private static MessageDigest checksum(Path file) {
+        var digest = sha256();
+        digest.update((file.getFileName() + "\n").getBytes(UTF_8));
+        return digest;
+    }
+
+    private static String header(MessageDigest digest) {
+        return HexFormat.of().formatHex(digest.digest()) + "\n";
     }
 
     private static Path location(Path profile, String paperId, int edition, String digest) throws IOException {
@@ -92,7 +122,8 @@ final class PriorLedger {
             ancestor = ancestor.getParent();
         }
         checkDirectory(ancestor);
-        return folder.resolve(sha256(paperId + "\n" + edition + "\n" + digest) + ".txt");
+        String key = paperId + "\n" + edition + "\n" + digest;
+        return folder.resolve(HexFormat.of().formatHex(sha256().digest(key.getBytes(UTF_8))) + ".txt");
     }
 
     private static void checkDirectory(Path path) throws IOException {
@@ -101,9 +132,9 @@ final class PriorLedger {
         }
     }
 
-    private static String sha256(String value) {
+    private static MessageDigest sha256() {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(UTF_8)));
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException missing) {
             throw new AssertionError(missing);
         }

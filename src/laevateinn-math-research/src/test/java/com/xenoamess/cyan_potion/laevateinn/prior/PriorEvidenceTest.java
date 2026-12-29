@@ -104,16 +104,16 @@ class PriorEvidenceTest {
         }
     }
 
-    @Test void boundsEntriesAndReopenedFormSize() {
+    @Test void largeSheetsExpandMissingFieldsAndStillCheckTheLastEntry() {
         String row = "题名=Graphs\n来源=10.1234/A\n定位=";
         var form = new StringBuilder();
-        for (int i = 0; i < 100; i++) form.append(row).append(i).append("\n---\n");
-        assertEquals(100, parse(form.toString()).size());
-        assertThrows(IllegalArgumentException.class, () -> parse(form + row + "100"));
-        assertThrows(IllegalArgumentException.class, () -> parse("#".repeat(131_073)));
-        String compact = form.toString().replace("来源=", "范围=" + "x".repeat(1024) + "\n差异="
-                + "y".repeat(245) + "\n来源=");
-        assertTrue(compact.length() < 131_072);
-        assertThrows(IllegalArgumentException.class, () -> parse(compact));
+        for (int i = 0; i < 150; i++) form.append(row).append(i).append("\n---\n");
+        String compact = form.toString().replace("来源=", "范围=" + "x".repeat(1024) + "\n来源=");
+        assertTrue(compact.length() > 131_072);
+        var entries = parse(compact);
+        assertEquals(150, entries.size());
+        assertEquals(entries, parse(template(entries)));
+        assertThrows(IllegalArgumentException.class, () -> parse(compact + row + "149"));
+        assertThrows(IllegalArgumentException.class, () -> parse(compact + row + "150\n关系=通过"));
     }
 }

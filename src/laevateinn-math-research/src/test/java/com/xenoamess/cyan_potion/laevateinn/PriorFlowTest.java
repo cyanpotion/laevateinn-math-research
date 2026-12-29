@@ -88,6 +88,33 @@ final class PriorFlowTest {
         assertEquals(edit, StudioAssistantActions.template("prior", reopened, id, 1, home, profile));
     }
 
+    @Test void largePriorSheetKeepsEverySourceAndRejectsASignedLastRow(@TempDir Path home) throws IOException {
+        Path profile = Files.createDirectory(home.resolve("profile"));
+        var notebook = new Notebook(home, profile);
+        String id = start(notebook, "Paths", "Count edges.");
+        String path = "https://journal.example.org/" + "proceedings/".repeat(1800);
+        var rows = new StringBuilder();
+        for (int i = 1; i <= 101; i++) {
+            rows.append("---\n题名=Paths ").append(i).append("\n来源=").append(path).append("?article=").append(i).append('\n');
+        }
+        String form = StudioAssistantActions.template("prior", notebook, id, 1, home, profile)
+                .replace("绑定=", rows + "绑定=");
+        assertTrue(form.length() > 2 * 1024 * 1024);
+        String saved = StudioAssistantActions.save("prior", notebook, id, 1, home, profile, form);
+        assertTrue(saved.contains("101 条前作已保存在本机"), saved);
+        var reopened = new Notebook(home, profile);
+        String edit = StudioAssistantActions.template("prior", reopened, id, 1, home, profile);
+        assertEquals(101, edit.lines().filter(line -> line.startsWith("来源=" + path)).count());
+        String report = StudioAssistantActions.report("prior", reopened, id, 1, home, profile);
+        assertTrue(report.contains("登记 101 条，合并为 101 个来源"));
+        assertTrue(report.contains("#101  Paths 101"));
+        String signed = edit.replace("?article=101", "?article=101#signature=mock-only");
+        String rejected = StudioAssistantActions.save("prior", reopened, id, 1, home, profile, signed);
+        assertTrue(rejected.contains("未保存。来源链接含访问凭据"), rejected);
+        assertFalse(rejected.contains("mock-only"));
+        assertEquals(edit, StudioAssistantActions.template("prior", reopened, id, 1, home, profile));
+    }
+
     private static String start(Notebook notebook, String title, String question) throws IOException {
         var card = notebook.topics().add(title, question);
         var paper = notebook.start(card.id(), "stable");
