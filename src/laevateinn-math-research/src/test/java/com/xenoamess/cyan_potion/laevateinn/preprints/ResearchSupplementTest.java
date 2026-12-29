@@ -127,7 +127,8 @@ final class ResearchSupplementTest {
         for (var file : proof.entrySet()) store.saveEvidence(id, file.getKey(), file.getValue());
         store.saveEvidence(id, "lean/lakefile.toml", "private script".getBytes(UTF_8));
         saveSyntheticReport(book, id, proof);
-        var archive = ResearchSupplement.build(book, id, 1);
+        var raw = Files.writeString(home.resolve("samples.csv"), "n,m\n1,1\n");
+        var archive = ResearchSupplement.build(book, id, 1, List.of(raw));
         var files = files(archive);
         String readme = new String(files.get("README.md"), UTF_8);
         assertTrue(readme.contains("Linux with bubblewrap") && readme.contains("Native Windows"));
@@ -141,6 +142,17 @@ final class ResearchSupplementTest {
         assertEquals(JSON.readTree("[\"L1\"]"), claims.path("locations"));
         assertFalse(new String(archive.zip(), UTF_8).contains("private"));
         assertFalse(archive.description().contains("private"));
+        var manifest = paper.directory().resolve("lean/lake-manifest.json");
+        Files.delete(manifest);
+        var incomplete = ResearchSupplement.build(book, id, 1, List.of(raw));
+        var remaining = files(incomplete);
+        assertEquals(Set.of("README.md", "SHA256SUMS", "paper/main.tex", "data/samples.csv"), remaining.keySet());
+        assertArrayEquals(Files.readAllBytes(raw), remaining.get("data/samples.csv"));
+        assertTrue(incomplete.description().contains("缺少可核对的同版 Lean"));
+        assertTrue(new String(remaining.get("README.md"), UTF_8).contains("No matching verified Lean inputs"));
+        Files.write(manifest, proof.get("lean/lake-manifest.json"));
+        assertArrayEquals(archive.zip(), ResearchSupplement.build(book, id, 1, List.of(raw)).zip());
+
         store.saveEvidence(id, "lean/Solution.lean", "private replacement".getBytes(UTF_8));
         var changed = ResearchSupplement.build(book, id, 1);
         assertFalse(files(changed).containsKey("lean/Solution.lean"));

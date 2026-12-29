@@ -156,7 +156,6 @@ public final class PortalForm {
                 refs.push(e, form);
                 for (const o of choices) refs.push(o);
                 // Scripted edits need not fire input/change. Keep comparisons in this isolated world.
-                if (type === 'upload') for (const file of e.files) refs.push(file);
                 if (type === 'text' && form && !loginForms.has(form) && !['email','tel'].includes(e.type)
                     && !/email|e-mail|phone|邮箱|邮件|电话/i.test([e.name,e.id,e.autocomplete,text].join(' ')))
                   refs.push(e.value);
@@ -171,6 +170,11 @@ public final class PortalForm {
               // Bind hidden controls by identity and observe their attributes without reading their values.
               const hidden = [];
               for (const e of elements) {
+                // Custom upload widgets can replace a hidden FileList without firing input/change.
+                if (e.matches('input[type=file]') && (!e.form || forms.has(e.form))) {
+                  refs.push(e, e.form, e.name, e.matches(':disabled'));
+                  for (const file of e.files) refs.push(file);
+                }
                 if (e.type !== 'hidden' || !forms.has(e.form)) continue;
                 refs.push(e, e.form);
                 hidden.push(e);

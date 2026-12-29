@@ -148,21 +148,29 @@ class PortalBrowserJourneyTest {
         journal = site();
         journal.createContext("/edit", e -> html(e, """
                 <!doctype html><title>Review</title>
-                <form action="/save" method="post">
+                <form action="/save" method="post" enctype="multipart/form-data">
                   <input type="hidden" name="article" value="private-first">
                   <label>Manuscript<input type="file" name="pdf"></label>
+                  <input type="file" name="supplement" hidden>
                   <label>Article title<input name="heading" value="private-paper"></label>
                   <select name="kind" aria-label="Type"><option>Note</option><option>Article</option></select>
                   <label><input type="checkbox" name="consent">Authors agree</label>
                   <button>Submit</button>
                 </form>
                 <script>
+                  function attach(text) {
+                    const data = new DataTransfer();
+                    data.items.add(new File([text], 'private-supplement.txt', {lastModified:1}));
+                    document.forms[0].supplement.files = data.files;
+                  }
+                  attach('first');
                   addEventListener('update', event => setTimeout(() => {
                     const form = document.forms[0];
                     switch (event.detail) {
                       case 'article': form.article.value = 'private-second'; break;
                       case 'heading': form.heading.value = 'private-correction'; break;
                       case 'pdf': form.pdf.value = ''; break;
+                      case 'supplement': attach('other'); break;
                       case 'kind': form.kind.selectedIndex = 1; break;
                       case 'consent': form.consent.checked = true; break;
                     }
@@ -181,7 +189,7 @@ class PortalBrowserJourneyTest {
             ready(browser, "/edit");
             var file = Files.writeString(home.resolve("private-attachment.txt"), "sample");
             perform(browser, inspect(browser), "f1", "", file);
-            for (String change : List.of("article", "kind", "consent", "pdf", "heading")) {
+            for (String change : List.of("article", "kind", "consent", "supplement", "pdf", "heading")) {
                 var approved = inspect(browser);
                 var button = approved.fields().getLast();
                 assertEquals("Submit", button.label());

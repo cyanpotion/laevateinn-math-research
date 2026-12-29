@@ -13,6 +13,7 @@ import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk.Publication;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -382,10 +383,15 @@ final class StudioZenodo {
         Preview preview() throws IOException { return preview(List.of()); }
 
         private ResearchSupplement supplement(List<Path> files) throws IOException {
+            var installation = home.toAbsolutePath().normalize();
             for (var path : files) {
-                Path real = path.toRealPath();
-                if (real.startsWith(profile.toRealPath()) || real.startsWith(home.resolve("research-workspaces"))
-                        || real.startsWith(home.resolve("runtime")) || real.startsWith(book.collection().toRealPath())) {
+                try {
+                    if (!RecoveryFiles.attributes(path).isRegularFile()) throw new IOException();
+                } catch (IOException | SecurityException unavailable) {
+                    throw new Notice("无法读取所选公开数据。请检查文件是否存在、路径和读取权限，再重新预览。");
+                }
+                if (path.startsWith(profile.toRealPath()) || path.startsWith(installation.resolve("research-workspaces"))
+                        || path.startsWith(installation.resolve("runtime")) || path.startsWith(book.collection().toRealPath())) {
                     throw new Notice("请将核准公开的数据单独导出到玩家档案、论文库、工作区及运行目录之外。");
                 }
             }

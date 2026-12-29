@@ -140,6 +140,10 @@ class StudioSubmissionThreadTest {
 
     public static class PowerLoss {
         private static final int EXIT = 73;
+        private static final String FIRST = "先不要重投。";
+        private static final String SECOND = "请先查稿号。\n再核对状态。";
+        private static final List<String> BEFORE_STOP = List.of(
+                "ACTION_APPROVED", "PLAYER", "PAGE", "STEERING", "STEERED", "STEERING");
 
         public static void main(String[] args) throws Exception {
             Path home = Path.of(URI.create(args[0]));
@@ -148,6 +152,12 @@ class StudioSubmissionThreadTest {
             var prompt = desk.preview("如何核对上次操作？", PAGE);
             desk.answer(prompt, prompt.body(), (instructions, body, preview) -> {
                 preview.accept("只在内存中的片段");
+                // Power fails between persisting the second correction and receiving its acknowledgement.
+                desk.note("STEERING", FIRST);
+                desk.note("STEERED", "本轮已收到插话。");
+                desk.note("STEERING", SECOND);
+                desk.reload();
+                assertEquals(BEFORE_STOP, desk.history().entries().stream().map(Entry::kind).toList());
                 Runtime.getRuntime().halt(EXIT);
                 return ACTION;
             }, ignored -> {});
@@ -157,6 +167,8 @@ class StudioSubmissionThreadTest {
     @Test void aHardStopDuringStreamingRetainsTheQuestionAndDoesNotRetryAnUnconfirmedAction() throws Exception {
         // Simulate the durable state after authorization and before the browser returns.
         desk.note("ACTION_APPROVED", "点击提交，结果待核对。");
+        var other = open(start("Trees"), 1);
+        other.recordProgress("另一篇已上传附信。");
         var output = home.resolve("worker.log");
         Path java = Path.of(System.getProperty("java.home"), "bin", File.separatorChar == '\\' ? "java.exe" : "java");
         var builder = new ProcessBuilder(java.toString(), "--enable-native-access=ALL-UNNAMED",
@@ -177,19 +189,28 @@ class StudioSubmissionThreadTest {
         book.saveDraft(paper, "Stars", "Second draft.");
         var cold = open(paper, 2);
         var saved = cold.history();
-        assertEquals(List.of("ACTION_APPROVED", "PLAYER", "PAGE"), saved.entries().stream().map(Entry::kind).toList());
+        assertEquals(PowerLoss.BEFORE_STOP, saved.entries().stream().map(Entry::kind).toList());
+        assertEquals(List.of(PowerLoss.FIRST, PowerLoss.SECOND), saved.entries().stream()
+                .filter(e -> e.kind().equals("STEERING")).map(Entry::text).toList());
         assertTrue(saved.entries().stream().allMatch(e -> e.edition() == 1));
         var next = cold.preview("接着说。", PAGE);
         assertTrue(next.body().contains("上轮尚未保存完整回复"));
         assertTrue(next.body().contains("如何核对上次操作？"));
         assertFalse(next.body().contains("只在内存中的片段"));
+        assertFalse(next.body().contains("另一篇已上传附信。"));
+        var replay = JSON.readTree(next.body().split("本篇投稿历史\n", 2)[1].lines().findFirst().orElseThrow());
+        assertEquals(PowerLoss.BEFORE_STOP, replay.valueStream().map(e -> e.path("role").textValue()).toList());
+        assertEquals(saved.entries().stream().map(Entry::text).toList(),
+                replay.valueStream().map(e -> e.path("text").textValue()).toList());
         assertEquals(saved, cold.history());
         assertTrue(cold.uncertain());
         assertNull(cold.plan());
         cold.answer(next, next.body(), (rules, body, preview) -> ACTION, ignored -> {});
         assertNull(cold.plan());
         assertTrue(cold.uncertain());
-        assertEquals("CODEX", cold.history().entries().getLast().kind());
+        assertEquals(List.of("PLAYER", "PAGE", "CODEX"),
+                cold.history().entries().stream().skip(saved.size()).map(Entry::kind).toList());
         assertFalse(cold.preview("再核对。", null).body().contains("上轮尚未保存完整回复"));
+        assertEquals(other.history(), open(other.id, 1).history());
     }
 }

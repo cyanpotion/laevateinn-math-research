@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.DepositMetadata.required;
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoApi.DEPOSITS;
@@ -187,6 +188,8 @@ public final class ZenodoClient implements AutoCloseable {
 
     private static final String PDF = "main.pdf";
     private static final String ZIP = "research.zip";
+    private static final Pattern SELF_PATH = Pattern.compile(
+            "(?:" + DEPOSITS + "|/api/records|/records)/([1-9][0-9]*)(?:/draft)?/?(?:[?#].*)?");
 
     private record Attachment(String name, int size, String sha256, String md5) {
         Attachment(String name, byte[] bytes) {
@@ -818,6 +821,13 @@ public final class ZenodoClient implements AutoCloseable {
         for (String field : List.of("self", "bucket")) {
             if (links.hasNonNull(field) && !links.path(field).asText("").startsWith(site.origin + "/")) {
                 throw new IOException("Zenodo 记录或附件地址与当前站点不符，请在原站点核对。");
+            }
+        }
+        // A same-site link can still point to a different edition. Only compare known numeric paths.
+        if (links.hasNonNull("self")) {
+            var self = SELF_PATH.matcher(links.get("self").asText().substring(site.origin.length()));
+            if (self.matches() && identifier(self.group(1)) != identifier(record.path("id"))) {
+                throw new IOException("Zenodo 记录地址与编号不符，请在原站点核对。");
             }
         }
     }

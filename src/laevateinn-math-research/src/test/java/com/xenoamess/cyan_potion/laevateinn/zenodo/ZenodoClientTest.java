@@ -489,6 +489,7 @@ class ZenodoClientTest {
             assertEquals(requests, remote.requests.size());
             List<Consumer<ObjectNode>> invalid = List.of(
                     r -> r.put("id", 123.5),
+                    r -> r.withObject("/links").put("self", Site.SANDBOX.origin + "/api/records/124?format=json"),
                     r -> r.put("doi", "10.5281/zenodo.123"),
                     r -> r.put("doi", "10.5072/zenodo.120"),
                     r -> r.put("conceptdoi", "10.5281/zenodo.122"),
@@ -501,7 +502,8 @@ class ZenodoClientTest {
                 assertThrows(IOException.class, () -> journal.verifyPublic(client, plan));
                 assertEquals(Stage.PENDING, journal.history().getLast().receipt().stage());
             }
-            remote.onRecord = r -> r.put("id", "123");
+            remote.onRecord = r -> r.put("id", "123").withObject("/links")
+                    .put("self", Site.SANDBOX.origin + "/api/records/123");
             var accepted = journal.verifyPublic(client, plan);
             assertEquals("10.5072/zenodo.123", accepted.doi());
             assertEquals("10.5072/zenodo.122", accepted.conceptDoi());
