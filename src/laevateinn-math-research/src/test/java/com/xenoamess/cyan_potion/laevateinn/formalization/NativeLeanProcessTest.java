@@ -10,7 +10,9 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -33,6 +35,11 @@ final class NativeLeanProcessTest {
                     System.out.write("result α\n".getBytes(UTF_8));
                 }
                 case "invalid" -> System.out.write(new byte[]{(byte) 0xff});
+                case "largeExport" -> {
+                    byte[] block = "{\"n\":1}\n".repeat(8192).getBytes(UTF_8);
+                    for (int i = 0; i < 2048; i++) System.out.write(block);
+                    System.out.write("{\"n\":2}\n".getBytes(UTF_8));
+                }
                 case "empty" -> { }
                 case "trialExit" -> System.exit(1);
                 case "fail" -> {
@@ -74,6 +81,22 @@ final class NativeLeanProcessTest {
         assertThrows(IOException.class, () -> NativeLeanProcess.collect(child("invalid"), output, LIMIT));
         assertEquals("result α\n", Files.readString(output));
         assertThrows(IOException.class, () -> NativeLeanProcess.collect(child("empty"), home.resolve("Solution.ndjson"), LIMIT));
+    }
+
+    @Test void streamedExportHashesTheLastRecordBeyondTheOldLimit() throws Exception {
+        Path output = home.resolve("Solution.ndjson");
+        var actual = NativeLeanProcess.collect(child("largeExport"), output, LIMIT);
+        assertTrue(actual.ok());
+        assertEquals((128L << 20) + 8, Files.size(output));
+        var expected = MessageDigest.getInstance("SHA-256");
+        byte[] block = "{\"n\":1}\n".repeat(8192).getBytes(UTF_8);
+        for (int i = 0; i < 2048; i++) expected.update(block);
+        String digest = HexFormat.of().formatHex(expected.digest("{\"n\":2}\n".getBytes(UTF_8)));
+        assertEquals("sha256:" + digest, actual.output());
+        try (var input = Files.newInputStream(output)) {
+            for (int n; (n = input.read(block)) != -1;) expected.update(block, 0, n);
+        }
+        assertEquals(digest, HexFormat.of().formatHex(expected.digest()));
     }
 
     @Test void failuresAndIncompleteOrExcessiveOutputDoNotReturnObservations() throws Exception {

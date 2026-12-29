@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.LeanWorkspaceKit.Verifier;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
@@ -19,8 +20,6 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 /** One fixed local verification command per AppContainer. Never part of the model's tool grant. */
 public final class WindowsVerifier {
     private static final String ERROR = "无法安全完成本次 Windows 隔离核验。";
-    private static final int MODULE_LIMIT = 256 << 20;
-    private static final int EXPORT_LIMIT = 128 << 20;
     private static final Set<String> COMPARISON = Set.of("Challenge.ndjson", "Solution.ndjson", "comparator.json");
     private static final List<String> REPLAY = List.of("leanchecker.exe", "--silent", "--from-export", "Solution.ndjson");
 
@@ -89,11 +88,13 @@ public final class WindowsVerifier {
                 if (!artifact.isEmpty() && result.exitCode() == 0 && !result.timedOut() && !result.truncated()) {
                     phase = Phase.MODULE;
                     require(key.equals(RecoveryFiles.fileKey(work)));
-                    module = RecoveryFiles.read(work.resolve(artifact), MODULE_LIMIT);
+                    // The three regions, including copies returned to the caller, share one heap budget.
+                    int moduleBudget = Formalization.readBudget();
+                    module = RecoveryFiles.read(work.resolve(artifact), moduleBudget);
                     Path secondary = work.resolve(artifact + ".server"), hidden = work.resolve(artifact + ".private");
                     if (!Files.notExists(secondary, NOFOLLOW_LINKS) || !Files.notExists(hidden, NOFOLLOW_LINKS)) {
-                        server = RecoveryFiles.read(secondary, MODULE_LIMIT - module.length);
-                        privatePart = RecoveryFiles.read(hidden, MODULE_LIMIT - module.length - server.length);
+                        server = RecoveryFiles.read(secondary, moduleBudget - module.length);
+                        privatePart = RecoveryFiles.read(hidden, moduleBudget - module.length - server.length);
                         require(server.length > 0 && privatePart.length > 0);
                     }
                     require(module.length > 0 && key.equals(RecoveryFiles.fileKey(work)));
@@ -156,16 +157,10 @@ public final class WindowsVerifier {
         }
         var hashes = new HashMap<String, byte[]>();
         var digest = sha256();
-        long moduleSize = 0;
         for (var entry : stage.entrySet()) {
             String name = entry.getKey();
             byte[] bytes = entry.getValue();
             require(bytes != null && (bytes.length > 0 || name.equals("Axioms.txt")));
-            if (name.endsWith(".olean") || name.endsWith(".olean.server") || name.endsWith(".olean.private")) {
-                moduleSize += bytes.length;
-                require(moduleSize <= MODULE_LIMIT);
-            }
-            if (name.endsWith(".ndjson")) require(bytes.length <= EXPORT_LIMIT);
             hashes.put(name, digest.digest(bytes));
         }
         boolean exporter = !module.isEmpty() || command.getFirst().equals("leanexport.exe");
@@ -192,7 +187,8 @@ public final class WindowsVerifier {
     private static void stage(Path work, Inputs inputs) throws IOException, InterruptedException {
         if (inputs.files().isEmpty()) return;
         long size = inputs.files().values().stream().mapToLong(bytes -> bytes.length).sum();
-        require(Files.getFileStore(work).getUsableSpace() >= size);
+        // Input arrays are already resident. Staging streams them, with space left for the job's own output.
+        require(size <= Files.getFileStore(work).getUsableSpace() / 2);
         var buffer = new byte[64 * 1024];
         var digest = sha256();
         for (var entry : inputs.hashes().entrySet()) {

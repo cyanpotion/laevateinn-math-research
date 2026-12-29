@@ -24,7 +24,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Every step starts clean. No process or file from the editable workspace supplies a verification result. */
 final class WindowsProofReplay {
-    private static final int EXPORT_LIMIT = 128 << 20;
     private static final String INVALID = "无法核对待重放的隔离源码与本版清单。";
     private final Map<String, byte[]> material = new HashMap<>();
     private final Path installation;
@@ -221,7 +220,7 @@ final class WindowsProofReplay {
         try {
             var files = inputs(action.name());
             boolean export = !action.output().isEmpty();
-            int max = export ? EXPORT_LIMIT : Formalization.readBudget();
+            int max = Formalization.readBudget();
             phase = Phase.EXECUTION;
             result = WindowsVerifier.run(installation, action.argv(), files, artifact, 120_000, max);
             phase = Phase.OUTPUT;

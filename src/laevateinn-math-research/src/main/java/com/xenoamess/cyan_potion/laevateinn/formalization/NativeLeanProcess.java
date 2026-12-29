@@ -39,8 +39,6 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 final class NativeLeanProcess {
     private static final int VERSION_LIMIT = 512 * 1024;
     static final String DIAGNOSTIC_OVERFLOW = "本机输出超过当前内存或回执读取预算，未能保存完整诊断。";
-    private static final long EXPORT_LIMIT = 128L << 20;
-    private static final long MODULE_LIMIT = 256L << 20;
     private static final Duration TIMEOUT = Duration.ofSeconds(120);
     private static final boolean WINDOWS = File.separatorChar == '\\';
     private static final Pattern LOCATION = Pattern.compile(
@@ -308,9 +306,18 @@ final class NativeLeanProcess {
         }
     }
 
+    // Both modules and both exports can coexist until replay finishes. Keep room for other
+    // work on the volume, and bound even a fast producer by the resources of this JVM.
+    private static long artifactBudget(Path file) throws IOException {
+        long space = Files.getFileStore(file.toAbsolutePath().getParent()).getUsableSpace();
+        var vm = Runtime.getRuntime();
+        long memory = vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
+        return Math.min(space / 4, memory / 2);
+    }
+
     private static String compiled(Path module) throws IOException, InterruptedException {
         var file = RecoveryFiles.attributes(module);
-        if (!file.isRegularFile() || file.size() == 0 || file.size() > MODULE_LIMIT) throw new IOException();
+        if (!file.isRegularFile() || file.size() == 0 || file.size() > artifactBudget(module)) throw new IOException();
         var key = RecoveryFiles.fileKey(module);
         try (var source = Files.newInputStream(module, NOFOLLOW_LINKS)) {
             var hash = MessageDigest.getInstance("SHA-256");
@@ -437,12 +444,13 @@ final class NativeLeanProcess {
 
     private static String export(InputStream source, Path output) throws IOException, NoSuchAlgorithmException {
         var hash = MessageDigest.getInstance("SHA-256");
+        long budget = artifactBudget(output);
         try (var sink = new DigestOutputStream(Files.newOutputStream(output, CREATE_NEW), hash)) {
             var buffer = new byte[64 * 1024];
             long size = 0;
             for (int count; (count = source.read(buffer)) != -1;) {
+                if (Thread.currentThread().isInterrupted() || count > budget - size) throw new IOException();
                 size += count;
-                if (size > EXPORT_LIMIT) throw new IOException();
                 sink.write(buffer, 0, count);
             }
             if (size == 0) throw new IOException();

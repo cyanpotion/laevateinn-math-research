@@ -10,9 +10,11 @@ import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsResearchProcess.verification;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -88,12 +90,39 @@ class WindowsVerificationProcessTest {
         capture.append(source.asSlice(8192), data.length - 8192);
         assertEquals(ndjson, capture.decode());
         assertThrows(IOException.class, () -> capture.append(source, 1));
-        assertThrows(IOException.class, () -> new WindowsResearchProcess.Capture((128 << 20) + 1, true));
+        assertThrows(IOException.class, () -> new WindowsResearchProcess.Capture(-1, true));
         var bad = new WindowsResearchProcess.Capture(10, true);
         bad.append(MemorySegment.ofArray(new byte[]{(byte) 0xc0}), 1);
         assertThrows(IOException.class, bad::decode);
         var result = new WindowsResearchProcess.Result(0, "private-out", false, false, "private-err");
         assertFalse(result.toString().contains("private"));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.largeLakeComparison", matches = "true")
+    void captureAndReplayKeepTheLastRecordPastTheFormerExportAndModuleLimits() throws Exception {
+        int size = (128 << 20) + 8;
+        var capture = new WindowsResearchProcess.Capture(size, true);
+        var expected = MessageDigest.getInstance("SHA-256");
+        byte[] block = "{\"n\":1}\n".repeat(8192).getBytes(UTF_8);
+        var chunk = MemorySegment.ofArray(block);
+        for (int i = 0; i < 2048; i++) {
+            capture.append(chunk, block.length);
+            expected.update(block);
+        }
+        byte[] tail = "{\"n\":2}\n".getBytes(UTF_8);
+        capture.append(MemorySegment.ofArray(tail), tail.length);
+        byte[] export = capture.decode().getBytes(UTF_8);
+        assertEquals(size, export.length);
+        var replay = WindowsVerifier.prepare(
+                List.of("leanchecker.exe", "--silent", "--from-export", "Solution.ndjson"),
+                Map.of("Solution.ndjson", export), "");
+        assertArrayEquals(expected.digest(tail), replay.hashes().get("Solution.ndjson"));
+        assertThrows(IOException.class, () -> capture.append(chunk, 1));
+        // Reuse the byte array as two synthetic regions to exercise the aggregate module check.
+        var audit = WindowsVerifier.prepare(List.of("lean.exe", "Audit.lean"), Map.of(
+                "Solution.olean", export, "Solution.olean.server", export,
+                "Solution.olean.private", new byte[]{1}, "Audit.lean", new byte[]{2}), "");
+        assertEquals(4, audit.hashes().size());
     }
 
     @Test @EnabledOnOs(OS.WINDOWS)

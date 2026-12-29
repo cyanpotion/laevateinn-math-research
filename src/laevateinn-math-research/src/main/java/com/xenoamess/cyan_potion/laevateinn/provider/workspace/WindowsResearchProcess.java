@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
 import com.xenoamess.cyan_potion.laevateinn.formalization.DeclarationNames;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
@@ -42,7 +43,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** One disposable, zero-capability Windows AppContainer per research workspace. */
 final class WindowsResearchProcess implements AutoCloseable {
     private static final String ERROR = "无法建立或安全回收 Windows 研究隔离环境。";
-    private static final int MAX_EXPORT = 128 * 1024 * 1024;
     private static final String TOO_LONG = "Windows 命令行过长。请用符号文件导出，或缩短临时目录路径。";
     private static final Set<List<String>> VERIFIER = Set.of(
             List.of("lean.exe", "--version"), List.of("lake.exe", "--version"),
@@ -171,7 +171,7 @@ final class WindowsResearchProcess implements AutoCloseable {
 
     private Result replay(List<String> argv, boolean export, int timeoutMillis, int maxOutputBytes)
             throws IOException, InterruptedException {
-        if (closed || use == Use.SHELL || export && maxOutputBytes > MAX_EXPORT) throw new IOException(ERROR);
+        if (closed || use == Use.SHELL) throw new IOException(ERROR);
         var command = verification(workspace, argv, export);
         if (!RecoveryFiles.inspect(command.executable()).attributes().isRegularFile()) throw new IOException(ERROR);
         return execute(Use.VERIFIER, command.executable(), command.arguments(), export, timeoutMillis, maxOutputBytes);
@@ -250,10 +250,12 @@ final class WindowsResearchProcess implements AutoCloseable {
         private boolean truncated;
 
         Capture(int limit, boolean strict) throws IOException {
-            if (limit < 0 || strict && limit > MAX_EXPORT) throw new IOException(ERROR);
-            this.limit = limit;
+            if (limit < 0) throw new IOException(ERROR);
+            // Recheck available heap after staging the modules. Strict exports must fit both
+            // the caller's budget and this one, including the full UTF-8 conversion.
+            this.limit = strict ? Math.min(limit, Formalization.readBudget()) : limit;
             this.strict = strict;
-            buffer = new byte[Math.min(8192, limit)];
+            buffer = new byte[Math.min(8192, this.limit)];
         }
 
         void append(MemorySegment source, int length) throws IOException {
