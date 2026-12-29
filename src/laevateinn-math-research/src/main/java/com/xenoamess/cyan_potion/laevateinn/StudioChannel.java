@@ -87,11 +87,22 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     StudioChannel(ResearchSession room, String id, Path profile, int target, int firstStep,
                   ResearchRoutes approved) throws IOException {
+        this(room, id, profile, target, firstStep, approved, null);
+    }
+
+    record QueueSettings(StudioExecution.Mode mode, String revision, boolean privateRules) { }
+
+    StudioChannel(ResearchSession room, String id, Path profile, int target, QueueSettings settings) throws IOException {
+        this(room, id, profile, target, 1, null, settings);
+    }
+
+    private StudioChannel(ResearchSession room, String id, Path profile, int target, int firstStep,
+                          ResearchRoutes approved, QueueSettings queued) throws IOException {
         this.room = room;
         budget = room.budget;
         advisor = room.advisor;
         this.firstStep = firstStep;
-        mode = room.paperMode(id);
+        mode = queued == null ? room.paperMode(id) : queued.mode();
         requiresRuntime = approved == null && mode == StudioExecution.Mode.CODEX;
         models = room.models.snapshot(room, id, firstStep);
         this.id = id;
@@ -102,8 +113,8 @@ final class StudioChannel implements ResearchPilot.Channel {
         network = room.network;
         approvedRoute = network.setting();
         rules = room.notebook.rules();
-        selectionRevision = rules.selectionRevision();
-        privateRules = rules.isPrivate();
+        selectionRevision = queued == null ? rules.selectionRevision() : queued.revision();
+        privateRules = queued == null ? rules.isPrivate() : queued.privateRules();
     }
 
     StudioExecution.Mode mode() { return mode; }
@@ -339,19 +350,23 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     boolean validWithGoal(int expected) {
         try {
-            return !closed && !network.damaged() && owner.identity().isPresent() && advisor.planEnabled()
-                    && mode == room.paperMode(id) && (!requiresRuntime || room.codex.installed())
-                    && models.valid(room)
+            return validPaper(expected) && mode == room.paperMode(id) && (!requiresRuntime || room.codex.installed())
                     // Switching back to the same files still requires a fresh delegation.
                     && selectionRevision.equals(rules.selectionRevision())
-                    && StudioGoal.target(profile, id) == expected
-                    && advisor.profiles().stream().anyMatch(p -> p.id().equals(owner.id()) && p.selected()
-                    && !p.usageLimited() && owner.identity().get() == p.identity().orElse(null))
                     // A second window may have paused this registration since the preview.
                     && !advisor.refreshUsagePause() && !closed;
         } catch (IOException invalid) {
             return false;
         }
+    }
+
+    // Queue confirmation checks common settings and account status once per pass.
+    // The single-paper handoff and every actual dispatch still use validWithGoal.
+    boolean validPaper(int expected) throws IOException {
+        return !closed && !network.damaged() && owner.identity().isPresent() && advisor.planEnabled()
+                && models.valid(room) && StudioGoal.target(profile, id) == expected
+                && advisor.profiles().stream().anyMatch(p -> p.id().equals(owner.id()) && p.selected()
+                && !p.usageLimited() && owner.identity().get() == p.identity().orElse(null));
     }
 
     @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)

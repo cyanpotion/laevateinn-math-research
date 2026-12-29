@@ -313,8 +313,18 @@ final class StudioQueueJourneyTest {
     }
 
     @Test void everyEligibleCardIncludingTheLastOf101AppearsInTheExactPreview() throws Exception {
-        var pool = room.notebook.topics();
-        for (int i = 3; i <= 101; i++) pool.add("Synthetic graph " + i, "How many vertices in graph " + i + "?");
+        // Seed the rest of the local test shelf in one write. The two manual cards above still
+        // exercise real input, and refresh, queue selection, preview and consent run unchanged.
+        var file = profile.resolve("topics/pool.json");
+        var state = (ObjectNode) JSON.readTree(file.toFile());
+        var cards = state.withArray("cards");
+        assertEquals(2, cards.size());
+        var manual = (ObjectNode) cards.get(0);
+        for (int i = 3; i <= 101; i++) {
+            cards.add(manual.deepCopy().put("id", UUID.randomUUID().toString()).put("title", "Synthetic graph " + i)
+                    .put("question", "How many vertices in graph " + i + "?"));
+        }
+        Files.write(file, JSON.writeValueAsBytes(state));
         press("queue_refresh");
         press("queue_add_all");
         var rows = room.queue.view().rows();
@@ -336,6 +346,37 @@ final class StudioQueueJourneyTest {
         assertEquals(101, papers.size());
         var bindings = JSON.readTree(profile.resolve("send-accounts.json").toFile());
         for (var paper : papers) assertEquals(owner.toString(), bindings.path(paper).textValue());
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test void oneWithdrawnCardInvalidatesTheEntirePreviewBeforeAccountBinding() throws Exception {
+        var shown = preview();
+        var other = new Notebook(home, profile).topics();
+        var last = other.cards().stream().filter(card -> SECOND.equals(card.question())).findFirst().orElseThrow();
+        other.trash(last.id());
+        shown.approve();
+        assertFalse(active());
+        assertTrue(Files.notExists(profile.resolve("send-accounts.json")));
+        var refreshed = preview();
+        assertTrue(refreshed.text().contains(FIRST));
+        assertFalse(refreshed.text().contains(SECOND));
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test void anOccupiedDestinationAndAPastShelfMatchExcludeOnlyThoseCards() throws Exception {
+        var pool = room.notebook.topics();
+        var occupied = pool.add("Paths", "How many edges does a path have?");
+        pool.rememberShelf(List.of(SECOND));
+        Files.createDirectories(room.notebook.collection().resolve("paper-" + Notebook.paperId(occupied)));
+        press("queue_refresh");
+        press("queue_add_all");
+        assertEquals(3, room.queue.size());
+        var shown = preview();
+        assertTrue(shown.text().contains(FIRST));
+        assertFalse(shown.text().contains(SECOND));
+        assertFalse(shown.text().contains(occupied.question()));
+        shown.approve();
+        assertEquals(1, room.queue.approvedPapers().size());
         assertTrue(calls.isEmpty());
     }
 

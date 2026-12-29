@@ -419,11 +419,16 @@ public final class PaperStore {
     public List<TopicArchive> topicArchivesForNewPaper(String id) throws IOException {
         validateId(id);
         var papers = topicArchives();
-        if (!Files.notExists(collection.resolve("paper-" + id), LinkOption.NOFOLLOW_LINKS)
-                || papers.stream().anyMatch(paper -> paper.id().equals(id))) {
+        if (!newPaperPathAvailable(id) || papers.stream().anyMatch(paper -> paper.id().equals(id))) {
             throw new IOException("本集合中已有同编号论文或目录，请重新核对");
         }
         return papers;
+    }
+
+    /** A batch preview checks registered IDs separately, once per collection scan. */
+    public boolean newPaperPathAvailable(String id) throws IOException {
+        validateId(id);
+        return Files.notExists(collection.resolve("paper-" + id), LinkOption.NOFOLLOW_LINKS);
     }
 
     /** Read complete comparison inputs from registered editions and known evidence paths only. */

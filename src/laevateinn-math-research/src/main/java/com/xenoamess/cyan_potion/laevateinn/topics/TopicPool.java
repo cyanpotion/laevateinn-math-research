@@ -413,6 +413,34 @@ public final class TopicPool {
         unopened(cards(), expected, paperId);
     }
 
+    /** One read-only snapshot for an entire queue preview. Opening still checks the exact card under lock. */
+    public Set<Card> previewUnopened(Map<Card, String> candidates, Collection<String> exclusions) throws IOException {
+        State state = locked(this::read);
+        var past = PastShelves.read(folder.getParent());
+        var history = new History(state);
+        var blocked = new HashSet<Integer>();
+        history.names.forEach((wording, ids) -> {
+            if (past.matches(wording)) blocked.addAll(ids);
+        });
+        for (String text : exclusions) blocked.addAll(history.matches(key(text)));
+
+        var linked = new HashSet<String>();
+        var duplicates = new HashSet<String>();
+        for (int i = 0; i < state.cards.size(); i++) {
+            var card = state.cards.get(i);
+            if (card.started()) linked.add(card.paperId());
+            if (history.ids.get(card.id()) != i) duplicates.add(card.id());
+        }
+        var available = new HashSet<Card>();
+        candidates.forEach((card, paper) -> {
+            var index = history.ids.get(card.id());
+            if (index != null && !blocked.contains(index) && !duplicates.contains(card.id())
+                    && !linked.contains(paper) && canOpen(card, paper) && !"F".equals(card.grade())
+                    && state.cards.get(index).equals(card)) available.add(card);
+        });
+        return Set.copyOf(available);
+    }
+
     /** Serialize the final authorization check, workspace creation and link across player windows. */
     public <T> T openAndLink(Card expected, String paperId, Opening<T> opening) throws IOException {
         return change(state -> {
@@ -423,10 +451,14 @@ public final class TopicPool {
         });
     }
 
+    private static boolean canOpen(Card card, String paperId) {
+        return card != null && card.id() != null && !card.id().isBlank() && card.paperId() != null
+                && !card.started() && !card.trashed() && !"冻结".equals(card.grade())
+                && paperId != null && !paperId.isBlank();
+    }
+
     private static int unopened(List<Card> cards, Card expected, String paperId) throws IOException {
-        if (expected == null || expected.id() == null || expected.id().isBlank() || expected.paperId() == null
-                || expected.started() || expected.trashed() || "冻结".equals(expected.grade())
-                || paperId == null || paperId.isBlank()) {
+        if (!canOpen(expected, paperId)) {
             throw new IOException("请重新选择尚未开题、未丢弃且未冻结的题卡");
         }
         int index = -1;

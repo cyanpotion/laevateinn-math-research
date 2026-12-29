@@ -417,6 +417,19 @@ public final class Notebook {
         checkDuplicate(unopenedId(expected), expected, true);
     }
 
+    /** Preview a batch without rescanning all registered editions and the pool for each card. */
+    public synchronized Set<Card> previewQueued(List<Card> cards) throws IOException {
+        var papers = store.topicArchives();
+        var existing = new HashSet<String>();
+        for (var paper : papers) existing.add(paper.id());
+        var candidates = new LinkedHashMap<Card, String>();
+        for (var card : cards) {
+            String id = paperId(card);
+            if (!existing.contains(id) && store.newPaperPathAvailable(id)) candidates.put(card, id);
+        }
+        return topics.previewUnopened(candidates, localTopicsForDeduplication(papers));
+    }
+
     /** The queue grants permission to create this exact new paper once, never to resume one. */
     public synchronized Paper startQueued(Card expected, String leanVersion, int limit) throws IOException {
         return startQueued(expected, leanVersion, limit, Harness.CODEX);

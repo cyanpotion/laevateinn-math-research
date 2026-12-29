@@ -239,6 +239,18 @@ final class StudioQueue implements AutoCloseable {
         return StudioAccounts.approvalBlock(room.advisor, true).isEmpty() ? room.advisor.profiles() : List.of();
     }
 
+    // Rebuild the preview inputs at both consent boundaries. No settings survive into another batch.
+    private boolean validBatch(List<Grant> grants, StudioChannel.QueueSettings settings) throws IOException {
+        if (!room.execution.current() || settings.mode() != room.execution.mode(StudioExecution.Feature.RESEARCH)
+                || settings.mode() == StudioExecution.Mode.CODEX && !room.codex.installed()
+                || !settings.revision().equals(rules.selectionRevision())) return false;
+        var current = room.notebook.previewQueued(grants.stream().map(Grant::card).toList());
+        for (Grant grant : grants) {
+            if (!current.contains(grant.card) || !grant.channel.validPaper(grant.priorGoal)) return false;
+        }
+        return !room.advisor.refreshUsagePause();
+    }
+
     private void authorize() throws IOException {
         if (!showing() || active()) throw new IllegalStateException();
         String block = StudioAccounts.approvalBlock(room.advisor, true);
@@ -260,24 +272,31 @@ final class StudioQueue implements AutoCloseable {
         var ids = new ArrayList<String>();
         var preview = new StringBuilder();
         String lean = version();
+        if (!room.execution.current()) {
+            room.message = "推理通道设置已变化或损坏，请重新打开游戏后核对。";
+            return;
+        }
         String revision = rules.selectionRevision();
-        String policy = policy();
+        var openingRules = rules.snapshot(1, RuleLoader.Role.COORDINATOR);
+        String policy = openingRules.digest();
+        var settings = new StudioChannel.QueueSettings(room.execution.mode(StudioExecution.Feature.RESEARCH),
+                revision, openingRules.privateSource());
+        var available = room.notebook.previewQueued(entries().stream().filter(this::eligible)
+                .map(e -> cards.get(e.cardId())).toList());
         var schedule = room.schedule;
         var budgets = room.budget.summaries();
         int skipped = 0;
         for (var entry : entries()) {
             if (!eligible(entry)) continue;
             var card = cards.get(entry.cardId());
-            try {
-                room.notebook.checkQueued(card);
-            } catch (IOException conflict) {
+            if (!available.contains(card)) {
                 status.put(card.id(), "重复或待核对");
                 skipped++;
                 continue;
             }
             String id = Notebook.paperId(card);
             int prior = StudioGoal.target(profile, id);
-            var channel = new StudioChannel(room, id, profile, entry.goal(), 1);
+            var channel = new StudioChannel(room, id, profile, entry.goal(), settings);
             list.add(new Grant(entry, card, before, lean, policy, schedule.attempts(), prior, channel));
             ids.add(id);
             preview.append("\n\n【第 ").append(list.size()).append(" 篇】  目标 ").append(entry.goal())
@@ -326,7 +345,7 @@ final class StudioQueue implements AutoCloseable {
             }
             if (!showing() || permission != ticket || active() || !room.schedule.equals(schedule)
                     || !store.read().equals(before) || !version().equals(lean)
-                    || list.stream().anyMatch(g -> !g.channel.validWithGoal(g.priorGoal))) {
+                    || !validBatch(list, settings)) {
                 room.message = "账号、队列或研究设置已变。未开始委托，请重新核对。";
                 return;
             }
@@ -335,7 +354,7 @@ final class StudioQueue implements AutoCloseable {
         consent.requestBatch(this::approvalAccounts, review, text -> room.message = text, ids, payload, value -> {
             if (!showing() || permission != ticket || active() || !value.equals(payload)
                     || !room.schedule.equals(schedule) || !store.read().equals(before)
-                    || !version().equals(lean) || list.stream().anyMatch(g -> !g.channel.validWithGoal(g.priorGoal))
+                    || !version().equals(lean) || !validBatch(list, settings)
                     || !policy().equals(policy)) {
                 room.message = "账号、队列、规范或研究设置已变。未开始委托，请重新核对。";
                 return;
