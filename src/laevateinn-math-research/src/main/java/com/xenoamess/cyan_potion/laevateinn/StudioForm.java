@@ -221,7 +221,7 @@ final class StudioForm implements ResearchSession.Prompt {
         }
         if ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) && (jumping || ctrl)) {
             if (jumping) jump();
-            else confirm();
+            else if ((mods & GLFW_MOD_SHIFT) == 0) confirm();
             return;
         }
         if (!jumping || key != GLFW_KEY_TAB) editKey(key, mods);

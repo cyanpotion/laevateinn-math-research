@@ -58,6 +58,8 @@ final class StudioFormTest {
         form.key(GLFW_KEY_ENTER, 0);
         form.type("含有两个叶子。");
         form.key(GLFW_KEY_ENTER, GLFW_MOD_CONTROL | GLFW_MOD_ALT);
+        form.key(GLFW_KEY_ENTER, GLFW_MOD_CONTROL | GLFW_MOD_SHIFT);
+        form.key(GLFW_KEY_KP_ENTER, GLFW_MOD_CONTROL | GLFW_MOD_SHIFT);
         assertTrue(answers.isEmpty());
         ctrl(GLFW_KEY_ENTER);
         assertEquals(List.of("A tree 𝑥\n含有两个叶子。"), answers);
