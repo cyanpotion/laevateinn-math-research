@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory.Log;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.submission.PortalBrowser;
 import com.xenoamess.cyan_potion.laevateinn.submission.PortalForm;
 import com.xenoamess.cyan_potion.laevateinn.submission.PortalForm.Field;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -50,14 +52,22 @@ final class StudioSubmissionThread {
     final Notebook book;
     final String id;
     final int edition;
+    private final ResearchSession room;
+    private final AtomicReference<Prompt> pending = new AtomicReference<>();
     private volatile Log log;
     private volatile Plan plan;
 
     StudioSubmissionThread(ResearchSession s) throws IOException {
-        this(s.installation(), s.profile, s.notebook, s.paper.id(), s.edition);
+        this(s.installation(), s.profile, s.notebook, s.paper.id(), s.edition, s);
     }
 
     StudioSubmissionThread(Path home, Path profile, Notebook book, String id, int edition) throws IOException {
+        this(home, profile, book, id, edition, null);
+    }
+
+    private StudioSubmissionThread(Path home, Path profile, Notebook book, String id, int edition,
+                                   ResearchSession room) throws IOException {
+        this.room = room;
         this.home = home;
         this.profile = profile;
         this.book = book;
@@ -70,18 +80,32 @@ final class StudioSubmissionThread {
     Plan plan() { return plan; }
     void reload() throws IOException {
         var latest = SubmissionHistory.read(home, book.collection(), id);
-        if (log == null || !Objects.equals(log.head(), latest.head())) plan = null;
+        if (log == null || !Objects.equals(log.head(), latest.head())) {
+            plan = null;
+            pending.set(null);
+        }
         log = latest;
     }
 
     void note(String kind, String text) throws IOException {
-        if ("OPENING".equals(kind) || "DISCONNECTED".equals(kind)) plan = null;
+        pending.set(null);
+        plan = null;
         log = SubmissionHistory.append(home, book.collection(), id, log.head(), edition, kind, text);
     }
 
-    private void current(UUID head) throws IOException {
-        if (book.store().open(id).versions().size() != edition || !Objects.equals(head, log.head()))
-            throw new IOException("稿件或投稿历史已经更新，请重新打开。");
+    private Paper currentPaper() throws IOException {
+        var paper = book.store().open(id);
+        if (room != null && (room.notebook != book || room.paper == null
+                || !id.equals(room.paper.id()) || room.edition != edition)
+                || edition < 1 || paper.versions().size() != edition)
+            throw new IOException("稿件已经更新，请重新打开。");
+        return paper;
+    }
+
+    private void current(String registration) throws IOException {
+        currentPaper();
+        if (!registration.equals(StudioSubmissions.defaults(profile, id).stamp()))
+            throw new IOException("投稿登记已经更新，请重新打开。");
     }
 
     boolean uncertain() {
@@ -95,7 +119,21 @@ final class StudioSubmissionThread {
         return false;
     }
 
-    record Prompt(UUID head, String question, String body, Page page, List<String> files) {
+    // A crash can leave a durable question and page without either kind of reply. Another
+    // window could still be working, so never manufacture a terminal event while reading.
+    private static boolean unanswered(Log state) {
+        for (var row : state.entries().reversed()) {
+            switch (row.kind()) {
+                case "PLAYER" -> { return true; }
+                case "CODEX", "INTERRUPTED" -> { return false; }
+                default -> { }
+            }
+        }
+        return false;
+    }
+
+    record Prompt(UUID head, String registration, String question, String body,
+                  Page page, List<String> files) {
         @Override public String toString() { return "SubmissionPrompt"; }
     }
 
@@ -108,32 +146,44 @@ final class StudioSubmissionThread {
     }
 
     Prompt preview(String question, Page page) throws IOException {
+        pending.set(null);
         reload();
         var state = log;
-        current(state.head());
-        var paper = book.store().open(id);
         var target = StudioSubmissions.defaults(profile, id);
+        var paper = currentPaper();
         var files = new ArrayList<String>();
         if (paper.versions().get(edition - 1).pdf().isPresent()) files.add("main.pdf");
         if (book.kind(id) != Notebook.Kind.IMPORTED) files.add("main.tex");
+        for (var entry : state.entries()) {
+            if (!StudioSubmissionModel.safe(entry.text())) throw new IOException("请核对投稿历史中的敏感信息。");
+        }
         var records = state.entries().stream().map(e -> Map.of("time", e.time().toString(), "version", e.edition(),
                 "role", e.kind(), "text", e.text())).toList();
+        // Scan each original above. Use the equivalent JSON escape for backslashes so that
+        // replaying a TeX formula cannot turn two escaped commands into a UNC path.
+        String history = JSON.writeValueAsString(records).replace("\\\\", "\\u005c");
         String body = "本篇题目  " + paper.title() + "\n归档版次  " + edition
                 + "\n登记期刊  " + target.journal() + "\n稿型  " + target.type()
-                + "\n可用归档文件  " + files + "\n本篇投稿历史\n" + JSON.writeValueAsString(records)
+                + "\n可用归档文件  " + files
+                + (unanswered(state) ? "\n上轮尚未保存完整回复，请勿推断该轮结果或重复操作。" : "")
+                + "\n本篇投稿历史\n" + history
                 + "\n当前网页  " + (page == null ? "未连接" : JSON.writeValueAsString(Map.of("site", authority(page),
                         "title", page.title(), "fields", page.fields())))
                 + "\n待作者核对上次操作  " + (uncertain() ? "是" : "否") + "\n作者本轮说\n" + question;
         if (!StudioSubmissionModel.safe(question) || !StudioSubmissionModel.safe(body))
             throw new IOException("请移除敏感信息。");
-        return new Prompt(state.head(), question, body, page, List.copyOf(files));
+        var prompt = new Prompt(state.head(), target.stamp(), question, body, page, List.copyOf(files));
+        pending.set(prompt);
+        return prompt;
     }
 
     void answer(Prompt prompt, String approved, Model model, Consumer<String> progress)
             throws IOException, InterruptedException {
-        if (!prompt.body().equals(approved)) throw new IOException("本次消息尚未核对。");
-        current(prompt.head());
-        plan = null;
+        // Independent papers can both have an empty log. New editions retain the same log head.
+        if (prompt == null || !prompt.body().equals(approved) || !Objects.equals(prompt.head(), log.head())
+                || !pending.compareAndSet(prompt, null))
+            throw new IOException("本次消息尚未核对。");
+        current(prompt.registration());
         note("PLAYER", prompt.question());
         if (prompt.page() != null)
             note("PAGE", authority(prompt.page()) + " · " + prompt.page().title() + " · "
@@ -141,16 +191,30 @@ final class StudioSubmissionThread {
         String result;
         try {
             result = model.ask(INSTRUCTIONS, prompt.body(), progress);
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             if (!StudioSubmissionModel.safe(result)) throw new IOException("回复未采用。");
         } catch (IOException | InterruptedException | RuntimeException stopped) {
-            note("INTERRUPTED", "本次回复未完成，没有操作期刊网页。");
+            // FileChannel writes abort with the worker's interrupt flag set. Only the local
+            // interruption receipt may finish here. Never retry the model or a browser action.
+            boolean interrupted = Thread.interrupted();
+            try {
+                note("INTERRUPTED", "本次回复未完成，没有操作期刊网页。");
+            } catch (IOException unavailable) {
+                stopped.addSuppressed(unavailable);
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
             throw stopped;
         }
         note("CODEX", result);
+        current(prompt.registration());
         if (prompt.page() != null && !uncertain()) {
             try {
-                plan = propose(prompt, result);
-                if (plan != null) note("PROPOSED", plan.summary());
+                var proposal = propose(prompt, result);
+                if (proposal != null) {
+                    note("PROPOSED", proposal.summary());
+                    plan = proposal;
+                }
             } catch (IOException | RuntimeException invalid) {
                 plan = null;
                 note("INVALID", "未生成可执行的页面操作。请核对当前网页后继续对话。");
@@ -166,7 +230,7 @@ final class StudioSubmissionThread {
         return result;
     }
 
-    record Plan(Page page, Field field, String value, String sha, String summary) {
+    record Plan(Page page, Field field, String value, String sha, String summary, String registration) {
         @Override public String toString() { return "SubmissionPlan"; }
     }
 
@@ -204,7 +268,8 @@ final class StudioSubmissionThread {
             default -> throw new IOException();
         };
         return new Plan(prompt.page(), field, value, sha, "第 " + edition + " 版 · " + authority(prompt.page())
-                + "\n" + prompt.page().title() + "\n控件 " + field.id() + " · " + field.label() + "\n" + change);
+                + "\n" + prompt.page().title() + "\n控件 " + field.id() + " · " + field.label() + "\n" + change,
+                prompt.registration());
     }
 
     private byte[] material(String name) throws IOException {
@@ -252,8 +317,8 @@ final class StudioSubmissionThread {
     void perform(Plan approved, String answer, PortalBrowser browser) throws IOException {
         if (approved == null || approved != plan || uncertain()
                 || !confirm(approved).equals(answer)) throw new IOException();
-        current(log.head());
         plan = null;
+        current(approved.registration());
         if (!approved.page().equals(PortalForm.inspect(browser))) {
             note("EXPIRED", "网页已变化，未执行操作。请重新读取当前页面。");
             return;

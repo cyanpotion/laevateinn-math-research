@@ -202,6 +202,30 @@ class StudioSubmissionModelTest {
         assertFalse(codex.pipe.isAlive());
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void aNewEditionOrJournalBetweenThreadStartAndTurnStartWithholdsThePrompt(boolean edition) throws Exception {
+        var book = room.notebook;
+        String id = book.start(book.topics().add("Stars", "How many leaves?").id(), "stable").id();
+        book.saveDraft(id, "Stars", "First edition.");
+        for (String button : List.of("library", "book_0", "research_record"))
+            assertTrue(room.execute("press", JSON.createObjectNode().put("id", button)).path("ok").asBoolean());
+        assertEquals(id, room.paper.id());
+        var model = StudioSubmissionModel.prepare(room);
+        codex.beforeTurn = () -> assertDoesNotThrow(() -> {
+            if (edition) {
+                book.saveDraft(id, "Stars", "New edition.");
+            } else {
+                var form = StudioSubmissions.template(room.profile, id).replace("\n事件=", "\n事件=计划")
+                        .replace("\n期刊=", "\n期刊=Test Journal").replace("\n版本=", "\n版本=1");
+                assertTrue(StudioSubmissions.record(room.profile, id, form).startsWith("已在本机登记"));
+            }
+        });
+        assertThrows(IOException.class, () -> send(model));
+        assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(1));
+        assertTrue(preview.isEmpty());
+        assertFalse(codex.pipe.isAlive());
+    }
+
     @Test void rechecksTheRouteEvenAfterProcessCleanup() throws Exception {
         var model = StudioSubmissionModel.prepare(room);
         codex.released = () -> assertDoesNotThrow(() -> room.network.save("系统"));

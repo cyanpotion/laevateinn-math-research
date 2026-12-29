@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 
@@ -35,6 +36,7 @@ final class StudioSubmissionModel {
             + "|(?:paper[_ -]?id|论文编号|本篇获准资料|冻结原始材料|玩家补充指令)[\"']?\\s*+[:=]");
 
     private final ResearchSession room;
+    private final Manuscript manuscript;
     private final Profile account;
     private final long grant;
     private final Advisor.Choice choice;
@@ -42,9 +44,25 @@ final class StudioSubmissionModel {
     private final String route;
     private final AtomicBoolean sent = new AtomicBoolean();
 
-    private StudioSubmissionModel(ResearchSession room, Profile account, long grant, Advisor.Choice choice,
+    // Codex startup can outlive both a version change and a journal registration in another window.
+    private record Manuscript(Notebook book, String id, int edition, String registration) {
+        static Manuscript capture(ResearchSession room) throws IOException {
+            var book = room.notebook;
+            var paper = room.paper;
+            int edition = room.edition;
+            if (paper == null) return new Manuscript(book, null, edition, null);
+            if (edition < 1 || book.store().open(paper.id()).versions().size() != edition)
+                throw new IOException("请重新打开本篇最新版核对投稿信息。");
+            return new Manuscript(book, paper.id(), edition, StudioSubmissions.defaults(room.profile, paper.id()).stamp());
+        }
+
+        @Override public String toString() { return "Manuscript[submission]"; }
+    }
+
+    private StudioSubmissionModel(ResearchSession room, Manuscript manuscript, Profile account, long grant, Advisor.Choice choice,
                                   Model model, String route) {
         this.room = room;
+        this.manuscript = manuscript;
         this.account = account;
         this.grant = grant;
         this.choice = choice;
@@ -62,6 +80,7 @@ final class StudioSubmissionModel {
 
     static StudioSubmissionModel prepare(ResearchSession room) throws IOException {
         if (room.accounts.saving()) throw new IOException("正在保存账号设置，请稍候。");
+        var manuscript = Manuscript.capture(room);
         var advisor = room.advisor;
         synchronized (advisor) {
             if (advisor.refreshUsagePause()) throw new IOException("用量已暂停，请在账号管理中核对。");
@@ -76,7 +95,7 @@ final class StudioSubmissionModel {
             var saved = new NetworkProxy(room.profile);
             if (saved.damaged() || room.network.damaged() || !saved.setting().equals(room.network.setting()))
                 throw new IOException("网络设置已变化或损坏，请在研究设置中核对。");
-            return new StudioSubmissionModel(room, account, grant, choice, model, saved.setting());
+            return new StudioSubmissionModel(room, manuscript, account, grant, choice, model, saved.setting());
         }
     }
 
@@ -86,6 +105,8 @@ final class StudioSubmissionModel {
 
     private void verify() throws IOException {
         var now = prepare(room);
+        if (!manuscript.equals(now.manuscript))
+            throw new IOException("论文、版次或投稿登记已变化，请重新核对本次投稿对话。");
         if (grant != now.grant || !StudioAccountActions.sameProfile(account, now.account)
                 || !choice.equals(now.choice) || !model.equals(now.model) || !route.equals(now.route))
             throw new IOException(CHANGED);
