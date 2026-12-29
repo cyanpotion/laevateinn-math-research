@@ -63,7 +63,7 @@ final class StudioEndingJourneyTest {
         var papers = new ArrayList<String>();
         for (int n = 1; n <= 100; n++) {
             var card = notebook.topics().add("Path " + n, "Count the edges of a path on " + n + " vertices.");
-            papers.add(notebook.start(card.id(), "stable").id());
+            papers.add(notebook.start(card.id(), "stable", 10).id());
         }
         for (String id : papers.subList(0, 99)) shelve(notebook, id);
 
@@ -86,6 +86,7 @@ final class StudioEndingJourneyTest {
             press(room, "pause", "room");
             paused = notebook.run(current).orElseThrow();
             assertEquals(ResearchRun.Status.PAUSED, paused.status());
+            assertTrue(paused.unlimited());
 
             shelve(notebook, papers.getLast());
             press(room, "story");

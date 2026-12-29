@@ -26,17 +26,17 @@ final class StudioInterventionTest {
         return new Notebook(home, home.resolve("profile"));
     }
 
-    private ResearchRun openPaper() throws IOException {
+    private ResearchRun openPaper(int limit) throws IOException {
         var desk = notebook();
         var card = desk.topics().add("Tree paths", "Which paths have a common vertex?");
-        String id = desk.start(card.id(), "stable").id();
+        String id = desk.start(card.id(), "stable", limit).id();
         desk.saveDraft(id, card.title(), "Consider the paths in a finite tree.");
         return desk.run(id).orElseThrow();
     }
 
     @Test
     void reachingTheLimitRequiresALocalDecisionBeforeASecondGroup() throws IOException {
-        var run = openPaper();
+        var run = openPaper(10);
         notebook().saveDraft(run.id(), "Tree paths", "Consider pairwise intersecting paths in a finite tree.");
         for (int i = 0; i < run.limit(); i++) {
             var sent = run.dispatch("v2", "rules");
@@ -48,7 +48,7 @@ final class StudioInterventionTest {
 
     @Test
     void collisionCanBeClosedLocallyWithoutShelvingTheDraft() throws IOException {
-        var sent = openPaper().dispatch("v1", "rules");
+        var sent = openPaper(ResearchRun.UNLIMITED).dispatch("v1", "rules");
         var report = new StepReport("v1", "前作已覆盖核心问题", StepReport.Meaning.COLLISION,
                 "已覆盖核心问题", List.of(), List.of(new StepReport.Receipt(
                 StepReport.Check.OVERLAP, "v1", "reader", "Theorem 4")));
@@ -59,7 +59,7 @@ final class StudioInterventionTest {
 
     @Test
     void clearingABlockerDoesNotCountOrResendARefusedRequest() throws IOException {
-        var sent = openPaper().dispatch("v1", "rules");
+        var sent = openPaper(ResearchRun.UNLIMITED).dispatch("v1", "rules");
         var run = sent.reject(sent.pending().id(), "需要核对授权");
         assertEquals(ResearchRun.Status.BLOCKED, run.status());
         verifyDecision(run, "已解除", run.recover());

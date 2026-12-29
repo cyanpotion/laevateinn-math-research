@@ -53,7 +53,7 @@ final class StudioZenodoTest {
     private StudioZenodo.Selection setup(ZenodoCredentials credentials) throws Exception {
         Path profile = home.resolve("player");
         book = new Notebook(home, profile);
-        id = book.start(book.topics().add("Trees", "How many edges?").id(), "stable").id();
+        id = book.start(book.topics().add("Trees", "How many edges?").id(), "stable", 10).id();
         book.store().saveDraft(id, "\\section{Trees}\n" + STATEMENT, PaperPdf.draft("Trees", STATEMENT));
         return prepareEdition(credentials, 1);
     }
@@ -111,7 +111,7 @@ final class StudioZenodoTest {
 
     private void recordStepFourPass() throws Exception {
         String revision = LessonBook.revision(book.store(), id);
-        var step = ResearchRun.start(id, 4).dispatch(revision, "rules");
+        var step = ResearchRun.start(id, 4, 10).dispatch(revision, "rules");
         var receipts = StepReport.required(4).stream()
                 .map(check -> new StepReport.Receipt(check, revision, "synthetic", "missing-" + check)).toList();
         String done = "本版全文所有数学结论均已完成形式化证明。";

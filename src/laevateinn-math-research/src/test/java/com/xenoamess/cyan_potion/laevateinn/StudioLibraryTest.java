@@ -123,7 +123,7 @@ final class StudioLibraryTest {
             throws IOException {
         try (var s = new ResearchSession(root, root.resolve("profile"), false)) {
             var card = s.notebook.topics().add("Triangles", "Count the edges.");
-            var id = s.notebook.start(card.id(), "stable").id();
+            var id = s.notebook.start(card.id(), "stable", 10).id();
             var paper = s.notebook.store().saveDraft(id, "Each triangle has three sides.", null);
             var run = s.notebook.run(id).orElseThrow();
             for (int step = 1; step <= 7; step++) {

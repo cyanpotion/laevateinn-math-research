@@ -146,7 +146,7 @@ final class StudioCareerTest {
         var page = new StudioCareer(root);
         var notebook = new Notebook(root, root);
         var card = notebook.topics().add("Test", "Open question");
-        String id = notebook.start(card.id(), "").id();
+        String id = notebook.start(card.id(), "", 10).id();
         page.refresh(notebook);
         var started = paint(page);
         shelveBySkipping(notebook, id);
@@ -181,7 +181,7 @@ final class StudioCareerTest {
     @Test void checkedJournalUpdatesAndCorrectionsReachTheRenderedShelfWithoutAffectingAffection() throws IOException {
         var notebook = new Notebook(root, root);
         var card = notebook.topics().add("A test topic", "A test question");
-        String paper = notebook.start(card.id(), "stable").id();
+        String paper = notebook.start(card.id(), "stable", 10).id();
         notebook.saveDraft(paper, "Test manuscript", "The local edition.");
         shelveBySkipping(notebook, paper);
         var page = new StudioCareer(root);

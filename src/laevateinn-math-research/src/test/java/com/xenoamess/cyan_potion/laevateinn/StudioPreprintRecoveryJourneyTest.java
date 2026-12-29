@@ -37,7 +37,7 @@ final class StudioPreprintRecoveryJourneyTest {
         String id, digest, authorization;
         try (var room = new ResearchSession(home, profile, false); var vault = new ZenodoCredentials(server)) {
             var book = room.notebook;
-            id = book.start(book.topics().add("Trees", "How many edges?").id(), "stable").id();
+            id = book.start(book.topics().add("Trees", "How many edges?").id(), "stable", 10).id();
             book.store().saveDraft(id, "\\section{Trees}\n" + STATEMENT, PaperPdf.draft("Trees", STATEMENT));
             String form = StudioAssistantActions.template("preprints", book, id, 1, RULES_HOME, profile)
                     .replace("本机账号=", "本机账号=local").replace("英文题名=", "英文题名=Trees")
