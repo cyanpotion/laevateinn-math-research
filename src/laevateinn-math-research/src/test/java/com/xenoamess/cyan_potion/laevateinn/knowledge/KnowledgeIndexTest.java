@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -278,9 +279,23 @@ class KnowledgeIndexTest {
         assertTrue(index.unavailable().containsKey("A"));
         assertTrue(index.find(L3).isEmpty());
         assertTrue(index.find(C2).isPresent());
-        var tooMany = new java.util.HashSet<String>();
-        for (int i = 0; i <= 1_000; i++) tooMany.add("paper" + i);
-        assertThrows(IOException.class, () -> KnowledgeIndex.rebuild(new PaperStore(root), RULES, tooMany));
+    }
+
+    @Test void aThousandUnavailableGrantsCannotHideTheLastApprovedPaperOrGrantAccessToAnother() throws Exception {
+        var approved = new HashSet<String>();
+        for (int i = 0; i < 1_000; i++) approved.add("paper-" + i);
+        var last = new Key("z-last", "R1001");
+        approved.add(last.paperId());
+        paper(last.paperId(), 1, proved(last));
+        paper("A", 1, proved(L3));
+
+        var index = KnowledgeIndex.rebuild(new PaperStore(root), RULES, approved);
+        var hits = index.search(new Query("Longest path", "", "", Set.of(), ""));
+        assertEquals(List.of(last), hits.stream().map(hit -> hit.entry().pin().key()).toList());
+        assertEquals(proved(last).pin(last.paperId(), 1), pin(index, last));
+        assertTrue(index.find(L3).isEmpty());
+        approved.remove(last.paperId());
+        assertEquals(approved, index.unavailable().keySet());
     }
 
     @Test void lostAccessOrInvalidSourcesRetainOnlyConsumerReference() throws Exception {

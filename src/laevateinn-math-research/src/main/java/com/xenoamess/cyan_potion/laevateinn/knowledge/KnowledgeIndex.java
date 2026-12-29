@@ -37,7 +37,6 @@ import java.util.regex.Pattern;
  */
 public final class KnowledgeIndex {
     private static final String PATH = "research/claims.json";
-    private static final int MAX_PAPERS = 1_000;
     private static final int EXCESS_PADDING_BYTES = 2 * 1024 * 1024;
     private static final Pattern PAPER_ID = Pattern.compile("[A-Za-z0-9_-]{1,96}");
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
@@ -172,7 +171,6 @@ public final class KnowledgeIndex {
      * edition is indexed. No previous cache, profile, blind-review data or network is consulted.
      */
     public static KnowledgeIndex rebuild(PaperStore store, RuleLoader rules, Set<String> permitted) throws IOException {
-        if (permitted.size() > MAX_PAPERS) throw new IOException("每次最多检索 " + MAX_PAPERS + " 篇获准论文");
         var snapshot = rules.snapshot(1, RuleLoader.Role.COORDINATOR);
         if (!snapshot.paths().containsAll(List.of("docs/research/ITERATION_PROTOCOL.md",
                 "docs/research/Research_Storage.md"))) {
