@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { constants, copyFile, lstat, mkdir, readFile, readdir, realpath, rmdir, statfs, unlink, writeFile } from 'node:fs/promises';
+import { constants, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rmdir, statfs, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 const roots = ['app', 'engine', 'lib', 'licenses', 'math_research_public', 'runtime', 'settings', 'resources'];
-const top = ['LICENSE', 'README.txt', 'Laevateinn.cmd'];
+const top = ['LICENSE', 'README.txt', 'Laevateinn.cmd', 'Laevateinn.sh'];
 const controlled = new Set([...roots, ...top].map(name => name.toLowerCase()));
 const codexVersion = '0.180.0';
 const codexRoot = `runtime/codex/${codexVersion}`;
@@ -35,8 +35,8 @@ const publicRules = [
 const minimumModules = ['java.base', 'java.desktop', 'java.management', 'java.net.http', 'jdk.httpserver', 'jdk.management'];
 const javaNotices = module => ['LICENSE', 'ASSEMBLY_EXCEPTION', 'ADDITIONAL_LICENSE_INFO']
   .map(name => `runtime/java/legal/${module}/${name}`);
-export const REQUIRED_FILES = Object.freeze([
-  ...top, 'app/launch.ps1', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
+const commonFiles = [
+  'LICENSE', 'README.txt', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
   'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv',
   'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE',
   'licenses/font/source-han-sans/url.txt', 'licenses/script/LWJGL3/url.txt',
@@ -44,8 +44,21 @@ export const REQUIRED_FILES = Object.freeze([
   'licenses/script/LWJGL3/LICENSE.md', 'licenses/script/JOML/LICENSE', 'licenses/script/JXINPUT/LICENSE',
   'runtime/java/release', 'runtime/java/NOTICE', ...minimumModules.flatMap(javaNotices),
   'runtime/java/conf/security/java.security', 'runtime/java/lib/security/cacerts', 'runtime/java/lib/jvm.cfg',
-  'runtime/java/bin/awt.dll', 'runtime/java/bin/java.dll',
   ...codexNotices.map(name => `licenses/codex/${name}`),
+  ...publicRules.map(name => 'math_research_public/' + name),
+  ...['gui.vs', 'gui.fs', 'shader.vs', 'shader.fs'].map(name => 'resources/shaders/' + name),
+  'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',
+  'resources/www/icon/icon.png', 'engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc',
+  'runtime/java/lib/modules', `${codexRoot}/codex-package.json`,
+];
+export const LINUX_REQUIRED_FILES = Object.freeze([
+  ...commonFiles, 'Laevateinn.sh', 'runtime/java/bin/java', 'runtime/java/lib/server/libjvm.so',
+  'runtime/java/lib/libawt.so', 'runtime/java/lib/jspawnhelper',
+  `${codexRoot}/bin/codex`, `${codexRoot}/codex-path/rg`, `${codexRoot}/codex-resources/bwrap`,
+  `${voiceRoot}/NOTICE.md`, `${voiceRoot}/manifest.json`, `${voiceRoot}/runtime.json`, `${voiceRoot}/sources.json`,
+]);
+export const REQUIRED_FILES = Object.freeze([
+  ...commonFiles, 'Laevateinn.cmd', 'app/launch.ps1', 'runtime/java/bin/awt.dll', 'runtime/java/bin/java.dll',
   ...voiceLicenses.map(name => `${voiceRoot}/licenses/${name}`),
   `${voiceRoot}/NOTICE.md`, `${voiceRoot}/manifest.json`, `${voiceRoot}/runtime.json`,
   `${voiceRoot}/sources.json`, `${voiceRoot}/windows-crt.json`,
@@ -57,32 +70,59 @@ export const REQUIRED_FILES = Object.freeze([
     'gstreamer-1.0-0.dll', 'gstrtp-1.0-0.dll', 'gstrtp.dll', 'gstrtpmanager.dll', 'gsttag-1.0-0.dll',
     'gstvideo-1.0-0.dll', 'intl-8.dll', 'libffi-8.dll', 'opus.dll', 'pcre2-8.dll', 'vcruntime140.dll', 'z.dll',
   ].map(name => `${voiceRoot}/bin/${name}`),
-  ...publicRules.map(name => 'math_research_public/' + name),
-  ...['gui.vs', 'gui.fs', 'shader.vs', 'shader.fs'].map(name => 'resources/shaders/' + name),
-  'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',
-  'resources/www/icon/icon.png', 'engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc',
-  'runtime/java/bin/java.exe', 'runtime/java/bin/server/jvm.dll', 'runtime/java/lib/modules',
-  codexBinary, `${codexRoot}/codex-package.json`, `${codexRoot}/codex-path/rg.exe`,
+  'runtime/java/bin/java.exe', 'runtime/java/bin/server/jvm.dll', codexBinary, `${codexRoot}/codex-path/rg.exe`,
   `${codexRoot}/bin/codex-code-mode-host.exe`, `${codexRoot}/bin/codex-exec-server.exe`,
   `${codexRoot}/codex-resources/codex-command-runner.exe`, `${codexRoot}/codex-resources/codex-windows-sandbox-setup.exe`,
 ]);
 
-function parseInventory(text) {
+// Only the dependency catalog, JRE and Linux Codex components have variable names.
+// A checksum supplied by the same directory cannot expand package.py's public inputs.
+const optionalFiles = [
+  /^lib\/[\w.+-]+\.jar$/,
+  /^licenses\/dependencies\/(?:[\w.+-]+(?:\.txt|-sources\.jar)|commonx-java9\/AtomicBoolean(?:Utils)?x\.java)$/,
+  /^runtime\/java\/legal\/[\w.]+\/(?:LICENSE|ADDITIONAL_LICENSE_INFO|ASSEMBLY_EXCEPTION|[\w.+-]+\.md)$/,
+  /^runtime\/java\/conf\/(?:jaxp(?:-strict)?\.properties(?:\.template)?|(?:logging|net|sound)\.properties)$/,
+  /^runtime\/java\/conf\/management\/(?:jmxremote\.(?:access|password\.template)|management\.properties)$/,
+  /^runtime\/java\/conf\/security\/policy\/(?:README\.txt|\w+\/[\w.-]+\.policy)$/,
+  /^runtime\/java\/lib\/(?:classlist|jrt-fs\.jar|(?:fontconfig|psfont)[\w.-]*|tzdb\.dat|tzmappings|jvm\.cfg-default)$/,
+  /^runtime\/java\/lib\/(?:jfr\/[\w.-]+\.jfc|security\/(?:blocked\.certs|public_suffix_list\.dat))$/,
+];
+
+function optionalFile(name, platform) {
+  if (optionalFiles.some(rule => rule.test(name))) return true;
+  if (platform === 'windows') return /^runtime\/java\/bin\/(?:javaw\.exe|(?:server\/)?[\w.+-]+\.(?:dll|jsa))$/.test(name);
+  if (/^runtime\/java\/lib\/(?:jexec|(?:server\/)?[\w.+-]+\.(?:so(?:\.\d+)*|jsa))$/.test(name)) return true;
+  if (!name.startsWith(codexRoot + '/')) return false;
+  const path = name.slice(codexRoot.length + 1);
+  return /^bin\/codex-(?:code-mode-host|exec-server)$/.test(path)
+    || /^codex-resources\/voice\/(?:[\w.+-]+\/)*(?:codex-voice-host|[\w.+-]+\.(?:so(?:\.\d+)*|txt|md))$/.test(path);
+}
+
+// Reject backup suffixes and mixed-case names even inside the variable file patterns.
+function privateName(part) {
+  return /(?:^|[._+-])(?:chat[-_.]?history|conversations|review[-_.]?checkpoints?|__pycache__|cache|pyc|sqlite\d*|config\.toml)(?:[._+-]|$)/i.test(part)
+    || /(?:^|[._+-])(?:accounts|roster|send[-_.]?accounts|auth\.json|oauth2?|chatgpt[-_.]?registration|renewal|(?:access|refresh|id)[-_.]?token|credentials?)(?:[._+-]|$)/i.test(part);
+}
+
+function parseInventory(text, platform) {
+  assert.ok(platform === 'windows' || platform === 'linux', 'Expected windows or linux');
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
-  const hashes = new Map(), seen = new Set(), required = new Set(REQUIRED_FILES);
+  const hashes = new Map(), seen = new Set();
+  const required = new Set(platform === 'windows' ? REQUIRED_FILES : LINUX_REQUIRED_FILES);
   for (const [index, line] of lines.entries()) {
     const row = /^([a-f0-9]{64})  ([\w.+/-]+)$/.exec(line);
     assert.ok(row, 'Malformed SHA256SUMS line ' + (index + 1));
     const [, hash, name] = row;
     const parts = name.split('/');
-    assert.ok(top.includes(name) || (parts.length > 1 && roots.includes(parts[0])), 'Unexpected release path');
     for (const part of parts) {
       assert.ok(part && !part.startsWith('.') && !part.endsWith('.')
-        && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part), 'Invalid Windows path segment');
+        && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part), 'Invalid release path segment');
     }
+    assert.ok(required.has(name) || (optionalFile(name, platform) && !parts.some(privateName)),
+      'Unexpected release path at SHA256SUMS line ' + (index + 1));
     const key = name.toLowerCase();
-    assert.ok(!seen.has(key), 'Duplicate Windows release path');
+    assert.ok(!seen.has(key), 'Duplicate release path');
     seen.add(key);
     if (name.startsWith('runtime/java/legal/')) {
       for (const notice of javaNotices(parts[3])) required.add(notice);
@@ -128,6 +168,22 @@ async function checkFile(path) {
   return info;
 }
 
+// These records can survive a rename to an otherwise valid release filename.
+// Inspect only their distinctive headers before creating any verification copy.
+async function checkHeader(path) {
+  const file = await open(path, 'r');
+  try {
+    const { buffer, bytesRead } = await file.read({ length: 4096 });
+    const text = buffer.toString('utf8', 0, bytesRead).trimStart();
+    const archive = /^(?:chat-history|review-checkpoint|proof-scratch|manuscript-scratch|stage-history)-v\d+\t/.test(text);
+    const account = text.startsWith('{') && (/"host"\s*:\s*"urn:uuid:/.test(text)
+      || /"(?:access_token|refresh_token|id_token|OPENAI_API_KEY|subjectHash)"\s*:/i.test(text));
+    assert.ok(!archive && !account && !text.startsWith('SQLite format 3\x00'), 'Unexpected private record in release');
+  } finally {
+    await file.close();
+  }
+}
+
 // Compare names before copying. Never descend into player data or follow links.
 async function checkContents(source, remaining, prefix = '') {
   let bytes = 0n;
@@ -136,11 +192,13 @@ async function checkContents(source, remaining, prefix = '') {
     if (!prefix && !controlled.has(name.toLowerCase())) continue;
     const path = join(source, name);
     if (entry.isDirectory()) {
+      assert.ok(!entry.name.startsWith('.') && !privateName(entry.name), 'Unexpected release directory');
       assert.ok(await realpath(path) === path, 'Unexpected release directory alias');
       bytes += await checkContents(source, remaining, name + '/');
     } else {
       assert.ok(entry.isFile() && remaining.delete(name), 'Unlisted file or link in release content');
       bytes += (await checkFile(path)).size;
+      await checkHeader(path);
     }
   }
   return bytes;
@@ -179,15 +237,40 @@ export async function verifiedCodex(directory) {
   return binary;
 }
 
-async function copyRelease(source, destination, directories, files, signal) {
-  source = await realpath(source);
+async function inspectRelease(source, platform) {
   const manifest = join(source, 'SHA256SUMS');
   await checkFile(manifest);
   const inventory = await readFile(manifest, 'utf8');
-  const hashes = parseInventory(inventory);
+  const hashes = parseInventory(inventory, platform);
   const remaining = new Set(hashes.keys());
   const bytes = await checkContents(source, remaining);
   assert.equal(remaining.size, 0, 'Missing release file or mismatched path spelling');
+  return { hashes, inventory, bytes };
+}
+
+// A clean candidate must contain only distribution files. Unlike the smoke copy,
+// reject even unlisted top-level player directories without entering them.
+export async function verifyInventory(source, platform) {
+  source = await realpath(source);
+  const { hashes } = await inspectRelease(source, platform);
+  for (const name of await readdir(source)) {
+    assert.ok(name === 'SHA256SUMS' || roots.includes(name) || hashes.has(name), 'Unexpected release root entry');
+  }
+  for (const [name, hash] of hashes) assert.equal(await digest(join(source, name)), hash, name);
+  const inventory = new Set(hashes.keys());
+  checkDependencyInventory(await readFile(join(source, 'licenses/dependencies.tsv'), 'utf8'), inventory);
+  return inventory;
+}
+
+if (import.meta.main) {
+  assert.equal(process.argv.length, 4, 'Usage: node verify-inventory.mjs <windows|linux> <release-directory>');
+  const files = await verifyInventory(process.argv[3], process.argv[2]);
+  console.log('Verified', files.size, process.argv[2], 'release files.');
+}
+
+async function copyRelease(source, destination, directories, files, signal) {
+  source = await realpath(source);
+  const { hashes, inventory, bytes } = await inspectRelease(source, 'windows');
   assert.ok(await space(dirname(destination)) >= bytes + BigInt(Buffer.byteLength(inventory)),
     'Insufficient space for the verification copy');
 

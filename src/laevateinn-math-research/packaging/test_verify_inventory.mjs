@@ -5,7 +5,8 @@ import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFi
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { checkDependencyInventory, copyVerifiedRelease, REQUIRED_FILES, verifiedCodex } from './verify-inventory.mjs';
+import { checkDependencyInventory, copyVerifiedRelease, LINUX_REQUIRED_FILES, REQUIRED_FILES,
+  verifiedCodex, verifyInventory } from './verify-inventory.mjs';
 
 test('requires the indexed license and sources even when omitted from disk and SHA256SUMS', () => {
   const files = ['licenses/dependencies/example.txt', 'licenses/dependencies/example-sources.jar',
@@ -30,7 +31,7 @@ test('requires the indexed license and sources even when omitted from disk and S
   assert.throws(() => checkDependencyInventory(index, inventory), /Missing dependency index/);
 });
 
-const extra = 'app/nested/sample.jar';
+const extra = 'lib/sample.jar';
 const journalRules = ['math_research_public/docs/research/JOURNAL_POOL.md',
   'math_research_public/docs/research/TOPIC_SELECTION.md'];
 // Check the packaging inputs independently of the verifier's list, including the original Windows voice notices.
@@ -54,7 +55,7 @@ const files = [...REQUIRED_FILES, extra];
 const playerFiles = ['researches/notes.txt', 'paper_lessons_learned/list.md', '.laevateinn/studio/room.txt'];
 const row = name => createHash('sha256').update(name).digest('hex') + '  ' + name;
 
-async function fixture(t, names = files) {
+async function fixture(t, names = files, extras = playerFiles) {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, 'laevateinn-inventory-'));
   t.after(async () => {
@@ -63,7 +64,7 @@ async function fixture(t, names = files) {
   });
   const source = join(root, '发行目录 Læ');
   const destination = join(root, '验证副本');
-  for (const name of [...names, ...playerFiles]) {
+  for (const name of [...names, ...extras]) {
     const path = join(source, name);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, name);
@@ -89,6 +90,87 @@ test('accepts a final entry without a line terminator', async t => {
   const { copy } = await fixture(t);
   assert.deepEqual(await copy(files.map(row).join('\n')), new Set(files));
 });
+
+test('the Windows smoke test cannot copy a listed player archive', async t => {
+  const { copy, destination } = await fixture(t, [...files, 'resources/CHAT-History/conversations.bin']);
+  await assert.rejects(copy(), /Unexpected release path/);
+  await assert.rejects(readdir(destination), { code: 'ENOENT' });
+});
+
+const platformFiles = {
+  windows: [...REQUIRED_FILES, 'runtime/java/bin/server/classes.jsa', 'runtime/java/bin/javaw.exe'],
+  linux: [...LINUX_REQUIRED_FILES, 'runtime/java/lib/libjava.so', 'runtime/java/lib/server/classes.jsa',
+    'runtime/codex/0.180.0/bin/codex-exec-server', voice + 'lib/libopus.so.0', voice + 'licenses/Opus.txt'],
+};
+
+for (const [platform, required] of Object.entries(platformFiles)) {
+  const names = [...required, 'lib/java-jwt-4.5.0.jar', 'licenses/dependencies/example-sources.jar',
+    'licenses/dependencies/commonx-java9/AtomicBooleanx.java', 'runtime/java/conf/management/jmxremote.password.template',
+    'runtime/java/conf/security/policy/unlimited/default_US_export.policy', 'runtime/java/legal/java.base/asm.md'];
+  const sums = names.map(row).join('\n') + '\n';
+  test(platform + ' verifies a clean candidate offline and refuses unlisted player directories', async t => {
+    const { source } = await fixture(t, names, []);
+    const index = 'jar\tlicense or notice\nlib/java-jwt-4.5.0.jar\tjar!/META-INF/LICENSE\n';
+    const table = 'licenses/dependencies.tsv';
+    const manifest = sums.replace(row(table), createHash('sha256').update(index).digest('hex') + '  ' + table);
+    await writeFile(join(source, table), index);
+    await writeFile(join(source, 'SHA256SUMS'), manifest);
+    assert.deepEqual(await verifyInventory(source, platform), new Set(names));
+    await assert.rejects(verifyInventory(source, platform === 'linux' ? 'windows' : 'linux'), /Unexpected release path/);
+    await writeFile(join(source, extra), extra);
+    await writeFile(join(source, 'SHA256SUMS'), manifest + row(extra) + '\n');
+    await assert.rejects(verifyInventory(source, platform), /Missing dependency index/);
+    await mkdir(join(source, 'researches'));
+    await assert.rejects(verifyInventory(source, platform), /Unexpected release root entry/);
+  });
+
+  test(platform + ' rejects listed local files and aliases in every managed root', async t => {
+    const { source } = await fixture(t, [], []);
+    await mkdir(source);
+    const key = 'a'.repeat(64);
+    for (const path of [
+      'app/accounts/roster.json', 'settings/account/ChatGPT-Registration.JSON', 'app/session/renewal.bin',
+      'runtime/codex/0.180.0/auth.json', 'runtime/java/conf/management/jmxremote.password',
+      'lib/auth.json.jar', 'lib/refresh_TOKEN.json.jar', 'licenses/dependencies/OAuth.txt',
+      'licenses/dependencies/ROSTER.json.txt', 'lib/logs_2.sqlite.jar', 'lib/review.pyc.jar',
+      'licenses/dependencies/archive.ReNeWaL.bin.txt', 'app/review-checkpoints/' + key + '.bin',
+      'engine/cyan_potion/Chat-History/' + key, 'resources/CONVERSATIONS.bin', 'lib/Chat_History.jar',
+      'math_research_public/analysis/__pycache__/review.pyc', 'resources/cache/models.json',
+      'settings/sources/public-' + key + '.pdf', 'runtime/java/legal/java.base/cache.md',
+      voice + 'lib/Review_Checkpoints/other.so', 'math_research_public/papers/private-draft.md',
+      'lib/.codex/auth.json', 'app/../lib/sample.jar', 'lib\\auth.json', 'lib/sample.jar:auth.json',
+      'app/%2e%2e/auth.json', 'app/renewal.bin.', 'lib/ａｕｔｈ.json.jar',
+    ]) {
+      await writeFile(join(source, 'SHA256SUMS'), sums + row(path) + '\n');
+      await assert.rejects(verifyInventory(source, platform), /Unexpected release path|Invalid release path|Malformed SHA256SUMS/, path);
+    }
+  });
+
+  test(platform + ' rejects renamed local records even at a required path with a matching hash', async t => {
+    const { source, destination } = await fixture(t, names, []);
+    const file = 'app/classpath.args', key = 'b'.repeat(64);
+    const manifest = join(source, 'SHA256SUMS');
+    for (const record of [
+      'SQLite format 3\x00synthetic',
+      'chat-history-v1\t' + key + '\n\x00', 'chat-history-v2\t' + key + '\n\x00',
+      'review-checkpoint-v1\t' + key + '\t' + key + '\n',
+      '{"host":"urn:uuid:synthetic","client":null,"subjectHash":null}',
+      '{"tokens":{"access_token":"synthetic"}}', '\uFEFF{\n "refresh_token" : "synthetic"}',
+    ]) {
+      const hash = createHash('sha256').update(record).digest('hex');
+      await writeFile(join(source, file), record);
+      await writeFile(manifest, sums.replace(row(file), hash + '  ' + file));
+      await assert.rejects(verifyInventory(source, platform), { message: 'Unexpected private record in release' });
+      if (platform === 'windows') {
+        await assert.rejects(copyVerifiedRelease(source, destination), /Unexpected private record/);
+        await assert.rejects(readdir(destination), { code: 'ENOENT' });
+      }
+    }
+    await writeFile(manifest, sums);
+    await writeFile(join(source, file), 'changed');
+    await assert.rejects(verifyInventory(source, platform), error => error.code === 'ERR_ASSERTION' && error.message.includes(file));
+  });
+}
 
 for (const name of [extra, ...journalRules, ...engineAndRuntimeNotices, 'licenses/codex/NOTICE', voice + 'NOTICE.md',
   voice + 'licenses/LGPL-2.1.txt', voice + 'windows-crt.json']) {
@@ -170,7 +252,7 @@ test('a matching local inventory cannot authorize a substitute Codex binary for 
 
 test('a differently cased LIB directory cannot hide an unlisted file', async t => {
   const { source, copy } = await fixture(t);
-  await mkdir(join(source, 'LIB'));
+  await mkdir(join(source, 'LIB'), { recursive: true });
   await writeFile(join(source, 'LIB/omitted.jar'), 'omitted');
   await assert.rejects(copy());
 });
@@ -187,9 +269,9 @@ for (const [label, entry] of [
   ['duplicate', row(extra) + '\n' + row(extra)],
   ['case alias', row(extra) + '\n' + row(extra).replace('sample.jar', 'SAMPLE.jar')],
   ['extra column', row(extra) + '  ignored'],
-  ['empty segment', row(extra).replace('app/', 'app//')],
-  ['dot segment', row(extra).replace('app/', 'app/./')],
-  ['parent segment', row(extra).replace('app/', 'app/../app/')],
+  ['empty segment', row(extra).replace('lib/', 'lib//')],
+  ['dot segment', row(extra).replace('lib/', 'lib/./')],
+  ['parent segment', row(extra).replace('lib/', 'lib/../lib/')],
   ['blank line', '\n' + row(extra)],
 ]) {
   test('rejects an invalid inventory row with ' + label, async t => {
@@ -203,7 +285,7 @@ test('a managed subdirectory cannot redirect the copy into player data', async t
   const privateDir = join(source, 'researches/draft');
   await mkdir(privateDir);
   await writeFile(join(privateDir, 'sample.jar'), extra);
-  await symlink(privateDir, join(source, 'app/nested'), 'junction');
+  await symlink(privateDir, join(source, 'lib'), 'junction');
   await assert.rejects(copy(files.map(row).join('\n')));
   await assert.rejects(readFile(join(destination, extra)), { code: 'ENOENT' });
 });
