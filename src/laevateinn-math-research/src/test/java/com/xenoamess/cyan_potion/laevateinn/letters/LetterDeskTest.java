@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.letters;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -25,6 +26,7 @@ class LetterDeskTest {
         for (int version : new int[]{0, 1}) {
             assertTrue(LetterDesk.report(book, id, version, GAME, profile).contains("先保存"));
             assertThrows(IOException.class, () -> LetterDesk.template(book, id, version, GAME, profile));
+            assertThrows(IOException.class, () -> LetterDesk.saved(book, id, version, GAME, profile));
         }
         assertFalse(Files.exists(profile.resolve("letters")));
     }
@@ -41,6 +43,7 @@ class LetterDeskTest {
         assertFalse(selected.contains("Second body"));
         assertFalse(selected.contains("The second title"));
         assertFalse(selected.contains("no conflicts"));
+        assertTrue(LetterDesk.saved(book, id, 1, GAME, profile).isEmpty());
         assertFalse(Files.exists(profile.resolve("letters")));
         var state = book.run(id);
         Path log = paper.directory().resolve(".git/logs/HEAD");
@@ -61,7 +64,16 @@ class LetterDeskTest {
         assertFalse(report.contains(root.toString()));
         var restored = new Notebook(root, profile);
         assertEquals(report, LetterDesk.report(restored, id, 1, GAME, profile));
-        assertTrue(LetterDesk.template(restored, id, 1, GAME, profile).contains(marker));
+        var letter = LetterDesk.saved(restored, id, 1, GAME, profile).orElseThrow();
+        assertEquals(1, letter.edition());
+        assertTrue(letter.text().equals(first.substring(first.indexOf('\n') + 1)));
+        assertTrue(letter.text().contains(marker));
+        assertTrue(letter.binding().matches("[0-9a-f]{64}"));
+        assertTrue(LetterDesk.template(restored, id, 1, GAME, profile).endsWith(letter.binding() + "\n" + letter.text()));
+        assertFalse(letter.toString().contains(marker));
+        assertFalse(letter.toString().contains(letter.binding()));
+        assertTrue(LetterDesk.saved(restored, id, 2, GAME, profile).isEmpty());
+        assertTrue(LetterDesk.saved(restored, id, 1, GAME, root.resolve("other")).isEmpty());
         assertFalse(LetterDesk.template(restored, id, 2, GAME, profile).contains(marker));
         assertFalse(LetterDesk.template(restored, id, 1, GAME, root.resolve("other")).contains(marker));
         assertEquals(state, restored.run(id));
@@ -73,7 +85,38 @@ class LetterDeskTest {
                 .replaceFirst("(?s)\\[Check the journal's AI[^]]*]",
                         "AI-assisted editing was used in the abstract.");
         assertTrue(LetterDesk.save(restored, id, 1, GAME, profile, updated).contains("内容未经核实"));
+        assertNotEquals(letter.binding(), LetterDesk.saved(restored, id, 1, GAME, profile).orElseThrow().binding());
         assertTrue(LetterDesk.report(restored, id, 1, root, profile).contains("规范不可用"));
+    }
+
+    @Test void savedLettersRespectPrivateRuleRevocationAndReapproval() throws IOException {
+        Path home = root.resolve("game"), profile = root.resolve("profile");
+        Path library = Files.createDirectory(root.resolve("local-rules"));
+        Files.writeString(library.resolve("rules.json"), """
+                {"name":"math_research_public","format":1,"common":[],"optional":{"journal_delivery":["MEMORY.md"]}}
+                """);
+        Files.writeString(library.resolve("MEMORY.md"), "Private guidance.\nOther guidance.");
+        var book = new Notebook(home, profile);
+        book.store().create("paper", "Trees");
+        book.store().saveDraft("paper", "A sample lemma.", null);
+        var choice = new RuleSelection(home, profile);
+        choice.choosePrivate(library);
+        choice.approve(choice.preview("MEMORY.md", "1"));
+        String header = LetterDesk.template(book, "paper", 1, home, profile).lines().findFirst().orElseThrow();
+        String body = "Dear Editors,\n\nPlease consider this paper.\nPrivate signature";
+        LetterDesk.save(book, "paper", 1, home, profile, header + "\n" + body);
+        var before = LetterDesk.saved(book, "paper", 1, home, profile).orElseThrow();
+        assertEquals(body, before.text());
+        book.store().create("other", "Trees");
+        book.store().saveDraft("other", "A sample lemma.", null);
+        assertTrue(LetterDesk.saved(book, "other", 1, home, profile).isEmpty());
+        choice.revoke("MEMORY.md");
+        assertTrue(LetterDesk.saved(book, "paper", 1, home, profile).isEmpty());
+        assertTrue(LetterDesk.template(book, "paper", 1, home, profile).endsWith(body));
+        choice.approve(choice.preview("MEMORY.md", "1"));
+        var after = LetterDesk.saved(book, "paper", 1, home, profile).orElseThrow();
+        assertEquals(body, after.text());
+        assertNotEquals(before.binding(), after.binding());
     }
 
     @Test void disclosurePromptsDoNotMakeClaimsOrTreatTitleAndOldPlaceholderAsEvidence() throws IOException {
@@ -129,6 +172,7 @@ class LetterDeskTest {
         var reopened = new Notebook(root, profile);
         String saved = LetterDesk.template(reopened, id, 1, GAME, profile);
         assertTrue(saved.endsWith("\n" + body));
+        assertTrue(body.equals(LetterDesk.saved(reopened, id, 1, GAME, profile).orElseThrow().text()));
         assertFalse(LetterDesk.excerpt(reopened, id, 1, GAME, profile).contains("Private signature"));
         assertThrows(IOException.class, () -> LetterDesk.save(book, id, 1, GAME, profile, form + " stale"));
         assertTrue(saved.equals(LetterDesk.template(book, id, 1, GAME, profile)));
@@ -184,6 +228,7 @@ class LetterDeskTest {
         assertTrue(failure.getMessage().contains("摘要"));
         assertFalse(failure.getMessage().contains(root.toString()));
         assertThrows(IOException.class, () -> LetterDesk.template(book, paper.id(), 1, GAME, profile));
+        assertThrows(IOException.class, () -> LetterDesk.saved(book, paper.id(), 1, GAME, profile));
         assertThrows(IOException.class, () -> LetterDesk.save(book, paper.id(), 1, GAME, profile, form));
         Files.write(archived, original);
         assertTrue(LetterDesk.template(book, paper.id(), 1, GAME, profile).endsWith(" edited"));
@@ -213,6 +258,7 @@ class LetterDeskTest {
             assertFalse(error.getMessage().contains("Private"));
             assertFalse(error.getMessage().contains(root.toString()));
             assertThrows(IOException.class, () -> LetterDesk.template(restarted, id, 1, root, profile));
+            assertThrows(IOException.class, () -> LetterDesk.saved(restarted, id, 1, root, profile));
             assertThrows(IOException.class, () -> LetterDesk.save(restarted, id, 1, root, profile, saved));
             assertArrayEquals(damaged, Files.readAllBytes(file));
         }

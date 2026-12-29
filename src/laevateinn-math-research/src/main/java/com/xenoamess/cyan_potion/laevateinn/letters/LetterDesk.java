@@ -10,6 +10,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -82,6 +83,19 @@ public final class LetterDesk {
         return draft.header() + "\n" + draft.text;
     }
 
+    /** Private snapshot for local editing. Its binding changes with the edition, profile, rules or letter. */
+    public record SavedLetter(int edition, String text, String binding) {
+        @Override public String toString() { return "Private cover letter"; }
+    }
+
+    /** Load an editable draft without the header. Never substitute a template or imply submission consent. */
+    public static Optional<SavedLetter> saved(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        Draft draft = load(notebook, paperId, edition, gameHome, profile);
+        if (!draft.saved || draft.rules.blocked()) return Optional.empty();
+        return Optional.of(new SavedLetter(edition, draft.text, draft.binding()));
+    }
+
     /** Save the edited body locally. A stale editor cannot replace a newer letter or another edition. */
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome,
                               Path profile, String form) throws IOException {
@@ -110,8 +124,11 @@ public final class LetterDesk {
 
         String header() {
             if (rules.blocked()) return "# 第 " + edition + " 版 · 仅供查阅 · " + rules.notice;
-            return "# 第 " + edition + " 版 · 保留此行 · 下方为英文附信草稿 · 仅本机保存 · "
-                    + hash(profile + "\0" + file + "\0" + rules.binding + "\0", text);
+            return "# 第 " + edition + " 版 · 保留此行 · 下方为英文附信草稿 · 仅本机保存 · " + binding();
+        }
+
+        String binding() {
+            return hash(profile + "\0" + file + "\0" + rules.binding + "\0", text);
         }
 
         String checklist(String body) {
