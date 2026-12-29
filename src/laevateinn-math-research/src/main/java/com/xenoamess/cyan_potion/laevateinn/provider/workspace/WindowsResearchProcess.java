@@ -15,6 +15,7 @@ import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -23,7 +24,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 
 import static java.lang.foreign.MemorySegment.NULL;
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -49,6 +55,7 @@ final class WindowsResearchProcess implements AutoCloseable {
                     "--solution-from-export", "Solution.ndjson", "--inadvisably-no-sandbox"));
     private enum Use { SHELL, VERIFIER }
     private Use use;
+    private Session active;
     private final Path workspace;
     private final String app;
     private Object key;
@@ -131,10 +138,24 @@ final class WindowsResearchProcess implements AutoCloseable {
 
     synchronized Result run(String command, int timeoutMillis, int maxOutputBytes)
             throws IOException, InterruptedException {
+        return execute(Use.SHELL, Native.SYSTEM.resolve("cmd.exe"), shell(command),
+                false, timeoutMillis, maxOutputBytes);
+    }
+
+    private static String shell(String command) throws IOException {
         if (command == null || command.isBlank() || command.indexOf('\0') >= 0 || command.length() > 8000)
             throw new IOException(ERROR);
-        return execute(Use.SHELL, Native.SYSTEM.resolve("cmd.exe"), "/d /s /c \"" + command + "\"",
-                false, timeoutMillis, maxOutputBytes);
+        return "/d /s /c \"" + command + "\"";
+    }
+
+    synchronized Session start(String command, int timeoutMillis, int maxOutputBytes, BooleanSupplier valid)
+            throws IOException, InterruptedException {
+        var session = new Session(shell(command), timeoutMillis, maxOutputBytes, valid);
+        session.authorize();
+        reserve(Use.SHELL, timeoutMillis, maxOutputBytes);
+        session.worker.start();
+        active = session;
+        return session;
     }
 
     // Trusted replay only. No verifier may use a workspace that has ever hosted a shell.
@@ -194,13 +215,23 @@ final class WindowsResearchProcess implements AutoCloseable {
 
     private Result execute(Use requested, Path executable, String arguments, boolean export, int timeoutMillis,
                            int maxOutputBytes) throws IOException, InterruptedException {
-        if (closed || use != null && use != requested || timeoutMillis <= 0 || maxOutputBytes < 0
+        reserve(requested, timeoutMillis, maxOutputBytes);
+        return invoke(executable, arguments, export, timeoutMillis, maxOutputBytes, null);
+    }
+
+    private void reserve(Use requested, int timeoutMillis, int maxOutputBytes)
+            throws IOException, InterruptedException {
+        if (closed || active != null || use != null && use != requested || timeoutMillis <= 0 || maxOutputBytes < 0
                 || !key.equals(RecoveryFiles.fileKey(workspace))) throw new IOException(ERROR);
         use = requested;
         if (Thread.interrupted()) throw new InterruptedException();
+    }
+
+    private Result invoke(Path executable, String arguments, boolean export, int timeoutMillis, int maxOutputBytes,
+                          Session session) throws IOException, InterruptedException {
         try (var arena = Arena.ofConfined()) {
             var sid = sid(arena);
-            try (var child = new Child(arena, export)) {
+            try (var child = new Child(arena, export, session)) {
                 child.launch(sid, executable, arguments);
                 return child.collect(timeoutMillis, maxOutputBytes);
             } finally {
@@ -259,6 +290,188 @@ final class WindowsResearchProcess implements AutoCloseable {
         }
     }
 
+    // The collector owns the job and all confined native state. Only the pipe's write end
+    // changes owners, so a child that never consumes input cannot stall cancellation.
+    final class Session implements WorkspaceSession {
+        private final BooleanSupplier valid;
+        private final long timeoutNanos;
+        private final Thread worker;
+        private final WorkspaceInput input = new WorkspaceInput();
+        private final Capture output;
+        private FutureTask<Void> checking;
+        private int cursor;
+        private Charset charset = UTF_8;
+        private Result result;
+        private volatile boolean cancelled, completed, writeFailed;
+        private boolean cleanupFailed;
+
+        private Session(String arguments, int timeoutMillis, int maxOutputBytes, BooleanSupplier valid)
+                throws IOException {
+            this.valid = valid;
+            timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+            output = new Capture(maxOutputBytes, false);
+            worker = Thread.ofPlatform().name("research-job").daemon().unstarted(() -> {
+                Result exit = null;
+                try {
+                    exit = invoke(Native.SYSTEM.resolve("cmd.exe"), arguments, false, timeoutMillis,
+                            maxOutputBytes, this);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (IOException | RuntimeException failure) {
+                    // Only a fully reclaimed job may publish its exit status.
+                } finally {
+                    input.clear();
+                    synchronized (this) {
+                        result = exit;
+                        completed = true;
+                        notifyAll();
+                    }
+                }
+            });
+        }
+
+        private void authorize() throws IOException {
+            try {
+                if (closed || cancelled) throw new IOException(ERROR);
+                if (!valid.getAsBoolean() || !key.equals(RecoveryFiles.fileKey(workspace)) || closed || cancelled)
+                    throw new IOException(ERROR);
+            } catch (RuntimeException denied) {
+                throw new IOException(ERROR);
+            }
+        }
+
+        // The grant may consult files. A blocked check must never keep a job alive past
+        // cancellation or its deadline. No native handle is passed to the checking thread.
+        private void recheck(long remaining) throws IOException, InterruptedException {
+            var check = new FutureTask<Void>(() -> { authorize(); return null; });
+            synchronized (this) {
+                if (cancelled) throw new IOException(ERROR);
+                checking = check;
+            }
+            try {
+                Thread.startVirtualThread(check);
+                check.get(remaining, TimeUnit.NANOSECONDS);
+            } catch (TimeoutException | ExecutionException | CancellationException denied) {
+                throw new IOException(ERROR);
+            } finally {
+                check.cancel(true);
+                synchronized (this) { checking = null; }
+            }
+        }
+
+        @Override public void write(String text) throws IOException {
+            send(text, false);
+        }
+
+        @Override public void endInput() throws IOException {
+            send(null, true);
+        }
+
+        private void send(String text, boolean end) throws IOException {
+            try {
+                authorize();
+                if (Thread.currentThread().isInterrupted() || !end && (completed || writeFailed))
+                    throw new IOException(ERROR);
+                if (end) input.endInput();
+                else input.write(text);
+            } catch (IOException failure) {
+                abort(failure);
+                throw failure;
+            }
+        }
+
+        private synchronized void append(MemorySegment bytes, int length) throws IOException {
+            if (output.truncated) return;
+            output.append(bytes, length);
+            notifyAll();
+        }
+
+        // Leave an incomplete multibyte character in the buffer until the next read or EOF.
+        private String next() throws IOException {
+            if (cursor == output.size) return "";
+            var bytes = ByteBuffer.wrap(output.buffer, cursor, output.size - cursor);
+            var chars = CharBuffer.allocate(bytes.remaining());
+            var status = charset.newDecoder().decode(bytes, chars, completed || output.truncated);
+            if (status.isError()) {
+                charset = Charset.forName("cp" + number(Native.OEM), UTF_8);
+                charset.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
+                        .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                        .decode(bytes.position(cursor), chars.clear(), completed || output.truncated);
+            }
+            cursor = bytes.position();
+            return chars.flip().toString();
+        }
+
+        @Override public Update read(int waitMillis) throws IOException, InterruptedException {
+            try {
+                if (Thread.interrupted()) throw new InterruptedException();
+                if (waitMillis < 0) throw new IOException(ERROR);
+                authorize();
+                Update update = await(waitMillis);
+                authorize();
+                if (Thread.interrupted()) throw new InterruptedException();
+                return update;
+            } catch (IOException | InterruptedException failure) {
+                abort(failure);
+                throw failure;
+            }
+        }
+
+        private synchronized Update await(int waitMillis) throws IOException, InterruptedException {
+            long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
+            for (;;) {
+                if (cancelled || completed && result == null) throw new IOException(ERROR);
+                String text = next();
+                if (completed) return new Update(text, result.exitCode(), result.timedOut(), output.truncated);
+                long left = until - System.nanoTime();
+                if (!text.isEmpty() || left <= 0) return new Update(text, null, false, output.truncated);
+                TimeUnit.NANOSECONDS.timedWait(this, left);
+            }
+        }
+
+        @Override public boolean done() { return completed; }
+
+        private void abort(Exception failure) {
+            try {
+                close();
+            } catch (IOException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+        }
+
+        @Override public void close() throws IOException {
+            synchronized (this) {
+                cancelled = true;
+                if (checking != null) checking.cancel(true);
+                notifyAll();
+            }
+            input.clear();
+            if (!stopped(worker, 6000) || cleanupFailed) throw new IOException(ERROR);
+            synchronized (WindowsResearchProcess.this) {
+                if (active == this) active = null;
+            }
+        }
+    }
+
+    private static boolean stopped(Thread worker, int timeoutMillis) {
+        boolean restore = false;
+        try {
+            long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+            while (worker.isAlive()) {
+                long left = until - System.nanoTime();
+                if (left <= 0) return false;
+                try {
+                    TimeUnit.NANOSECONDS.timedJoin(worker, left);
+                } catch (InterruptedException interrupted) {
+                    restore = true; // Preserve cancellation, but finish reclaiming the job first.
+                }
+            }
+            return true;
+        } finally {
+            if (restore) Thread.currentThread().interrupt();
+        }
+    }
+
     private final class Child implements AutoCloseable {
         private final Arena arena;
         private MemorySegment job = NULL, read = NULL, write = NULL, input = NULL, process = NULL, thread = NULL;
@@ -267,8 +480,12 @@ final class WindowsResearchProcess implements AutoCloseable {
         private final boolean export;
         private final boolean split = use == Use.VERIFIER;
         private boolean finished;
+        private final Session session;
+        private MemorySegment push = NULL;
+        private Thread writer;
 
-        Child(Arena arena, boolean export) {
+        Child(Arena arena, boolean export, Session session) {
+            this.session = session;
             this.export = export;
             this.arena = arena;
             bytes = arena.allocate(export ? 256 * 1024 : 8192, 8);
@@ -291,7 +508,14 @@ final class WindowsResearchProcess implements AutoCloseable {
             read = r.get(ADDRESS, 0);
             write = w.get(ADDRESS, 0);
             check(Native.HANDLE_FLAGS, read, 1, 0);
-            input = handle(Native.OPEN, wide("NUL"), 0x80000000, 3, sa, 3, 0, NULL);
+            if (session == null) {
+                input = handle(Native.OPEN, wide("NUL"), 0x80000000, 3, sa, 3, 0, NULL);
+            } else {
+                check(Native.PIPE, r, w, sa, 8192);
+                input = r.get(ADDRESS, 0);
+                push = w.get(ADDRESS, 0);
+                check(Native.HANDLE_FLAGS, push, 1, 0);
+            }
             if (split) {
                 check(Native.PIPE, r, w, sa, 8192);
                 errorRead = r.get(ADDRESS, 0);
@@ -342,9 +566,55 @@ final class WindowsResearchProcess implements AutoCloseable {
             check(Native.HANDLE_FLAGS, input, 1, 0);
             if (split) check(Native.HANDLE_FLAGS, errorWrite, 1, 0);
             verify(sid);
+            if (session != null) {
+                // The job must own every reader before WriteFile can block. Killing the job
+                // then breaks the pipe even if a descendant never reads its inherited stdin.
+                check(Native.CLOSE, input);
+                input = NULL;
+                session.recheck(session.timeoutNanos);
+            }
             if (Thread.interrupted()) throw new InterruptedException();
             if (closed) throw new IOException(ERROR);
             if (number(Native.RESUME, thread) != 1) throw new IOException(ERROR);
+            if (session != null) {
+                long handle = push.address();
+                writer = Thread.ofPlatform().name("research-stdin").daemon().start(() -> pump(handle));
+                push = NULL;
+            }
+        }
+
+        private void pump(long address) {
+            var handle = MemorySegment.ofAddress(address);
+            try (var local = Arena.ofConfined()) {
+                var length = local.allocate(JAVA_INT);
+                var block = local.allocate(4096);
+                for (;;) {
+                    byte[] data = session.input.take();
+                    if (data == null) return;
+                    for (int offset = 0; offset < data.length;) {
+                        if (closed || session.cancelled) return;
+                        int n = Math.min((int) block.byteSize(), data.length - offset);
+                        MemorySegment.copy(data, offset, block, JAVA_BYTE, 0, n);
+                        check(Native.WRITE, handle, block, n, length, NULL);
+                        int sent = length.get(JAVA_INT, 0);
+                        if (sent <= 0 || sent > n) throw new IOException(ERROR);
+                        offset += sent;
+                    }
+                    session.input.done(data);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                session.writeFailed = true;
+            } catch (IOException | RuntimeException failure) {
+                session.writeFailed = true;
+            } finally {
+                try {
+                    check(Native.CLOSE, handle);
+                } catch (IOException failure) {
+                    session.cleanupFailed = true;
+                    session.writeFailed = true;
+                }
+            }
         }
 
         private MemorySegment wide(String text) { return arena.allocateFrom(text, UTF_16LE); }
@@ -373,13 +643,24 @@ final class WindowsResearchProcess implements AutoCloseable {
         }
 
         Result collect(int timeoutMillis, int maxOutputBytes) throws IOException, InterruptedException {
-            var output = new Capture(maxOutputBytes, export);
+            var output = session == null ? new Capture(maxOutputBytes, export) : session.output;
             var errors = split ? new Capture(maxOutputBytes, export) : null;
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+            long started = System.nanoTime();
+            long recheck = started + TimeUnit.SECONDS.toNanos(1);
+            long deadline = started + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
             boolean timedOut = false;
             for (;;) {
                 if (Thread.interrupted()) throw new InterruptedException();
                 if (closed) throw new IOException(ERROR);
+                if (session != null) {
+                    if (session.cancelled || !finished && session.writeFailed
+                            && number(Native.WAIT, process, 0) != 0) throw new IOException(ERROR);
+                    long now = System.nanoTime();
+                    if (!finished && recheck - now <= 0 && deadline - now > 0) {
+                        session.recheck(deadline - now);
+                        recheck = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+                    }
+                }
                 if (!finished && deadline - System.nanoTime() <= 0) {
                     timedOut = true;
                     terminate();
@@ -396,7 +677,8 @@ final class WindowsResearchProcess implements AutoCloseable {
                 }
             }
             check(Native.EXIT, process, count);
-            return new Result(timedOut ? -1 : count.get(JAVA_INT, 0), output.decode(), timedOut,
+            if (session != null) session.recheck(session.timeoutNanos);
+            return new Result(timedOut ? -1 : count.get(JAVA_INT, 0), session == null ? output.decode() : "", timedOut,
                     output.truncated || split && errors.truncated, split ? errors.decode() : "");
         }
 
@@ -405,7 +687,8 @@ final class WindowsResearchProcess implements AutoCloseable {
             int available = count.get(JAVA_INT, 0);
             if (available == 0) return false;
             check(Native.READ, pipe, bytes, Math.min(available, (int) bytes.byteSize()), count, NULL);
-            target.append(bytes, count.get(JAVA_INT, 0));
+            if (session == null) target.append(bytes, count.get(JAVA_INT, 0));
+            else session.append(bytes, count.get(JAVA_INT, 0));
             return true;
         }
 
@@ -429,8 +712,14 @@ final class WindowsResearchProcess implements AutoCloseable {
                 if (!finished && !process.equals(NULL)) terminate();
             } finally {
                 boolean ok = true;
-                for (var h : new MemorySegment[]{job, thread, process, input, errorWrite, errorRead, write, read})
+                for (var h : new MemorySegment[]{job, thread, process, input, push, errorWrite, errorRead, write, read})
                     if (!h.equals(NULL)) ok &= number(Native.CLOSE, h) != 0;
+                if (session != null) {
+                    session.input.clear();
+                    if (writer != null) ok &= stopped(writer, 2000);
+                    if (!ok || !finished && !process.equals(NULL)) session.cleanupFailed = true;
+                    if (session.cleanupFailed) throw new IOException(ERROR);
+                }
                 if (!ok) throw new IOException(ERROR);
             }
         }
@@ -439,6 +728,7 @@ final class WindowsResearchProcess implements AutoCloseable {
     @Override public void close() throws IOException {
         closed = true; // A running caller sees the cancellation before we wait for it to release its Job.
         synchronized (this) {
+            if (active != null) active.close();
             try {
                 if (key != null) remove();
             } finally {
@@ -532,6 +822,7 @@ final class WindowsResearchProcess implements AutoCloseable {
                 WAIT = fn(K, "WaitForSingleObject", I, P, I),
                 PEEK = fn(K, "PeekNamedPipe", I, P, P, I, P, P, P),
                 READ = fn(K, "ReadFile", I, P, P, I, P, P),
+                WRITE = fn(K, "WriteFile", I, P, P, I, P, P),
                 EXIT = fn(K, "GetExitCodeProcess", I, P, P),
                 KILL = fn(K, "TerminateJobObject", I, P, I),
                 QUERY = fn(K, "QueryInformationJobObject", I, P, I, P, I, P),
