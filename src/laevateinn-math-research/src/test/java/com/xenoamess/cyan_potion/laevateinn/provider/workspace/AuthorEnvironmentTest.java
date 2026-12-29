@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
@@ -58,17 +59,33 @@ class AuthorEnvironmentTest {
 
     // Probe a fresh JVM so the parent really has launcher variables, without relying on any user's settings.
     @Test void commandSearchKeepsUserToolsButDoesNotForwardTheLauncher(@TempDir Path root) throws Exception {
+        probe(Files.createDirectory(root.resolve("upper")), "PATH");
+        if (WINDOWS) probe(Files.createDirectory(root.resolve("mixed")), "Path");
+        probe(Files.createDirectory(root.resolve("unset")), null);
+    }
+
+    private void probe(Path root, String pathKey) throws Exception {
         var executable = Path.of(System.getProperty("java.home"), "bin", WINDOWS ? "java.exe" : "java");
-        String cp = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        // The standalone JUnit launcher can load both the test and game outside java.class.path.
+        var cp = new LinkedHashSet<String>();
+        for (var type : List.of(getClass(), AuthorEnvironment.class, NetworkProxy.class))
+            cp.add(Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
+        cp.add(System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")));
         var builder = new ProcessBuilder(executable.toString(), "-Djava.io.tmpdir=" + root, "-Duser.home=" + root,
-                "--enable-native-access=ALL-UNNAMED", "-cp", cp, getClass().getName(), root.toString());
+                "--enable-native-access=ALL-UNNAMED", "-cp", String.join(File.pathSeparator, cp), getClass().getName(), root.toString(),
+                pathKey == null ? "unset" : pathKey);
         var host = builder.environment();
-        String system = host.get("SystemRoot");
         host.clear();
-        if (WINDOWS) host.put("SystemRoot", system);
+        if (WINDOWS) {
+            // ProcessBuilder's map preserves the launcher's key spelling. Windows lookups ignore case.
+            String system = System.getenv("SystemRoot");
+            if (system == null || system.isBlank()) system = System.getenv("windir");
+            assertTrue(system != null && !system.isBlank(), "Windows system directory is unavailable");
+            host.put("SYSTEMROOT", system);
+        }
         for (String name : List.of("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
                 "TEMP", "TMP", "TMPDIR")) host.put(name, root.toString());
-        host.put("PATH", tool(root.resolve("host tools"), "host").toString());
+        if (pathKey != null) host.put(pathKey, tool(root.resolve("host tools"), "host").toString());
         for (String name : List.of("CODEX_HOME", "ACCESS_TOKEN", "OPENAI_API_KEY", "GIT_ASKPASS",
                 "SSH_AUTH_SOCK", "PYTHONPATH", "HTTP_PROXY", "https_proxy", "NO_PROXY", "ALL_PROXY",
                 "LEAN_SYSROOT", "UNRELATED_VALUE")) host.put(name, "synthetic-private");
@@ -113,7 +130,15 @@ class AuthorEnvironmentTest {
         var env = AuthorEnvironment.build(root, proxy);
         assertEquals(root.toString(), env.get("HOME"));
         assertEquals(root.toString(), env.get(WINDOWS ? "APPDATA" : "XDG_CONFIG_HOME"));
-        assertEquals(System.getenv("PATH"), env.get("PATH"));
+        boolean hasPath = !args[1].equals("unset");
+        if (hasPath) {
+            assertEquals(root.resolve("host tools").toString(), env.get("PATH"));
+        } else {
+            assertNull(System.getenv("PATH"));
+            String system = env.get("SystemRoot");
+            assertEquals(WINDOWS ? system + "\\System32;" + system + ";" + system + "\\System32\\WindowsPowerShell\\v1.0"
+                    : "/usr/local/bin:/usr/bin:/bin", env.get("PATH"));
+        }
         assertFalse(env.containsValue("synthetic-private"));
         var keys = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (String key : env.keySet()) assertTrue(!key.contains("=") && keys.add(key));
@@ -121,7 +146,7 @@ class AuthorEnvironmentTest {
             assertEquals(System.getenv("SystemRoot"), env.get("SystemRoot"));
             assertTrue(env.get("PATHEXT").contains(".CMD"));
         }
-        run(root, env, "host");
+        if (hasPath) run(root, env, "host");
         var bin = tool(root.resolve("verified bin"), "selected");
         var preferred = AuthorEnvironment.build(root, proxy, bin);
         assertEquals(bin + File.pathSeparator + env.get("PATH"), preferred.get("PATH"));
