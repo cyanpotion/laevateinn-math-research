@@ -88,8 +88,65 @@ class ResponsesClientTest {
     }
 
     private static String completed(String output) {
+        return completed(output, "{\"input_tokens\":5,\"output_tokens\":3}");
+    }
+
+    private static String completed(String output, String usage) {
         return "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fake\",\"status\":\"completed\",\"output\":["
-                + output.replace("\n", "") + "],\"usage\":{\"input_tokens\":5,\"output_tokens\":3}}}\n\n";
+                + output.replace("\n", "") + "],\"usage\":" + usage + "}}\n\n";
+    }
+
+    private void assertRoundUsage(String body, long input, long output) throws Exception {
+        replies.add(new Reply(200, body));
+        var receipts = new ArrayList<List<Long>>();
+        var result = client.respondRound(TOKEN, "chosen", "high", "rules", "question", false,
+                preview::add, new ResponsesClient.RoundProgress() {
+                    @Override public void accept(Progress event) { }
+                    @Override public void usage(long in, long out) { receipts.add(List.of(in, out)); }
+                });
+        assertEquals("已完成", result.text());
+        assertEquals(input, result.inputTokens());
+        assertEquals(output, result.outputTokens());
+        assertEquals(input >= 0 && output >= 0 ? List.of(List.of(input, output)) : List.of(), receipts);
+    }
+
+    @Test void terminalUsageKeepsReportedCountsWithoutReconstructingMissingOnes() throws Exception {
+        assertRoundUsage(completed(MESSAGE), 5, 3);
+        assertRoundUsage(DELTA + completed(MESSAGE), 5, 3);
+        assertRoundUsage(completed(MESSAGE, "{\"input_tokens\":5,\"output_tokens\":3,\"total_tokens\":8}"), 5, 3);
+        assertRoundUsage(completed(MESSAGE, "{\"input_tokens\":0}"), 0, -1);
+        assertRoundUsage(completed(MESSAGE, "{\"output_tokens\":3,\"total_tokens\":8}"), -1, 3);
+        assertEquals(List.of("预览"), preview);
+        assertEquals(5, requests.size());
+    }
+
+    @Test void contradictoryTotalsWithholdUsageWithoutRejectingOrRepeatingTheAnswer() throws Exception {
+        for (String total : List.of("7", "9", "-1", "null", "\"8\"", "8.0", "9223372036854775808")) {
+            assertRoundUsage(completed(MESSAGE, "{\"input_tokens\":5,\"output_tokens\":3,\"total_tokens\":"
+                    + total + "}"), -1, -1);
+        }
+        assertRoundUsage(DELTA + completed(MESSAGE, "{\"output_tokens\":3,\"total_tokens\":2}"), -1, -1);
+        assertEquals(8, requests.size());
+    }
+
+    @Test void aStreamedChatReturnsTheAnswerButDoesNotCountConflictingUsage() throws Exception {
+        replies.add(new Reply(200, DELTA + completed(MESSAGE,
+                "{\"input_tokens\":5,\"output_tokens\":3,\"total_tokens\":9}")));
+        var result = client.respondChat(TOKEN, "chosen", "high", "rules", List.of(), "question", preview::add, null);
+        assertEquals("已完成", result.text());
+        assertEquals(List.of("预览"), preview);
+        assertEquals(-1, result.inputTokens());
+        assertEquals(-1, result.outputTokens());
+        assertEquals(1, requests.size());
+    }
+
+    @Test void aConflictingToolReceiptStaysUnknownAfterAValidContinuation() throws Exception {
+        replies.add(new Reply(200, DELTA + completed(CALL,
+                "{\"input_tokens\":5,\"output_tokens\":3,\"total_tokens\":9}")));
+        replies.add(new Reply(200, completed(MESSAGE)));
+        assertEquals(new ResponsesClient.Result("已完成", "resp_fake", 2, -1, -1, List.of("lemma")), ask(2));
+        assertEquals(List.of("lemma"), reads);
+        assertEquals(2, requests.size());
     }
 
     @Test void drawUsesOnlyCompletedPageActionsBeforeTheAnswerAndKeepsTheTextSeparate() throws Exception {

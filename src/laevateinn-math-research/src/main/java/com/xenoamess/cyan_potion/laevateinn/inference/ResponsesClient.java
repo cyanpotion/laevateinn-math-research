@@ -580,17 +580,23 @@ public final class ResponsesClient implements AutoCloseable {
                 throw stream.outputStarted ? failure.afterOutput() : failure;
             }
             JsonNode usage = response.path("usage");
-            in = addTokens(in, usage.path("input_tokens"));
-            out = addTokens(out, usage.path("output_tokens"));
+            long sent = tokenCount(usage.path("input_tokens"));
+            long received = tokenCount(usage.path("output_tokens"));
+            if (usage.has("total_tokens")) {
+                // A total can contradict a reported count, but cannot supply a missing one.
+                long total = tokenCount(usage.path("total_tokens"));
+                if (total < 0 || sent > total || received > total
+                        || (sent >= 0 && received >= 0 && sent != total - received)) {
+                    sent = received = -1;
+                }
+            }
+            in = addTokens(in, sent);
+            out = addTokens(out, received);
             // The transport has verified the terminal response event. A later source or
             // answer check can withhold the proposal without losing this request's service counts.
-            if (progress instanceof RoundProgress observer) {
-                long sent = addTokens(0, usage.path("input_tokens"));
-                long received = addTokens(0, usage.path("output_tokens"));
-                if (sent >= 0 && received >= 0 && sent <= Long.MAX_VALUE - received
-                        && (!usage.has("total_tokens") || addTokens(0, usage.path("total_tokens")) == sent + received)) {
-                    observer.usage(sent, received);
-                }
+            if (progress instanceof RoundProgress observer && sent >= 0 && received >= 0
+                    && sent <= Long.MAX_VALUE - received) {
+                observer.usage(sent, received);
             }
             List<Read> pending = new ArrayList<>();
             List<ToolCall> toolCalls = new ArrayList<>();
@@ -778,8 +784,11 @@ public final class ResponsesClient implements AutoCloseable {
         }
     }
 
-    private static long addTokens(long total, JsonNode count) {
-        long amount = count.isIntegralNumber() && count.canConvertToLong() ? count.longValue() : -1;
+    private static long tokenCount(JsonNode count) {
+        return count.isIntegralNumber() && count.canConvertToLong() ? Math.max(-1, count.longValue()) : -1;
+    }
+
+    private static long addTokens(long total, long amount) {
         return total < 0 || amount < 0 || amount > Long.MAX_VALUE - total ? -1 : total + amount;
     }
 
