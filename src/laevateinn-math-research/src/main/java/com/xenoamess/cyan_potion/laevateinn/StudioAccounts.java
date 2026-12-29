@@ -76,6 +76,11 @@ final class StudioAccounts {
 
     static void paint(StudioCanvas c, List<Profile> accounts, int page, Predicate<UUID> remembered,
                       Function<UUID, String> refreshStatus, boolean drawing) {
+        paint(c, accounts, page, remembered, refreshStatus, drawing, null);
+    }
+
+    static void paint(StudioCanvas c, List<Profile> accounts, int page, Predicate<UUID> remembered,
+                      Function<UUID, String> refreshStatus, boolean drawing, StudioChatUsage chatUsage) {
         int count = accounts.size();
         int pages = pageCount(count);
         page = Math.clamp(page, 0, pages - 1);
@@ -107,7 +112,8 @@ final class StudioAccounts {
             ambiguous |= duplicate || name.isEmpty();
             Profile profile = accounts.get(index);
             entry(c, profile, index, TOP + row * STEP, count, name, duplicate, index + 1 == preferred, now,
-                    profile.identity().isPresent() && remembered.test(profile.id()), refreshStatus, drawing);
+                    profile.identity().isPresent() && remembered.test(profile.id()), refreshStatus, drawing,
+                    chatUsage == null ? "" : chatUsage.card(profile));
         }
 
         boolean paused = accounts.stream().anyMatch(p -> p.usageLimited() && !p.restoreBusy());
@@ -333,6 +339,11 @@ final class StudioAccounts {
 
     static String usageReport(List<Profile> accounts, Instant now, Function<UUID, String> refreshStatus,
                               Function<UUID, String> registrationUsage) {
+        return usageReport(accounts, now, refreshStatus, registrationUsage, null);
+    }
+
+    static String usageReport(List<Profile> accounts, Instant now, Function<UUID, String> refreshStatus,
+                              Function<UUID, String> registrationUsage, StudioChatUsage chatUsage) {
         int preferred = chatPosition(accounts);
         var entries = new StringBuilder();
         for (int i = 0; i < accounts.size(); i++) {
@@ -348,10 +359,14 @@ final class StudioAccounts {
                     .append(priorityLabel(profile, i + 1 == preferred)).append('\n')
                     .append(usageEntry(profile, now, refreshStatus));
             if (registrationUsage != null) entries.append('\n').append(registrationUsage.apply(profile.id()));
+            if (chatUsage != null) {
+                String detail = chatUsage.detail(profile);
+                if (!detail.isEmpty()) entries.append('\n').append(detail);
+            }
         }
         if (entries.isEmpty()) return "尚未登录，暂无账号用量可查看。";
         String scope = registrationUsage == null ? "" : """
-                本机仅累计自动研究和中文伴读。同一登记位换号登录后仍合计历史记录。
+                研究预算累计自动研究和中文伴读。同一登记位换号登录后仍合计历史记录。
                 token 只计服务已报数量，缺报标为未知。不能据此推算订阅余额。
                 """;
         return scope + "Codex 窗口参考    ·    本机时间    ·    最多有效 5 分钟，窗口重置时失效\n"
@@ -368,7 +383,7 @@ final class StudioAccounts {
 
     private static void entry(StudioCanvas c, Profile profile, int index, int y, int count, String alias,
                               boolean duplicate, boolean preferred, Instant now, boolean remembered,
-                              Function<UUID, String> refreshStatus, boolean drawing) {
+                              Function<UUID, String> refreshStatus, boolean drawing, String chatTokens) {
         Graphics2D g = c.g;
         boolean signedIn = profile.identity().isPresent();
         boolean plan = profile.identity().map(Account::planEnabled).orElse(false);
@@ -396,12 +411,28 @@ final class StudioAccounts {
             var lines = missingReading(profile, now, refreshStatus);
             rowText(c, lines.getFirst(), y + 53, MUTED);
             rowText(c, lines.size() == 2 ? lines.getLast() : timestamp(profile), y + 77, MUTED);
+            if (!chatTokens.isEmpty()) {
+                int available = RIGHT - GAP - (470 + c.width(note, 15) + GAP);
+                String label = "本次运行 · 聊天 token " + chatTokens;
+                int size = 15;
+                while (size > 12 && c.width(label, size) > available) size--;
+                if (c.width(label, size) > available) label = "聊天用量见详情";
+                c.text(label, RIGHT - GAP - c.width(label, size), y + 24, size, INK);
+            }
         } else {
             rowText(c, readings.getFirst(), y + 53, INK);
             rowText(c, readings.size() == 2 ? readings.getLast() : timestamp(profile), y + 77,
                     readings.size() == 2 ? INK : MUTED);
             String source = "Codex 参考 · " + TIME.format(profile.windows().orElseThrow().observedAt()) + " 收到";
             c.text(source, RIGHT - GAP - c.width(source, 15), y + 24, 15, MUTED);
+            if (plan && !limited && !chatTokens.isEmpty()) {
+                // Use only the vacant authorization slot. Keep both windows and their source visible.
+                String label = "本次运行 · 聊天";
+                String amount = "token " + chatTokens;
+                if (c.width(amount, 14) > AUTH_WIDTH) amount = "见用量详情";
+                c.text(label, ACTION_LEFT + (AUTH_WIDTH - c.width(label, 13)) / 2, y + 50, 13, MUTED);
+                c.text(amount, ACTION_LEFT + (AUTH_WIDTH - c.width(amount, 14)) / 2, y + 71, 14, INK);
+            }
         }
 
         int top = y + 34;

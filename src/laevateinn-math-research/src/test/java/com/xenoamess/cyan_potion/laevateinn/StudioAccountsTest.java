@@ -528,9 +528,9 @@ class StudioAccountsTest {
         assertFalse(report.contains("打开时") || report.contains("重新打开"));
         assertEquals(1, report.lines().filter(line -> line.contains("模型目录不提供 ChatGPT 方案余额")).count());
         assertTrue(report.contains("「管理用量」"));
-        var updated = Map.of(waiting.id(), "刷新模型中…", retry.id(), "模型已更新 · 无用量数据");
+        var updated = Map.of(waiting.id(), "刷新模型中…", retry.id(), "模型已更新 · 无窗口读数");
         String reordered = StudioAccounts.usageReport(rows.reversed(), now, updated::get);
-        assertTrue(reordered.contains("🔴乙  ·  首选\n模型已更新 · 无用量数据"));
+        assertTrue(reordered.contains("🔴乙  ·  首选\n模型已更新 · 无窗口读数"));
         assertTrue(reordered.contains("🔴甲  ·  顺序后备\n刷新模型中…"));
         assertFitsReportPage(reordered);
     }

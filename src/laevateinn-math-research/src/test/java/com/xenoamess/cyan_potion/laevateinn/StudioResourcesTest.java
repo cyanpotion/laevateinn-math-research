@@ -127,7 +127,7 @@ final class StudioResourcesTest {
         canvas.g = canvas.frame.createGraphics();
         try {
             retired.forEach((time, reason) -> {
-                for (String status : List.of("正在刷新模型…", "刷新失败，稍后重试", "模型已更新 · 无用量数据")) {
+                for (String status : List.of("正在刷新模型…", "刷新失败，稍后重试", "模型已更新 · 无窗口读数")) {
                     String label = StudioResources.subscription(profiles, time,
                             id -> id.equals(preferred.id()) ? status : fail("Wrong login"));
                     assertTrue(label.contains(status) && label.contains(reason), label);

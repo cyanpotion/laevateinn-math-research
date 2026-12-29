@@ -51,7 +51,7 @@ final class StudioSettingsRefreshTest {
         assertEquals("正在刷新模型…", hint());
         reply(request(), "gpt-6-astra");
         await(() -> !room.advisor.listModels().isEmpty());
-        assertEquals("模型已更新 · 无用量数据", hint());
+        assertEquals("模型已更新 · 无窗口读数", hint());
         var before = room.accounts.modelDisplay(room);
         assertEquals("gpt-6-astra", before.model());
         var locks = List.of("models", "step_models", "model", "effort", "account_test", "identity");

@@ -822,7 +822,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private long usageSecond = -1;
 
     private String usageReport() {
-        return StudioAccounts.usageReport(advisor.profiles(), java.time.Instant.now(), accounts.refresh::status, budget.registrationUsage());
+        return StudioAccounts.usageReport(advisor.profiles(), java.time.Instant.now(), accounts.refresh::status,
+                budget.registrationUsage(), accounts.chatUsage);
     }
 
     void tickDraw(long clockNanos, StudioDraw.Output output) {
@@ -2786,10 +2787,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     void sendChat(Object ticket, java.util.List<com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn> history,
                   String question, Advisor.Choice choice) {
         UUID owner = advisor.selectedAccount().orElseThrow();
+        var approved = chat.approved;
         async("莱雯婷正在思考…", () -> {
             var answer = StudioChatTransport.send(this, owner, history, question, choice,
                     chat.preview(ticket, updates::add, () -> { if (chatOpen()) revision++; }));
-            return () -> chat.complete(this, ticket, answer.text(), answer.searchSources());
+            return () -> {
+                if (chat.complete(this, ticket, answer.text(), answer.searchSources()) && approved != null)
+                    accounts.chatUsage.completed(approved.account(), advisor.profiles(), answer.inputTokens(), answer.outputTokens());
+            };
         });
     }
 

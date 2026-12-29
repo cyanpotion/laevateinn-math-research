@@ -510,21 +510,22 @@ final class StudioChat {
         reader.interrupt();
     }
 
-    void complete(ResearchSession s, Object expected, String answer, List<String> pages) {
-        if (ticket != expected || stopped || sync(s)) return;
+    boolean complete(ResearchSession s, Object expected, String answer, List<String> pages) {
+        if (ticket != expected || stopped || sync(s)) return false;
         searching = false;
         var visible = approved != null && approved.autoSearch()
                 ? pages.stream().flatMap(page -> ResponsesClient.publicPage(page).stream()).distinct().toList()
                 : List.<String>of();
         if (!dialogue.completed(s, expected, answer, visible)) {
             failed("没有收到完整回复。");
-            return;
+            return false;
         }
         ticket = null;
         approved = null;
         partial.setLength(0);
         question = "";
         hint = dialogue.context().isEmpty() ? "这条回复仅供回看，下一次提问不会附上它。" : "";
+        return true;
     }
 
     void failed(String message) {

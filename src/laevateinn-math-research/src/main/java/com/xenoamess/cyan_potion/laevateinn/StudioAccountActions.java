@@ -13,6 +13,7 @@ import java.util.UUID;
 /** Native-only account controls. Never keep a row number as the identity of an asynchronous action. */
 final class StudioAccountActions {
     final StudioAccountRefresh refresh = new StudioAccountRefresh();
+    final StudioChatUsage chatUsage = new StudioChatUsage();
     final StudioAccountInput alias = new StudioAccountInput();
     final StudioLoginChoice login = new StudioLoginChoice();
     StudioPlanCheck test;

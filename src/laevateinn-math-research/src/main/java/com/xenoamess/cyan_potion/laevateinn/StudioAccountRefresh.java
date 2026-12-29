@@ -34,7 +34,7 @@ final class StudioAccountRefresh implements AutoCloseable {
         void complete(List<Model> fresh, long now) {
             worker = null;
             next = now + PERIOD;
-            status = fresh == null ? "刷新失败，稍后重试" : "模型已更新 · 无用量数据";
+            status = fresh == null ? "刷新失败，稍后重试" : "模型已更新 · 无窗口读数";
             models = fresh == null ? List.of() : List.copyOf(fresh);
         }
 
