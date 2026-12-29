@@ -13,8 +13,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -106,6 +108,47 @@ class TopicRecheckTest {
         assertTrue(pool().discards().isEmpty());
         assertEquals(List.of(original, reviewed), pool().batches());
         assertThrows(IOException.class, () -> preview(card, reply(row("clear", FOUND)), VISITED));
+    }
+
+    @Test void recheckingAnExceptionCorrectsTheEvidenceWithoutChangingTheQuestionOrHistory() throws Exception {
+        // Knor–Škrekovski, arXiv:2612.27530v1, pp. 11–12. A shortcut would join two vertices of Ψ.
+        var first = Set.of(6, 10);
+        var via = Set.of(7, 10);
+        var otherPair = Set.of(7, 11);
+        var samePair = Set.of(8, 11);
+        var psi = List.of(first, via, otherPair, samePair, Set.of(6, 13), Set.of(8, 12),
+                Set.of(9, 12), Set.of(9, 13), Set.of(10, 12), Set.of(11, 13));
+        assertFalse(Collections.disjoint(first, via));
+        assertFalse(Collections.disjoint(via, otherPair));
+        assertFalse(Collections.disjoint(otherPair, samePair));
+        assertTrue(Collections.disjoint(first, otherPair));
+        assertTrue(Collections.disjoint(first, samePair));
+        assertTrue(psi.stream().noneMatch(edge -> !Collections.disjoint(first, edge)
+                && !Collections.disjoint(samePair, edge)));
+
+        var old = row("uncertain", "第12页 P1 列出五对冲突边。").put("title", "六色分离的最小阶数")
+                .put("question", "最小阶数是 10、12 还是 14？").put("condition", "核查 10、12 阶。")
+                .put("reason", "核查强边着色的列表障碍");
+        var original = pool().accept(30, "图论", List.of(), reply(old));
+        var card = original.discards().getFirst();
+        String correction = "第12页 P1 的五对边各自不冲突。(6,10) 到 (8,11) 的线图距离为 3，"
+                + "到 (7,11) 为 2。定理13 给出 14 阶见证，未决定最小阶数。";
+        var unresolved = old.deepCopy().put("evidence", correction).put("condition", "待查最小阶数的后续论文。");
+        var pending = confirmed(preview(card, reply(unresolved), VISITED), VISITED);
+        assertEquals(1, pending.pendingCount());
+        assertTrue(pending.cards().isEmpty());
+        var revised = unresolved.deepCopy().put("overlap", "clear")
+                .put("evidence", correction + "已核对后作定理 2，仅讨论普通强色指数为 7 的图。")
+                .put("condition", "核查 10、12 阶的列表可选性。");
+        var draw = preview(pending.discards().getFirst(), reply(revised), VISITED);
+        assertTrue(draw.preview().contains(TopicScouting.priorWorkCheck()));
+        var result = confirmed(draw, VISITED);
+        var admitted = result.cards().getFirst();
+        assertEquals(card.id(), admitted.id());
+        assertEquals(card.question(), admitted.question());
+        assertEquals(revised.path("evidence").asText(), admitted.evidence());
+        assertEquals(original, pool().batches().getFirst());
+        assertEquals(old.path("evidence").asText(), card.evidence());
     }
 
     @Test void citationAloneLeavesTheLatestEvidencePendingAndOnlyThatVersionCanBeRetried() throws Exception {

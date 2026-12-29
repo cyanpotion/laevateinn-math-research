@@ -1,7 +1,15 @@
 package com.xenoamess.cyan_potion.laevateinn.topics;
 
-final class TopicScouting {
+public final class TopicScouting {
     private TopicScouting() {}
+
+    public static String priorWorkCheck() {
+        return """
+                对影响主问的前作条件，先按原文定义核对否定、例外和推理方向，再检查已有转述，包括旧记录未列为疑点的部分。
+                若小例能区分两种读法，写明对象、验算过程和结论。发现误读就在本次修正并重新核对，说明对主问的影响。
+                转述有误或条件尚未核清，都不能据此判定主问已被覆盖。
+                """;
+    }
 
     static String workflow() {
         return """
@@ -18,7 +26,8 @@ final class TopicScouting {
                 在各自的 evidence 写明检索范围、实读后作的 URL 与定位、可直接推出的结论或推导受阻的具体步骤。
                 未查到后作时注明查过的关键词，不能仅凭检索无结果判为 clear。
                 优先对有希望的题做先导试算，检查样例和边界，找最小反例。对比试算结果与前作预测。
-                发现误读就在本次修正并重新核对。未做的试算只列为计划，不得虚构独立复核。
+                """ + priorWorkCheck() + """
+                未做的试算只列为计划，不得虚构独立复核。
                 按主问判定 overlap。局部覆盖须列明剩余范围，附问未解也不能把已解决的主问当成新题。
                 在实查范围内能排除直接覆盖且说清差异才填 clear，无须穷尽全部文献。
                 关键原文未核或具体同题疑点未排除填 uncertain，证实已覆盖填 duplicate。

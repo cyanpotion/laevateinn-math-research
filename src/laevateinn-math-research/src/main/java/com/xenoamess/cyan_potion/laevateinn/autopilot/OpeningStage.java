@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.OpeningGoal;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicScouting;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
@@ -108,6 +109,8 @@ public final class OpeningStage implements Stage {
                 comparison（与本题的条件、结论及剩余差异）、
                 relation（covered 已解决核心问题，partial 部分重合，different 不同）。说明和对照用中文，不得伪造文献。
                 逐篇核对原文位置、适用条件和结论。引用别人的说法、类比或相近题名本身都不能证明覆盖。
+                """ + TopicScouting.priorWorkCheck() + """
+                在相应文献的 comparison 中记录验算和更正。影响论证的疑点未核清时，报 INCOMPLETE 并写入 gaps。
                 确认核心已被覆盖时，对相应文献填 covered，报告 COLLISION 并指出原文位置和覆盖证据，
                 填 gaps=[]，省略 selfCheck，立即停止写稿，等玩家选择 A 或 C。若尚有疑问，报 INCOMPLETE 并列出缺口。
                 初稿未写完且仍可推进时，报 INCOMPLETE。在顶层 summary 中简记仍适用的假设、失败路线及原因、

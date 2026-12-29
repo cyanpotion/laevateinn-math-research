@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicScouting;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -42,6 +43,7 @@ final class OpeningSearchFormatTest {
 
     @Test void promptShowsTheThreeScalarFieldsAsValidJsonInsideData() throws IOException {
         String prompt = StageReply.instruction(new OpeningStage().format(false));
+        assertTrue(prompt.contains(TopicScouting.priorWorkCheck()));
         String example = prompt.lines().filter(line -> line.startsWith("{\"channels\"")).findFirst().orElseThrow();
         var fields = (ObjectNode) JSON.readTree(example);
         assertEquals(3, fields.size());

@@ -213,6 +213,30 @@ final class OpeningStageTest {
         }
     }
 
+    @Test void correctingAnExceptionInTheWitnessDoesNotSettleMinimality() throws Exception {
+        var book = new Notebook(home, home.resolve("profile"));
+        var topic = book.topics().add("六色分离的最小阶数", "最小阶数是 10、12 还是 14？");
+        String id = book.start(topic.id(), "stable").id();
+        var context = reserve(book, book.run(id).orElseThrow());
+        var data = new ObjectMapper().createObjectNode().put("channels", "合成资料目录")
+                .put("terms", "list strong chromatic index").put("limits", "尚未查清 10、12 阶情形");
+        String comparison = "P1 同对内不冲突，跨对冲突。更正后 14 阶见证成立，最小性仍待核。";
+        data.putArray("prior").addObject().put("reference", "Knor and Škrekovski, Regular graphs (2026)")
+                .put("url", "https://example.org/cubic").put("locator", "pp. 12–13, P1, Theorem 13")
+                .put("assumptions", "有限连通简单三正则图").put("result", "最小阶数介于 10 与 14 之间")
+                .put("comparison", comparison).put("relation", "partial");
+        var pages = List.of("https://example.org/cubic");
+        var search = OpeningStageSearch.parse(data, LocalDate.now(), pages);
+        assertFalse(search.covered());
+        assertTrue(search.report().contains(comparison));
+        for (var meaning : List.of(Meaning.INCOMPLETE, Meaning.COLLISION)) {
+            var result = stage.apply(context, answer(data, meaning, pages), null);
+            assertFalse(result.gaps().isEmpty());
+            assertTrue(result.receipts().isEmpty());
+        }
+        assertTrue(book.store().open(id).versions().isEmpty());
+    }
+
     @Test void onlyConfirmedOverlapCanStopForAOrCAndNoManuscriptIsWritten() throws Exception {
         var context = pending(false);
         var absent = stage.apply(context, answer(proposal(), Meaning.COLLISION), null);

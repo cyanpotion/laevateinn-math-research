@@ -21,6 +21,10 @@ final class TopicScoutingTest {
         assertFalse(workflow.isEmpty());
         assertTrue(request.contains(workflow));
         assertEquals(request.indexOf(workflow), request.lastIndexOf(workflow));
+        assertTrue(workflow.contains(TopicScouting.priorWorkCheck()));
+        for (String check : List.of("原文定义", "否定、例外和推理方向", "已有转述", "验算过程", "对主问的影响")) {
+            assertTrue(TopicScouting.priorWorkCheck().contains(check), check);
+        }
         assertTrue(workflow.contains("一次请求") && workflow.contains("不补抽") && workflow.contains("不凑数"));
         assertTrue(workflow.contains("初筛淘汰项") && workflow.contains("全部保留在 candidates"));
         assertTrue(request.contains("\"localDecision\":true"));
