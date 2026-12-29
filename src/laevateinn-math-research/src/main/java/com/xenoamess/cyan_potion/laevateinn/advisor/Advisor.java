@@ -904,7 +904,8 @@ public final class Advisor implements AutoCloseable {
         INVALID_MESSAGE("回复消息格式异常。"),
         INVALID_TEXT_PART("正文片段格式异常。"),
         INVALID_COMPLETION("完成事件格式异常。"),
-        INVALID_TOOL_CALL("工具调用记录异常。");
+        INVALID_TOOL_CALL("工具调用记录异常。"),
+        TOOL_FAILED("本机工具调用未取得结果，未发送后续请求。");
 
         private final String interruption;
 
@@ -918,6 +919,16 @@ public final class Advisor implements AutoCloseable {
             }
             return switch (failure.kind()) {
                 case INTERRUPTED -> interrupted(failure.status(), failure.code(), failure.shape());
+                // Only the local dispatcher knows whether it attempted the tool after settling the POST.
+                case TOOL -> {
+                    if (failure.status() != 0 || !"local".equals(failure.shape())) yield UNKNOWN;
+                    yield switch (failure.code()) {
+                        case "tool_failed" -> TOOL_FAILED;
+                        case "invalid_call", "invalid_arguments", "invalid_document", "parallel_calls",
+                                "duplicate_read", "web_search_disabled" -> INVALID_TOOL_CALL;
+                        default -> UNKNOWN;
+                    };
+                }
                 case INCOMPLETE -> switch (classify(failure)) {
                     case SEARCH_UNVERIFIED -> "web_search_no_source".equals(failure.code()) ? NO_SOURCE : SEARCH_UNVERIFIED;
                     case INCOMPLETE, NO_ANSWER -> INCOMPLETE;
@@ -1676,7 +1687,11 @@ public final class Advisor implements AutoCloseable {
             case AUTHORIZATION -> "方案授权无效，请重新登录并授权。";
             case RESTRICTED -> "refusal".equals(failure.code()) ? "模型拒绝了本次请求，已显示的片段未采用。"
                     : "当前请求受限，请检查账号权限和请求内容。";
-            case UNSUPPORTED, TOOL -> "当前方案或模型不支持本次请求所需的功能。";
+            case UNSUPPORTED -> "当前方案或模型不支持本次请求所需的功能。";
+            case TOOL -> {
+                String detail = Diagnostic.from(failure).interruption;
+                yield detail.isEmpty() ? "本轮工具调用未能完成。" : detail;
+            }
             case MODEL -> "模型或推理强度不可用，请刷新目录并手动选择。";
             case INCOMPLETE -> switch (Objects.toString(failure.code(), "")) {
                 case "web_search_unverified" -> "未确认联网检索完成，本次结果未采用。";

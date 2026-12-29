@@ -252,6 +252,7 @@ final class StudioReview {
                     "无法核实回复事件的顺序。" + CHECK_CONNECTION;
             case INVALID_COMPLETION -> "无法确认本轮已正常完成。" + CHECK_CONNECTION;
             case INVALID_TOOL_CALL -> "请核对服务状态，并确认当前通道支持所需工具。" + REQUEST_ID_HINT;
+            case TOOL_FAILED -> "请核对本轮工具授权、工作副本和最新稿件，再决定是否恢复研究。";
             default -> "请核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。";
         };
     }

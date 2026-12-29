@@ -457,6 +457,17 @@ class StudioReviewTest {
         }
     }
 
+    @Test void toolExecutionFailureDoesNotBlameSearchOrSuggestReplayingARequest() {
+        var pending = ResearchRun.start(SENSITIVE, 2, 2).dispatch("v", SENSITIVE);
+        var failed = pending.interrupted(pending.pending().id(), Issue.TOOL_FAILED.acceptedGap());
+        for (String view : both(failed)) {
+            assertTrue(view.contains("本机工具调用未取得结果，未发送后续请求"));
+            assertTrue(view.contains("已计次，不会自动重发") && view.contains("本轮工具授权"));
+            assertFalse(view.contains("检索凭据") || view.contains("检索能力") || view.contains("服务状态"));
+        }
+        assertIgnoresForgedIssue(pending, Issue.TOOL_FAILED);
+    }
+
     @Test void repeatedInterruptionsHaveDistinctRecordsButNoInternalSuffixOnScreen() {
         var issue = Issue.NO_SOURCE;
         var first = ResearchRun.start(SENSITIVE, 2, 2).dispatch("v", SENSITIVE);

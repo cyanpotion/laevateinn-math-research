@@ -1093,6 +1093,7 @@ final class ResearchPilotFlowTest {
     @CsvSource({
             "NO_SOURCE, 缺少可核对的网页来源",
             "SEARCH_UNVERIFIED, 未确认检索完成",
+            "TOOL_FAILED, 本机工具调用未取得结果，未发送后续请求",
             "INCOMPLETE, 回复不完整",
             "DISCONNECTED, 连接中断"
     })

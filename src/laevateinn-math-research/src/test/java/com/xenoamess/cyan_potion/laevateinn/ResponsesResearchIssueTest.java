@@ -161,7 +161,7 @@ class ResponsesResearchIssueTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"headers_interrupted", "body_interrupted", "stream_stalled", "missing_completion",
-            "sequence_gap", "invalid_delta", "malformed_json"})
+            "sequence_gap", "invalid_delta", "malformed_json", "tool_failed", "invalid_arguments"})
     void serviceErrorsCannotMasqueradeAsLocalTransportFailures(String code) throws Exception {
         verify("""
                 data: {"type":"response.created","response":{"status":"in_progress"}}

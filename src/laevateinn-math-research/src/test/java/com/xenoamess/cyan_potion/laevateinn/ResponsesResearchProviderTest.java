@@ -8,6 +8,8 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.*;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
@@ -381,6 +383,58 @@ class ResponsesResearchProviderTest {
         assertEquals(1, calls.get());
         assertEquals(0, tickets.settled);
         assertEquals(0, tickets.reserved);
+    }
+
+    @Test void aFailedToolKeepsTheSettledPostWithoutReservingOrSendingAnother(@TempDir Path profile) throws Exception {
+        answer = TOOL;
+        var budget = new StudioBudget(profile);
+        var usage = new Usage(Outcome.COMPLETED, 11, 5);
+        for (boolean io : List.of(true, false)) {
+            var first = UUID.randomUUID();
+            var request = BudgetLog.request(owner, "paper", 5, false, "gpt-6-astra", first);
+            var ticket = budget.begin(owner, "paper", 5, false, true, "gpt-6-astra", first);
+            try (var meter = new StudioToolPosts(ticket, () -> true, true);
+                 var session = withTools(first, true, (_, _) -> {
+                     var row = assertDoesNotThrow(() -> BudgetLog.load(profile).receipts().getLast());
+                     assertEquals(request, row.request());
+                     assertEquals(usage, row.usage());
+                     if (io) throw new IOException("PRIVATE_FILE");
+                     throw new IllegalArgumentException("PRIVATE_ARGUMENTS");
+                 })) {
+                var control = meter.control(StudioExecution.Mode.DIRECT);
+                var failure = meter.failed(assertThrows(Unavailable.class, () -> session.execute(control)));
+                assertEquals(Delivery.ACCEPTED, failure.delivery());
+                assertEquals(Unavailable.Issue.TOOL_FAILED, failure.issue());
+                assertEquals(11, failure.inputTokens());
+                assertEquals(5, failure.outputTokens());
+                assertNull(failure.getCause());
+                assertEquals(0, failure.getSuppressed().length);
+                assertFalse((failure + failure.issue().acceptedGap()).contains("PRIVATE_"));
+                assertEquals(0, meter.reconnects());
+                assertEquals(List.of(first.toString()), posts.remove().ids());
+            }
+            var rows = BudgetLog.load(profile).receipts();
+            assertEquals(calls.get(), rows.size());
+            assertEquals(request, rows.getLast().request());
+            assertEquals(usage, rows.getLast().usage());
+        }
+        assertEquals(2, calls.get());
+    }
+
+    @Test void invalidCallsAreRejectedBeforeToolExecutionAndKeepTheirOwnDiagnosis() {
+        for (String invalid : List.of(TOOL.replace("\"check\"", "\"PRIVATE_NAME\""),
+                TOOL.replace("\"{}\"", "\"PRIVATE_ARGUMENTS\""))) {
+            answer = invalid;
+            var tickets = new Tickets();
+            try (var session = withTools(UUID.randomUUID(), false, (_, _) -> fail("invalid call executed"))) {
+                var failure = assertThrows(Unavailable.class, () -> session.execute(tickets.control()));
+                assertEquals(Delivery.ACCEPTED, failure.delivery());
+                assertEquals(Unavailable.Issue.INVALID_TOOL_CALL, failure.issue());
+                assertEquals(0, tickets.settled);
+                assertEquals(0, tickets.reserved);
+            }
+        }
+        assertEquals(2, calls.get());
     }
 
     @Test void continuationRefusalCannotReusePreviouslyAcceptedUsage() {

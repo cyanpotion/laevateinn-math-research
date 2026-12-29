@@ -82,6 +82,7 @@ public final class ResearchPilot implements AutoCloseable {
             INVALID_TEXT_PART("正文片段格式异常"),
             INVALID_COMPLETION("完成事件格式异常"),
             INVALID_TOOL_CALL("工具调用记录异常"),
+            TOOL_FAILED("本机工具调用未取得结果，未发送后续请求"),
             SERVICE("服务异常"),
             CANCELLED("等待已取消"),
             SEARCH_UNVERIFIED("未确认检索完成"),
