@@ -72,6 +72,7 @@ class JournalSubmissionTest {
     @ParameterizedTest
     @CsvSource({"期刊,PRIVATE/Journal,公开标签", "路线,PRIVATE$100,公开标签", "分区,PRIVATE%,公开标签",
             "级别,PRIVATE,主投", "匹配,PRIVATE,是或否", "开放获取,未知,是或否",
+            "条款支持,未查明,是或否", "费用有据,未知,是或否", "可预留,PRIVATE,是或否",
             "AI披露,PRIVATE,要求", "AI写作,未查明,未知", "费用,-1,非负", "币种,USDT,三位",
             "冷却天数,1.2,非负整数", "名额,未查明,未知", "冷却适用,不清楚,未知",
             "本稿录用区间,101-102,无法估计", "本稿录用区间,30-20,下界", "ISSN,PRIVATE,刊号",
@@ -89,6 +90,16 @@ class JournalSubmissionTest {
         String message = correction(data);
         assertTrue(message.contains("data.routes[1]." + field), message);
         assertTrue(message.contains(advice), message);
+    }
+
+    @Test void anExplicitVetoIsAValidAnswerWhileAMissingVerdictNeedsCorrection() throws IOException {
+        for (String key : JournalStage.REVIEW_FIELDS) {
+            var data = JournalStageTest.sample();
+            second(data).remove(key);
+            assertTrue(correction(data).contains("data.routes[1]." + key));
+            second(data).put(key, "否");
+            JournalSubmission.validate(data);
+        }
     }
 
     @Test void moreThanTwelveRowsRemainUsableIncludingDraftDiagnostics() throws IOException {

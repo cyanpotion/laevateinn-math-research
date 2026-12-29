@@ -187,6 +187,20 @@ class StudioJournalGuidanceTest {
         }
     }
 
+    @Test void onlyLocalReviewAndReservationWarningsReachTheJournalViews() {
+        for (String warning : List.of("第 3 条的费用有据未获确认，请重新审阅该路线的条款与费用证据。",
+                "登记期间名额、费用或路线发生变化。请重新核对本版候选。未自动改投其他期刊。")) {
+            var run = finish(2, 1, StepReport.Meaning.COMPLETE, warning, 1);
+            assertEquals(List.of(warning), StudioReview.guidance(run));
+            for (String view : List.of(StudioReview.template(run), StudioTimeline.report(run))) {
+                assertTrue(view.contains(warning), view);
+                assertFalse(view.contains(PRIVATE));
+            }
+            assertTrue(StudioReview.guidance(finish(2, 1, StepReport.Meaning.COMPLETE, warning, 0)).isEmpty());
+            assertTrue(StudioReview.guidance(finish(2, 1, StepReport.Meaning.COMPLETE, warning + PRIVATE, 1)).isEmpty());
+        }
+    }
+
     @Test void aWarningInTheModelSlotCannotStandInForAMissingLocalGapOrAnotherRevision() {
         String warning = "第 2 条的期刊含身份或联系信息。";
         var pending = ResearchRun.start("paper", 2, 1).dispatch("v1", "rules");

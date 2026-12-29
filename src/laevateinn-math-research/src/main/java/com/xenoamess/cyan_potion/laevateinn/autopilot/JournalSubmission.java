@@ -33,6 +33,7 @@ final class JournalSubmission {
             String path = "data.routes[" + i + "]";
             if (!row.isObject()) throw new IOException(path + " 应是单条路线的 JSON 对象。");
             for (String key : JournalStage.FIELDS) field(row, key, path);
+            for (String key : JournalStage.REVIEW_FIELDS) field(row, key, path);
             for (String key : JournalStage.SOURCES) field(row, key, path);
             // Unrecognised JSON keys and raw values must never be copied into an outbound correction.
             for (var entry : row.properties()) {
@@ -76,7 +77,7 @@ final class JournalSubmission {
     static String correction(String key, String value, String fee) {
         return switch (key) {
             case "级别" -> TIERS.contains(value) ? null : "请填冲刺、主投或备选。";
-            case "匹配", "开放获取" -> value.matches("是|否") ? null : "请填是或否。";
+            case "匹配", "开放获取", "条款支持", "费用有据", "可预留" -> value.matches("是|否") ? null : "请填是或否。";
             case "AI研究", "AI写作", "AI披露", "AI署名", "AI代投" ->
                     value.matches("允许|禁止|要求|未知") ? null : "请据实填写允许、禁止、要求或未知。";
             case "冷却适用" -> value.matches("是|否|未知") ? null : "请填是、否或未知。";

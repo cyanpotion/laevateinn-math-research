@@ -66,4 +66,19 @@ final class JournalRetryContextTest {
         assertEquals(stage.format(false),
                 stage.format(context(retry(gap + "private", 1).dispatch("v1", "rules")), false));
     }
+
+    @Test void aChangedReservationOrUnapprovedRouteCallsForFreshEvidenceOnlyOnTheSameRevision() {
+        for (String reason : List.of("第 2 条的可预留未获确认，请重新审阅该路线的条款与费用证据。",
+                "登记期间名额、费用或路线发生变化。请重新核对本版候选。未自动改投其他期刊。")) {
+            for (String gap : List.of(reason, reason + "private")) {
+                var report = new StepReport("v1", "选刊完成。", StepReport.Meaning.COMPLETE, "选刊完成",
+                        List.of(gap), List.of(), 1);
+                var retry = pending.finish(pending.pending().id(), report);
+                var prompt = stage.format(context(retry.dispatch("v1", "rules")), false);
+                assertEquals(gap.equals(reason), prompt.contains("不能沿用上轮的预留结论"));
+                assertFalse(prompt.contains("private"));
+                assertEquals(stage.format(false), stage.format(context(retry.dispatch("v2", "rules")), false));
+            }
+        }
+    }
 }

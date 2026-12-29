@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Applicability;
+import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.SelectionChanged;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
@@ -70,6 +71,7 @@ class JournalStageTest {
                     .put("AI研究", "允许").put("AI写作", "允许").put("AI披露", "要求").put("AI署名", "禁止")
                     .put("AI代投", "禁止").put("名额", "1").put("冷却天数", "0").put("冷却适用", "否")
                     .put("触发条件", "拒稿日").put("开放获取", "否").put("费用", "0").put("币种", "USD")
+                    .put("条款支持", "是").put("费用有据", "是").put("可预留", "是")
                     .put("本稿录用区间", "21-39").put("不确定性", "小样本判断");
             for (String item : List.of("分区", "同类成果", "AI研究", "AI写作", "AI披露", "AI署名", "AI代投",
                     "名额", "冷却", "费用", "录用估计")) {
@@ -300,6 +302,83 @@ class JournalStageTest {
         assertTrue(unknown.conflicts().contains("必付费用未查明"));
     }
 
+    @Test void aFreeRouteDoesNotNeedTheOptionalOpenAccessPriceOrBorrowItsApproval() throws IOException {
+        var data = sample();
+        var regular = first(data);
+        regular.put("费用来源", regular.path("费用来源").asText().replace("合成检索依据 费用",
+                "普通路线免收所有作者费用，选择开放获取才另付费"));
+        var optional = regular.deepCopy().put("路线", "open").put("开放获取", "是").put("费用", "100")
+                .put("费用来源", regular.get("费用来源").asText().replace("选择开放获取才另付费", "开放获取另收 100 美元"));
+        data.withArray("routes").insert(0, optional);
+        for (String check : JournalStage.REVIEW_FIELDS) {
+            regular.put(check, "否");
+            var failed = apply(data);
+            assertTrue(failed.receipts().isEmpty());
+            assertTrue(failed.gaps().getFirst().startsWith("第 2 条的" + check));
+            assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isEmpty());
+            regular.put(check, "是");
+        }
+        optional.put("费用", "未知").put("费用有据", "否").put("可预留", "否")
+                .put("费用来源", regular.get("费用来源").asText());
+        assertTrue(apply(data).gaps().isEmpty());
+        assertEquals("regular", JournalStage.firstChoice(context).route());
+        String form = template();
+        assertTrue(form.contains("路线=open"));
+        for (String key : JournalStage.REVIEW_FIELDS) assertFalse(form.contains(key + "="));
+        var archive = JSON.readTree(book.store().readEvidence(id, JournalStage.FILE).orElseThrow());
+        assertEquals(data, archive.path("data"));
+    }
+
+    @Test void losingTheReviewedSlotRequiresANewDecisionForTheActualFallback() throws IOException {
+        var data = sample();
+        var second = (ObjectNode) data.at("/routes/1");
+        second.put("费用有据", "否");
+        var waiting = new VenueAutomation(book, id, 1, HOME, profile);
+        var rows = JournalStage.routes(data, LocalDate.now());
+        var reviewed = waiting.survey(JournalStage.deskRows(rows));
+        assertEquals("Example 1", reviewed.selected().candidate().target().journal().name());
+        var other = pendingSurvey("Other trees", "Can a tree have two roots?");
+        assertTrue(stage.apply(other, new Stage.Answer(sample(), "other", true), null).gaps().isEmpty());
+        assertThrows(SelectionChanged.class, () -> waiting.reserve(reviewed, context.run().pending().rulesVersion(), true));
+        var rejected = apply(data);
+        assertTrue(rejected.gaps().getFirst().startsWith("第 2 条的费用有据"));
+        assertTrue(rejected.receipts().isEmpty());
+        var after = new VenueAutomation(book, id, 1, HOME, profile);
+        assertFalse(after.hasRecord());
+        assertTrue(after.registered().isEmpty());
+        assertTrue(book.store().readEvidence(id, JournalStage.FILE).isEmpty());
+        second.put("费用有据", "是").put("费用来源", second.path("费用来源").asText()
+                .replace("合成检索依据 费用", "作者指南明确普通路线免收全部费用"));
+        assertTrue(stage.apply(context, new Stage.Answer(data, "fresh", true), null).gaps().isEmpty());
+        assertEquals("Example 2", JournalStage.firstChoice(context).journal());
+        assertEquals("Example 1", JournalStage.firstChoice(other).journal());
+    }
+
+    @Test void historicalRowsRemainReadableButCannotAuthorizeANewReservation() throws Exception {
+        var data = sample();
+        assertTrue(apply(data).gaps().isEmpty());
+        var first = JournalStage.firstChoice(context);
+        var store = book.store();
+        var archive = JSON.readTree(store.readEvidence(id, JournalStage.FILE).orElseThrow());
+        var historical = (ObjectNode) archive.get("data");
+        historical.get("routes").forEach(row -> ((ObjectNode) row).remove(JournalStage.REVIEW_FIELDS));
+        assertEquals(historical, JournalDraftFields.clean(historical));
+        byte[] bytes = JSON.writeValueAsBytes(archive);
+        store.saveEvidence(id, JournalStage.FILE, bytes);
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        var receipts = StepReport.required(2).stream().map(check -> new StepReport.Receipt(check, context.revision(),
+                "old", JournalStage.FILE + "#" + hash)).toList();
+        var run = context.run().finish(context.run().pending().id(), new StepReport(context.revision(),
+                "选刊完成", StepReport.Meaning.COMPLETE, "选刊完成", List.of(), receipts));
+        assertEquals(3, run.step());
+        assertEquals(first, JournalStage.firstChoice(new Stage.Context(book, HOME, profile, run, 1, 70, context.revision())));
+        var other = pendingSurvey("More trees", "Are there leaves?");
+        var rejected = stage.apply(other, new Stage.Answer(historical, "new", true), null);
+        assertTrue(rejected.receipts().isEmpty());
+        assertTrue(rejected.gaps().getFirst().contains("条款支持"));
+        assertTrue(new VenueAutomation(book, other.id(), 1, HOME, profile).registered().isEmpty());
+    }
+
     @Test void knownChargeStillRequiresACurrencyCode() throws IOException {
         var data = sample();
         first(data).put("费用", "25.50").put("币种", "未知");
@@ -475,6 +554,9 @@ class JournalStageTest {
         assertTrue(prompt.contains("本轮选刊结论与将来投稿时的作者义务"));
         assertTrue(prompt.contains("如实报告选刊本身的障碍和缺口"));
         assertTrue(prompt.contains("逐项必填以下来源，不得以单个笼统来源替代"));
+        assertTrue(prompt.contains("每条路线另必填「条款支持」「费用有据」「可预留」"));
+        assertTrue(prompt.contains("可选开放获取另收费不影响本条"));
+        assertTrue(prompt.contains("不得把另一条路线的证据用于本条"));
     }
 
     @Test void rollingSubmissionLimitsBelongInTheSourceWhenConcurrentCapacityIsUnknown() throws IOException {

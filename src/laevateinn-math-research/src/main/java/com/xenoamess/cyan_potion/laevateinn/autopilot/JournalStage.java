@@ -50,11 +50,17 @@ public final class JournalStage implements Stage {
     static final List<String> FIELDS = List.of("期刊", "路线", "级别", "分区体系", "学科", "分区版本",
             "分区", "匹配", "理由", "AI研究", "AI写作", "AI披露", "AI署名", "AI代投", "名额", "冷却天数",
             "冷却适用", "触发条件", "开放获取", "费用", "币种", "本稿录用区间", "不确定性");
+    // Keep model decisions attached to their own evidence, outside the player's editable form.
+    static final List<String> REVIEW_FIELDS = List.of("条款支持", "费用有据", "可预留");
     static final List<String> SOURCES = List.of("分区来源", "同类成果来源", "AI研究来源", "AI写作来源",
             "AI披露来源", "AI署名来源", "AI代投来源", "名额来源", "冷却来源", "费用来源", "录用估计来源");
-    static final Set<String> ROUTE_KEYS = java.util.stream.Stream.of(FIELDS, SOURCES, List.of("别名", "ISSN"))
+    static final Set<String> ROUTE_KEYS = java.util.stream.Stream.of(FIELDS, REVIEW_FIELDS, SOURCES, List.of("别名", "ISSN"))
             .flatMap(List::stream).collect(Collectors.toUnmodifiableSet());
     static final String ROW_PREFIX = "第 [1-9][0-9]{0,8} 条的";
+    private static final String REVIEW_NOTICE = "未获确认，请重新审阅该路线的条款与费用证据。";
+    private static final Pattern REVIEW_GAP = Pattern.compile(ROW_PREFIX + "(?:"
+            + String.join("|", REVIEW_FIELDS) + ")" + REVIEW_NOTICE);
+    private static final String CHANGED = "登记期间名额、费用或路线发生变化。请重新核对本版候选。未自动改投其他期刊。";
     private static final Pattern FIELD_WARNING = Pattern.compile(ROW_PREFIX + "(?:"
             + ROUTE_KEYS.stream().map(Pattern::quote).collect(Collectors.joining("|")) + ")含(?:"
             + Arrays.stream(VenueFieldIssue.values()).map(issue -> Pattern.quote(issue.label()))
@@ -62,6 +68,10 @@ public final class JournalStage implements Stage {
 
     public static boolean isFieldWarning(String text) {
         return text != null && FIELD_WARNING.matcher(text).matches();
+    }
+
+    public static boolean isReviewWarning(String text) {
+        return text != null && (CHANGED.equals(text) || REVIEW_GAP.matcher(text).matches());
     }
 
     /** An estimate of -1 means a documented search yielded no supportable manuscript-specific range. */
@@ -101,6 +111,12 @@ public final class JournalStage implements Stage {
                 若期刊规定拒稿后不得重投，在「冷却来源」写明禁令及适用条件，不得折算为冷却天数。
                 费用填新增必付费用上限或未知，金额只填非负数，整数部分至多 12 位，小数至多 4 位。免费填 0。
                 币种用三位字母。费用和币种都未查明时，两项都填「未知」，该路线仅作比较。不能替玩家填写起算日期、预算或更改首投。
+                每条路线另必填「条款支持」「费用有据」「可预留」，各填是或否。逐条对照本稿、原文、费用来源和 summary 作判断。
+                当该刊该路线的稿型、投稿及 AI 条款支持本稿按实际用法规划首投时，条款支持填是。区分未来作者义务与本轮障碍。
+                当本条费用来源足以支持该路线的新增必付上限或免费结论时，费用有据填是。普通路线明确免费时，可选开放获取另收费不影响本条。
+                免 APC 仍须核对其他必付费。证据不足或上限未查明时，费用填未知，费用有据和可预留均填否。无需查齐其他可选路线的报价。
+                前两项均为是且确认可为本稿登记该路线的计划名额，可预留才填是。不得把另一条路线的证据用于本条。
+                不适用或存疑的路线可以保留作比较。首选费用缺证或请勿预留时，明确填否并在 gaps 说明缺口，改报 INCOMPLETE。
                 本稿录用区间填整数百分比区间如 20-35。无依据时本稿录用区间填「无法估计」。说明不确定性，不得由期刊总体录用率或评分换算。
                 将「未查明」写在来源的核查结果中。未查明的 AI 政策、名额、冷却天数、冷却适用、触发条件和费用填「未知」。
                 另逐项必填以下来源，不得以单个笼统来源替代。
@@ -130,6 +146,9 @@ public final class JournalStage implements Stage {
         // Only fixed local notices may travel. Neither the rejected value nor the desk's
         // reading copy, free-form reason or storage digest belongs in a new request.
         String gap = report.localGaps().getFirst();
+        String reason = JournalDraft.reason(event, gap);
+        if (report.meaning() == StepReport.Meaning.COMPLETE && isReviewWarning(reason))
+            return contract + "\n上轮选刊未通过。" + reason + "请根据本轮实际检索重新判断，不能沿用上轮的预留结论。";
         String notice = report.meaning() == StepReport.Meaning.COMPLETE && isFieldWarning(gap)
                 ? gap : JournalDraft.notice(event, gap);
         return notice.isEmpty() ? contract : contract + "\n上轮选刊未通过。" + notice
@@ -177,7 +196,7 @@ public final class JournalStage implements Stage {
                 return JournalDraft.keep(context, coordinator, Evidence.awaiting(context,
                         "指定的首投路线有冲突，请在「期刊选择」核对政策、费用和名额后再继续。"));
             }
-            proposal.plan().selected();
+            requireReviewed(proposal.plan(), routes);
         } catch (IOException | IllegalArgumentException incomplete) {
             return JournalDraft.keep(context, coordinator, Evidence.missing(context, incomplete instanceof IOException
                     ? incomplete.getMessage() : "选刊结果的政策或数字字段不完整。"));
@@ -190,8 +209,7 @@ public final class JournalStage implements Stage {
         try {
             reservation = desk.reserve(proposal.plan(), run.pending().rulesVersion(), generated);
         } catch (SelectionChanged changed) {
-            return JournalDraft.keep(context, coordinator, Evidence.missing(context,
-                    "登记期间名额、费用或路线发生变化。请重新核对本版候选。未自动改投其他期刊。"));
+            return JournalDraft.keep(context, coordinator, Evidence.missing(context, CHANGED));
         }
         var chosen = reservation.plan();
         var assessment = chosen.selected();
@@ -255,6 +273,11 @@ public final class JournalStage implements Stage {
             for (String key : FIELDS) {
                 if (fields.getOrDefault(key, "").isBlank()) throw new IOException("每条路线都需回答" + key + "。");
             }
+            if (checked != null) {
+                for (String key : REVIEW_FIELDS)
+                    if (!Set.of("是", "否").contains(fields.getOrDefault(key, "")))
+                        throw new IOException("第 " + (result.size() + 1) + " 条的" + key + "请填是或否。");
+            }
             var findings = new HashSet<String>();
             for (String key : SOURCES) {
                 String[] parts = fields.getOrDefault(key, "").split("\\|", -1);
@@ -285,9 +308,27 @@ public final class JournalStage implements Stage {
 
     private record Survey(VenueAutomation.Plan plan, List<List<Integer>> journals) {}
 
+    // Survey and desk render in submission order. A match by journal alone could credit a
+    // different route with the fee evidence of an optional or inapplicable alternative.
+    private static void requireReviewed(VenueAutomation.Plan plan, List<Map<String, String>> rows) throws IOException {
+        int index = plan.request().options().indexOf(plan.selected().candidate());
+        var selected = rows.get(index);
+        for (String key : REVIEW_FIELDS) {
+            if (!"是".equals(selected.get(key))) throw new IOException("第 " + (index + 1) + " 条的" + key + REVIEW_NOTICE);
+        }
+    }
+
+    static List<Map<String, String>> deskRows(List<Map<String, String>> routes) {
+        return routes.stream().<Map<String, String>>map(row -> {
+            var form = new LinkedHashMap<>(row);
+            REVIEW_FIELDS.forEach(form::remove);
+            return form;
+        }).toList();
+    }
+
     /** Use the same journal identities for the three tiers and for cross-checking the search report. */
     private static Survey survey(VenueAutomation desk, List<Map<String, String>> routes) throws IOException {
-        var plan = desk.survey(routes);
+        var plan = desk.survey(deskRows(routes));
         record Group(Set<String> keys, EnumSet<Tier> tiers, List<Integer> rows) {}
         var groups = new ArrayList<Group>();
         var options = plan.request().options();
@@ -397,11 +438,14 @@ public final class JournalStage implements Stage {
         if (changedGeneration && !archive.generated())
             return manualChoice(context, slot, archive.edition(), false, false);
         var rows = routes(archive.data(), null);
-        if (changedGeneration && !original.matchesAutomaticForm(rows))
+        if (changedGeneration && !original.matchesAutomaticForm(deskRows(rows)))
             return manualChoice(context, slot, archive.edition(), false, false);
         var plan = survey(original, rows).plan();
         if (!plan.checkedSlot().equals(slot) || !plan.decision().rulesDigest().equals(archive.rules()))
             throw new IOException("首投建议或第 2 步规范有变化。");
+        // Historical surveys lacked these fields. Reopening them never creates a new reservation.
+        if (rows.stream().anyMatch(row -> REVIEW_FIELDS.stream().anyMatch(row::containsKey)))
+            requireReviewed(plan, rows);
         var result = choice(plan, archive.revision(), archive.data());
         if (!result.equals(archive.selected())) throw new IOException("原首投估计有变动或已失效。");
         return result;

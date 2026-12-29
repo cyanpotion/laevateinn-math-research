@@ -511,6 +511,7 @@ final class StudioReview {
         if (reason.equals("选刊结果包含异常字段或私人信息。")) {
             return reason + "请逐栏核对，只保留公开的期刊信息和来源。";
         }
+        if (JournalStage.isReviewWarning(reason)) return reason;
         if (!JournalStage.isFieldWarning(reason)) return "";
         if (reason.endsWith("含控制字符。")) return reason + "请去掉换行、制表符和不可见字符，保留单行文字。";
         if (reason.endsWith("含身份或联系信息。")) return reason + "请去掉姓名、邮箱和电话，仅保留公开条款。";

@@ -35,8 +35,9 @@ class JournalChoiceConflictTest {
 
         var form = new StringBuilder(VenueDesk.template(book, id, 1, home, profile).lines().findFirst().orElseThrow())
                 .append("\n首投=Example 2 | regular\n实际AI辅助=研究和写作\n费用偏好=优先免费\n要求开放获取=否\n已付=0\n[期刊]\n");
-        JournalStageTest.sample().at("/routes/1").properties().forEach(entry ->
-                form.append(entry.getKey()).append('=').append(entry.getValue().asText()).append('\n'));
+        var rows = JournalStage.routes(JournalStageTest.sample(), null);
+        JournalStage.deskRows(rows).get(1).forEach((key, value) ->
+                form.append(key).append('=').append(value).append('\n'));
         assertTrue(VenueDesk.save(book, id, 1, home, profile, form.toString()).contains("玩家指定"));
         var slot = new VenueAutomation(book, id, 1, home, profile).registered().orElseThrow();
         var channel = new ResearchPilot.Channel() {
