@@ -8,6 +8,7 @@ import { join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { withEngineLog } from '../../../scripts/laevateinn-engine-log.mjs';
 import { EngineMcpClient, waitForEngineReady } from '../../../scripts/mcp-client.mjs';
+import { forEachScreenshotRow } from '../../../scripts/screenshot-pixels.mjs';
 import { verifyInventory, withVerifiedRelease } from './verify-inventory.mjs';
 import { verifyPaperCommand } from './verify-paper-command.mjs';
 
@@ -107,6 +108,25 @@ async function snapshot(root) {
   return hash.digest('hex');
 }
 
+// StudioCanvas added the usage button and a page-specific chat label. Check the
+// rest of the frame across builds and the entire PNG on every same-build reopen.
+function readerDigests(png) {
+  assert.equal(png.readUInt32BE(16), 1440);
+  assert.equal(png.readUInt32BE(20), 900);
+  const page = createHash('sha256'), controls = createHash('sha256');
+  forEachScreenshotRow(png, (row, y, channels) => {
+    const span = y >= 28 && y < 77 ? [1098, 1242] : y >= 795 && y < 842 ? [1194, 1352] : null;
+    if (!span) {
+      page.update(row);
+      return;
+    }
+    const start = span[0] * channels, end = span[1] * channels;
+    page.update(row.subarray(0, start)).update(row.subarray(end));
+    controls.update(row.subarray(start, end));
+  });
+  return { page: page.digest('hex'), controls: controls.digest('hex'), png: sha(png) };
+}
+
 async function exercise() {
   for (const [label, game] of [['old', older], ['new', newer]]) {
     const inventory = await verifyInventory(game, 'windows', label === 'old');
@@ -121,7 +141,7 @@ async function exercise() {
   const head = () => git('rev-parse', 'HEAD');
   const title = 'Three rows';
   const drafts = ['Three rows have four seats each.', 'The total is twelve seats.', 'Multiplication gives twelve.'];
-  const screens = new Map();
+  const screens = new Map(), pages = new Map();
   const archived = [];
   async function visit(game, tag, versions, save = false) {
     const entry = { tag, release: game === older ? 'old' : 'new', reader: {} };
@@ -164,8 +184,15 @@ async function exercise() {
           const png = await readFile(await client.screenshot(join(run, tag + '-' + index + '.png')));
           assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
           const key = versions + '-' + index;
-          if (screens.has(key)) assert.equal(sha(png), screens.get(key), 'Reader changed for ' + key);
-          screens.set(key, entry.reader[index] = sha(png));
+          const digest = readerDigests(png);
+          const buildKey = entry.release + '-' + key;
+          if (screens.has(buildKey)) assert.equal(digest.png, screens.get(buildKey), 'Reader changed for ' + buildKey);
+          if (pages.has(key)) assert.equal(digest.page, pages.get(key), 'Reader content changed for ' + key);
+          const release = report.releases[entry.release];
+          release.controls ??= digest.controls;
+          assert.equal(digest.controls, release.controls, 'Unstable reader controls for ' + buildKey);
+          screens.set(buildKey, entry.reader[index] = digest.png);
+          pages.set(key, digest.page);
           await press('reader_close');
         }
         for (let index = 1; index < versions; index++) await press('newer');
@@ -241,6 +268,8 @@ async function exercise() {
   await visit(newer, 'upgrade-reopen', 3);
   assert.equal(head(), upgraded);
   assert.equal(await snapshot(backup), report.snapshot);
+  report.readerContent = Object.fromEntries(pages);
+  assert.equal(pages.size, 5);
   report.archived = archived;
   report.events = report.launches.reduce((sum, entry) => sum + entry.events, 0);
   report.screenshots = report.launches.reduce((sum, entry) => sum + Object.keys(entry.reader).length, 0);
