@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.nio.file.ExtendedOpenOption;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.career.Career;
@@ -13,11 +14,16 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -318,9 +324,162 @@ class LessonsStageTest {
         assertEquals(receipts, stage.apply(c, answer, null));
         assertTrue(Files.readString(folder.resolve("paper_checklist.md")).contains("退化情形"));
         Path article = Files.writeString(folder.resolve(c.id() + ".md"), "Damaged local history");
-        assertThrows(IOException.class, () -> stage.apply(c, answer, null));
+        var unavailable = stage.apply(c, answer, null);
+        assertTrue(unavailable.requiresPlayer());
+        assertTrue(unavailable.receipts().isEmpty());
+        assertEquals(List.of(LessonsStage.STORAGE_GAP), unavailable.gaps());
         assertEquals("Damaged local history", Files.readString(article));
         assertEquals(0, new Career(c.profile()).refresh(c.notebook()).completed());
+    }
+
+    @Test void coldRestartAfterShelfWriteFailurePreservesTheReservationAndOneLesson() throws Exception {
+        recoverAfterFailure(true);
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void coldRestartRepairsAnInterruptedChecklistWithoutRepublishingTheLesson() throws Exception {
+        recoverAfterFailure(false);
+    }
+
+    private static final class OneProposal implements ResearchPilot.Channel {
+        int calls;
+        @Override public boolean valid() { return true; }
+
+        @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+            assertEquals(7, step);
+            assertFalse(search || independent);
+            assertEquals(1, ++calls, "Local storage failure must not trigger another model request");
+            var fields = proposal(message.input());
+            fields.putObject("selfCheck").put("evidence", true).put("scope", true).put("nextAction", true);
+            return """
+                    {"status":"COMPLETE","summary":"本篇经验已整理。","quote":"经验已整理","gaps":[],"data":%s}
+                    """.formatted(fields);
+        }
+    }
+
+    // The writer JVM exits without a shelf checkpoint. The reader cannot rely on cached
+    // workflow state, a model reply in memory, or any of the original writer's receipts.
+    private static final class InterruptedWriter {
+        public static void main(String[] args) throws Exception {
+            assertEquals(Long.parseLong(args[0]), ProcessHandle.current().parent().orElseThrow().pid());
+            Path home = Path.of(java.net.URI.create(args[2]));
+            Path tmp = home.resolve("writer");
+            assertTrue(Files.isSameFile(tmp, Path.of(System.getProperty("java.io.tmpdir"))));
+            assertTrue(Files.isSameFile(tmp, Path.of(System.getProperty("user.home"))));
+            var fixture = new LessonsStageTest();
+            fixture.home = home;
+            var ready = fixture.afterAudit("Synthetic trees", false, BODY);
+            boolean shelf = Boolean.parseBoolean(args[1]);
+            var model = new OneProposal();
+            try (var file = preventWrite(ready, shelf);
+                 var lock = shelf ? file.lock() : null;
+                 var pilot = new ResearchPilot(ready.notebook(), ready.home(), ready.profile(), 1,
+                         Map.of(7, fixture.stage), ignored -> {})) {
+                var future = pilot.start(ready.run(), 50, ready.revision(), model).toCompletableFuture();
+                if (shelf) {
+                    var failure = assertThrows(ExecutionException.class, () -> future.get(60, TimeUnit.SECONDS));
+                    assertInstanceOf(OverlappingFileLockException.class, failure.getCause().getCause());
+                } else {
+                    assertEquals(ResearchRun.Status.BLOCKED, future.get(60, TimeUnit.SECONDS).status());
+                }
+                assertEquals(1, model.calls);
+            }
+        }
+
+        private static FileChannel preventWrite(Context ready, boolean shelf) throws IOException {
+            if (shelf) {
+                Path repo = ready.notebook().store().open(ready.id()).directory();
+                return FileChannel.open(repo.resolve(".local/edition.lock"), StandardOpenOption.WRITE);
+            }
+            // Permit reads but deny atomic replacement of the last shared file on Windows.
+            Path folder = Files.createDirectory(ready.home().resolve("paper_lessons_learned"));
+            Path checklist = Files.writeString(folder.resolve("paper_checklist.md"), "# 下一篇论文检查表\n");
+            return FileChannel.open(checklist, StandardOpenOption.READ, ExtendedOpenOption.NOSHARE_DELETE);
+        }
+    }
+
+    private void runInterruptedWriter(boolean shelf) throws Exception {
+        Path tmp = Files.createDirectory(home.resolve("writer"));
+        String cp = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        var writer = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Djava.io.tmpdir=" + tmp, "-Duser.home=" + tmp, "-Dpdfbox.fontcache=" + tmp,
+                "-Djava.awt.headless=true", "--enable-native-access=ALL-UNNAMED", "-cp", cp,
+                InterruptedWriter.class.getName(), Long.toString(ProcessHandle.current().pid()), Boolean.toString(shelf),
+                home.toUri().toASCIIString());
+        for (String key : List.of("TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE")) {
+            writer.environment().put(key, tmp.toString());
+        }
+        Path log = tmp.resolve("writer.log");
+        var process = writer.redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            assertTrue(process.waitFor(90, TimeUnit.SECONDS));
+            assertEquals(0, process.exitValue(), Files.readString(log));
+        } finally {
+            if (process.isAlive()) {
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                assertTrue(process.destroyForcibly().waitFor(10, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    private void recoverAfterFailure(boolean shelf) throws Exception {
+        runInterruptedWriter(shelf);
+        Path profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        String id = book.store().list().getFirst().id();
+        var library = new LessonBook(home);
+        var prior = library.inspect(book.store(), id, 1);
+        assertEquals(1, prior.lessons().size());
+        assertTrue(prior.indexed());
+        assertEquals(shelf, prior.checklistReady());
+        Path folder = home.resolve("paper_lessons_learned");
+        byte[] index = Files.readAllBytes(folder.resolve("README.md"));
+        Path checklist = folder.resolve("paper_checklist.md");
+        byte[] checks = Files.readAllBytes(checklist);
+        assertEquals(Notebook.Kind.NOTES, book.kind(id));
+        assertEquals(0, new Career(profile).refresh(book).completed());
+        var run = book.run(id).orElseThrow();
+        var first = run.history().getLast().attempt();
+        if (shelf) {
+            assertEquals(ResearchRun.Status.PENDING, run.status());
+            var unknown = book.saveRun(id, run.recover());
+            assertEquals(ResearchRun.Status.UNKNOWN, unknown.status());
+            assertEquals(run.pending(), unknown.pending());
+            // The test writer witnessed acceptance. Shared files alone cannot settle the request.
+            run = book.saveRun(id, unknown.interrupted(run.pending().id(), "测试请求已受理，答复未能保存。"));
+        } else {
+            var report = run.history().getLast().report();
+            assertEquals(List.of(LessonsStage.STORAGE_GAP), report.localGaps());
+            assertTrue(report.receipts().isEmpty());
+            assertThrows(IOException.class, () -> library.select(List.of(id)));
+        }
+        assertEquals(ResearchRun.Status.BLOCKED, run.status());
+        assertEquals(1, run.used());
+        var ready = book.saveRun(id, run.recover());
+        var model = new OneProposal();
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(7, stage), ignored -> {})) {
+            var done = pilot.start(ready, 50, Stage.revisionOf(book, id), model).toCompletableFuture()
+                    .get(60, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
+            assertEquals(1, model.calls);
+        }
+        var reopened = new Notebook(home, profile);
+        assertEquals(Notebook.Kind.COMPLETED, reopened.kind(id));
+        var passed = reopened.run(id).orElseThrow().history().getLast();
+        assertEquals(ResearchRun.Action.PASS, passed.action());
+        assertNotEquals(first.id(), passed.attempt().id());
+        assertEquals(first.revision(), passed.report().revision());
+        assertEquals(3, passed.report().receipts().size());
+        assertTrue(passed.report().gaps(7).isEmpty());
+        assertEquals(prior.lessons(), library.select(List.of(id)));
+        assertArrayEquals(index, Files.readAllBytes(folder.resolve("README.md")));
+        if (shelf) assertArrayEquals(checks, Files.readAllBytes(checklist));
+        assertEquals(1, Files.readAllLines(checklist).stream().filter(line -> line.startsWith("- [ ] ")).count());
+        assertEquals(1, Files.readAllLines(folder.resolve(id + ".md")).stream()
+                .filter(line -> line.startsWith("<!-- lesson-v1 ")).count());
+        var summary = new Career(profile).refresh(reopened);
+        assertEquals(1, summary.completed());
+        assertEquals(1.0, summary.affection());
     }
 
     @Test void reissuingAfterAnEditCannotReuseAnEarlierPassedAudit() throws Exception {

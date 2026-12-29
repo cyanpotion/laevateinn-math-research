@@ -21,6 +21,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Step seven. A model proposes a lesson, but only the local book can issue its three receipts. */
 public final class LessonsStage implements Stage {
+    public static final String STORAGE_GAP = "经验库可能只保存了部分记录，本篇尚未上架。";
     private static final String AUDIT_GAP = ResearchRun.LESSON_AUDIT_GAP;
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)姓名|作者|机构|地址|电话|学校|工作单位|导师|联系人|微信|资助|经费|基金|项目号|稿号|审稿人|投稿号|"
@@ -179,19 +180,25 @@ public final class LessonsStage implements Stage {
         var book = new LessonBook(context.home());
         check(context);
         if (!matchesAudit(context)) return Evidence.awaiting(context, AUDIT_GAP);
-        var receipts = book.save(papers, run, lesson);
-        var stored = book.inspect(papers, context.id(), context.edition());
-        check(context);
-        if (!stored.indexed() || !stored.checklistReady() || !stored.lessons().contains(lesson)) {
-            return Evidence.missing(context, "经验、索引和检查表未能全部回读，请核对本机记录。");
+        try {
+            var receipts = book.save(papers, run, lesson);
+            var stored = book.inspect(papers, context.id(), context.edition());
+            check(context);
+            if (!stored.indexed() || !stored.checklistReady() || !stored.lessons().contains(lesson)) {
+                return Evidence.awaiting(context, STORAGE_GAP);
+            }
+            if (anchor.edition() > 0 && !revisions.equals(LessonRevision.read(context))) {
+                return Evidence.missing(context, "修订对照已变化，请按本轮可核对的证据重新整理。");
+            }
+            // Only return shelf receipts if the audit still applies after both operations.
+            if (!matchesAudit(context)) return Evidence.awaiting(context, AUDIT_GAP);
+            return new Evidence(context.revision(), receipts, List.of());
+        } catch (IOException unavailable) {
+            // The article can already be durable even if its index or checklist failed.
+            // A new model request cannot repair the local writer and could add another lesson.
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            return Evidence.awaiting(context, STORAGE_GAP);
         }
-        if (anchor.edition() > 0 && !revisions.equals(LessonRevision.read(context))) {
-            return Evidence.missing(context, "修订对照已变化，请按本轮可核对的证据重新整理。");
-        }
-        // The shared book write and read-back can take time. Only return shelf receipts
-        // if the prerequisite is still valid after both operations.
-        if (!matchesAudit(context)) return Evidence.awaiting(context, AUDIT_GAP);
-        return new Evidence(context.revision(), receipts, List.of());
     }
 
     private static void check(Context context) throws IOException, InterruptedException {
