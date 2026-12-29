@@ -122,7 +122,7 @@ class ResponsesShellJourneyTest {
             names.add(tool.path("name").textValue());
         }
         assertEquals(Set.of("read_file", "read_files", "write_file", "run_shell", "list_files", "search_files",
-                "apply_patch"), names);
+                "apply_patch", "exec_command", "write_stdin", "stop_command"), names);
 
         var input = body.path("input");
         assertEquals(context.size() + (n == 1 ? 0 : 1), input.size());

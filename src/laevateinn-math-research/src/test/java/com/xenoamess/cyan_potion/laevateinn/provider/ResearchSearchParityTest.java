@@ -59,7 +59,7 @@ final class ResearchSearchParityTest {
     private static final String MANUSCRIPT = "Private draft marker. The isolated vertex has degree zero.";
     private static final Duration TIMEOUT = Duration.ofSeconds(40);
     private static final Set<String> TOOLS = Set.of("list_files", "search_files", "read_file", "read_files",
-            "write_file", "apply_patch", "run_shell");
+            "write_file", "apply_patch", "run_shell", "exec_command", "write_stdin", "stop_command");
 
     @TempDir Path root;
     private final RuleLoader rules = new RuleLoader(RULES);

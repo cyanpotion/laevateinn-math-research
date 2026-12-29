@@ -44,6 +44,7 @@ public final class PaperWorkspace implements AutoCloseable {
     private final String leanLock;
     private final Shell shell;
     private final Cleanup cleanup;
+    private WorkspaceCommands commands;
     private boolean closed;
     private boolean damaged;
     private boolean prepared;
@@ -69,8 +70,9 @@ public final class PaperWorkspace implements AutoCloseable {
         String run(String command) throws IOException, InterruptedException;
     }
 
-    @FunctionalInterface interface Cleanup {
+    @FunctionalInterface interface Cleanup extends AutoCloseable {
         void remove() throws IOException;
+        @Override default void close() throws IOException { remove(); }
     }
 
     public static PaperWorkspace open(Path parent, String input, String leanLock, BooleanSupplier valid)
@@ -100,13 +102,13 @@ public final class PaperWorkspace implements AutoCloseable {
             return initialize(process.workspace(), input, leanLock, valid, command -> {
                 var r = process.run(command, 120_000, outputBudget);
                 return output(r.exitCode(), r.output(), r.timedOut(), r.truncated());
-            }, process::close);
+            }, process::close, process::start);
         }
         var process = LinuxResearchProcess.create(parent);
         return initialize(process.workspace(), input, leanLock, valid, command -> {
             var r = process.run(command, 120_000, outputBudget);
             return output(r.exitCode(), r.output(), r.timedOut(), r.truncated());
-        }, process::close);
+        }, process::close, process::start);
     }
 
     private static String output(int exit, String text, boolean timeout, boolean truncated) {
@@ -132,8 +134,14 @@ public final class PaperWorkspace implements AutoCloseable {
 
     static PaperWorkspace initialize(Path root, String input, String leanLock, BooleanSupplier valid,
                                      Shell shell, Cleanup cleanup) throws IOException {
+        return initialize(root, input, leanLock, valid, shell, cleanup, null);
+    }
+
+    static PaperWorkspace initialize(Path root, String input, String leanLock, BooleanSupplier valid,
+                                     Shell shell, Cleanup cleanup, WorkspaceSession.Launcher launcher) throws IOException {
         try {
             var work = new PaperWorkspace(root, leanLock, valid, shell, cleanup);
+            if (launcher != null) work.commands = new WorkspaceCommands(launcher, valid);
             work.write("request.txt", input);
             return work;
         } catch (IOException | RuntimeException failure) {
@@ -158,9 +166,11 @@ public final class PaperWorkspace implements AutoCloseable {
         var required = schema.putArray("required");
         for (var key : fields) {
             required.add(key);
-            if (key.equals("offset") || key.equals("length")) {
+            if (key.equals("end_input")) {
+                properties.putObject(key).putArray("type").add("boolean").add("null");
+            } else if (key.equals("offset") || key.equals("length") || key.equals("yield_time_ms")) {
                 // Strict Responses schemas express optional values as required but nullable.
-                var value = properties.putObject(key).put("minimum", key.equals("offset") ? 0 : 1);
+                var value = properties.putObject(key).put("minimum", key.equals("length") ? 1 : 0);
                 value.putArray("type").add("integer").add("null");
             } else properties.putObject(key).put("type", "string");
         }
@@ -202,6 +212,19 @@ public final class PaperWorkspace implements AutoCloseable {
                 define("run_shell", "Run a command in the isolated research copy using "
                         + (WINDOWS ? "Windows cmd.exe" : "/bin/sh") + ". No network. Check exit status and diagnostics.",
                         "command")));
+        if (commands != null) {
+            definitions.add(define("exec_command", "Run an interactive command in the isolated copy via "
+                    + (WINDOWS ? "cmd.exe" : "/bin/sh") + " (pipes, no PTY or network). Returns complete lines. "
+                    + "If session_id is returned, use write_stdin until exit or stop_command before other operations. "
+                    + "This request only. Same 120 s timeout as run_shell. Pass null for default wait.",
+                    "cmd", "yield_time_ms"));
+            definitions.add(define("write_stdin", "Send UTF-8 chars including any newline. Empty chars polls. "
+                    + "Set end_input=true for EOF, otherwise false or null. Returns new complete lines, "
+                    + "including the final partial line at exit. Use null for default wait.",
+                    "session_id", "chars", "yield_time_ms", "end_input"));
+            definitions.add(define("stop_command", "Stop this command and its children. Discard remaining output.",
+                    "session_id"));
+        }
         if (proofInventory && proofTrial) {
             definitions.add(define(PATCH_AND_CHECK, "Apply one multi-file patch using apply_patch syntax. "
                     + "Only after the whole patch succeeds, run lean lean/Solution.lean once in the isolated copy. "
@@ -230,6 +253,11 @@ public final class PaperWorkspace implements AutoCloseable {
     // Do not race a sandbox child, even if the provider issues parallel calls.
     private synchronized String invoke(String name, JsonNode args) throws IOException, InterruptedException {
         check();
+        boolean interactive = commands != null && switch (name) {
+            case "exec_command", "write_stdin", "stop_command" -> true;
+            default -> false;
+        };
+        if (commands != null && commands.active() && !interactive) return commands.busy();
         if (activity != null) activity.begin(name);
         boolean trial = name.equals(PATCH_AND_CHECK);
         boolean patched = false;
@@ -244,6 +272,11 @@ public final class PaperWorkspace implements AutoCloseable {
                 case "apply_patch", PATCH_AND_CHECK -> patch(field(args, "patch"));
                 case "write_file" -> writeProposal(field(args, "path"), field(args, "content"), "saved");
                 case "run_shell" -> command(field(args, "command"));
+                case "exec_command", "write_stdin", "stop_command" -> {
+                    if (!interactive) throw new IOException();
+                    if (name.equals("exec_command") && !commands.active()) prepare();
+                    yield commands.invoke(name, args);
+                }
                 default -> throw new IOException();
             };
             if (trial && result.equals("patched")) {
@@ -255,7 +288,8 @@ public final class PaperWorkspace implements AutoCloseable {
                 result = command("lean lean/Solution.lean");
             }
         } catch (IOException | InvalidPathException denied) {
-            result = patched || name.equals("run_shell") ? "隔离命令无法运行。检查隔离环境和参数，不算编译成功。"
+            if (interactive) commands.close();
+            result = interactive || patched || name.equals("run_shell") ? "隔离命令无法运行。检查隔离环境和参数，不算编译成功。"
                     : trial ? "未应用补丁，未试编。请只提供 patch 参数，检查各文件的路径、补丁格式与唯一上下文。"
                     : name.equals("apply_patch") ? "未应用补丁。请检查各文件的路径、补丁格式与唯一上下文。"
                     : "无法访问该路径。请使用当前副本内的普通文件和相对路径。";
@@ -277,6 +311,12 @@ public final class PaperWorkspace implements AutoCloseable {
 
     private String command(String command) throws IOException, InterruptedException {
         if (command.isBlank() || command.indexOf('\0') >= 0) throw new IOException();
+        prepare();
+        String result = shell.run(command);
+        return missingLean ? "本机无法准备锁定的 Lean 工具链。\n" + result : result;
+    }
+
+    private void prepare() throws IOException, InterruptedException {
         next = null;
         // Never install across paths a child may have changed.
         if (!prepared) {
@@ -288,8 +328,6 @@ public final class PaperWorkspace implements AutoCloseable {
         }
         check();
         if (Thread.interrupted()) throw new InterruptedException();
-        String result = shell.run(command);
-        return missingLean ? "本机无法准备锁定的 Lean 工具链。\n" + result : result;
     }
 
     static boolean unchanged(RecoveryFiles.Entry a, RecoveryFiles.Entry b) {
@@ -606,6 +644,7 @@ public final class PaperWorkspace implements AutoCloseable {
 
     /** Leave the path absent for a first draft so the coordinator can create it with Add File. */
     public synchronized void restoreManuscript(String body) throws IOException {
+        if (commands != null && commands.active()) throw new IOException();
         check();
         if (body == null || body.isEmpty()) return;
         checkManuscript(body);
@@ -617,6 +656,7 @@ public final class PaperWorkspace implements AutoCloseable {
      * The caller compares it with the current manuscript before proposing any change.
      */
     public synchronized Optional<String> manuscript() throws IOException {
+        if (commands != null) commands.close();
         String body;
         try {
             body = read(MANUSCRIPT);
@@ -630,6 +670,7 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     public synchronized void restore(ProofScratch.Draft draft) throws IOException {
+        if (commands != null && commands.active()) throw new IOException();
         check();
         ProofScratch.checkClaims(draft.claims());
         if (!draft.challenge().isEmpty()) write(CHALLENGE, draft.challenge());
@@ -639,6 +680,7 @@ public final class PaperWorkspace implements AutoCloseable {
 
     /** Attach only the authorized previous edition's files. Nothing under previous/ is collected by draft(). */
     public synchronized void restoreReference(ProofScratch.Draft draft) throws IOException {
+        if (commands != null && commands.active()) throw new IOException();
         check();
         if (draft == null) throw new IOException();
         var edits = new ArrayList<Edit>();
@@ -650,6 +692,7 @@ public final class PaperWorkspace implements AutoCloseable {
 
     /** Local navigation aids belong to the old edition, never to the submitted proof. */
     public synchronized void restoreReferenceIndex(String content) throws IOException {
+        if (commands != null && commands.active()) throw new IOException();
         check();
         var edits = new ArrayList<Edit>();
         reference(edits, "locations.tsv", content);
@@ -676,6 +719,7 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     public synchronized ProofScratch.Draft draft() throws IOException {
+        if (commands != null) commands.close();
         var draft = new ProofScratch.Draft(optional(CHALLENGE), optional(SOLUTION), optional(CLAIMS));
         ProofScratch.checkClaims(draft.claims());
         check();
@@ -685,7 +729,9 @@ public final class PaperWorkspace implements AutoCloseable {
     @Override public synchronized void close() throws IOException {
         if (!closed) {
             closed = true;
-            cleanup.remove();
+            try (Cleanup ignored = cleanup) {
+                if (commands != null) commands.close();
+            }
         }
     }
 }
