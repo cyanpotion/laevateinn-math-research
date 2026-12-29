@@ -280,6 +280,8 @@ public final class ResearchPilot implements AutoCloseable {
             return new Response(send(request, message, search, independent, step), List.of());
         }
         default String previousAttempts(int step) throws IOException { return ""; }
+        /** Explicitly previewed opening history. A grant for the last summary alone does not opt in. */
+        default Optional<StageHistory.Opening> openingHistory() throws IOException { return Optional.empty(); }
         default StageHistory.Transcript priorContext(int step) throws IOException {
             return new StageHistory.Transcript(previousAttempts(step), 0);
         }
@@ -336,6 +338,8 @@ public final class ResearchPilot implements AutoCloseable {
         final UUID request;
         final Set<UUID> confirmed = ConcurrentHashMap.newKeySet();
         boolean answered;
+        // An opening without player instructions also needs a local coordinator ID for safe recovery.
+        boolean openingRecorded;
         UUID resumedReview;
 
         Coordinator(ResearchRun.Attempt attempt) {
@@ -344,7 +348,8 @@ public final class ResearchPilot implements AutoCloseable {
         }
 
         Result attach(Result result) {
-            if (resumedReview == null && confirmed.isEmpty() && (!answered || attempt.instructionCount() == 0)) return result;
+            if (!openingRecorded && resumedReview == null && confirmed.isEmpty()
+                    && (!answered || attempt.instructionCount() == 0)) return result;
             return result.withInstructionReceipt(attempt,
                     new ResearchRun.InstructionReceipt(request, answered, List.copyOf(confirmed), resumedReview));
         }
@@ -919,7 +924,17 @@ public final class ResearchPilot implements AutoCloseable {
             // assignment and rejected reply, not the writer's entire unpaged transcript.
             var assignment = principal;
             String currentInput = assignment.input();
-            if (run.step() >= 4 && run.step() <= 6) {
+            StageHistory.Opening opening = null;
+            if (run.step() == 1 && stage instanceof OpeningStage) {
+                try {
+                    opening = grant.channel.openingHistory().orElse(null);
+                    if (opening != null) {
+                        principal = continueStage(principal, opening.transcript(run), grant.channel.workspaces());
+                    }
+                } catch (IOException changed) {
+                    return Result.rejected("开题历史与授权预览无法核对，请检查本机记录并重新预览。");
+                }
+            } else if (run.step() >= 4 && run.step() <= 6) {
                 principal = continueStage(principal, grant.channel.priorContext(run.step()), grant.channel.workspaces());
             }
             // Only the citation audit requires the coordinator to search. A supplementary review
@@ -1195,6 +1210,22 @@ public final class ResearchPilot implements AutoCloseable {
             if (revision.equals(evidence.revision()) && (stage instanceof OptimizeStage
                     || stage instanceof ReviewStage || stage instanceof ReferenceStage)) {
                 carrySources(ctx, grant, revision);
+            }
+            if (opening != null && !held && revision.equals(ctx.revision()) && revision.equals(evidence.revision())
+                    && grant.active() && !ctx.heldReplyOnly()) {
+                try {
+                    // Keep the actual delivered envelope, never a repair attempt, expanded workspace
+                    // marker or a local draft digest. The workflow must still settle this request.
+                    StageReply.checkForRepair(raw.text());
+                    var advice = new java.util.LinkedHashSet<>(parsed.gaps());
+                    evidence.gaps().stream().map(OpeningStage::failureAdvice)
+                            .filter(s -> !s.isEmpty()).forEach(advice::add);
+                    opening.append(run, request, raw.text(), String.join("\n", advice));
+                    coordinator.openingRecorded = true;
+                } catch (IOException unavailable) {
+                    // A local privacy or storage failure cannot erase the completed answer.
+                    update(ctx, "本轮开题答复未纳入可续写的历史，请核对研究记录。");
+                }
             }
             return Result.reply(revision, report);
         } catch (ReviewStage.Unavailable | RulesChanged invalid) {
