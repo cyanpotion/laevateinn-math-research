@@ -58,6 +58,21 @@ class PriorShelfCopiesTest {
         assertFalse(report.contains("仅显示前") || report.contains("same-paper") || report.contains("folder-"));
     }
 
+    @Test void matchesTermsBeyondTheFormerPrefixWithoutQuotingPrivateFields() throws IOException {
+        String filler = "the ".repeat(256);
+        var current = new LocalTopic("current", filler + "percolation", filler + "lattice", filler + "kernel",
+                false, filler + "planar graphs");
+        String report = PriorShelf.compare(current, List.of(
+                new LocalTopic("a", "first", filler + "percolation", "", false),
+                new LocalTopic("b", "second", "", filler + "lattice", false),
+                new LocalTopic("c", "third", "", "", false, filler + "planar graphs")));
+        assertTrue(report.contains("近似线索 3 项"), report);
+        assertTrue(report.contains("本篇书架题名 ↔ 对方题卡问题"), report);
+        assertTrue(report.contains("本篇题卡问题 ↔ 对方笔记标题"), report);
+        assertTrue(report.contains("摘要接近度 100 / 100  ·  third"), report);
+        assertFalse(report.contains("lattice") || report.contains("planar graphs"));
+    }
+
     @Test void aBetterMatchSurvivesRegardlessOfDirectoryOrderWithoutHidingDamage() throws IOException {
         var current = new LocalTopic("current", "Random walks", "", "", false, "Planar graphs");
         var partial = new LocalTopic("prior", "Random walks on trees", "", "", true);

@@ -33,7 +33,6 @@ final class DraftSource {
                     + "|(?:\\*\\*)?(?:introduction|key\\h*words|MSC|mathematics subject classification|references"
                     + "|preliminaries|main results|acknowledg(?:e)?ments)\\b)");
     private static final Pattern RESULT_HEADING = Pattern.compile("(?i)^(?:\\*\\*)?(?:proof|theorem|lemma)\\b");
-    private static final int ABSTRACT_LIMIT = 1024;
 
     // A closed list of standard LaTeX math symbols. No user text becomes a command.
     private static final Map<Character, String> MATH = Map.ofEntries(
@@ -70,7 +69,6 @@ final class DraftSource {
             line = line.substring(heading.end()).strip();
         }
         var excerpt = new StringBuilder();
-        int remaining = ABSTRACT_LIMIT;
         boolean openingLine = true;
         while (true) {
             int end = tex ? line.indexOf("\\end{abstract}") : -1;
@@ -80,20 +78,15 @@ final class DraftSource {
             if (END_ABSTRACT.matcher(line).find() || !openingLine && RESULT_HEADING.matcher(line).find()) break;
             openingLine = false;
             if (line.isEmpty() && !tex && !excerpt.isEmpty()) break;
-            if (!line.isEmpty() && remaining > 0) {
-                if (!excerpt.isEmpty()) {
-                    excerpt.append(' ');
-                    remaining--;
-                }
-                int count = Math.min(remaining, line.codePointCount(0, line.length()));
-                excerpt.append(line, 0, line.offsetByCodePoints(0, count));
-                remaining -= count;
+            if (!line.isEmpty()) {
+                if (!excerpt.isEmpty()) excerpt.append(' ');
+                excerpt.append(line);
             }
-            if (end >= 0) return excerpt.toString().stripTrailing();
-            if (!lines.hasNext() || remaining == 0 && !tex) break;
+            if (end >= 0) return excerpt.toString();
+            if (!lines.hasNext()) break;
             line = lines.next().strip();
         }
-        return tex ? "" : excerpt.toString().stripTrailing();
+        return tex ? "" : excerpt.toString();
     }
 
     static boolean plainText(String text) {

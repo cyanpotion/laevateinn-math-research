@@ -30,8 +30,11 @@ class LocalTopicsTest {
                 "~~~\nAbstract: A quoted example.\n~~~", "\\begin{abstract}Unclosed.")) {
             assertEquals("", new Notebook.Draft("Trees", body).abstractText(), body);
         }
-        String prefix = "𝑥".repeat(1024);
-        assertEquals(prefix, new Notebook.Draft("Math", "Abstract: " + prefix + "PRIVATE").abstractText());
+        String symbols = "𝑥".repeat(1025);
+        assertEquals(symbols + " trees", new Notebook.Draft("Math",
+                "Abstract: " + symbols + "\ntrees\nIntroduction\nPRIVATE").abstractText());
+        assertEquals(symbols, new Notebook.Draft("Math",
+                "\\begin{abstract}" + symbols + "\\end{abstract}PRIVATE").abstractText());
     }
 
     @Test

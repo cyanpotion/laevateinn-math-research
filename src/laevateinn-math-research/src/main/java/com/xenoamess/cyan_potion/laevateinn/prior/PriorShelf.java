@@ -51,7 +51,7 @@ final class PriorShelf {
         var papers = new LinkedHashMap<String, PaperMatch>();
         int directories = 0;
         var query = keys(current);
-        var abstractTerms = PriorSimilarity.abstractTerms(prefix(current.abstractText()));
+        var abstractTerms = PriorSimilarity.abstractTerms(current.abstractText());
         for (LocalTopic other : rows) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("前作比对已中断");
             if (other.id().equals(current.id())) continue;
@@ -72,7 +72,7 @@ final class PriorShelf {
                 }
             }
             if (!abstractTerms.isEmpty() && !other.abstractText().isBlank()) {
-                var terms = PriorSimilarity.abstractTerms(prefix(other.abstractText()));
+                var terms = PriorSimilarity.abstractTerms(other.abstractText());
                 if (!terms.isEmpty()) paper.comparedAbstract = true;
                 var match = PriorSimilarity.compare(abstractTerms, terms);
                 if (match.commonTerms() >= 2 && match.points() >= THRESHOLD
@@ -105,7 +105,7 @@ final class PriorShelf {
                     .append("接近度 ").append(hit.points()).append(" / 100  ·  ")
                     .append(PriorComparison.summary(hit.title())).append("\n").append(hit.explanation());
         }
-        return out.append("\n比对本版和其他论文最新笔记的标题、摘要、书架题名及题卡问题，各取前 1024 字符。")
+        return out.append("\n比对本版和其他论文最新笔记的标题、摘要、书架题名及题卡问题。")
                 .append("\n合并常见别名和词形后取最接近的一组字段。仅有通用修饰词相同不计分。")
                 .append("达到 ").append(THRESHOLD).append(" 分提示复查，分数只反映措辞。")
                 .append("\n未比对全文、其他历史版及未识别目录。别名有限，公式、同构改写和同义表述可能漏检。")
@@ -113,12 +113,7 @@ final class PriorShelf {
     }
 
     private static List<PriorSimilarity.Field> keys(LocalTopic topic) {
-        return List.of(PriorSimilarity.title(prefix(topic.manuscriptTitle())), PriorSimilarity.title(prefix(topic.title())),
-                new PriorSimilarity.Field(PriorSimilarity.features(prefix(topic.question())), Set.of()));
-    }
-
-    private static String prefix(String text) {
-        return text.length() <= 1024 ? text : text.substring(0, text.offsetByCodePoints(0,
-                Math.min(1024, text.codePointCount(0, text.length()))));
+        return List.of(PriorSimilarity.title(topic.manuscriptTitle()), PriorSimilarity.title(topic.title()),
+                new PriorSimilarity.Field(PriorSimilarity.features(topic.question()), Set.of()));
     }
 }

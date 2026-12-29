@@ -72,9 +72,7 @@ final class PriorSimilarity {
     // Long paragraphs share many letter fragments by chance. For abstracts compare
     // distinct subject words and Han pairs, without spelling grams or common modifiers.
     static Set<String> abstractTerms(String text) {
-        var terms = features(text);
-        terms.removeIf(key -> key.startsWith("#") || MODIFIERS.contains(key));
-        return terms;
+        return features(text, true);
     }
 
     static Match compare(Field a, Field b) {
@@ -112,6 +110,10 @@ final class PriorSimilarity {
     }
 
     static Set<String> features(String input) {
+        return features(input, false);
+    }
+
+    private static Set<String> features(String input, boolean subjectsOnly) {
         Set<String> keys = new HashSet<>();
         if (input == null) return keys;
         String text = Normalizer.normalize(input, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
@@ -139,6 +141,10 @@ final class PriorSimilarity {
                             word.substring(0, word.length() - 1);
                     default -> word;
                 };
+                if (subjectsOnly) {
+                    if (!MODIFIERS.contains(term)) keys.add(term);
+                    continue;
+                }
                 keys.add(term);
                 if (MODIFIERS.contains(term)) continue;
                 // Keep grams distinct from words. Pairs tolerate transposition in shorter words.
