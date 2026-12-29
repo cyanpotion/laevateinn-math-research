@@ -105,6 +105,8 @@ class ReferenceBlindResumeTest {
                     return new Response(ReferenceVerdictTest.pass(message.input()), List.of());
                 }
                 assertTrue(search && message.input().contains("独立读者的依据"));
+                assertTrue(message.input().contains("本版盲核摘录定位"));
+                assertTrue(message.input().contains("R1 · PDF 第 1 页"));
                 assertEquals(calls.coordinator(), request);
                 assertEquals(saved, loadReview(6, basis, readers.getLast()).orElseThrow());
                 writers.add(request);

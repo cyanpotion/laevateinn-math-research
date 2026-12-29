@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -84,6 +85,10 @@ public final class ReferenceStage implements Stage {
         return AUDIT + """
                 初核轮交 audit 表，封存后另派独立盲核。初核表完整也填 INCOMPLETE，summary 和 quote 例如
                 本版全篇参考文献及引用初核已完成，仍需独立盲核及对照。
+                对照时，若本机已定位盲核摘录，仍须查阅同版原页，核对符号、前提、上下文及支持关系。
+                PDFBox 和 pdftotext 对公式、连字符、标点的空格处理可能不同。核实原版排版后，
+                若仅为提取工具的空格差异且不影响语义，不要因此要求盲核改写已定位的原文。
+                符号、分词、数学含义或版本有疑问时须继续查证。定位不代表主张已获支持。
                 对照轮用 mode="compare"，compared 列全部已比对的 R/C 编号，
                 rulings 列分歧裁定（id、metric、quote、locator、result、basis），rechecks 列旧问题和三类错误分歧的复查
                 （原问题号 id、现 R/C 编号 now、quote、locator、result、basis），pending 列待核编号。
@@ -181,8 +186,8 @@ public final class ReferenceStage implements Stage {
     }
 
     /** Only the current reader's submission and the frozen manuscript enter this formatting check. */
-    static void checkBlindSpacing(Context c, Answer answer) throws IOException {
-        if (completeBlind(answer)) checkSpacing(c, answer);
+    static String checkBlindSpacing(Context c, Answer answer) throws IOException {
+        return completeBlind(answer) ? checkSpacing(c, answer) : "";
     }
 
     /** The initial sheet is intermediate even when every reference was checked. */
@@ -191,39 +196,53 @@ public final class ReferenceStage implements Stage {
                 && hasAuditSources(answer)) checkSpacing(c, answer);
     }
 
-    private static void checkSpacing(Context c, Answer answer) throws IOException {
-        if (!answer.data().path("omissions").isEmpty()) return;
+    private static String checkSpacing(Context c, Answer answer) throws IOException {
+        if (!answer.data().path("omissions").isEmpty()) return "";
         try {
             var index = ReferenceStageInventory.read(c);
             var freeze = new Freeze(c.id(), c.revision(), c.run().pending().id(), index.manifest());
-            ReferenceStageTable.read(c, index, freeze, answer, digest(answer.data()));
+            var read = ReferenceStageTable.read(c, index, freeze, answer, digest(answer.data()));
+            return answer.blindReadOnly() ? located(read) : "";
         } catch (SourceMismatch mismatch) {
             String correction = mismatch.spacingCorrection(answer.blindReadOnly());
             if (!correction.isEmpty()) throw new StageReply.Invalid(correction);
         } catch (ReferenceStageInventory.Missing | UnavailableBuild | ReferenceStageSources.OutsideRegistration unavailable) {
             // Missing originals and substantive findings still go through the regular audit.
         }
+        return "";
+    }
+
+    // Reuse the completed lookup. Send only generated row IDs and page numbers.
+    private static String located(ReferenceStageTable read) {
+        if (read.locations().isEmpty()) return "";
+        var text = new StringBuilder("本版盲核摘录定位（已在登记的 PDF 文字层逐段找到以下摘录，页序从 1 开始）\n");
+        for (var entry : new java.util.TreeMap<>(read.locations()).entrySet()) {
+            var parts = entry.getValue().split("#page=", 2);
+            if (parts.length != 2 || !parts[1].matches("[0-9,]+")) return "";
+            text.append(entry.getKey()).append(" · PDF 第 ").append(parts[1]).append(" 页\n");
+        }
+        return text.toString();
     }
 
     /** Never infer a successful search from the quotes or from the coordinator's request.txt. */
-    static boolean canResumeBlind(Context c, Answer answer) throws IOException {
-        if (!completeBlind(answer)) return false;
+    static Optional<String> resumeBlindLocations(Context c, Answer answer) throws IOException {
+        if (!completeBlind(answer)) return Optional.empty();
         try {
             var index = ReferenceStageInventory.read(c);
             var seal = ReferenceStageArchive.previous(c, index);
             if (seal.initial() == null || !index.manifest().equals(seal.manifest())
                     || answer.requestId().equals(seal.initial().requestId())
-                    || answer.started().isBefore(seal.initial().submitted())) return false;
+                    || answer.started().isBefore(seal.initial().submitted())) return Optional.empty();
             var freeze = new Freeze(c.id(), c.revision(), seal.attempt(), seal.manifest());
             var read = ReferenceStageTable.read(c, index, freeze, answer, digest(answer.data()));
             // Readers can cite different pages, but must be checking the same registered originals.
             for (var entry : read.locations().entrySet()) {
                 String document = entry.getValue().split("#", 2)[0];
-                if (!seal.pages().path(entry.getKey()).asText("").startsWith(document + "#")) return false;
+                if (!seal.pages().path(entry.getKey()).asText("").startsWith(document + "#")) return Optional.empty();
             }
-            return true;
+            return Optional.of(located(read));
         } catch (ReferenceStageInventory.Missing | UnavailableBuild | ReferenceStageSources.OutsideRegistration unavailable) {
-            return false;
+            return Optional.empty();
         }
     }
 
