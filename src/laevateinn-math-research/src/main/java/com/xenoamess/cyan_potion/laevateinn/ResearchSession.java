@@ -463,6 +463,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (currentMinute == minute) return;
         minute = currentMinute;
         if (screen == Screen.ROOM && message.equals(lastGreeting)) message = welcome();
+        if (screen == Screen.STORY) {
+            var today = java.time.Instant.ofEpochSecond(currentMinute * 60)
+                    .atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+            if (story.refreshBirthday(today)) revision++;
+        }
         if (screen == Screen.ROOM || screen == Screen.DAILY || screen == Screen.ACCOUNTS
                 || screen == Screen.RESOURCES || screen == Screen.SETTINGS) revision++;
     }

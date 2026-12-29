@@ -25,6 +25,7 @@ final class StudioStory {
     private enum View { INDEX, PAGE, SLIPS, QUESTION, END }
     private final Path profile;
     private final StoryJournal journal;
+    private LocalDate birthdayCheckedOn;
     private boolean birthdayAvailable;
     private View view = View.INDEX;
     private StudioMusic.StoryCue theme;
@@ -40,7 +41,8 @@ final class StudioStory {
     void open(double affection, int completed, boolean spontaneous) throws IOException {
         try {
             journal.open(affection, completed, spontaneous);
-            birthdayAvailable = StudioPost.birthdayAvailable(profile, LocalDate.now());
+            birthdayCheckedOn = null;
+            refreshBirthday(LocalDate.now());
         } catch (IOException failure) {
             birthdayAvailable = false;
             throw failure;
@@ -52,6 +54,15 @@ final class StudioStory {
                 error = "";
             }
         }
+    }
+
+    /** Keep an open insert readable. Only the index button changes at midnight. */
+    boolean refreshBirthday(LocalDate today) {
+        if (today.equals(birthdayCheckedOn)) return false;
+        birthdayCheckedOn = today;
+        boolean previous = birthdayAvailable;
+        birthdayAvailable = StudioPost.birthdayAvailable(profile, today);
+        return view == View.INDEX && previous != birthdayAvailable;
     }
 
     StudioMusic.StoryCue music() {
