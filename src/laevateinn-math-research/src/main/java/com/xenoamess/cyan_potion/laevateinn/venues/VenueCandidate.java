@@ -159,6 +159,7 @@ final class VenueCandidate {
                 throw new IllegalArgumentException("费用请填非负金额");
             maximum = new BigDecimal(value);
         }
+        if (value.equals("未知") && currency.equals("未知")) currency = "";
         if ((maximum != null || !currency.isBlank()) && !currency.matches("[a-zA-Z]{3}"))
             throw new IllegalArgumentException("已知费用请注明三位币种代码");
         return new Price(yes(fields, "开放获取"), maximum, currency.toUpperCase(Locale.ROOT), sources.get("费用"));

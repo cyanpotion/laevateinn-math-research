@@ -108,7 +108,7 @@ final class JournalDraftFields {
                     require(!HIDDEN.matcher(data.get("routes").get(index).get(key).textValue()).find());
                     String value = field.getValue();
                     if (JournalStage.SOURCES.contains(key)) value = source(value);
-                    else checkField(key, value);
+                    else checkField(key, value, routes.get(index).get("费用"));
                     row.put(key, value);
                 }
             }
@@ -142,7 +142,7 @@ final class JournalDraftFields {
         return LocalDate.parse(value);
     }
 
-    private static void checkField(String key, String value) throws IOException {
+    private static void checkField(String key, String value, String fee) throws IOException {
         // routes() has already validated public labels, including journal punctuation and route separators.
         if (key.equals("期刊") || key.equals("路线") || key.equals("分区")) {
             OutboundMaterial.check(checkPrivate(value), true);
@@ -156,7 +156,7 @@ final class JournalDraftFields {
                 require(!item.isBlank());
                 if (key.equals("ISSN")) require(item.strip().matches("[0-9]{4}-?[0-9]{3}[0-9Xx]"));
             }
-        } else require(!value.contains("|") && JournalSubmission.correction(key, value) == null);
+        } else require(!value.contains("|") && JournalSubmission.correction(key, value, fee) == null);
     }
 
     private static void checkText(String value) throws IOException {

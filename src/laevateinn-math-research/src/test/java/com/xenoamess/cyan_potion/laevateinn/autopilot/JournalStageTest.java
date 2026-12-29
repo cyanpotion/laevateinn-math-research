@@ -285,6 +285,31 @@ class JournalStageTest {
         assertTrue(new SubmissionLedger(profile).timelines().isEmpty());
     }
 
+    @Test void unknownChargeAndCurrencyStayInTheComparisonButCannotWinAReservation() throws IOException {
+        var data = sample();
+        first(data).put("费用", "未知").put("币种", "未知");
+        JournalSubmission.validate(data);
+        assertEquals(data, JournalDraftFields.clean(data));
+        var evidence = apply(data);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        assertEquals("Example 2", JournalStage.firstChoice(context).journal());
+        assertTrue(template().contains("币种=未知"));
+        var plan = new VenueAutomation(book, id, 1, HOME, profile).deskPlan();
+        var unknown = plan.decision().comparison().getFirst();
+        assertNull(unknown.candidate().price().maximum());
+        assertTrue(unknown.conflicts().contains("必付费用未查明"));
+    }
+
+    @Test void knownChargeStillRequiresACurrencyCode() throws IOException {
+        var data = sample();
+        first(data).put("费用", "25.50").put("币种", "未知");
+        var error = assertThrows(IOException.class, () -> JournalSubmission.validate(data));
+        assertTrue(error.getMessage().contains("data.routes[0].币种"));
+        assertThrows(IOException.class, () -> JournalDraftFields.clean(data));
+        assertTrue(apply(data).receipts().isEmpty());
+        assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isEmpty());
+    }
+
     private static ObjectNode outsidePoolSurvey(String journal) {
         var data = sample();
         var routes = (ArrayNode) data.get("routes");

@@ -67,13 +67,13 @@ final class JournalSubmission {
                 throw new IOException(prefix + "请填公开标签，网址、费用和说明另填对应字段。");
             }
         } else {
-            String correction = correction(key, value);
+            String correction = correction(key, value, row.path("费用").asText().strip());
             if (correction != null) throw new IOException(prefix + correction);
         }
     }
 
     /** Shared with the unverified draft reader. Do not infer a value from a related field. */
-    static String correction(String key, String value) {
+    static String correction(String key, String value, String fee) {
         return switch (key) {
             case "级别" -> TIERS.contains(value) ? null : "请填冲刺、主投或备选。";
             case "匹配", "开放获取" -> value.matches("是|否") ? null : "请填是或否。";
@@ -83,7 +83,8 @@ final class JournalSubmission {
             case "名额", "冷却天数" -> value.matches("[0-9]{1,9}|未知") ? null : "请填至多 9 位的非负整数或未知，未知不能填零。";
             case "费用" -> value.matches("[0-9]{1,12}(\\.[0-9]{1,4})?|未知") ? null
                     : "请填新增必付金额上限或未知。非负金额最多 12 位整数、4 位小数，币种另填，只有免费才填 0。";
-            case "币种" -> value.matches("[a-zA-Z]{3}") ? null : "请填三位英文字母的币种代码。";
+            case "币种" -> value.matches("[a-zA-Z]{3}") || value.equals("未知") && fee.equals("未知")
+                    ? null : "请填三位英文字母的币种代码。仅当费用也未查明时，币种可填「未知」。";
             case "本稿录用区间" -> {
                 if (value.equals("无法估计")) yield null;
                 if (value.matches("[0-9]{1,3}-[0-9]{1,3}")) {
