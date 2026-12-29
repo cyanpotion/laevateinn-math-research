@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -45,6 +46,8 @@ class RetryProofReuseTest {
     private final HashSet<UUID> requests = new HashSet<>();
     private int trials;
     private final List<String> checks = new ArrayList<>();
+    private enum Milestone { WRITTEN, VERIFIED, READER, FINISHED }
+    private final LinkedBlockingQueue<Milestone> milestones = new LinkedBlockingQueue<>();
 
     private static ProofSources sources(boolean edit) {
         return new ProofSources(HEAD + " sorry\n", HEAD + (edit ? "\n  exact rfl\n" : "\n  rfl\n"), "");
@@ -88,6 +91,7 @@ class RetryProofReuseTest {
         var replay = JSON.writeValueAsBytes(new Replay(inventory.revision(), inventory.session(), hash(frozen), runs));
         var result = Formalization.verify(root, inventory.revision(), inventory.session(), frozen, replay);
         assertTrue(result.passed(), result::report);
+        milestones.add(Milestone.VERIFIED);
         return new LocalProofVerifier.Outcome(result, frozen, replay);
     }
 
@@ -99,6 +103,7 @@ class RetryProofReuseTest {
                                                                     Consumer<String> activity) {
                 assertEquals(revision, current);
                 assertTrue(requests.add(request));
+                milestones.add(Milestone.WRITTEN);
                 return new ResearchPilot.Response(REPLY, List.of(), sources(edit));
             }
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
@@ -108,6 +113,7 @@ class RetryProofReuseTest {
                 assertTrue(independent);
                 assertTrue(requests.add(request));
                 readers.add(request.toString());
+                milestones.add(Milestone.READER);
                 return ready.group() == 1
                         ? ProofVerdictTest.reject(message.input(), "coverage", "UNKNOWN", "需再核对正文有无漏项。")
                         : ProofVerdictTest.pass(message.input());
@@ -119,7 +125,19 @@ class RetryProofReuseTest {
                     if (progress.activity().startsWith("本机核验第 ") || progress.activity().startsWith("沿用第 "))
                         checks.add(progress.activity());
                 })) {
-            return pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            // Only the unchanged proof in the second group may skip local verification.
+            // Bound each wait by the next expected callback, never by activity messages.
+            var expected = ready.group() == 1 || edit
+                    ? List.of(Milestone.WRITTEN, Milestone.VERIFIED, Milestone.READER, Milestone.FINISHED)
+                    : List.of(Milestone.WRITTEN, Milestone.READER, Milestone.FINISHED);
+            var done = pilot.start(ready, 70, revision, channel).toCompletableFuture();
+            done.whenComplete((result, failure) -> milestones.add(Milestone.FINISHED));
+            for (var next : expected) {
+                var actual = milestones.poll(90, TimeUnit.SECONDS);
+                if (actual == Milestone.FINISHED && done.isCompletedExceptionally()) done.get();
+                assertEquals(next, actual, () -> "group=" + ready.group() + " edit=" + edit + " expected " + expected);
+            }
+            return done.get();
         }
     }
 
