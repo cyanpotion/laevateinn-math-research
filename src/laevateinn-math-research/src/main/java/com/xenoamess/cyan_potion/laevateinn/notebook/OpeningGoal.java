@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -22,10 +23,15 @@ public final class OpeningGoal {
     public static String text(String target) { return HEADER + target + "\n"; }
 
     public static String path(String paper, String request, String text) {
-        byte[] binding = (paper + "\0" + request + "\0" + text).getBytes(UTF_8);
+        return path(paper, request, text.getBytes(UTF_8));
+    }
+
+    // Preserve the original binding without rebuilding the full UTF-8 document on every read.
+    private static String path(String paper, String request, byte[] stored) {
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(binding);
-            return "research/opening/goal-" + HexFormat.of().formatHex(digest) + ".txt";
+            var digest = MessageDigest.getInstance("SHA-256");
+            digest.update((paper + "\0" + request + "\0").getBytes(UTF_8));
+            return "research/opening/goal-" + HexFormat.of().formatHex(digest.digest(stored)) + ".txt";
         } catch (NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
         }
@@ -35,7 +41,7 @@ public final class OpeningGoal {
     private interface Reader { Optional<byte[]> read(String location) throws IOException; }
 
     public static Optional<String> read(PaperStore store, String paper, ResearchRun.Event event) throws IOException {
-        return read(paper, event, name -> store.readEvidence(paper, name, 8192));
+        return read(paper, event, name -> store.readEvidence(paper, name));
     }
 
     static Optional<String> read(PaperStore.TopicArchive archive, ResearchRun.Event event) throws IOException {
@@ -56,12 +62,17 @@ public final class OpeningGoal {
                 || !goal.revision().equals(report.revision())
                 || !goal.location().matches("research/opening/goal-[a-f0-9]{64}\\.txt")) return Optional.empty();
         byte[] stored = reader.read(goal.location()).orElseThrow(() -> new IOException("未找到本篇已通过的衍生目标。"));
-        String text = new String(stored, UTF_8);
-        if (text.length() <= HEADER.length() + 1 || !goal.location().equals(path(paper, goal.source(), text))
-                || !text.startsWith(HEADER) || !text.endsWith("\n")) return Optional.empty();
-        String value = text.substring(HEADER.length(), text.length() - 1);
-        if (value.isBlank() || value.contains("\n")) return Optional.empty();
-        OutboundMaterial.check(value, true);
-        return Optional.of(value);
+        if (!goal.location().equals(path(paper, goal.source(), stored))) return Optional.empty();
+        try {
+            String text = UTF_8.newDecoder().decode(ByteBuffer.wrap(stored)).toString();
+            if (text.length() <= HEADER.length() + 1 || !text.startsWith(HEADER) || !text.endsWith("\n"))
+                return Optional.empty();
+            String value = text.substring(HEADER.length(), text.length() - 1);
+            if (value.isBlank() || value.contains("\n")) return Optional.empty();
+            OutboundMaterial.check(value, true);
+            return Optional.of(value);
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException("本机内存不足，无法完整核对衍生目标。", unavailable);
+        }
     }
 }

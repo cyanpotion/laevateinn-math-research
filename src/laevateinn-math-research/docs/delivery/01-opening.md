@@ -74,7 +74,7 @@
 打开研究记录中的「[研究历程](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioSearchHistory.java)」，翻到「第 1 步 · 开题与前作对照」。可检查前作编号、检索页和覆盖关系。若本轮保留了未核验的正文，可在「阶段稿 · 只读」查看。
 
 - `research/opening/attempt-<序号>-prior.txt` 保存前作对照、回传检索页和未匹配编号。`PRIOR_WORK` 回执绑定这份文件的摘要。回传页匹配仅便于定位，不能证明已读完原文。撞题时签发的是 `OVERLAP`。
-- 通过的衍生目标保存在 `research/opening/goal-<摘要>.txt`，另有 `DERIVATIVE` 回执。回读失败时，后续步骤不能擅用新目标。
+- 选择 A 后，通过的衍生目标保存在 `research/opening/goal-<摘要>.txt`，另有 `DERIVATIVE` 回执。重开后，后续研究和本机查重都会读取完整目标。旧档沿用原文件名，超过 8192 字节的目标也能回读。程序对照本篇论文、同版前作检索的请求和完整文件摘要，再检查隐私。文件缺失、被改动或未通过检查时，程序不会采用其中的目标。
 - `editions/v001/` 是第一版的例子。程序回读 `main.tex` 中的题名、正文和书目，核对 `main.pdf` 与 `build.json`，检查 PDF 首页可读性和全文引文编号。相应回执为 `MANUSCRIPT`、`BIBLIOGRAPHY`、`PDF`、`BUILD`。文献内容仍要在第 6 步核验。
 - 缺少已确认的检索、覆盖判断与状态冲突、公式或书目有误、构建或回读失败都会阻止通过。请按研究记录中的具体缺口核查。原题尚无正式版时，部分在归档前被退回的完整答复也能保留英文文本。`research/opening/attempt-<序号>-partial.txt` 只供核对，不会生成正式版。改题未经授权、材料含私人信息或前作已覆盖时不能靠阶段稿绕过检查。
 

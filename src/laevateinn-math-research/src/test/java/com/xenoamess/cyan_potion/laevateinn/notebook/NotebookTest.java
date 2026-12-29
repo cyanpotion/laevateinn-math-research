@@ -28,6 +28,23 @@ class NotebookTest {
     }
 
     @Test
+    void longEditionTitlesRemainDistinctInLocalComparisonEvenWhenNotCached() throws IOException {
+        var book = open();
+        var id = book.start(book.topics().add("Paths", "How many edges?").id(), "").id();
+        String prefix = "Paths with positive weights and ".repeat(300);
+        String first = prefix + "one leaf";
+        String second = prefix + "two leaves";
+        book.store().saveDraft(id, DraftSource.write(new Notebook.Draft(first, "First edition.")), null);
+        book.store().saveDraft(id, DraftSource.write(new Notebook.Draft(second, "Second edition.")), null);
+
+        var shelf = open().topicShelf();
+        var exclusions = shelf.localExclusions();
+        assertTrue(exclusions.containsAll(List.of(first, second)));
+        assertFalse(exclusions.contains(prefix));
+        assertEquals(exclusions, shelf.localExclusions());
+    }
+
+    @Test
     void shelfProjectsTheSameCommittedRunAndOriginEvenWhenAWorkflowSaveFailed() throws Exception {
         var desk = open();
         var card = desk.topics().add("Paths", "How many paths?");
