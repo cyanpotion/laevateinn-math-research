@@ -66,8 +66,7 @@ final class StudioDecisions {
             case REJECT -> (twoPossible ? "已确认本轮全部请求均未受理" : "已确认未受理")
                     + "，释放预留，不计次。未重发。请核对阻碍后点「处理研究」。";
             case INTERRUPT -> (twoPossible ? "至少一次请求已受理，本轮中断计 1 次" : "已记录受理后中断")
-                    + "，本组已用 " + next.used() + "/" + next.groupLimitText()
-                    + (next.unlimited() ? " 轮" : " 次") + "。未重发。请核对阻碍后点「处理研究」。";
+                    + "，本组已用 " + StudioResearch.roundUsage(next, "/", " 次") + "。未重发。请核对阻碍后点「处理研究」。";
             case EXTEND -> "第 " + decision.step() + " 步已续至第 " + (decision.group() + 1) + " 组，"
                     + (decision.nextLimit() != null ? "可用 " + decision.nextLimit() + " 轮。"
                     : next.limit() == ResearchRun.UNLIMITED ? "轮次不限。" : "可用 " + next.limitText() + " 次。")

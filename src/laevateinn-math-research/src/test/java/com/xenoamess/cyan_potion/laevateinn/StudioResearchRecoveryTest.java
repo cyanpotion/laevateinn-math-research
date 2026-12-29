@@ -30,7 +30,7 @@ class StudioResearchRecoveryTest {
         var sent = ResearchRun.start(PRIVATE, 1).dispatch("v", PRIVATE);
         for (var run : List.of(sent, sent.stop(), sent.pause().resume())) {
             var timeline = StudioTimeline.report(reopen(run));
-            assertTrue(timeline.contains("另预留 1 轮") && timeline.contains("已用 0 / 不限 轮"));
+            assertTrue(timeline.contains("另预留 1 轮") && timeline.contains("已用 0 轮，轮次不限"));
             assertTrue(timeline.contains("研究记录 → 核对请求") && timeline.contains("不自动重发"));
             assertFalse(timeline.contains("正在等待回执") || timeline.contains(PRIVATE));
         }
@@ -51,14 +51,14 @@ class StudioResearchRecoveryTest {
         var blocked = reopen(retry.interrupted(retry.pending().id(), ResearchPilot.RATE_LIMIT_GAP));
         assertNull(StudioHandoff.researchStop(blocked.pause()));
         assertEquals(ResearchRun.Action.INTERRUPT, StudioHandoff.researchStop(blocked.pause().resume()));
-        assertEquals("第1组　已计 11/不限 轮", StudioResearch.attempts(blocked));
-        assertTrue(StudioStepChecklist.report(blocked).contains("已计 11/不限 轮"));
-        assertTrue(StudioResources.attempts(blocked).contains("已计 11 / 不限 轮    ·    累计 11 轮"));
+        assertEquals("第1组　已计 11 轮，轮次不限", StudioResearch.attempts(blocked));
+        assertTrue(StudioStepChecklist.report(blocked).contains("已计 11 轮，轮次不限"));
+        assertTrue(StudioResources.attempts(blocked).contains("已计 11 轮，轮次不限    ·    累计 11 轮"));
         String history = StudioTimeline.report(blocked);
-        assertTrue(history.contains("第 6 步  1 组 第 11 / 不限 轮"));
+        assertTrue(history.contains("第 6 步  1 组 第 11 轮"));
         assertTrue(history.contains("未受理 1 次，不计轮次。受理后中断 1 轮，已计入轮次。"));
         assertTrue(StudioReviewBudget.rateLimit(blocked).contains("服务限流"));
-        assertTrue(StudioDecisions.decisionMessage(blocked).contains("本组已用 11/不限 轮"));
+        assertTrue(StudioDecisions.decisionMessage(blocked).contains("本组已用 11 轮，轮次不限"));
         var recovered = blocked.recover();
         assertEquals(ResearchRun.Status.READY, recovered.status());
         assertNull(StudioHandoff.researchStop(recovered));

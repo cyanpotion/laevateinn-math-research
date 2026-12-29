@@ -221,8 +221,8 @@ final class StudioResources {
     }
 
     static String attempts(ResearchRun run) {
-        return "第 " + run.group() + " 组    ·    已计 " + run.used() + " / " + run.groupLimitText()
-                + " 轮    ·    累计 " + run.total() + " 轮";
+        return "第 " + run.group() + " 组    ·    已计 " + StudioResearch.roundUsage(run, " / ", " 轮")
+                + "    ·    累计 " + run.total() + " 轮";
     }
 
     static String reservation(ResearchRun run) {

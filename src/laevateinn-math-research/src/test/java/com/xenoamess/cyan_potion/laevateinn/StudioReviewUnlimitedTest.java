@@ -30,14 +30,14 @@ final class StudioReviewUnlimitedTest {
         var unknown = reopen(pending.uncertain(pending.pending().id()));
         var sheet = StudioReview.receiptTemplate(unknown);
         for (var text : List.of(sheet, StudioReview.template(unknown))) {
-            assertTrue(text.contains("已用 0/不限 轮"), text);
+            assertTrue(text.contains("已用 0 轮，轮次不限"), text);
             assertFalse(text.contains("-1") || text.contains("最后一个名额") || text.contains("续组"), text);
         }
         var lost = StudioReview.reconcile(unknown, sheet.replaceFirst("选择=", "选择=确认结果丢失"));
         var blocked = choose(reopen(lost.stop()), "恢复");
         assertEquals(Status.BLOCKED, blocked.status());
         var text = StudioReview.template(blocked);
-        assertTrue(text.contains("已用 1/不限 轮") && text.contains("重新授权"), text);
+        assertTrue(text.contains("已用 1 轮，轮次不限") && text.contains("重新授权"), text);
         assertFalse(text.contains("还剩") || text.contains("用完") || text.contains("续组"), text);
         var ready = choose(blocked, "已解除");
         assertEquals(Status.READY, ready.status());
@@ -51,7 +51,7 @@ final class StudioReviewUnlimitedTest {
         var sent = ResearchRun.start("paper", 5).dispatch("v1", "rules");
         var blocked = sent.reject(sent.pending().id(), ResearchPilot.budgetGap(List.of()));
         var text = StudioReview.template(blocked);
-        assertTrue(text.contains("已用 0/不限 轮") && text.contains("至少剩 2 次请求"), text);
+        assertTrue(text.contains("已用 0 轮，轮次不限") && text.contains("至少剩 2 次请求"), text);
         assertFalse(text.contains("还剩 -") || text.contains("续组"), text);
         assertEquals(0, choose(blocked, "已解除").used());
     }

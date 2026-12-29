@@ -62,7 +62,7 @@ final class StudioTimeline {
         if (run.step() == 5 && book != null) appendReviewProgress(text, run, target, book, profile);
         if (run.step() > 0 && run.pending() != null) text.append('\n').append(StudioReview.REQUEST_ID_HINT);
         text.append("\n第 ").append(run.group()).append(" 组  ·  已用 ")
-                .append(run.used()).append(" / ").append(run.groupLimitText()).append(" 轮");
+                .append(StudioResearch.roundUsage(run, " / ", " 轮"));
         if (run.pending() != null) text.append("  ·  另预留 1 轮");
         text.append("\n累计派发记录 ").append(dispatches).append(" 条  ·  已发且确认受理 ")
                 .append(run.total()).append(" 轮  ·  有结果 ").append(answers).append(" 轮");
@@ -103,7 +103,8 @@ final class StudioTimeline {
                 text.append(" 第 ").append(event.attempt().number());
                 // Group numbers restart on a new target, and step 7 restarts after a fresh audit.
                 if (i > size - target.size() && !(priorAudit && event.step() == 7)) {
-                    text.append(" / ").append(ResearchRun.limitText(run.groupLimit(event.step(), event.group())));
+                    int limit = run.groupLimit(event.step(), event.group());
+                    if (limit != ResearchRun.UNLIMITED) text.append(" / ").append(limit);
                 }
                 text.append(" 轮");
             }

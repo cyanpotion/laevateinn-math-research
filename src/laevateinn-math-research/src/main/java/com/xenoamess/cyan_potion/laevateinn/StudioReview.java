@@ -59,8 +59,8 @@ final class StudioReview {
         }
         String unit = run.unlimited() || budgetPause(run) ? " 轮" : " 次";
         text.append("# 第 ").append(run.step()).append(" 步 · 第 ").append(run.group())
-                .append(" 组 · 已用 ").append(run.used()).append('/').append(run.groupLimitText())
-                .append(unit).append(" · 累计 ").append(run.total()).append(unit).append('\n');
+                .append(" 组 · 已用 ").append(StudioResearch.roundUsage(run, "/", unit))
+                .append(" · 累计 ").append(run.total()).append(unit).append('\n');
         if (run.status() == ResearchRun.Status.LIMIT) {
             text.append("# 本组次数已用完。取消后仍可回到这里决定。\n");
             if (run.step() > 0) text.append("# 只改下一组可填「续组 3」给 3 轮，轮数须为正整数。"
@@ -980,7 +980,7 @@ final class StudioReview {
         String unit = run.unlimited() ? " 轮" : " 次";
         return FIELD + "\n# 先确认其他窗口和后台都已停止处理这篇论文。若仍在运行或无法确认，请取消。\n"
                 + "# 第 " + run.step() + " 步 · 第 " + run.group() + " 组 · 预留第 " + run.pending().number()
-                + unit + " · 已用 " + run.used() + "/" + run.groupLimitText() + unit + "\n"
+                + unit + " · 已用 " + StudioResearch.roundUsage(run, "/", unit) + "\n"
                 + (mayHaveTwoRequests(run) ? requestOrder(run) : "")
                 + status.summary()
                 + "# 核对原请求的受理记录。断线、超时或没收到回复都不能证明未受理。\n"

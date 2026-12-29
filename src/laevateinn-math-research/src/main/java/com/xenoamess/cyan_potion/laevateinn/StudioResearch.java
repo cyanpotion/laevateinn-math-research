@@ -163,7 +163,12 @@ final class StudioResearch {
     }
 
     static String attempts(ResearchRun run) {
-        return "第" + run.group() + "组　已计 " + run.used() + "/" + run.groupLimitText() + " 轮";
+        return "第" + run.group() + "组　已计 " + roundUsage(run, "/", " 轮");
+    }
+
+    static String roundUsage(ResearchRun run, String separator, String unit) {
+        if (run.unlimited()) return run.used() + " 轮，轮次不限";
+        return run.used() + separator + run.groupLimitText() + unit;
     }
 
     static boolean exhausted(ResearchRun run) {
