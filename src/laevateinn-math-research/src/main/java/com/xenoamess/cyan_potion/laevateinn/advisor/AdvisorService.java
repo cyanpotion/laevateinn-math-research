@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ReconnectCheck;
+import com.xenoamess.cyan_potion.laevateinn.provider.ChatMaterials;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
@@ -64,6 +65,13 @@ interface AdvisorService extends AutoCloseable {
     default ResponsesClient.Result chat(String slug, String effort, String instructions, List<Turn> history,
                                         String input, boolean allowSearch, Consumer<String> delta, Runnable verify)
             throws IOException, InterruptedException {
+        return chat(slug, effort, instructions, history, input, allowSearch, delta, verify, null);
+    }
+
+    default ResponsesClient.Result chat(String slug, String effort, String instructions, List<Turn> history,
+                                        String input, boolean allowSearch, Consumer<String> delta, Runnable verify,
+                                        ChatMaterials materials) throws IOException, InterruptedException {
+        if (materials != null) throw new IOException("当前连接不支持聊天附件。");
         verify.run();
         if (allowSearch) return chatWithSearch(slug, effort, instructions, history, input, delta);
         return new ResponsesClient.Result(reply(slug, effort, instructions, history, input, false, delta),
@@ -127,9 +135,10 @@ interface AdvisorService extends AutoCloseable {
 
         @Override public ResponsesClient.Result chat(String slug, String effort, String instructions, List<Turn> history,
                                                       String input, boolean allowSearch, Consumer<String> delta,
-                                                      Runnable verify) throws IOException, InterruptedException {
+                                                      Runnable verify, ChatMaterials materials)
+                throws IOException, InterruptedException {
             return responses.respondChat(auth.accessToken(), slug, effort, instructions, history, input,
-                    allowSearch, delta, null, verify);
+                    allowSearch, delta, null, verify, materials);
         }
 
         @Override public ResponsesClient.DrawResult draw(String slug, String effort, String instructions,
@@ -217,10 +226,11 @@ interface AdvisorService extends AutoCloseable {
 
         @Override public ResponsesClient.Result chat(String slug, String effort, String instructions, List<Turn> history,
                                                       String input, boolean allowSearch, Consumer<String> delta,
-                                                      Runnable verify) throws IOException, InterruptedException {
+                                                      Runnable verify, ChatMaterials materials)
+                throws IOException, InterruptedException {
             var observer = meter();
             return responses.respondChat(accounts.accessToken(owner), slug, effort, instructions, history, input,
-                    allowSearch, delta, observer, verify);
+                    allowSearch, delta, observer, verify, materials);
         }
 
         @Override public ResponsesClient.DrawResult draw(String slug, String effort, String instructions,
