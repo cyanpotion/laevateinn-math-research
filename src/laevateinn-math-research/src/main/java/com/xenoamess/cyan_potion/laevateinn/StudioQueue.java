@@ -297,6 +297,8 @@ final class StudioQueue implements AutoCloseable {
                 %s
                 有空位时才创建独立本机 Git。Lean 选择 %s。模型会收到各篇题名、问题、后续英文稿、
                 研究指令与证据、审稿和引用材料、经验以及每轮重读的所选规范。不会发送本机身份卡。
+                本机按篇保存通过隐私检查的开题答复和核查记录。同一账号、同一通道且稿件、指令和规范不变时，
+                主笔可在本次委托中续读本篇新记录。开题线索须重新核实，不带入以往的开题历史。
                 公开检索、写作、独立审稿与盲核可能多次消耗 ChatGPT 方案用量。允许在各自目录保存修订、
                 编译 PDF、自动启用各篇生成的证明，执行受限本机核验并由独立模型复核全文。允许记录本机经验并上架。
                 %s
@@ -409,6 +411,7 @@ final class StudioQueue implements AutoCloseable {
             }
             String revision = Stage.revisionOf(room.notebook, id);
             if (!revision.equals("opening-" + id)) throw new IOException();
+            grant.channel.prepareQueuedOpening(run, revision, grant.policy);
             room.delegate(run, grant.entry.goal(), revision, grant.channel);
             delegated = true;
             status.remove(grant.card.id());

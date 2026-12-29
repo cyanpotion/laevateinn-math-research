@@ -2466,16 +2466,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var manuscript = source.draft(id).map(d -> d.title() + "\n" + d.body()).orElse("尚未生成初稿");
         var notes = ResearchInstructions.currentTargetInstructions(expected);
         var usage = channel.previewBudget();
-        String continuation = expected.step() == 4 ? channel.previewPriorProof(home, Stage.revisionOf(source, id)) : "";
-        if (expected.step() == 1) {
-            continuation = "同题同版继续开题时，可参考本次委托产生的未核实摘要。\n";
-            if (expected.history().stream().anyMatch(event -> event.action() == ResearchRun.Action.RETRY)) {
-                var findings = ResearchInstructions.openingFindings(expected, Stage.revisionOf(source, id),
-                        source.rules().snapshot(1, RuleLoader.Role.COORDINATOR).digest());
-                channel.previewSummary(findings.orElse(null));
-                if (findings.isPresent()) continuation += "上轮开题线索（未核实）\n" + findings.get() + "\n";
-            }
-        }
+        String continuation = switch (expected.step()) {
+            case 1 -> channel.previewOpening(expected, Stage.revisionOf(source, id));
+            case 4 -> channel.previewPriorProof(home, Stage.revisionOf(source, id));
+            default -> "";
+        };
         return """
                 %s
                 仅委托本篇，从第 %d 步自动研究到上架。目标 %d%%。第 %d 组最多 %d 轮，已用 %d 轮。新组默认 %d 轮。
@@ -2520,6 +2515,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     void delegate(ResearchRun expected, int goal, String current, StudioChannel channel) throws IOException {
         var source = notebook;
         var id = expected.id();
+        if (expected.step() == 1) channel.approveOpening(expected, current);
         if (pilot == null) pilot = createPilot(source);
         var result = pilot.start(expected, goal, current, channel);
         if (paper != null && paper.id().equals(id)) handoff.opened(this);

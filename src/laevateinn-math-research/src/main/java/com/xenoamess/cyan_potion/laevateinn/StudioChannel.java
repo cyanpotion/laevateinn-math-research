@@ -21,6 +21,7 @@ import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.WebSearch;
@@ -58,7 +59,12 @@ final class StudioChannel implements ResearchPilot.Channel {
     private final RuleLoader rules;
     private final String selectionRevision;
     private final boolean privateRules;
-    private volatile String approvedSummary;
+    private record OpeningPreview(ResearchRun run, String revision, String policy,
+                                  StageHistory.Opening history, String text, String summary) {
+        @Override public String toString() { return "Private opening preview"; }
+    }
+    private OpeningPreview openingPreview;
+    private volatile OpeningPreview approvedOpening;
     private record PriorProof(Path home, String revision, ProofSources files) {
         @Override public String toString() { return "Unverified proof preview"; }
     }
@@ -102,7 +108,54 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     StudioExecution.Mode mode() { return mode; }
 
-    void previewSummary(String summary) { approvedSummary = summary; }
+    private static IOException openingChanged() {
+        return new IOException("开题资料或授权已变化，请重新预览。");
+    }
+
+    /** Keep the same snapshot for preview, local confirmation and dispatch. */
+    String previewOpening(ResearchRun run, String revision) throws IOException {
+        if (firstStep != 1 || run.step() != 1 || !id.equals(run.id()) || !valid() || approvedOpening != null)
+            throw openingChanged();
+        String policy = rules.snapshot(1, RuleLoader.Role.COORDINATOR).digest();
+        var shown = openingPreview;
+        if (shown == null) {
+            var history = StageHistory.opening(profile, run, revision, policy, owner.id().toString(), mode.name());
+            var summary = ResearchInstructions.openingFindings(run, revision, policy).orElse(null);
+            openingPreview = shown = new OpeningPreview(run, revision, policy, history, history.preview(), summary);
+        } else if (!shown.run().equals(run) || !shown.revision().equals(revision) || !shown.policy().equals(policy)
+                || !shown.text().equals(shown.history().preview())) throw openingChanged();
+        String continuation = "本机保存通过隐私检查的开题答复和核查记录。仅同一账号、同一通道的主笔可在本篇稿件、"
+                + "指令和规范不变时，续读下列开题历史及本次委托的新记录。开题线索须重新核实。\n";
+        if (shown.summary() != null) continuation += "上轮开题线索（未核实）\n" + shown.summary() + "\n";
+        if (!shown.text().isEmpty()) continuation += "开题历史（未核实）\n" + shown.text() + "\n";
+        return continuation;
+    }
+
+    /** Batch approval covers only newly created papers and cannot authorize existing history. */
+    void prepareQueuedOpening(ResearchRun run, String revision, String policy) throws IOException {
+        if (!run.history().isEmpty()) throw openingChanged();
+        previewOpening(run, revision);
+        if (!openingPreview.text().isEmpty() || !openingPreview.policy().equals(policy)) throw openingChanged();
+    }
+
+    void approveOpening(ResearchRun run, String revision) throws IOException {
+        var shown = openingPreview;
+        if (shown == null || approvedOpening != null || !valid() || run.status() != ResearchRun.Status.READY
+                || !shown.revision().equals(revision) || !revision.equals(Stage.revisionOf(room.notebook, id))
+                || (!run.equals(shown.run()) && !run.equals(shown.run().recover()))
+                || !shown.policy().equals(rules.snapshot(1, RuleLoader.Role.COORDINATOR).digest())
+                || !shown.text().equals(shown.history().preview())) throw openingChanged();
+        approvedOpening = shown;
+    }
+
+    @Override public Optional<StageHistory.Opening> openingHistory() throws IOException {
+        var approved = approvedOpening;
+        if (approved == null) return Optional.empty();
+        if (!valid() || !approved.revision().equals(Stage.revisionOf(room.notebook, id))
+                || !approved.policy().equals(rules.snapshot(1, RuleLoader.Role.COORDINATOR).digest()))
+            throw openingChanged();
+        return Optional.of(approved.history());
+    }
 
     private record ProofTransfer(ProofScratch source, String revision, ProofScratch.Draft draft) {
         @Override public String toString() { return "Private proof transfer"; }
@@ -194,7 +247,8 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     @Override public boolean allowsOpeningSummary(String summary) {
         // Subsequent retries may only use the latest checked reply produced within this delegation.
-        return receivedOpening || summary.equals(approvedSummary);
+        var approved = approvedOpening;
+        return receivedOpening || approved != null && summary.equals(approved.summary());
     }
 
     String unconfirmedNotice() {
