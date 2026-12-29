@@ -126,6 +126,7 @@ public final class OpeningStage implements Stage {
 
     @Override public String context(Context context) {
         return derived(context) ? "玩家已选择 A。保留原稿，另找有价值的衍生问题，用 derivative 单行写出新目标及价值。"
+                + "核对 selfCheck.novelty 时，确认新目标与原题有实质差异，仅改写措辞或符号不算新问题。"
                 + "必须针对新目标重新检索、比较并完整写作。若仍被覆盖，报告撞题并等待决定。"
                 + "未找到可行方向时报告 BLOCKED，保留检索和前作对照资料，不写正文。"
                 : "当前研究原题。尚未获准改变目标，请勿提供 derivative 或擅自改题。";
@@ -329,12 +330,16 @@ public final class OpeningStage implements Stage {
                 cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN);
     }
 
-    // This guard compares spelling only. Ignoring mathematical signs would collapse distinct conditions.
+    // Fold full-width ASCII only. NFKC would turn both x² and x₂ into x2.
     static String targetKey(String value) {
-        return Normalizer.normalize(value, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
-                .replace("<=", "≤").replace(">=", "≥").replace("!=", "≠")
-                .replaceAll("-(?=[0-9])", "−")
-                .replaceAll("[^\\p{L}\\p{N}\\p{Sm}]", "");
+        var text = new StringBuilder(value.length());
+        value.codePoints().filter(c -> !Character.isWhitespace(c) && !Character.isSpaceChar(c))
+                .forEach(c -> text.appendCodePoint(c >= 0xff01 && c <= 0xff5e ? c - 0xfee0 : c));
+        while (!text.isEmpty() && ".?。".indexOf(text.charAt(text.length() - 1)) >= 0) {
+            text.setLength(text.length() - 1);
+        }
+        return Normalizer.normalize(text, Normalizer.Form.NFC).toLowerCase(Locale.ROOT)
+                .replace("<=", "≤").replace(">=", "≥").replace("!=", "≠").replace('-', '−');
     }
 
     private static void archive(Context context, String location, byte[] data) throws IOException, InterruptedException {

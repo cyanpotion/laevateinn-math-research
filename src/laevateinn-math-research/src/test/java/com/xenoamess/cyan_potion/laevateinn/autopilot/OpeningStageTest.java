@@ -182,6 +182,16 @@ final class OpeningStageTest {
         assertNotEquals(OpeningStage.targetKey("n!=2"), OpeningStage.targetKey("n=2"));
     }
 
+    @Test void derivativeComparisonKeepsMathematicalPunctuationAndScripts() {
+        for (var pair : List.of(List.of("x in [0,1]", "x in (0,1)"), List.of("n=1/2", "n=12"),
+                List.of("n=1.2", "n=12"), List.of("x-y", "xy"), List.of("x²", "x₂"), List.of("n!", "n"))) {
+            assertNotEquals(OpeningStage.targetKey(pair.getFirst()), OpeningStage.targetKey(pair.getLast()),
+                    pair.toString());
+        }
+        assertEquals(OpeningStage.targetKey("x-y"), OpeningStage.targetKey("ｘ − ｙ？"));
+        assertEquals(OpeningStage.targetKey("n=1/2"), OpeningStage.targetKey("ｎ ＝ １／２。"));
+    }
+
     @Test void noExtraAssumptionsSurviveManuscriptValidationAndSourceComparison() throws Exception {
         var data = proposal();
         var work = (ObjectNode) data.at("/prior/0");
