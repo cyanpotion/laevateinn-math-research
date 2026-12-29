@@ -285,7 +285,7 @@ class SearchDeskTest {
         assertThrows(java.io.IOException.class, () -> view.read(0));
     }
 
-    @Test void sourceBoundsCountSupplementaryMathSymbolsAndMarkOnlyActualTruncation() throws Exception {
+    @Test void sourceKeepsEverySupplementarySymbolAndTheLastMatchedLine() throws Exception {
         String note = "% " + "𝑥".repeat(7_000) + "\n";
         paper("C", "Symbols", "First\n" + note.repeat(2) + "last");
         var view = SearchDesk.shelfResults(notebook, notebook.store().list(), "词句=first last\n范围=C");
@@ -293,9 +293,11 @@ class SearchDeskTest {
         assertTrue(complete.endsWith("4　last"));
         paper("C", "Symbols", "First\n" + note.repeat(4) + "last");
         view = SearchDesk.shelfResults(notebook, notebook.store().list(), "词句=first last\n范围=C");
-        String shortened = view.read(0);
-        assertTrue(shortened.endsWith("请打开存档核对全文。"));
-        assertFalse(shortened.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE));
+        String full = view.read(0);
+        assertEquals(28_000, full.codePoints().filter(c -> c == "𝑥".codePointAt(0)).count());
+        assertTrue(full.endsWith("6　last"));
+        assertFalse(full.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE));
+        assertFalse(view.report().contains("𝑥"));
     }
 
     @Test void cancelledShelfSearchReportsNeitherSuccessNorDamagedPapersAndCanBeRetried() throws Exception {
