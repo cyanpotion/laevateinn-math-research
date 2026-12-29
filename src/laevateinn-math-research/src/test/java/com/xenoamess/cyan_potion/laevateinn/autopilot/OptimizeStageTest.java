@@ -112,6 +112,7 @@ class OptimizeStageTest {
         assertTrue(prompt.contains("只有 target 或 exhausted 有充分证据且本步确无缺口"));
         assertTrue(prompt.contains("无可靠估计本身不阻止主线收束"));
         assertTrue(prompt.contains("未改稿且 previous 为 null 时，before 和 after 逐字摘录同一段现有论证"));
+        assertTrue(prompt.contains("以上两种复核若查明原估计已失去依据，可将 estimate 撤回为 null"));
 
         var summary = "主线已讲透，录用估计未知，目标未达标。";
         var receipts = List.of(Check.REVISIONS, Check.BUILD, Check.EXHAUSTED).stream()
@@ -293,6 +294,10 @@ class OptimizeStageTest {
         assertThrows(IllegalArgumentException.class, () -> approved(data));
         var claimed = approved(sample("bound").put("before", AFTER).put("body", LINKED.replace(BEFORE, AFTER)));
         var baseline = new OptimizeStageProposal.Estimate(CHOICE.low(), CHOICE.high(), CHOICE.basis(), CHOICE.uncertainty());
+        review.verifyReview(baseline, 35);
+        var unsupported = sample("bound").put("before", AFTER).put("body", LINKED.replace(BEFORE, AFTER))
+                .putNull("estimate");
+        assertThrows(IllegalArgumentException.class, () -> approved(unsupported).verifyReview(baseline, 35));
         assertThrows(IllegalArgumentException.class, () -> claimed.verifyReview(baseline, 35));
         assertThrows(IllegalArgumentException.class, () -> claimed.verifyReview(null, 35));
     }
@@ -475,6 +480,33 @@ class OptimizeStageTest {
         var saved = book.saveRun(context.id(), finish(context, evidence));
         assertEquals(4, saved.step());
         assertTrue(OptimizeStage.searchReport(book, context.id(), saved.history().getLast()).orElseThrow().contains("同版复核"));
+    }
+
+    @Test void firstReviewCanWithdrawAnUnsupportedSurveyEstimateWithoutClaimingTheTarget() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var survey = JournalStageTest.sample();
+        ((ObjectNode) survey.at("/routes/0")).put("本稿录用区间", "35-44");
+        var context = start(survey, LINKED.replace(BEFORE, AFTER), true);
+        var data = review(context);
+        var prior = data.get("estimate");
+        exhausted(data.putNull("estimate")).put("assessment", "复核发现样本均属特邀稿，无法估计普通稿录用概率。");
+        ((ObjectNode) data.get("closure")).put("risks", "录用概率未知，按未达目标记录。");
+        ManuscriptSubmission.validate(3, data);
+        assertTrue(stage.apply(context, new Stage.Answer(data, "legacy", true), null).receipts().isEmpty());
+
+        var now = Instant.now();
+        var answer = new Stage.Answer(data, UUID.randomUUID().toString(), true, now, now, false,
+                StepReport.Meaning.COMPLETE, List.of("https://example.org/trees"), null, null, true);
+        var evidence = stage.apply(context, answer, null);
+        assertEquals(List.of(Check.REVISIONS, Check.BUILD, Check.EXHAUSTED),
+                evidence.receipts().stream().map(StepReport.Receipt::check).toList(), evidence.gaps()::toString);
+        var store = context.notebook().store();
+        assertEquals(1, store.open(context.id()).versions().size());
+        var report = JSON.readTree(store.readCommittedEvidence(context.id(), evidence.receipts().getFirst().location())
+                .orElseThrow());
+        assertEquals(prior, report.path("priorEstimate"));
+        assertTrue(report.at("/comparison/estimate").isNull());
+        assertEquals(data.get("assessment"), report.at("/comparison/assessment"));
     }
 
     @Test void firstReviewStillRequiresAnArchivedBuild() throws Exception {

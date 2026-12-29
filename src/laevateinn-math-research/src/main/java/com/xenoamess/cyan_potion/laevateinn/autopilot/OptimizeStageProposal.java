@@ -103,7 +103,12 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison, boolea
     // The caller has matched the whole article. read() already verified the after quote against it.
     void verifyReview(Estimate currentEstimate, int target) throws IOException {
         require(comparison.before().equals(comparison.after()), "未改稿时请在前后两处引用同一段现有论证。");
-        require(Objects.equals(currentEstimate, comparison.estimate()), "未改稿时只能沿用本版首投估计及其依据和不确定性。");
+        // A fresh search may invalidate the survey sample. Keep the prior range in the report
+        // and allow the coordinator to withdraw it only for a fully documented main-line closure.
+        boolean withdrawn = coordinatorApproved && currentEstimate != null && comparison.estimate() == null
+                && comparison.closure() != null;
+        require(withdrawn || Objects.equals(currentEstimate, comparison.estimate()),
+                "未改稿时须原样沿用本版首投估计。若原估计已失去依据，本轮自评通过后可撤回估计，按主线收束。");
         require(ending(target) != null, "本版尚无同刊达标或主线收束的充分依据，请继续优化。");
         // With no edit the original weakness still applies, including clauses about the original text.
         if (!coordinatorApproved) {

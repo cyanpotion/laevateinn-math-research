@@ -91,9 +91,10 @@ public final class OptimizeStage implements Stage {
                 exhausted 时如实记录未达目标，估计未知时写入 assessment 和 closure.risks，无可靠估计本身不阻止主线收束。
                 若当前稿已经满足结束条件，无需改稿时逐字保留当前 title 和 body，说明复核依据，不得虚构改动。
                 未改稿且 previous 为 null 时，before 和 after 逐字摘录同一段现有论证，impact 说明它如何解决所查疑点。
-                此时 estimate 只能原样沿用 firstChoice 中本版的 low、high、basis、uncertainty。无估计或版次不同则填 null。
-                若只需复核 previous 中已经落盘的修订，逐字保留 previous 的 before、after 和 estimate，
-                复核发现原估计不再有依据时，可填 null 并说明原因，只能按主线收束。不得为收束而虚构改动或调高数字。
+                此时保留估计须原样沿用 firstChoice 中本版的 low、high、basis、uncertainty。无估计或版次不同则填 null。
+                若只需复核 previous 中已经落盘的修订，逐字保留 previous 的 before、after 和 estimate。
+                以上两种复核若查明原估计已失去依据，可将 estimate 撤回为 null，在 assessment 说明原因，只能按主线收束。
+                不得为收束而虚构改动或调高数字。
                 不要声称已构建或投稿。
                 不用文档命令、环境、宏或代码。区间、下标和数学命令只放公式内。行内 $...$ 不跨行，独立式 $$...$$ 不放题名或节标题。
                 正文与摘录中的公式须一致，JSON 字符串中每个反斜杠写两次。以下仅示意 after 的转义格式，勿照抄。
