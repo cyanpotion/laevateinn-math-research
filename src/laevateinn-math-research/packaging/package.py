@@ -91,6 +91,7 @@ def digest(file):
 
 LWJGL_INDEX = "licenses/lwjgl/SOURCES.json"
 LWJGL_SHA256 = "2a9b6f190b88a014e1b03302f0b1526fcbe08fdf51359896cc9adde1a1612321"
+SUPPLEMENTAL_SHA256 = "9c0361bff11e049074fbcc6516887394380a1b25ab3d00226a4ec5f7ade6460a"
 OPENAL_SOURCE = "OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz"
 OPENAL_CACHE = prepare_font.ROOT / "runtimes/openal-soft-1.25.2" / OPENAL_SOURCE
 
@@ -390,6 +391,29 @@ def slf4j_notice(stage, licenses):
     licenses[name] += ", " + relative
 
 
+def supplemental_notices(stage, licenses):
+    """Retain the engine and embedded notices and add the reviewed upstream originals."""
+    source, target = HERE / "supplemental-licenses", "licenses/supplemental"
+    index = target + "/SOURCES.json"
+    data = copy(source / "SOURCES.json", stage / index).read_bytes()
+    if hashlib.sha256(data).hexdigest() != SUPPLEMENTAL_SHA256:
+        raise ValueError("Unexpected supplemental license catalog.")
+    for artifact, record in json.loads(data).items():
+        jar = record["jar"]
+        matches = [name for name in licenses if name.lower().startswith(artifact + "-")]
+        if matches != [jar] or digest(stage / "lib" / jar) != record["sha256"]:
+            raise ValueError(f"Missing or changed supplemental dependency: {jar}")
+        if record["existing"] not in licenses[jar].split(", "):
+            raise ValueError(f"Missing original dependency notice: {jar}")
+        locations = [index]
+        for name, expected in record["files"].items():
+            relative = f"{target}/{artifact}/{name}"
+            if digest(copy(source / artifact / name, stage / relative)) != expected:
+                raise ValueError(f"Supplemental notice SHA-256 mismatch: {relative}")
+            locations.append(relative)
+        licenses[jar] += ", " + ", ".join(locations)
+
+
 def check_jbig2(jar):
     """PDFBox discovers this reader at runtime. Keep its SPI and notices in the same jar."""
     service = "META-INF/services/javax.imageio.spi.ImageReaderSpi"
@@ -480,6 +504,7 @@ def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE
     lwjgl_notices(stage, openal_sources)
     slf4j_notice(stage, licenses)
     licenses.update(dependency_notices(stage, supplemental))
+    supplemental_notices(stage, licenses)
     rows = [f"{relative}\t{licenses[Path(relative).name]}" for relative in classpath]
     (stage / "licenses/dependencies.tsv").write_text("jar\tlicense or notice\n" + "\n".join(rows) + "\n",
                                                     encoding="utf-8", newline="\n")

@@ -9,7 +9,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 import wave
 from zipfile import ZipFile
 
@@ -709,6 +709,73 @@ class PackageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "nonempty"):
                 package.slf4j_notice(self.root, {source.name: ""})
         self.assertFalse((self.root / "licenses/script/slf4j/LICENSE").exists())
+
+    def test_supplemental_notices_are_pinned_and_in_both_release_inventories(self):
+        source = package.HERE / "supplemental-licenses"
+        catalog = json.loads((source / "SOURCES.json").read_bytes())
+        self.assertEqual({"joml", "stax2-api", "woodstox-core"}, set(catalog))
+        prefix = "licenses/supplemental/"
+        expected = {prefix + "SOURCES.json": package.SUPPLEMENTAL_SHA256}
+        locations = {}
+        for artifact, record in catalog.items():
+            jar = record["jar"]
+            entries = [] if artifact == "joml" else ["META-INF/LICENSE"]
+            locations[jar] = package.license_locations(Path(jar), entries)
+            self.assertEqual(record["existing"], locations[jar])
+            self.assertEqual({p.name for p in (source / artifact).iterdir()}, set(record["files"]))
+            provenance = "".join((source / artifact / name).read_text("utf-8") for name in record["files"])
+            self.assertIn(jar, provenance)
+            self.assertIn(record["sha256"], provenance)
+            expected.update({f"{prefix}{artifact}/{name}": sha for name, sha in record["files"].items()})
+
+        # Simulate just the three Maven binary digests. Read and hash all notices and manifests normally.
+        def stage_notices(stage):
+            indexed = locations.copy()
+            with patch.object(package, "digest", wraps=package.digest) as digest:
+                binary = {stage / "lib" / item["jar"]: item["sha256"] for item in catalog.values()}
+                digest.side_effect = lambda path: binary.get(path, DEFAULT)
+                package.supplemental_notices(stage, indexed)
+            for artifact, record in catalog.items():
+                self.assertEqual([record["existing"], prefix + "SOURCES.json",
+                                  *(f"{prefix}{artifact}/{name}" for name in record["files"])],
+                                 indexed[record["jar"]].split(", "))
+            return []
+
+        for platform in ("windows", "linux"):
+            stage = self.root / platform
+            (stage / "app").mkdir(parents=True)
+            args = SimpleNamespace(platform=platform, codex_archive="fixture", game_jar=None, classpath=None,
+                                   jre=None, openal_sources=None, source_han_font=None)
+            with (self.subTest(platform=platform),
+                  patch.object(package, "dependencies", side_effect=lambda manifest, output, *args: stage_notices(output)),
+                  patch.object(package, "game_jar", return_value=("app/sample.jar", "1")),
+                  patch.object(package, "runtime", return_value="25"), patch.object(package, "public_assets"),
+                  patch.object(package.codex, "install"), patch.object(package, "codex_notices")):
+                package.build(stage, args)
+                sums = (stage / "SHA256SUMS").read_text("utf-8").splitlines()
+                self.assertCountEqual([f"{sha}  {path}" for path, sha in expected.items()],
+                                      [row for row in sums if row[66:].startswith(prefix)])
+
+        with self.assertRaisesRegex(ValueError, "Missing or changed supplemental dependency"):
+            package.supplemental_notices(self.root / "missing", {})
+        altered = self.root / "changed"
+        (altered / "lib").mkdir(parents=True)
+        (altered / "lib" / next(iter(locations))).write_bytes(b"altered")
+        with self.assertRaisesRegex(ValueError, "Missing or changed supplemental dependency"):
+            package.supplemental_notices(altered, locations)
+
+        local = self.root / "supplemental-licenses"
+        package.copy(source / "SOURCES.json", local / "SOURCES.json")
+        with patch.object(package, "HERE", self.root):
+            first, record = next(iter(catalog.items()))
+            original = local / first / next(iter(record["files"]))
+            original.parent.mkdir()
+            original.write_bytes(b"unreviewed")
+            with self.assertRaisesRegex(ValueError, "Supplemental notice SHA-256 mismatch"):
+                stage_notices(self.root / "replaced")
+            (local / "SOURCES.json").write_bytes(b"{}")
+            with self.assertRaisesRegex(ValueError, "Unexpected supplemental license catalog"):
+                package.supplemental_notices(self.root / "catalog", {})
 
     def test_dependency_sources_are_pinned_to_the_staged_jar_and_kept_out_of_lib(self):
         source = self.root / "repo"

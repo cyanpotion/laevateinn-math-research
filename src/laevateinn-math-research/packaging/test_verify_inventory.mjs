@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { checkDependencyInventory, copyVerifiedRelease, LINUX_REQUIRED_FILES, REQUIRED_FILES,
   verifiedCodex, verifyContents, verifyInventory } from './verify-inventory.mjs';
+import { contents, row, supplemental } from './inventory-fixture.mjs';
 
 test('requires the indexed license and sources even when omitted from disk and SHA256SUMS', () => {
   const files = ['licenses/dependencies/example.txt', 'licenses/dependencies/example-sources.jar',
@@ -58,21 +59,20 @@ const voiceSamples = ['codex-voice-host.exe', 'opus.dll', 'gstopus.dll', 'vcrunt
 const files = [...REQUIRED_FILES, extra];
 const playerFiles = ['researches/notes.txt', 'research-workspaces/paper-42/Draft.lean',
   'paper_lessons_learned/list.md', '.laevateinn/studio/room.txt'];
-const row = name => createHash('sha256').update(name).digest('hex') + '  ' + name;
 
 async function fixture(t, names = files, extras = playerFiles) {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, 'laevateinn-inventory-'));
   t.after(async () => {
     assert.equal(dirname(await realpath(root)), parent);
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
   const source = join(root, '发行目录 Læ');
   const destination = join(root, '验证副本');
   for (const name of [...names, ...extras]) {
     const path = join(source, name);
     await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, name);
+    await writeFile(path, contents(name));
   }
   async function copy(inventory = names.map(row).join('\n') + '\n') {
     await writeFile(join(source, 'SHA256SUMS'), inventory);
@@ -87,7 +87,7 @@ test('copies exactly the listed release files and ignores empty directories and 
   const inventory = files.map(row).join('\r\n') + '\r\n';
   assert.deepEqual(await copy(inventory), new Set(files));
   assert.equal(await readFile(join(destination, 'SHA256SUMS'), 'utf8'), inventory);
-  for (const name of files) assert.equal(await readFile(join(destination, name), 'utf8'), name);
+  for (const name of files) assert.equal(await readFile(join(destination, name), 'utf8'), contents(name));
   for (const name of playerFiles) {
     await assert.rejects(readFile(join(destination, name)), { code: 'ENOENT' });
     assert.equal(await readFile(join(source, name), 'utf8'), name);
@@ -137,6 +137,45 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     'licenses/dependencies/commonx-java9/AtomicBooleanx.java', 'runtime/java/conf/management/jmxremote.password.template',
     'runtime/java/conf/security/policy/unlimited/default_US_export.policy', 'runtime/java/legal/java.base/asm.md'];
   const sums = names.map(row).join('\n') + '\n';
+  test(platform + ' checks supplemental licenses, provenance and their original dependency entries', async t => {
+    const { source } = await fixture(t, [], []);
+    await mkdir(source);
+    const catalog = 'licenses/supplemental/SOURCES.json';
+    const records = Object.entries(supplemental);
+    assert.deepEqual(records.map(([name]) => name).sort(), ['joml', 'stax2-api', 'woodstox-core']);
+    const manifest = sums + records.map(([, { jar, sha256 }]) => sha256 + '  lib/' + jar + '\n').join('');
+    const reject = async (text, error) => {
+      await writeFile(join(source, 'SHA256SUMS'), text);
+      await assert.rejects(verifyInventory(source, platform), error);
+    };
+    // A complete manifest reaches the disk check without needing the runtime binaries.
+    await reject(manifest, /Missing release file/);
+    await reject(manifest + row('lib/joml-0.0.jar'), /Unreviewed supplemental dependency/);
+    await reject(manifest + row('licenses/supplemental/joml/extra.txt'), /Unexpected release path/);
+    const replacements = new Set([catalog]);
+    for (const [artifact, record] of records) {
+      const jar = 'lib/' + record.jar;
+      const original = record.sha256 + '  ' + jar;
+      await reject(manifest.replace(original + '\n', ''), { message: 'Missing required release file: ' + jar });
+      await reject(manifest.replace(original, row(jar)), /Changed supplemental dependency/);
+      const extra = Object.keys(record.files).map(name => `licenses/supplemental/${artifact}/${name}`);
+      for (const path of extra) replacements.add(path);
+      const notices = [record.existing, catalog, ...extra];
+      const index = items => 'jar\tlicense or notice\n' + jar + '\t' + items.join(', ') + '\n';
+      const inventory = new Set([jar, ...notices]);
+      checkDependencyInventory(index(notices), inventory);
+      for (const missing of notices) {
+        assert.throws(() => checkDependencyInventory(index(notices.filter(name => name !== missing)), inventory),
+          { message: 'Missing supplemental dependency notice: ' + missing });
+      }
+    }
+    for (const name of replacements) {
+      await reject(manifest.replace(row(name) + '\n', ''), { message: 'Missing required release file: ' + name });
+      await reject(manifest.replace(row(name), 'f'.repeat(64) + '  ' + name), /Changed supplemental license file/);
+      await assert.rejects(verifyInventory(source, platform, true), /Changed supplemental license file/);
+    }
+  });
+
   test(platform + ' requires the Java-only Steam client with its notices and rejects the original bundles', async t => {
     const { source } = await fixture(t, [], []);
     await mkdir(source);

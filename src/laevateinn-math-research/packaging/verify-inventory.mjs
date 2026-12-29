@@ -21,6 +21,24 @@ const lwjglFiles = new Map([[lwjglIndex, lwjglSha256]]);
 for (const group of Object.values(lwjgl.notices)) {
   for (const [path, record] of Object.entries(group)) lwjglFiles.set(path, record.sha256);
 }
+const supplementalIndex = 'licenses/supplemental/SOURCES.json';
+const supplementalSha256 = '9c0361bff11e049074fbcc6516887394380a1b25ab3d00226a4ec5f7ade6460a';
+const supplementalBytes = await readFile(new URL('supplemental-licenses/SOURCES.json', import.meta.url));
+assert.equal(createHash('sha256').update(supplementalBytes).digest('hex'), supplementalSha256,
+  'Unexpected supplemental license catalog');
+const supplementalFiles = new Map([[supplementalIndex, supplementalSha256]]);
+const supplementalJars = new Map();
+const supplementalPrefixes = [];
+for (const [artifact, record] of Object.entries(JSON.parse(supplementalBytes))) {
+  supplementalPrefixes.push('lib/' + artifact + '-');
+  const notices = [record.existing, supplementalIndex];
+  for (const [name, hash] of Object.entries(record.files)) {
+    const path = `licenses/supplemental/${artifact}/${name}`;
+    supplementalFiles.set(path, hash);
+    notices.push(path);
+  }
+  supplementalJars.set('lib/' + record.jar, { hash: record.sha256, notices });
+}
 // Only the old side of an upgrade may use one of these previously verified Windows inventories.
 const priorWindows = new Set([
   '1c0f05206e0f62a6490ff11edf6be24be18066214fcff5b6bf7a294d71841d89', // 0ecdfafdd
@@ -62,7 +80,7 @@ const javaNotices = module => ['LICENSE', 'ASSEMBLY_EXCEPTION', 'ADDITIONAL_LICE
   .map(name => `runtime/java/legal/${module}/${name}`);
 const commonFiles = [
   'LICENSE', 'README.txt', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
-  ...steamNotices,
+  ...steamNotices, ...supplementalFiles.keys(),
   'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE', ...proggyNotices,
   'licenses/font/source-han-sans/url.txt', 'licenses/font/source-han-sans/SOURCES.md', 'licenses/script/LWJGL3/url.txt',
   'licenses/script/log4j/LICENSE', 'licenses/script/slf4j/LICENSE',
@@ -148,6 +166,7 @@ function parseInventory(text, platform, legacy) {
   if (lines.at(-1) === '') lines.pop();
   const hashes = new Map(), seen = new Set();
   const required = new Set(platform === 'windows' ? REQUIRED_FILES : LINUX_REQUIRED_FILES);
+  if (legacy) for (const name of supplementalFiles.keys()) required.delete(name);
   for (const [index, line] of lines.entries()) {
     const row = /^([a-f0-9]{64})  ([\w.+/-]+)$/.exec(line);
     assert.ok(row, 'Malformed SHA256SUMS line ' + (index + 1));
@@ -164,6 +183,14 @@ function parseInventory(text, platform, legacy) {
     seen.add(key);
     // GameManager links the client callbacks even with runWithSteam=0. Pin the class-only jar independently.
     if (name.startsWith('lib/base-')) required.add(steamJava);
+    if (!legacy && name.startsWith('lib/')) {
+      if (supplementalPrefixes.some(prefix => key.startsWith(prefix))) {
+        assert.ok(supplementalJars.has(name), 'Unreviewed supplemental dependency: ' + name);
+      }
+      if (key.startsWith('lib/base-') || supplementalJars.has(name)) {
+        for (const jar of supplementalJars.keys()) required.add(jar);
+      }
+    }
     if (name === steamJava) {
       assert.equal(hash, '7e90601c974cf84b664461f75a6b4662e85f6a5b116c7183c0a2fdfaedbda9fd',
         'Expected the Java-only steamworks4j client');
@@ -177,6 +204,14 @@ function parseInventory(text, platform, legacy) {
   for (const name of required) {
     assert.ok(hashes.has(name), 'Missing required release file: ' + name);
     assert.notEqual(hashes.get(name), empty, 'Empty required release file: ' + name);
+  }
+  if (!legacy) {
+    for (const [path, hash] of supplementalFiles) {
+      assert.equal(hashes.get(path), hash, 'Changed supplemental license file: ' + path);
+    }
+    for (const [jar, { hash }] of supplementalJars) {
+      if (hashes.has(jar)) assert.equal(hashes.get(jar), hash, 'Changed supplemental dependency: ' + jar);
+    }
   }
   if (!legacy && [...hashes.keys()].some(name => /^lib\/(?:lwjgl|base)-|^licenses\/lwjgl\//i.test(name))) {
     for (const name of hashes.keys()) {
@@ -211,6 +246,11 @@ export function checkDependencyInventory(index, inventory, legacy = false) {
     const fields = row.split('\t');
     assert.ok(fields.length === 2 && fields[1] && jars.delete(fields[0]), 'Unexpected dependency index entry');
     const locations = fields[1].split(', ');
+    if (!legacy && supplementalJars.has(fields[0])) {
+      for (const notice of supplementalJars.get(fields[0]).notices) {
+        assert.ok(locations.includes(notice), 'Missing supplemental dependency notice: ' + notice);
+      }
+    }
     if (fields[0] === steamJava) {
       for (const notice of steamNotices) {
         assert.ok(locations.includes(notice), 'Missing steamworks4j dependency notice: ' + notice);

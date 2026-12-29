@@ -1,0 +1,566 @@
+JOML 1.10.9 | Supplementary copyright and license notices
+=========================================================
+
+Java OpenGL Math Library
+Maven artifact    org.joml:joml:1.10.9
+Runtime file      lib/joml-1.10.9.jar
+
+The published POM names the MIT License. The following SPDX identifier
+labels that license in this supplement.
+
+SPDX-License-Identifier: MIT
+https://spdx.org/licenses/MIT.html
+
+Upstream project LICENSE
+------------------------
+
+The MIT License (MIT)
+
+Copyright (c) 2015-2026 JOML
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Java source file notices
+------------------------
+
+Each entry gives the exact copyright line from its Java header, without
+the comment prefix. The double space in sampling/Convolution.java comes
+from the original. The permission and warranty text below is shared by
+all 91 Java headers. File paths are relative to joml-1.10.9-sources.jar.
+
+The MIT License
+
+org/joml/AxisAngle4d.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/AxisAngle4f.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/ConfigurationException.java
+    Copyright (c) 2020-2026 JOML
+org/joml/FrustumIntersection.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/FrustumRayBuilder.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/GeometryUtils.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/Interpolationd.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/Interpolationf.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/Intersectiond.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/Intersectionf.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/JvmciCode.java
+    Copyright (c) 2022-2026 Kai Burjack
+org/joml/Math.java
+    Copyright (c) 2015-2026 JOML
+org/joml/Matrix2d.java
+    Copyright (c) 2020-2026 JOML
+org/joml/Matrix2dc.java
+    Copyright (c) 2020-2026 JOML
+org/joml/Matrix2f.java
+    Copyright (c) 2020-2026 JOML
+org/joml/Matrix2fc.java
+    Copyright (c) 2020-2026 JOML
+org/joml/Matrix3d.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Matrix3dStack.java
+    Copyright (c) 2018-2026 JOML
+org/joml/Matrix3dc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Matrix3f.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Matrix3fStack.java
+    Copyright (c) 2018-2026 JOML
+org/joml/Matrix3fc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Matrix3x2d.java
+    Copyright (c) 2017-2026 JOML
+org/joml/Matrix3x2dStack.java
+    Copyright (c) 2018-2026 JOML
+org/joml/Matrix3x2dc.java
+    Copyright (c) 2017-2026 JOML
+org/joml/Matrix3x2f.java
+    Copyright (c) 2017-2026 JOML
+org/joml/Matrix3x2fStack.java
+    Copyright (c) 2018-2026 JOML
+org/joml/Matrix3x2fc.java
+    Copyright (c) 2017-2026 JOML
+org/joml/Matrix4d.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Matrix4dStack.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/Matrix4dc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Matrix4f.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Matrix4fStack.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/Matrix4fc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Matrix4x3d.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Matrix4x3dStack.java
+    Copyright (c) 2018-2026 JOML
+org/joml/Matrix4x3dc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Matrix4x3f.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Matrix4x3fStack.java
+    Copyright (c) 2018-2026 JOML
+org/joml/Matrix4x3fc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/MemUtil.java
+    Copyright (c) 2016-2026 Kai Burjack
+org/joml/Options.java
+    Copyright (c) 2016-2026 JOML
+org/joml/PolygonsIntersection.java
+    Copyright (c) 2016-2026 Kai Burjack
+org/joml/Quaterniond.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/QuaterniondInterpolator.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Quaterniondc.java
+    Copyright (c) 2015-2026 JOML
+org/joml/Quaternionf.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/QuaternionfInterpolator.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Quaternionfc.java
+    Copyright (c) 2015-2026 JOML
+org/joml/Random.java
+    Copyright (c) 2016-2026 JOML
+org/joml/RayAabIntersection.java
+    Copyright (c) 2015-2026 Kai Burjack
+org/joml/RoundingMode.java
+    Copyright (c) 2020-2026 JOML
+org/joml/Runtime.java
+    Copyright (c) 2017-2026 JOML
+org/joml/SimplexNoise.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Vector2L.java
+    Copyright (c) 2023-2026 JOML
+org/joml/Vector2Lc.java
+    Copyright (c) 2023-2026 JOML
+org/joml/Vector2d.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Vector2dc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Vector2f.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Vector2fc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Vector2i.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Vector2ic.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Vector3L.java
+    Copyright (c) 2023-2026 JOML
+org/joml/Vector3Lc.java
+    Copyright (c) 2023-2026 JOML
+org/joml/Vector3d.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Vector3dc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Vector3f.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Vector3fc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Vector3i.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Vector3ic.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Vector4L.java
+    Copyright (c) 2023-2026 JOML
+org/joml/Vector4Lc.java
+    Copyright (c) 2023-2026 JOML
+org/joml/Vector4d.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Vector4dc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Vector4f.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Vector4fc.java
+    Copyright (c) 2016-2026 JOML
+org/joml/Vector4i.java
+    Copyright (c) 2015-2026 Richard Greenlees
+org/joml/Vector4ic.java
+    Copyright (c) 2016-2026 JOML
+org/joml/experimental/Vector4fa.java
+    Copyright (c) 2021-2026 JOML
+org/joml/experimental/package-info.java
+    Copyright (c) 2026 JOML
+org/joml/package-info.java
+    Copyright (c) 2026 JOML
+org/joml/sampling/BestCandidateSampling.java
+    Copyright (c) 2016-2026 JOML
+org/joml/sampling/Callback2d.java
+    Copyright (c) 2016-2026 JOML
+org/joml/sampling/Callback3d.java
+    Copyright (c) 2016-2026 JOML
+org/joml/sampling/Convolution.java
+    Copyright (c) 2016-2026  JOML
+org/joml/sampling/Math.java
+    Copyright (c) 2016-2026 JOML
+org/joml/sampling/PoissonSampling.java
+    Copyright (c) 2016-2026 JOML
+org/joml/sampling/SpiralSampling.java
+    Copyright (c) 2016-2026 JOML
+org/joml/sampling/StratifiedSampling.java
+    Copyright (c) 2016-2026 JOML
+org/joml/sampling/UniformSampling.java
+    Copyright (c) 2016-2026 JOML
+org/joml/sampling/package-info.java
+    Copyright (c) 2026 JOML
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+File correspondence
+-------------------
+
+Each source path is followed by the class paths in joml-1.10.9.jar
+whose package and SourceFile attribute identify that source. A dash means
+that no class entry points to the source. The 21 Kotlin files have no
+individual copyright or license header in the Maven archive.
+
+org/joml/AxisAngle4d.java
+    org/joml/AxisAngle4d.class
+org/joml/AxisAngle4f.java
+    org/joml/AxisAngle4f.class
+org/joml/ConfigurationException.java
+    org/joml/ConfigurationException.class
+org/joml/FrustumIntersection.java
+    org/joml/FrustumIntersection.class
+org/joml/FrustumRayBuilder.java
+    org/joml/FrustumRayBuilder.class
+org/joml/GeometryUtils.java
+    org/joml/GeometryUtils.class
+org/joml/Interpolationd.java
+    org/joml/Interpolationd.class
+org/joml/Interpolationf.java
+    org/joml/Interpolationf.class
+org/joml/Intersectiond.java
+    org/joml/Intersectiond.class
+org/joml/Intersectionf.java
+    org/joml/Intersectionf.class
+org/joml/JvmciCode.java
+    -
+org/joml/Math.java
+    org/joml/Math.class
+org/joml/Matrix2d.java
+    org/joml/Matrix2d.class
+org/joml/Matrix2d.kt
+    org/joml/Matrix2dKt.class
+org/joml/Matrix2dc.java
+    org/joml/Matrix2dc.class
+org/joml/Matrix2f.java
+    org/joml/Matrix2f.class
+org/joml/Matrix2f.kt
+    org/joml/Matrix2fKt.class
+org/joml/Matrix2fc.java
+    org/joml/Matrix2fc.class
+org/joml/Matrix3d.java
+    org/joml/Matrix3d.class
+org/joml/Matrix3d.kt
+    org/joml/Matrix3dKt.class
+org/joml/Matrix3dStack.java
+    org/joml/Matrix3dStack.class
+org/joml/Matrix3dc.java
+    org/joml/Matrix3dc.class
+org/joml/Matrix3f.java
+    org/joml/Matrix3f.class
+org/joml/Matrix3f.kt
+    org/joml/Matrix3fKt.class
+org/joml/Matrix3fStack.java
+    org/joml/Matrix3fStack.class
+org/joml/Matrix3fc.java
+    org/joml/Matrix3fc.class
+org/joml/Matrix3x2d.java
+    org/joml/Matrix3x2d.class
+org/joml/Matrix3x2d.kt
+    org/joml/Matrix3x2dKt.class
+org/joml/Matrix3x2dStack.java
+    org/joml/Matrix3x2dStack.class
+org/joml/Matrix3x2dc.java
+    org/joml/Matrix3x2dc.class
+org/joml/Matrix3x2f.java
+    org/joml/Matrix3x2f.class
+org/joml/Matrix3x2f.kt
+    org/joml/Matrix3x2fKt.class
+org/joml/Matrix3x2fStack.java
+    org/joml/Matrix3x2fStack.class
+org/joml/Matrix3x2fc.java
+    org/joml/Matrix3x2fc.class
+org/joml/Matrix4d.java
+    org/joml/Matrix4d.class
+org/joml/Matrix4d.kt
+    org/joml/Matrix4dKt.class
+org/joml/Matrix4dStack.java
+    org/joml/Matrix4dStack.class
+org/joml/Matrix4dc.java
+    org/joml/Matrix4dc.class
+org/joml/Matrix4f.java
+    org/joml/Matrix4f.class
+org/joml/Matrix4f.kt
+    org/joml/Matrix4fKt.class
+org/joml/Matrix4fStack.java
+    org/joml/Matrix4fStack.class
+org/joml/Matrix4fc.java
+    org/joml/Matrix4fc.class
+org/joml/Matrix4x3d.java
+    org/joml/Matrix4x3d.class
+org/joml/Matrix4x3d.kt
+    org/joml/Matrix4x3dKt.class
+org/joml/Matrix4x3dStack.java
+    org/joml/Matrix4x3dStack.class
+org/joml/Matrix4x3dc.java
+    org/joml/Matrix4x3dc.class
+org/joml/Matrix4x3f.java
+    org/joml/Matrix4x3f.class
+org/joml/Matrix4x3f.kt
+    org/joml/Matrix4x3fKt.class
+org/joml/Matrix4x3fStack.java
+    org/joml/Matrix4x3fStack.class
+org/joml/Matrix4x3fc.java
+    org/joml/Matrix4x3fc.class
+org/joml/MemUtil.java
+    org/joml/MemUtil$MemUtilInternalUnsafe.class
+    org/joml/MemUtil$MemUtilNIO.class
+    org/joml/MemUtil$MemUtilUnsafe.class
+    org/joml/MemUtil.class
+org/joml/Options.java
+    org/joml/Options.class
+org/joml/PolygonsIntersection.java
+    org/joml/PolygonsIntersection$ByEndComparator.class
+    org/joml/PolygonsIntersection$ByStartComparator.class
+    org/joml/PolygonsIntersection$Interval.class
+    org/joml/PolygonsIntersection$IntervalTreeNode.class
+    org/joml/PolygonsIntersection.class
+org/joml/Quaterniond.java
+    org/joml/Quaterniond.class
+org/joml/Quaterniond.kt
+    org/joml/QuaterniondKt.class
+org/joml/QuaterniondInterpolator.java
+    org/joml/QuaterniondInterpolator$SvdDecomposition3d.class
+    org/joml/QuaterniondInterpolator.class
+org/joml/Quaterniondc.java
+    org/joml/Quaterniondc.class
+org/joml/Quaternionf.java
+    org/joml/Quaternionf.class
+org/joml/Quaternionf.kt
+    org/joml/QuaternionfKt.class
+org/joml/QuaternionfInterpolator.java
+    org/joml/QuaternionfInterpolator$SvdDecomposition3f.class
+    org/joml/QuaternionfInterpolator.class
+org/joml/Quaternionfc.java
+    org/joml/Quaternionfc.class
+org/joml/Random.java
+    org/joml/Random$Xorshiro128.class
+    org/joml/Random.class
+org/joml/RayAabIntersection.java
+    org/joml/RayAabIntersection.class
+org/joml/RoundingMode.java
+    org/joml/RoundingMode.class
+org/joml/Runtime.java
+    org/joml/Runtime.class
+org/joml/SimplexNoise.java
+    org/joml/SimplexNoise$Vector3b.class
+    org/joml/SimplexNoise$Vector4b.class
+    org/joml/SimplexNoise.class
+org/joml/Vector2L.java
+    org/joml/Vector2L.class
+org/joml/Vector2Lc.java
+    org/joml/Vector2Lc.class
+org/joml/Vector2d.java
+    org/joml/Vector2d.class
+org/joml/Vector2d.kt
+    org/joml/Vector2dKt.class
+org/joml/Vector2dc.java
+    org/joml/Vector2dc.class
+org/joml/Vector2f.java
+    org/joml/Vector2f.class
+org/joml/Vector2f.kt
+    org/joml/Vector2fKt.class
+org/joml/Vector2fc.java
+    org/joml/Vector2fc.class
+org/joml/Vector2i.java
+    org/joml/Vector2i.class
+org/joml/Vector2i.kt
+    org/joml/Vector2iKt.class
+org/joml/Vector2ic.java
+    org/joml/Vector2ic.class
+org/joml/Vector3L.java
+    org/joml/Vector3L.class
+org/joml/Vector3Lc.java
+    org/joml/Vector3Lc.class
+org/joml/Vector3d.java
+    org/joml/Vector3d.class
+org/joml/Vector3d.kt
+    org/joml/Vector3dKt.class
+org/joml/Vector3dc.java
+    org/joml/Vector3dc.class
+org/joml/Vector3f.java
+    org/joml/Vector3f.class
+org/joml/Vector3f.kt
+    org/joml/Vector3fKt.class
+org/joml/Vector3fc.java
+    org/joml/Vector3fc.class
+org/joml/Vector3i.java
+    org/joml/Vector3i.class
+org/joml/Vector3i.kt
+    org/joml/Vector3iKt.class
+org/joml/Vector3ic.java
+    org/joml/Vector3ic.class
+org/joml/Vector4L.java
+    org/joml/Vector4L.class
+org/joml/Vector4Lc.java
+    org/joml/Vector4Lc.class
+org/joml/Vector4d.java
+    org/joml/Vector4d.class
+org/joml/Vector4d.kt
+    org/joml/Vector4dKt.class
+org/joml/Vector4dc.java
+    org/joml/Vector4dc.class
+org/joml/Vector4f.java
+    org/joml/Vector4f.class
+org/joml/Vector4f.kt
+    org/joml/Vector4fKt.class
+org/joml/Vector4fc.java
+    org/joml/Vector4fc.class
+org/joml/Vector4i.java
+    org/joml/Vector4i.class
+org/joml/Vector4i.kt
+    org/joml/Vector4iKt.class
+org/joml/Vector4ic.java
+    org/joml/Vector4ic.class
+org/joml/experimental/Vector4fa.java
+    -
+org/joml/experimental/package-info.java
+    org/joml/experimental/package-info.class
+org/joml/package-info.java
+    org/joml/package-info.class
+org/joml/sampling/BestCandidateSampling.java
+    org/joml/sampling/BestCandidateSampling$1.class
+    org/joml/sampling/BestCandidateSampling$Cube$1.class
+    org/joml/sampling/BestCandidateSampling$Cube$2.class
+    org/joml/sampling/BestCandidateSampling$Cube.class
+    org/joml/sampling/BestCandidateSampling$Disk$1.class
+    org/joml/sampling/BestCandidateSampling$Disk$2.class
+    org/joml/sampling/BestCandidateSampling$Disk.class
+    org/joml/sampling/BestCandidateSampling$IntHolder.class
+    org/joml/sampling/BestCandidateSampling$Octree.class
+    org/joml/sampling/BestCandidateSampling$Quad$1.class
+    org/joml/sampling/BestCandidateSampling$Quad$2.class
+    org/joml/sampling/BestCandidateSampling$Quad.class
+    org/joml/sampling/BestCandidateSampling$QuadTree.class
+    org/joml/sampling/BestCandidateSampling$Sphere$1.class
+    org/joml/sampling/BestCandidateSampling$Sphere$2.class
+    org/joml/sampling/BestCandidateSampling$Sphere$Node.class
+    org/joml/sampling/BestCandidateSampling$Sphere.class
+    org/joml/sampling/BestCandidateSampling.class
+org/joml/sampling/Callback2d.java
+    org/joml/sampling/Callback2d.class
+org/joml/sampling/Callback3d.java
+    org/joml/sampling/Callback3d.class
+org/joml/sampling/Convolution.java
+    org/joml/sampling/Convolution.class
+org/joml/sampling/Math.java
+    org/joml/sampling/Math.class
+org/joml/sampling/PoissonSampling.java
+    org/joml/sampling/PoissonSampling$Disk.class
+    org/joml/sampling/PoissonSampling.class
+org/joml/sampling/SpiralSampling.java
+    org/joml/sampling/SpiralSampling.class
+org/joml/sampling/StratifiedSampling.java
+    org/joml/sampling/StratifiedSampling.class
+org/joml/sampling/UniformSampling.java
+    org/joml/sampling/UniformSampling$Disk.class
+    org/joml/sampling/UniformSampling$Sphere.class
+    org/joml/sampling/UniformSampling.class
+org/joml/sampling/package-info.java
+    org/joml/sampling/package-info.class
+
+Other source archive entries
+
+    META-INF/MANIFEST.MF
+    org/joml/package.html
+    org/joml/sampling/package.html
+
+Other runtime archive entries
+
+    META-INF/MANIFEST.MF
+    META-INF/joml.kotlin_module
+    module-info.class
+
+The module descriptor has no SourceFile attribute. The source archive
+contains no module-info.java.
+
+Provenance and verification
+----------------------------
+
+Both platform copies of lib/joml-1.10.9.jar have the same SHA-256.
+Their digest and the source archive digest match Maven Central's .sha256
+files and the corresponding Gradle module metadata. The POM and module
+metadata were also checked against their .sha256 files. The checksum
+URLs are the artifact URLs below with ".sha256" appended.
+
+https://repo.maven.apache.org/maven2/org/joml/joml/1.10.9/joml-1.10.9.jar
+SHA-256  feca4db853371704338621c120acc5cc32300d8af635fa42414b6213301e216b
+
+https://repo.maven.apache.org/maven2/org/joml/joml/1.10.9/joml-1.10.9-sources.jar
+SHA-256  dca378f0e00ec9d13cd3c099629b38d6457e65f124c0c28e4c5479a8a60c1d60
+
+https://repo.maven.apache.org/maven2/org/joml/joml/1.10.9/joml-1.10.9.pom
+SHA-256  d5e047e8cae7e021a7b0a96ea406fa6831be7741172331e3c32b62d715bcf016
+POM license URL  https://www.opensource.org/licenses/mit-license.php
+
+https://repo.maven.apache.org/maven2/org/joml/joml/1.10.9/joml-1.10.9.module
+SHA-256  75d21164f264c79c331a60634b0e5ebdc6fdd391b536369ad74fda4b068d71d8
+
+The runtime manifest identifies build 587b1679a92a1bb6e4d4e85729615022933c136f.
+The project LICENSE at that commit and at the 1.10.9 tag was identical.
+
+https://raw.githubusercontent.com/JOML-CI/JOML/587b1679a92a1bb6e4d4e85729615022933c136f/LICENSE
+https://raw.githubusercontent.com/JOML-CI/JOML/1.10.9/LICENSE
+SHA-256  c043070fc7376139226cea94e02afd1af2f264699589484d3cbce91b29ffb2c5
+
+Archive checks covered 115 source entries and 145 runtime entries,
+excluding directories. Of the 143 class files, 121 refer to 89 Java
+sources and 21 refer to 21 Kotlin sources. No class refers to
+org/joml/JvmciCode.java or org/joml/experimental/Vector4fa.java.
+
+The Java headers contain 13 distinct copyright lines when preserving
+all spaces. The permission and warranty text matches the project LICENSE
+after whitespace normalization.

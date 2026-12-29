@@ -1,0 +1,2 @@
+*.txt -text
+SOURCES.json text eol=lf

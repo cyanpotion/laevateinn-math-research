@@ -1,0 +1,71 @@
+org.codehaus.woodstox:stax2-api:4.3.1
+Upstream source and verification
+
+The published POM identifies the release tag stax2-api-4.3.1.
+https://repo.maven.apache.org/maven2/org/codehaus/woodstox/stax2-api/4.3.1/stax2-api-4.3.1.pom
+https://github.com/FasterXML/stax2-api/tree/stax2-api-4.3.1
+Commit 8b6affc3fe5e2bf8a63929b48b04d4fe73efc359
+https://api.github.com/repos/FasterXML/stax2-api/git/trees/stax2-api-4.3.1?recursive=1
+
+LICENSE.txt is a byte-for-byte copy of the root LICENSE.
+The tag and commit URLs returned the same 1320 bytes.
+https://raw.githubusercontent.com/FasterXML/stax2-api/stax2-api-4.3.1/LICENSE
+https://raw.githubusercontent.com/FasterXML/stax2-api/8b6affc3fe5e2bf8a63929b48b04d4fe73efc359/LICENSE
+SHA-256   23ea581cb6573ec7a0e05b1f5c6c73024149885796c24489563f377775f7fdb2
+Git blob  c5719027225ea18eda4d9894ac4d1a725e8694cf
+
+The root LICENSE states "Copyright (c) 2008+, FasterXML, LLC".
+Both the binary and source JARs carry a separate META-INF/LICENSE
+with "<COPYRIGHT HOLDER> = FasterXML.com" and "<YEAR> = 2010-".
+The full upstream license is supplied separately without rewriting
+either notice or inferring an end year.
+https://raw.githubusercontent.com/FasterXML/stax2-api/8b6affc3fe5e2bf8a63929b48b04d4fe73efc359/src/main/resources/META-INF/LICENSE
+SHA-256   b3e969d18f690ab8783e4ec77729c9fea85691b8090c550bb3c626dda5e837a7
+Git blob  9b533931871d0ced3f6b026563b61641b033d014
+
+Artifact checksums
+https://repo.maven.apache.org/maven2/org/codehaus/woodstox/stax2-api/4.3.1/
+SHA-256 values were computed on the local artifacts. SHA-1 values
+were also checked against the corresponding Maven Central .sha1 files.
+
+stax2-api-4.3.1.jar
+  SHA-256  1953d9d443149769c8418fd4fb69284ba2f98adbbed304e9a050c360e28541c6
+  SHA-1    c2a6c7802434e7693d0cef0e7ab8cd4aa76e19be
+stax2-api-4.3.1-sources.jar
+  SHA-256  dd06f982b50de361b81c07bd1c259670f4d7d5775dfd6992e189021d78c0fbbb
+  SHA-1    b3003e6666a2efef9fd6b61ccc8ece9214613e7d
+stax2-api-4.3.1.pom
+  SHA-256  df8752f96fecefbe3640930ac791c4eee2c397e674d6ced59f4f5a0a5447914c
+  SHA-1    6b3206493a2f330b91f3a116392151a35a3a1476
+
+Source file notices
+https://raw.githubusercontent.com/FasterXML/stax2-api/8b6affc3fe5e2bf8a63929b48b04d4fe73efc359/src/main/java/
+Each line below is taken from a source JAR header, omitting the Java
+comment prefix. The 19 listed files match the release Git blobs.
+
+Copyright (c) 2004- Tatu Saloranta, tatu.saloranta@iki.fi
+  org/codehaus/stax2/ri/Stax2EventReaderImpl.java
+
+Copyright (c) 2005- Tatu Saloranta, tatu.saloranta@iki.fi
+  org/codehaus/stax2/XMLStreamReader2.java
+  org/codehaus/stax2/ri/typed/Base64DecoderBase.java
+  org/codehaus/stax2/ri/typed/CharArrayBase64Decoder.java
+  org/codehaus/stax2/ri/typed/NumberUtil.java
+  org/codehaus/stax2/ri/typed/StringBase64Decoder.java
+  org/codehaus/stax2/ri/typed/ValueEncoderFactory.java
+  org/codehaus/stax2/typed/Base64Variant.java
+  org/codehaus/stax2/typed/Base64Variants.java
+  org/codehaus/stax2/typed/TypedXMLStreamReader.java
+  org/codehaus/stax2/util/StreamWriterDelegate.java
+
+Copyright (c) 2006- Tatu Saloranta, tatu.saloranta@iki.fi
+  org/codehaus/stax2/ri/Stax2ReaderImpl.java
+  org/codehaus/stax2/ri/Stax2Util.java
+  org/codehaus/stax2/ri/Stax2WriterAdapter.java
+  org/codehaus/stax2/ri/Stax2WriterImpl.java
+  org/codehaus/stax2/ri/dom/DOMWrappingReader.java
+  org/codehaus/stax2/ri/dom/DOMWrappingWriter.java
+
+Copyright (c) 2008- Tatu Saloranta, tatu.saloranta@iki.fi
+  org/codehaus/stax2/ri/typed/AsciiValueEncoder.java
+  org/codehaus/stax2/ri/typed/ValueDecoderFactory.java

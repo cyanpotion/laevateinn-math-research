@@ -1,0 +1,27 @@
+{
+  "joml": {
+    "jar": "joml-1.10.9.jar",
+    "sha256": "feca4db853371704338621c120acc5cc32300d8af635fa42414b6213301e216b",
+    "existing": "licenses/script/JOML/LICENSE",
+    "files": {
+      "NOTICE.txt": "16f25b1e2a1539e8dffd0bf352f64d5cc3c2d7a9937ecc10386f8f637f3e20f1"
+    }
+  },
+  "stax2-api": {
+    "jar": "stax2-api-4.3.1.jar",
+    "sha256": "1953d9d443149769c8418fd4fb69284ba2f98adbbed304e9a050c360e28541c6",
+    "existing": "jar!/META-INF/LICENSE",
+    "files": {
+      "LICENSE.txt": "23ea581cb6573ec7a0e05b1f5c6c73024149885796c24489563f377775f7fdb2",
+      "PROVENANCE.txt": "83dcef6380e4020da3e794327dce52a09c68546b67df83e2506911233445923e"
+    }
+  },
+  "woodstox-core": {
+    "jar": "woodstox-core-7.3.0.jar",
+    "sha256": "246cb4845991ab52196ef90ee8a361164512b5cc7ec0547c9fab8f3db75f2679",
+    "existing": "jar!/META-INF/LICENSE",
+    "files": {
+      "NOTICES.txt": "1465066dfa5d1dfbc5e48a32fa28ed28d51b800cb7a808f1c3a78dafb79dc020"
+    }
+  }
+}

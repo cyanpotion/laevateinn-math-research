@@ -1,14 +1,13 @@
-// Synthetic bytes only. Never import the Windows launcher or use a real release.
+// Synthetic releases only. Never import the Windows launcher or use a real release.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { REQUIRED_FILES, withVerifiedRelease } from './verify-inventory.mjs';
+import { contents, row } from './inventory-fixture.mjs';
 
 const binary = 'runtime/java/bin/java.exe';
-const row = name => createHash('sha256').update(name).digest('hex') + '  ' + name;
 const inventory = REQUIRED_FILES.map(row).join('\n') + '\n';
 const missing = path => assert.rejects(lstat(path), { code: 'ENOENT' });
 
@@ -23,13 +22,13 @@ async function fixture(t) {
   t.after(async () => {
     assert.equal(await realpath(run), run);
     assert.equal(dirname(run), parent);
-    await rm(run, { recursive: true, force: true });
+    await rm(run, { recursive: true, force: true, maxRetries: 5 });
   });
   const warnings = [];
   t.mock.method(console, 'warn', (...parts) => warnings.push(parts.join(' ')));
   const source = join(run, '原包');
   const game = join(run, '研究室 Lævateinn');
-  for (const name of REQUIRED_FILES) await put(join(source, name), name);
+  for (const name of REQUIRED_FILES) await put(join(source, name), contents(name));
   await put(join(source, 'SHA256SUMS'), inventory);
   const verify = (visit, options) => withVerifiedRelease(source, game, visit, options);
   return { run, game, source, verify, warnings };
@@ -47,7 +46,7 @@ test('cleans only this copy and keeps the manifest, papers, logs, screenshots an
   });
   for (const name of REQUIRED_FILES) {
     await missing(join(game, name));
-    assert.equal(await readFile(join(source, name), 'utf8'), name);
+    assert.equal(await readFile(join(source, name), 'utf8'), contents(name));
   }
   await missing(join(game, 'runtime'));
   assert.equal(await readFile(join(game, 'SHA256SUMS'), 'utf8'), inventory);
@@ -143,7 +142,7 @@ for (const [reason, options] of [
   test('retains the entire copy on failure with ' + reason, async t => {
     const { game, verify, warnings } = await fixture(t);
     await assert.rejects(verify(() => { throw new Error('failed'); }, options), /failed/);
-    for (const name of REQUIRED_FILES) assert.equal(await readFile(join(game, name), 'utf8'), name);
+    for (const name of REQUIRED_FILES) assert.equal(await readFile(join(game, name), 'utf8'), contents(name));
     assert.ok(warnings.some(message => message.includes(reason) && message.includes(game)));
   });
 }
