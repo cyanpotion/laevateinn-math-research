@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Freeze;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -23,6 +24,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -153,6 +155,45 @@ public final class ReferenceStage implements Stage {
 
     @Override public boolean needsIndependent(Context context) throws IOException {
         return reviewDue(context) || ReferenceStageArchive.previous(context).initial() != null;
+    }
+
+    /** Bind the reader's assignment to the original local seal, without adding the seal to its prompt. */
+    static String blindKey(Context c, Message blind, String model) throws IOException {
+        if (model.isBlank()) return null;
+        var seal = ReferenceStageArchive.previous(c);
+        if (seal.initial() == null) return null;
+        var inputs = Map.of("attempt", seal.attempt(), "initial", seal.digest(), "manifest", seal.manifest(),
+                "pages", digest(seal.pages()));
+        return new ReviewMaterials(c.revision(), inputs, "citation-audit")
+                .resumeKey(blind, c.run().pending().rulesVersion(), model);
+    }
+
+    static boolean completeBlind(Answer answer) throws IOException {
+        return valid(answer, true) && answer.meaning() == Meaning.COMPLETE && ReferenceSubmission.isAudit(answer.data())
+                && !answer.searchSources().isEmpty() && answer.searchSources().stream()
+                        .allMatch(page -> ResponsesClient.publicPage(page).filter(page::equals).isPresent());
+    }
+
+    /** Never infer a successful search from the quotes or from the coordinator's request.txt. */
+    static boolean canResumeBlind(Context c, Answer answer) throws IOException {
+        if (!completeBlind(answer)) return false;
+        try {
+            var index = ReferenceStageInventory.read(c);
+            var seal = ReferenceStageArchive.previous(c, index);
+            if (seal.initial() == null || !index.manifest().equals(seal.manifest())
+                    || answer.requestId().equals(seal.initial().requestId())
+                    || answer.started().isBefore(seal.initial().submitted())) return false;
+            var freeze = new Freeze(c.id(), c.revision(), seal.attempt(), seal.manifest());
+            var read = ReferenceStageTable.read(c, index, freeze, answer, digest(answer.data()));
+            // Readers can cite different pages, but must be checking the same registered originals.
+            for (var entry : read.locations().entrySet()) {
+                String document = entry.getValue().split("#", 2)[0];
+                if (!seal.pages().path(entry.getKey()).asText("").startsWith(document + "#")) return false;
+            }
+            return true;
+        } catch (ReferenceStageInventory.Missing | UnavailableBuild | ReferenceStageSources.OutsideRegistration unavailable) {
+            return false;
+        }
     }
 
     /** Both readers receive the same mechanical index. The sealed table stays in coordinator context only. */
@@ -432,7 +473,9 @@ public final class ReferenceStage implements Stage {
         require(valid(previous.initial(), false) && valid(main, false) && ordered(previous, blind, main),
                 "初核、盲核和对照的会话或顺序无法核实。");
         var calls = run.pending().calls();
-        require(calls == null || calls.independent().toString().equals(blind.requestId())
+        require(calls == null || (calls.independent().toString().equals(blind.requestId())
+                || run.interruptedBlindReview().filter(id -> id.toString().equals(blind.requestId())).isPresent()
+                        && packet.at("/blind/correctionSearch/sourceCount").asInt() > 0)
                 && calls.coordinator().toString().equals(main.requestId()), "对照与本轮预留的请求不符。");
         var tables = readComparison(c, main, blind, previous, packet, index);
         for (var entry : tables.blind().locations().entrySet()) {
@@ -660,6 +703,15 @@ public final class ReferenceStage implements Stage {
                 && revision.equals(passed.report().revision()) && passed.report().gaps(6).isEmpty()
                 && !run.skipped().contains(6), "第 6 步未在本版完整通过。");
         var finalRecord = ReferenceStageArchive.committed(notebook, id, passed);
+        var calls = passed.attempt().calls();
+        String reader = finalRecord.at("/blind/session").asText();
+        if (passed.instructionReceipt() != null && passed.instructionReceipt().resumedReview() != null
+                || calls != null && !calls.independent().toString().equals(reader)) {
+            require(run.resumedBlindReview(passed).filter(origin -> origin.toString().equals(reader)).isPresent()
+                    && finalRecord.at("/blind/correctionSearch/sourceCount").asInt() > 0
+                    && calls.coordinator().toString().equals(finalRecord.at("/coordinator/session").textValue()),
+                    "无法核对暂存盲核的原请求及本轮对照记录。");
+        }
         String firstId = finalRecord.path("initialAttempt").asText();
         boolean found = false;
         ResearchRun.Event first = null;

@@ -297,42 +297,71 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         return interruptedReview(history.size() - 1, pending);
     }
 
+    /** A citation reader can be looked up only after the interrupted reservation was settled and recovered. */
+    public Optional<UUID> interruptedBlindReview() {
+        if (status() != Status.PENDING || step != 6) return Optional.empty();
+        return interruptedReview(history.size() - 1, pending);
+    }
+
+    /** Recheck the same chain after the comparison has passed, including on a cold reopen. */
+    public Optional<UUID> resumedBlindReview(Event passed) {
+        if (passed.step != 6 || passed.action != Action.PASS || passed.attempt == null
+                || passed.attempt.step != 6 || passed.attempt.calls == null) return Optional.empty();
+        var receipt = passed.instructionReceipt;
+        if (receipt == null || !receipt.answered || !receipt.sameTurn.isEmpty() || receipt.resumedReview == null
+                || !passed.attempt.calls.coordinator.equals(receipt.coordinator)) return Optional.empty();
+        return interruptedReview(history.lastIndexOf(passed) - 1, passed.attempt).filter(receipt.resumedReview::equals);
+    }
+
     private Optional<UUID> interruptedReview(int dispatch, Attempt next) {
-        if (!reviewDispatch(dispatch, next) || next.instructionCount != instructions().size()) return Optional.empty();
+        int task = next.step;
+        if (task != 5 && task != 6 || !reviewDispatch(dispatch, next)
+                || next.instructionCount != history.subList(0, dispatch).stream()
+                        .filter(event -> event.action == Action.INSTRUCT).count()) return Optional.empty();
         UUID origin = null;
         while (dispatch > 0) {
             // Only the recovery of this interruption and a possible group rollover may intervene.
             int i = dispatch - 1;
             boolean extended = history.get(i).action == Action.EXTEND;
             int priorGroup = extended ? next.group - 1 : next.group;
-            if (extended && !reviewControl(history.get(i--), priorGroup)) return Optional.empty();
+            if (extended && !reviewControl(history.get(i--), task, priorGroup)) return Optional.empty();
             boolean resumed = i >= 0 && history.get(i).action == Action.RESUME;
-            if (resumed && !reviewControl(history.get(i--), priorGroup)) return Optional.empty();
-            if (i < 0 || history.get(i).action != Action.RECOVER || !reviewControl(history.get(i--), priorGroup))
+            if (resumed && !reviewControl(history.get(i--), task, priorGroup)) return Optional.empty();
+            if (i < 0 || history.get(i).action != Action.RECOVER || !reviewControl(history.get(i--), task, priorGroup))
                 return Optional.empty();
             if (!resumed && i >= 0 && history.get(i).action == Action.RESUME) {
                 resumed = true;
-                if (!reviewControl(history.get(i--), priorGroup)) return Optional.empty();
+                if (!reviewControl(history.get(i--), task, priorGroup)) return Optional.empty();
             }
             if (i < 1) return Optional.empty();
             var interrupted = history.get(i--);
             var prior = interrupted.attempt;
-            if (interrupted.action != Action.INTERRUPT || interrupted.step != 5 || interrupted.group != priorGroup
+            if (interrupted.action != Action.INTERRUPT || interrupted.step != task || interrupted.group != priorGroup
                     || interrupted.report != null || interrupted.instruction != null || prior == null
-                    || prior.group != priorGroup || !prior.revision.equals(next.revision)
+                    || prior.step != task || prior.group != priorGroup || !prior.revision.equals(next.revision)
                     || !prior.rulesVersion.equals(next.rulesVersion) || prior.instructionCount != next.instructionCount
                     || !interrupted.gaps.equals(history.get(dispatch).gaps)) return Optional.empty();
-            if (extended ? next.number != 1 || prior.number != groupLimit(5, priorGroup)
+            if (extended ? next.number != 1 || prior.number != groupLimit(task, priorGroup)
                     : next.number != prior.number + 1) return Optional.empty();
+            var receipt = interrupted.instructionReceipt;
+            // Only citation audits checkpoint before the coordinator starts. UNKNOWN alone
+            // never releases the reservation. A later explicit loss decision settles it.
+            if (task == 6 && history.get(i).action == Action.UNKNOWN) {
+                var unknown = history.get(i--);
+                if (unknown.step != task || unknown.group != priorGroup || !prior.equals(unknown.attempt)
+                        || unknown.instruction != null || unknown.report != null || receipt != null)
+                    return Optional.empty();
+                receipt = unknown.instructionReceipt;
+            }
             if (resumed) {
+                if (i < 0) return Optional.empty();
                 // A held request can settle before the player resumes and clears the block.
                 var held = history.get(i--);
-                if (held.action != Action.PAUSE && held.action != Action.STOP || held.step != 5
+                if (held.action != Action.PAUSE && held.action != Action.STOP || held.step != task
                         || held.group != priorGroup || !prior.equals(held.attempt) || held.report != null
                         || held.instruction != null || held.instructionReceipt != null) return Optional.empty();
             }
             if (!reviewDispatch(i, prior)) return Optional.empty();
-            var receipt = interrupted.instructionReceipt;
             if (receipt != null && (receipt.answered || !prior.calls.coordinator.equals(receipt.coordinator)
                     || !receipt.sameTurn.isEmpty()))
                 return Optional.empty();
@@ -349,16 +378,16 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     }
 
     private boolean reviewDispatch(int index, Attempt attempt) {
-        if (index < 0 || attempt.step != 5 || attempt.calls == null || attempt.group < 1 || attempt.number < 1
+        if (index < 0 || attempt.calls == null || attempt.group < 1 || attempt.number < 1
                 || !attempt.id.equals(id + "-attempt-" + (index + 1))) return false;
         var sent = history.get(index);
-        return sent.action == Action.DISPATCH && sent.step == 5 && sent.group == attempt.group
+        return sent.action == Action.DISPATCH && sent.step == attempt.step && sent.group == attempt.group
                 && attempt.equals(sent.attempt) && sent.report == null && sent.instruction == null
                 && sent.instructionReceipt == null;
     }
 
-    private static boolean reviewControl(Event event, int group) {
-        return event.step == 5 && event.group == group && event.attempt == null && event.report == null
+    private static boolean reviewControl(Event event, int task, int group) {
+        return event.step == task && event.group == group && event.attempt == null && event.report == null
                 && event.instruction == null && event.instructionReceipt == null;
     }
 

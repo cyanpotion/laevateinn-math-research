@@ -142,7 +142,12 @@ final class StudioBudget {
     }
 
     /** Check the actual reviewer reservation, including a stream reconnected before its first result. */
-    synchronized boolean reviewPaid(UUID owner, String paper, String model, UUID request) {
+    boolean reviewPaid(UUID owner, String paper, String model, UUID request) {
+        return reviewPaid(owner, paper, 5, model, request);
+    }
+
+    synchronized boolean reviewPaid(UUID owner, String paper, int step, String model, UUID request) {
+        if (step != 5 && step != 6) return false;
         refresh();
         if (blocked) return false;
         UUID expected = request;
@@ -151,7 +156,8 @@ final class StudioBudget {
             if (!started ? !row.request().requestId().equals(expected.toString())
                     : !expected.equals(row.reconnectOf())) continue;
             var current = UUID.fromString(row.request().requestId());
-            if (!row.request().equals(BudgetLog.request(owner, paper, 5, true, model, current))
+            if (!started && row.reconnectOf() != null
+                    || !row.request().equals(BudgetLog.request(owner, paper, step, true, model, current))
                     || active.contains(row.request().requestId())) return false;
             if (row.usage().outcome() == Outcome.COMPLETED) return true;
             expected = current;

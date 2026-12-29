@@ -322,6 +322,17 @@ public final class ResearchPilot implements AutoCloseable {
         default void saveReview(String basis, ReviewCheckpoint.Sheet sheet) throws IOException { }
         default void clearReview(String basis, UUID request) throws IOException { }
         default String reviewModel() { return ""; }
+        /** An implementation supporting only scoring reviews must never lend that slot to a blind citation audit. */
+        default String reviewModel(int step) { return step == 5 ? reviewModel() : ""; }
+        default Optional<ReviewCheckpoint.Sheet> loadReview(int step, String basis, UUID request) throws IOException {
+            return step == 5 ? loadReview(basis, request) : Optional.empty();
+        }
+        default void saveReview(int step, String basis, ReviewCheckpoint.Sheet sheet) throws IOException {
+            if (step == 5) saveReview(basis, sheet);
+        }
+        default void clearReview(int step, String basis, UUID request) throws IOException {
+            if (step == 5) clearReview(basis, request);
+        }
         /** Only a scoring review can receive a frozen proof. Citation checks and format fixes use sendObserved. */
         default Response reviewObserved(UUID request, Message message, int step, ReviewMaterials review)
                 throws IOException, InterruptedException {
@@ -831,6 +842,7 @@ public final class ResearchPilot implements AutoCloseable {
                     ? ctx.notebook().draft(ctx.id(), ctx.edition()).orElseThrow(IOException::new).body() : "";
             String independentReply = "";
             String reviewKey = null;
+            UUID checkpoint = null;
             List<String> blindGaps = List.of();
             if ((run.step() == 5 || run.step() == 6) && stage.needsIndependent(ctx)) {
                 if (round.independent().isEmpty()) return Result.rejected("缺少能交给复核人的匿名稿件。");
@@ -840,25 +852,34 @@ public final class ResearchPilot implements AutoCloseable {
                         : Map.<String, Boolean>of();
                 String editionCode = scorecard ? ReviewBasis.read(ctx).map(ReviewBasis::receiptId).orElse(null) : null;
                 Optional<ReviewCheckpoint.Sheet> previous = Optional.empty();
+                Optional<UUID> interrupted = Optional.empty();
                 if (run.step() == 5 && reviewMaterials != null) {
-                    reviewKey = reviewMaterials.resumeKey(blind, round.rules().digest(), grant.channel.reviewModel());
-                    var interrupted = run.interruptedReview();
-                    if (interrupted.isPresent()) {
-                        check(ctx, round, grant, policies);
-                        previous = grant.channel.loadReview(reviewKey, interrupted.get());
-                        if (previous.isPresent() && !previous.get().request().equals(interrupted.get()))
-                            throw new IOException("独审记录与本轮不符。");
-                    }
+                    reviewKey = reviewMaterials.resumeKey(blind, round.rules().digest(), grant.channel.reviewModel(5));
+                    interrupted = run.interruptedReview();
+                } else if (!scorecard && stage instanceof ReferenceStage) {
+                    reviewKey = ReferenceStage.blindKey(ctx, blind, grant.channel.reviewModel(6));
+                    interrupted = run.interruptedBlindReview();
+                }
+                if (reviewKey != null && interrupted.isPresent()) {
+                    check(ctx, round, grant, policies);
+                    previous = grant.channel.loadReview(run.step(), reviewKey, interrupted.get());
+                    if (previous.isPresent() && !previous.get().request().equals(interrupted.get()))
+                        throw new IOException("独审记录与本轮不符。");
                 }
                 if (previous.isPresent()) {
                     var sheet = previous.get();
-                    update(ctx, "复核上次独审结果，继续主笔审稿");
-                    independentReply = sheet.text();
-                    second = receive(stage, new Response(sheet.text(), sheet.sources()), sheet.request(),
+                    var restored = receive(stage, new Response(sheet.text(), sheet.sources()), sheet.request(),
                             sheet.started(), sheet.ended(), true, true, round, policies, optionalScores);
-                    ReviewStage.checkBlindDelivery(second.answer(), frozenBody, editionCode, null);
-                    coordinator.resumedReview = sheet.request();
-                } else {
+                    if (scorecard) ReviewStage.checkBlindDelivery(restored.answer(), frozenBody, editionCode, null);
+                    else ReferenceStage.checkOmissionDelivery(ctx, null, restored.answer());
+                    if (scorecard || ReferenceStage.canResumeBlind(ctx, restored.answer())) {
+                        update(ctx, scorecard ? "复核上次独审结果，继续主笔审稿" : "已核对原盲核表和检索记录，继续主笔对照");
+                        independentReply = sheet.text();
+                        second = restored;
+                        checkpoint = coordinator.resumedReview = sheet.request();
+                    }
+                }
+                if (second == null) {
                     update(ctx, "独立只读复核与公开检索");
                     UUID request = calls.independent();
                     check(ctx, round, grant, policies);
@@ -901,6 +922,16 @@ public final class ResearchPilot implements AutoCloseable {
                     }
                 }
                 reviewFailure = Unavailable.Issue.INDEPENDENT_REPLY;
+                // A validated citation table precedes the coordinator's POST. Preserve the
+                // original request, corrected envelope and actual search evidence together.
+                if (!scorecard && reviewKey != null && checkpoint == null
+                        && ReferenceStage.completeBlind(second.answer())) {
+                    check(ctx, round, grant, policies);
+                    var answer = second.answer();
+                    grant.channel.saveReview(6, reviewKey, new ReviewCheckpoint.Sheet(calls.independent(),
+                            independentReply, answer.searchSources(), answer.started(), answer.submitted()));
+                    checkpoint = calls.independent();
+                }
                 if (second.answer().meaning() != StepReport.Meaning.COMPLETE) {
                     var result = second.parsed();
                     blindGaps = result.gaps().isEmpty() ? List.of(result.summary()) : result.gaps();
@@ -981,12 +1012,12 @@ public final class ResearchPilot implements AutoCloseable {
                 if (proofFiles && raw.sources() == null) throw Unavailable.workspace(true);
             } catch (Unavailable failure) {
                 // Only a verified sheet interrupted by the local budget may be reused.
-                if (failure.reason == Unavailable.Reason.BUDGET && reviewKey != null && second != null
+                if (failure.reason == Unavailable.Reason.BUDGET && scorecard && reviewKey != null && second != null
                         && coordinator.resumedReview == null && !ctx.heldReplyOnly()) {
                     sending = false;
                     check(ctx, round, grant, policies);
                     var answer = second.answer();
-                    grant.channel.saveReview(reviewKey, new ReviewCheckpoint.Sheet(calls.independent(),
+                    grant.channel.saveReview(5, reviewKey, new ReviewCheckpoint.Sheet(calls.independent(),
                             independentReply, answer.searchSources(), answer.started(), answer.submitted()));
                 }
                 if (!search || !missingSource(failure)) throw failure;
@@ -999,9 +1030,9 @@ public final class ResearchPilot implements AutoCloseable {
             }
             sending = false;
             accepted = true;
-            if (coordinator.resumedReview != null) {
+            if (checkpoint != null) {
                 try {
-                    grant.channel.clearReview(reviewKey, coordinator.resumedReview);
+                    grant.channel.clearReview(run.step(), reviewKey, checkpoint);
                 } catch (IOException unavailable) {
                     // The settled attempt breaks the recovery chain even if cleanup fails.
                     update(ctx, "主笔已回复，上次的独审暂存未能清除。");

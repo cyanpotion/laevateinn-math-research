@@ -39,16 +39,16 @@ public final class ReviewCheckpoint {
     private final String binding;
     private final UUID request;
 
-    private ReviewCheckpoint(Path profile, String id, String account, String harness, String basis, UUID request)
+    private ReviewCheckpoint(Path profile, String id, String account, String harness, int step, String basis, UUID request)
             throws IOException {
-        if (!profile.equals(profile.normalize()) || !UUID.fromString(account).toString().equals(account)
+        if (step != 5 && step != 6 || !profile.equals(profile.normalize()) || !UUID.fromString(account).toString().equals(account)
                 || !HASH.matcher(basis).matches() || request == null) throw new IOException(DAMAGED);
         this.profile = profile.toAbsolutePath();
         for (var field : List.of(this.profile.toString(), id, harness)) {
             if (field.isBlank() || field.indexOf('\0') >= 0 || !UTF_8.newEncoder().canEncode(field))
                 throw new IOException(DAMAGED);
         }
-        key = digest(String.join("\0", FORMAT, this.profile.toString(), id, "5", account, harness));
+        key = digest(String.join("\0", FORMAT, this.profile.toString(), id, Integer.toString(step), account, harness));
         binding = digest(String.join("\0", key, basis, request.toString()));
         this.request = request;
     }
@@ -56,8 +56,13 @@ public final class ReviewCheckpoint {
     /** Replace a complete slot under its profile lock, preserving a damaged or misplaced original. */
     public static void save(Path profile, String id, String account, String harness, String basis, Sheet sheet)
             throws IOException {
+        save(profile, id, account, harness, 5, basis, sheet);
+    }
+
+    public static void save(Path profile, String id, String account, String harness, int step, String basis, Sheet sheet)
+            throws IOException {
         try {
-            var slot = new ReviewCheckpoint(profile, id, account, harness, basis, sheet.request());
+            var slot = new ReviewCheckpoint(profile, id, account, harness, step, basis, sheet.request());
             var bytes = slot.encode(sheet);
             ProfileFiles.updateFormalization(slot.profile, CATEGORY, slot.key + ".bin", current -> {
                 if (current.isPresent()) slot.decode(current.get());
@@ -72,8 +77,13 @@ public final class ReviewCheckpoint {
     /** Read without creating a profile. A different request or review basis has no matching answer. */
     public static Optional<Sheet> load(Path profile, String id, String account, String harness, String basis, UUID request)
             throws IOException {
+        return load(profile, id, account, harness, 5, basis, request);
+    }
+
+    public static Optional<Sheet> load(Path profile, String id, String account, String harness, int step, String basis,
+                                       UUID request) throws IOException {
         try {
-            var slot = new ReviewCheckpoint(profile, id, account, harness, basis, request);
+            var slot = new ReviewCheckpoint(profile, id, account, harness, step, basis, request);
             var data = ProfileFiles.readFormalization(slot.profile, CATEGORY, slot.key + ".bin");
             return data.isEmpty() ? Optional.empty() : slot.decode(data.get());
         } catch (IOException | RuntimeException failure) {
@@ -88,8 +98,13 @@ public final class ReviewCheckpoint {
     /** Erase only the requested sheet. The atomic replacement keeps just the bound empty header. */
     public static boolean clear(Path profile, String id, String account, String harness, String basis, UUID request)
             throws IOException {
+        return clear(profile, id, account, harness, 5, basis, request);
+    }
+
+    public static boolean clear(Path profile, String id, String account, String harness, int step, String basis,
+                                UUID request) throws IOException {
         try {
-            var slot = new ReviewCheckpoint(profile, id, account, harness, basis, request);
+            var slot = new ReviewCheckpoint(profile, id, account, harness, step, basis, request);
             ProfileFiles.updateFormalization(slot.profile, CATEGORY, slot.key + ".bin", current -> {
                 if (current.isEmpty() || slot.decode(current.get()).isEmpty()) throw new Miss();
                 return slot.header(new byte[HEADER]);

@@ -290,6 +290,8 @@ final class StudioChannel implements ResearchPilot.Channel {
         if (firstStep <= 5) text.append("\n第 5 步主笔因本机预算中断时，独审报告暂存本机。")
                 .append("同账号、同通道、模型和材料不变时，重新授权后可接着处理这份报告。");
         if (firstStep < 7) {
+            text.append("\n第 6 步主笔对照前，完整盲核表与检索记录暂存本机。主笔中断结算后，")
+                    .append("同账号、同通道、同模型和同版核验材料重新授权时，可接用原表。结果未知时须先核对请求。");
             text.append("\n必搜轮次须搜索并核实公开网页。只打开链接或检索完成后缺少可核对的来源时，")
                     .append("在有效委托内自动补查，可能额外消耗用量。");
         }
@@ -636,29 +638,43 @@ final class StudioChannel implements ResearchPilot.Channel {
         }
     }
 
-    @Override public String reviewModel() {
-        var choice = models.choice(5);
+    @Override public String reviewModel() { return reviewModel(5); }
+
+    @Override public String reviewModel(int step) {
+        var choice = models.choice(step);
         return choice.slug() + "\0" + choice.effort();
     }
 
-    private void verifyReview(UUID request) throws IOException {
-        if (!valid() || !budget.reviewPaid(owner.id(), id, models.choice(5).slug(), request))
+    private void verifyReview(int step, UUID request) throws IOException {
+        if (!valid() || !budget.reviewPaid(owner.id(), id, step, models.choice(step).slug(), request))
             throw new IOException("无法核对原独审的委托和本机预算记录。");
     }
 
     @Override public Optional<ReviewCheckpoint.Sheet> loadReview(String basis, UUID request) throws IOException {
-        var saved = ReviewCheckpoint.load(profile, id, owner.id().toString(), mode.name(), basis, request);
-        if (saved.isPresent()) verifyReview(request);
+        return loadReview(5, basis, request);
+    }
+
+    @Override public Optional<ReviewCheckpoint.Sheet> loadReview(int step, String basis, UUID request) throws IOException {
+        var saved = ReviewCheckpoint.load(profile, id, owner.id().toString(), mode.name(), step, basis, request);
+        if (saved.isPresent()) verifyReview(step, request);
         return saved;
     }
 
     @Override public void saveReview(String basis, ReviewCheckpoint.Sheet sheet) throws IOException {
-        verifyReview(sheet.request());
-        ReviewCheckpoint.save(profile, id, owner.id().toString(), mode.name(), basis, sheet);
+        saveReview(5, basis, sheet);
+    }
+
+    @Override public void saveReview(int step, String basis, ReviewCheckpoint.Sheet sheet) throws IOException {
+        verifyReview(step, sheet.request());
+        ReviewCheckpoint.save(profile, id, owner.id().toString(), mode.name(), step, basis, sheet);
     }
 
     @Override public void clearReview(String basis, UUID request) throws IOException {
-        ReviewCheckpoint.clear(profile, id, owner.id().toString(), mode.name(), basis, request);
+        clearReview(5, basis, request);
+    }
+
+    @Override public void clearReview(int step, String basis, UUID request) throws IOException {
+        ReviewCheckpoint.clear(profile, id, owner.id().toString(), mode.name(), step, basis, request);
     }
 
     @Override public ResearchPilot.Response reviewObserved(UUID request, Message message, int step,

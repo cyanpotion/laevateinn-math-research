@@ -131,17 +131,22 @@ final class StudioReviewBudgetTest {
         assertEquals(3, BudgetLog.load(profile).receipts().size());
     }
 
-    @Test void aReconnectedReviewerStillUsesTheOriginalReservation() throws Exception {
+    @ParameterizedTest @ValueSource(ints = {5, 6})
+    void aReconnectedReviewerStillUsesTheOriginalReservation(int step) throws Exception {
         var budget = configured(5, 5);
         var first = UUID.randomUUID();
-        try (var posts = new StudioToolPosts(budget.begin(owner, "one", 5, true, "model", first),
+        try (var posts = new StudioToolPosts(budget.begin(owner, "one", step, true, "model", first),
                 () -> true, evidence())) {
             posts.reconnect(false);
             posts.reconnect(true);
-            assertFalse(budget.reviewPaid(owner, "one", "model", first));
+            assertFalse(budget.reviewPaid(owner, "one", step, "model", first));
             posts.finish(new Usage(Outcome.COMPLETED, 2, 3));
         }
-        assertTrue(new StudioBudget(profile).reviewPaid(owner, "one", "model", first));
+        var restored = new StudioBudget(profile);
+        assertTrue(restored.reviewPaid(owner, "one", step, "model", first));
+        assertFalse(restored.reviewPaid(owner, "one", step == 5 ? 6 : 5, "model", first));
+        var tail = BudgetLog.load(profile).receipts().getLast();
+        assertFalse(restored.reviewPaid(owner, "one", step, "model", UUID.fromString(tail.request().requestId())));
     }
 
     private ResearchTools evidence() {

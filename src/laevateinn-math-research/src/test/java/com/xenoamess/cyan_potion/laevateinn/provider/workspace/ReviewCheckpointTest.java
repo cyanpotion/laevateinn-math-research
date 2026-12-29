@@ -64,6 +64,21 @@ class ReviewCheckpointTest {
             assertFalse(failure.toString().contains(value));
     }
 
+    @Test void scoringAndBlindCitationEvidenceHaveDisjointSlotsEvenForTheSameRequest() throws Exception {
+        save(BASIS, FIRST);
+        assertTrue(ReviewCheckpoint.load(profile, ID, ACCOUNT, MODE, 6, BASIS, FIRST.request()).isEmpty());
+        var blind = new Sheet(FIRST.request(), "blind", FIRST.sources(), FIRST.started(), FIRST.ended());
+        ReviewCheckpoint.save(profile, ID, ACCOUNT, MODE, 6, BASIS, blind);
+        assertEquals(blind, ReviewCheckpoint.load(profile, ID, ACCOUNT, MODE, 6, BASIS, FIRST.request()).orElseThrow());
+        assertTrue(ReviewCheckpoint.load(profile, ID, UUID.randomUUID().toString(), MODE, 6, BASIS, FIRST.request()).isEmpty());
+        assertTrue(ReviewCheckpoint.load(profile, ID, ACCOUNT, MODE + "2", 6, BASIS, FIRST.request()).isEmpty());
+        assertTrue(ReviewCheckpoint.load(profile, ID, ACCOUNT, MODE, 6, "d".repeat(64), FIRST.request()).isEmpty());
+        refused(() -> ReviewCheckpoint.save(profile, ID, ACCOUNT, MODE, 4, BASIS, blind));
+        assertTrue(ReviewCheckpoint.clear(profile, ID, ACCOUNT, MODE, 6, BASIS, FIRST.request()));
+        assertTrue(ReviewCheckpoint.load(profile, ID, ACCOUNT, MODE, 6, BASIS, FIRST.request()).isEmpty());
+        assertEquals(FIRST, load(BASIS, FIRST.request()).orElseThrow());
+    }
+
     @Test void opaqueSingleSlotKeepsExactTextSourcesAndNanosecondsOnlyForThisBinding() throws Exception {
         assertTrue(load(BASIS, FIRST.request()).isEmpty());
         assertTrue(Files.notExists(profile.resolve("review-checkpoints")));

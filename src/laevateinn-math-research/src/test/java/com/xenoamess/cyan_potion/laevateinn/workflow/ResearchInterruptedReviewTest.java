@@ -29,6 +29,30 @@ class ResearchInterruptedReviewTest {
         return sent.interrupted(sent.pending().id(), "中断");
     }
 
+    @Test void aBlindReaderSurvivesOnlySettledInterruptionsAndAnUnchangedReservationChain() {
+        var first = dispatch(ResearchRun.start("paper", 6, 1));
+        UUID original = first.pending().calls().independent();
+        var unknown = first.uncertain(first.pending().id());
+        assertTrue(unknown.interruptedBlindReview().isEmpty());
+        assertTrue(unknown.recover().interruptedBlindReview().isEmpty());
+        var ready = interrupt(unknown).recover().extend(2);
+        var second = dispatch(ready);
+        assertEquals(Optional.of(original), second.interruptedBlindReview());
+        assertTrue(second.interruptedReview().isEmpty());
+        var stopped = second.uncertain(second.pending().id())
+                .withInstructionReceipt(second.pending(), receipt(second, false, original));
+        assertEquals(Optional.of(original), dispatch(interrupt(stopped).recover()).interruptedBlindReview());
+        for (var bad : List.of(dispatch(ready.instruct("new", "核对新来源")),
+                ready.dispatch("v2", "rules", CallIds.random()), ready.dispatch("v1", "changed", CallIds.random()),
+                dispatch(first.reject(first.pending().id(), "未受理").recover()),
+                dispatch(interrupt(second).withInstructionReceipt(second.pending(),
+                        receipt(second, false, UUID.randomUUID())).recover()),
+                dispatch(interrupt(second).withInstructionReceipt(second.pending(), receipt(second, true, original)).recover()),
+                dispatch(interrupt(dispatch(ResearchRun.start("paper", 5))).recover()))) {
+            assertTrue(bad.interruptedBlindReview().isEmpty());
+        }
+    }
+
     private static InstructionReceipt receipt(ResearchRun sent, boolean answered, UUID review) {
         return new InstructionReceipt(sent.pending().calls().coordinator(), answered, List.of(), review);
     }

@@ -111,6 +111,31 @@ final class StudioChannelAuthorizationTest {
         assertEquals(1, BudgetLog.load(profile).receipts().size());
     }
 
+    @Test void blindCitationResumeNeedsTheActualStepSixReaderAndANewValidGrant() throws Exception {
+        var request = UUID.randomUUID();
+        var sheet = new ReviewCheckpoint.Sheet(request, "blind", List.of("https://example.org/source"),
+                Instant.EPOCH, Instant.EPOCH.plusSeconds(1));
+        String basis = "a".repeat(64);
+        assertTrue(channel.description().contains("完整盲核表与检索记录暂存本机"));
+        assertThrows(IOException.class, () -> channel.saveReview(6, basis, sheet));
+        var choice = room.models.snapshot(room, PAPER, 4).choice(6);
+        try (var ticket = room.budget.begin(owner, PAPER, 6, true, choice.slug(), request)) {
+            ticket.finish(Outcome.COMPLETED);
+        }
+        assertThrows(IOException.class, () -> channel.saveReview(5, basis, sheet));
+        channel.saveReview(6, basis, sheet);
+        channel.close();
+        assertThrows(IOException.class, () -> channel.loadReview(6, basis, request));
+        try (var resumed = new StudioChannel(room, PAPER, profile, 70, 6)) {
+            assertEquals(sheet, resumed.loadReview(6, basis, request).orElseThrow());
+            assertTrue(resumed.loadReview(5, basis, request).isEmpty());
+            resumed.clearReview(6, basis, request);
+            assertTrue(resumed.loadReview(6, basis, request).isEmpty());
+        }
+        assertEquals(0, requests.get());
+        assertEquals(1, BudgetLog.load(profile).receipts().size());
+    }
+
     @AfterEach void close() {
         if (channel != null) channel.close();
         if (room != null) room.close();
