@@ -13,7 +13,7 @@ const codexBinary = `${codexRoot}/bin/codex.exe`;
 const proggyNotices = ['licenses/font/ProggyClean-LICENSE.txt', 'licenses/font/ProggyClean-SOURCES.md'];
 // Pin this checkout's catalog. A release cannot supply its own policy.
 const lwjglIndex = 'licenses/lwjgl/SOURCES.json';
-const lwjglSha256 = 'ef2a96a826b34ce8b9217f5dbd7d42130772dd82ff4a4a4929282bfdd2c235e7';
+const lwjglSha256 = '2a9b6f190b88a014e1b03302f0b1526fcbe08fdf51359896cc9adde1a1612321';
 const lwjglBytes = await readFile(new URL(lwjglIndex, import.meta.url));
 assert.equal(createHash('sha256').update(lwjglBytes).digest('hex'), lwjglSha256, 'Unexpected LWJGL source catalog');
 const lwjgl = JSON.parse(lwjglBytes);
@@ -25,6 +25,8 @@ for (const group of Object.values(lwjgl.notices)) {
 const priorWindows = new Set([
   '1c0f05206e0f62a6490ff11edf6be24be18066214fcff5b6bf7a294d71841d89', // 0ecdfafdd
   'f328d8d4a9136fa5d73c7ebc8cb175e456e4a3454a341cf1d75afdf0403c1c3c', // 61d8bbdc2
+  'edc63d616b9a23671299bbf26e5f935549942dfb09b3832cc4f92a57e6a2309a', // f4972d7ce
+  'd1fb9f4a29b9561fecec816b38268568f017c407874faa3e5cd4ca7afefac517', // 66489587d
 ]);
 const sourceHan = 'engine/cyan_potion/resources/www/fonts/SourceHanSansSC-Normal.otf';
 const sourceHanNotices = 'licenses/font/source-han-sans';

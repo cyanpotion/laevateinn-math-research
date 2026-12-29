@@ -13,6 +13,6 @@
 
 ## 其他绑定
 
-- `lwjgl-assimp` 同时含 Assimp 和 Draco。两端 JAR 内 Assimp 的 `.git` 标识对应 [Assimp 6.0.5](https://github.com/assimp/assimp/tree/392a658f9c271be965271f45e7521a1b80ea4392)，另附其许可。Windows DLL 版本资源写作 6.0.2.0 和提交 [02087824](https://github.com/LWJGL-CI/assimp/commit/02087824e6e7ac4f22e7e5ad0c1a3d2e79f749fa)。该提交的 [CMakeLists.txt](https://github.com/LWJGL-CI/assimp/blob/02087824e6e7ac4f22e7e5ad0c1a3d2e79f749fa/CMakeLists.txt) 标记 6.0.2，另附该树中的 Assimp 和 zlib 许可。两份源码树中的 Draco 版本头均标记 1.5.7，许可与 [Draco 1.5.7 原件](assimp/draco-1.5.7-LICENSE.txt)逐字节一致，另附 AUTHORS。JAR 未为 Draco 单列提交号。Assimp 的构建记录和传递依赖仍需复核。
-- [头文件记录](headers.tsv)列出 Nuklear、par 和 stb 原文行号、版本、摘要。Nuklear 4.13.3 项目与头文件的声明年份不同，两份均附。内嵌 ProggyClean 的声明见 [字体来源](../font/ProggyClean-SOURCES.md)。par 保留三份头文件中的 MIT 声明。stb 九份源文件中的许可正文相同，合并为一份。
+- `lwjgl-assimp` 的 Windows x64 原生库为 Assimp 6.0.2，Linux x64 为 6.0.5。两者随附的 Git 标识相同，Windows DLL 的实际版本与标识不符。版本依据、Draco 和传递依赖声明见 [Assimp 来源说明](assimp/NOTICE.md)。
+- [头文件记录](headers.tsv)列出 Assimp 相关代码、Nuklear、par 和 stb 原文行号、版本、摘要。Nuklear 4.13.3 项目与头文件的声明年份不同，两份均附。内嵌 ProggyClean 的声明见 [字体来源](../font/ProggyClean-SOURCES.md)。par 保留三份头文件中的 MIT 声明。stb 九份源文件中的许可正文相同，合并为一份。
 - JAWT 和 ODBC 在这里仅含 LWJGL Java 绑定，无独立原生 JAR。Java 运行时声明见 `runtime/java/legal/`。模块许可清单不代表所有平台都启用了每个可选后端。

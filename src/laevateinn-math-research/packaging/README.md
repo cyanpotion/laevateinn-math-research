@@ -117,7 +117,7 @@ node "$packaging\verify-windows.mjs" $release --headless
 
 ### Windows 离线升级与回滚
 
-在上述测试环境中，将 `$oldRelease` 和 `$release` 分别指向未游玩、可信、游戏 JAR 不同的旧版和新版 Windows 发行目录。只有旧端可使用已核验的 `0ecdfafdd` 或 `61d8bbdc2` 原始 Windows 清单，摘要须完全相同。其他旧端和全部新端均按当前规则核验。临时目录应位于两份发行目录之外，并能同时容纳两份副本。
+在上述测试环境中，将 `$oldRelease` 和 `$release` 分别指向未游玩、可信、游戏 JAR 不同的旧版和新版 Windows 发行目录。只有旧端可使用已核验的 `0ecdfafdd`、`61d8bbdc2`、`f4972d7ce` 或 `66489587d` 原始 Windows 清单，摘要须完全相同。其他旧端和全部新端均按当前规则核验。临时目录应位于两份发行目录之外，并能同时容纳两份副本。
 
 ```powershell
 node "$packaging\verify-upgrade.mjs" $oldRelease $release
@@ -140,6 +140,8 @@ node "$packaging\verify-upgrade.mjs" $oldRelease $release
 
 ### LWJGL 许可和来源
 
-两平台各有 57 个 LWJGL 3.4.3 JAR，含 26 个平台原生 JAR。打包和验收分别按仓库中的[固定来源表](licenses/lwjgl/SOURCES.json)核对运行库、许可原文、源码归档及依赖表。升级库时，复核 [Maven Central 摘要及模块许可](licenses/lwjgl/SOURCES.md)，同步更新来源表和 `package.py`、`verify-inventory.mjs` 中的来源表摘要。跨平台使用相同原件和 LF 字节。
+两平台各有 57 个 LWJGL 3.4.3 JAR，含 26 个平台原生 JAR。打包和验收分别按仓库中的[固定来源表](licenses/lwjgl/SOURCES.json)核对运行库、许可原文、源码归档及依赖表。升级库时，复核 [Maven Central 摘要及模块许可](licenses/lwjgl/SOURCES.md)，同步更新来源表和 `package.py`、`verify-inventory.mjs` 中的来源表摘要。保留原件字节，两份 pugixml 许可使用上游 CRLF，其他文件按本目录的 `.gitattributes` 处理。
 
-`61d8bbdc2` 旧候选缺少上述原生库材料，应重新打包后再验收。公开发行前仍应复核 Assimp 构建来源和传递依赖，按 [OpenAL Soft 许可](licenses/lwjgl/openal/COPYING)复核链接及源码交付，并分别在 Windows 和 Linux 实测修改后库的构建、替换和音频输出。
+旧候选需按本版来源表重新打包。两平台 [Assimp 版本](licenses/lwjgl/assimp/NOTICE.md) 不同，Windows 随库 Git 标识和 DLL 不符，Linux 库内修订值为零。上游升级时按实际版本复核传递依赖声明。
+
+[OpenAL Soft](licenses/lwjgl/openal/NOTICE.md) 已用 Windows 本机工具离线编译原始源码并独立验证 LWJGL 加载和恢复。公开发行前仍需按[许可](licenses/lwjgl/openal/COPYING)复核链接及源码交付，在 Linux 验证构建和替换，并分别验证实际修改后的库与游戏音频输出。

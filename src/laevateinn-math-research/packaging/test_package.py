@@ -88,6 +88,21 @@ class PackageTest(unittest.TestCase):
             self.assertNotIn(license_file, indexed)
             self.assertNotIn(source_file, indexed)
 
+    def test_assimp_indexes_platform_notices_and_preserves_upstream_bytes(self):
+        assimp = package.LWJGL["notices"]["lwjgl-assimp"]
+        prefix = "licenses/lwjgl/assimp/"
+        for name, year in (("pugixml-02087824-LICENSE.txt", "2025"), ("pugixml-LICENSE.txt", "2026")):
+            original = package.HERE / prefix / name
+            self.assertIn(b"\r\n", original.read_bytes())
+            self.assertIn("2006-" + year, original.read_text("utf-8"))
+        for name in ("NOTICE.md", "binaries.tsv", "pugixml-LICENSE.txt", "pugixml-02087824-LICENSE.txt",
+                     "zlib-1.3.1-NOTICE.txt", "earcut-LICENSE.txt", "minizip-unzip-LICENSE.txt",
+                     "picomodel-LICENSE.txt", "stb_image-LICENSE.txt"):
+            self.assertIn(prefix + name, assimp)
+        for suffix in ("", "-natives-windows", "-natives-linux"):
+            jar = Path(f"lwjgl-assimp-3.4.3{suffix}.jar")
+            self.assertTrue(assimp.keys() <= set(package.license_locations(jar, []).split(", ")))
+
     def test_lwjgl_sources_and_notices_are_pinned_and_staged_offline(self):
         archive = self.root / "test.tar.gz"
         with self.assertRaisesRegex(ValueError, "--openal-sources"):

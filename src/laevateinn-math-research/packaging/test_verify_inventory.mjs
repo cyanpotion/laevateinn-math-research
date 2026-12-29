@@ -209,6 +209,8 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     await check(expected, /Missing release file/);
     for (const name of [lwjglIndex, 'licenses/lwjgl/lz4/lz4-1.10.0-LICENSE.txt', 'licenses/lwjgl/zstd/zstd_license.txt',
       'licenses/lwjgl/assimp/draco-1.5.7-LICENSE.txt', 'licenses/lwjgl/assimp/assimp-LWJGL-CI-02087824-LICENSE.txt',
+      'licenses/lwjgl/assimp/NOTICE.md', 'licenses/lwjgl/assimp/binaries.tsv',
+      'licenses/lwjgl/assimp/pugixml-02087824-LICENSE.txt', 'licenses/lwjgl/assimp/zlib-1.3.1-NOTICE.txt',
       'licenses/lwjgl/openal/COPYING',
       'licenses/lwjgl/openal/OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz',
       'lib/lwjgl-openal-3.4.3-natives-' + platform + '.jar']) {
@@ -220,14 +222,16 @@ for (const [platform, required] of Object.entries(platformFiles)) {
       await check(altered, /Missing or changed LWJGL/);
     }
     await check(new Map(expected).set('lib/lwjgl-openal-3.4.4.jar', 'f'.repeat(64)), /Unreviewed LWJGL/);
-    const jar = 'lib/lwjgl-openal-3.4.3-natives-' + platform + '.jar';
-    const locations = [lwjglIndex, ...Object.keys(lwjgl.notices.common), ...Object.keys(lwjgl.notices['lwjgl-openal'])];
-    const index = files => 'jar\tlicense or notice\n' + jar + '\t' + files.join(', ') + '\n';
-    checkDependencyInventory(index(locations), new Set([jar, ...locations]));
-    for (const missing of locations) {
-      const remaining = locations.filter(name => name !== missing);
-      assert.throws(() => checkDependencyInventory(index(remaining), new Set([jar, ...remaining])),
-        { message: 'Missing LWJGL dependency notice: ' + missing });
+    for (const module of ['lwjgl-openal', 'lwjgl-assimp']) {
+      const jar = 'lib/' + module + '-3.4.3-natives-' + platform + '.jar';
+      const locations = [lwjglIndex, ...Object.keys(lwjgl.notices.common), ...Object.keys(lwjgl.notices[module])];
+      const index = files => 'jar\tlicense or notice\n' + jar + '\t' + files.join(', ') + '\n';
+      checkDependencyInventory(index(locations), new Set([jar, ...locations]));
+      for (const missing of locations) {
+        const remaining = locations.filter(name => name !== missing);
+        assert.throws(() => checkDependencyInventory(index(remaining), new Set([jar, ...remaining])),
+          { message: 'Missing LWJGL dependency notice: ' + missing });
+      }
     }
   });
 

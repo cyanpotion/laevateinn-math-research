@@ -1,0 +1,11 @@
+// ------------------------------------------------------------------------------------------------
+/// @brief Hashing function taken from
+/// http://www.azillionmonkeys.com/qed/hash.html
+/// (incremental version)
+///
+/// This code is Copyright 2004-2008 by Paul Hsieh. It is used here in the belief that
+/// Assimp's license is considered compatible with Pauls's derivative license as specified
+/// on his web page.
+///
+/// (stdint.h should have been been included here)
+// ------------------------------------------------------------------------------------------------

@@ -62,4 +62,10 @@ Laevateinn.cmd
 JDK_JAVA_OPTIONS="-Dorg.lwjgl.openal.libname=$HOME/audio/build/libopenal.so" ./Laevateinn.sh
 ```
 
-在触发音频初始化后，可用 Windows 进程模块列表或 Linux 的 `/proc/<游戏进程号>/maps` 查看实际加载路径。关闭本次游戏和临时命令窗口，按原方式启动即可恢复默认选择。以上步骤根据上游脚本、LWJGL 加载代码和启动文件整理，未在本发行包实测重编译、替换加载或音频输出。
+在触发音频初始化后，可用 Windows 进程模块列表或 Linux 的 `/proc/<游戏进程号>/maps` 查看实际加载路径。关闭本次游戏和临时命令窗口，按原方式启动即可恢复默认选择。
+
+### 替换验证范围
+
+Windows x64 已用本目录的源码归档离线编译，源文件未作改动。本次使用 Visual Studio 2026、MSVC 19.52、Windows SDK 10.0.26100 和 CMake 4.3.1，生成器改为 `-G "Visual Studio 18 2026"`，构建用 `--parallel 8`，其余配置与上文相同。
+
+用 Temurin 25.0.5.1+2 和发行包内的 LWJGL 3.4.3 JAR，在三个独立 JVM 中依次验证默认库、绝对路径指定的新编库、清除变量后恢复的默认库。三次实际加载路径和库摘要均符合预期，`alsoft_get_version` 均返回 `1.25.2`。这次验证使用 `ALSOFT_DRIVERS=null`，未启动游戏、打开音频设备或测试音频输出。Linux 的构建和替换步骤尚未实测。

@@ -1,0 +1,7 @@
+url	bytes	sha256
+https://build.lwjgl.org/release/3.4.3/windows/x64/assimp.dll.git	40	7646eaa15d2360c199c75c4ee6e733c06335b76234ffb93931fde87a65f98857
+https://build.lwjgl.org/release/3.4.3/windows/x64/assimp.dll	6321664	18e54a812eebcf1370d945e8d260be52d25b4ff8f63e721c44efa6efc94ac529
+https://build.lwjgl.org/release/3.4.3/windows/x64/draco.dll	1552384	0764e1c86320ebcd65979473b48eb2c4a230b09bb0e5038457753d2fcc04afd2
+https://build.lwjgl.org/release/3.4.3/linux/x64/libassimp.so.git	40	7646eaa15d2360c199c75c4ee6e733c06335b76234ffb93931fde87a65f98857
+https://build.lwjgl.org/release/3.4.3/linux/x64/libassimp.so	11896304	8025053f4e9c0c6b5751b000817f82dd2dec8ba1469607f5034a7fdfac8d6bee
+https://build.lwjgl.org/release/3.4.3/linux/x64/libdraco.so	1684592	17b8a9a738f28bfc9393823d8b837a78c95a4b69abb08ca45f19f71158dcfaf8

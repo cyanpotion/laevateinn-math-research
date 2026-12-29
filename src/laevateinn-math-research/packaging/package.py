@@ -88,7 +88,7 @@ def digest(file):
 
 
 LWJGL_INDEX = "licenses/lwjgl/SOURCES.json"
-LWJGL_SHA256 = "ef2a96a826b34ce8b9217f5dbd7d42130772dd82ff4a4a4929282bfdd2c235e7"
+LWJGL_SHA256 = "2a9b6f190b88a014e1b03302f0b1526fcbe08fdf51359896cc9adde1a1612321"
 OPENAL_SOURCE = "OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz"
 OPENAL_CACHE = prepare_font.ROOT / "runtimes/openal-soft-1.25.2" / OPENAL_SOURCE
 
