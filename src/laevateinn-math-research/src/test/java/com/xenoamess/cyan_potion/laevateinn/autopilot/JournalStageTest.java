@@ -604,6 +604,9 @@ class JournalStageTest {
         String prompt = StageReply.instruction(stage.format(context, false));
         assertTrue(prompt.contains("冲刺、主投、备选三档各选一本不同期刊"));
         assertTrue(prompt.contains("至少 3 个期刊路线对象"));
+        assertTrue(prompt.contains("继续从全表和公开检索中寻找可投的替代刊"));
+        assertTrue(prompt.contains("哪一档暂无推荐"));
+        assertTrue(prompt.contains("仅作比较的路线不得预留"));
         assertTrue(prompt.contains("列入一区时注明例外理由"));
         assertTrue(prompt.contains("核对期刊及适用的出版商政策原文"));
         assertTrue(prompt.contains("「AI研究来源」和「AI写作来源」分别写明适用范围和限制"));
