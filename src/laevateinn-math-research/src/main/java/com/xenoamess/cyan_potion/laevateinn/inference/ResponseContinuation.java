@@ -28,6 +28,12 @@ final class ResponseContinuation {
             利用已经回传的工具结果，不要重复已完成的本机操作。需要检索的证据请按原要求核实。
             最后提交一份独立完整的本轮答复，包含之前已经完成的部分，不要只交付后续片段。
             """;
+    // The model otherwise sees an assistant message indistinguishable from a prior completed turn.
+    private static final String PROVENANCE = """
+            紧邻本提示的上一条 assistant 消息仅来自这次请求的断线恢复。所附草稿是你本人在本轮生成、尚未交付完毕的答复。
+            即使表格或全文看似完整，程序也未收到完成回执。没有从其他会话或历史报告补入判断。
+            这项来源说明只适用于该条草稿，不能证明内容正确。仍须如实报告证据缺口和实际接触的禁用材料。
+            """;
     private final boolean draw;
     private final Set<String> pages = new LinkedHashSet<>();
     private final Set<String> drafts = new LinkedHashSet<>();
@@ -120,7 +126,9 @@ final class ResponseContinuation {
         String material = String.join("\n\n", drafts);
         if (!pages.isEmpty()) material += "\n已检索的公开网页线索\n" + String.join("\n", pages);
         input.addObject().put("role", "assistant").put("content", material);
-        input.addObject().put("role", "user").put("content", draw ? CONTINUE : RESUME);
+        String guidance = draw ? CONTINUE : RESUME;
+        if (!draw && !drafts.isEmpty()) guidance = PROVENANCE + guidance;
+        input.addObject().put("role", "user").put("content", guidance);
         return request;
     }
 }
