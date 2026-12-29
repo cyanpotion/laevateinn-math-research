@@ -28,6 +28,58 @@ class CrossrefTest {
         assertEquals("https://api.crossref.org/v1/works/10.1234/a%2Bb", Crossref.uri(PUBLISHED).toASCIIString());
     }
 
+    @Test void updateLinksKeepTheirDirectionAndOnlyPublicFieldsEvenInsideDates() throws IOException {
+        var input = JSON.readTree("""
+                {"status":"ok","message-type":"work","message":{
+                  "DOI":"10.1234/A+B","title":["Trees"],"author":[{"name":"private"}],
+                  "updated-by":[{"source":"publisher","type":"erratum","DOI":"10.5678/fix","label":"Erratum",
+                    "extra":"private","updated":{"date-parts":[[2012,7,1]],"date-time":"2012-07-01T00:00:00Z",
+                        "timestamp":1341100800000,"extra":"private"}}],
+                  "update-to":[{"type":"correction","DOI":"10.5678/original"}],
+                  "update-policy":"https://doi.org/10.1234/policy"}}
+                """);
+        var result = Crossref.updates(PUBLISHED.term(), input);
+        assertFalse(result.toString().contains("private"));
+        assertEquals(JSON.readTree("""
+                [{"source":"publisher","type":"erratum","DOI":"10.5678/fix","label":"Erratum",
+                  "updated":{"date-parts":[[2012,7,1]],"date-time":"2012-07-01T00:00:00Z",
+                  "timestamp":1341100800000}}]
+                """), result.get("updated-by"));
+        assertEquals(input.at("/message/update-to"), result.get("update-to"));
+        assertEquals("https://doi.org/10.1234/policy", result.path("update-policy").textValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"title\":null", "\"title\":\"Trees\"", "\"title\":[\"Trees\",{}]",
+            "\"title\":[\"private\\nnext\"]", "\"update-policy\":[]", "\"updated-by\":{}",
+            "\"update-to\":null", "\"updated-by\":[null]", "\"updated-by\":[{\"type\":\"erratum\"}]",
+            "\"updated-by\":[{\"DOI\":\"10.1234/../other\",\"type\":\"erratum\"}]",
+            "\"update-to\":[{\"DOI\":\"10.1234/ok\",\"type\":false}]"
+    })
+    void rejectsMalformedMetadata(String field) throws IOException {
+        var input = JSON.readTree("""
+                {"status":"ok","message-type":"work","message":{"DOI":"10.1234/a+b",%s}}
+                """.formatted(field));
+        assertThrows(IOException.class, () -> Crossref.updates(PUBLISHED.term(), input));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"label\":null", "\"source\":[]", "\"source\":\"Bearer private_token\"",
+            "\"updated\":123", "\"updated\":{\"date-time\":[]}", "\"updated\":{\"timestamp\":1.5}",
+            "\"updated\":{\"date-parts\":[2012]}", "\"updated\":{\"date-parts\":[[2012,\"x\"]]}",
+            "\"updated\":{\"date-parts\":[[2012,7,1,0]]}", "\"updated\":{\"other\":\"private\"}"
+    })
+    void malformedSecondUpdateCannotTurnIntoAValidPartialResponse(String field) throws IOException {
+        var input = JSON.readTree("""
+                {"status":"ok","message-type":"work","message":{"DOI":"10.1234/a+b",
+                  "updated-by":[{"type":"correction","DOI":"10.1234/first"},
+                                {"type":"retraction","DOI":"10.1234/last",%s}]}}
+                """.formatted(field));
+        assertThrows(IOException.class, () -> Crossref.updates(PUBLISHED.term(), input));
+    }
+
     @Test void readsLatestWindowInOrderAndRebuildsLinksFromValidatedDois() throws IOException {
         var body = JSON.readTree("""
                 {"status":"ok","message-type":"work-list","message":{"total-results":50,"items":[

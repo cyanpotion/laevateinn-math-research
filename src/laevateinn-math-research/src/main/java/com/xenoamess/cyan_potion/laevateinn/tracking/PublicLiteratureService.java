@@ -45,6 +45,26 @@ public final class PublicLiteratureService implements LiteratureWatch.Service {
         this.transport = transport;
     }
 
+    /** Read one public Crossref work without registering a watch or following any links in the record. */
+    public String publicationUpdates(String doi, BooleanSupplier permitted) throws IOException, InterruptedException {
+        try {
+            String term = WatchTarget.validatedTerm(Kind.PUBLISHED, doi);
+            URI uri = Crossref.work(term);
+            byte[] body = transport.get(proxy, uri, true, Kind.PUBLISHED, permitted);
+            String result;
+            try {
+                var updates = Crossref.updates(term, JSON.readTree(body));
+                result = JSON.writeValueAsString(updates.put("url", uri.toASCIIString()));
+            } catch (IOException | RuntimeException invalid) {
+                throw new IOException("Crossref 更新记录不完整或与所查 DOI 不符。");
+            }
+            Transport.requirePermission(permitted);
+            return result;
+        } catch (RuntimeException invalid) {
+            throw new IOException("无法核对期刊 DOI 或网络设置。");
+        }
+    }
+
     @Override public Result check(Query query, BooleanSupplier permitted) throws IOException, InterruptedException {
         try {
             if (query == null || query.allowModel() || query.limit() < 1 || query.limit() > 50

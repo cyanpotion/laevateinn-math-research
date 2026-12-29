@@ -46,6 +46,10 @@ class PublicLiteratureServiceTest {
             {"status":"ok","message-type":"work-list","message":{"total-results":1,
              "items":[{"DOI":"10.1234/work","title":["A public title"]}]}}
             """;
+    private static final String WORK = """
+            {"status":"ok","message-type":"work","message":{"DOI":"10.1234/A+B","title":["Trees"],
+             "URL":"https://private.invalid/","references":[{"DOI":"10.1234/private"}]}}
+            """;
 
     private record Reply(HttpRequest request, int statusCode, byte[] body)
             implements HttpResponse<byte[]>, HttpResponse.ResponseInfo {
@@ -76,6 +80,80 @@ class PublicLiteratureServiceTest {
 
     private static PublicLiteratureService service(Sender sender) {
         return service(HttpClient.Builder.NO_PROXY, sender);
+    }
+
+    @Test void optionalUpdateCheckUsesTheSelectedAnonymousRouteAndReportsOnlyTheObservedUrl() throws Exception {
+        var address = InetSocketAddress.createUnresolved("test.invalid", 8888);
+        var expected = "https://api.crossref.org/v1/works/10.1234/a%2Bb";
+        var sent = new AtomicInteger();
+        var service = service(ProxySelector.of(address), (client, request, handler) -> {
+            sent.incrementAndGet();
+            assertEquals(expected, request.uri().toASCIIString());
+            assertEquals(address, client.proxy().orElseThrow().select(request.uri()).getFirst().address());
+            assertEquals(HttpClient.Redirect.NEVER, client.followRedirects());
+            assertTrue(client.cookieHandler().isEmpty() && client.authenticator().isEmpty());
+            assertTrue(request.timeout().isPresent() && client.connectTimeout().isPresent());
+            assertEquals("GET", request.method());
+            assertTrue(request.bodyPublisher().isEmpty());
+            assertEquals(Set.of("Accept", "User-Agent"), request.headers().map().keySet());
+            return response(200, WORK).send(client, request, handler);
+        });
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var result = json.readTree(service.publicationUpdates("10.1234/A+B", () -> true));
+        assertEquals(1, sent.get());
+        assertEquals(expected, result.path("url").textValue());
+        assertEquals("10.1234/a+b", result.path("DOI").textValue());
+        assertEquals(json.readTree("[\"Trees\"]"), result.get("title"));
+        assertEquals(json.createArrayNode(), result.get("updated-by"));
+        assertEquals(json.createArrayNode(), result.get("update-to"));
+        assertTrue(result.path("note").asText().contains("不能证明从未更正或撤稿"));
+        assertEquals(6, result.size());
+        assertFalse(result.toString().contains("private"));
+    }
+
+    @Test void updateLookupRequiresABareApprovedJournalDoiAndLivePermission() {
+        var denied = service((client, request, handler) -> fail("must not send"));
+        for (var term : List.of("", " 10.1234/a", "https://doi.org/10.1234/a", "10.1234/../a", "10.1234/a?secret",
+                "10.1234/a#private", "10.1234/a%2Fb", "10.1234/sk-privatesynthetic", "10.48550/arxiv.123")) {
+            assertThrows(IOException.class, () -> denied.publicationUpdates(term, () -> true));
+        }
+        assertThrows(IOException.class, () -> denied.publicationUpdates(null, () -> true));
+        assertThrows(IOException.class, () -> denied.publicationUpdates("10.1234/a", () -> false));
+        var checks = new AtomicInteger();
+        assertThrows(IOException.class,
+                () -> denied.publicationUpdates("10.1234/a", () -> checks.incrementAndGet() == 1));
+        var active = new AtomicBoolean(true);
+        var revoked = service((client, request, handler) -> {
+            active.set(false);
+            return response(200, WORK).send(client, request, handler);
+        });
+        assertThrows(IOException.class, () -> revoked.publicationUpdates("10.1234/a+b", active::get));
+        assertFalse(active.get());
+    }
+
+    @Test void failedOrMismatchedLookupsNeverExposeDiagnosticsOrPartialUpdates() {
+        for (var sender : List.of(response(307, WORK), response(500, "private"), response(200, SEARCH),
+                response(200, WORK.replace("10.1234/A+B", "10.1234/private")),
+                response(200, WORK.replace("\"DOI\":", "\"DOI\":\"private\",\"DOI\":")),
+                response(200, WORK + "{}"), response(200, WORK + " ".repeat(1024 * 1024)),
+                response(200, "private"), response(200, WORK.replace("\"ok\"", "\"private\"")))) {
+            var error = assertThrows(IOException.class,
+                    () -> service(sender).publicationUpdates("10.1234/a+b", () -> true));
+            assertFalse(error.getMessage().contains("private"));
+            assertNull(error.getCause());
+        }
+    }
+
+    @Test void optionalLookupSharesTheCrossrefRateLimitWithTheWatch() {
+        var sent = new AtomicInteger();
+        var service = service((client, request, handler) -> {
+            sent.incrementAndGet();
+            return response(429, WORK).send(client, request, handler);
+        });
+        assertThrows(IOException.class, () -> service.publicationUpdates("10.1234/a+b", () -> true));
+        var search = new Query(Kind.ACTIVE, "trees", "crossref", Instant.EPOCH, 3, false, RULES);
+        assertThrows(IOException.class, () -> service.check(search, () -> true));
+        assertEquals(1, sent.get());
     }
 
     @Test void anonymousGetsUseOnlyApprovedTermsOnTheSelectedRoute() throws Exception {

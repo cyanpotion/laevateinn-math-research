@@ -1,6 +1,9 @@
 package com.xenoamess.cyan_potion.laevateinn.tracking;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.tracking.LiteratureWatch.Finding;
 import com.xenoamess.cyan_potion.laevateinn.tracking.LiteratureWatch.Kind;
 import com.xenoamess.cyan_potion.laevateinn.tracking.LiteratureWatch.Query;
@@ -21,22 +24,29 @@ final class Crossref {
 
     private Crossref() { }
 
+    static URI work(String doi) {
+        return URI.create(WORKS + "/" + URLEncoder.encode(doi, UTF_8).replace("%2F", "/"));
+    }
+
     static URI uri(Query query) {
+        if (query.kind() == Kind.PUBLISHED) return work(query.term());
         String term = URLEncoder.encode(query.term(), UTF_8);
-        if (query.kind() == Kind.PUBLISHED) return URI.create(WORKS + "/" + term.replace("%2F", "/"));
         // Sample the same bounded window on every round. A publication date is not an indexing cursor.
         return URI.create(WORKS + "?query.bibliographic=" + term + "&rows=" + query.limit()
                 + "&sort=published&order=desc&select=DOI,title");
     }
 
-    static Result parse(Query query, JsonNode body) throws IOException {
-        boolean published = query.kind() == Kind.PUBLISHED;
-        String expectedType = published ? "work" : "work-list";
+    private static JsonNode message(JsonNode body, String expectedType) throws IOException {
         if (body == null || !"ok".equals(body.path("status").textValue())
-                || !expectedType.equals(body.path("message-type").textValue())) {
+                || !expectedType.equals(body.path("message-type").textValue()) || !body.path("message").isObject()) {
             throw incomplete();
         }
-        JsonNode message = body.path("message");
+        return body.get("message");
+    }
+
+    static Result parse(Query query, JsonNode body) throws IOException {
+        boolean published = query.kind() == Kind.PUBLISHED;
+        JsonNode message = message(body, published ? "work" : "work-list");
         if (published) {
             long count = count(message.path("is-referenced-by-count"));
             Finding finding = finding(message, "Crossref 收录的被引次数为 " + count + "，待查原文。");
@@ -52,6 +62,69 @@ final class Crossref {
             results.add(finding(item, "Crossref 书目线索，待查原文。"));
         }
         return new Result(results);
+    }
+
+    static ObjectNode updates(String doi, JsonNode body) throws IOException {
+        JsonNode record = message(body, "work");
+        if (!doi.equalsIgnoreCase(checkedDoi(record))) throw incomplete();
+        var result = JsonNodeFactory.instance.objectNode().put("DOI", doi);
+        var titles = result.putArray("title");
+        if (record.has("title")) {
+            if (!record.get("title").isArray()) throw incomplete();
+            for (var title : record.get("title")) titles.add(text(title));
+        }
+        for (String direction : List.of("updated-by", "update-to")) {
+            var updates = result.putArray(direction);
+            if (!record.has(direction)) continue;
+            if (!record.get(direction).isArray()) throw incomplete();
+            for (var update : record.get(direction)) {
+                var item = updates.addObject().put("DOI", checkedDoi(update)).put("type", text(update.path("type")));
+                for (String key : List.of("source", "label")) {
+                    if (update.has(key)) item.put(key, text(update.get(key)));
+                }
+                if (update.has("updated")) copyDate(update.get("updated"), item.putObject("updated"));
+            }
+        }
+        if (record.has("update-policy")) result.put("update-policy", text(record.get("update-policy")));
+        return result.put("note", "仅列 Crossref 本次返回的更新记录。缺少记录不能证明从未更正或撤稿。");
+    }
+
+    // Project the nested date as well. No unrecognized object from the server reaches the caller.
+    private static void copyDate(JsonNode value, ObjectNode result) throws IOException {
+        if (value.has("date-parts")) {
+            var dates = value.get("date-parts");
+            if (!dates.isArray() || dates.size() != 1) throw incomplete();
+            var parts = dates.get(0);
+            if (!parts.isArray() || parts.isEmpty() || parts.size() > 3) throw incomplete();
+            var row = result.putArray("date-parts").addArray();
+            for (var part : parts) {
+                if (!part.isIntegralNumber() || !part.canConvertToInt()) throw incomplete();
+                row.add(part.intValue());
+            }
+        }
+        if (value.has("date-time")) result.put("date-time", text(value.get("date-time")));
+        if (value.has("timestamp")) {
+            var timestamp = value.get("timestamp");
+            if (!timestamp.isIntegralNumber() || !timestamp.canConvertToLong()) throw incomplete();
+            result.put("timestamp", timestamp.longValue());
+        }
+        if (result.isEmpty()) throw incomplete();
+    }
+
+    private static String text(JsonNode field) throws IOException {
+        String value = field.textValue();
+        if (value == null || value.isBlank() || value.codePoints().anyMatch(c -> Character.isISOControl(c)
+                || Character.getType(c) == Character.FORMAT || Character.getType(c) == Character.SURROGATE)) {
+            throw incomplete();
+        }
+        OutboundMaterial.check(value, false);
+        return value;
+    }
+
+    private static String checkedDoi(JsonNode record) throws IOException {
+        String value = text(record.path("DOI"));
+        if (!WatchTarget.validDoi(value)) throw incomplete();
+        return value;
     }
 
     private static long count(JsonNode value) throws IOException {
