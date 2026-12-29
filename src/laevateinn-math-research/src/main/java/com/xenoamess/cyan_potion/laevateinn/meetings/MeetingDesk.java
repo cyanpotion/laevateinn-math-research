@@ -309,16 +309,12 @@ public final class MeetingDesk {
     }
 
     private static String recall(List<Topic> topics, String lookup) throws IOException {
-        if (lookup.matches("反例(?:/[1-9][0-9]{0,5})?")) {
-            return counterexamples(topics, lookup.equals("反例") ? 1 : Integer.parseInt(lookup.substring(3)));
-        }
-        if (!lookup.matches("[1-9][0-9]{0,5}(?:/[1-9][0-9]{0,5})?")) {
-            throw new IOException("回看请填写议题号、议题号/轮次或反例。");
-        }
-        String[] pair = lookup.split("/");
-        int issue = Integer.parseInt(pair[0]);
+        String[] pair = lookup.split("/", 2);
+        long number = pair.length == 1 ? 1 : lookupNumber(pair[1]);
+        if (pair[0].equals("反例")) return counterexamples(topics, number);
+        long issue = lookupNumber(pair[0]);
         if (issue > topics.size()) throw new IOException("找不到该议题。");
-        var topic = topics.get(issue - 1);
+        var topic = topics.get((int) issue - 1);
         if (pair.length == 1) {
             return "议题 " + issue + (topic.closed() ? " · 已归档" : " · 讨论中")
                     + "\n原句　" + topic.claim + "\n条件　" + (topic.conditions.isBlank() ? "未填写" : topic.conditions)
@@ -327,10 +323,9 @@ public final class MeetingDesk {
                     + (topic.pending().isEmpty() ? "" : "本轮尚缺" + labels(topic.pending()) + "的意见。")
                     + (topic.closed() ? "\n归档复核项　" + topic.summary : "");
         }
-        int round = Integer.parseInt(pair[1]);
-        int end = round * topic.seats.size();
-        if (end > topic.notes.size()) throw new IOException("该轮尚未收齐，暂时无法回看。");
-        var text = new StringBuilder("回看议题 " + issue + " · 第 " + round + " 轮 · 人工批注，未修改记录\n");
+        if (number > topic.notes.size() / topic.seats.size()) throw new IOException("该轮尚未收齐，暂时无法回看。");
+        int end = (int) number * topic.seats.size();
+        var text = new StringBuilder("回看议题 " + issue + " · 第 " + number + " 轮 · 人工批注，未修改记录\n");
         text.append(brief(topic.claim)).append("\n条件　").append(brief(topic.conditions))
                 .append("\n定位　").append(brief(topic.location)).append('\n');
         for (Note note : topic.notes.subList(end - topic.seats.size(), end)) {
@@ -340,10 +335,21 @@ public final class MeetingDesk {
         return text.toString();
     }
 
+    private static long lookupNumber(String value) throws IOException {
+        if (value.matches("[1-9][0-9]*")) {
+            try {
+                return Long.parseLong(value);
+            } catch (NumberFormatException overflow) {
+                throw new IOException("回看编号超出记录范围。");
+            }
+        }
+        throw new IOException("回看请填写议题号、议题号/轮次或反例。");
+    }
+
     // Include archived issues and earlier objections even after a later unanimous round.
-    private static String counterexamples(List<Topic> topics, int page) throws IOException {
+    private static String counterexamples(List<Topic> topics, long page) throws IOException {
         final int size = 10;
-        int count = 0;
+        long count = 0;
         var rows = new StringBuilder();
         for (int i = 0; i < topics.size(); i++) {
             Topic topic = topics.get(i);
@@ -359,16 +365,17 @@ public final class MeetingDesk {
             }
         }
         if (count == 0) return "已收齐的轮次中暂无反例意见，仍须核对命题和证明。";
-        int pages = Math.ceilDiv(count, size);
+        long pages = Math.ceilDiv(count, size);
         if (page > pages) throw new IOException("反例意见共 " + pages + " 页，请核对页码。");
         return "已收齐的反例意见共 " + count + " 条 · 第 " + page + " / " + pages + " 页"
                 + "\n仅为手录线索，未判定真假。用议题号/轮次回看整轮内容。" + rows;
     }
 
     private static Map<String, String> parse(String form) throws IOException {
-        if (form == null || form.length() > 8192) throw new IOException("请按模板填写简短批注。");
+        if (form == null) throw new IOException("请按模板填写批注。");
         var fields = new LinkedHashMap<String, String>();
-        for (String line : form.lines().map(String::strip).toList()) {
+        for (var lines = form.lines().iterator(); lines.hasNext(); ) {
+            String line = lines.next().strip();
             if (line.isEmpty() || line.startsWith("#")) continue;
             int equals = line.indexOf('=');
             if (equals < 1 || fields.put(line.substring(0, equals).strip(), line.substring(equals + 1).strip()) != null) {
@@ -379,9 +386,9 @@ public final class MeetingDesk {
     }
 
     private static String checked(String text) throws IOException {
-        if (!Roundtable.hasVisibleText(text) || text.length() > 400
+        if (!Roundtable.hasVisibleText(text)
                 || PRIVATE.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)).find()) {
-            throw new IOException("每项请写 1 至 400 字的单行短句，移除路径、凭据和个人资料。");
+            throw new IOException("每项请填写可见的单行文字，移除路径、凭据和个人资料。");
         }
         return text;
     }

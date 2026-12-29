@@ -38,9 +38,13 @@ class MeetingDeskTest {
 
     // Build a synthetic archived shelf, with no Git, TeX or model subprocess.
     private void fixture(String id, int editions) throws Exception {
+        fixture(id, editions, "");
+    }
+
+    private void fixture(String id, int editions, String prefix) throws Exception {
         var records = new java.util.ArrayList<String>();
         for (int version = 1; version <= editions; version++) {
-            byte[] bytes = ("Statement A. Version " + version).getBytes(UTF_8);
+            byte[] bytes = (prefix + "Statement A. Version " + version).getBytes(UTF_8);
             Path dir = Files.createDirectories(paper(id).resolve("editions/v00" + version));
             Files.write(dir.resolve("main.tex"), bytes);
             String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
@@ -149,6 +153,44 @@ class MeetingDeskTest {
         return paper(ID).resolve("editions/v001/main.pdf");
     }
 
+    @Test void largeImportedEditionStillBindsMinutesToTheCompleteSourceAndPdf() throws Exception {
+        fixture(ID, 1, "% Read-only PDF import.\n" + " ".repeat(4 * 1024 * 1024));
+        byte[] bytes = new byte[32 * 1024 * 1024 + 1];
+        System.arraycopy("%PDF-1.7".getBytes(UTF_8), 0, bytes, 0, 8);
+        Path pdf = Files.write(registerPdf(bytes), bytes);
+        save(open());
+        String pending = note("待核", "对照原稿最后一页");
+        bytes[bytes.length - 1] = 1;
+        Files.write(pdf, bytes);
+        assertThrows(IOException.class, () -> save(pending));
+        bytes[bytes.length - 1] = 0;
+        Files.write(pdf, bytes);
+        assertTrue(save(pending).contains("缺少怀疑者"));
+        Path source = pdf.resolveSibling("main.tex");
+        Files.writeString(source, Files.readString(source).replace("Version 1", "Version 2"));
+        assertThrows(IOException.class, this::report);
+    }
+
+    @Test void largeFormsAndMinutesRemainPrivateUntilCompleteAndCanBeRecalledInFull() throws Exception {
+        String conditions = "每条路径均为简单路径。".repeat(900) + "完整条件";
+        String comment = "保留所有交点。".repeat(100_000) + "完整批注";
+        save(open().replace("条件=无向树", "条件=" + conditions));
+        assertThrows(IOException.class, () -> save(note("待核", conditions + "author@example.invalid")));
+        String pending = note("反例", comment);
+        assertFalse(save(pending).contains("保留所有交点"));
+        Path file = MeetingFile.read(notebook, ID, 1, profile).path();
+        assertTrue(Files.size(file) > 2 * 1024 * 1024);
+        notebook = new Notebook(HOME, profile, root.resolve("shelf"));
+        assertThrows(IOException.class, () -> save(pending));
+        assertThrows(IOException.class, () -> save(edit().replace("回看=", "回看=1/1")));
+        save(note("待核", "逐条检查"));
+        String lookup = edit();
+        assertTrue(save(lookup.replace("回看=", "回看=1")).contains(conditions));
+        assertTrue(save(lookup.replace("回看=", "回看=1/1")).contains(comment));
+        assertFalse(excerpt().contains("保留所有交点"));
+        assertEquals(lookup, edit());
+    }
+
     @Test void anIncompleteRestoreCannotStartSourceOnlyMinutesForAnEditionWithARegisteredPdf() throws Exception {
         String sourceOnly = open();
         byte[] bytes = "%PDF-original".getBytes(UTF_8);
@@ -204,7 +246,7 @@ class MeetingDeskTest {
             assertThrows(IOException.class, () -> save(open().replace("研究者、怀疑者", invalid)));
         }
         for (String value : new String[]{"D:\\personal\\book.tex", "/home/player/paper", "author@example.invalid",
-                "API_KEY=example", "凭据", "x".repeat(401)}) {
+                "API_KEY=example", "凭据", "x".repeat(36)}) {
             assertThrows(IOException.class, () -> save(open().replace("第 3 页引理 2", value)));
         }
         assertThrows(IOException.class, () -> save(open() + "\n议题=重复"));
@@ -472,6 +514,11 @@ class MeetingDeskTest {
         assertTrue(next.contains("四叶星形树"));
         assertFalse(next.contains("补充假设后"));
         assertThrows(IOException.class, () -> save(form.replace("回看=", "回看=反例/3")));
+        assertTrue(assertThrows(IOException.class, () -> save(form.replace("回看=", "回看=反例/1000000")))
+                .getMessage().contains("共 2 页"));
+        for (String invalid : new String[]{"1/2147483648", "1/9223372036854775808", "01", "反例/0", "反例/2/3"}) {
+            assertThrows(IOException.class, () -> save(form.replace("回看=", "回看=" + invalid)));
+        }
         assertEquals(form, edit());
         assertFalse(excerpt().contains("四叶星形树"));
     }
