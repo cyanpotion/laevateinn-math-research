@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -21,10 +22,15 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LinuxResearchProcessTest {
-    @Test void commandIsAnArgumentInsideMandatoryNamespacesWithExactlyOneWritableBind() {
-        String work = "/tmp/private copy/one";
+    @Test void commandIsAnArgumentInsideMandatoryNamespacesWithExactlyOneWritableBind(@TempDir Path parent)
+            throws IOException {
         String command = "printf '%s' '--bind / /work'; echo \"$HOME\"\nexit 7";
-        var args = LinuxResearchProcess.arguments(work, command);
+        String work;
+        List<String> args;
+        try (var copy = LinuxResearchProcess.create(Files.createDirectory(parent.resolve("private copy")))) {
+            work = copy.workspace().toString();
+            args = copy.arguments(command);
+        }
         assertEquals("/usr/bin/bwrap", args.getFirst());
         assertTrue(args.containsAll(List.of("--unshare-user", "--disable-userns", "--unshare-net",
                 "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--clearenv", "--die-with-parent",
@@ -45,7 +51,7 @@ class LinuxResearchProcessTest {
         var environment = new ArrayList<List<String>>();
         for (int i = 1; i < supervisor; i++) {
             String arg = args.get(i);
-            if (arg.contains("bind")) mounts.add(args.subList(i, i + 3));
+            if (arg.startsWith("--") && arg.contains("bind")) mounts.add(args.subList(i, i + 3));
             if (arg.equals("--setenv")) environment.add(args.subList(i + 1, i + 3));
         }
         assertEquals(List.of(List.of("--ro-bind", "/usr/bin", "/usr/bin"),
@@ -57,6 +63,44 @@ class LinuxResearchProcessTest {
                 List.of("LEAN_NUM_THREADS", "2")), environment);
         assertEquals("/tmp", args.get(args.indexOf("--tmpfs") + 1));
         assertEquals("/work", args.get(args.indexOf("--chdir") + 1));
+    }
+
+    @Test void networkAccessChangesOnlyNetworkNamespaceResolverTrustAndProxy(@TempDir Path parent)
+            throws IOException {
+        var proxy = new NetworkProxy(parent);
+        proxy.save("直连");
+        String command = "printf '%s' '--unshare-net'";
+        try (var offline = LinuxResearchProcess.create(parent);
+             var direct = LinuxResearchProcess.create(parent, proxy)) {
+            proxy.save("[::1]:8888");
+            try (var routed = LinuxResearchProcess.create(parent, proxy)) {
+                proxy.save("直连");
+                var expected = new ArrayList<>(offline.arguments(command));
+                assertTrue(expected.remove("--unshare-net"));
+                int offset = expected.indexOf("--clearenv") + 1;
+                for (String file : List.of("/etc/resolv.conf", "/etc/hosts", "/etc/ssl/certs/ca-certificates.crt",
+                        "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/pki/tls/cert.pem")) {
+                    expected.addAll(offset, List.of("--ro-bind-try", file, file));
+                    offset += 3;
+                }
+                expected.set(expected.indexOf("--bind") + 1, direct.workspace().toString());
+                assertEquals(expected, direct.arguments(command));
+                expected.set(expected.indexOf("--bind") + 1, routed.workspace().toString());
+                expected.addAll(offset, List.of("--setenv", "http_proxy", "http://[::1]:8888",
+                        "--setenv", "https_proxy", "http://[::1]:8888"));
+                assertEquals(expected, routed.arguments(command));
+            }
+        }
+    }
+
+    @Test void brokenProxyPreventsCreationOfNetworkedCopy(@TempDir Path parent) throws IOException {
+        Files.writeString(Files.createDirectory(parent.resolve("network")).resolve("proxy.tsv"), "broken");
+        var proxy = new NetworkProxy(parent);
+        assertTrue(proxy.damaged());
+        assertThrows(IOException.class, () -> LinuxResearchProcess.create(parent, proxy));
+        try (var children = Files.list(parent)) {
+            assertEquals(List.of(parent.resolve("network")), children.toList());
+        }
     }
 
     @Test void captureDrainsRemainderAndNeverReturnsHostSetupDiagnostics() throws IOException {

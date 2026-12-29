@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -9,6 +11,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -225,9 +228,52 @@ class LinuxWorkspaceSessionTest {
 
     @Test @EnabledOnOs(OS.WINDOWS)
     void interactiveLaunchHasNoHostFallback() throws Exception {
-        try (var copy = LinuxResearchProcess.create(temp)) {
-            var failure = assertThrows(IOException.class, () -> copy.start("echo private", 100, 10, () -> true));
-            assertEquals(LinuxResearchProcess.UNAVAILABLE, failure.getMessage());
+        var proxy = new NetworkProxy(temp);
+        proxy.save("直连");
+        try (var offline = LinuxResearchProcess.create(temp);
+             var online = LinuxResearchProcess.create(temp, proxy)) {
+            for (var copy : List.of(offline, online)) {
+                var failure = assertThrows(IOException.class, () -> copy.start("echo private", 100, 10, () -> true));
+                assertEquals(LinuxResearchProcess.UNAVAILABLE, failure.getMessage());
+            }
+        }
+    }
+
+    @Test @EnabledOnOs(OS.LINUX)
+    @EnabledIfSystemProperty(named = "laevateinn.test.linuxResearch", matches = "true")
+    void ordinaryAndInteractiveCommandsCanReachTheConfiguredProxyInsideBubblewrap() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                byte[] body = exchange.getRequestURI().toString().getBytes(UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var proxy = new NetworkProxy(temp);
+            proxy.save("127.0.0.1:" + server.getAddress().getPort());
+            try (var copy = LinuxResearchProcess.create(temp, proxy)) {
+                String request = """
+                        set -eu
+                        test ! -e /etc/passwd
+                        test ! -e /etc/ssl/private
+                        test -r /etc/resolv.conf
+                        test ! -w /etc/resolv.conf
+                        test "$http_proxy" = "$https_proxy"
+                        curl -q -fsS --max-time 3 http://research.invalid/""";
+                assertEquals(new LinuxResearchProcess.Result(0, "http://research.invalid/run", false, false),
+                        copy.run(request + "run", 5000, 512));
+                try (var session = copy.start("read path\n" + request + "\"$path\"", 5000, 512, () -> true)) {
+                    session.write("interactive\n");
+                    session.endInput();
+                    assertEquals(new WorkspaceSession.Update("http://research.invalid/interactive", 0, false, false),
+                            finish(session));
+                }
+            }
+        } finally {
+            server.stop(0);
         }
     }
 

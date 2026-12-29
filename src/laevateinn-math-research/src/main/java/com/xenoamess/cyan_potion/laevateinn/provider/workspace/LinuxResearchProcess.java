@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.ByteArrayOutputStream;
@@ -14,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -42,44 +44,65 @@ final class LinuxResearchProcess implements AutoCloseable {
 
     private final Path workspace;
     private final Object key;
+    // Null keeps verification offline. An empty snapshot still permits network access without a proxy.
+    private final List<String> networkEnvironment;
     private Process active;
     private LinuxWorkspaceSession interactive;
     private volatile boolean closed;
     private boolean removed;
 
-    private LinuxResearchProcess(Path workspace, Object key) {
+    private LinuxResearchProcess(Path workspace, Object key, List<String> networkEnvironment) {
         this.workspace = workspace;
         this.key = key;
+        this.networkEnvironment = networkEnvironment;
     }
 
     static LinuxResearchProcess create(Path parent) throws IOException {
+        return create(parent, null);
+    }
+
+    static LinuxResearchProcess create(Path parent, NetworkProxy proxy) throws IOException {
+        var environment = proxy == null ? null : List.copyOf(ResearchNetwork.environment(proxy));
         var before = RecoveryFiles.inspect(parent);
         if (!before.attributes().isDirectory()) throw new IOException(INVALID);
         Path work = Files.createTempDirectory(parent, "research-");
         if (!before.key().equals(RecoveryFiles.fileKey(parent))) throw new IOException(INVALID);
         var created = RecoveryFiles.inspect(work);
         if (!created.attributes().isDirectory()) throw new IOException(INVALID);
-        return new LinuxResearchProcess(work, created.key());
+        return new LinuxResearchProcess(work, created.key(), environment);
     }
 
     Path workspace() { return workspace; }
 
     // Separate arguments throughout. No caller-supplied path, shell or option enters the host command.
-    static List<String> arguments(String work, String command) {
-        return List.of(BWRAP, "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-net",
-                "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--hostname", "research",
-                "--new-session", "--die-with-parent", "--cap-drop", "ALL", "--clearenv",
-                "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
+    List<String> arguments(String command) {
+        var args = new ArrayList<>(List.of(BWRAP, "--unshare-user", "--disable-userns", "--unshare-pid"));
+        if (networkEnvironment == null) args.add("--unshare-net");
+        args.addAll(List.of("--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--hostname", "research",
+                "--new-session", "--die-with-parent", "--cap-drop", "ALL", "--clearenv"));
+        if (networkEnvironment != null) {
+            // Mount individual resolver and public trust files only. Bundle paths vary by distribution.
+            for (String path : List.of("/etc/resolv.conf", "/etc/hosts", "/etc/ssl/certs/ca-certificates.crt",
+                    "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/pki/tls/cert.pem")) {
+                args.addAll(List.of("--ro-bind-try", path, path));
+            }
+            for (String entry : networkEnvironment) {
+                int separator = entry.indexOf('=');
+                args.addAll(List.of("--setenv", entry.substring(0, separator), entry.substring(separator + 1)));
+            }
+        }
+        args.addAll(List.of("--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
                 "--ro-bind-try", "/usr/lib64", "/usr/lib64", "--ro-bind", "/lib", "/lib",
                 "--ro-bind-try", "/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
                 "--dev", "/dev", "--proc", "/proc", "--dir", "/home", "--dir", "/root",
                 "--size", "268435456", "--tmpfs", "/tmp", "--dir", "/tmp/home",
-                "--bind", work, "/work", "--remount-ro", "/", "--chdir", "/work",
+                "--bind", workspace.toString(), "/work", "--remount-ro", "/", "--chdir", "/work",
                 "--setenv", "HOME", "/tmp/home", "--setenv", "TMPDIR", "/tmp",
                 "--setenv", "PATH", "/work/tools/bin:/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
                 "--setenv", "LEAN_NUM_THREADS", "2",
                 "--", "/usr/bin/prlimit", "--core=0", "--fsize=268435456", "--nproc=256", "--nofile=1024",
-                "--", "/bin/sh", "-ec", START, "research", command);
+                "--", "/bin/sh", "-ec", START, "research", command));
+        return List.copyOf(args);
     }
 
     private static boolean trustedLauncher() throws IOException {
@@ -102,7 +125,7 @@ final class LinuxResearchProcess implements AutoCloseable {
         if (closed || active != null || !key.equals(RecoveryFiles.fileKey(workspace))) throw new IOException(INVALID);
         try {
             if (!trustedLauncher()) throw new IOException();
-            var builder = new ProcessBuilder(arguments(workspace.toString(), command))
+            var builder = new ProcessBuilder(arguments(command))
                     .directory(new File("/")).redirectErrorStream(true);
             builder.environment().clear();
             active = builder.start();
