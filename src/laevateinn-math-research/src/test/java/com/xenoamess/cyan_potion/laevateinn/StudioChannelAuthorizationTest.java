@@ -298,6 +298,57 @@ final class StudioChannelAuthorizationTest {
         }
     }
 
+    @Test void pagedProofStartsWithTheCorrectionWhileTheEarlierReportRemainsReadable() throws Exception {
+        var book = room.notebook;
+        var id = book.startReviewed(book.topics().add("Trees", "Count trees."), "", 10, Notebook.Harness.DIRECT).id();
+        book.saveDraft(id, 0, "Trees", "A singleton tree has no edges.");
+        String revision = Stage.revisionOf(book, id);
+        String old = "初算 6144，转录待核实";
+        String correction = "重新枚举后校正为 6656。";
+        String next = "下一步补齐一般证明。";
+        String assignment = "玩家补充指令：核对总数。\n" + "𝔽".repeat(11_900);
+        var reader = new ResearchProvider() {
+            @Override public String id() { return "proof-reader"; }
+            @Override public String label() { return "Local proof reader"; }
+            @Override public Set<Capability> capabilities() { return Set.of(); }
+            @Override public Session open(Request request) {
+                return new Session() {
+                    @Override public Result execute(Control control) throws IOException, InterruptedException {
+                        control.check();
+                        String page = request.message().input();
+                        assertTrue(page.startsWith(assignment));
+                        assertFalse(page.contains(old));
+                        assertTrue(page.contains(correction));
+                        assertTrue(page.endsWith(next));
+                        assertTrue(request.message().instructions().contains("过去的执行记录不能证明本轮已通过"));
+                        var offset = Pattern.compile("完整历史从 request.txt offset=(\\d+)").matcher(page);
+                        assertTrue(offset.find());
+                        var args = JsonNodeFactory.instance.objectNode().put("path", "request.txt")
+                                .put("offset", Integer.parseInt(offset.group(1))).putNull("length");
+                        control.posts().beforeTool(8, 3);
+                        String history = request.tools().call("history", "read_file", args);
+                        control.posts().next();
+                        control.check();
+                        assertTrue(history.startsWith("第 4 步 · 第 1 轮"));
+                        assertTrue(history.contains(old));
+                        assertTrue(history.indexOf(correction) > history.indexOf(old));
+                        return new Result("checked", List.of(), 10, 4);
+                    }
+                    @Override public void close() { }
+                };
+            }
+        };
+        try (var fresh = new StudioChannel(room, id, profile, 70, 4, new ResearchRoutes(List.of(reader)))) {
+            fresh.remember(4, UUID.randomUUID(), revision, old, "诊断𝔸".repeat(400));
+            fresh.remember(4, UUID.randomUUID(), revision, correction, next);
+            String original = assignment + "\n" + fresh.priorContext(4).text();
+            var response = fresh.coordinate(UUID.randomUUID(), new Message("核对本版", original),
+                    false, 4, revision, true);
+            assertEquals("checked", response.text());
+            assertEquals(0, requests.get());
+        }
+    }
+
     @Test void approvedLegacyPrefixBecomesAnEditableDraftButNeverReplacesNewerWork() throws Exception {
         Path home = profile.getParent();
         var rules = Files.createDirectories(home.resolve("math_research_public"));

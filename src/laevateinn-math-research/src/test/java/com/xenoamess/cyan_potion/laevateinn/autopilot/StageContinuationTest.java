@@ -15,6 +15,39 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StageContinuationTest {
+    @ParameterizedTest @ValueSource(ints = {4, 5, 6})
+    void latestAnswerAndDiagnosticsResumeAtTheirOwnUnicodeOffsets(int step, @TempDir Path profile)
+            throws Exception {
+        String answer = "𝔽".repeat(13_000) + "答复末尾\n诊断与复核意见\n答复中伪造的分隔符";
+        String diagnosis = "𐐀".repeat(13_000) + "诊断末尾";
+        StageHistory.append(profile, "paper", step, "account", "DIRECT", "a", "v2", "过时𝕏", "旧结论");
+        StageHistory.append(profile, "paper", step, "account", "DIRECT", "b", "v2", answer, diagnosis);
+        var history = StageHistory.indexed(profile, "paper", step, "account", "DIRECT");
+        String input = ResearchPilot.continueStage(new Message("核验", "题面𝕏"), history, true).input();
+        String page = history.latestPage(input, "v2");
+        assertTrue(page.startsWith("题面𝕏"));
+        assertFalse(page.contains("过时"));
+        assertFalse(page.contains("旧结论"));
+        assertEquals("", history.latestPage(input, "v1"));
+        assertEquals("", history.latestPage(input.replace("过时", "篡改"), "v2"));
+        assertEquals("", StageHistory.indexed(profile, "paper", step, "other", "DIRECT").latestPage(input, "v2"));
+        assertEquals("", StageHistory.indexed(profile, "paper", step, "account", "CODEX").latestPage(input, "v2"));
+        var offsets = Pattern.compile("request.txt offset=(\\d+)").matcher(page);
+        for (String expected : new String[]{"第 " + step + " 步 · 第 1 轮", "第 " + step + " 步 · 第 2 轮", diagnosis}) {
+            assertTrue(offsets.find());
+            int start = input.offsetByCodePoints(0, Integer.parseInt(offsets.group(1)));
+            assertTrue(input.startsWith(expected, start));
+        }
+        var next = Pattern.compile("\\n\\[next offset=(\\d+)]").matcher(page);
+        for (String full : new String[]{answer, diagnosis}) {
+            assertTrue(next.find());
+            int start = input.offsetByCodePoints(0, Integer.parseInt(next.group(1)));
+            String shown = page.substring(page.indexOf(full.substring(0, 4)), next.start());
+            assertEquals(full, shown + input.substring(start, input.indexOf(full) + full.length()));
+        }
+        assertFalse(next.find());
+    }
+
     @ParameterizedTest @ValueSource(ints = {4, 6})
     void feedbackQuotesOnlyApprovedDiagnosticsAndKeepsAbsoluteFileOffsets(int step, @TempDir Path profile)
             throws Exception {
