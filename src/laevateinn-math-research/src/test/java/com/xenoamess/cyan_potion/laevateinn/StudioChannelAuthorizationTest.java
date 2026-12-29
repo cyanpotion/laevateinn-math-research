@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ReviewCheckpoint;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -85,6 +86,29 @@ final class StudioChannelAuthorizationTest {
         advisor.selectAccount(owner);
         channel = new StudioChannel(room, PAPER, profile, 70, 4);
         assertTrue(channel.valid());
+    }
+
+    @Test void aSavedReviewRequiresASettledBudgetRecordAndAnActiveMatchingDelegation() throws Exception {
+        var request = UUID.randomUUID();
+        var sheet = new ReviewCheckpoint.Sheet(request, "verified", List.of("https://example.org/source"),
+                Instant.EPOCH, Instant.EPOCH.plusSeconds(1));
+        String basis = "a".repeat(64);
+        assertThrows(IOException.class, () -> channel.saveReview(basis, sheet));
+        var choice = room.models.snapshot(room, PAPER, 4).choice(5);
+        try (var ticket = room.budget.begin(owner, PAPER, 5, true, choice.slug(), request)) {
+            ticket.finish(Outcome.COMPLETED);
+        }
+        channel.saveReview(basis, sheet);
+        assertTrue(channel.loadReview("b".repeat(64), request).isEmpty());
+        channel.close();
+        assertThrows(IOException.class, () -> channel.loadReview(basis, request));
+        try (var resumed = new StudioChannel(room, PAPER, profile, 70, 5)) {
+            assertEquals(sheet, resumed.loadReview(basis, request).orElseThrow());
+            resumed.clearReview(basis, request);
+            assertTrue(resumed.loadReview(basis, request).isEmpty());
+        }
+        assertEquals(0, requests.get());
+        assertEquals(1, BudgetLog.load(profile).receipts().size());
     }
 
     @AfterEach void close() {

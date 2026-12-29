@@ -1111,6 +1111,9 @@ public final class Notebook {
             legacyAttempt(event.path("attempt"));
             if (event instanceof ObjectNode entry) {
                 if (!entry.has("instructionReceipt")) entry.putNull("instructionReceipt");
+                // Earlier receipts and every ordinary turn have no prior independent review.
+                if (entry.get("instructionReceipt") instanceof ObjectNode receipt && !receipt.has("resumedReview"))
+                    receipt.putNull("resumedReview");
                 // Old EXTEND events and all other actions have no override. Keep the original default.
                 if (!entry.has("nextLimit")) entry.putNull("nextLimit");
             }

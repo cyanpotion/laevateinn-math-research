@@ -1,8 +1,10 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -34,6 +36,23 @@ public record ReviewMaterials(String revision, Map<String, String> documents, St
             prompt.append('\n').append(proof.instructions());
         }
         return new ReviewMaterials(context.revision(), files, prompt.toString());
+    }
+
+    /** Include exactly the anonymous assignment and every piece of readable evidence.
+     * The coordinator's new group and the budget notice do not change the review. */
+    String resumeKey(Message blind, String rules, String model) {
+        var hashes = new StringBuilder();
+        for (String part : new String[]{revision, rules, model, blind.instructions(), blind.input(), instructions}) {
+            hashes.append(hash(part));
+        }
+        for (var name : documents.keySet().stream().sorted().toList()) {
+            hashes.append(hash(name)).append(hash(documents.get(name)));
+        }
+        return hash(hashes.toString());
+    }
+
+    private static String hash(String text) {
+        return ProofStageInventory.hash(text.getBytes(StandardCharsets.UTF_8));
     }
 
     public boolean hasProof() { return documents.containsKey("Solution.lean"); }

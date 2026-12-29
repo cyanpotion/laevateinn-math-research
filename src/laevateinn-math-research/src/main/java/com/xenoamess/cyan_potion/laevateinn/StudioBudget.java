@@ -141,6 +141,25 @@ final class StudioBudget {
         return begin(registration, paper, step, independent, search, model, request, null);
     }
 
+    /** Check the actual reviewer reservation, including a stream reconnected before its first result. */
+    synchronized boolean reviewPaid(UUID owner, String paper, String model, UUID request) {
+        refresh();
+        if (blocked) return false;
+        UUID expected = request;
+        boolean started = false;
+        for (var row : log.receipts()) {
+            if (!started ? !row.request().requestId().equals(expected.toString())
+                    : !expected.equals(row.reconnectOf())) continue;
+            var current = UUID.fromString(row.request().requestId());
+            if (!row.request().equals(BudgetLog.request(owner, paper, 5, true, model, current))
+                    || active.contains(row.request().requestId())) return false;
+            if (row.usage().outcome() == Outcome.COMPLETED) return true;
+            expected = current;
+            started = true;
+        }
+        return false;
+    }
+
     private synchronized Ticket begin(UUID registration, String paper, int step, boolean independent, boolean search,
                                       String model, UUID request, Permit reconnectOf) throws IOException {
         acquire();

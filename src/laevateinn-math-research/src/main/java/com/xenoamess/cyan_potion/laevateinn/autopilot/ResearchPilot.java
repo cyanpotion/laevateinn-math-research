@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Round;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ReviewCheckpoint;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -296,6 +297,13 @@ public final class ResearchPilot implements AutoCloseable {
                 throws IOException, InterruptedException {
             return coordinate(request, message, false, 4, revision, true);
         }
+        /** A paid, validated report may outlive a local interruption of its coordinator. */
+        default Optional<ReviewCheckpoint.Sheet> loadReview(String basis, UUID request) throws IOException {
+            return Optional.empty();
+        }
+        default void saveReview(String basis, ReviewCheckpoint.Sheet sheet) throws IOException { }
+        default void clearReview(String basis, UUID request) throws IOException { }
+        default String reviewModel() { return ""; }
         /** Only a scoring review can receive a frozen proof. Citation checks and format fixes use sendObserved. */
         default Response reviewObserved(UUID request, Message message, int step, ReviewMaterials review)
                 throws IOException, InterruptedException {
@@ -324,6 +332,7 @@ public final class ResearchPilot implements AutoCloseable {
         final UUID request;
         final Set<UUID> confirmed = ConcurrentHashMap.newKeySet();
         boolean answered;
+        UUID resumedReview;
 
         Coordinator(ResearchRun.Attempt attempt) {
             this.attempt = attempt;
@@ -331,9 +340,9 @@ public final class ResearchPilot implements AutoCloseable {
         }
 
         Result attach(Result result) {
-            if (confirmed.isEmpty() && (!answered || attempt.instructionCount() == 0)) return result;
+            if (resumedReview == null && confirmed.isEmpty() && (!answered || attempt.instructionCount() == 0)) return result;
             return result.withInstructionReceipt(attempt,
-                    new ResearchRun.InstructionReceipt(request, answered, List.copyOf(confirmed)));
+                    new ResearchRun.InstructionReceipt(request, answered, List.copyOf(confirmed), resumedReview));
         }
     }
 
@@ -647,7 +656,12 @@ public final class ResearchPilot implements AutoCloseable {
 
     private static Received receive(Stage stage, Response raw, UUID request, Instant start, boolean search, boolean independent,
                                     Round round, Policies policies, Map<String, Boolean> optionalScores) throws IOException {
-        Instant end = Instant.now();
+        return receive(stage, raw, request, start, Instant.now(), search, independent, round, policies, optionalScores);
+    }
+
+    private static Received receive(Stage stage, Response raw, UUID request, Instant start, Instant end,
+                                    boolean search, boolean independent, Round round, Policies policies,
+                                    Map<String, Boolean> optionalScores) throws IOException {
         StageReply reply = StageReply.parse(raw.text(), round.step(), independent);
         var meaning = reply.meaning();
         var data = (ObjectNode) reply.data();
@@ -795,50 +809,72 @@ public final class ResearchPilot implements AutoCloseable {
             String frozenBody = scorecard
                     ? ctx.notebook().draft(ctx.id(), ctx.edition()).orElseThrow(IOException::new).body() : "";
             String independentReply = "";
+            String reviewKey = null;
             List<String> blindGaps = List.of();
             if ((run.step() == 5 || run.step() == 6) && stage.needsIndependent(ctx)) {
                 if (round.independent().isEmpty()) return Result.rejected("缺少能交给复核人的匿名稿件。");
-                update(ctx, "独立只读复核与公开检索");
                 var blind = format(ctx, round.independent().orElseThrow(), stage, true, null, false);
                 // Loading the rubric is a local precondition. Only mistakes in the submitted rows are repairable.
                 var optionalScores = scorecard ? ReviewDesk.optionalScores(ctx.home(), review)
                         : Map.<String, Boolean>of();
                 String editionCode = scorecard ? ReviewBasis.read(ctx).map(ReviewBasis::receiptId).orElse(null) : null;
-                UUID request = calls.independent();
-                check(ctx, round, grant, policies);
-                Instant started = Instant.now();
-                sending = true;
-                // Independent reviewers need their own sourced search, even when the coordinator uses Codex.
-                Response raw;
-                try {
-                    raw = scorecard
-                            ? grant.channel.reviewObserved(request, blind, run.step(), reviewMaterials)
-                            : grant.channel.sendObserved(request, blind, true, true, run.step());
-                } catch (Unavailable failure) {
-                    if (!missingSource(failure)) throw failure;
+                Optional<ReviewCheckpoint.Sheet> previous = Optional.empty();
+                if (run.step() == 5 && reviewMaterials != null) {
+                    reviewKey = reviewMaterials.resumeKey(blind, round.rules().digest(), grant.channel.reviewModel());
+                    var interrupted = run.interruptedReview();
+                    if (interrupted.isPresent()) {
+                        check(ctx, round, grant, policies);
+                        previous = grant.channel.loadReview(reviewKey, interrupted.get());
+                        if (previous.isPresent() && !previous.get().request().equals(interrupted.get()))
+                            throw new IOException("独审记录与本轮不符。");
+                    }
+                }
+                if (previous.isPresent()) {
+                    var sheet = previous.get();
+                    update(ctx, "复核上次独审结果，继续主笔审稿");
+                    independentReply = sheet.text();
+                    second = receive(stage, new Response(sheet.text(), sheet.sources()), sheet.request(),
+                            sheet.started(), sheet.ended(), true, true, round, policies, optionalScores);
+                    ReviewStage.checkBlindDelivery(second.answer(), frozenBody, editionCode, null);
+                    coordinator.resumedReview = sheet.request();
+                } else {
+                    update(ctx, "独立只读复核与公开检索");
+                    UUID request = calls.independent();
+                    check(ctx, round, grant, policies);
+                    Instant started = Instant.now();
+                    sending = true;
+                    // Independent reviewers need their own sourced search, even when the coordinator uses Codex.
+                    Response raw;
+                    try {
+                        raw = scorecard
+                                ? grant.channel.reviewObserved(request, blind, run.step(), reviewMaterials)
+                                : grant.channel.sendObserved(request, blind, true, true, run.step());
+                    } catch (Unavailable failure) {
+                        if (!missingSource(failure)) throw failure;
+                        sending = false;
+                        accepted = true;
+                        check(ctx, round, grant, policies);
+                        return retry(ctx, MISSING_REVIEW_SOURCE);
+                    }
                     sending = false;
                     accepted = true;
-                    check(ctx, round, grant, policies);
-                    return retry(ctx, MISSING_REVIEW_SOURCE);
-                }
-                sending = false;
-                accepted = true;
-                reviewFailure = Unavailable.Issue.INDEPENDENT_FORMAT;
-                try {
-                    var fixed = FormatRepair.read(blind, raw.text(),
-                            text -> {
-                                var received = receive(stage, repaired(raw, text), request, started, true, true, round,
-                                        policies, optionalScores);
-                                if (scorecard) ReviewStage.checkBlindDelivery(received.answer(), frozenBody,
-                                        editionCode, policies.supplementary() ? policies.review() : null);
-                                return received;
-                            },
-                            corrector(ctx, round, grant, policies, true));
-                    independentReply = fixed.text();
-                    second = fixed.value();
-                } catch (FormatRepair.Exhausted failure) {
-                    // Failed independent sheets must not enter the coordinator's private history.
-                    return retry(ctx, failure.getMessage());
+                    reviewFailure = Unavailable.Issue.INDEPENDENT_FORMAT;
+                    try {
+                        var fixed = FormatRepair.read(blind, raw.text(),
+                                text -> {
+                                    var received = receive(stage, repaired(raw, text), request, started, true, true, round,
+                                            policies, optionalScores);
+                                    if (scorecard) ReviewStage.checkBlindDelivery(received.answer(), frozenBody,
+                                            editionCode, policies.supplementary() ? policies.review() : null);
+                                    return received;
+                                },
+                                corrector(ctx, round, grant, policies, true));
+                        independentReply = fixed.text();
+                        second = fixed.value();
+                    } catch (FormatRepair.Exhausted failure) {
+                        // Failed independent sheets must not enter the coordinator's private history.
+                        return retry(ctx, failure.getMessage());
+                    }
                 }
                 reviewFailure = Unavailable.Issue.INDEPENDENT_REPLY;
                 if (second.answer().meaning() != StepReport.Meaning.COMPLETE) {
@@ -905,6 +941,15 @@ public final class ResearchPilot implements AutoCloseable {
                 coordinator.answered = true;
                 if (proofFiles && raw.sources() == null) throw Unavailable.workspace(true);
             } catch (Unavailable failure) {
+                // Only a verified sheet interrupted by the local budget may be reused.
+                if (failure.reason == Unavailable.Reason.BUDGET && reviewKey != null && second != null
+                        && coordinator.resumedReview == null && !ctx.heldReplyOnly()) {
+                    sending = false;
+                    check(ctx, round, grant, policies);
+                    var answer = second.answer();
+                    grant.channel.saveReview(reviewKey, new ReviewCheckpoint.Sheet(calls.independent(),
+                            independentReply, answer.searchSources(), answer.started(), answer.submitted()));
+                }
                 if (run.step() != 6 || !search || !missingSource(failure)) throw failure;
                 sending = false;
                 accepted = true;
@@ -915,6 +960,14 @@ public final class ResearchPilot implements AutoCloseable {
             }
             sending = false;
             accepted = true;
+            if (coordinator.resumedReview != null) {
+                try {
+                    grant.channel.clearReview(reviewKey, coordinator.resumedReview);
+                } catch (IOException unavailable) {
+                    // The settled attempt breaks the recovery chain even if cleanup fails.
+                    update(ctx, "主笔已回复，上次的独审暂存未能清除。");
+                }
+            }
             if (second != null) reviewFailure = Unavailable.Issue.COORDINATOR_FORMAT;
             // A pause withdraws authority to repair or adopt this proposal, even after a quick resume.
             // Preserve a valid envelope for local review without requiring an actionable submission.

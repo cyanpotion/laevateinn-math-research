@@ -34,6 +34,44 @@ final class StudioReviewBudgetTest {
         return budget.begin(owner, paper, step, independent, "test-model", UUID.randomUUID());
     }
 
+    @Test void aRecoveredSheetRequiresTheExactSettledReviewerTicket() throws Exception {
+        var budget = configured(12, 12);
+        var review = UUID.randomUUID();
+        try (var ticket = budget.begin(owner, "one", 5, true, "model", review)) {
+            assertFalse(budget.reviewPaid(owner, "one", "model", review));
+            ticket.finish(Outcome.COMPLETED);
+        }
+        var writer = UUID.randomUUID();
+        try (var ticket = budget.begin(owner, "one", 5, false, "model", writer)) {
+            ticket.finish(Outcome.COMPLETED);
+        }
+        var failed = UUID.randomUUID();
+        try (var ticket = budget.begin(owner, "one", 5, true, "model", failed)) {
+            ticket.finish(Outcome.FAILED);
+        }
+        var disk = new StudioBudget(profile);
+        assertTrue(disk.reviewPaid(owner, "one", "model", review));
+        assertFalse(disk.reviewPaid(owner, "one", "other-model", review));
+        assertFalse(disk.reviewPaid(owner, "other", "model", review));
+        assertFalse(disk.reviewPaid(UUID.randomUUID(), "one", "model", review));
+        assertFalse(disk.reviewPaid(owner, "one", "model", writer));
+        assertFalse(disk.reviewPaid(owner, "one", "model", failed));
+        assertEquals(3, BudgetLog.load(profile).receipts().size());
+    }
+
+    @Test void aReconnectedReviewerStillUsesTheOriginalReservation() throws Exception {
+        var budget = configured(5, 5);
+        var first = UUID.randomUUID();
+        try (var posts = new StudioToolPosts(budget.begin(owner, "one", 5, true, "model", first),
+                () -> true, evidence())) {
+            posts.reconnect(false);
+            posts.reconnect(true);
+            assertFalse(budget.reviewPaid(owner, "one", "model", first));
+            posts.finish(new Usage(Outcome.COMPLETED, 2, 3));
+        }
+        assertTrue(new StudioBudget(profile).reviewPaid(owner, "one", "model", first));
+    }
+
     private ResearchTools evidence() {
         return ResearchTools.reviewEvidence(Map.of("claims.json", "[]"), () -> true);
     }

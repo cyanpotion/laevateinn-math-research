@@ -15,6 +15,7 @@ import com.xenoamess.cyan_potion.laevateinn.tracking.PublicLiteratureService;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ManuscriptScratch;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.PaperWorkspace;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ReviewCheckpoint;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
@@ -232,6 +233,8 @@ final class StudioChannel implements ResearchPilot.Channel {
             }
             text.append("第 7 步整理经验、验收后的独立复核与格式修正");
         }
+        if (firstStep <= 5) text.append("\n第 5 步主笔因本机预算中断时，独审报告暂存本机。")
+                .append("同账号、同通道、模型和材料不变时，重新授权后可接着处理这份报告。");
         if (mode == StudioExecution.Mode.CODEX && firstStep < 7) {
             text.append("\n必搜轮次须由 Codex 搜索并打开公开来源网页，缺少访问记录时停下核对。");
         }
@@ -547,6 +550,31 @@ final class StudioChannel implements ResearchPilot.Channel {
         } catch (IOException unavailable) {
             return false;
         }
+    }
+
+    @Override public String reviewModel() {
+        var choice = models.choice(5);
+        return choice.slug() + "\0" + choice.effort();
+    }
+
+    private void verifyReview(UUID request) throws IOException {
+        if (!valid() || !budget.reviewPaid(owner.id(), id, models.choice(5).slug(), request))
+            throw new IOException("无法核对原独审的委托和本机预算记录。");
+    }
+
+    @Override public Optional<ReviewCheckpoint.Sheet> loadReview(String basis, UUID request) throws IOException {
+        var saved = ReviewCheckpoint.load(profile, id, owner.id().toString(), mode.name(), basis, request);
+        if (saved.isPresent()) verifyReview(request);
+        return saved;
+    }
+
+    @Override public void saveReview(String basis, ReviewCheckpoint.Sheet sheet) throws IOException {
+        verifyReview(sheet.request());
+        ReviewCheckpoint.save(profile, id, owner.id().toString(), mode.name(), basis, sheet);
+    }
+
+    @Override public void clearReview(String basis, UUID request) throws IOException {
+        ReviewCheckpoint.clear(profile, id, owner.id().toString(), mode.name(), basis, request);
     }
 
     @Override public ResearchPilot.Response reviewObserved(UUID request, Message message, int step,
