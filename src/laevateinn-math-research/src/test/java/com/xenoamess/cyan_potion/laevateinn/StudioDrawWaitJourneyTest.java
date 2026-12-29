@@ -44,14 +44,15 @@ final class StudioDrawWaitJourneyTest {
     private static final String FOCUS = "随机路径的顶点个数";
     private static final String SOURCE = "https://example.invalid/paths";
     private enum Ending { COMPLETE, OPENED_SOURCE, CANCEL, EOF, DONE_ONLY, SERVICE_ERROR, CONFLICT }
+    private enum Stream { NORMAL, TRUNCATED, INTERRUPTED_CALL }
     private enum FinishesFirst { CHAT, DRAW }
     private record Request(String path, String auth, String clientId, JsonNode body) { }
-    private record Reply(String text, boolean truncated, CompletableFuture<Void> first, CompletableFuture<Void> second,
-                         CompletableFuture<Ending> finish) {
+    private record Reply(String text, Stream stream, CompletableFuture<Void> first,
+                         CompletableFuture<Void> second, CompletableFuture<Ending> finish) {
         Reply(int from, int to) { this(topics(from, to)); }
-        Reply(String text) { this(text, false); }
-        Reply(String text, boolean truncated) {
-            this(text, truncated, new CompletableFuture<>(), new CompletableFuture<>(), new CompletableFuture<>());
+        Reply(String text) { this(text, Stream.NORMAL); }
+        Reply(String text, Stream stream) {
+            this(text, stream, new CompletableFuture<>(), new CompletableFuture<>(), new CompletableFuture<>());
         }
     }
 
@@ -144,8 +145,9 @@ final class StudioDrawWaitJourneyTest {
             }
             var reply = replies.get(index);
             // Simulate a socket cut by closing before the advertised content length.
-            if (reply.truncated) exchange.getResponseHeaders().set("Connection", "close");
-            exchange.sendResponseHeaders(200, reply.truncated ? 1_000_000 : 0);
+            boolean truncated = reply.stream != Stream.NORMAL;
+            if (truncated) exchange.getResponseHeaders().set("Connection", "close");
+            exchange.sendResponseHeaders(200, truncated ? 1_000_000 : 0);
             boolean draw = request.body().path("tool_choice").asText().equals("required");
             String text = reply.text;
             if (text.isEmpty()) {
@@ -162,6 +164,7 @@ final class StudioDrawWaitJourneyTest {
             reply.second.orTimeout(30, TimeUnit.SECONDS).join();
             event(exchange, JSON.createObjectNode().put("type", "response.output_text.delta")
                     .put("delta", text.substring(split)));
+            if (reply.stream == Stream.INTERRUPTED_CALL) unfinishedCall(exchange);
             var ending = reply.finish.orTimeout(30, TimeUnit.SECONDS).join();
             switch (ending) {
                 case EOF, CANCEL -> { return; }
@@ -194,6 +197,23 @@ final class StudioDrawWaitJourneyTest {
                     .putArray("content").addObject().put("type", "output_text").put("text", text);
             event(exchange, done);
         }
+    }
+
+    private static void unfinishedCall(HttpExchange exchange) throws IOException {
+        var call = JSON.createObjectNode().put("type", "response.output_item.added").put("output_index", 1);
+        call.putObject("item").put("type", "function_call").put("name", "fixture_internal")
+                .put("id", "fc_unfinished").put("call_id", "call_hidden");
+        event(exchange, call);
+        event(exchange, JSON.createObjectNode().put("type", "response.function_call_arguments.delta")
+                .put("item_id", "fc_unfinished").put("delta", "{\"private\":\"fixture_arguments"));
+        // An output_text label cannot make a known function item part of the public draft.
+        event(exchange, JSON.createObjectNode().put("type", "response.output_text.delta")
+                .put("item_id", "fc_unfinished").put("output_index", 0).put("delta", "fixture_private_delta"));
+        event(exchange, JSON.createObjectNode().put("type", "response.reasoning_summary_text.delta")
+                .put("delta", "fixture_reasoning"));
+        // Let the game acknowledge all preceding events before the server cuts this first socket.
+        event(exchange, JSON.createObjectNode().put("type", "response.web_search_call.in_progress")
+                .put("item_id", "ws_in_progress").put("output_index", 2));
     }
 
     private void await(BooleanSupplier ready) throws InterruptedException {
@@ -239,6 +259,10 @@ final class StudioDrawWaitJourneyTest {
     private int[] transcript() {
         // The third row overlaps the centered reconnect notice while the transcript is empty.
         return room.render().getRGB(98, 261, 708, 58, null, 0, 708);
+    }
+
+    private int[] visibleRows() {
+        return room.render().getRGB(98, 261, 708, 286, null, 0, 708);
     }
 
     private int[] streamText(Reply reply, int[] before) throws InterruptedException {
@@ -593,7 +617,7 @@ final class StudioDrawWaitJourneyTest {
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void oneDrawRecoversBeforeOrAfterPreviewAndSettlesOnlyTheCompleteAnswer(boolean preview) throws Exception {
-        var lost = preview ? new Reply(101, 102) : new Reply("", true);
+        var lost = preview ? new Reply(101, 102) : new Reply("", Stream.TRUNCATED);
         var id = confirmDraw(1, lost);
         click("draw_live");
         var empty = transcript();
@@ -618,9 +642,66 @@ final class StudioDrawWaitJourneyTest {
         assertEquals(List.of("Paths of length 1"), pool.cards().stream().map(Card::title).toList());
     }
 
+    @Test void aLongInterruptedDraftAndUnfinishedCallGiveWayToExactlyOneCorrectedReplay() throws Exception {
+        String rows = String.join("\n", IntStream.range(1, 17).mapToObj(i -> "断点前的公开行 " + i).toList()) + "\n";
+        String prefix = topics(101, 101).split("How many vertices")[0];
+        var lost = new Reply(prefix + "\n" + rows + "How many vertices?\n" + "未完成的公开草稿\n".repeat(10_000)
+                + rows, Stream.INTERRUPTED_CALL);
+        var id = confirmDraw(1, lost);
+        click("draw_live");
+        var empty = transcript();
+        byte[] privateScreen = room.screenshot();
+        lost.first.complete(null);
+        await(() -> !Arrays.equals(empty, transcript()));
+        var reference = visibleRows();
+        lost.second.complete(null);
+        // The numbered rows occur at both ends. A leaked function fragment changes the visible tail.
+        await(() -> room.drawWait.stage().equals("网页检索工具正在工作") && Arrays.equals(reference, visibleRows()));
+        assertFalse(room.state().toString().contains("fixture_"));
+        assertArrayEquals(privateScreen, room.screenshot());
+        room.chatWheel(1);
+        var anchor = visibleRows();
+        assertFalse(Arrays.equals(reference, anchor));
+        click("draw_background");
+        click("chat");
+        click("chat_close");
+        click("draw_view");
+        assertArrayEquals(anchor, visibleRows());
+        assertNotNull(control("draw_latest"));
+
+        // Significant JSON stays short. Whitespace alone makes the final replay span many UI ticks.
+        String corrected = topics(1, 1).replace(",\"field\":", ",\n" + " \n".repeat(36_000) + "\"field\":");
+        var resumed = new Reply(corrected);
+        reconnect(lost, resumed, empty);
+        assertNull(control("draw_latest"));
+        assertFalse(calls.getLast().body().toString().contains("fixture_"));
+        assertTrue(room.notebook.topics().batches().isEmpty());
+        resumed.first.complete(null);
+        await(() -> !Arrays.equals(empty, transcript()));
+        assertFalse(Arrays.equals(anchor, visibleRows()));
+        resumed.second.complete(null);
+        finish(resumed, Ending.COMPLETE);
+        var batch = room.notebook.topics().latestReveal().orElseThrow();
+        assertEquals(id, batch.id());
+        assertEquals(List.of("Paths of length 1"), batch.cards().stream().map(Card::title).toList());
+        room.execute("press", JSON.createObjectNode().put("id", "reveal_skip"));
+        click("draw_transcript");
+        assertNotNull(control("report_next"));
+        String separator = "\n\n模型公开输出\n";
+        int body = room.report.indexOf(separator);
+        assertTrue(body > 0);
+        assertEquals(corrected, room.report.substring(body + separator.length()));
+        for (String hidden : List.of("fixture_", "fc_unfinished", "call_hidden", "Paths of length 101")) {
+            assertFalse(room.report.contains(hidden));
+            assertFalse(room.state().toString().contains(hidden));
+        }
+        assertArrayEquals(privateScreen, room.screenshot());
+        assertEquals(2, calls.size());
+    }
+
     @ParameterizedTest @EnumSource(value = Ending.class, names = {"SERVICE_ERROR", "CONFLICT", "COMPLETE", "DONE_ONLY"})
     void aLaterSocketCutCannotReopenAnErrorOrATerminalFrame(Ending ending) throws Exception {
-        var reply = new Reply(topics(1, 1), true);
+        var reply = new Reply(topics(1, 1), Stream.TRUNCATED);
         var id = confirmDraw(1, reply);
         reply.first.complete(null);
         reply.second.complete(null);
