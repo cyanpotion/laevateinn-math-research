@@ -42,7 +42,7 @@ final class StudioArticle {
     /** Recognize the canonical source independently of the availability of a build receipt. */
     static boolean isArticle(Notebook book, Paper paper, int edition) throws IOException {
         return edition > 0 && edition <= paper.versions().size()
-                && ArticleSource.read(book.store().readVersion(paper.id(), edition, 32 * 1024 * 1024)).isPresent();
+                && ArticleSource.read(book.store().readVersion(paper.id(), edition)).isPresent();
     }
 
     /** Also used by the quick-save command and by the discussion proposal editor. */

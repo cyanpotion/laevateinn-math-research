@@ -943,8 +943,17 @@ public final class Notebook {
     public ReadingPdf readingPdf(String id, int edition) throws IOException {
         var compiled = verifiedArticle(id, edition);
         if (compiled.isPresent()) return new ReadingPdf(compiled.get().pdf(), true);
-        int budget = state(id).map(State::imported).orElse(false) ? PaperPdf.bookByteBudget() : 32 * 1024 * 1024;
-        return new ReadingPdf(store.readPdf(id, edition, budget), false);
+        boolean imported = state(id).map(State::imported).orElse(false);
+        byte[] pdf = store.readPdf(id, edition, PaperPdf.bookByteBudget());
+        // Only a registered book or a recognized plain-text note may exceed the exchange limit
+        // without a build record. Avoid decoding the entire manuscript on every ordinary page turn.
+        if (!imported && pdf.length > 32 * 1024 * 1024) {
+            String source = store.readVersion(id, edition);
+            if (ArticleSource.read(source).isPresent() || DraftSource.read(source).isEmpty()) {
+                throw new IOException("无法确认本版大文件是笔记预览或已核验的构建。");
+            }
+        }
+        return new ReadingPdf(pdf, false);
     }
 
     /**

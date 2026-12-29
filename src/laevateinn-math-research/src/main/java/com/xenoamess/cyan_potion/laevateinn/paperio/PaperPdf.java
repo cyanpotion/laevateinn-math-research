@@ -67,17 +67,14 @@ public final class PaperPdf {
      * sequences use composed forms where available. Missing or invisible characters
      * use marked Unicode code points, with a legend on the affected pages.
      *
-     * @param title nonblank draft title, up to 1,024 characters
-     * @param text nonblank research notes, up to 1,000,000 characters
-     * @return PDF bytes ready for storage
-     * @throws IOException if the content is invalid, too long or cannot be typeset
+     * @param title nonblank draft title
+     * @param text nonblank research notes
+     * @return complete PDF bytes for local storage and {@link #previewDraft(byte[], int, int)}
+     * @throws IOException if the content is invalid or cannot be typeset in full
      */
     public static byte[] draft(String title, String text) throws IOException {
         if (title == null || text == null || title.isBlank() || text.isBlank()) {
             throw new IOException("Provide a title and research notes for the draft.");
-        }
-        if (title.length() > 1024 || text.length() > 1_000_000) {
-            throw new IOException("Draft exceeds the title or text length limit.");
         }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         try (PDDocument document = new PDDocument()) {
@@ -87,8 +84,6 @@ public final class PaperPdf {
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             document.save(output);
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
-            // A plain-text edition must fit the same byte budget when reopened from the archive.
-            if (output.size() > MAX_BYTES) throw new IOException("草稿预览超过 32 MiB，请缩短正文后再保存。");
             return output.toByteArray();
         } catch (OutOfMemoryError | StackOverflowError unavailable) {
             throw new IOException("草稿结构过深或可用内存不足，无法生成完整预览。");
@@ -225,7 +220,7 @@ public final class PaperPdf {
         return preview(bytes, pageIndex, width, Kind.BOOK);
     }
 
-    /** Render the stored plain-text preview of a local note, retaining its 32 MiB archive limit. */
+    /** Render one page of a local note with full page-tree checks and bounded raster dimensions. */
     public static Preview previewDraft(byte[] bytes, int pageIndex, int width) throws IOException {
         return preview(bytes, pageIndex, width, Kind.DRAFT);
     }
@@ -290,7 +285,7 @@ public final class PaperPdf {
 
     private static <T> T read(byte[] bytes, Kind kind, Reader<T> reader) throws IOException {
         if (bytes == null || bytes.length < 8) throw new IOException("Missing PDF header.");
-        if ((kind == Kind.IMPORT || kind == Kind.SOURCE || kind == Kind.DRAFT) && bytes.length > MAX_BYTES) {
+        if ((kind == Kind.IMPORT || kind == Kind.SOURCE) && bytes.length > MAX_BYTES) {
             throw new IOException("Expected a PDF of at most 32 MiB.");
         }
         if (!new String(bytes, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {

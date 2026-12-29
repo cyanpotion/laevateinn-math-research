@@ -313,10 +313,72 @@ class PaperPdfTest {
         byte[] oversized = new byte[32 * 1024 * 1024 + 1];
         assertTrue(assertThrows(IOException.class, () -> PaperPdf.readSource(
                 oversized, PDDocument::getNumberOfPages)).getMessage().contains("32 MiB"));
-        assertTrue(assertThrows(IOException.class, () -> PaperPdf.previewDraft(oversized, 0, 128))
-                .getMessage().contains("32 MiB"));
+        assertThrows(IOException.class, () -> PaperPdf.previewDraft(oversized, 0, 128));
         assertThrows(IOException.class, () -> PaperPdf.draft("Title", " "));
-        assertThrows(IOException.class, () -> PaperPdf.draft("Title", "a".repeat(1_000_001)));
+        assertThrows(IOException.class, () -> PaperPdf.draft(" ", "Notes"));
+    }
+
+    @Test
+    void oversizedNoteTextAndTitleRoundTripThroughEveryPageOfTheArchivedPreview() throws IOException {
+        Path profile = folder.resolve("profile");
+        var notes = new Notebook(folder, profile);
+        String id = notes.start(notes.topics().add("Trees", "Count the edges.").id(), "stable").id();
+        String title = "t".repeat(1_025);
+        String body = "xyz".repeat(333_334) + "end";
+        notes.saveDraft(id, 0, title, body);
+        var reopened = new Notebook(folder, profile);
+        assertEquals(new Notebook.Draft(title, body), reopened.draft(id, 1).orElseThrow());
+        var archived = reopened.readingPdf(id, 1);
+        assertFalse(archived.compiled());
+        byte[] bytes = archived.bytes();
+        int pages;
+        try (PDDocument doc = Loader.loadPDF(bytes)) {
+            pages = doc.getNumberOfPages();
+            assertTrue(pages > PaperPdf.MAX_PAGES);
+            assertEquals(title, doc.getDocumentInformation().getTitle());
+            var reader = new PDFTextStripper();
+            reader.setSuppressDuplicateOverlappingText(false);
+            String text = reader.getText(doc);
+            assertTrue(text.contains("Page " + pages + " of " + pages));
+            var visible = new StringBuilder();
+            text.lines().filter(line -> !line.startsWith("RESEARCH NOTES") && !line.startsWith("Page ")
+                    && !line.startsWith("Plain-text preview.")).forEach(visible::append);
+            assertTrue((title + body).contentEquals(visible));
+        }
+        var last = PaperPdf.previewDraft(bytes, pages - 1, 180);
+        assertEquals(180, last.image().getWidth());
+        assertEquals(pages, last.pageCount());
+        assertThrows(PaperPdf.PageLimitExceeded.class, () -> PaperPdf.validate(bytes));
+    }
+
+    @Test
+    void largeArchivedNoteKeepsItsLastPageWithoutOpeningTheExternalFileLimit() throws IOException {
+        var notes = new Notebook(folder, folder.resolve("profile"));
+        String id = notes.start(notes.topics().add("Cycles", "How many cycles?").id(), "stable").id();
+        notes.saveDraft(id, 0, "Cycles", "A path.\n".repeat(45));
+        // An uncompressed stream exercises the byte boundary without requiring millions of glyphs.
+        byte[] large;
+        try (PDDocument doc = Loader.loadPDF(notes.store().readPdf(id, 1))) {
+            var stream = doc.getDocument().createCOSStream();
+            try (var output = stream.createOutputStream()) {
+                byte[] block = new byte[1024 * 1024];
+                for (int i = 0; i < 32; i++) output.write(block);
+            }
+            doc.getDocumentCatalog().getCOSObject().setItem(COSName.getPDFName("Padding"), stream);
+            var bytes = new ByteArrayOutputStream();
+            doc.save(bytes);
+            large = bytes.toByteArray();
+        }
+        assertTrue(large.length > 32 * 1024 * 1024);
+        notes.store().saveDraft(id, 1, notes.store().readVersion(id, 1), large);
+        var snapshot = notes.readingPdf(id, 2);
+        assertFalse(snapshot.compiled());
+        assertArrayEquals(large, snapshot.bytes());
+        assertEquals(2, PaperPdf.previewDraft(snapshot.bytes(), 1, 160).pageCount());
+        assertThrows(IOException.class, () -> PaperPdf.validate(large));
+        assertThrows(IOException.class, () -> PaperPdf.readSource(large, PDDocument::getNumberOfPages));
+        notes.store().saveDraft(id, 2, "Unrecognized source", large);
+        assertThrows(IOException.class, () -> notes.readingPdf(id, 3));
     }
 
     @Test
