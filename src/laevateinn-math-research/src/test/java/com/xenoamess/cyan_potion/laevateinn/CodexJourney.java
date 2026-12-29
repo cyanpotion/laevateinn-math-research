@@ -118,7 +118,7 @@ public final class CodexJourney {
     }
 
     private static String checkWire(SyntheticCodexCheck server, String input, boolean search, boolean independent,
-                                    List<Call> calls)
+                                    List<Call> calls, boolean citation)
             throws IOException {
         assertFalse(server.pipe.isAlive());
         var thread = server.pipe.sent(0);
@@ -136,7 +136,7 @@ public final class CodexJourney {
             assertEquals("research_tools", tools.at("/0/name").asText());
             boolean evidence = calls.stream().anyMatch(call -> call.name().equals("read_evidence"));
             boolean proofTrial = calls.stream().anyMatch(call -> call.name().equals("run_shell"));
-            ResponsesJourney.checkTools(tools.at("/0/tools"), "inputSchema", independent, evidence, true, proofTrial);
+            ResponsesJourney.checkTools(tools.at("/0/tools"), "inputSchema", independent, evidence, true, proofTrial, citation);
         }
         for (int i = 0; i < calls.size(); i++) {
             var result = server.pipe.sent(2 + i);
@@ -172,7 +172,7 @@ public final class CodexJourney {
             room.tick();
         }
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
-        assertTrue(checkWire(server, draw.preview(), true, false, List.of()).contains("逐一实际打开"));
+        assertTrue(checkWire(server, draw.preview(), true, false, List.of(), false).contains("逐一实际打开"));
         for (String id : List.of("reveal_skip", "card_detail", "card_close", "start")) {
             assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
         }
@@ -225,7 +225,7 @@ public final class CodexJourney {
             assertEquals("chosen", request.model());
             assertEquals("high", request.effort());
             assertEquals(request.message().instructions(),
-                    checkWire(turn.server(), request.message().input(), request.search(), request.independent(), turn.calls()));
+                    checkWire(turn.server(), request.message().input(), request.search(), request.independent(), turn.calls(), turn.step() == 6));
             var expected = BudgetLog.request(owner, id, turn.step(), request.independent(), request.model(), request.id());
             var receipt = receipts.stream().filter(r -> r.request().equals(expected)).findFirst().orElseThrow();
             assertEquals(new ResearchBudget.Usage(ResearchBudget.Outcome.COMPLETED, 40, 12), receipt.usage());

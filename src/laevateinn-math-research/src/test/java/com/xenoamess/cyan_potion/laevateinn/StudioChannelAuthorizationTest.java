@@ -131,6 +131,50 @@ final class StudioChannelAuthorizationTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"true,true", "false,true", "true,false"})
+    void publicationMetadataRequiresTheReservedCitationCoordinatorAndCannotReplaceSearch(
+            boolean reserved, boolean hasWebPage) throws Exception {
+        server.removeContext("/v1/responses");
+        var sent = new AtomicReference<com.fasterxml.jackson.databind.JsonNode>();
+        server.createContext("/v1/responses", exchange -> {
+            requests.incrementAndGet();
+            sent.set(new com.fasterxml.jackson.databind.ObjectMapper().readTree(exchange.getRequestBody()));
+            var source = hasWebPage ? """
+                    {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[{"type":"url","url":"https://example.org/version"}]}},
+                    """.strip() : "";
+            reply(exchange, """
+                    data: {"type":"response.completed","response":{"id":"resp_citation","status":"completed","usage":{"input_tokens":13,"output_tokens":5,"total_tokens":18},"output":[%s{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}]}}
+
+                    """.formatted(source));
+        });
+        var book = room.notebook;
+        var id = book.startReviewed(book.topics().add("Trees", "Count edges."), "", 10, Notebook.Harness.DIRECT).id();
+        book.saveDraft(id, 0, "Trees", "A singleton tree has no edges.");
+        var revision = Stage.revisionOf(book, id);
+        var calls = ResearchRun.CallIds.random();
+        var policy = new RuleLoader(Path.of("math_research_public")).snapshot(6, RuleLoader.Role.COORDINATOR).digest();
+        book.saveRun(id, ResearchRun.start(id, 6).dispatch(revision, policy, calls));
+        try (var fresh = new StudioChannel(room, id, profile, 70, 6)) {
+            assertTrue(fresh.description().contains("引用核验时，主笔可向 Crossref"));
+            var request = reserved ? calls.coordinator() : UUID.randomUUID();
+            var msg = new Message("Check citations.", "Examine this reference.");
+            if (hasWebPage) {
+                var result = fresh.coordinate(request, msg, true, 6, revision, false);
+                assertEquals(List.of("https://example.org/version"), result.searchSources());
+            } else {
+                var stopped = assertThrows(ResearchPilot.Unavailable.class,
+                        () -> fresh.coordinate(request, msg, true, 6, revision, false));
+                assertEquals(ResearchPilot.Unavailable.Issue.SEARCH_UNVERIFIED, stopped.issue());
+            }
+            assertEquals(1, requests.get());
+            assertEquals(reserved, sent.get().path("tools").toString().contains("publication_updates"));
+            assertEquals(reserved, sent.get().path("instructions").asText().contains("仍须使用 web_search"));
+            // The transport returned a billable answer even when its evidence was rejected.
+            assertEquals(new Usage(Outcome.COMPLETED, 13, 5), BudgetLog.load(profile).receipts().getLast().usage());
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({"5,false", "5,true", "6,false", "6,true"})
     void coordinatorReviewOffersPublicSearchWithoutRequiringIt(int step, boolean lookedUp) throws Exception {
         server.removeContext("/v1/responses");

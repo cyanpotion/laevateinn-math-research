@@ -277,7 +277,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                 text.append("\n按需检索　").append(coordinator).append("　");
                 if (firstStep <= 5) text.append("第 5 步协调修稿、");
                 text.append("第 6 步补审主笔。可不检索，检索来源保存在本篇本机记录中。")
-                        .append("\n主笔可向 Crossref 匿名查询公开期刊 DOI 的更正和撤稿记录，结果发回模型。");
+                        .append("\n审稿和引用核验时，主笔可向 Crossref 匿名查询公开期刊 DOI 的更正和撤稿记录，结果发回模型。");
             }
             text.append("\n不检索　").append(coordinator).append("　");
             text.append(firstStep <= 4 ? "第 4 步形式化、" : "修稿后按需回到第 4 步形式化、");
@@ -544,23 +544,27 @@ final class StudioChannel implements ResearchPilot.Channel {
                         if (!review.documents().isEmpty())
                             tools = tools.withEvidence(review.documents(), () -> canReadReview(review, step, request, false));
                         instructions = withReview(instructions, review);
-                    if (search == WebSearch.OPTIONAL && routes.coordinatorCanSearch()) {
-                        updates = new PublicationUpdates(new PublicLiteratureService(network),
-                                () -> approvedRoute.equals(network.setting()) && canReadReview(review, step, request, false));
-                        tools = tools.withPublicationUpdates(updates);
-                        instructions = new Message(instructions.instructions() + """
+                }
+                boolean citation = review == null && step == 6 && firstStep <= step && search == WebSearch.REQUIRED
+                        && canUseMaterials(revision, false, step, request, false);
+                if (routes.coordinatorCanSearch() && (citation || review != null && search == WebSearch.OPTIONAL)) {
+                    updates = new PublicationUpdates(new PublicLiteratureService(network),
+                            () -> approvedRoute.equals(network.setting()) &&
+                                    canUseMaterials(revision, review != null && review.hasProof(), step, request, false));
+                    tools = tools.withPublicationUpdates(updates);
+                    instructions = new Message(instructions.instructions() + """
 
-                                查证更正和撤稿时，可用 research_tools.publication_updates 查询 Crossref。
-                                只填从公开来源核实过的期刊 DOI。根据题名核对版本，按 updated-by 找通知，
-                                再查通知 DOI 的 update-to 核实对应关系。结合原文判断影响，记录来源和查证范围。
-                                查不到更新只表示该索引未列出。返回的 url 可原样用于 sourceUrls。
-                                这些记录不能代替引用原文或第 6 步的独立核验。
-                                """, instructions.input());
-                    }
-                    }
-                    sending = true;
+                            查证更正和撤稿时，可用 research_tools.publication_updates 查询 Crossref。
+                            只填从公开来源核实过的期刊 DOI。根据题名核对版本，按 updated-by 找通知，
+                            再查通知 DOI 的 update-to 核实对应关系。结合原文判断影响，记录来源和查证范围。
+                            查不到更新只表示该索引未列出。
+                            这些记录不能代替引用原文或第 6 步的独立核验。
+                            """ + (citation ? "本轮仍须使用 web_search 检索并打开相关公开来源。请在 basis 中说明证据和局限。"
+                                    : "返回的 url 可原样用于 sourceUrls。"), instructions.input());
+                }
+                sending = true;
                     response = sendObserved(request, instructions, search, false, step, tools);
-                // Only optional coordinator sources. Never satisfy a required web search with local metadata.
+                // deliver() verifies required provider search before appending any local metadata.
                 if (updates != null) response = new ResearchPilot.Response(response.text(),
                         updates.includeIn(response.searchSources()), response.sources(), response.manuscript());
                 } catch (IOException failure) {
@@ -595,15 +599,19 @@ final class StudioChannel implements ResearchPilot.Channel {
     }
 
     private boolean canReadReview(ReviewMaterials review, int step, UUID request, boolean independent) {
+        return canUseMaterials(review.revision(), review.hasProof(), step, request, independent);
+    }
+
+    private boolean canUseMaterials(String revision, boolean proof, int step, UUID request, boolean independent) {
         if (!(step == 5 || step == 6) || !valid()) return false;
         try {
             var run = room.notebook.run(id).orElseThrow(IOException::new);
             var pending = run.pending();
             if (run.step() != step || run.status() != ResearchRun.Status.PENDING || pending == null
-                    || pending.calls() == null || review.hasProof() && run.skipped().contains(4)) return false;
+                    || pending.calls() == null || proof && run.skipped().contains(4)) return false;
             return request.equals(independent ? pending.calls().independent() : pending.calls().coordinator())
-                    && pending.revision().equals(review.revision())
-                    && review.revision().equals(Stage.revisionOf(room.notebook, id));
+                    && pending.revision().equals(revision)
+                    && revision.equals(Stage.revisionOf(room.notebook, id));
         } catch (IOException unavailable) {
             return false;
         }
