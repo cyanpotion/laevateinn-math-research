@@ -21,9 +21,12 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.AuditJourneyTest.ORIGIN;
@@ -34,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
 @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
-@Timeout(480)
+@Timeout(value = 15, unit = TimeUnit.MINUTES)
 final class NativeReferenceRevisionTest {
     private static final String NATIVE_ROOT = "laevateinn.proof.nativeRoot";
     private static final String REVISED = "https://example.invalid/corrected";
@@ -110,8 +113,25 @@ final class NativeReferenceRevisionTest {
         assertEquals(ISSUE, archive.comparison().at("/coordinator/data/rechecks/0/id").textValue());
     }
 
+    // Step.group.turn and the actual request role. Proof and audit verdicts are
+    // separate requests, even though neither starts a new research round.
+    private static List<String> expectedCalls(int edition) {
+        if (edition == 1) return List.of(
+                "4.1.1 main", "4.1.1 verdict",
+                "5.1.1 reader", "5.1.1 main", "5.1.2 reader", "5.1.2 main",
+                "6.1.1 audit", "6.1.2 reader", "6.1.2 audit");
+        return List.of(
+                "4.1.2 main", "4.1.2 verdict",
+                "6.2.1 reader", "6.2.1 main", "6.2.2 reader", "6.2.2 main",
+                "6.2.3 audit", "6.2.4 audit", // obsolete URL rejected, then a new seal
+                "6.2.5 reader", "6.2.5 audit", "6.2.5 verdict",
+                "7.1.1 main");
+    }
+
     private ResearchRun play(Notebook book, ResearchRun ready, int edition) throws Exception {
         var ordinary = new AuditJourneyTest.Script(book, id, edition, home, profile);
+        var calls = new LinkedBlockingQueue<Optional<String>>();
+        var latest = new AtomicReference<ResearchPilot.Progress>();
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
             @Override public boolean carryRegisteredSources() { return true; }
@@ -120,6 +140,9 @@ final class NativeReferenceRevisionTest {
                     throws IOException {
                 var run = book.run(id).orElseThrow();
                 int turn = run.pending().number();
+                assertEquals(run.step(), step);
+                String role = independent ? (search ? "reader" : "verdict") : (search ? "audit" : "main");
+                calls.add(Optional.of(step + "." + run.group() + "." + turn + " " + role));
                 String input = message.input();
                 if (step == 4) {
                     assertEquals(edition, turn);
@@ -143,9 +166,23 @@ final class NativeReferenceRevisionTest {
             }
         };
         try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(4, new ProofStage(), 5, new ReviewStage(),
-                6, new ReferenceStage(), 7, new LessonsStage()), ignored -> {})) {
-            return pilot.start(ready, 70, Stage.revisionOf(book, id), channel)
-                    .toCompletableFuture().get(240, TimeUnit.SECONDS);
+                6, new ReferenceStage(), 7, new LessonsStage()), latest::set)) {
+            var done = pilot.start(ready, 70, Stage.revisionOf(book, id), channel).toCompletableFuture();
+            done.whenComplete((result, error) -> calls.add(Optional.empty()));
+            // Replaying Lean and checking the Git archive repeatedly can exhaust a
+            // cumulative deadline. Only the next expected request earns a fresh wait.
+            var expected = expectedCalls(edition);
+            for (int i = 0; ; i++) {
+                String next = i < expected.size() ? expected.get(i) : "completion";
+                var call = calls.poll(2, TimeUnit.MINUTES);
+                assertNotNull(call, () -> "Edition " + edition + " stalled before " + next + ", last activity: " + latest.get());
+                if (call.isEmpty()) {
+                    var result = done.get();
+                    assertEquals(expected.size(), i, () -> "Stopped before " + next + ": " + result.gaps());
+                    return result;
+                }
+                assertEquals(next, call.get(), () -> "Unexpected request on edition " + edition);
+            }
         }
     }
 
