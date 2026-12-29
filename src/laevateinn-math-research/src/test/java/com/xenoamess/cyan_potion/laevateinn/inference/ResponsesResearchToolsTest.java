@@ -427,6 +427,64 @@ class ResponsesResearchToolsTest {
         assertEquals(1, requests.size());
     }
 
+    private void twoToolReplies() {
+        replies.add(completed("resp_one", CALL));
+        replies.add(completed("resp_two", CALL.replace("fc_1", "fc_2").replace("call_1", "call_2")));
+    }
+
+    @Test void cancellingTheThirdConnectionBeforeDispatchDoesNotReportAnUnknownPost() {
+        twoToolReplies();
+        var cancel = new ResponseActivity() {
+            private int attempts;
+            @Override public void receipt(Receipt value) { receipts.add(value); }
+            @Override public void activity(Phase phase) {
+                if (phase == Phase.CONNECTING && ++attempts == 3) Thread.currentThread().interrupt();
+            }
+            @Override public void accept(String text) { fail("unexpected answer"); }
+        };
+        assertThrows(InterruptedException.class, () -> client.respondWithTools("fixture", "chosen", "high",
+                "instructions", "question", tools, 3, cancel, progress, null));
+        assertEquals(2, requests.size());
+        assertEquals(List.of("resp_one", "resp_two"), receipts.stream()
+                .map(ResponseActivity.Receipt::responseId).filter(id -> !id.isEmpty()).toList());
+        assertEquals(List.of("SENDING", "ACCEPTED", "usage 7/3", "settle", "lean_compile", "reserve",
+                "SENDING", "ACCEPTED", "usage 7/3", "settle", "lean_compile", "reserve"), actions);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"incomplete", "cancelled", "canceled"})
+    void anAcceptedButUnfinishedThirdPostKeepsItsOwnTerminalReceipt(String status) {
+        twoToolReplies();
+        replies.add("""
+                data: {"type":"response.%s","sequence_number":9,"response":{"id":"resp_three","status":"%s"}}
+
+                """.formatted(status, status));
+        assertEquals(Kind.INCOMPLETE, assertThrows(Failure.class, () -> ask(3)).kind());
+        assertEquals(3, requests.size());
+        assertEquals(List.of("SENDING", "ACCEPTED", "usage 7/3", "settle", "lean_compile", "reserve",
+                "SENDING", "ACCEPTED", "usage 7/3", "settle", "lean_compile", "reserve",
+                "SENDING", "ACCEPTED"), actions);
+        var ids = requests.stream().map(Request::id).toList();
+        assertEquals(List.of(new ResponseActivity.Receipt(ids.get(0), "", "resp_one", -1),
+                new ResponseActivity.Receipt(ids.get(1), "", "resp_two", -1),
+                new ResponseActivity.Receipt(ids.get(2), "", "resp_three", 9)),
+                receipts.stream().filter(r -> !r.responseId().isEmpty()).toList());
+    }
+
+    @Test void contradictoryStopCannotAdvanceTheLastAcceptedPosition() {
+        twoToolReplies();
+        replies.add("""
+                data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_three"}}
+
+                data: {"type":"response.incomplete","sequence_number":1,"response":{"id":"resp_three","status":"completed"}}
+
+                """);
+        assertEquals(Kind.INCOMPLETE, assertThrows(Failure.class, () -> ask(3)).kind());
+        assertEquals(3, requests.size());
+        assertEquals(new ResponseActivity.Receipt(List.copyOf(requests).getLast().id(), "", "resp_three", 0),
+                receipts.getLast());
+    }
+
     @Test void settlementCanStopBothTheToolAndItsContinuation() {
         denyTool = true;
         replies.add(completed("resp_one", CALL));

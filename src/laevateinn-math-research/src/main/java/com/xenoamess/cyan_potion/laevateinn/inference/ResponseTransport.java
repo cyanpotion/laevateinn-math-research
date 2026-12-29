@@ -326,7 +326,11 @@ final class ResponseTransport implements AutoCloseable {
         var handler = HttpResponse.BodyHandlers.ofInputStream();
         if (stream == null) handler = HttpResponse.BodyHandlers.limiting(handler, responseBytes);
         if (stream != null) {
-            stream.sending();
+            stream.connecting();
+            checkActive();
+            // Connection callbacks can cancel a newly reserved POST. Only the final
+            // dispatch callback may move its budget ticket to delivery unknown.
+            stream.progress.accept(Progress.SENDING);
             checkActive();
         }
         long start = System.nanoTime();
@@ -542,7 +546,7 @@ final class ResponseTransport implements AutoCloseable {
             }
         }
 
-        private void sending() {
+        private void connecting() {
             accepted = false;
             end = StreamEnd.OPEN;
             search = null;
@@ -551,7 +555,6 @@ final class ResponseTransport implements AutoCloseable {
             withheldIds.clear();
             outputIndex = 0;
             displayed = new Preview();
-            progress.accept(Progress.SENDING);
             if (listener != null) listener.receipt(trace);
             signal(Phase.CONNECTING);
         }
@@ -724,6 +727,8 @@ final class ResponseTransport implements AutoCloseable {
                 // Only a recognized response event establishes admission. Keep empty streams,
                 // proxy errors and unrecognized events unresolved until explicitly reconciled.
                 boolean recognized = acknowledged(type, event);
+                String identified = recognized && (event.hasNonNull("response_id") || response.hasNonNull("id"))
+                        ? responseId : null;
                 boolean admission = !stream.accepted && recognized;
                 if (admission) {
                     stream.accepted = true;
@@ -746,9 +751,15 @@ final class ResponseTransport implements AutoCloseable {
                             stream.search(type.endsWith(".completed") ? Phase.SEARCHED : Phase.SEARCHING);
                         }
                     }
-                    case "response.incomplete", "response.cancelled", "response.canceled" ->
-                            throw receipt.failure(Kind.INCOMPLETE,
-                                    response.path("incomplete_details").path("reason").asText("incomplete"));
+                    case "response.incomplete", "response.cancelled", "response.canceled" -> {
+                        // A verified stop is a diagnostic position, even without a usable answer.
+                        if (recognized && (!response.hasNonNull("status")
+                                || type.equals("response." + response.path("status").textValue()))) {
+                            stream.checkpoint(receipt.requestId, identified, sequence);
+                        }
+                        throw receipt.failure(Kind.INCOMPLETE,
+                                response.path("incomplete_details").path("reason").asText("incomplete"));
+                    }
                     case "response.web_search_call.failed", "response.web_search_call.incomplete",
                             "response.web_search_call.cancelled", "response.web_search_call.canceled" ->
                             throw receipt.failure(Kind.INCOMPLETE, "web_search_unverified");
@@ -810,8 +821,7 @@ final class ResponseTransport implements AutoCloseable {
                 // ChatGPT plan HTTP streams use store=false and do not support background
                 // retrieval. Keep the last verified position for diagnostics only.
                 if (stream.accepted && type.startsWith("response.")) {
-                    boolean identified = recognized && (event.hasNonNull("response_id") || response.hasNonNull("id"));
-                    stream.checkpoint(receipt.requestId, identified ? responseId : null, sequence);
+                    stream.checkpoint(receipt.requestId, identified, sequence);
                 }
                 // As in Codex, a validated terminal SSE frame finishes the response. Do not wait
                 // for an unrelated HTTP close or lose the answer if the proxy drops the tail.
