@@ -133,6 +133,30 @@ class ResponsesChatSearchTest {
         assertTrue(phases.contains(Phase.SEARCHED));
     }
 
+    @Test void delayedSnapshotsWithoutAnIndexDoNotDuplicateAReplyInTheNextRequest() throws Exception {
+        String lost = """
+                data: {"type":"response.output_item.added","output_index":0,
+                data: "item":{"id":"msg_1","type":"message","role":"assistant"}}
+
+                data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"甲"}
+
+                data: {"type":"response.output_item.added","output_index":1,
+                data: "item":{"id":"msg_2","type":"message","role":"assistant"}}
+
+                data: {"type":"response.output_text.done","item_id":"msg_1","text":"甲"}
+
+                data: {"type":"response.output_text.delta","item_id":"msg_2","delta":"乙"}
+
+                data: {"type":"response.output_item.done","item":{"id":"msg_1","type":"message",
+                data: "role":"assistant","status":"completed","content":[{"type":"output_text","text":"甲"}]}}
+
+                """;
+        assertEquals("答案", ask(List.of(lost), "", MESSAGE).text());
+        requests.remove();
+        assertEquals("甲乙", requests.element().at("/input/3/content").textValue());
+        assertEquals(List.of("甲", "乙", "答案"), previews);
+    }
+
     @Test void onlyPublicHintsFollowAReconnectAndOnlyTheFinalSearchSuppliesSources() throws Exception {
         var lost = """
                 data: {"type":"response.output_item.done","output_index":0,

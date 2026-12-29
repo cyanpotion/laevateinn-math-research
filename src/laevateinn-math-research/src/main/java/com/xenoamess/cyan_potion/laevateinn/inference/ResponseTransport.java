@@ -548,7 +548,7 @@ final class ResponseTransport implements AutoCloseable {
         private final Map<Part, Preview> parts = new HashMap<>();
         // The peer controls output_index. Store only observed indices, even for private items.
         private final Set<Integer> withheld = new HashSet<>();
-        private final Set<String> withheldIds = new HashSet<>();
+        private final Map<String, Integer> messageIndices = new HashMap<>();
         private Preview displayed;
         private int outputIndex;
         private int available;
@@ -598,7 +598,7 @@ final class ResponseTransport implements AutoCloseable {
             search = null;
             parts.clear();
             withheld.clear();
-            withheldIds.clear();
+            messageIndices.clear();
             outputIndex = 0;
             displayed = new Preview();
             if (listener != null) listener.receipt(trace);
@@ -627,14 +627,25 @@ final class ResponseTransport implements AutoCloseable {
             if (listener != null) listener.accept(value);
         }
 
+        // Late snapshots can name an earlier message without repeating its index.
+        private int previewIndex(JsonNode event, String id) {
+            if (!event.has("output_index")) return messageIndices.getOrDefault(id, outputIndex);
+            int index = itemIndex(event);
+            if (index >= 0 && id != null && !id.isBlank()) {
+                Integer known = messageIndices.putIfAbsent(id, index);
+                if (known != null && known != index) return -1;
+            }
+            return index;
+        }
+
         private void part(JsonNode event, int content, String value, boolean snapshot) {
             if (value == null || value.isEmpty()) return;
-            int index = event.has("output_index") ? itemIndex(event) : outputIndex;
-            // A part can refer to an earlier private item by id alone, even after a new public item starts.
             String id = event.path("item_id").textValue();
-            if (index < 0 || withheld.contains(index) || id != null && withheldIds.contains(id)) return;
-            outputIndex = index;
-            Part key = new Part(outputIndex, content);
+            if (id == null) id = event.path("item").path("id").textValue();
+            int index = previewIndex(event, id);
+            if (index < 0 || withheld.contains(index)) return;
+            if (event.has("output_index")) outputIndex = index;
+            Part key = new Part(index, content);
             var shown = parts.computeIfAbsent(key, ignored -> new Preview());
             text(snapshot ? shown.suffix(value) : value, shown);
         }
@@ -646,18 +657,18 @@ final class ResponseTransport implements AutoCloseable {
         }
 
         private void item(JsonNode event, JsonNode item, boolean finished) {
-            int index = itemIndex(event);
+            String id = item.path("id").textValue();
             if (!"message".equals(item.path("type").textValue()) || !"assistant".equals(item.path("role").textValue())
                     || item.hasNonNull("phase") && !"final_answer".equals(item.path("phase").textValue())) {
                 // An output_text label cannot make a known reasoning or tool item public.
-                String id = item.path("id").textValue();
-                if (id != null && !id.isBlank()) withheldIds.add(id);
+                int index = itemIndex(event);
+                if (id != null && !id.isBlank()) messageIndices.put(id, -1);
                 if (index >= 0) withheld.add(index);
                 outputIndex = index;
                 return;
             }
             // Some deltas omit the index present on the enclosing message.
-            if (event.has("output_index")) outputIndex = index;
+            if (event.has("output_index")) outputIndex = previewIndex(event, id);
             if (!finished || !"completed".equals(item.path("status").textValue())) return;
             JsonNode content = item.path("content");
             if (content.isArray()) {
