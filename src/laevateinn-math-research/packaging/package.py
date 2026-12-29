@@ -28,6 +28,8 @@ MODULE = "laevateinn-math-research"
 STEAM_CLIENT = "steamworks4j-1.10.0.jar"
 STEAM_CLIENT_SHA256 = "2da3d053f0405b6aeb68f94ab281f8eb827e7a9fc66230b7efb077be8aec2d64"
 STEAM_JAVA = "steamworks4j-1.10.0-java.jar"
+JBIG2 = "jbig2-imageio-3.0.3.jar"
+JBIG2_SHA256 = "c80110fda57128563d3d0656bff78da8bf35a934cf54edfa10e8b76fc6389929"
 MAIN = "com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays"
 FONT = "engine/cyan_potion/resources/www/fonts/" + prepare_font.NAME
 WORKSPACE_FONT = "engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"
@@ -388,6 +390,20 @@ def slf4j_notice(stage, licenses):
     licenses[name] += ", " + relative
 
 
+def check_jbig2(jar):
+    """PDFBox discovers this reader at runtime. Keep its SPI and notices in the same jar."""
+    service = "META-INF/services/javax.imageio.spi.ImageReaderSpi"
+    provider = "org.apache.pdfbox.jbig2.JBIG2ImageReaderSpi"
+    names = jar.namelist()
+    for path in (service, "META-INF/LICENSE", "META-INF/NOTICE", provider.replace(".", "/") + ".class",
+                 "org/apache/pdfbox/jbig2/JBIG2ImageReader.class"):
+        if names.count(path) != 1 or not jar.read(path).strip():
+            raise ValueError(f"Expected one nonempty JBIG2 entry: {path}")
+    lines = jar.read(service).decode("utf-8").splitlines()
+    if [name for line in lines if (name := line.partition("#")[0].strip())] != [provider]:
+        raise ValueError("Unexpected JBIG2 ImageReaderSpi registration.")
+
+
 def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE):
     lines = codex.checked_path(manifest, directory=False).read_text("utf-8-sig").strip()
     entries = lines.split(os.pathsep)
@@ -424,6 +440,12 @@ def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE
         stage_jar = steam_java if path.name == STEAM_CLIENT else copy
         with ZipFile(stage_jar(path, stage / relative)) as jar:
             names = jar.namelist()
+            if name.lower().startswith("jbig2-imageio-"):
+                if name != JBIG2:
+                    raise ValueError(f"Unexpected JBIG2 dependency: {name}")
+                check_jbig2(jar)
+                if digest(stage / relative) != JBIG2_SHA256:
+                    raise ValueError(f"JBIG2 SHA-256 mismatch: {name}")
             if any(WORKSPACE_ENTRY.search(name) or re.search(
                     r"(?i)(?:^|[/\\])(?:\.git|\.laevateinn|researches|paper_lessons_learned|auth\.json)(?:[/\\]|$)",
                     name) for name in names):
@@ -445,6 +467,8 @@ def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE
         classpath.append(relative)
     if required or not {"lwjgl", "lwjgl-glfw", "lwjgl-openal", "lwjgl-opengl", "lwjgl-stb"} <= natives:
         raise ValueError("Incomplete engine, game or native dependencies. Use target/runtime-classpath.txt.")
+    if JBIG2 not in licenses:
+        raise ValueError(f"Missing {JBIG2}. Rebuild target/runtime-classpath.txt with runtime dependencies.")
     for artifact in ("base", "engine-mcp"):
         if f"{artifact}-{version}.jar".lower() not in seen:
             raise ValueError("Game and Cyan Potion jars must come from the same build version.")

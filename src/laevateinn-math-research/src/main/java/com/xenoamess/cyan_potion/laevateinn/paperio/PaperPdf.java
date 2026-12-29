@@ -10,7 +10,6 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
-import org.apache.pdfbox.rendering.PDFRenderer;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -49,6 +48,15 @@ public final class PaperPdf {
 
         private PageLimitExceeded(int pages) {
             super("PDF 共 " + pages + " 页，超过单卷 " + MAX_PAGES + " 页上限。");
+        }
+    }
+
+    /** A page image could not be decoded. Do not replace the current page with a partial preview. */
+    public static final class ImageUnavailable extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        ImageUnavailable() {
+            super("本页有图片无法解码，未能完整显示。请核对 PDF 文件或更新阅读器。");
         }
     }
 
@@ -257,9 +265,7 @@ public final class PaperPdf {
             if (!Float.isFinite(scale) || height > 8192 || height * width > 24_000_000) {
                 throw new IOException("PDF preview is too large. Reduce the zoom level.");
             }
-            PDFRenderer renderer = new PDFRenderer(document);
-            renderer.setAnnotationsFilter(annotation -> false);
-            renderer.setSubsamplingAllowed(true);
+            var renderer = new PreviewRenderer(document);
             return new Preview(renderer.renderImage(pageIndex, scale), count);
         };
         return switch (kind) {

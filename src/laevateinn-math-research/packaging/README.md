@@ -38,6 +38,8 @@ py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_openal.py
 
 ## 准备依赖源码和许可
 
+两平台读取使用 `JBIG2Decode` 的扫描 PDF 时共用 `org.apache.pdfbox:jbig2-imageio:3.0.3`。更新依赖后需重新生成 `target/runtime-classpath.txt`，检查其中含有 `jbig2-imageio-3.0.3.jar`。保留完整 JAR，打包脚本会核对 ImageIO 服务注册、读取器类及文件摘要。许可与声明保存在 JAR 的 `META-INF/LICENSE` 和 `META-INF/NOTICE`，由 `licenses/dependencies.tsv` 索引。
+
 打包时只修改暂存副本里的默认字体路径，保留工作区设置和引擎原件。两平台的发行目录都附带官方 OTF 及 `licenses/font/source-han-sans/` 下的许可和来源。打包和发行验收都会核对字体路径、原件及许可摘要。发行包无需引擎仓库中的 TTC 文件。
 
 [来源表](licenses/dependencies/SOURCES.tsv)列出了 10 个需要另附许可的 Java 依赖。请先按表中 `source_url` 准备同版 `-sources.jar`，放在本地 Maven 仓库相应运行库旁边。例如，`commonx-0.13.1.jar` 旁应有 `commonx-0.13.1-sources.jar`。源码包无需加入 `runtime-classpath.txt`。

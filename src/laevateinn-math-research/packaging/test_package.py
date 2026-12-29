@@ -797,6 +797,48 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(package.digest(staged), package.digest(package.steam_java(client, self.root / "again.jar")))
         self.assertEqual(original, package.digest(client))
 
+    def test_jbig2_reader_registration_implementation_and_notices_stay_together(self):
+        service = "META-INF/services/javax.imageio.spi.ImageReaderSpi"
+        contents = {
+            service: b"# registration\norg.apache.pdfbox.jbig2.JBIG2ImageReaderSpi  # provider\n",
+            "org/apache/pdfbox/jbig2/JBIG2ImageReaderSpi.class": b"provider",
+            "org/apache/pdfbox/jbig2/JBIG2ImageReader.class": b"reader",
+            "META-INF/LICENSE": b"license",
+            "META-INF/NOTICE": b"notice",
+        }
+        source = self.root / package.JBIG2
+        for missing in (None, *contents):
+            with self.subTest(missing=missing):
+                with ZipFile(source, "w") as jar:
+                    for name, content in contents.items():
+                        if name != missing:
+                            jar.writestr(name, content)
+                with ZipFile(source) as jar:
+                    if missing:
+                        with self.assertRaisesRegex(ValueError, "JBIG2 entry"):
+                            package.check_jbig2(jar)
+                    else:
+                        package.check_jbig2(jar)
+                        self.assertEqual("jar!/META-INF/LICENSE, jar!/META-INF/NOTICE",
+                                         package.license_locations(source, jar.namelist()))
+
+    def test_jbig2_rejects_commented_out_provider_and_repacked_jar_on_both_platforms(self):
+        source = self.root / "jbig2-imageio/3.0.3" / package.JBIG2
+        source.parent.mkdir(parents=True)
+        manifest = self.root / "cp.txt"
+        manifest.write_text(str(source), encoding="utf-8")
+        for prefix, reason in (("# ", "ImageReaderSpi registration"), ("", "JBIG2 SHA-256 mismatch")):
+            with ZipFile(source, "w") as jar:
+                jar.writestr("META-INF/services/javax.imageio.spi.ImageReaderSpi",
+                             prefix + "org.apache.pdfbox.jbig2.JBIG2ImageReaderSpi\n")
+                jar.writestr("org/apache/pdfbox/jbig2/JBIG2ImageReaderSpi.class", b"provider")
+                jar.writestr("org/apache/pdfbox/jbig2/JBIG2ImageReader.class", b"reader")
+                jar.writestr("META-INF/LICENSE", b"license")
+                jar.writestr("META-INF/NOTICE", b"notice")
+            for platform in ("windows", "linux"):
+                with self.subTest(platform=platform, reason=reason), self.assertRaisesRegex(ValueError, reason):
+                    package.dependencies(manifest, self.root / f"{platform}-{len(prefix)}", platform, "1")
+
     def test_native_label_requires_an_actual_windows_x64_library(self):
         path = self.root / "lwjgl" / "1" / "lwjgl-1-natives-windows.jar"
         path.parent.mkdir(parents=True)
