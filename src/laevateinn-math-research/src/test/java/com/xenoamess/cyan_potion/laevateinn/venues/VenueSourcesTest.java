@@ -56,6 +56,28 @@ class VenueSourcesTest {
         assertThrows(IllegalArgumentException.class, () -> sources.get("机构"));
     }
 
+    @Test void omittedExpiryDoesNotBorrowTheDefaultDateOrBecomeAnIndefiniteApproval() {
+        var day = LocalDate.of(2025, 1, 1);
+        for (String expiry : List.of("未注明", " 未公布 ", "", "  ")) {
+            var sources = VenueSources.from(Map.of("来源", GUIDE, "费用来源", GUIDE.replace("2025-06-30", expiry)));
+            var fee = sources.get("费用");
+            assertEquals(day, fee.checked());
+            assertNull(fee.validThrough());
+            assertFalse(fee.current(day.minusDays(1)));
+            assertTrue(fee.current(day));
+            assertFalse(fee.current(day.plusDays(1)));
+            assertTrue(sources.get("分区").current(LocalDate.of(2025, 6, 30)));
+        }
+    }
+
+    @Test void onlyTheExpiryColumnCanBeUndatedAndAnInvalidDateStillFails() {
+        for (String invalid : List.of(GUIDE.replace("2025-01-01", "未注明"), GUIDE.replace("2025-01-01", ""),
+                GUIDE.replace("2025-06-30", "永久"), GUIDE.replace("2025-06-30", "2025-06-31"),
+                GUIDE.replace(" | 2025-06-30", ""))) {
+            assertThrows(IllegalArgumentException.class, () -> VenueSources.from(Map.of("来源", invalid)));
+        }
+    }
+
     @Test void publicJournalNamesPoliciesAndSourceLinksRemainUsable() {
         assertFalse(VenueSources.safe(null));
         for (String value : List.of("作者指南第 4 条，禁止 AI 署名", "机构协议涵盖开放获取费用",

@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn.venues;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.*;
@@ -37,12 +39,12 @@ final class VenueReport {
             if (candidate.target().equals(form.choice())) line.append("玩家指定，");
             line.append(tier(candidate))
                     .append(candidate.fits() ? "，自评适配" : "，自评不适配");
-            if (!current(candidate.ranking().source(), today) || !current(candidate.comparableWork(), today))
+            if (!candidate.ranking().source().current(today) || !candidate.comparableWork().current(today))
                 line.append("，分区或同类成果来源待复核");
             line.append("。").append(policies(today, candidate, false));
             if (prohibited(request, candidate, today)) line.append("。与已用 AI 辅助方式冲突");
             var limits = candidate.limits();
-            if (!current(limits.cooldownSource(), today)) line.append("。冷却依据待复核");
+            if (!limits.cooldownSource().current(today)) line.append("。冷却依据待复核");
             else if (limits.cooldownDays() == null || limits.applies() == Applicability.UNKNOWN)
                 line.append("。冷却期或适用情形未查明");
             else if (limits.applies() == Applicability.APPLIES && limits.cooldownDays() > 0)
@@ -160,7 +162,7 @@ final class VenueReport {
 
     private static boolean prohibited(Request request, Candidate candidate, LocalDate today) {
         return request.actualAssistance().stream().map(candidate.policies()::get)
-                .anyMatch(c -> c != null && current(c.source(), today) && c.rule() == Rule.PROHIBITED);
+                .anyMatch(c -> c != null && c.source().current(today) && c.rule() == Rule.PROHIBITED);
     }
 
     private static void describe(StringBuilder out, Assessment assessment, LocalDate today, Request request,
@@ -173,18 +175,17 @@ final class VenueReport {
                 .append("  ").append(label(ranking.subject())).append("  ").append(label(ranking.division()));
         out.append('\n').append(policies(today, candidate, true));
         if (candidate.policies().size() != Use.values().length ||
-                candidate.policies().values().stream().anyMatch(clause -> !current(clause.source(), today))) {
-            out.append("\n请核对期刊最新 AI 政策，补全相应条款的来源、核对日与有效期后重新比较。");
+                candidate.policies().values().stream().anyMatch(clause -> !clause.source().current(today))) {
+            out.append("\n请核对期刊最新 AI 政策，更新条款来源和核对日。来源注明截止日时请一并填写。");
         }
         if (prohibited(request, candidate, today)) {
             out.append("\n本稿已使用期刊禁止的 AI 辅助方式。请保留真实使用记录，改选允许该用途的期刊。");
             for (Use use : Use.values()) {
                 var policy = candidate.policies().get(use);
                 if (request.actualAssistance().contains(use) && policy != null
-                        && current(policy.source(), today) && policy.rule() == Rule.PROHIBITED) {
+                        && policy.source().current(today) && policy.rule() == Rule.PROHIBITED) {
                     out.append("\n").append(use == Use.RESEARCH ? "AI研究" : "AI写作")
-                            .append("禁用依据  核对日 ").append(policy.source().checked())
-                            .append("，有效至 ").append(policy.source().validThrough()).append("。来源见本段表单。");
+                            .append("禁用依据  ").append(sourceDates(policy.source())).append("。来源见本段表单。");
                 }
             }
         }
@@ -194,8 +195,8 @@ final class VenueReport {
                 .append("  在投 ").append(submitted).append(" 篇，计划 ")
                 .append(assessment.occupied().size() - submitted).append(" 篇。期刊等待上限")
                 .append(limits.waiting() == null ? "未查明" : " " + limits.waiting() + " 篇");
-        if (!current(limits.waitingSource(), today)) {
-            out.append("（名额依据待复核，暂不计算余量）");
+        if (!limits.waitingSource().current(today)) {
+            out.append("（名额依据待复核，暂不计算余量，").append(sourceDates(limits.waitingSource())).append("）");
         } else if (assessment.occupancyUncertain()) {
             out.append("（部分记录的刊名无法识别，暂不显示确切余量）");
         } else if (limits.waiting() != null) {
@@ -210,14 +211,14 @@ final class VenueReport {
                     case UNKNOWN -> "适用情形未查明";
                     case APPLIES -> limits.event() == null ? "本稿适用" : "起算日 " + limits.event();
                 });
-        if (!current(limits.cooldownSource(), today)) out.append("（冷却依据待复核，核对日 ")
-                .append(limits.cooldownSource().checked()).append("，有效至 ").append(limits.cooldownSource().validThrough()).append("）");
+        if (!limits.cooldownSource().current(today)) out.append("（冷却依据待复核，")
+                .append(sourceDates(limits.cooldownSource())).append("）");
         else assessment.eligibleFrom().ifPresent(day -> out.append("  ·  期满 ").append(day));
         var price = candidate.price();
         out.append("\n").append(price.openAccess() ? "开放获取" : "非开放获取").append("  ·  新增必付费用上限 ")
                 .append(price.maximum() == null ? "未查明" : price.maximum() + " " + label(price.currency()));
         budgetAdvice(out, request.budget(), price, today);
-        var estimate = assessment.estimate().filter(forecast -> current(forecast.basis(), today));
+        var estimate = assessment.estimate().filter(forecast -> forecast.basis().current(today));
         estimate.ifPresent(forecast -> out.append("\n本稿录用估计  ").append(forecast.low()).append("%–")
                 .append(forecast.high()).append("%（有不确定性，请复核表单中的估计依据）"));
         var sources = new ArrayList<Source>();
@@ -228,19 +229,35 @@ final class VenueReport {
         sources.add(price.source());
         candidate.policies().values().forEach(policy -> sources.add(policy.source()));
         estimate.ifPresent(forecast -> sources.add(forecast.basis()));
-        var earliestExpiry = sources.stream().map(Source::validThrough).min(LocalDate::compareTo).orElseThrow();
-        var dates = sources.stream().map(Source::checked).distinct().sorted().toList();
-        out.append("\n核对日  ").append(dates.getFirst());
-        if (dates.size() > 1) out.append(" 至 ").append(dates.getLast());
-        out.append("  ·  依据最早到期 ").append(earliestExpiry);
-        if (earliestExpiry.isBefore(today)) out.append("（含已过期记录）");
-        if (dates.getLast().isAfter(today)) out.append("（含未来核查日期）");
+        summarizeDates(out, sources, today);
         if (!assessment.conflicts().isEmpty()) out.append("\n冲突  ").append(String.join("。", assessment.conflicts()));
         if (!assessment.risks().isEmpty()) out.append("\n待核对  ").append(String.join("。", assessment.risks()));
     }
 
+    private static String sourceDates(Source source) {
+        return "核对日 " + source.checked() + (source.validThrough() == null
+                ? "，未注明截止日" : "，有效至 " + source.validThrough());
+    }
+
+    private static void summarizeDates(StringBuilder out, List<Source> sources, LocalDate today) {
+        var dates = sources.stream().map(Source::checked).distinct().sorted().toList();
+        out.append("\n核对日  ").append(dates.getFirst());
+        if (dates.size() > 1) out.append(" 至 ").append(dates.getLast());
+        var deadlines = sources.stream().map(Source::validThrough).filter(Objects::nonNull).sorted().toList();
+        if (!deadlines.isEmpty()) {
+            out.append(deadlines.size() == sources.size() ? "  ·  依据最早到期 " : "  ·  已注明截止日的依据最早到期 ")
+                    .append(deadlines.getFirst());
+            if (deadlines.getFirst().isBefore(today)) out.append("（含已过期记录）");
+        }
+        if (deadlines.size() < sources.size()) {
+            out.append(deadlines.isEmpty() ? "  ·  所有依据均" : "  ·  部分依据")
+                    .append("未注明截止日，仅在各自核对当天适用");
+        }
+        if (dates.getLast().isAfter(today)) out.append("（含未来核查日期）");
+    }
+
     private static void budgetAdvice(StringBuilder out, Budget budget, Price price, LocalDate today) {
-        if (!current(price.source(), today) || price.maximum() == null) {
+        if (!price.source().current(today) || price.maximum() == null) {
             out.append("\n请核实期刊收费标准与减免条件，更新新增必付费用上限。");
         } else if (budget.preference() == Preference.FREE_ONLY && price.maximum().signum() > 0) {
             out.append("\n请选择免费路线，或在确认全额减免后更新费用。");
@@ -259,16 +276,16 @@ final class VenueReport {
         }
     }
 
-    private static boolean current(Source source, LocalDate today) {
-        return !source.checked().isAfter(today) && !source.validThrough().isBefore(today);
-    }
-
     private static String rule(LocalDate today, Candidate candidate, Use use, boolean includeDates) {
         var clause = candidate.policies().get(use);
         if (clause == null) return "缺记录";
-        if (!includeDates && !current(clause.source(), today)) return "待复核";
-        if (clause.source().checked().isAfter(today)) return "待复核（核对日在未来）";
-        if (clause.source().validThrough().isBefore(today)) return "待复核（已于 " + clause.source().validThrough() + " 到期）";
+        var source = clause.source();
+        if (!source.current(today)) {
+            if (!includeDates) return "待复核";
+            if (source.checked().isAfter(today)) return "待复核（核对日在未来）";
+            return source.validThrough() == null ? "待复核（未注明截止日，须当天核对）"
+                    : "待复核（已于 " + source.validThrough() + " 到期）";
+        }
         return switch (clause.rule()) {
             case PERMITTED -> "允许";
             case REQUIRED -> "必需";

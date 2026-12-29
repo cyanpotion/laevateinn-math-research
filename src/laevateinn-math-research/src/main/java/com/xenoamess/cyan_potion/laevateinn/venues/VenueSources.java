@@ -24,6 +24,7 @@ final class VenueSources {
     static String template() {
         var text = new StringBuilder("""
                 # 每行填写公开网址 | 条款定位与核对结果 | 核对日 | 有效至，日期用年-月-日（如 2026-01-31）。
+                # 来源未公布截止日时，最后一栏填「未注明」或留空。仅核对日当天有效，之后须重新核对。
                 # 同一页确实覆盖多项时可共用「来源」，其余请逐项填写。查无明确规定时写明检索范围。
                 # 不填写私密链接、身份或凭据。录用估计另需本稿的独立依据。
                 来源=
@@ -66,7 +67,7 @@ final class VenueSources {
                 throw new IllegalArgumentException();
             }
             return new Source(url, parts[1].strip(),
-                    LocalDate.parse(parts[2].strip()), LocalDate.parse(parts[3].strip()));
+                    LocalDate.parse(parts[2].strip()), Source.parseValidThrough(parts[3]));
         } catch (IllegalArgumentException | DateTimeParseException ignored) {
             // A failed URL or date parse may include the private input in its exception message.
             throw new IllegalArgumentException("请检查" + key + "的公开网址、去标识说明及日期范围");

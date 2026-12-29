@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class VenueReportTest {
     private static final LocalDate DATE = LocalDate.of(2026, 3, 1);
     private static final Source SOURCE = new Source(URI.create("https://private.invalid/test"), "隐藏资料", DATE, DATE);
+    private static final Source UNDATED = new Source(SOURCE.link(), SOURCE.finding(), DATE, null);
     private static final Target FIRST = new Target(new Journal("Alpha", Set.of(), Set.of()), "open");
     private static final Target SECOND = new Target(new Journal("Beta", Set.of(), Set.of()), "open");
     @TempDir Path profile;
@@ -31,15 +32,19 @@ class VenueReportTest {
     }
 
     private static Candidate candidate(Target target, Limits limits) {
+        return candidate(target, limits, SOURCE);
+    }
+
+    private static Candidate candidate(Target target, Limits limits, Source source) {
         var policies = new EnumMap<Use, Clause>(Use.class);
         for (Use use : Use.values()) policies.put(use, new Clause(switch (use) {
             case RESEARCH, WRITING -> Rule.PERMITTED;
             case DISCLOSURE -> Rule.REQUIRED;
             case AUTHORSHIP, AUTOMATIC_SUBMISSION -> Rule.PROHIBITED;
-        }, SOURCE));
-        return new Candidate(target, Tier.MAIN, new Ranking("体系", "数学", "2026", "二区", SOURCE), SOURCE,
-                "隐藏资料", true, policies, limits, new Price(true, BigDecimal.TEN, "CNY", SOURCE),
-                new Forecast("article", "v1", target, 20, 31, SOURCE, "隐藏资料"));
+        }, source));
+        return new Candidate(target, Tier.MAIN, new Ranking("体系", "数学", "2026", "二区", source), source,
+                "隐藏资料", true, policies, limits, new Price(true, BigDecimal.TEN, "CNY", source),
+                new Forecast("article", "v1", target, 20, 31, source, "隐藏资料"));
     }
 
     private static Request request(String id, Candidate... candidates) {
@@ -53,7 +58,70 @@ class VenueReportTest {
         for (String part : List.of("首投建议  Alpha", "仅研究", "二区", "10 CNY", "20%–31%", "披露必需", "自动代投禁止",
                 "等待上限未查明", "冷却期  未查明")) assertTrue(text.contains(part), text);
         assertFalse(text.contains("按较严上限"), "Unknown capacity cannot be inferred from the project cap");
+        assertTrue(text.contains("依据最早到期 2026-03-01"));
+        assertFalse(text.contains("未注明截止日"));
         for (String hidden : List.of("隐藏资料", "article", "https", "private", "hidden")) assertFalse(text.contains(hidden));
+    }
+
+    @Test void noPublishedDeadlineAllowsSameDayUseWithoutInventingAnExpiry() throws Exception {
+        var limits = new Limits(2, UNDATED, 14, "拒稿日", Applicability.APPLIES, DATE.minusDays(14), UNDATED);
+        var req = request("article", candidate(FIRST, limits, UNDATED));
+        String text = VenueReport.render(req, planner(DATE).compare(req));
+        for (String part : List.of("首投建议  Alpha", "核对日  2026-03-01", "所有依据均未注明截止日，仅在各自核对当天适用",
+                "研究允许", "按较严上限", "期满 2026-03-01", "20%–31%")) assertTrue(text.contains(part), text);
+        for (String absent : List.of("null", "最早到期", "有效至", "已过期", "待复核", "隐藏资料"))
+            assertFalse(text.contains(absent), text);
+        var excerpt = VenueReport.excerpt(req, 1, DATE);
+        assertTrue(excerpt.contains("研究允许"));
+        assertFalse(excerpt.contains("待复核"));
+        assertFalse(excerpt.contains("2026-03-01"));
+    }
+
+    @Test void undatedCapacityCooldownAndForecastRequireFreshChecksTomorrow() throws Exception {
+        var limits = new Limits(2, UNDATED, 14, "拒稿日", Applicability.APPLIES, DATE, UNDATED);
+        var req = request("article", candidate(FIRST, limits, UNDATED));
+        var tomorrow = DATE.plusDays(1);
+        String text = VenueReport.render(req, planner(tomorrow).compare(req));
+        for (String part : List.of("暂无首投建议", "研究待复核（未注明截止日", "名额依据待复核，暂不计算余量",
+                "冷却依据待复核，核对日 2026-03-01，未注明截止日", "请核实期刊收费标准"))
+            assertTrue(text.contains(part), text);
+        for (String absent : List.of("null", "最早到期", "有效至", "已过期", "按较严上限", "期满", "20%–31%"))
+            assertFalse(text.contains(absent), text);
+        var excerpt = VenueReport.excerpt(req, 1, tomorrow);
+        for (String part : List.of("分区或同类成果来源待复核", "研究待复核", "冷却依据待复核"))
+            assertTrue(excerpt.contains(part), excerpt);
+        assertFalse(excerpt.contains("2026-03-01"));
+    }
+
+    @Test void mixedSourcesKeepTheEarliestRealExpiryAndBothDateWarnings() throws Exception {
+        var expired = new Source(SOURCE.link(), SOURCE.finding(), DATE.minusDays(4), DATE.minusDays(1));
+        var future = new Source(SOURCE.link(), SOURCE.finding(), DATE.plusDays(1), null);
+        var limits = new Limits(1, expired, 14, "拒稿日", Applicability.APPLIES, DATE, future);
+        var req = request("article", candidate(FIRST, limits));
+        String text = VenueReport.render(req, planner(DATE).compare(req));
+        for (String part : List.of("核对日  2026-02-25 至 2026-03-02", "已注明截止日的依据最早到期 2026-02-28（含已过期记录）",
+                "部分依据未注明截止日", "含未来核查日期", "名额依据待复核", "冷却依据待复核，核对日 2026-03-02，未注明截止日"))
+            assertTrue(text.contains(part), text);
+        for (String absent : List.of("null", "按较严上限", "期满", "所有依据均")) assertFalse(text.contains(absent), text);
+    }
+
+    @Test void undatedAiProhibitionIsAttributedOnlyOnTheDayChecked() throws Exception {
+        var limits = new Limits(1, SOURCE, 0, "决定日", Applicability.DOES_NOT_APPLY, null, SOURCE);
+        var item = candidate(FIRST, limits);
+        var policies = new EnumMap<>(item.policies());
+        policies.put(Use.RESEARCH, new Clause(Rule.PROHIBITED, UNDATED));
+        var req = request("article", new Candidate(FIRST, item.tier(), item.ranking(), SOURCE, item.rationale(),
+                true, policies, limits, item.price(), item.forecast()));
+        var today = VenueReport.render(req, planner(DATE).compare(req));
+        assertTrue(today.contains("AI研究禁用依据  核对日 2026-03-01，未注明截止日"));
+        assertTrue(VenueReport.excerpt(req, 1, DATE).contains("与已用 AI 辅助方式冲突"));
+        assertFalse(today.contains("null"));
+        var before = DATE.minusDays(1);
+        var future = VenueReport.render(req, planner(before).compare(req));
+        assertTrue(future.contains("研究待复核（核对日在未来）"));
+        assertTrue(future.contains("含未来核查日期"));
+        assertFalse(future.contains("禁用依据"));
+        assertFalse(VenueReport.excerpt(req, 1, before).contains("与已用 AI 辅助方式冲突"));
     }
 
     @Test void blockedManualChoiceDoesNotRepresentTheOldPlanAsANewRecommendation() throws Exception {

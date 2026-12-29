@@ -97,6 +97,25 @@ class JournalCalendarTest {
         }
     }
 
+    @Test void unpublishedExpiryCoversOnlyTheLocalDayOfTheCheck() throws Exception {
+        var checked = LocalDate.of(2026, 1, 1);
+        var source = new Source(VALID.link(), VALID.finding(), checked, null);
+        var zone = ZoneOffset.ofHours(8);
+        var trigger = checked.minusDays(1);
+        for (String when : List.of("2025-12-31T16:00:00Z", "2026-01-01T15:59:59Z")) {
+            var current = assess(when, zone, trigger, 1, source);
+            assertTrue(current.feasible());
+            assertEquals(checked, current.eligibleFrom().orElseThrow());
+        }
+        for (String when : List.of("2025-12-31T15:59:59Z", "2026-01-01T16:00:00Z")) {
+            var stale = assess(when, zone, trigger, 1, source);
+            assertFalse(stale.feasible());
+            assertTrue(stale.eligibleFrom().isEmpty());
+            assertTrue(stale.conflicts().contains("名额或冷却期来源需复核"));
+        }
+        assertNull(source.validThrough());
+    }
+
     @Test void invalidFutureStartCannotCrashOrClaimAnExpiry() throws Exception {
         var result = assess("2026-01-01T00:00:00Z", ZoneOffset.UTC, LocalDate.MAX, 1, VALID);
         assertFalse(result.feasible());

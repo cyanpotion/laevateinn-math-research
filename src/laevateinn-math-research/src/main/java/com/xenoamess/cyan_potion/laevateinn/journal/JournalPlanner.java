@@ -57,15 +57,29 @@ public final class JournalPlanner {
     /** Checked source or negative search record, including the relevant clause and its scope. */
     public record Source(URI link, String finding, LocalDate checked, LocalDate validThrough) {
         public Source {
-            if (link == null || !link.isAbsolute() || checked == null || validThrough == null
+            if (link == null || !link.isAbsolute() || checked == null
                     || link.getHost() == null || link.getUserInfo() != null
                     || !Set.of("https", "http").contains(link.getScheme())
-                    || validThrough.isBefore(checked)) throw new IllegalArgumentException("无效的选刊来源");
+                    || validThrough != null && validThrough.isBefore(checked)) {
+                throw new IllegalArgumentException("无效的选刊来源");
+            }
             requireText(finding);
         }
 
-        boolean current(LocalDate today) {
-            return !checked.isAfter(today) && !validThrough.isBefore(today);
+        /** Return null when the source states no expiry. A malformed date still fails parsing. */
+        public static LocalDate parseValidThrough(String raw) {
+            if (raw == null) return null;
+            String value = raw.strip();
+            return switch (value) {
+                case "", "未注明", "未公布" -> null;
+                default -> LocalDate.parse(value);
+            };
+        }
+
+        /** Without a published end date the check covers only the day it was performed. */
+        public boolean current(LocalDate today) {
+            return validThrough == null ? checked.equals(today)
+                    : !checked.isAfter(today) && !validThrough.isBefore(today);
         }
     }
 
