@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalDraft;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.LessonsStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
@@ -479,6 +480,15 @@ final class StudioReview {
         if (step > 0 && HELD_REPLY.equals(gap)) return HELD_REPLY + "已计入本组次数，不会自动重发。";
         if (step == 1) return OpeningStage.failureAdvice(gap);
         if (step == 2) return journalAdvice(event, gap);
+        if (step == 7 && LessonsStage.STORAGE_GAP.equals(gap)
+                && event.action() == ResearchRun.Action.BLOCK && event.report().meaning() == StepReport.Meaning.BLOCKED
+                && event.attempt() != null && event.attempt().revision().equals(event.report().revision())
+                && event.report().receipts().isEmpty() && event.report().localGaps().equals(List.of(gap))) {
+            String choice = run.phase() == ResearchRun.Status.LIMIT ? "续组" : "已解除";
+            return LessonsStage.STORAGE_GAP + "请关闭占用文件的程序，核对游戏目录 paper_lessons_learned 下的本篇经验、"
+                    + "README.md 和 paper_checklist.md。若已有记录损坏，先从备份恢复。"
+                    + "排除故障后，在「处理研究」选择「" + choice + "」。再次委托时会重新整理经验。";
+        }
         if (step < 4 || step > 6) return "";
         if (step == 4 && PROOF_CONFLICT.equals(gap)) return PROOF_CONFLICT;
         String nativeHint = ProofStage.nativeFailureAdvice(gap);

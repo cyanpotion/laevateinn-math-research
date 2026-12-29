@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.LessonsStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReviewStage;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
@@ -961,6 +962,36 @@ class StudioReviewTest {
         assertTrue(newForm.contains("缺少可独立核验的衍生目标"));
         assertFalse(newForm.contains("Theorem A.3") || newForm.contains("已有前作覆盖核心问题"));
         assertEquals(missing.abandon(), choose(missing, "C"));
+    }
+
+    @Test void lessonStorageFailureExplainsPartialWritesAndTheAvailableRecoveryChoice() {
+        String gap = LessonsStage.STORAGE_GAP;
+        for (int limit : List.of(1, 2)) {
+            var run = blocked(7, limit, 1, SENSITIVE, gap);
+            String choice = limit == 1 ? "续组" : "已解除";
+            for (String view : both(run)) {
+                assertTrue(view.contains(gap) && view.contains("paper_lessons_learned"));
+                assertTrue(view.contains("README.md") && view.contains("paper_checklist.md"));
+                assertTrue(view.contains("先从备份恢复") && view.contains("选择「" + choice + "」"));
+            }
+            assertTrue(StudioReview.guidance(choose(run, choice)).isEmpty());
+        }
+    }
+
+    @Test void lessonStorageAdviceRequiresOneLocalFailureOnTheBlockedEditionWithoutReceipts() {
+        String gap = LessonsStage.STORAGE_GAP;
+        var queued = ResearchRun.start(SENSITIVE, 7, 1).dispatch("v1", SENSITIVE);
+        String id = queued.pending().id();
+        var stale = new StepReport("v2", SENSITIVE, StepReport.Meaning.BLOCKED, SENSITIVE, List.of(gap), List.of(), 1);
+        var retry = new StepReport("v1", SENSITIVE, StepReport.Meaning.INCOMPLETE, SENSITIVE, List.of(gap), List.of(), 1);
+        var receipt = new StepReport.Receipt(StepReport.Check.LESSON, "v1", SENSITIVE, SENSITIVE);
+        var partial = new StepReport("v1", SENSITIVE, StepReport.Meaning.BLOCKED, SENSITIVE,
+                List.of(gap), List.of(receipt), 1);
+        for (var run : List.of(blocked(6, 1, 1, gap), blocked(7, 1, 0, gap), blocked(7, 1, 1, gap + SENSITIVE),
+                blocked(7, 1, 2, gap, SENSITIVE), queued.finish(id, "v2", stale),
+                queued.finish(id, retry), queued.finish(id, partial))) {
+            for (var view : both(run)) assertFalse(view.contains(gap) || view.contains("先从备份恢复"));
+        }
     }
 
     @Test
