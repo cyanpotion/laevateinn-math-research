@@ -488,11 +488,39 @@ class PaperStoreTest {
     }
 
     @Test
-    void rejectsLinkedDirectoriesIncludingWindowsJunctions() throws Exception {
+    void listingRechecksBothEditionParentsAndLeavesEvenForUnrelatedOlderVersions() throws Exception {
         var store = new PaperStore(temp);
-        var root = store.create("p", TITLE).directory();
-        Path link = root.resolve("research");
-        Path external = Files.createDirectory(temp.resolve("other"));
+        Path root = store.create("p", TITLE).directory();
+        store.saveDraft("p", "first", PDF);
+        store.saveDraft("p", "second", PDF);
+        String head = git(root, "rev-parse", "HEAD");
+        Path missing = temp.resolve("removed");
+        Path target = Files.createDirectory(temp.resolve("other"));
+        for (var relative : List.of("editions", "editions/v001", "editions/v001/main.tex", "editions/v001/main.pdf")) {
+            Path original = root.resolve(relative);
+            Files.move(original, missing);
+            var earlier = store.open("p").versions().getFirst();
+            assertEquals(root.resolve("editions/v001/main.tex"), earlier.source());
+            assertEquals(relative.endsWith("main.tex"), earlier.pdf().isPresent());
+            // A missing leaf is permitted. A redirected parent is not, even if its
+            // target is empty and the caller is interested only in another edition.
+            linkDirectory(original, target);
+            try {
+                assertThrows(IOException.class, () -> store.open("p"));
+                assertThrows(IOException.class, () -> store.readVersion("p", 2));
+                assertTrue(store.list().isEmpty());
+                assertEquals(List.of("p"), store.readWorkflows((entry, bytes) -> fail("redirected")).unavailable());
+            } finally {
+                Files.delete(original);
+                Files.move(missing, original);
+            }
+            assertEquals("second", store.readVersion("p", 2));
+            assertArrayEquals(PDF, store.readPdf("p", 1));
+        }
+        assertEquals(head, git(root, "rev-parse", "HEAD"));
+    }
+
+    private static void linkDirectory(Path link, Path external) throws Exception {
         if (System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("windows")) {
             var process = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J", link.toString(),
                     external.toString()).start();
@@ -500,6 +528,15 @@ class PaperStoreTest {
         } else {
             Files.createSymbolicLink(link, external);
         }
+    }
+
+    @Test
+    void rejectsLinkedDirectoriesIncludingWindowsJunctions() throws Exception {
+        var store = new PaperStore(temp);
+        var root = store.create("p", TITLE).directory();
+        Path link = root.resolve("research");
+        Path external = Files.createDirectory(temp.resolve("other"));
+        linkDirectory(link, external);
         try {
             assertThrows(IOException.class, () -> store.saveEvidence("p", WORKFLOW, PDF));
             assertThrows(IOException.class, () -> store.readEvidence("p", WORKFLOW));

@@ -1241,14 +1241,42 @@ public final class PaperStore {
     }
 
     private static Paper describe(Path root, Manifest manifest) throws IOException {
-        var versions = new ArrayList<Version>();
+        var versions = new ArrayList<Version>(manifest.versions.size());
         for (Edition edition : manifest.versions) {
-            Path source = edition.source(root);
+            String folder = edition.folder();
+            Path source = listedFile(root, folder + "/main.tex");
             Optional<Path> pdf = edition.pdfSha256 == null ? Optional.empty()
-                    : regularFile(inside(root, edition.folder() + "/main.pdf"));
+                    : regularFile(listedFile(root, folder + "/main.pdf"));
             versions.add(new Version(edition.number, source, pdf));
         }
         return new Paper(manifest.id, manifest.title, root, versions);
+    }
+
+    // Only for the two fixed names under editions/vNNN. On Windows, resolving the
+    // complete leaf already resolves both parent names. Check each parent for
+    // reparse points before and after that walk, without reusing any path result.
+    private static Path listedFile(Path root, String relative) throws IOException {
+        if (java.io.File.separatorChar != '\\' || root.getFileSystem() != java.nio.file.FileSystems.getDefault())
+            return inside(root, relative);
+        Path file = root.resolve(relative);
+        Path version = file.getParent();
+        try {
+            checkEditionParents(version);
+            checkComponent(file);
+            checkEditionParents(version);
+            return file;
+        } catch (NoSuchFileException missing) {
+            // No complete path to resolve. Recheck every existing prefix as usual.
+            return inside(root, relative);
+        }
+    }
+
+    private static void checkEditionParents(Path version) throws IOException {
+        for (Path path : List.of(version.getParent(), version)) {
+            int flags = (int) Files.getAttribute(path, "dos:attributes", LinkOption.NOFOLLOW_LINKS);
+            // DIRECTORY, DEVICE, REPARSE_POINT
+            if ((flags & 0x450) != 0x10) throw new IOException("拒绝通过链接访问论文目录 " + path);
+        }
     }
 
     private static Optional<Path> regularFile(Path file) {
