@@ -88,6 +88,23 @@ class OpeningFindingsTest {
         return pending.finish(pending.pending().id(), report);
     }
 
+    @Test void localSearchRetryDoesNotPresentAnUnapprovedSummaryOrReuseEarlierFindings() throws Exception {
+        var start = ResearchRun.start(PAPER.id(), 1);
+        String rules = assembly.prepare(start, PAPER).rules().digest();
+        String notice = "缺少本轮网页证据，请补查。";
+        for (var prior : List.of(start, retry(start, rules, SUMMARY))) {
+            var pending = prior.dispatch(PAPER.revision(), rules);
+            var report = StepReport.localRetry(PAPER.revision(), notice);
+            var next = pending.finish(pending.pending().id(), report);
+            assertTrue(next.gaps().contains(notice));
+            assertTrue(ResearchInstructions.openingFindings(next, PAPER.revision(), rules).isEmpty());
+            assertFalse(JSON.readTree(assembly.prepare(next, PAPER).coordinator().input()).has(FIELD));
+        }
+        // The same sentence in a model answer is eligible for preview. Its wording is immaterial.
+        assertEquals(notice, ResearchInstructions.openingFindings(retry(start, rules, notice),
+                PAPER.revision(), rules).orElseThrow());
+    }
+
     @Test void previewMatchesDispatchAfterARefusalButNeverFallsBackAcrossScopeChanges() throws Exception {
         var start = ResearchRun.start(PAPER.id(), 1);
         var rules = assembly.prepare(start, PAPER).rules().digest();

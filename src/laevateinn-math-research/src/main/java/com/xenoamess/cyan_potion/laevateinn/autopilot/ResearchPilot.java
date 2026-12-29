@@ -954,7 +954,7 @@ public final class ResearchPilot implements AutoCloseable {
                         accepted = true;
                         check(ctx, round, grant, policies);
                         ctx.ensureCurrent();
-                        return Result.missingReviewSource(localRetry(ctx.revision(), MISSING_REVIEW_SOURCE));
+                        return Result.missingReviewSource(StepReport.localRetry(ctx.revision(), MISSING_REVIEW_SOURCE));
                     }
                     sending = false;
                     accepted = true;
@@ -1433,11 +1433,7 @@ public final class ResearchPilot implements AutoCloseable {
 
     private static Result retry(Stage.Context ctx, String issue) throws IOException {
         ctx.ensureCurrent();
-        return Result.reply(localRetry(ctx.revision(), issue));
-    }
-
-    private static StepReport localRetry(String revision, String issue) {
-        return new StepReport(revision, issue, StepReport.Meaning.INCOMPLETE, issue, List.of(issue), List.of(), 1);
+        return Result.reply(StepReport.localRetry(ctx.revision(), issue));
     }
 
     /** The desktop uses the same local verdict as the review and citation checkpoints. */
@@ -1449,8 +1445,8 @@ public final class ResearchPilot implements AutoCloseable {
     static boolean missingSourceRetry(ResearchRun.Event event, String revision) {
         return event.action() == ResearchRun.Action.RETRY && event.attempt() != null
                 && event.attempt().calls() != null && event.attempt().revision().equals(revision)
-                && (localRetry(revision, MISSING_REVIEW_SOURCE).equals(event.report())
-                    || localRetry(revision, MISSING_CITATION_SOURCE).equals(event.report()));
+                && (StepReport.localRetry(revision, MISSING_REVIEW_SOURCE).equals(event.report())
+                    || StepReport.localRetry(revision, MISSING_CITATION_SOURCE).equals(event.report()));
     }
 
     @Override public synchronized void close() {

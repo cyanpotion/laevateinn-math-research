@@ -417,6 +417,9 @@ public final class ResearchInstructions {
                     || report.meaning() != StepReport.Meaning.INCOMPLETE && report.meaning() != StepReport.Meaning.COMPLETE) {
                 return Optional.empty();
             }
+            // A local diagnostic is already in the retry instructions. It has no model summary
+            // to authorize. Do not revive older material when this round produced no findings.
+            if (report.localRetryOnly()) return Optional.empty();
             // ResearchPilot stores the parsed summary in reply. Exclude raw, unverified legacy replies.
             String summary = report.reply();
             if (HIDDEN_TEXT.matcher(summary).find() || report.quote().isBlank() || !summary.contains(report.quote())) {
