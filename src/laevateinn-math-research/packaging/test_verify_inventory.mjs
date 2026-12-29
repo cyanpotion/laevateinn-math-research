@@ -34,7 +34,7 @@ test('requires the indexed license and sources even when omitted from disk and S
 const extra = 'lib/sample.jar';
 const journalRules = ['math_research_public/docs/research/JOURNAL_POOL.md',
   'math_research_public/docs/research/TOPIC_SELECTION.md'];
-// Check the packaging inputs independently of the verifier's list, including the original Windows voice notices.
+// Check the packaging inputs independently of the verifier's list, including the original voice notices.
 const proggyNotices = ['licenses/font/ProggyClean-LICENSE.txt', 'licenses/font/ProggyClean-SOURCES.md'];
 const engineAndRuntimeNotices = [
   'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE', ...proggyNotices,
@@ -104,9 +104,30 @@ test('the Windows smoke test cannot copy a listed player archive', async t => {
 
 const platformFiles = {
   windows: [...REQUIRED_FILES, 'runtime/java/bin/server/classes.jsa', 'runtime/java/bin/javaw.exe'],
-  linux: [...LINUX_REQUIRED_FILES, 'runtime/java/lib/libjava.so', 'runtime/java/lib/server/classes.jsa',
-    'runtime/codex/0.180.0/bin/codex-exec-server', voice + 'lib/libopus.so.0', voice + 'licenses/Opus.txt'],
+  linux: [...LINUX_REQUIRED_FILES, 'runtime/java/lib/server/classes.jsa'],
 };
+
+test('Linux requires Java, all launcher executables and the complete Codex voice library set', async t => {
+  const { source } = await fixture(t, [], []);
+  await mkdir(source);
+  const sums = platformFiles.linux.map(row).join('\n') + '\n';
+  const empty = createHash('sha256').digest('hex');
+  const codex = 'runtime/codex/0.180.0/';
+  const libraries = LINUX_REQUIRED_FILES.filter(path => path.startsWith(voice + 'lib/'));
+  assert.equal(new Set(libraries).size, 26);
+  assert.equal(libraries.filter(path => path.startsWith(voice + 'lib/gstreamer-1.0/')).length, 7);
+  assert.ok(libraries.includes(voice + 'lib/libopus.so.0'));
+  for (const name of [
+    'runtime/java/lib/libjli.so', 'runtime/java/lib/libjava.so', 'runtime/java/bin/java', 'runtime/java/lib/jspawnhelper',
+    codex + 'bin/codex', codex + 'bin/codex-code-mode-host', codex + 'bin/codex-exec-server',
+    codex + 'codex-path/rg', codex + 'codex-resources/bwrap', voice + 'bin/codex-voice-host', ...libraries,
+  ]) {
+    await writeFile(join(source, 'SHA256SUMS'), sums.replace(row(name) + '\n', ''));
+    await assert.rejects(verifyInventory(source, 'linux'), { message: 'Missing required release file: ' + name });
+    await writeFile(join(source, 'SHA256SUMS'), sums.replace(row(name), empty + '  ' + name));
+    await assert.rejects(verifyInventory(source, 'linux'), { message: 'Empty required release file: ' + name });
+  }
+});
 
 for (const [platform, required] of Object.entries(platformFiles)) {
   const names = [...required, 'lib/java-jwt-4.5.0.jar', 'licenses/dependencies/example-sources.jar',
@@ -164,7 +185,8 @@ for (const [platform, required] of Object.entries(platformFiles)) {
   test(platform + ' requires each bundled Codex notice independently of the checksum list', async t => {
     const { source } = await fixture(t, [], []);
     await mkdir(source);
-    for (const missing of codexNotices) {
+    const notices = voiceNotices.filter(name => platform === 'windows' || name !== voice + 'windows-crt.json');
+    for (const missing of [...codexNotices, ...notices]) {
       await writeFile(join(source, 'SHA256SUMS'), sums.replace(row(missing) + '\n', ''));
       await assert.rejects(verifyInventory(source, platform), { message: 'Missing required release file: ' + missing });
     }
@@ -226,6 +248,8 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     await mkdir(source);
     const key = 'a'.repeat(64);
     for (const path of [
+      'runtime/java/bin/Python313.dll', 'runtime/java/lib/libpython3.13.so.1.0',
+      'runtime/java/lib/libpypy3.11-c.so', 'runtime/java/lib/fontconfig.py',
       'app/accounts/roster.json', 'settings/account/ChatGPT-Registration.JSON', 'app/session/renewal.bin',
       'runtime/codex/0.180.0/auth.json', 'runtime/java/conf/management/jmxremote.password',
       'lib/auth.json.jar', 'lib/refresh_TOKEN.json.jar', 'licenses/dependencies/OAuth.txt',
@@ -234,6 +258,8 @@ for (const [platform, required] of Object.entries(platformFiles)) {
       'engine/cyan_potion/Chat-History/' + key, 'resources/CONVERSATIONS.bin', 'lib/Chat_History.jar',
       'research-workspaces/paper-42/Draft.lean', 'lib/research-workspaces.jar',
       'licenses/dependencies/archive.Research-Workspaces.txt', voice + 'lib/research-workspaces/draft.so',
+      voice + 'licenses/extra.txt', voice + 'licenses/notes.md', voice + 'licenses/extra.so',
+      voice + 'lib/extra.so.0', voice + 'lib/gstreamer-1.0/libextra.so',
       'math_research_public/analysis/__pycache__/review.pyc', 'resources/cache/models.json',
       'settings/sources/public-' + key + '.pdf', 'runtime/java/legal/java.base/cache.md',
       voice + 'lib/Review_Checkpoints/other.so', 'math_research_public/papers/private-draft.md',
@@ -306,7 +332,7 @@ test('checks the bundled rule set, shaders, notices and required JRE files befor
     'licenses/script/log4j/LICENSE', 'licenses/script/slf4j/LICENSE',
     'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv',
     'runtime/java/conf/security/java.security', 'runtime/java/lib/security/cacerts', 'runtime/java/lib/jvm.cfg',
-    'runtime/java/bin/awt.dll', 'runtime/java/bin/java.dll',
+    'runtime/java/bin/awt.dll', 'runtime/java/bin/java.dll', 'runtime/java/bin/jli.dll',
     'runtime/java/legal/java.net.http/LICENSE', 'runtime/java/legal/jdk.httpserver/ASSEMBLY_EXCEPTION',
     'runtime/java/legal/java.desktop/ADDITIONAL_LICENSE_INFO',
   ];

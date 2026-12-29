@@ -84,11 +84,32 @@ node "$packaging\verify-windows.mjs" $release --headless
 
 验收结束后，脚本按本次复制记录逐项回收身份和摘要均未变化的发行文件，保留清单、截图、论文和档案。每次启动只在验证或退出失败时保存引擎日志。排查正常退出时，可在该命令的环境中设置 `LAEVATEINN_KEEP_LOGS=1`。进程退出未确认时会保留副本。临时排查可加 `--keep-copy`，排查完毕后请核对并回收。
 
+### Windows 离线升级与回滚
+
+在上述测试环境中，将 `$oldRelease` 和 `$release` 分别指向未游玩、可信、游戏 JAR 不同的旧版和新版 Windows 发行目录。两份清单都需通过当前校验。临时目录应位于两份发行目录之外，并能同时容纳两份副本。
+
+```powershell
+node "$packaging\verify-upgrade.mjs" $oldRelease $release
+```
+
+脚本从各自副本的 `Laevateinn.cmd` 启动，另建测试档案和自选论文库。旧包保存两版合成稿，锁住该篇的 Git 分支后检查新包提交失败的现场。分别用旧包直接重开、还原完整备份，再正常升级保存第三版，最后用两个包分别重读。运行目录内的 `result.json` 记录包清单、游戏 JAR、合成论文提交、TeX、PDF 和阅读截图的摘要。
+
+2026 年 12 月 29 日从 `0ecdfafdd` 升至 `61d8bbdc2`，Windows x64 无窗口下完成 8 次冷启动、70 条 MCP 事件和 16 张阅读截图核对。提交失败后第三稿保留在暂存区，旧包两种回退均能读到第二版 `39dc02f323`。正常升级只增加一次提交 `c38ef100c9`，前两版 TeX 和 PDF 的摘要均未改变，两个包都能重读第三版。阅读页显示纯文本预览。本次未验证真实窗口、默认论文库搬迁或断电恢复。
+
 ## 交付前核对
 
-- `runtime/codex/0.180.0/` 随包提供原版程序、辅助程序和资源。两个平台共用的游戏 JAR 必须完整保留[两份主程序摘要](../src/main/resources/codex-0.180.0.properties)。Windows 验收在启动游戏前核对清单中的全部 46 个 Codex 文件、主程序固定摘要和 `codex.exe --version` 输出。
+用 `node "$packaging\verify-inventory.mjs" windows $release` 校验 Windows 目录，Linux 目录使用平台参数 `linux`。清单检查要求 Windows 的 `jli.dll`、Linux 的 `libjli.so` 和 `libjava.so`、Linux 权限恢复说明中的八个程序，以及两平台各七份 Codex 语音许可均存在且非空。打包和清单检查同时排除混入 Java 运行时的常见 Python 动态库与脚本。公开规范中的四份 Python 文件作为资料保留。
+
+- `runtime/codex/0.180.0/` 随包提供原版程序、辅助程序和资源。清单核对 Windows 的 46 个文件和 Linux 的 44 个文件，其中 Linux 语音运行时含 19 个共享库和 7 个 GStreamer 插件。两个平台共用的游戏 JAR 必须完整保留[两份主程序摘要](../src/main/resources/codex-0.180.0.properties)。Windows 验收在启动游戏前另核对主程序固定摘要和 `codex.exe --version` 输出。
 - `app/classpath.args` 使用有序相对路径，`lib/` 存放对应依赖。引擎启动需要 `settings/` 中的窗口设置、`resources/` 中的文字、图标与着色器和引擎字体。
 - 游戏 jar 必须包含三张研究室插画、序章和五段配乐与一段暮钟音效，六个音频文件均为双声道 16 位 PCM。自动化不验证扬声器播放效果。
 - 十套题卡皮肤各保留一张横排六格的 1344×278 图集，并配一张同名的 F 废牌 `art/topic-cards/discard/<key>.png`。废牌为 224×278 的非隔行 RGBA 图。打包时逐张核对文件名、PNG 签名、IHDR 和头部校验码。
 - 按 `LICENSE`、`licenses/dependencies.tsv`、Java 的 `release`、`NOTICE` 及 `legal/` 核对来源和随附声明。Windows 验收检查每个运行库是否列入许可索引、索引引用的外部文件是否在清单内。正式分发前仍须复核原生库的再发行条件和第三方源码交付，尤其是 Temurin 和 Codex 随附组件。
 - 只分发尚未游玩、核对过摘要的发行目录。个人档案、旧安装、桌面设置、日志、论文及研究经验均不作为打包输入。维护公开规范时，先审查具体文件再增补白名单。
+
+### 原生库待核项
+
+候选 `61d8bbdc2` 两平台的 `licenses/dependencies.tsv` 各列 57 个 LWJGL 3.4.3 JAR，含 26 个平台原生 JAR。该索引列出了框架许可及 Nuklear 字体声明，尚缺部分原生组件与声明的对应关系。发布前按[对应版本的模块目录](https://github.com/LWJGL/lwjgl3/tree/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl)逐项核对。
+
+- 两平台音频库均带有 `1.1 ALSOFT 1.25.2` 标记。按 [OpenAL Soft 1.25.2 许可第 4、6 节](https://github.com/kcat/openal-soft/blob/1.25.2/COPYING#L187-L269)核对许可告知、对应源码、构建材料和实际链接方式。该候选的源码附包清单中尚未列出 OpenAL Soft。
+- [LZ4 1.10.0 的许可](https://github.com/lz4/lz4/blob/v1.10.0/lib/LICENSE)版权年份截至 2020 年，[LWJGL 3.4.3 所附版本](https://github.com/LWJGL/lwjgl3/blob/3.4.3/modules/lwjgl/lz4/lz4_license.txt)截至 2016 年。请按实际组件版本核对原件，并补查 [Zstandard 1.5.7 的许可](https://github.com/facebook/zstd/blob/v1.5.7/LICENSE)与原生库的对应关系。

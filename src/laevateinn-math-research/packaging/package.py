@@ -449,6 +449,10 @@ def runtime(source, destination, platform):
         for item in base.rglob("*"):
             if not re.fullmatch(pattern, item.relative_to(base).as_posix(), re.ASCII):
                 continue
+            # DLL/SO and fontconfig* globs also match unrelated Python files beside a JRE.
+            if re.fullmatch(r"(?:lib)?(?:python|pypy)[\w.+-]*\.(?:dll|so(?:\.\d+)*)|[\w.-]+\.py[cdowz]?",
+                            item.name, re.ASCII | re.I):
+                continue
             # Temurin's Linux image may link the per-module license files to java.base.
             actual = item.resolve(strict=True) if directory == "legal" else item
             if not actual.is_relative_to(base):
@@ -457,10 +461,13 @@ def runtime(source, destination, platform):
             if not windows and item.name in {"java", "jspawnhelper", "jexec"}:
                 target.chmod(0o755)
     check_runtime_notices(destination, metadata)
-    for required in ("conf/security/java.security", "lib/security/cacerts", "lib/jvm.cfg",
-                     "bin/awt.dll" if windows else "lib/libawt.so", "bin/java.dll" if windows else "lib/jspawnhelper"):
-        if not (destination / required).is_file():
-            raise ValueError(f"Incomplete Temurin runtime: missing {required}.")
+    # The Java launcher loads JLI before it can start any game code.
+    native = (("bin/awt.dll", "bin/java.dll", "bin/jli.dll") if windows else
+              ("lib/libawt.so", "lib/libjava.so", "lib/libjli.so", "lib/jspawnhelper"))
+    for required in ("conf/security/java.security", "lib/security/cacerts", "lib/jvm.cfg", *native):
+        path = destination / required
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Incomplete Temurin runtime: missing or empty {required}.")
     return metadata["JAVA_VERSION"]
 
 

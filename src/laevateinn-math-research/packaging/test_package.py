@@ -397,7 +397,7 @@ class PackageTest(unittest.TestCase):
                 classpath = (stage / "app/classpath.args").read_text("ascii").splitlines()
                 self.assertEqual(package.MAIN, classpath[-1])
                 self.assertEqual("app/fixture.jar" + (";" if windows else ":") + "lib/base.jar", classpath[-2])
-                python = r"(?i)\b(?:py[wc]?|pythonw?\d*|pypy\d*)\b"
+                python = r"(?i)\b(?:py[cdowz]?|(?:lib)?(?:pythonw?|pypy)\d*)\b"
                 for path in (launcher, *(stage / "app").rglob("*"), *(stage / "runtime").rglob("*")):
                     relative = path.relative_to(stage).as_posix()
                     self.assertNotRegex(relative, python)
@@ -414,14 +414,16 @@ class PackageTest(unittest.TestCase):
                       OS_ARCH="x86_64", MODULES=" ".join(sorted(package.JAVA_MODULES)))
         (root / "release").write_text("".join(f'{k}="{v}"\n' for k, v in fields.items()), encoding="ascii")
         files = ["NOTICE", "conf/security/java.security", "lib/security/cacerts", "lib/jvm.cfg",
-                 "bin/python.exe", "bin/py.exe", "bin/python3", "lib/python3.13/site.py", "bin/bootstrap.py"]
+                 "bin/python.exe", "bin/py.exe", "bin/python3", "lib/python3.13/site.py", "bin/bootstrap.py",
+                 "bin/Python313.dll", "lib/libpython3.13.so.1.0", "lib/libpypy3.11-c.so", "lib/fontconfig.py"]
         for module in package.JAVA_MODULES:
             files.extend(f"legal/{module}/{n}" for n in ("LICENSE", "ASSEMBLY_EXCEPTION", "ADDITIONAL_LICENSE_INFO"))
         if platform == "windows":
-            files.extend(("bin/java.exe", "bin/server/jvm.dll", "bin/awt.dll", "bin/java.dll"))
+            files.extend(("bin/java.exe", "bin/server/jvm.dll", "bin/awt.dll", "bin/java.dll", "bin/jli.dll"))
             header = b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0\x64\x86"
         else:
-            files.extend(("bin/java", "lib/server/libjvm.so", "lib/libawt.so", "lib/jspawnhelper"))
+            files.extend(("bin/java", "lib/server/libjvm.so", "lib/libawt.so", "lib/jspawnhelper",
+                          "lib/libjli.so", "lib/libjava.so"))
             header = b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\0"
         for name in files:
             path = root / name
@@ -429,6 +431,23 @@ class PackageTest(unittest.TestCase):
             path.write_bytes(header)
         (root / "lib/modules").write_bytes(b"\xda\xda\xfe\xca")
         return root
+
+    def test_runtime_rejects_missing_or_empty_java_launcher_libraries(self):
+        for platform, libraries in (("windows", ("bin/jli.dll",)), ("linux", ("lib/libjli.so", "lib/libjava.so"))):
+            source = self.runtime_fixture(platform)
+            for library in libraries:
+                path = source / library
+                original = path.read_bytes()
+                for state in ("missing", "empty"):
+                    with self.subTest(platform=platform, library=library, state=state):
+                        if state == "missing":
+                            path.unlink()
+                        else:
+                            path.write_bytes(b"")
+                        dest = self.root / platform / state / path.name
+                        with self.assertRaisesRegex(ValueError, "Incomplete Temurin runtime"):
+                            package.runtime(source, dest, platform)
+                path.write_bytes(original)
 
     def test_rejects_old_jar_and_removes_incomplete_staging_area(self):
         output = self.root / "Windows 研究室 Læ"

@@ -25,7 +25,7 @@ const codexNotices = [
   'pcre2-sys-LICENSE-MIT.txt', 'sljit-LICENSE.txt', 'bubblewrap-COPYING.txt', 'libcap-License.txt',
   'libcap-NOTICE.txt',
 ];
-// The pinned Windows archive ships its voice library notices and source information alongside the DLLs.
+// Both Codex 0.180.0 archives ship the same seven license files listed in the voice NOTICE.
 const voiceRoot = `${codexRoot}/codex-resources/voice`;
 const voiceLicenses = ['LGPL-2.1.txt', 'libffi.txt', 'Opus.txt', 'PCRE2.md', 'proxy-libintl.txt', 'sljit.txt', 'zlib.txt'];
 // Match package.py's public allowlist independently of the supplied release and its own rules.json.
@@ -53,6 +53,7 @@ const commonFiles = [
   'runtime/java/release', 'runtime/java/NOTICE', ...minimumModules.flatMap(javaNotices),
   'runtime/java/conf/security/java.security', 'runtime/java/lib/security/cacerts', 'runtime/java/lib/jvm.cfg',
   ...codexNotices.map(name => `licenses/codex/${name}`),
+  ...voiceLicenses.map(name => `${voiceRoot}/licenses/${name}`),
   ...publicRules.map(name => 'math_research_public/' + name),
   ...['gui.vs', 'gui.fs', 'shader.vs', 'shader.fs'].map(name => 'resources/shaders/' + name),
   'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',
@@ -61,13 +62,25 @@ const commonFiles = [
 ];
 export const LINUX_REQUIRED_FILES = Object.freeze([
   ...commonFiles, 'Laevateinn.sh', 'runtime/java/bin/java', 'runtime/java/lib/server/libjvm.so',
-  'runtime/java/lib/libawt.so', 'runtime/java/lib/jspawnhelper',
+  'runtime/java/lib/libawt.so', 'runtime/java/lib/jspawnhelper', 'runtime/java/lib/libjli.so', 'runtime/java/lib/libjava.so',
+  `${codexRoot}/bin/codex-code-mode-host`, `${codexRoot}/bin/codex-exec-server`, `${voiceRoot}/bin/codex-voice-host`,
   `${codexRoot}/bin/codex`, `${codexRoot}/codex-path/rg`, `${codexRoot}/codex-resources/bwrap`,
   `${voiceRoot}/NOTICE.md`, `${voiceRoot}/manifest.json`, `${voiceRoot}/runtime.json`, `${voiceRoot}/sources.json`,
+  // The pinned 0.180.0 Linux voice runtime lists 19 shared libraries and 7 GStreamer plugins.
+  ...[
+    'libffi.so.8', 'libgio-2.0.so.0', 'libglib-2.0.so.0', 'libgmodule-2.0.so.0', 'libgobject-2.0.so.0',
+    'libgstallocators-1.0.so.0', 'libgstapp-1.0.so.0', 'libgstaudio-1.0.so.0', 'libgstbase-1.0.so.0',
+    'libgstnet-1.0.so.0', 'libgstpbutils-1.0.so.0', 'libgstreamer-1.0.so.0', 'libgstrtp-1.0.so.0',
+    'libgsttag-1.0.so.0', 'libgstvideo-1.0.so.0', 'libintl.so.8', 'libopus.so.0', 'libpcre2-8.so.0',
+    'libz.so.1',
+  ].map(name => `${voiceRoot}/lib/${name}`),
+  ...[
+    'libgstapp.so', 'libgstaudioconvert.so', 'libgstaudioresample.so', 'libgstcoreelements.so',
+    'libgstopus.so', 'libgstrtp.so', 'libgstrtpmanager.so',
+  ].map(name => `${voiceRoot}/lib/gstreamer-1.0/${name}`),
 ]);
 export const REQUIRED_FILES = Object.freeze([
   ...commonFiles, 'Laevateinn.cmd', 'app/launch.ps1', 'runtime/java/bin/awt.dll', 'runtime/java/bin/java.dll',
-  ...voiceLicenses.map(name => `${voiceRoot}/licenses/${name}`),
   `${voiceRoot}/NOTICE.md`, `${voiceRoot}/manifest.json`, `${voiceRoot}/runtime.json`,
   `${voiceRoot}/sources.json`, `${voiceRoot}/windows-crt.json`,
   // Pin the host and libraries from the 0.180.0 Windows voice manifest independently of the release inventory.
@@ -78,12 +91,12 @@ export const REQUIRED_FILES = Object.freeze([
     'gstreamer-1.0-0.dll', 'gstrtp-1.0-0.dll', 'gstrtp.dll', 'gstrtpmanager.dll', 'gsttag-1.0-0.dll',
     'gstvideo-1.0-0.dll', 'intl-8.dll', 'libffi-8.dll', 'opus.dll', 'pcre2-8.dll', 'vcruntime140.dll', 'z.dll',
   ].map(name => `${voiceRoot}/bin/${name}`),
-  'runtime/java/bin/java.exe', 'runtime/java/bin/server/jvm.dll', codexBinary, `${codexRoot}/codex-path/rg.exe`,
+  'runtime/java/bin/java.exe', 'runtime/java/bin/jli.dll', 'runtime/java/bin/server/jvm.dll', codexBinary, `${codexRoot}/codex-path/rg.exe`,
   `${codexRoot}/bin/codex-code-mode-host.exe`, `${codexRoot}/bin/codex-exec-server.exe`,
   `${codexRoot}/codex-resources/codex-command-runner.exe`, `${codexRoot}/codex-resources/codex-windows-sandbox-setup.exe`,
 ]);
 
-// Only the dependency catalog, JRE and Linux Codex components have variable names.
+// Only the dependency catalog and JRE have variable names.
 // A checksum supplied by the same directory cannot expand package.py's public inputs.
 const optionalFiles = [
   /^lib\/[\w.+-]+\.jar$/,
@@ -98,13 +111,11 @@ const optionalFiles = [
 
 function optionalFile(name, platform) {
   if (/^(?:lib|licenses\/dependencies)\/steamworks4j-/i.test(name)) return name === steamJava;
+  if (name.startsWith('runtime/java/')
+    && /\/(?:(?:lib)?(?:python|pypy)[\w.+-]*\.(?:dll|so(?:\.\d+)*)|[\w.-]+\.py[cdowz]?)$/i.test(name)) return false;
   if (optionalFiles.some(rule => rule.test(name))) return true;
   if (platform === 'windows') return /^runtime\/java\/bin\/(?:javaw\.exe|(?:server\/)?[\w.+-]+\.(?:dll|jsa))$/.test(name);
-  if (/^runtime\/java\/lib\/(?:jexec|(?:server\/)?[\w.+-]+\.(?:so(?:\.\d+)*|jsa))$/.test(name)) return true;
-  if (!name.startsWith(codexRoot + '/')) return false;
-  const path = name.slice(codexRoot.length + 1);
-  return /^bin\/codex-(?:code-mode-host|exec-server)$/.test(path)
-    || /^codex-resources\/voice\/(?:[\w.+-]+\/)*(?:codex-voice-host|[\w.+-]+\.(?:so(?:\.\d+)*|txt|md))$/.test(path);
+  return /^runtime\/java\/lib\/(?:jexec|(?:server\/)?[\w.+-]+\.(?:so(?:\.\d+)*|jsa))$/.test(name);
 }
 
 // Reject backup suffixes and mixed-case names even inside the variable file patterns.
