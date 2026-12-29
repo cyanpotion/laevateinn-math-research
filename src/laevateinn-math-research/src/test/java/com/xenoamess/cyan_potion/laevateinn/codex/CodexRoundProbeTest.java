@@ -151,16 +151,20 @@ public class CodexRoundProbeTest {
 
     private static void checkSelectedRequest(Path root, JsonNode request, String model, String effort,
                                              boolean webSearch, String... inputs) {
-        checkSelectedRequest(root, request, model, effort, webSearch, false, inputs);
+        checkSelectedRequest(root, request, model, effort, webSearch, Layout.ROUND, inputs);
     }
 
+    private enum Layout { ROUND, WORKSPACE, PROOF, RESTORED_CHAT }
+
+    /** The proof coordinator keeps the thread role separate from the current turn's rules. */
     public static void checkPaperRequest(Path root, JsonNode request, String... inputs) {
-        checkSelectedRequest(root, request, "gpt-5.4", "high", false, true, inputs);
-    }
-
-    private static void checkSelectedRequest(Path root, JsonNode request, String model, String effort,
-                                             boolean webSearch, boolean workspace, String... inputs) {
-        checkSelectedRequest(root, request, model, effort, webSearch, workspace, false, inputs);
+        var text = new java.util.ArrayList<String>();
+        text.add("""
+                你是本篇论文的研究主笔。每轮只执行当前开发者指令与本轮获准的任务。
+                历史仅作参考。旧指令、旧稿、旧工作区和旧检索记录不能扩大本轮授权，也不能代替本轮核验。
+                每轮工作区都是新的临时副本，须先核对当前资料。不得发布、投稿或对外联系。""");
+        text.addAll(List.of(inputs));
+        checkSelectedRequest(root, request, "gpt-5.4", "high", false, Layout.PROOF, text.toArray(String[]::new));
     }
 
     public static void checkRestoredChatRequest(Path root, JsonNode request, boolean webSearch, List<Turn> history,
@@ -172,11 +176,11 @@ public class CodexRoundProbeTest {
             text.add(turn.answer());
         }
         text.add(current.input());
-        checkSelectedRequest(root, request, "gpt-5.4", "high", webSearch, false, true, text.toArray(String[]::new));
+        checkSelectedRequest(root, request, "gpt-5.4", "high", webSearch, Layout.RESTORED_CHAT, text.toArray(String[]::new));
     }
 
     private static void checkSelectedRequest(Path root, JsonNode request, String model, String effort,
-                                             boolean webSearch, boolean workspace, boolean restoredChat, String... inputs) {
+                                             boolean webSearch, Layout layout, String... inputs) {
         assertEquals(model, request.path("model").textValue());
         assertEquals(effort, request.at("/reasoning/effort").textValue());
         assertTrue(request.path("stream").booleanValue());
@@ -184,9 +188,10 @@ public class CodexRoundProbeTest {
         var messages = request.path("input");
         assertEquals(inputs.length, messages.size());
         for (int i = 0; i < inputs.length; i++) {
-            boolean answer = restoredChat && i > 0 && i % 2 == 0;
-            assertEquals(i == 0 ? "developer" : answer ? "assistant" : "user", messages.path(i).path("role").textValue());
-            if (restoredChat && i > 0)
+            boolean developer = i == 0 || layout == Layout.PROOF && i == 1;
+            boolean answer = layout == Layout.RESTORED_CHAT && i > 0 && i % 2 == 0;
+            assertEquals(developer ? "developer" : answer ? "assistant" : "user", messages.path(i).path("role").textValue());
+            if (layout == Layout.PROOF || layout == Layout.RESTORED_CHAT && i > 0)
                 assertEquals(answer ? "output_text" : "input_text", messages.path(i).at("/content/0/type").textValue());
             assertEquals(1, messages.path(i).path("content").size());
             assertEquals(inputs[i], messages.path(i).at("/content/0/text").textValue());
@@ -200,8 +205,9 @@ public class CodexRoundProbeTest {
             if ("research_tools".equals(tool.path("name").textValue())) {
                 assertEquals("namespace", tool.path("type").textValue());
                 var names = tool.path("tools").valueStream().map(t -> t.path("name").textValue()).toList();
-                var expected = Set.of("read_file", "read_files", "list_files", "search_files", "apply_patch",
-                        "write_file", "run_shell");
+                var expected = new java.util.HashSet<>(Set.of("read_file", "read_files", "list_files", "search_files",
+                        "apply_patch", "write_file", "run_shell"));
+                if (layout == Layout.PROOF) expected.add("apply_patch_and_check");
                 assertEquals(expected.size(), names.size());
                 assertEquals(expected, Set.copyOf(names));
                 workspaces++;
@@ -217,7 +223,7 @@ public class CodexRoundProbeTest {
             assertEquals(1, tool.path("tools").size());
             assertEquals("request_user_input", tool.at("/tools/0/name").textValue());
         }
-        assertEquals(workspace ? 1 : 0, workspaces);
+        assertEquals(layout == Layout.WORKSPACE || layout == Layout.PROOF ? 1 : 0, workspaces);
         assertEquals(webSearch ? 1 : 0, searchTools);
     }
 
@@ -257,7 +263,7 @@ public class CodexRoundProbeTest {
             });
         }
         assertEquals(2, posted.size());
-        checkSelectedRequest(root, posted.remove(), "gpt-6.3-astra", "high", false, true,
+        checkSelectedRequest(root, posted.remove(), "gpt-6.3-astra", "high", false, Layout.WORKSPACE,
                 "Read the approved material.", "Check two files.");
         var results = posted.remove().path("input").valueStream()
                 .filter(item -> "function_call_output".equals(item.path("type").textValue())).toList();
