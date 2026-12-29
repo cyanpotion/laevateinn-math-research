@@ -1,0 +1,318 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexRoundProbeTest;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexWebSearchProbeTest;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticDiscussion;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static com.xenoamess.cyan_potion.laevateinn.StudioExecution.Feature.CHAT;
+import static com.xenoamess.cyan_potion.laevateinn.StudioExecution.Mode.DIRECT;
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+@Timeout(30)
+class StudioSubmissionModelTest {
+    private static final String RULES = "请根据本篇获准的投稿对话拟一封附信。";
+    private static final String PROMPT = """
+            第 1 版
+            作者：李明
+            单位：合成大学
+            通讯邮箱：author@example.test
+            ORCID: 0000-0000-0000-0000
+            稿号：J-123
+            第 2 版
+            请根据上次的讨论补充英文亮点。
+            """;
+    private static final String ANSWER = "这是完整回复。";
+    private static final String STREAM = """
+            {"method":"item/reasoning/textDelta","params":{"threadId":"T","turnId":"A","delta":"private"}}
+            {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"正在起草。"}}
+            """;
+    private static final String COMPLETED = """
+            {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":"这是完整回复。"}}}
+            {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+            """;
+
+    private final SyntheticCodexCheck codex = new SyntheticCodexCheck();
+    private final AtomicInteger directCalls = new AtomicInteger();
+    private final StringBuilder preview = new StringBuilder();
+    private HttpServer direct;
+    private ResearchSession room;
+    private UUID owner;
+
+    @BeforeEach void open(@TempDir Path home) throws Exception {
+        direct = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        direct.createContext("/", exchange -> {
+            try (exchange) {
+                directCalls.incrementAndGet();
+                exchange.sendResponseHeaders(400, -1);
+            }
+        });
+        direct.start();
+        var profile = home.resolve("profile");
+        var advisor = SyntheticAdvisor.open(home, profile, direct.getAddress().getPort());
+        room = new ResearchSession(home, profile, false, advisor);
+        room.accounts.refresh.close();
+        room.network.save("直连");
+        room.execution.save(CHAT, DIRECT);
+        owner = advisor.addAccount("合成甲");
+        login();
+        codex.events = STREAM + COMPLETED;
+    }
+
+    private void login() throws Exception {
+        room.advisor.login(owner);
+        assertTrue(room.advisor.followPriority());
+        room.advisor.seedModels(room.advisor.profiles().getFirst(), List.of(
+                new Model("chosen", "Synthetic", List.of("high", "xhigh"), 400000, 300000),
+                new Model("gpt-5.4", "Native", List.of("high"))));
+        room.advisor.select("chosen", "high");
+    }
+
+    @AfterEach void close() {
+        if (room != null) room.close();
+        if (direct != null) direct.stop(0);
+        assertEquals(0, directCalls.get());
+    }
+
+    private StudioChatTransport.Codex launch() {
+        return (id, state, request, choice, search) -> {
+            assertEquals(owner, id);
+            assertEquals(room.profile.resolve("submission-codex"), state);
+            assertFalse(search);
+            var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
+            accounts.select(id);
+            return codex.bind(accounts, id, state.resolve("unused"), state.resolve(id.toString()), request,
+                    new RuleLoader(state.resolve("no-rules")), choice.slug(), choice.effort(), ignored -> {});
+        };
+    }
+
+    private String send(StudioSubmissionModel model) throws IOException, InterruptedException {
+        return model.send(RULES, PROMPT, preview::append, launch());
+    }
+
+    @Test void isolatedOneShotUsesTheSelectedModelAndWindowAndKeepsChatUntouched() throws Exception {
+        var model = StudioSubmissionModel.prepare(room);
+        assertEquals("账号「合成甲」 · chosen · high · 原版 Codex", model.label());
+        assertEquals(ANSWER, send(model));
+        assertEquals("正在起草。", preview.toString());
+        assertNotSame(CodexNetwork.SYSTEM, codex.route);
+        var thread = codex.pipe.sent(0).path("params");
+        assertEquals(RULES, thread.path("baseInstructions").textValue());
+        assertTrue(thread.path("ephemeral").booleanValue());
+        assertEquals(400000, thread.at("/config/model_context_window").intValue());
+        assertEquals(300000, thread.at("/config/model_auto_compact_token_limit").intValue());
+        assertFalse(thread.has("dynamicTools") || thread.has("experimentalRawEvents"));
+        var turn = codex.pipe.sent(1).path("params");
+        assertEquals("high", turn.path("effort").textValue());
+        assertFalse(turn.at("/sandboxPolicy/networkAccess").asBoolean(true));
+        assertEquals(1, turn.path("input").size());
+        assertEquals(PROMPT, turn.at("/input/0/text").textValue());
+        assertFalse(codex.pipe.isAlive());
+        var first = codex.pipe;
+        assertThrows(IOException.class, () -> send(model));
+        assertSame(first, codex.pipe);
+        assertThrows(IndexOutOfBoundsException.class, () -> first.sent(2));
+        assertEquals(ANSWER, send(StudioSubmissionModel.prepare(room)));
+        assertNotSame(first, codex.pipe);
+        assertTrue(room.chat.dialogue.turns().isEmpty());
+        assertNull(room.chat.approved);
+        assertEquals(DIRECT, room.execution.mode(CHAT));
+    }
+
+    @Test void missingBundledCodexCannotFallBackToDirect() throws Exception {
+        var model = StudioSubmissionModel.prepare(room);
+        var error = assertThrows(IOException.class, () -> model.send(RULES, PROMPT, preview::append));
+        assertTrue(error.getMessage().contains("Codex"));
+        assertNull(error.getCause());
+        assertTrue(preview.isEmpty());
+    }
+
+    @Test void renewedGrantAndAStopFromAnotherWindowInvalidateThePreview() throws Exception {
+        var original = StudioSubmissionModel.prepare(room);
+        room.advisor.logout(owner);
+        assertThrows(IOException.class, () -> StudioSubmissionModel.prepare(room));
+        login();
+        assertThrows(IOException.class, () -> send(original));
+        var next = StudioSubmissionModel.prepare(room);
+        SyntheticAccounts.open(room.profile).markUsageLimited(owner);
+        assertThrows(IOException.class, () -> send(next));
+        assertNull(codex.pipe);
+    }
+
+    @Test void changedOrDamagedRouteStopsBeforeStartingCodex() throws Exception {
+        var model = StudioSubmissionModel.prepare(room);
+        new NetworkProxy(room.profile).save("127.0.0.1:5432");
+        assertThrows(IOException.class, () -> send(model));
+        Files.writeString(room.profile.resolve("network/proxy.tsv"), "private");
+        assertThrows(IOException.class, () -> StudioSubmissionModel.prepare(room));
+        assertNull(codex.pipe);
+    }
+
+    @Test void aNewPreferredAccountCannotInheritTheReviewedPrompt() throws Exception {
+        UUID other = room.advisor.addAccount("合成乙");
+        room.advisor.login(other);
+        var model = StudioSubmissionModel.prepare(room);
+        room.advisor.moveAccount(other, 0);
+        assertThrows(IOException.class, () -> StudioSubmissionModel.prepare(room));
+        assertTrue(room.advisor.followPriority());
+        room.advisor.seedModels(room.advisor.profiles().getFirst(), List.of(
+                new Model("chosen", "Synthetic", List.of("high"), 400000, 300000)));
+        room.advisor.select("chosen", "high");
+        assertTrue(StudioSubmissionModel.prepare(room).label().contains("合成乙"));
+        assertThrows(IOException.class, () -> send(model));
+        assertNull(codex.pipe);
+    }
+
+    @Test void changedPreferenceDuringStartupWithholdsThePrompt() throws Exception {
+        var model = StudioSubmissionModel.prepare(room);
+        codex.beforeTurn = () -> room.advisor.select("chosen", "xhigh");
+        assertThrows(IOException.class, () -> send(model));
+        assertEquals("thread/start", codex.pipe.sent(0).path("method").textValue());
+        assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(1));
+        assertFalse(codex.pipe.isAlive());
+    }
+
+    @Test void rechecksTheRouteEvenAfterProcessCleanup() throws Exception {
+        var model = StudioSubmissionModel.prepare(room);
+        codex.released = () -> assertDoesNotThrow(() -> room.network.save("系统"));
+        assertThrows(IOException.class, () -> send(model));
+        assertFalse(codex.pipe.isAlive());
+    }
+
+    @Test void approvedAuthorDetailsAreAllowedWhileCredentialsLocalPathsAndInternalMarkersStayLocal() throws Exception {
+        assertTrue(StudioSubmissionModel.safe(PROMPT));
+        String longText = "普通文字\n".repeat(20000);
+        for (String privateText : List.of("密码：private", "session_id=private", "sk-private123",
+                "Bearer private", "{\"api_key\":\"private\"}", "ghp_private", "to\u200bken=private",
+                "https://user:private@example.test", "https://example.test/?sig=private",
+                "C:\\Users\\me", "/home/me", "file:///private", "\\\\host\\secret", "<<<DRAFT>>>", "冻结原始材料：private")) {
+            assertFalse(StudioSubmissionModel.safe(longText + privateText), privateText);
+            assertThrows(IOException.class, () -> StudioSubmissionModel.prepare(room)
+                    .send(RULES, PROMPT + privateText, preview::append, launch()));
+        }
+        assertThrows(IOException.class, () -> StudioSubmissionModel.prepare(room)
+                .send("password=private", PROMPT, preview::append, launch()));
+        assertNull(codex.pipe);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"webSearch", "commandExecution", "dynamicToolCall"})
+    void unexpectedToolStopsWithoutAdoptingLaterText(String tool) {
+        codex.events = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"id":"x","type":"%s"}}}
+                """.formatted(tool) + STREAM + COMPLETED;
+        assertThrows(IOException.class, () -> send(StudioSubmissionModel.prepare(room)));
+        assertTrue(preview.isEmpty());
+        assertFalse(codex.pipe.isAlive());
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"", "。"})
+    void neitherSplitCredentialsNorUnsafeCompletionsReachTheCaller(String ending) {
+        codex.events = """
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"pass"}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"word=private%s"}}
+                """.formatted(ending) + COMPLETED;
+        assertThrows(IOException.class, () -> send(StudioSubmissionModel.prepare(room)));
+        assertTrue(preview.isEmpty());
+        codex.events = COMPLETED.replace(ANSWER, "token=private");
+        var error = assertThrows(IOException.class, () -> send(StudioSubmissionModel.prepare(room)));
+        assertFalse(error.getMessage().contains("private"));
+        assertTrue(preview.isEmpty());
+    }
+
+    @Test void nativeRetryReplacesTheOldPreviewWithoutStartingAnotherTurn() throws Exception {
+        codex.events = """
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"First. unfinished"}}
+                {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true}}
+                """ + STREAM + COMPLETED;
+        String answer = StudioSubmissionModel.prepare(room).send(RULES, PROMPT, new ResponseActivity() {
+            @Override public void accept(String part) { preview.append(part); }
+            @Override public void activity(Phase phase) {
+                if (phase == Phase.RETRYING) {
+                    assertEquals("First. ", preview.toString());
+                    preview.setLength(0);
+                }
+            }
+        }, launch());
+        assertEquals(ANSWER, answer);
+        assertEquals("正在起草。", preview.toString());
+        assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(2));
+    }
+
+    @Test void interruptWhileStreamingStopsTheOnlyRequest() throws Exception {
+        codex.events = STREAM;
+        var first = new CountDownLatch(1);
+        var model = StudioSubmissionModel.prepare(room);
+        var task = new FutureTask<>(() -> model.send(RULES, PROMPT, part -> first.countDown(), launch()));
+        var worker = Thread.startVirtualThread(task);
+        try {
+            first.await();
+            assertFalse(task.isDone());
+        } finally {
+            worker.interrupt();
+            worker.join();
+        }
+        assertInstanceOf(InterruptedException.class, assertThrows(ExecutionException.class, task::get).getCause());
+        assertFalse(codex.pipe.isAlive());
+        assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(2));
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
+    void bundledCodexSendsOnlyReviewedTextWithNoSearchOrLocalTools(@TempDir Path root) throws Exception {
+        var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
+        accounts.select(owner);
+        String token = accounts.accessToken(owner);
+        var posts = new CopyOnWriteArrayList<JsonNode>();
+        room.advisor.select("gpt-5.4", "high");
+        var model = StudioSubmissionModel.prepare(room);
+        CodexRoundProbeTest.runLocal(root, token, exchange -> {
+            try (exchange) {
+                posts.add(JSON.readTree(exchange.getRequestBody()));
+                CodexRoundProbeTest.stream(exchange, CodexWebSearchProbeTest.chatResponse(ANSWER, null, null));
+            }
+        }, server -> {
+            String answer = model.send(RULES, PROMPT, preview::append, (id, state, request, choice, search) -> {
+                assertEquals(owner, id);
+                assertFalse(search);
+                return SyntheticDiscussion.bind(accounts, id, state.resolve(id.toString()), request,
+                        new RuleLoader(root.resolve("unused")), server);
+            });
+            assertEquals(ANSWER, answer);
+            assertFalse(server.connected());
+        });
+        assertEquals(ANSWER, preview.toString());
+        assertEquals(1, posts.size());
+        assertFalse(posts.getFirst().toString().contains(token));
+        CodexRoundProbeTest.checkRequest(root, posts.getFirst(), RULES, PROMPT);
+    }
+}

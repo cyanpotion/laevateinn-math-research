@@ -1,0 +1,178 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.text.Normalizer;
+import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
+
+/** One approved submission exchange. Its history is the reviewed input, never a parked chat or paper thread. */
+final class StudioSubmissionModel {
+    private static final String CHANGED = "首选账号、授权、模型或网络设置已变化，请重新核对本次投稿对话。";
+    private static final Pattern PRIVATE = Pattern.compile(
+            "(?i)[\\p{Cs}\\p{Cf}\\p{Cc}&&[^\\t\\r\\n]]|-----BEGIN [A-Z0-9 ]*PRIVATE KEY"
+            + "|(?<![a-z0-9])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{6,}"
+            + "|(?<![\\w-])eyJ[\\w-]++\\.[\\w-]++\\.[\\w-]++|(?<![a-z])bearer\\s+\\S"
+            + "|(?:token|password|passwd|secret|cookie|authorization|credential|(?:private|api)[ _-]?key|"
+            + "session[ _-]?id|口令|密码|令牌|密钥|私钥|凭据|验证码)[\"']?\\s*+[:=是为]"
+            + "|[?&#;](?:sig(?:nature)?|auth|code|session|sid|key|x-(?:amz|goog)-(?:signature|credential))="
+            + "|https?://(?:[^\\s/?#@]++@|localhost\\b|127\\.|\\[::1])"
+            + "|file:/|(?<![a-z])[a-z]:[/\\\\]|\\\\\\\\[^\\s\\\\]+[/\\\\]|(?:~|\\.\\.)[/\\\\]"
+            + "|/(?:home|users|root|tmp|mnt|var|etc|private|volumes)/|\\.laevateinn\\b|AUTHOR_PROFILE\\.md"
+            + "|(?:^|[\\s(=\"'])/[\\p{L}._-]+/|(?:^|[\\s(=\"'])\\./"
+            + "|<<<(?:END_)?DRAFT>>>|<\\|(?:system|developer|im_start|im_end)\\|>"
+            + "|(?:paper[_ -]?id|论文编号|本篇获准资料|冻结原始材料|玩家补充指令)[\"']?\\s*+[:=]");
+
+    private final ResearchSession room;
+    private final Profile account;
+    private final long grant;
+    private final Advisor.Choice choice;
+    private final Model model;
+    private final String route;
+    private final AtomicBoolean sent = new AtomicBoolean();
+
+    private StudioSubmissionModel(ResearchSession room, Profile account, long grant, Advisor.Choice choice,
+                                  Model model, String route) {
+        this.room = room;
+        this.account = account;
+        this.grant = grant;
+        this.choice = choice;
+        this.model = model;
+        this.route = route;
+    }
+
+    /** Authors, affiliations, contact addresses and manuscript numbers may be explicitly approved here. */
+    static boolean safe(String text) {
+        if (text == null || text.isBlank()) return false;
+        String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC)
+                .replace("\\textbackslash{}", "\\").replace("\\_", "_");
+        return !PRIVATE.matcher(normalized).find();
+    }
+
+    static StudioSubmissionModel prepare(ResearchSession room) throws IOException {
+        if (room.accounts.saving()) throw new IOException("正在保存账号设置，请稍候。");
+        var advisor = room.advisor;
+        synchronized (advisor) {
+            if (advisor.refreshUsagePause()) throw new IOException("用量已暂停，请在账号管理中核对。");
+            long grant = advisor.selectedGrantRevision();
+            var account = StudioConsent.previewAccount(advisor.profiles());
+            var choice = advisor.resolveChoice(null);
+            var model = advisor.modelInfo(account.id(), choice.slug()).orElseThrow(() -> new IOException(CHANGED));
+            if (account.hasPrivateAlias() || !safe(account.alias())
+                    || !StudioDialogue.safe(choice.slug()) || !StudioDialogue.safe(choice.effort()))
+                throw new IOException("请在账号管理中核对别名和模型。");
+            if (grant != advisor.selectedGrantRevision()) throw new IOException(CHANGED);
+            var saved = new NetworkProxy(room.profile);
+            if (saved.damaged() || room.network.damaged() || !saved.setting().equals(room.network.setting()))
+                throw new IOException("网络设置已变化或损坏，请在研究设置中核对。");
+            return new StudioSubmissionModel(room, account, grant, choice, model, saved.setting());
+        }
+    }
+
+    String label() {
+        return "账号「" + account.alias() + "」 · " + choice.slug() + " · " + choice.effort() + " · 原版 Codex";
+    }
+
+    private void verify() throws IOException {
+        var now = prepare(room);
+        if (grant != now.grant || !StudioAccountActions.sameProfile(account, now.account)
+                || !choice.equals(now.choice) || !model.equals(now.model) || !route.equals(now.route))
+            throw new IOException(CHANGED);
+    }
+
+    private void checkTurn() {
+        try {
+            verify();
+        } catch (IOException changed) {
+            throw new CancellationException();
+        }
+    }
+
+    String send(String instructions, String prompt, Consumer<String> delta) throws IOException, InterruptedException {
+        return send(instructions, prompt, delta, (owner, state, request, selected, search) -> {
+            Path executable = room.codex.verified();
+            verify();
+            return room.advisor.codex(owner, executable, state, request, selected, false);
+        });
+    }
+
+    String send(String instructions, String prompt, Consumer<String> delta, StudioChatTransport.Codex codex)
+            throws IOException, InterruptedException {
+        if (!sent.compareAndSet(false, true)) throw new IOException("本次确认已使用，请重新预览。");
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        if (!safe(instructions) || !safe(prompt) || delta == null)
+            throw new IOException("请核对投稿消息，移除凭据、本机路径或内部标记后重新预览。");
+        verify();
+        var preview = new Preview(delta);
+        String answer;
+        try (var agent = codex.open(account.id(), room.profile.resolve("submission-codex"),
+                UUID.randomUUID(), choice, false)) {
+            agent.useChatContext(model.contextWindow(), model.autoCompactTokenLimit());
+            synchronized (room.network) {
+                if (room.network.damaged() || !room.network.setting().equals(route)) throw new IOException(CHANGED);
+                agent.useNetwork(room.network);
+            }
+            answer = agent.executeChatTurn(new Message(instructions, prompt), ResearchAgent.UNTIL_COMPLETION,
+                    preview, this::checkTurn).text();
+        } catch (ResearchAgent.RoundFailure failure) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if (failure.usageLimited()) throw new IOException("账号已达到用量上限，请在账号管理中核对。");
+            if (failure.rateLimited()) throw new IOException("Codex 请求频繁，请稍后再试。");
+            throw new IOException("未能核实完整的 Codex 回复。请核对授权、模型和网络，游戏未另起一轮。");
+        } catch (IOException | RuntimeException failure) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            throw new IOException("请核对随包原版 Codex、账号授权和网络。游戏未改用其他通道。");
+        }
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        if (!safe(answer)) throw new IOException("回复可能含凭据、本机路径或内部标记，未采用。");
+        try {
+            preview.flush();
+        } catch (RuntimeException rejected) {
+            throw new IOException("无法安全显示本轮回复，未采用。");
+        }
+        verify();
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        return answer;
+    }
+
+    /** Check complete phrases so a credential split across native deltas never passes as separate words. */
+    private static final class Preview implements ResponseActivity {
+        private final Consumer<String> output;
+        private final StringBuilder pending = new StringBuilder();
+
+        Preview(Consumer<String> output) { this.output = output; }
+
+        @Override public void accept(String part) {
+            for (int i = 0; i < part.length(); i++) {
+                char c = part.charAt(i);
+                pending.append(c);
+                if ("。！？\n".indexOf(c) >= 0 || Character.isWhitespace(c) && pending.length() > 1
+                        && ".!?".indexOf(pending.charAt(pending.length() - 2)) >= 0) flush();
+            }
+        }
+
+        @Override public void activity(Phase phase) {
+            if (phase == Phase.RETRYING) pending.setLength(0);
+            if (output instanceof ResponseActivity listener) listener.activity(phase);
+        }
+
+        void flush() {
+            if (pending.isEmpty()) return;
+            String text = pending.toString();
+            if (!text.isBlank() && !safe(text)) throw new CancellationException();
+            output.accept(text);
+            pending.setLength(0);
+        }
+    }
+}
