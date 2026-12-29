@@ -26,9 +26,10 @@ final class ProfileRecords {
     // Ordinary TSV tables and unrelated network research must remain eligible.
     private static final Pattern RECORD = Pattern.compile(
             "v1\\t" + UUID + "\\t[^\\s\\x00]{1,260}\\t[0-9a-f]{64}" // NetworkProxy and StudioDrawRequest.Terminal
-            // Renamed chat archives have a version and digest even when the binary body is incomplete.
-            // Bookmarks and the reading archive use a bare version, optionally with a count.
-            + "|(?:chat-history-)?v1\\t[0-9a-f]{64}(?:\\t[0-9]{1,10}(?:\\t|\\r?\\n)|\\r?\\n)"
+            // Both chat formats retain the header after renaming, even when the binary body is incomplete.
+            + "|chat-history-v[12]\\t[0-9a-f]{64}\\r?\\n"
+            // Only bookmarks and the reading archive use a bare v1, optionally with a count.
+            + "|v1\\t[0-9a-f]{64}(?:\\t[0-9]{1,10}(?:\\t|\\r?\\n)|\\r?\\n)"
             + "|v2\\t[A-Za-z0-9_-]{1,96}\\t[0-9]{1,10}\\t[0-9]{1,10}\\t[0-9a-f]{64}" // StudioLibraryMark
             // The old four-column reading record lacks a collection digest. Require a UUID
             // to avoid confusing ordinary versioned research tables with a reading position.

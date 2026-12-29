@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -210,12 +211,15 @@ final class ProfileRecordsTest {
         assertPrivate(book, root.resolve("copy"), profile);
     }
 
-    private static byte[] chats() {
+    private static byte[] chats(int version) {
+        // Migration must recognize the header without decoding a possibly incomplete private body.
         String body = "\0private conversation";
-        return ("chat-history-v1\t" + LegacyCopyIndex.sha(body.getBytes(UTF_8)) + "\n" + body).getBytes(UTF_8);
+        return ("chat-history-v" + version + "\t" + LegacyCopyIndex.sha(body.getBytes(UTF_8)) + "\n" + body)
+                .getBytes(UTF_8);
     }
 
-    @Test void excludeChatsByOriginalNamesAndRenamedContentAcrossReadBoundaries() throws Exception {
+    @ParameterizedTest @ValueSource(ints = {1, 2})
+    void excludeChatsByOriginalNamesAndRenamedContentAcrossReadBoundaries(int version) throws Exception {
         assertTrue(ProfileRecords.named(Path.of("Chat-History")));
         assertTrue(ProfileRecords.named(Path.of("Conversations.BIN")));
         assertTrue(ProfileRecords.contains("40000 Chat-History\0"));
@@ -223,10 +227,11 @@ final class ProfileRecordsTest {
         assertTrue(ProfileRecords.contains("100755 conversations.bin\0"));
         assertFalse(ProfileRecords.named(Path.of("chat-history-notes")));
         assertFalse(ProfileRecords.named(Path.of("conversations.bin.bak")));
-        assertFalse(ProfileRecords.contains("A note on chat-history-v1"));
+        assertFalse(ProfileRecords.contains("A note on chat-history-v" + version));
+        assertFalse(ProfileRecords.contains("v2\t" + "a".repeat(64) + "\n"));
         var scanner = new CollectionHistory.CredentialCheck();
         var blocked = assertThrows(IOException.class, () -> {
-            for (byte b : chats()) scanner.accept(new byte[]{b}, 1);
+            for (byte b : chats(version)) scanner.accept(new byte[]{b}, 1);
         });
         assertEquals(CollectionMigration.PRIVATE, blocked.getMessage());
 
@@ -235,7 +240,7 @@ final class ProfileRecordsTest {
         Files.writeString(paper.resolve("main.tex"), "Trees");
         Files.writeString(paper.resolve("Conversations.BIN"), "torn");
         Files.writeString(Files.createDirectory(paper.resolve("Chat-History")).resolve("partial.txt"), "torn");
-        Files.write(paper.resolve("renamed.txt"), chats());
+        Files.write(paper.resolve("renamed.txt"), chats(version));
         var preview = LegacyPreview.scan(old).papers().getFirst();
         assertTrue(preview.issues().contains(LegacyPreview.Issue.PRIVATE_OMITTED));
         assertEquals(List.of("main.tex"), preview.items().stream().map(LegacyPreview.Item::path).toList());
@@ -246,12 +251,13 @@ final class ProfileRecordsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"research/notes.txt", "research/Conversations.BIN"})
-    void chatsRemainLocalAndCannotMigrateEvenInGitHistory(String path) throws Exception {
+    @CsvSource({"1,research/notes.txt", "2,research/notes.txt",
+            "1,research/Conversations.BIN", "2,research/Conversations.BIN"})
+    void chatsRemainLocalAndCannotMigrateEvenInGitHistory(int version, String path) throws Exception {
         Path profile = root.resolve("player");
         var book = new Notebook(root, profile);
         var paper = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable");
-        ProfileFiles.updateChats(profile, old -> chats());
+        ProfileFiles.updateChats(profile, old -> chats(version));
         Path target = root.resolve("copy");
         CollectionMigration.preview(book.collection(), target, profile);
         byte[] record = path.endsWith(".txt") ? ProfileFiles.readChats(profile).orElseThrow() : "torn".getBytes(UTF_8);
