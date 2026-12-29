@@ -48,9 +48,10 @@ final class StudioPublicationTurn implements ResponseActivity {
             try {
                 message = exchange.answer(this::send, this);
             } catch (InterruptedException cancelled) {
-                if (!unconfirmed) throw cancelled;
+                // Finish on the UI thread even on cancellation. A late correction may
+                // still arrive before that thread has consumed this completion.
                 Thread.currentThread().interrupt();
-                message = "插话未确认，本轮已停止。请核对历史后继续。";
+                message = unconfirmed ? "插话未确认，本轮已停止。请核对历史后继续。" : "请求已中止。";
             } catch (IOException | RuntimeException unavailable) {
                 message = unconfirmed ? "插话未确认，未采用本轮建议。请核对历史后继续。"
                         : "未完成本轮对话。请核对记录、账号和网络，没有执行网站操作。";
