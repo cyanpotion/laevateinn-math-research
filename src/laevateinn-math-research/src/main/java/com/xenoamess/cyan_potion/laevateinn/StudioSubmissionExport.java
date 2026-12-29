@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.letters.LetterDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionPackage;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -18,6 +19,19 @@ final class StudioSubmissionExport {
     @FunctionalInterface
     interface Current { boolean check() throws IOException; }
 
+    static String suggestedJournal(Notebook book, Path home, Path profile, ResearchRun run, String id, int edition) {
+        if (run != null) {
+            try {
+                var context = new Stage.Context(book, home, profile, run, edition,
+                        StudioGoal.target(profile, id), Stage.revisionOf(book, id));
+                return JournalStage.firstChoice(context).journal();
+            } catch (IOException | IllegalArgumentException unavailable) {
+                // A stale selection must not prevent preparing a different journal.
+            }
+        }
+        return "";
+    }
+
     /** A standalone local export cannot create ledger events, even if a player pastes a registration. */
     static void latest(ResearchSession s, Path profile, StudioDecisions.Dialog dialog, Current current) {
         var book = s.notebook;
@@ -30,15 +44,7 @@ final class StudioSubmissionExport {
         local(s, "正在读取本版的期刊和附信…", () -> {
             var target = StudioSubmissions.defaults(profile, id);
             String journal = target.journal();
-            if (journal.isEmpty() && run != null) {
-                try {
-                    var context = new Stage.Context(book, home, profile, run, edition,
-                            StudioGoal.target(profile, id), Stage.revisionOf(book, id));
-                    journal = JournalStage.firstChoice(context).journal();
-                } catch (IOException | IllegalArgumentException unavailable) {
-                    // A missing or stale selection is not a reason to prevent preparing a different journal.
-                }
-            }
+            if (journal.isEmpty()) journal = suggestedJournal(book, home, profile, run, id, edition);
             String letter = "";
             try {
                 letter = LetterDesk.saved(book, id, edition, home, profile).map(LetterDesk.SavedLetter::text).orElse("");
@@ -179,9 +185,30 @@ final class StudioSubmissionExport {
         });
     }
 
-    private static void register(ResearchSession s, Path profile, String input, String digest) throws IOException {
-        String status = StudioSubmissions.record(profile, s.paper.id(), input, digest);
-        if (status.startsWith("已在本机登记")) s.reportFromHere(StudioSubmissions.report(profile, s.paper.id()));
+    private static void register(ResearchSession s, Path profile, String input, String digest) {
+        String status;
+        try {
+            status = StudioSubmissions.record(profile, s.paper.id(), input, digest);
+        } catch (IOException | RuntimeException unavailable) {
+            s.message = "无法确认投稿主账是否已登记，未写工作区副本。请先核对「投稿记录」，勿重复登记。";
+            return;
+        }
+        if (status.startsWith("已在本机登记")) {
+            try {
+                boolean receipt = StudioSubmissionReceipt.copy(s, profile, StudioSubmissions.parse(input));
+                status += receipt ? "已同步本版投稿回执。" : "已同步工作区记录。";
+                if (s.screen == ResearchSession.Screen.REPORT) s.reportPage = Integer.MAX_VALUE;
+            } catch (IOException | RuntimeException unavailable) {
+                status = "投稿主账已登记，工作区回执副本未能确认。请查看「投稿记录」，勿重复登记。";
+            }
+            if (s.screen != ResearchSession.Screen.REPORT) {
+                try {
+                    s.reportFromHere(StudioSubmissions.report(profile, s.paper.id()));
+                } catch (IOException | RuntimeException unavailable) {
+                    status += "未能刷新投稿记录，请稍后重新查看。";
+                }
+            }
+        }
         s.message = status;
     }
 

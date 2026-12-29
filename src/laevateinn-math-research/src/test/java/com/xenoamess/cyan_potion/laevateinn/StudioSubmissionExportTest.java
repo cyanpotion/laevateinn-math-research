@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.letters.LetterDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionPackage;
 import org.junit.jupiter.api.Test;
@@ -118,6 +119,7 @@ class StudioSubmissionExportTest {
             dialog.submit(s, dialog.text);
             assertTrue(ledger.timelines().isEmpty());
             assertTrue(s.message.contains("附件已变化"), s.message);
+            assertNull(SubmissionHistory.read(home, book.collection(), id).head());
             StudioDecisions.handle(s, profile, "record_submission", dialog);
             dialog.submit(s, initial(dialog.text, "投稿").replace("附件文件=", "附件文件=" + review));
             dialog.submit(s, dialog.text);
@@ -126,6 +128,14 @@ class StudioSubmissionExportTest {
             assertFalse(s.report.contains("review.zip"));
             assertEquals(digest(Files.readAllBytes(review)), ledger.timelines().getFirst().delivery().attachmentSha256());
             assertFalse(Files.readString(profile.resolve("submissions/ledger.json")).contains("review.zip"));
+            var history = SubmissionHistory.read(home, book.collection(), id);
+            assertEquals(1, history.size());
+            var receipt = history.entries().getFirst();
+            assertEquals("RECORDED", receipt.kind());
+            assertEquals(1, receipt.edition());
+            assertTrue(receipt.text().contains("附件摘要=" + digest(Files.readAllBytes(review))));
+            assertFalse(receipt.text().contains("review.zip"));
+            assertFalse(receipt.text().contains(home.toString()));
         }
     }
 
