@@ -164,12 +164,19 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     StudioExecution.Mode activePaperMode;
     final StudioChat chat = new StudioChat();
     StudioSubmissionDesk submission;
+    StudioPreprintDesk preprint;
+    StudioPublicationTurn.Connect publicationModel = StudioPublicationTurn.Channel::connect;
+    StudioPublicationTurn publicationTurn;
+
+    boolean preprintOpen() { return preprint != null && preprint.active(); }
+    String publicationPartial() { return publicationTurn == null ? "" : publicationTurn.partial(); }
 
     boolean submissionOpen() { return submission != null && submission.active(); }
 
     private void closeSubmission() {
         if (submission != null) submission.close();
         submission = null;
+        preprint = null;
     }
     private final StudioArticle articles = new StudioArticle();
     boolean formalArticle, legacyText, articleArchive;
@@ -586,7 +593,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
 
-    private boolean privateReading() { return reading != null || openingReading || submissionOpen(); }
+    private boolean privateReading() { return reading != null || openingReading || submissionOpen() || preprintOpen(); }
 
     private void leaveReading() {
         if (reading != null) {
@@ -850,10 +857,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
         }
         ResearchAgent agent = running;
-        boolean active = agent != null && agent.running();
+        boolean active = publicationTurn != null ? publicationTurn.canSteer() : agent != null && agent.running();
         if (active != canSteer) {
             canSteer = active;
-            if (active) progress = "正在使用 ChatGPT 方案 · Codex 只读讨论中";
+            if (active && publicationTurn == null) progress = "正在使用 ChatGPT 方案 · Codex 只读讨论中";
             revision++;
         }
     }
@@ -991,7 +998,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         else if (picker.showing()) picker.scroll(offset);
         else if (form.showing()) form.scroll(offset);
         else if (reading != null && !modal() && progress.isEmpty()) reading.scroll(offset);
-        else if (submissionOpen() && !modal()) reportPage += offset > 0 ? -1 : 1;
+        else if ((submissionOpen() || preprintOpen()) && !modal()) reportPage += offset > 0 ? -1 : 1;
         else if (chatOpen() && !modal()) chat.scroll(offset);
         else return;
         revision++;
@@ -2004,6 +2011,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "submit_ask", "submit_browser", "submit_receipt", "submit_check", "submit_review",
                     "submit_reload", "submit_path", "submit_note" -> submission.press(id);
             case "preprint_open" -> StudioPreprintEntry.open(this);
+            case "preprint_talk" -> StudioPreprintDesk.open(this);
+            case "preprint_ask", "preprint_report", "preprint_draft", "preprint_path" -> preprint.press(id);
             case "preprint_edit" -> StudioPreprintEntry.edit(this);
             case "zenodo_publish" -> StudioPreprintEntry.publish(this);
             case "target_rate", "manual_review", "reconcile", "record_submission", "prepare_submission", "pin_lean" -> StudioDecisions.handle(this, profile, id);
@@ -2162,6 +2171,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
             }
             case "steer" -> {
+                if (publicationTurn != null) {
+                    publicationTurn.edit();
+                    return;
+                }
                 ResearchAgent agent = running;
                 edit("发送给当前 Codex 研究会话  ·  使用 ChatGPT 方案", "",
                         value -> steer(agent, value));
@@ -2911,6 +2924,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             updates.add(() -> {
                 if (ticket != task) return;
                 worker = null;
+                publicationTurn = null;
                 openingReading = false;
                 progress = "";
                 done.run();

@@ -107,6 +107,11 @@ final class StudioCanvas {
         g.drawString(text, x, y);
     }
 
+    void publicationButton(ResearchSession s, String id, String label, int x, int y, int w, int h, boolean gold) {
+        if (s.progress.isEmpty()) button(id, label, x, y, w, h, gold, true);
+        else disabledButton(label, x, y, w, h);
+    }
+
     void button(String id, String label, int x, int y, int w, int h, boolean gold, boolean nativeOnly) {
         area(id, x, y, w, h, nativeOnly);
         boolean hot = hover.equals(id);
@@ -297,7 +302,7 @@ final class StudioCanvas {
         }
         int w = switch (s.screen) {
             case DESK, READER, CARD, DIFF -> 1370;
-            case REPORT -> s.knowledge.comparison() == null && !s.submissionOpen() ? 852 : 1370;
+            case REPORT -> s.knowledge.comparison() == null && !s.submissionOpen() && !s.preprintOpen() ? 852 : 1370;
             default -> 852;
         };
         g.setColor(new Color(18, 10, 6, 104));
@@ -340,6 +345,10 @@ final class StudioCanvas {
 
     private void reply(ResearchSession s) {
         boolean report = s.screen == ResearchSession.Screen.REPORT;
+        if (s.preprintOpen()) {
+            s.preprint.paint(this);
+            return;
+        }
         if (s.submissionOpen()) {
             s.submission.paint(this);
             return;
@@ -356,7 +365,8 @@ final class StudioCanvas {
             if (latest) button("preprint_edit", "填写信息", 289, 122, 112, 42, false, true);
             button("zenodo_credentials", "配置令牌", 413, 122, 112, 42, false, true);
             button("zenodo_publish", latest ? "发布核对" : "只读核对", 537, 122, 131, 42, true, true);
-            if (s.hasHelper()) button("excerpt", "摘录", 279, 659, 110, 45, false, true);
+            if (s.hasHelper()) button("excerpt", "摘录", 254, 659, 100, 45, false, true);
+            if (latest) button("preprint_talk", "和博士商量", 467, 659, 171, 45, true, true);
         } else if (s.hasHelper()) button("excerpt", "摘录", 518, 122, 148, 42, true, true);
         button(report ? "report_close" : "back", "收起", 680, 122, 137, 42, false, false);
         if (!report && s.canAdopt()) button("review_draft", "核对英文草稿", 477, 122, 189, 42, true, true);
@@ -403,6 +413,7 @@ final class StudioCanvas {
         if (s.canSteer()) button("steer", "插话", 1068, 795, 118, 47, true, true);
         if (s.committingCollection()) disabledButton("保存中", 1207, 795, 144, 47);
         else if (!idle) button("cancel", "取消", 1207, 795, 144, 47, false, true);
+        else if (s.preprintOpen()) text("预印本对话", 1210, 827, 20, GOLD);
         else if (s.submissionOpen()) text("投稿对话", 1220, 827, 20, GOLD);
         else button("chat", "和博士聊聊", 1194, 795, 158, 47, true,
                 s.screen != ResearchSession.Screen.ROOM || s.advisor.signedIn());

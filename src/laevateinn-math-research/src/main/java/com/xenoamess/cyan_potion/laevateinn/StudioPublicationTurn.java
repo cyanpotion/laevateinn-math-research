@@ -1,0 +1,147 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import java.io.IOException;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+/** A supplement belongs to this exact request. No implicit resends or website actions. */
+final class StudioPublicationTurn implements ResponseActivity {
+    @FunctionalInterface interface Connect { Channel open(ResearchSession s) throws IOException; }
+    @FunctionalInterface interface Steer { void send(String text) throws IOException; }
+    @FunctionalInterface interface Note { void append(String kind, String text) throws IOException; }
+    @FunctionalInterface interface Exchange {
+        String answer(StudioSubmissionThread.Model model, Consumer<String> progress)
+                throws IOException, InterruptedException;
+    }
+    record Channel(String label, StudioSubmissionThread.Model model, BooleanSupplier running, Steer steer) {
+        static Channel connect(ResearchSession s) throws IOException {
+            var model = StudioSubmissionModel.prepare(s);
+            return new Channel(model.label(), model::send, model::canSteer, model::steer);
+        }
+    }
+
+    private final ResearchSession s;
+    private final Channel channel;
+    private final BooleanSupplier active;
+    private final Note note;
+    private final Consumer<String> followUp;
+    private final StringBuilder text = new StringBuilder();
+    private volatile boolean finished, unconfirmed;
+    private boolean sending;
+    private String partial = "";
+
+    StudioPublicationTurn(ResearchSession s, Channel channel, BooleanSupplier active, Note note,
+                          Consumer<String> followUp) {
+        this.s = s;
+        this.channel = channel;
+        this.active = active;
+        this.note = note;
+        this.followUp = followUp;
+    }
+
+    void start(String status, Exchange exchange) {
+        s.async(status, () -> {
+            String message;
+            try {
+                message = exchange.answer(this::send, this);
+            } catch (InterruptedException cancelled) {
+                if (!unconfirmed) throw cancelled;
+                Thread.currentThread().interrupt();
+                message = "插话未确认，本轮已停止。请核对历史后继续。";
+            } catch (IOException | RuntimeException unavailable) {
+                message = unconfirmed ? "插话未确认，未采用本轮建议。请核对历史后继续。"
+                        : "未完成本轮对话。请核对记录、账号和网络，没有执行网站操作。";
+            }
+            String result = message;
+            return () -> { if (active.getAsBoolean()) s.message = result; };
+        });
+        s.publicationTurn = this;
+    }
+
+    private String send(String instructions, String prompt, Consumer<String> progress)
+            throws IOException, InterruptedException {
+        String result;
+        try {
+            result = channel.model.ask(instructions, prompt, progress);
+        } finally {
+            // Seal the answer only after an in-flight supplement has its durable receipt.
+            synchronized (this) { finished = true; }
+        }
+        if (unconfirmed) throw new IOException("插话未确认，未采用本轮建议。");
+        return result;
+    }
+
+    String partial() { return partial; }
+
+    @Override public void accept(String part) {
+        s.accountUpdate(() -> {
+            if (s.publicationTurn == this && active.getAsBoolean()) partial = text.append(part).toString();
+        });
+    }
+
+    @Override public void activity(Phase phase) {
+        if (phase == Phase.RETRYING) s.accountUpdate(() -> {
+            if (s.publicationTurn != this) return;
+            text.setLength(0);
+            partial = "";
+            s.progress = "Codex 正在更新本轮回复…";
+        });
+    }
+
+    boolean canSteer() {
+        return s.publicationTurn == this && active.getAsBoolean() && !sending && !finished
+                && !unconfirmed && channel.running.getAsBoolean();
+    }
+
+    void edit() {
+        if (!canSteer()) return;
+        s.edit("插话  ·  确认只发给本轮 Codex，不授权网页操作或发布。请勿填写凭据。", "", value -> {
+            if (value == null || value.isBlank() || !active.getAsBoolean()) return;
+            if (!StudioSubmissionModel.safe(value)) {
+                notice("插话未发送，请移除登录凭据和本机路径。");
+                return;
+            }
+            if (!canSteer()) {
+                // If the author was still typing when the answer arrived, show a new preview.
+                if (s.progress.isEmpty()) followUp.accept(value);
+                else notice("本轮已结束，插话未发送。请在下一轮补充。");
+                return;
+            }
+            sending = true;
+            s.progress = "正在向本轮 Codex 发送插话…";
+            Thread.startVirtualThread(() -> {
+                String status = supplement(value);
+                s.accountUpdate(() -> {
+                    sending = false;
+                    if (s.publicationTurn == this && active.getAsBoolean()) s.progress = status;
+                });
+            });
+        });
+    }
+
+    private void notice(String text) {
+        if (s.publicationTurn == this) s.progress = text;
+        else s.message = text;
+    }
+
+    private synchronized String supplement(String value) {
+        if (finished) return "本轮已结束，插话未发送。";
+        try {
+            note.append("STEERING", value);
+            unconfirmed = true;
+            try {
+                channel.steer.send(value);
+            } catch (IOException | RuntimeException rejected) {
+                note.append("STEER_FAILED", "未确认送达，不会自动重发。");
+                return "插话未确认，未自动重发。";
+            }
+            note.append("STEERED", "本轮已收到插话。");
+            unconfirmed = false;
+            return "本轮已收到插话，正在继续…";
+        } catch (IOException | RuntimeException conflict) {
+            unconfirmed = true;
+            return "未能保存插话记录。请核对本篇历史。";
+        }
+    }
+}

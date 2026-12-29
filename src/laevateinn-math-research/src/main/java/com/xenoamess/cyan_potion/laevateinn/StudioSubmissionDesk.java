@@ -1,14 +1,11 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
-import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory.Log;
 import com.xenoamess.cyan_potion.laevateinn.submission.PortalBrowser;
 import com.xenoamess.cyan_potion.laevateinn.submission.PortalForm;
 
 import java.awt.Color;
 import java.io.IOException;
 import java.net.URI;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 
 import static com.xenoamess.cyan_potion.laevateinn.ResearchSession.Screen.REPORT;
 import static com.xenoamess.cyan_potion.laevateinn.ResearchSession.Screen.RESEARCH;
@@ -16,17 +13,13 @@ import static com.xenoamess.cyan_potion.laevateinn.ResearchSession.Screen.RESEAR
 /** An author-operated desk. Browser commands are ephemeral, even though the history persists. */
 final class StudioSubmissionDesk implements AutoCloseable {
     private static final String TITLE = "帮我投稿";
-    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd  HH:mm")
-            .withZone(ZoneId.systemDefault());
     private static final Color INK = new Color(0x153f37), MUTED = new Color(0x556959),
             BRASS = new Color(0x92541b), PALE = new Color(0xfffbf0);
     private final ResearchSession s;
     private final StudioSubmissionThread thread;
     private volatile PortalBrowser browser;
     private volatile boolean closed;
-    private Log visible;
-    private String timeline;
-    private StudioOpeningPages pages;
+    private final StudioPublicationTimeline timeline = new StudioPublicationTimeline();
 
     private StudioSubmissionDesk(ResearchSession room) throws IOException {
         s = room;
@@ -155,9 +148,9 @@ final class StudioSubmissionDesk implements AutoCloseable {
     private void ask(String question) {
         if (question == null || question.isBlank() || !active()) return;
         s.async("正在整理本篇投稿对话和页面控件，尚未发送…", () -> {
-            StudioSubmissionModel model;
+            StudioPublicationTurn.Channel model;
             try {
-                model = StudioSubmissionModel.prepare(s);
+                model = s.publicationModel.open(s);
             } catch (IOException unavailable) {
                 return () -> s.message = "请在研究设置核对已授权的首选账号与模型，再继续投稿对话。";
             }
@@ -172,15 +165,12 @@ final class StudioSubmissionDesk implements AutoCloseable {
                 s.review("投稿对话", false).show(model.label() + "\n本篇投稿历史和下列资料会发给 Codex。此步不操作期刊网站。",
                         prompt.body(), approved -> {
                     if (!active() || !prompt.body().equals(approved)) return;
-                    s.async("博士正在核对本次投稿…", () -> {
-                        try {
-                            thread.answer(prompt, approved, model::send, ignored -> {});
-                            return () -> s.message = thread.plan() == null ? "已将本轮对话保存在本篇。" :
-                                    "有一项待核对的操作。请核对浏览器与操作内容。";
-                        } catch (IOException | RuntimeException problem) {
-                            return () -> s.message = "未完成本轮投稿对话，未操作网页。请核对历史、账号和网络。";
-                        }
-                    });
+                    new StudioPublicationTurn(s, model, this::active, thread::note, this::ask)
+                            .start("博士正在核对本次投稿…", (send, progress) -> {
+                                thread.answer(prompt, approved, send, progress);
+                                return thread.plan() == null ? "已将本轮对话保存在本篇。" :
+                                        "有一项待核对的操作。请核对浏览器与操作内容。";
+                            });
                 });
             };
         });
@@ -243,30 +233,6 @@ final class StudioSubmissionDesk implements AutoCloseable {
         if (old != null) Thread.startVirtualThread(old::close);
     }
 
-    private String transcript(Log log) {
-        StringBuilder out = new StringBuilder();
-        for (var e : log.entries()) {
-            String text = e.text();
-            String name = switch (e.kind()) {
-                case "PLAYER" -> "你";
-                case "CODEX" -> "博士";
-                case "PAGE" -> "网页";
-                case "RECEIPT" -> "已核对回执";
-                case "RECORDED" -> "本机登记";
-                case "PROPOSED" -> "博士建议";
-                case "CHECKED" -> "作者核对";
-                case "MANUAL" -> "手动进展";
-                case "ACTION_APPROVED" -> "已授权";
-                default -> "操作记录";
-            };
-            if (e.kind().equals("CODEX")) text = StudioSubmissionThread.visible(text);
-            if (e.kind().equals("PAGE")) text = "已核对投稿页面的可用控件，完整清单保存在本篇历史。";
-            out.append(name).append("    ·    第 ").append(e.edition()).append(" 版    ·    ")
-                    .append(TIME.format(e.time())).append('\n').append(text.strip()).append("\n\n");
-        }
-        return out.toString().stripTrailing();
-    }
-
     void paint(StudioCanvas c) {
         var log = thread.history();
         boolean waiting = !s.progress.isEmpty();
@@ -274,42 +240,25 @@ final class StudioSubmissionDesk implements AutoCloseable {
         var plan = thread.plan();
         c.title(TITLE, 77, 155, 34, INK);
         c.lines("第 " + s.edition + " 版   /   " + s.paper.title(), 259, 152, 721, 19, 1, MUTED);
-        c.button("submit_path", "历史目录", 1043, 119, 147, 45, false, true);
+        c.publicationButton(s, "submit_path", "历史目录", 1043, 119, 147, 45, false);
         c.button("report_close", "返回", 1205, 119, 147, 45, false, false);
-        c.g.setColor(PALE);
-        c.g.fillRoundRect(74, 188, 880, 445, 20, 20);
-        if (visible != log) {
-            visible = log;
-            timeline = transcript(log);
-            pages = new StudioOpeningPages(timeline, 821, c.metrics(19));
-            s.reportPage = pages.count() - 1;
-        }
-        int page = s.reportPage = Math.clamp(s.reportPage, 0, pages.count() - 1);
+        timeline.paint(c, s, log, s.publicationPartial(), false);
         if (log.size() == 0) {
             c.title("我们准备投哪一本期刊？", 133, 295, 32, INK);
             c.text("告诉我目标期刊，或者先一起过一遍投稿要求。", 134, 355, 22, MUTED);
             c.text("打开期刊官网后，你可以让我核对表单、填写资料、上传主稿。", 134, 397, 22, MUTED);
             c.text("登录由你完成。每次操作前你都能看到具体内容。", 134, 439, 22, MUTED);
             c.text("这篇论文的对话和网页操作会留在本机，重开后可以接着聊。", 134, 547, 19, BRASS);
-        } else {
-            var rows = pages.rows(timeline, page, c.metrics(19));
-            for (int i = 0; i < rows.size(); i++) {
-                String row = rows.get(i);
-                c.text(row, 102, 220 + 26 * i, 19, row.contains("    ·    第 ") ? BRASS : INK);
-            }
         }
-        if (page > 0) c.button("report_prev", "上一页", 76, 657, 130, 47, false, false);
-        c.text((page + 1) + " / " + pages.count(), 224, 688, 18, MUTED);
-        if (page + 1 < pages.count()) c.button("report_next", "下一页", 339, 657, 130, 47, false, false);
-        c.button("submit_reload", "同步记录", 510, 657, 166, 47, false, true);
-        c.button("submit_ask", log.size() == 0 ? "和博士商量投稿" : "继续对话", 691, 657, 261, 47, true, true);
+        c.publicationButton(s, "submit_reload", "同步记录", 510, 657, 166, 47, false);
+        c.publicationButton(s, "submit_ask", s.publicationTurn != null ? "正在回复…" : log.size() == 0 ? "和博士商量投稿" : "继续对话", 691, 657, 261, 47, true);
 
         c.g.setColor(new Color(0xd8c39a));
         c.g.drawLine(982, 194, 982, 704);
         int x = 1014, w = 338;
         c.title("期刊网站", x, 220, 26, INK);
         c.lines(linked() ? browser.origin().getAuthority() : "尚未连接 · 可先讨论投稿安排", x, 261, w, 18, 1, MUTED);
-        c.button("submit_browser", linked() ? "断开网站" : "打开投稿网站", x, 282, w, 47, false, true);
+        c.publicationButton(s, "submit_browser", linked() ? "断开网站" : "打开投稿网站", x, 282, w, 47, false);
         c.title(pending ? "请核对上次操作" : plan == null ? "下一步" : "待你确认", x, 388, 25, INK);
         String hint = pending ? "请先查看期刊网站。若已收稿，登记稿号和回执。未递交时记录核对结果后再继续。"
                 : plan != null && linked() ? plan.summary() : linked()
@@ -317,10 +266,10 @@ final class StudioSubmissionDesk implements AutoCloseable {
                 : "从官网复制投稿入口。离开本页会关闭独立浏览器，请先在网站保存草稿。";
         c.lines(hint, x, 427, w, 18, 5, pending ? BRASS : MUTED);
         if (waiting) c.disabledButton("处理中…", x, 555, w, 47);
-        else if (pending) c.button("submit_check", "记录核对结果", x, 555, w, 47, true, true);
-        else if (plan != null && linked()) c.button("submit_review", "核对并授权这一步", x, 555, w, 47, true, true);
-        else c.button("submit_note", "记录手动进展", x, 555, w, 47, false, true);
-        c.button("submit_receipt", "登记回执", x, 618, w, 47, false, true);
+        else if (pending) c.publicationButton(s, "submit_check", "记录核对结果", x, 555, w, 47, true);
+        else if (plan != null && linked()) c.publicationButton(s, "submit_review", "核对并授权这一步", x, 555, w, 47, true);
+        else c.publicationButton(s, "submit_note", "记录手动进展", x, 555, w, 47, false);
+        c.publicationButton(s, "submit_receipt", "登记回执", x, 618, w, 47, false);
         c.text("仅凭点击不会记为投稿成功。", x, 700, 17, MUTED);
     }
 }

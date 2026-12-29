@@ -75,8 +75,12 @@ class StudioPreprintEntryTest {
             var paper = s.paper;
             click(s, "preprint_open");
             assertEquals(REPORT, s.screen);
-            assertTrue(s.form.showing(), s.message);
+            assertTrue(s.preprintOpen());
+            assertTrue(s.message.contains("填写信息"), s.message);
+            assertFalse(s.form.showing());
             byte[] masked = s.screenshot();
+            click(s, "preprint_ask");
+            assertTrue(s.form.showing());
             click(s, "form_cancel");
             assertTrue(s.preprintControls());
             assertFalse(Files.exists(s.profile.resolve("preprint-drafts")));
@@ -102,7 +106,7 @@ class StudioPreprintEntryTest {
             click(s, "zenodo_publish");
             assertFalse(s.formOpen());
             assertTrue(s.message.contains("公开元数据待补充"), s.message);
-            press(s, "report_close");
+            click(s, "report_close");
             assertEquals(RESEARCH, s.screen);
         }
     }

@@ -46,9 +46,11 @@ final class StudioPreprintEntry {
         s.async("正在预检本版预印本，尚未联网…", () -> {
             String result = StudioAssistantActions.report(KEY, entry.book, entry.paper.id(), entry.edition,
                     s.installation(), s.profile);
+            var desk = entry.latest() ? new StudioPreprintDesk(s) : null;
             return () -> {
                 if (s.screen != RESEARCH || s.run != run || !entry.selected()) return;
                 s.preprintReport(result);
+                s.preprint = desk;
                 if (entry.latest()) new StudioPreprintEntry(s).guide(Action.OPEN);
                 else s.message = "历史版仅可核对本版已有记录。";
             };
@@ -57,6 +59,12 @@ final class StudioPreprintEntry {
 
     static void edit(ResearchSession s) throws IOException {
         if (s.preprintControls() && s.edition == s.paper.versions().size()) new StudioPreprintEntry(s).form();
+    }
+
+    static void proposal(ResearchSession s, String template) {
+        var entry = new StudioPreprintEntry(s);
+        if (entry.visible() && entry.latest())
+            s.edit("核对博士建议  ·  可继续修改。只保存本机草稿，不上传。请勿填写令牌。", template, entry::save);
     }
 
     static void credentials(ResearchSession s) {
@@ -93,15 +101,26 @@ final class StudioPreprintEntry {
 
     private void save(String input) {
         if (!visible()) return;
+        var desk = s.preprint;
         s.async("正在保存本版预印本草稿…", () -> {
             String result = StudioAssistantActions.save(KEY, book, paper.id(), edition, s.installation(), s.profile, input);
+            if (result.startsWith("已保存") && desk != null) {
+                try {
+                    desk.saved();
+                } catch (IOException unavailable) {
+                    return () -> { if (visible()) s.message = "本机草稿已保存，但对话未同步。请重新打开本版核对。"; };
+                }
+            }
             return () -> {
                 if (!visible()) return;
                 s.report = result;
                 s.reportTitle = StudioAssistantActions.title(KEY);
                 s.reportPage = 0;
                 if (result.startsWith("已保存")) new StudioPreprintEntry(s).guide(Action.SAVED);
-                else s.message = "草稿未保存，请核对报告后重新填写。";
+                else {
+                    if (desk != null) desk.showReport();
+                    s.message = "草稿未保存，请核对报告后重新填写。";
+                }
             };
         });
     }
@@ -131,7 +150,7 @@ final class StudioPreprintEntry {
                 return () -> {
                     if (!visible()) return;
                     if (!latest()) s.message = "历史版本只读，请核对本版原站点和本机草稿。";
-                    else if (action == Action.SAVED) s.message = MISSING;
+                    else if (action == Action.SAVED || action == Action.OPEN) s.message = MISSING;
                     else form();
                 };
             }
@@ -146,7 +165,10 @@ final class StudioPreprintEntry {
                 if (configure) prompt(target, action);
                 else if (action == Action.PUBLISH) {
                     try {
-                        StudioZenodo.request(s, s.installation(), s.profile);
+                        var desk = s.preprint;
+                        StudioZenodo.request(s, s.installation(), s.profile, () -> {
+                            if (desk != null) desk.refresh();
+                        });
                     } catch (IOException invalid) {
                         s.message = CHANGED;
                     }
