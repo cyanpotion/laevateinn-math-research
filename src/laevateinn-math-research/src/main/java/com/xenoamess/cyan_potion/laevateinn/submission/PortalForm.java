@@ -119,7 +119,7 @@ public final class PortalForm {
                 } catch { return false; }
               }
 
-              const fields = [], refs = [], controls = [], bindings = [];
+              const fields = [], refs = [], controls = [], bindings = [], forms = new Set();
               const elements = document.querySelectorAll('input,textarea,select,button,a[href]');
               const loginForms = new Set(), candidates = [];
               for (const e of elements) {
@@ -152,23 +152,48 @@ public final class PortalForm {
                 if (type === 'select' && (!options.length || new Set(options).size !== options.length)) continue;
                 fields.push({id:'f' + (fields.length + 1), kind:type, label:text, options});
                 controls.push({e, choices});
+                if (form) forms.add(form);
                 refs.push(e, form);
                 for (const o of choices) refs.push(o);
+                // Scripted edits need not fire input/change. Keep comparisons in this isolated world.
+                if (type === 'upload') for (const file of e.files) refs.push(file);
+                if (type === 'text' && form && !loginForms.has(form) && !['email','tel'].includes(e.type)
+                    && !/email|e-mail|phone|邮箱|邮件|电话/i.test([e.name,e.id,e.autocomplete,text].join(' ')))
+                  refs.push(e.value);
                 bindings.push([e.type, e.name, e.id, e.href, action, target, form?.getAttribute('method'),
+                    form?.getAttribute('enctype'), e.getAttribute('formenctype'),
+                    form?.hasAttribute('novalidate'), e.hasAttribute('formnovalidate'),
                     e.getAttribute('formmethod'), e.getAttribute('onclick'), e.accept, choices.map(o => o.value),
-                    type === 'check' || type === 'click' ? e.getAttribute('value') : null]);
+                    type === 'check' || type === 'click' ? e.getAttribute('value') : null,
+                    type === 'select' ? e.selectedIndex : type === 'check' ? e.checked : null]);
+              }
+              // A journal can retarget the same controls to another manuscript without an input event.
+              // Bind hidden controls by identity and observe their attributes without reading their values.
+              const hidden = [];
+              for (const e of elements) {
+                if (e.type !== 'hidden' || !forms.has(e.form)) continue;
+                refs.push(e, e.form);
+                hidden.push(e);
               }
               const title = clean(document.title);
               const signature = JSON.stringify([location.href, document.baseURI, document.title, fields, bindings]);
               if (!globalThis[key]) {
                 const state = globalThis[key] = {};
+                state.invalidate = () => {
+                  state.observer.disconnect();
+                  state.active = null;
+                };
+                state.observer = new MutationObserver(state.invalidate);
                 for (const name of ['input','change','reset','pagehide','popstate'])
-                  addEventListener(name, () => state.active = null, true);
+                  addEventListener(name, state.invalidate, true);
               }
               const state = globalThis[key];
               const old = state.active;
               if (!old || old.signature !== signature || old.refs.length !== refs.length ||
                   refs.some((node, i) => node !== old.refs[i])) {
+                state.invalidate();
+                for (const input of hidden)
+                  state.observer.observe(input, {attributes:true, attributeFilter:['value','type','name','form','disabled']});
                 state.active = {signature, refs, stamp:crypto.randomUUID()};
               }
               const view = {origin:location.origin, title, stamp:state.active.stamp, fields};
@@ -181,7 +206,7 @@ public final class PortalForm {
               const field = fields[index];
 
               // Validate and dispatch in one execution, invalidating the approval before page code runs.
-              state.active = null;
+              state.invalidate();
               switch (field.kind) {
                 case 'upload': return e;
                 case 'click': e.click(); return true;
