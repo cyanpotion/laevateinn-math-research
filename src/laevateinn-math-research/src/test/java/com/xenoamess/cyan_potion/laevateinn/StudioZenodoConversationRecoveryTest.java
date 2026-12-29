@@ -44,20 +44,13 @@ final class StudioZenodoConversationRecoveryTest {
             var selection = prepare(room);
             open(room);
             ask(room, List.of(), "这次准备公开什么？", "先核对这一版的 PDF 和附件。");
-            var conversation = new StudioZenodo.Conversation(selection, room.installation());
-            var preview = selection.preview();
-            assertTrue(preview.fresh());
-            String authorization = preview.form().replace("本版原句=", "本版原句=" + STATEMENT)
-                    .replace("本人核查过程=", "本人核查过程=private-check: Connectivity forces this edge.")
-                    + "授权公开到沙盒 " + sha.substring(0, 12);
-            server.pending = true;
             server.uploadLost = true;
-            String failure = conversation.execute(preview, authorization);
-            assertTrue(failure.contains("编号 123") && failure.contains("已有草稿"), failure);
+            interruptUpload(room, selection);
             interrupted = history(room);
             assertEquals(List.of("PLAYER", "CODEX", "APPROVED", "RESULT"), kinds(interrupted));
             assertTrue(interrupted.getLast().text().contains("未完成"));
             assertTrue(interrupted.getLast().text().contains("已有草稿"));
+            assertFalse(interrupted.getLast().text().contains("缺少 research.zip"));
         }
         var journal = new PublicationJournal(profile.resolve("publications"), "local", SANDBOX, id, "v1", sha);
         var checkpoint = journal.history();
@@ -84,12 +77,13 @@ final class StudioZenodoConversationRecoveryTest {
                     kinds(recovered));
             assertTrue(recovered.get(6).text().contains("只读核对"));
             assertTrue(recovered.getLast().text().contains("已有草稿"));
+            assertTrue(recovered.getLast().text().endsWith("只读核对时，原草稿仅有本版主 PDF，缺少 research.zip。"));
             assertFalse(recovered.getLast().text().contains("DOI"));
         }
         try (var room = new ResearchSession(home, profile, false, null, new ZenodoCredentials(server))) {
             open(room);
             assertEquals(recovered, history(room));
-            ask(room, recovered, "上次核对到哪一步？", "仍是未确认公开的草稿。");
+            ask(room, recovered, "上次核对到哪一步？", "草稿还缺研究附件。");
             assertEquals(recovered, history(room).subList(0, recovered.size()));
             assertEquals(checkpoint, journal.history());
         }
@@ -97,6 +91,50 @@ final class StudioZenodoConversationRecoveryTest {
         assertEquals(List.of("GET /api/records/123", "GET /api/deposit/depositions/123",
                 "GET /api/files/123/main.pdf", "GET /api/deposit/depositions/123"),
                 server.requests.subList(upload.size(), server.requests.size()));
+    }
+
+    @Test @Timeout(180)
+    void failedLookupCannotClaimAnEmptyDraftUntilTheFileListIsVerified() throws Exception {
+        var profile = home.resolve("player");
+        try (var room = new ResearchSession(home, profile, false, null, new ZenodoCredentials(server))) {
+            var selection = prepare(room);
+            open(room);
+            server.forbidden = "PUT /api/files/123/main.pdf";
+            interruptUpload(room, selection);
+        }
+        int sent = server.requests.size();
+        try (var room = new ResearchSession(home, profile, false, null, new ZenodoCredentials(server))) {
+            open(room);
+            for (boolean denied : List.of(true, false)) {
+                server.forbidden = denied ? "GET /api/deposit/depositions/123" : null;
+                click(room, "zenodo_publish");
+                assertTrue(room.form.showing(), room.message);
+                room.chatKey(GLFW_KEY_END, GLFW_MOD_CONTROL);
+                room.chatText("仅查询沙盒 " + sha.substring(0, 12));
+                click(room, "form_confirm");
+                assertTrue(room.report.contains(denied ? "403" : "当前尚无附件"), room.report);
+                String result = history(room).getLast().text();
+                assertEquals(denied, result.contains("未完成"));
+                assertEquals(!denied, result.contains("原草稿尚无附件"));
+                for (String hidden : List.of("缺少 research.zip", "校验结果", "403", "/api/", "mock-only"))
+                    assertFalse(result.contains(hidden), result);
+            }
+        }
+        assertEquals(List.of("GET /api/records/123", "GET /api/deposit/depositions/123",
+                        "GET /api/records/123", "GET /api/deposit/depositions/123"),
+                server.requests.subList(sent, server.requests.size()));
+    }
+
+    private void interruptUpload(ResearchSession room, StudioZenodo.Selection selection) throws IOException {
+        var conversation = new StudioZenodo.Conversation(selection, room.installation());
+        var preview = selection.preview();
+        assertTrue(preview.fresh());
+        String authorization = preview.form().replace("本版原句=", "本版原句=" + STATEMENT)
+                .replace("本人核查过程=", "本人核查过程=private-check: Connectivity forces this edge.")
+                + "授权公开到沙盒 " + sha.substring(0, 12);
+        server.pending = true;
+        String failure = conversation.execute(preview, authorization);
+        assertTrue(failure.contains("编号 123") && failure.contains("已有草稿"), failure);
     }
 
     private void open(ResearchSession room) throws Exception {

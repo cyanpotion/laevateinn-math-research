@@ -224,8 +224,21 @@ final class StudioZenodo {
         Notice(String message) { super(message); }
     }
 
-    /** One native operation. The private report may contain draft details, only journal receipts may enter chat. */
-    private record Reply(String report, Receipt receipt) {
+    /** Never copy the private report, remote metadata or exception text into the conversation. */
+    private enum AttachmentNote {
+        NONE(""),
+        EMPTY("只读核对时，原草稿尚无附件。"),
+        MISSING_SUPPLEMENT("只读核对时，原草稿仅有本版主 PDF，缺少 research.zip。"),
+        MISMATCH("附件校验结果与本次预览不符。");
+
+        private final String text;
+
+        AttachmentNote(String text) { this.text = text; }
+    }
+
+    private record Reply(String report, Receipt receipt, AttachmentNote attachments) {
+        Reply(String report, Receipt receipt) { this(report, receipt, AttachmentNote.NONE); }
+
         @Override public String toString() { return "ZenodoReply"; }
     }
 
@@ -291,7 +304,7 @@ final class StudioZenodo {
             try {
                 String status = result.receipt == null ? "未能确认发布状态，请核对原站点，勿重复提交。"
                         : summary(result.receipt);
-                append("RESULT", (failed ? "本次操作未完成。" : "") + status);
+                append("RESULT", (failed ? "本次操作未完成。" : "") + status + result.attachments.text);
                 return result.report;
             } catch (IOException unavailable) {
                 return result.report + "\n本次结果未写入预印本对话，请以原站点和本机发布日志为准，勿重复提交。";
@@ -657,7 +670,9 @@ final class StudioZenodo {
                 if (history.isEmpty() || fresh() && history.equals(confirmedHistory)) return new Reply(note, null);
                 var last = history.getLast().receipt();
                 if (last.stage() == Stage.CREATE_REJECTED) note = safe(cause, "");
-                return new Reply(note + "\n最近一次本机记录\n" + outcome(last), last);
+                var attachments = !fresh() && history.equals(confirmedHistory)
+                        && cause instanceof ZenodoClient.AttachmentMismatch ? AttachmentNote.MISMATCH : AttachmentNote.NONE;
+                return new Reply(note + "\n最近一次本机记录\n" + outcome(last), last, attachments);
             } catch (IOException unreadable) {
                 return new Reply(note + "\n本机日志无法核对，请保留原日志并在原站点核对。", null);
             }
@@ -711,7 +726,13 @@ final class StudioZenodo {
                     }
                     var status = journal.verifyPublic(client, plan, confirmedHistory);
                     if (status.stage() == Stage.DRAFT || status.stage() == Stage.UPLOADED) {
-                        return new Reply(outcome(status) + "\n" + client.inspectDraft(plan, status.depositId()), status);
+                        var inspection = client.inspectDraftFiles(plan, status.depositId());
+                        var attachments = switch (inspection) {
+                            case EMPTY -> AttachmentNote.EMPTY;
+                            case MISSING_SUPPLEMENT -> AttachmentNote.MISSING_SUPPLEMENT;
+                            case PDF_ONLY, WITH_SUPPLEMENT -> AttachmentNote.NONE;
+                        };
+                        return new Reply(outcome(status) + "\n" + inspection.report(), status, attachments);
                     }
                     return new Reply(outcome(status), status);
                 }

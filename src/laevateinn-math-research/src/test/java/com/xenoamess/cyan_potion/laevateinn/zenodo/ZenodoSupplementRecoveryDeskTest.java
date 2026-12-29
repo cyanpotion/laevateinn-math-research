@@ -212,6 +212,10 @@ class ZenodoSupplementRecoveryDeskTest {
                 String result = added.getLast().text();
                 assertEquals(stale, result.contains("未完成"), result);
                 assertTrue(result.contains("已有草稿"), result);
+                assertEquals(stale, result.contains("附件校验结果与本次预览不符。"), result);
+                assertFalse(result.contains("缺少 research.zip") || result.contains("尚无附件"));
+                assertFalse(result.contains("草稿中的 research.zip 与预览不符") || result.contains(ZIP)
+                        || result.contains("://") || result.contains(home.toString()));
                 assertFalse(result.contains("DOI") || result.contains(KEY));
                 before = after;
             }

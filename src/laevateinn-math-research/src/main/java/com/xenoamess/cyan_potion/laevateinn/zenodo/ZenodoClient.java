@@ -31,6 +31,15 @@ import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoApi.JSON;
  * Call from a background worker. Only an explicit user action may call publish.
  */
 public final class ZenodoClient implements AutoCloseable {
+    /** Returned bytes or a well-formed service checksum contradict the approved attachment. */
+    public static final class AttachmentMismatch extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private AttachmentMismatch(String message) {
+            super(message);
+        }
+    }
+
     /** The current request could not be routed and was never sent. Earlier writes remain recorded. */
     public static final class RouteUnavailable extends IOException {
         private static final long serialVersionUID = 1L;
@@ -409,8 +418,27 @@ public final class ZenodoClient implements AutoCloseable {
                 + "请在原站点人工核对，未接管草稿或重新发布。";
     }
 
+    /** Observations from a known draft. A missing or unreadable file list cannot establish EMPTY. */
+    public enum DraftInspection {
+        EMPTY("已只读确认原草稿的元数据，当前尚无附件。请在原站点处理。"),
+        MISSING_SUPPLEMENT("原草稿仅有本版主 PDF，缺少 research.zip。未续传或发布，请在原站点处理。"),
+        WITH_SUPPLEMENT("已只读确认原草稿的元数据、主 PDF 和 research.zip。未续传或发布。"),
+        PDF_ONLY("已只读确认原草稿的元数据、唯一附件和主 PDF。未续传或发布。");
+
+        private final String report;
+
+        DraftInspection(String report) { this.report = report; }
+
+        public String report() { return report; }
+    }
+
     /** Inspect a known, unpublished draft without resending any operation or disclosing remote fields. */
     public String inspectDraft(Plan plan, long id) throws IOException {
+        return inspectDraftFiles(plan, id).report();
+    }
+
+    /** Return the attachment status only after the original draft checks succeed. */
+    public DraftInspection inspectDraftFiles(Plan plan, long id) throws IOException {
         rememberDeposit(plan, id);
         // The preceding anonymous lookup can outlive the confirmed edition. Recheck before
         // each credentialed read and before reporting a match to the player.
@@ -425,17 +453,16 @@ public final class ZenodoClient implements AutoCloseable {
             checkUnchangedDraft(plan, id, draft);
         }
         plan.unchangedPdf();
-        if (count == 0) return "已只读确认原草稿的元数据，当前尚无附件。请在原站点处理。";
-        if (partial) return "原草稿仅有本版主 PDF，缺少 research.zip。未续传或发布，请在原站点处理。";
-        if (count == 2) return "已只读确认原草稿的元数据、主 PDF 和 research.zip。未续传或发布。";
-        return "已只读确认原草稿的元数据、唯一附件和主 PDF。未续传或发布。";
+        if (count == 0) return DraftInspection.EMPTY;
+        if (partial) return DraftInspection.MISSING_SUPPLEMENT;
+        return count == 2 ? DraftInspection.WITH_SUPPLEMENT : DraftInspection.PDF_ONLY;
     }
 
     private void verifyDraftBytes(Plan plan, JsonNode draft, List<Attachment> expected) throws IOException {
         String bucket = api.bucketPath(draft);
         for (var file : expected) {
             if (!file.matches(api.download(bucket + "/" + file.name, file.size, plan::unchangedPdf)))
-                throw new IOException("草稿中的 " + file.name + " 与预览不符。");
+                throw new AttachmentMismatch("草稿中的 " + file.name + " 与预览不符。");
         }
     }
 
@@ -764,7 +791,7 @@ public final class ZenodoClient implements AutoCloseable {
         checkFiles(record, plan.files());
         for (var file : plan.files()) {
             if (!file.matches(api.download(path + "/files/" + file.name + "/content", file.size))) {
-                throw new IOException(file == plan.main ? "公开 PDF 与本次发布版本不一致。"
+                throw new AttachmentMismatch(file == plan.main ? "公开 PDF 与本次发布版本不一致。"
                         : "公开 research.zip 与本次发布版本不一致。");
             }
         }
@@ -960,7 +987,12 @@ public final class ZenodoClient implements AutoCloseable {
         if (file == null || !matchesFileField(file, "filesize", "size", Integer.toString(expected.size)))
             throw new IOException("Zenodo 附件字节数与预览不符。");
         String checksum = file.path("checksum").asText("").replaceFirst("^md5:", "");
-        if (!expected.md5.equalsIgnoreCase(checksum)) throw new IOException("Zenodo 附件校验值与预览不符。");
+        if (!expected.md5.equalsIgnoreCase(checksum)) {
+            String error = "Zenodo 附件校验值与预览不符。";
+            if (file.path("checksum").isTextual() && checksum.matches("[0-9a-fA-F]{32}"))
+                throw new AttachmentMismatch(error);
+            throw new IOException(error);
+        }
     }
 
     // The deposit and public APIs use different keys. If both occur, neither may contradict the preview.
