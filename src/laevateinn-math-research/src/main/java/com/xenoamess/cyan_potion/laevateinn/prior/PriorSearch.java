@@ -18,8 +18,8 @@ record PriorSearch(String date, String channels, String terms, String gaps, List
         for (int i = 0; i < FIELDS.length; i++) {
             if (!rows[i].startsWith(FIELDS[i])) throw new IllegalArgumentException("请按顺序保留检索记录各栏。");
             rows[i] = rows[i].substring(FIELDS[i].length()).strip();
-            if (rows[i].length() > 512 || INVALID.matcher(rows[i]).find()) {
-                throw new IllegalArgumentException("检索记录每项请用一行短句填写。");
+            if (INVALID.matcher(rows[i]).find()) {
+                throw new IllegalArgumentException("检索记录每项请用单行文字填写，避免不可见字符。");
             }
         }
         if (!rows[0].isEmpty()) {

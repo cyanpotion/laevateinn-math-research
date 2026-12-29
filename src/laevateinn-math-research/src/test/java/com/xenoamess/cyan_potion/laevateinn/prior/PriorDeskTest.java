@@ -82,6 +82,27 @@ class PriorDeskTest {
         assertEquals(2, reopened.store().open(id).versions().size());
     }
 
+    @Test void reopensCompleteLongSearchAndEvidenceFieldsWithoutSharingTheirContents() throws IOException {
+        Path profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        String id = start(notebook, "Paths", "How many paths?");
+        notebook.saveDraft(id, "Paths", "Count paths.");
+        String text = "Private evidence ".repeat(128) + "末尾";
+        String doi = "10.1234/" + "a".repeat(2048);
+        String form = PriorDesk.template(notebook, id, 1, home, profile)
+                .replace("来源=", "来源=" + doi).replace("关系=", "关系=待核");
+        for (String label : java.util.List.of("已查渠道=", "检索词与别名=", "遗漏与风险=", "题名=", "定位=", "范围=", "差异=")) {
+            form = form.replace(label, label + text);
+        }
+        assertTrue(PriorDesk.save(notebook, id, 1, home, profile, form).contains("已保存在本机"));
+        var reopened = new Notebook(home, profile);
+        String saved = PriorDesk.template(reopened, id, 1, home, profile);
+        assertEquals(form.substring(0, form.lastIndexOf("绑定=")), saved.substring(0, saved.lastIndexOf("绑定=")));
+        String excerpt = PriorDesk.excerpt(reopened, id, 1, home, profile);
+        assertTrue(excerpt.contains("#1  待核"));
+        assertFalse(excerpt.contains("Private") || excerpt.contains("末尾") || excerpt.contains(doi));
+    }
+
     @Test void comparesSameNumberedTheoremsInDifferentRevisionsWithoutMergingTheirJudgments() throws IOException {
         Path profile = home.resolve("profile");
         var notebook = new Notebook(home, profile);

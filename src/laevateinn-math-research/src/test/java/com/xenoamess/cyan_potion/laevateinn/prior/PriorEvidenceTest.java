@@ -89,9 +89,20 @@ class PriorEvidenceTest {
         String first = "题名=Graphs\n来源=10.1234/A\n";
         for (String bad : List.of("题名=Other", "来源=10.5678/b", "结论=true", "书目", "关系=通过",
                 "---\n题名=missing", "---\n来源=10.1111/test", "---\n范围=unknown", "---\n题名=\u00a0\n来源=10.1234/test",
-                "差异=line\u2028break", "定位=隐藏\u202E字符", "范围=X\u0000Y", "定位=" + "x".repeat(257))) {
+                "差异=line\u2028break", "定位=隐藏\u202E字符", "范围=X\u0000Y", "定位=" + "x".repeat(257) + "\u202E")) {
             assertThrows(IllegalArgumentException.class, () -> parse(first + bad), bad);
         }
+    }
+
+    @Test void longIdentifiersRetainTheirFullIdentityAndValidateTheLastCharacter() {
+        String doi = "10.1234/" + "a".repeat(2048);
+        assertEquals(key(doi), key("https://doi.org/" + doi));
+        assertNotEquals(key(doi + "x"), key(doi + "y"));
+        assertThrows(IllegalArgumentException.class, () -> key(doi + "?"));
+        String version = "v" + "1".repeat(2048);
+        var entry = parse("题名=Prior\n来源=arXiv:2301.12345" + version).getFirst();
+        assertEquals(version, entry.version());
+        assertThrows(IllegalArgumentException.class, () -> key(entry.source() + "x"));
     }
 
     @Test void refusesCredentialsAndInvalidSourceFormatsWithoutEchoingInput() {

@@ -48,12 +48,9 @@ final class PriorComparison {
                 if (item.location().isBlank()) missing.add("定位");
                 if (item.scope().isBlank()) missing.add("适用范围");
                 if (item.difference().isBlank()) missing.add("与本稿差异");
-                String row = "\n来源 " + source + "  ·  #" + (index + 1) + "  " + item.relation()
-                        + (missing.length() == 0 ? "" : "  ·  待补" + missing);
-                if (out.length() + row.length() > 1960) {
-                    return out.append("\n仅摘录部分条目，其余请在本机表单核对。").toString();
-                }
-                out.append(row);
+                out.append("\n来源 ").append(source).append("  ·  #").append(index + 1)
+                        .append("  ").append(item.relation());
+                if (missing.length() > 0) out.append("  ·  待补").append(missing);
             }
         }
         return out.toString();

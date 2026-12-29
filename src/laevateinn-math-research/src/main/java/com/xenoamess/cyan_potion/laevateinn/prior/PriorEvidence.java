@@ -15,7 +15,6 @@ import java.util.stream.Stream;
 final class PriorEvidence {
     private static final Set<String> FIELDS = Set.of("题名", "来源", "定位", "范围", "差异", "关系");
     private static final Set<String> RELATIONS = Set.of("待核", "已覆盖", "部分重合", "不同");
-    private static final int MAX_BARE_IDENTIFIER = 2048;
     private static final Pattern PRIVATE_PARAMETER = Pattern.compile(
             "(?i)(?:^|[?&#;])\\s*(?:(?:access|refresh|id)[_-]?token|token|api[_-]?key|"
                     + "x-(?:amz|goog)-signature|signature|sig|authorization|password)\\s*=");
@@ -36,12 +35,12 @@ final class PriorEvidence {
 
     record Entry(String title, String source, String location, String scope, String difference, String relation) {
         Entry {
-            title = field(title, 512);
-            source = sourceField(source);
-            location = field(location, 256);
-            scope = field(scope, 1024);
-            difference = field(difference, 1024);
-            relation = field(relation, 8);
+            title = field(title);
+            source = field(source);
+            location = field(location);
+            scope = field(scope);
+            difference = field(difference);
+            relation = field(relation);
             if (title.isEmpty() || source.isEmpty()) throw new IllegalArgumentException("每条前作都需填写题名和来源。");
             if (relation.isEmpty()) relation = "待核";
             if (!RELATIONS.contains(relation)) throw new IllegalArgumentException("关系请填待核、已覆盖、部分重合或不同。");
@@ -57,14 +56,9 @@ final class PriorEvidence {
         return source.regionMatches(true, 0, "https://", 0, 8);
     }
 
-    private static String sourceField(String value) {
-        // Keep full paths and queries for indexing and credential checks.
-        return field(value, value != null && isHttps(value.stripLeading()) ? Integer.MAX_VALUE : MAX_BARE_IDENTIFIER);
-    }
-
-    private static String field(String value, int max) {
-        if (value == null || value.length() > max || INVALID.matcher(value).find())
-            throw new IllegalArgumentException("请检查前作字段的长度和不可见字符。");
+    private static String field(String value) {
+        if (value == null || INVALID.matcher(value).find())
+            throw new IllegalArgumentException("前作字段请用单行文字填写，避免不可见字符。");
         return value.codePoints().allMatch(Character::isSpaceChar) ? "" : value.strip();
     }
 
@@ -125,7 +119,7 @@ final class PriorEvidence {
     private record Source(String key, String version) {}
 
     private static Source identify(String source) {
-        String id = sourceField(source);
+        String id = field(source);
         if (isHttps(id)) {
             URI url;
             try {

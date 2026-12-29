@@ -50,15 +50,16 @@ class PriorExcerptTest {
         assertEquals(original, PriorDesk.template(notebook, paper, 1, home, profile));
     }
 
-    @Test void summarizesTheWholeRegisterBeforeTruncatingAtARowBoundary() {
+    @Test void includesEveryStructuredRowThroughTheLastCoverageRisk() {
         var entries = java.util.stream.IntStream.rangeClosed(1, 100)
                 .mapToObj(i -> new PriorEvidence.Entry("Private", "10.1234/" + i, "", "", "",
                         i == 100 ? "部分重合" : "待核")).toList();
         String text = PriorComparison.excerpt(new StringBuilder(), entries);
-        assertTrue(text.length() <= 2000);
+        assertTrue(text.length() > 2000);
         assertTrue(text.contains("登记 100 条"));
         assertTrue(text.contains("优先核对覆盖风险 1 条"));
-        assertTrue(text.contains("与本稿差异\n仅摘录部分条目"));
+        assertEquals(100, text.lines().filter(line -> line.startsWith("来源 ")).count());
+        assertTrue(text.endsWith("来源 100  ·  #100  部分重合  ·  待补定位、适用范围、与本稿差异"));
         assertFalse(text.contains("Private"));
     }
 }
