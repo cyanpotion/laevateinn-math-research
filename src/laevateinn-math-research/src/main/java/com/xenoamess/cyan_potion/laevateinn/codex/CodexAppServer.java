@@ -843,8 +843,12 @@ public final class CodexAppServer implements AutoCloseable {
                 }
                 // Wait for the complete series. A later contradictory snapshot invalidates the receipt.
                 accepted |= usage.confirmedWork(turnStarted);
+                // Until this matching terminal, retain old starts so a late item/completed keeps
+                // its original sequence. Only this attempt can supply a missing final message.
+                long retryBoundary = lastRetry;
+                if (retryBoundary != 0) starts.values().removeIf(start -> start.sequence() <= retryBoundary);
                 boolean recover = "completed".equals(status) && notification == null
-                        && answerStarted == 0 && starts.size() == 1;
+                        && answerStarted <= retryBoundary && starts.size() == 1;
                 if (recover) {
                     var pending = starts.entrySet().iterator().next();
                     if (pending.getValue().sequence() > turnStarted) {
