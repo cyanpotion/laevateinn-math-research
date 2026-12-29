@@ -536,6 +536,7 @@ final class StudioBudget {
             String cause = switch (stop.cause()) {
                 case PROTOCOL_INVALID -> "回复格式异常，未能核实本次结果";
                 case HTTP_UNEXPECTED -> "收到异常 HTTP 状态，未能核实本次结果";
+                case TLS_INTERRUPTED -> "建立 TLS 连接时对端中断";
                 case TLS_FAILED -> "TLS 连接失败，请检查网络与代理";
                 case NETWORK_INTERRUPTED -> "等待响应或读取回复时连接中断";
                 case SERVICE_UNAVAILABLE -> "服务暂时不可用（HTTP 5xx）";

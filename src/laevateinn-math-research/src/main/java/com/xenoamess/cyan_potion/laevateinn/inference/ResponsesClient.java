@@ -103,7 +103,7 @@ public final class ResponsesClient implements AutoCloseable {
     public enum StreamCause {
         STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR, SEARCH_UNVERIFIED, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT,
         ERROR_EVENT, INVALID_FAILURE, LIMIT_REPORTED, POLICY_REJECTED, REQUEST_REJECTED, BUSY, RETRIES_EXHAUSTED,
-        PROTOCOL_INVALID, HTTP_UNEXPECTED, TLS_FAILED, NETWORK_INTERRUPTED, SERVICE_UNAVAILABLE
+        PROTOCOL_INVALID, HTTP_UNEXPECTED, TLS_FAILED, TLS_INTERRUPTED, NETWORK_INTERRUPTED, SERVICE_UNAVAILABLE
     }
 
     /** Eligibility at the transport boundary. A new POST still needs a valid grant and ticket. */
@@ -113,7 +113,7 @@ public final class ResponsesClient implements AutoCloseable {
             Objects.requireNonNull(cause);
             if (reconnectAllowed && switch (cause) {
                 case STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT,
-                        NETWORK_INTERRUPTED, SERVICE_UNAVAILABLE -> false;
+                        TLS_INTERRUPTED, NETWORK_INTERRUPTED, SERVICE_UNAVAILABLE -> false;
                 default -> true;
             }) throw new IllegalArgumentException("Unrecoverable stream");
         }

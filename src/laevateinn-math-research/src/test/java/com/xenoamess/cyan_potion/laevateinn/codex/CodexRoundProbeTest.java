@@ -121,6 +121,31 @@ public class CodexRoundProbeTest {
         }
     }
 
+    @Test void nativeRoundReconnectsAfterAnInterruptedHandshake(@TempDir Path root) throws Exception {
+        var address = InetAddress.ofLiteral("127.0.0.1");
+        try (var local = new ServerSocket(0, 1, address)) {
+            runLoopback(root, local.getLocalPort(), true, CodexNetwork.DIRECT, "unused-loopback-probe", false, server -> {
+                server.startRoundThread("gpt-5.4", "Local handshake interruption.");
+                server.startTurn("Synthetic sample.", "high");
+                local.setSoTimeout(10_000);
+                // Complete neither handshake. Only a ClientHello can reach the loopback listener.
+                for (int attempt = 1; attempt <= 2; attempt++) {
+                    try (var socket = local.accept()) {
+                        socket.setSoTimeout(3_000);
+                        var input = new java.io.DataInputStream(socket.getInputStream());
+                        assertEquals(22, input.readUnsignedByte());
+                        input.skipNBytes(2);
+                        int size = input.readUnsignedShort();
+                        assertEquals(1, input.readUnsignedByte());
+                        input.skipNBytes(size - 1L);
+                        if (attempt == 2) server.close();
+                        else socket.shutdownOutput();
+                    }
+                }
+            });
+        }
+    }
+
     @Test void manualHttpsTunnelNeverReceivesTheLoopbackRequest(@TempDir Path root) throws Exception {
         var address = InetAddress.ofLiteral("127.0.0.1");
         try (var proxy = new ServerSocket(0, 1, address); var local = new ServerSocket(0, 1, address)) {

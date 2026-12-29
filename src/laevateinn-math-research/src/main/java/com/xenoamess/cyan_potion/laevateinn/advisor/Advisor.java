@@ -983,7 +983,7 @@ public final class Advisor implements AutoCloseable {
                 case "client_closed" -> DISCONNECTED;
                 case "headers_interrupted" -> status != 0 ? UNKNOWN : switch (shape) {
                     case "headers_timeout" -> HEADERS_TIMEOUT;
-                    case "headers_io" -> HEADERS_IO;
+                    case "headers_io", "headers_tls_eof" -> HEADERS_IO;
                     default -> UNKNOWN;
                 };
                 case "body_interrupted" -> status != 200 ? DISCONNECTED : switch (shape) {

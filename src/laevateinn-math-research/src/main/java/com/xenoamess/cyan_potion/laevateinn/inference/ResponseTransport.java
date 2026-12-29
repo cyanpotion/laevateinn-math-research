@@ -14,6 +14,8 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamCaus
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLHandshakeException;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
@@ -165,7 +167,8 @@ final class ResponseTransport implements AutoCloseable {
                     if (error instanceof Failure failure
                             && (failure.status() != 200 || failure.kind() != Kind.INTERRUPTED
                             || !failure.code().equals("body_interrupted"))) throw failure;
-                    if (error instanceof JsonProcessingException || error instanceof javax.net.ssl.SSLException
+                    if (error instanceof JsonProcessingException
+                            || (error instanceof SSLException tls && !handshakeEof(tls))
                             || retries >= ResponseContinuation.MAX_RECONNECTS) throw error;
                     delay = backoff.multipliedBy(1L << retries++);
                 }
@@ -235,7 +238,7 @@ final class ResponseTransport implements AutoCloseable {
                 checkActive();
                 stream.bounds.resetPreview();
                 stream.available = stream.bounds.textChars;
-            } catch (javax.net.ssl.SSLException tls) {
+            } catch (SSLException tls) {
                 if (stream.listener instanceof ResponsesClient.StreamObserver observer)
                     observer.stopped(new ResponsesClient.StreamStop(id, StreamCause.TLS_FAILED, false));
                 throw tls;
@@ -255,11 +258,13 @@ final class ResponseTransport implements AutoCloseable {
                 default -> StreamCause.HTTP_UNEXPECTED;
             };
         }
-        if (failure.kind() == Kind.INTERRUPTED && switch (failure.code()) {
-            case "headers_interrupted", "body_interrupted", "stream_stalled" -> true;
-            default -> false;
-        }) return StreamCause.NETWORK_INTERRUPTED;
-        return null;
+        if (failure.kind() != Kind.INTERRUPTED) return null;
+        return switch (failure.code()) {
+            case "headers_interrupted" -> failure.status() == 0 && failure.shape().equals("headers_tls_eof")
+                    ? StreamCause.TLS_INTERRUPTED : StreamCause.NETWORK_INTERRUPTED;
+            case "body_interrupted", "stream_stalled" -> StreamCause.NETWORK_INTERRUPTED;
+            default -> null;
+        };
     }
 
     // A client request ID is for tracing, not deduplication. Even if HttpClient internally
@@ -408,9 +413,11 @@ final class ResponseTransport implements AutoCloseable {
         try {
             response = client.send(request, handler);
         } catch (IOException ex) {
-            if (stream == null || ex instanceof javax.net.ssl.SSLException) throw ex;
+            if (stream == null || (ex instanceof SSLException tls && !handshakeEof(tls))) throw ex;
             checkActive();
             // The generation may have reached the server. Do not infer rejection or admit a retry.
+            if (ex instanceof SSLException)
+                throw new Failure(Kind.INTERRUPTED, "headers_interrupted", "", 0, "", "headers_tls_eof", "");
             throw headersFailure(ex);
         }
         var receipt = new Receipt(response.statusCode(), response.headers().firstValue("x-request-id").orElse(""),
@@ -484,6 +491,16 @@ final class ResponseTransport implements AutoCloseable {
         } finally {
             if (timer != null) timer.interrupt();
         }
+    }
+
+    // Temurin 25 HttpClient wraps the peer's handshake EOF in two identical
+    // SSLHandshakeExceptions without an EOFException. Keep every other TLS error terminal.
+    static boolean handshakeEof(SSLException error) {
+        if (error.getClass() != SSLHandshakeException.class
+                || !"Remote host terminated the handshake".equals(error.getMessage())) return false;
+        Throwable cause = error.getCause();
+        return cause != null && cause.getClass() == SSLHandshakeException.class
+                && error.getMessage().equals(cause.getMessage()) && cause.getCause() == null;
     }
 
     static Failure headersFailure(IOException error) {
