@@ -708,6 +708,15 @@ public final class ResearchPilot implements AutoCloseable {
     private static final String HELD_REPLY = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
     private record Received(StageReply parsed, Stage.Answer answer, String locations) {
         Received located(String text) { return new Received(parsed, answer, text); }
+
+        // Preserve the model's actual quote. A repair turn alone cannot request player action
+        // from a stage (for example, to stop the journal survey).
+        Received pendingResearch() {
+            var pending = new Stage.Answer(answer.data(), answer.requestId(), answer.searched(), answer.started(),
+                    answer.submitted(), answer.blindReadOnly(), StepReport.Meaning.INCOMPLETE,
+                    answer.searchSources(), answer.sources(), answer.reviewDigest(), false);
+            return new Received(parsed, pending, locations);
+        }
     }
 
     private static boolean standard(Stage stage) {
@@ -1173,8 +1182,9 @@ public final class ResearchPilot implements AutoCloseable {
                 }
             }
             Received response;
+            boolean repairOnlyBlock;
+            Response original = raw;
             try {
-                Response original = raw;
                 var blindAnswer = second == null ? null : second.answer();
                 var repair = corrector(ctx, round, grant, policies, false);
                 var fixed = FormatRepair.read(assignment, original.text(),
@@ -1190,8 +1200,11 @@ public final class ResearchPilot implements AutoCloseable {
                         },
                         (id, message, attempt) -> repair.send(id, coordination == null ? message
                                 : ReviewSourceEvidence.forRepair(message, original.searchSources()), attempt));
-                grant.formatRetry = null;
-                response = fixed.value();
+                repairOnlyBlock = fixed.corrections() > 0
+                        && fixed.value().answer().meaning() == StepReport.Meaning.BLOCKED
+                        && !StageReply.requestedHold(original.text());
+                response = repairOnlyBlock ? fixed.value().pendingResearch() : fixed.value();
+                if (!repairOnlyBlock) grant.formatRetry = null;
                 raw = repaired(original, fixed.text());
             } catch (FormatRepair.Exhausted failure) {
                 return correction(grant, ctx, request, failure.last, failure.getMessage(), raw.searchSources());
@@ -1261,11 +1274,17 @@ public final class ResearchPilot implements AutoCloseable {
             boolean needsOpinion = requiresOpinion(stage, policies.supplementary() ? 5 : run.step());
             UUID approval = null;
             String opinionDigest = null;
+            boolean resumeTools = repairOnlyBlock && !held && !evidence.requiresPlayer();
+            String repairAdvice = "仅修正格式时工具不可用。请在正常研究轮继续核查，若确需玩家处理，请说明具体障碍。";
+            if (resumeTools && (run.step() < 4 || run.step() == 7)) {
+                rememberDraft(grant, run, safeDraft(original.text()), repairAdvice);
+            }
             if (!held && run.step() >= 4 && run.step() <= 6) {
                 // The first page must include the author's concrete next steps even if the local
                 // checker can say only that the submission is incomplete. Keep them untrusted.
                 var findings = new java.util.LinkedHashSet<>(parsed.gaps());
                 findings.addAll(evidence.gaps());
+                if (resumeTools) findings.add(repairAdvice);
                 String diagnostics = String.join("\n", findings);
                 if (trial != null) diagnostics += "\n" + trial.feedback();
                 if (!independentReply.isBlank()) diagnostics += "\n独立报告\n" + independentReply;
@@ -1361,6 +1380,12 @@ public final class ResearchPilot implements AutoCloseable {
             var meaning = evidence.requiresPlayer() ? StepReport.Meaning.BLOCKED
                     : run.step() == 4 || run.step() == 6 || !CoordinatorDecision.forStage(stage).isEmpty()
                     ? response.answer().meaning() : parsed.meaning();
+            // A format-only reply cannot establish which tools are available in a normal turn.
+            // Keep the actual gaps. A full turn can confirm a genuine blocker.
+            if (resumeTools) {
+                meaning = StepReport.Meaning.INCOMPLETE;
+                gaps.add(repairAdvice);
+            }
             // A model asking for another pass cannot stop a repairable audit. Local prerequisites,
             // player controls, actual delivery failures and the existing authorization limit still apply.
             if (!evidence.requiresPlayer() && (run.step() == 4 || run.step() == 6)
@@ -1395,6 +1420,7 @@ public final class ResearchPilot implements AutoCloseable {
                     // marker or a local draft digest. The workflow must still settle this request.
                     StageReply.checkForRepair(raw.text());
                     var advice = new java.util.LinkedHashSet<>(parsed.gaps());
+                    if (resumeTools) advice.add(repairAdvice);
                     evidence.gaps().stream().map(OpeningStage::failureAdvice)
                             .filter(s -> !s.isEmpty()).forEach(advice::add);
                     opening.append(run, request, raw.text(), String.join("\n", advice));
@@ -1466,15 +1492,7 @@ public final class ResearchPilot implements AutoCloseable {
     private static Result correction(Grant grant, Stage.Context ctx, UUID request,
                                      String text, String issue, List<String> coordinatorPages) throws IOException {
         ctx.ensureCurrent();
-        String material;
-        try {
-            if (text == null) throw new IOException();
-            StageReply.checkForRepair(text);
-            OutboundMaterial.check(text, true);
-            material = text;
-        } catch (IOException unsafe) {
-            material = "上次交付因隐私检查未通过，原文未带入本轮。";
-        }
+        String material = safeDraft(text);
         int step = ctx.run().step();
         String diagnostics = issue;
         if (step >= 4 && step <= 6) {
@@ -1484,13 +1502,28 @@ public final class ResearchPilot implements AutoCloseable {
         grant.channel.remember(step, request, ctx.revision(), material, diagnostics);
         // Steps 4–6 already restore coordinator drafts through the channel's private history.
         if (step < 4 || step == 7) {
-            String previous = grant.formatRetry == null ? "" : grant.formatRetry.drafts().text();
-            String next = previous + "未采纳的交付草稿，仅供定位，须按本轮要求重新核验。\n"
-                    + issue + "\n" + material + "\n\n";
-            grant.formatRetry = new FormatRetry(ctx.run().pending(),
-                    new StageHistory.Transcript(next, previous.codePointCount(0, previous.length())));
+            rememberDraft(grant, ctx.run(), material, issue);
         }
         return retry(ctx, issue);
+    }
+
+    private static String safeDraft(String text) {
+        try {
+            if (text == null) throw new IOException();
+            StageReply.checkForRepair(text);
+            OutboundMaterial.check(text, true);
+            return text;
+        } catch (IOException unsafe) {
+            return "上次交付因隐私检查未通过，原文未带入本轮。";
+        }
+    }
+
+    private static void rememberDraft(Grant grant, ResearchRun run, String material, String issue) {
+        String previous = grant.formatRetry == null ? "" : grant.formatRetry.drafts().text();
+        String next = previous + "未采纳的交付草稿，仅供定位，须按本轮要求重新核验。\n"
+                + issue + "\n" + material + "\n\n";
+        grant.formatRetry = new FormatRetry(run.pending(),
+                new StageHistory.Transcript(next, previous.codePointCount(0, previous.length())));
     }
 
     private static Result retry(Stage.Context ctx, String issue) throws IOException {

@@ -65,6 +65,9 @@ final class FormatRepair {
                 var instructions = original.instructions() + """
 
                         本次仅修复上一份最终交付的格式。第 %d 次修正，共可修正 10 次。
+                        本次工具限制只适用于格式修正，不代表研究授权已取消。保留原有判断，不得编造证据。
+                        若仍需检索、编辑或试编才能完成，请报 INCOMPLETE 并在 gaps 写明下一轮要做的事。
+                        不要仅因本次不能使用工具就报 BLOCKED。原本确需玩家处理的问题仍须保留。
                         %s
                         """.formatted(attempt + 1, malformed.getMessage());
                 Message correction;

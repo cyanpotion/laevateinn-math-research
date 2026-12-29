@@ -126,6 +126,24 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
         return new StageReply(meaning, summary, quote, gaps, root.get("data"));
     }
 
+    // Honor an explicit stop even when some other field required repair.
+    static boolean requestedHold(String reply) {
+        if (reply == null || reply.isBlank()) return false;
+        try {
+            var root = checkedDocument(unfence(reply));
+            var status = root.path("status").textValue();
+            if (status == null) return false;
+            for (var field : root.properties()) {
+                String name = field.getKey();
+                if (!name.equals("status") && Normalizer.normalize(name, Normalizer.Form.NFKC)
+                        .strip().equalsIgnoreCase("status")) return false;
+            }
+            return "BLOCKED".equalsIgnoreCase(status.strip()) || "COLLISION".equalsIgnoreCase(status.strip());
+        } catch (Invalid malformed) {
+            return false;
+        }
+    }
+
     // Use identical JSON rules for inline proposals and inventories delivered through the workspace.
     static JsonNode checkedDocument(String body) throws Invalid {
         JsonNode root;

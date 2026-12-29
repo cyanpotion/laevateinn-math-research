@@ -108,6 +108,8 @@ public final class OpeningStage implements Stage {
                 locator（原文定理号或页码）、assumptions（假设，核实原文确无额外假设时可填“无”）、result（原结论）、
                 comparison（与本题的条件、结论及剩余差异）、
                 relation（covered 已解决核心问题，partial 部分重合，different 不同）。说明和对照用中文，不得伪造文献。
+                url 可用已核对的 DOI 永久链接、出版社文章页或预印本详情页。不要猜测 DOI 或用检索结果页代替原文链接。
+                locator 要能定位到所引结论。链接或原文位置尚未核实且仍可补查时，报 INCOMPLETE，在 gaps 中列明文献和待查项。
                 逐篇核对原文位置、适用条件和结论。引用别人的说法、类比或相近题名本身都不能证明覆盖。
                 """ + TopicScouting.priorWorkCheck() + """
                 在相应文献的 comparison 中记录验算和更正。影响论证的疑点未核清时，报 INCOMPLETE 并写入 gaps。
