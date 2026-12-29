@@ -538,7 +538,7 @@ public final class ProofStage implements Stage {
         return List.of();
     }
 
-    private static Optional<Formalization.Result> matchingReplay(Context c, List<StepReport.Receipt> priorChecks) {
+    static Optional<Formalization.Result> matchingReplay(Context c, List<StepReport.Receipt> priorChecks) {
         return currentResult(c).filter(result -> result.receipts().equals(priorChecks));
     }
 

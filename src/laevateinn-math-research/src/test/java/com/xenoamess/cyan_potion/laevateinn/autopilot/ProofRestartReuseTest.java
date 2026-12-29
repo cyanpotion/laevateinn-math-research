@@ -44,7 +44,7 @@ class ProofRestartReuseTest {
     private int trials;
     private final List<String> checks = new ArrayList<>();
 
-    enum Restart { REJECTED, RECONCILED, CHANGED_SOLUTION }
+    enum Restart { REJECTED, RECONCILED, CHANGED_SOLUTION, EDIT_DURING_OPINION_SAVE }
 
     // The old version lock bypasses real trial tools. Feed a synthetic Lake trace through both
     // the ordinary local evidence checks and the stricter extraction for independent review.
@@ -104,6 +104,13 @@ class ProofRestartReuseTest {
             @Override public void remember(int step, UUID request, String current, String text, String evidence)
                     throws IOException {
                 StageHistory.append(profile, id, step, "fixture", "CODEX", request.toString(), current, text, evidence);
+                if (resumed && restart == Restart.EDIT_DURING_OPINION_SAVE && readers.contains(request)) {
+                    var solution = book.store().open(id).directory().resolve("lean/Solution.lean");
+                    assertEquals(DRAFT.solution(), Files.readString(solution));
+                    var timestamp = Files.getLastModifiedTime(solution);
+                    Files.writeString(solution, DRAFT.solution().replace("rfl", "bad"));
+                    Files.setLastModifiedTime(solution, timestamp);
+                }
             }
             @Override public ResearchPilot.Response coordinate(UUID request, Message message, boolean search,
                                                                 int step, String current, boolean proofFiles)
@@ -181,12 +188,21 @@ class ProofRestartReuseTest {
         assertArrayEquals(original, pin(saved));
         var next = book.saveRun(id, saved.recover().extend());
         var finished = run(next, restart, true);
-        assertEquals(5, finished.step(), finished.gaps()::toString);
         assertEquals(2, writers.size());
         assertEquals(2, readers.size());
         var unique = new HashSet<>(writers);
         unique.addAll(readers);
         assertEquals(4, unique.size());
+        if (restart == Restart.EDIT_DURING_OPINION_SAVE) {
+            assertEquals(1, sessions.size());
+            assertEquals(1, trials);
+            assertEquals(4, finished.step(), finished.gaps()::toString);
+            assertEquals(ResearchRun.Action.INTERRUPT, finished.history().getLast().action());
+            assertNull(finished.history().getLast().report());
+            assertFalse(ProofStage.current(new Stage.Context(book, HOME, profile, finished, 1, 70, revision)));
+            return;
+        }
+        assertEquals(5, finished.step(), finished.gaps()::toString);
         var passed = finished.history().stream().filter(e -> e.step() == 4 && e.report() != null).toList();
         assertEquals(1, passed.size());
         assertEquals(ResearchRun.Action.PASS, passed.getFirst().action());

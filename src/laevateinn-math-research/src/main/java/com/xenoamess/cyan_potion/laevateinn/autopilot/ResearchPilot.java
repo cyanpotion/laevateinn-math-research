@@ -1229,6 +1229,9 @@ public final class ResearchPilot implements AutoCloseable {
                     }
                     grant.channel.remember(step, opinionRequest, ctx.revision(), opinion.text(), decision.summary());
                     if (decision.passed()) {
+                        // Saving the opinion can overlap an edit to the proof without changing the manuscript.
+                        if (proof && ProofStage.matchingReplay(ctx, evidence.receipts()).isEmpty())
+                            throw new RulesChanged();
                         approval = opinionRequest;
                         opinionDigest = ProofStageInventory.hash(material.evidence().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     } else {
