@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory;
@@ -25,7 +26,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -54,7 +54,7 @@ final class StudioSubmissionThread {
     final String id;
     final int edition;
     private final ResearchSession room;
-    private final AtomicReference<Prompt> pending = new AtomicReference<>();
+    private Prompt pending, running;
     private volatile Log log;
     private volatile Plan plan;
 
@@ -79,19 +79,25 @@ final class StudioSubmissionThread {
 
     Log history() { return log; }
     Plan plan() { return plan; }
-    void reload() throws IOException {
+    synchronized void reload() throws IOException {
         var latest = SubmissionHistory.read(home, book.collection(), id);
         if (log == null || !Objects.equals(log.head(), latest.head())) {
             plan = null;
-            pending.set(null);
+            pending = running = null;
         }
         log = latest;
     }
 
-    void note(String kind, String text) throws IOException {
-        pending.set(null);
+    synchronized void note(String kind, String text) throws IOException {
+        pending = null;
+        if (!kind.equals("STEERING") && !kind.equals("STEERED") && !kind.equals("STEER_FAILED")) running = null;
         plan = null;
         log = SubmissionHistory.append(home, book.collection(), id, log.head(), edition, kind, text);
+    }
+
+    synchronized void supplement(Prompt prompt, String kind, String text) throws IOException {
+        if (prompt == null || running != prompt) throw new IOException("本轮投稿对话已经变化。");
+        note(kind, text);
     }
 
     private Paper currentPaper() throws IOException {
@@ -153,8 +159,9 @@ final class StudioSubmissionThread {
         return java.net.URI.create(page.origin()).getAuthority();
     }
 
-    Prompt preview(String question, Page page) throws IOException {
-        pending.set(null);
+    synchronized Prompt preview(String question, Page page) throws IOException {
+        if (running != null) throw new IOException("请等待本轮回复完成。");
+        pending = null;
         reload();
         var state = log;
         var target = StudioSubmissions.defaults(profile, id);
@@ -172,7 +179,9 @@ final class StudioSubmissionThread {
                 "role", e.kind(), "text", e.text())).toList();
         // Scan each original above. Use the equivalent JSON escape for backslashes so that
         // replaying a TeX formula cannot turn two escaped commands into a UNC path.
-        String history = StudioSubmissionModel.escapedJson(JSON.writeValueAsString(records));
+        // A line break after "方案 A:" also gains a backslash in JSON and can look like a drive path.
+        String history = StudioSubmissionModel.escapedJson(JSON.writeValueAsString(records))
+                .replace(":\\", "\\u003a\\").replace("：\\", "\\uff1a\\");
         String body = "本篇题目  " + paper.title() + "\n归档版次  " + edition
                 + "\n登记期刊  " + target.journal() + "\n稿型  " + target.type()
                 + "\n可用归档文件  " + files
@@ -184,52 +193,53 @@ final class StudioSubmissionThread {
         if (!StudioSubmissionModel.safe(question) || !StudioSubmissionModel.safe(body))
             throw new IOException("请移除敏感信息。");
         var prompt = new Prompt(state.head(), target.stamp(), question, body, page, List.copyOf(files));
-        pending.set(prompt);
+        pending = prompt;
         return prompt;
     }
 
     void answer(Prompt prompt, String approved, Model model, Consumer<String> progress)
             throws IOException, InterruptedException {
         // Independent papers can both have an empty log. New editions retain the same log head.
-        if (prompt == null || !prompt.body().equals(approved) || !Objects.equals(prompt.head(), log.head())
-                || !pending.compareAndSet(prompt, null))
-            throw new IOException("本次消息尚未核对。");
-        current(prompt.registration());
-        note("PLAYER", prompt.question());
-        if (prompt.page() != null)
-            note("PAGE", authority(prompt.page()) + " · " + prompt.page().title() + " · "
-                    + JSON.writeValueAsString(prompt.page().fields()));
-        String result;
+        synchronized (this) {
+            if (prompt == null || prompt != pending || !prompt.body().equals(approved)
+                    || !Objects.equals(prompt.head(), log.head())) throw new IOException("本次消息尚未核对。");
+            pending = null;
+            current(prompt.registration());
+            note("PLAYER", prompt.question());
+            if (prompt.page() != null)
+                note("PAGE", authority(prompt.page()) + " · " + prompt.page().title() + " · "
+                        + JSON.writeValueAsString(prompt.page().fields()));
+            running = prompt;
+        }
+        // Leave the lock free for steering receipts. A reload that adopts a newer log ends ownership.
         try {
-            result = model.ask(INSTRUCTIONS, prompt.body(), progress);
+            String result = model.ask(INSTRUCTIONS, prompt.body(), progress);
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             if (!StudioSubmissionModel.safeAnswer(result, StudioSubmissionModel::safe)) throw new IOException("回复未采用。");
+            JsonNode message = result.stripLeading().startsWith("{") ? JSON.readTree(result) : null;
+            if (message != null && (!message.path("reply").isTextual() || message.path("reply").textValue().isBlank()))
+                throw new IOException("回复不完整。");
+            synchronized (this) {
+                if (running != prompt) throw new IOException("本轮投稿对话已经变化。");
+                current(prompt.registration());
+                note("CODEX", result);
+                if (prompt.page() != null && message != null && message.hasNonNull("action") && !uncertain())
+                    suggest(prompt, message);
+            }
         } catch (IOException | InterruptedException | RuntimeException stopped) {
             // FileChannel writes abort with the worker's interrupt flag set. Only the local
             // interruption receipt may finish here. Never retry the model or a browser action.
             boolean interrupted = Thread.interrupted();
             try {
-                note("INTERRUPTED", "本次回复未完成，没有操作期刊网页。");
+                synchronized (this) {
+                    if (running == prompt) note("INTERRUPTED", "本次回复未完成，没有操作期刊网页。");
+                }
             } catch (IOException unavailable) {
                 stopped.addSuppressed(unavailable);
             } finally {
                 if (interrupted) Thread.currentThread().interrupt();
             }
             throw stopped;
-        }
-        note("CODEX", result);
-        current(prompt.registration());
-        if (prompt.page() != null && !uncertain()) {
-            try {
-                var proposal = propose(prompt, result);
-                if (proposal != null) {
-                    note("PROPOSED", proposal.summary());
-                    plan = proposal;
-                }
-            } catch (IOException | RuntimeException invalid) {
-                plan = null;
-                note("INVALID", "未生成可执行的页面操作。请核对当前网页后继续对话。");
-            }
         }
     }
 
@@ -245,12 +255,21 @@ final class StudioSubmissionThread {
         @Override public String toString() { return "SubmissionPlan"; }
     }
 
-    private Plan propose(Prompt prompt, String result) throws IOException {
-        if (!result.stripLeading().startsWith("{")) return null;
-        var message = JSON.readTree(result);
-        if (!message.hasNonNull("action")) return null;
+    private void suggest(Prompt prompt, JsonNode message) throws IOException {
+        Plan proposal;
+        try {
+            proposal = propose(prompt, message);
+        } catch (IOException | RuntimeException invalid) {
+            note("INVALID", "未生成可执行的页面操作。请核对当前网页后继续对话。");
+            return;
+        }
+        note("PROPOSED", proposal.summary());
+        plan = proposal;
+    }
+
+    private Plan propose(Prompt prompt, JsonNode message) throws IOException {
         var action = message.get("action");
-        if (!message.path("reply").isTextual() || message.size() != 2 || !action.isObject() || action.size() != 2
+        if (message.size() != 2 || !action.isObject() || action.size() != 2
                 || !action.path("field").isTextual() || !action.path("value").isTextual()) throw new IOException();
         Field field = prompt.page().fields().stream().filter(f -> f.id().equals(action.get("field").textValue()))
                 .findFirst().orElseThrow(IOException::new);

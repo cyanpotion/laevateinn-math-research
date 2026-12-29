@@ -168,7 +168,8 @@ final class StudioSubmissionDesk implements AutoCloseable {
                 s.review("投稿对话", false).show(model.label() + "\n本篇投稿历史和下列资料会发给 Codex。此步不操作期刊网站。",
                         prompt.body(), approved -> {
                     if (!active() || !prompt.body().equals(approved)) return;
-                    new StudioPublicationTurn(s, model, this::active, thread::note, this::ask)
+                    new StudioPublicationTurn(s, model, this::active,
+                            (kind, text) -> thread.supplement(prompt, kind, text), this::ask)
                             .start("博士正在核对本次投稿…", (send, progress) -> {
                                 // PLAYER is the first write, even when saving PAGE or calling Codex fails.
                                 int before = thread.history().size();
