@@ -56,6 +56,32 @@ py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_openal.py
 
 提前在本地 Maven 仓库的相同版本目录准备 `natives-linux` 分类的 LWJGL jar。脚本按目标平台选择原生库，缺少对应文件时停止。复制运行时请保留其目录结构、模块许可及版权声明。Windows 文件系统可能无法保留 Linux 可执行权限，传输后按发行目录内 `README.txt` 恢复权限，在发行目录执行 `bash Laevateinn.sh`。**未在 Linux 测试验收。**
 
+## 交付两平台的源码附包
+
+将同一版本的两份干净发行目录分别放在交付根目录的 `windows` 和 `linux` 下。在根目录按以下说明准备三份独立的 ZIP，保留文件名。已有同版附包时也可直接核验复用。打包器不会另行下载或代发这些文件。
+
+- [Temurin 源码与构建脚本](temurin-sources.md)供两个平台共用，包含两端的 `runtime/java/release` 原件。
+- [Codex 语音库源码](codex-sources.md)供两个平台共用。另请核查 Windows CRT 的分发条件。
+- [Codex bwrap 源码与重链接材料](bwrap-sources.md)仅用于 Linux。
+
+将[交付说明](SOURCE-MATERIALS.md)复制到根目录，补记本次游戏及引擎提交。以下命令在仓库根目录运行。先核验两平台目录，再离线核验游戏 JAR 一致性、Temurin 版本记录、两端的 Codex 语音库及来源、Linux bwrap 与两端随包的 OpenAL Soft 源码归档。脚本不会启动游戏、解压到发行目录或覆盖清单。
+
+```powershell
+$packaging = '.\src\laevateinn-math-research\packaging'
+$root = 'Z:\cyan_potion\releases\Laevateinn-test'
+node "$packaging\verify-inventory.mjs" windows "$root\windows"
+if ($LASTEXITCODE) { throw 'Windows inventory' }
+node "$packaging\verify-inventory.mjs" linux "$root\linux"
+if ($LASTEXITCODE) { throw 'Linux inventory' }
+$sums = py -3 -I -B -X utf8 "$packaging\verify_source_kits.py" --release-root $root
+if ($LASTEXITCODE) { throw 'Source kits' }
+$sums | Out-File -LiteralPath "$root\SHA256SUMS" -Encoding ascii -NoClobber
+```
+
+根清单记录说明文件、三份 ZIP 和两份平台清单的摘要。已有根清单时，用 `Compare-Object (Get-Content -LiteralPath "$root\SHA256SUMS") $sums -CaseSensitive` 替代最后一行，输出应为空。仅检查分散存放的材料时，将 `--release-root $root` 换成 `--windows $windows --linux $linux --sources $sources`，分别传入两平台目录和三份 ZIP 的共同目录。此模式仅输出三份 ZIP 的摘要。
+
+将根清单、交付说明和对应 ZIP 与两平台包放在同一发布页或离线介质，逐个验证可下载、可核验。内部文件核对无法确认收件人的可访问性、库的重新构建能力或适用的分发条件。
+
 ## Windows 验证
 
 在专用 PowerShell 窗口中设置测试目录。使用自选发行目录时，将 `$release` 改为实际路径。先运行离线打包、启动参数和清单测试。
@@ -71,6 +97,7 @@ $env:TEMP = $env:TMP = $env:TMPDIR = Join-Path $base 'tmp\laevateinn-package'
 $env:JAVA_TOOL_OPTIONS = ("$env:JAVA_TOOL_OPTIONS " + '"-Djava.io.tmpdir=' + $env:TEMP + '"').Trim()
 py -3 -I -B -X utf8 "$packaging\test_package.py" -v
 py -3 -I -B -X utf8 "$packaging\test_dependency_licenses.py" -v
+py -3 -I -B -X utf8 "$packaging\test_verify_source_kits.py" -v
 py -3 -I -B -X utf8 "$packaging\test_launch.py" -v LaunchTest
 node --test --test-concurrency=1 "$packaging\test_verify_inventory.mjs" "$packaging\test_verify_cleanup.mjs" "$packaging\test_verify_paper_command.mjs"
 ```

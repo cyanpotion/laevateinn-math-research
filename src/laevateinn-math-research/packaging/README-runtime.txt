@@ -227,3 +227,12 @@ BUILD_SOURCE_REPO、BUILD_SOURCE 标明对应的构建脚本仓库和提交。
 Codex 原版项目为 https://github.com/openai/codex ，许可见 licenses/codex，
 随附组件来源见 licenses/codex/SOURCES.md。语音库的源码地址和摘要见
 runtime/codex/{codex}/codex-resources/voice/sources.json。
+
+第三方源码附包
+
+请在取得同版游戏的发布页或离线介质中查找 SOURCE-MATERIALS.md 和根目录的 SHA256SUMS。
+Windows 和 Linux 共用 Temurin-25.0.5.1+2-sources.zip（Java 源码和构建脚本）及
+codex-{codex}-voice-sources.zip（九份原生语音库源码及部分构建材料，不含完整 Codex 宿主）。
+Linux 另有 codex-{codex}-bwrap-sources.zip，内含源码和重链接脚本，操作见 ZIP 内的 README.md。
+这些 ZIP 可另存，无需解压到游戏目录。若缺件或摘要不符，请向提供方索取同批材料。
+游戏音频使用的 OpenAL Soft 源码已在本包内，构建与替换见 licenses/lwjgl/openal/NOTICE.md。
