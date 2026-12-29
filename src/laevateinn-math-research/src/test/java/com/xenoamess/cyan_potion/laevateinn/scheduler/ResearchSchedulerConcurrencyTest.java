@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -18,7 +19,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Real scheduler, in-memory checkpoints and synthetic transport. No account, process or network. */
@@ -35,18 +38,91 @@ class ResearchSchedulerConcurrencyTest {
         exercise(PAPERS, reporter);
     }
 
+    @Test
+    void unlimitedPapersStillNeedExplicitAuthorizationAndShareDuplicateRequests(TestReporter reporter) throws Exception {
+        exercise(-1, reporter);
+    }
+
+    @Test
+    void expandingToUnlimitedAndShrinkingAdmitsOnlyNewlyAvailableTurns() throws Exception {
+        var states = new ConcurrentHashMap<String, ResearchRun>();
+        ResearchScheduler.Checkpoints store = (id, change) -> states.compute(id, (key, run) ->
+                change.apply(run == null ? ResearchRun.start(id, 6) : run));
+        var first = new CountDownLatch(1);
+        var all = new CountDownLatch(3);
+        var finishTwo = new CountDownLatch(1);
+        var finishThird = new CountDownLatch(1);
+        var sent = new CopyOnWriteArrayList<String>();
+        try (var scheduler = new ResearchScheduler(store, 1, ready ->
+                new ResearchScheduler.Prepared("draft", "rules", (reserved, continuation) -> {
+                    sent.add(reserved.id());
+                    first.countDown();
+                    all.countDown();
+                    if (reserved.id().equals("C")) assertTrue(finishThird.await(10, TimeUnit.SECONDS));
+                    else assertTrue(finishTwo.await(10, TimeUnit.SECONDS));
+                    return ResearchScheduler.Result.interrupted("已受理");
+                }))) {
+            var a = scheduler.schedule("A").toCompletableFuture();
+            assertTrue(first.await(5, TimeUnit.SECONDS));
+            var b = scheduler.schedule("B").toCompletableFuture();
+            var c = scheduler.schedule("C").toCompletableFuture();
+            assertEquals(1, scheduler.running());
+            scheduler.capacity(-1);
+            assertTrue(all.await(5, TimeUnit.SECONDS));
+            assertEquals(3, scheduler.running());
+            scheduler.capacity(1);
+            assertEquals(3, scheduler.running());
+            scheduler.schedule("withdrawn");
+            var d = scheduler.schedule("D").toCompletableFuture();
+            var e = scheduler.schedule("E").toCompletableFuture();
+            finishTwo.countDown();
+            awaitAll(List.of(a, b));
+            assertEquals(1, a.join().used());
+            assertEquals(1, b.join().used());
+            assertFalse(c.isDone());
+            assertTrue(scheduler.cancelQueued("withdrawn"));
+            assertFalse(states.containsKey("withdrawn"));
+            assertEquals(3, sent.size());
+            finishThird.countDown();
+            awaitAll(List.of(c, d, e));
+            assertEquals(1, c.join().used());
+            assertEquals(List.of("D", "E"), sent.subList(3, sent.size()));
+        } finally {
+            finishTwo.countDown();
+            finishThird.countDown();
+        }
+    }
+
+    @Test
+    void onlyMinusOneOrPositiveLimitsAreAcceptedAndLargeLimitsDoNotPreallocateWorkers() throws Exception {
+        ResearchScheduler.Checkpoints store = (id, change) -> change.apply(ResearchRun.start(id, 6).pause());
+        ResearchScheduler.Planner planner = ready -> { throw new AssertionError("Paused paper"); };
+        try (var scheduler = new ResearchScheduler(store, Integer.MAX_VALUE, planner)) {
+            assertEquals(0, scheduler.running());
+            for (int invalid : new int[]{Integer.MIN_VALUE, -2, 0}) {
+                assertThrows(IllegalArgumentException.class, () -> new ResearchScheduler(store, invalid, planner));
+                assertThrows(IllegalArgumentException.class, () -> scheduler.capacity(invalid));
+            }
+            scheduler.capacity(-1);
+            scheduler.capacity(Integer.MAX_VALUE);
+            assertEquals(0, scheduler.running());
+            var paper = scheduler.schedule("paused").toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.PAUSED, paper.status());
+        }
+    }
+
     private static void exercise(int capacity, TestReporter reporter) throws Exception {
         var ids = IntStream.range(0, PAPERS).mapToObj(i -> "synthetic-" + i).toList();
         var states = new ConcurrentHashMap<String, ResearchRun>();
         ids.forEach(id -> states.put(id, ResearchRun.start(id, 6)));
         ResearchScheduler.Checkpoints store = (id, change) -> states.compute(id, (key, run) -> change.apply(run));
-        var senders = new Senders(capacity);
+        int expectedPeak = capacity == -1 ? PAPERS : capacity;
+        var senders = new Senders(expectedPeak);
         var callersReady = new CountDownLatch(2 * PAPERS);
         var start = new CompletableFuture<Void>();
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             var scheduler = new ResearchScheduler(store, capacity, ready ->
-                    new ResearchScheduler.Prepared("draft", "rules", (reserved, continuation) ->
-                            CompletableFuture.supplyAsync(() -> senders.reply(reserved), threads).join()));
+                    new ResearchScheduler.Prepared("draft", "rules", (reserved, continuation) -> senders.reply(reserved)));
             try (scheduler) {
                 // Two independent callers per paper race to start the same job.
                 var callers = IntStream.range(0, 2 * PAPERS).mapToObj(index ->
@@ -59,7 +135,8 @@ class ResearchSchedulerConcurrencyTest {
                 start.complete(null);
                 awaitAll(callers);
                 assertTrue(senders.filled.await(15, TimeUnit.SECONDS));
-                assertEquals(capacity, senders.active.size());
+                assertEquals(expectedPeak, senders.active.size());
+                assertEquals(expectedPeak, scheduler.running());
 
                 // Freeze the first wave so cancellation does not depend on machine speed.
                 var inFlight = Set.copyOf(senders.active);
@@ -100,7 +177,7 @@ class ResearchSchedulerConcurrencyTest {
             assertTrue(scheduler.awaitTermination(Duration.ofSeconds(15)));
             assertTrue(senders.active.isEmpty());
             assertEquals(0, senders.running.get());
-            assertEquals(capacity, senders.peak.get());
+            assertEquals(expectedPeak, senders.peak.get());
             assertEquals(senders.calls.get(), senders.attempts.size());
             assertEquals(states.values().stream().mapToInt(ResearchRun::total).sum(), senders.calls.get());
             reporter.publishEntry("synthetic", "papers=" + PAPERS + ", capacity=" + capacity

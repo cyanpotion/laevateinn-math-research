@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -18,8 +19,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
@@ -30,6 +31,9 @@ import java.util.function.UnaryOperator;
  * a receipt is parked for reconciliation. Neither blocked nor paused runs resume by polling.
  */
 public final class ResearchScheduler implements AutoCloseable {
+    /** Start each authorized paper as it becomes ready, without a user-specified concurrency limit. */
+    public static final int UNLIMITED = -1;
+
     /** Recheck permissions, budgets, rules and inputs for each turn, without sending yet. */
     @FunctionalInterface
     public interface Planner {
@@ -172,14 +176,25 @@ public final class ResearchScheduler implements AutoCloseable {
     private static long sequence;
     private final Checkpoints checkpoints;
     private final Planner planner;
-    private final ThreadPoolExecutor pool;
+    // Admit turns under CLAIMS. Only admitted turns need virtual threads, regardless of the configured limit.
+    private final ArrayDeque<Turn> pending = new ArrayDeque<>();
+    private final ExecutorService workers;
+    private int capacity;
+    private volatile int running;
     private final Map<String, Job> scheduled = new HashMap<>();
     private final CountDownLatch queueDrained = new CountDownLatch(1);
     private volatile boolean closed;
 
     private record Turn(ResearchScheduler owner, String id, Job job) implements Runnable {
         @Override public void run() {
-            owner.turn(id, job);
+            try {
+                owner.turn(id, job);
+            } finally {
+                synchronized (CLAIMS) {
+                    owner.running--;
+                    owner.dispatch();
+                }
+            }
         }
     }
 
@@ -218,8 +233,25 @@ public final class ResearchScheduler implements AutoCloseable {
     ResearchScheduler(Checkpoints checkpoints, int capacity, Planner planner) {
         this.checkpoints = Objects.requireNonNull(checkpoints);
         this.planner = Objects.requireNonNull(planner);
-        this.pool = new ThreadPoolExecutor(capacity, capacity, 0L, TimeUnit.MILLISECONDS,
-                new LinkedBlockingQueue<>(), Thread.ofPlatform().daemon().name("research-", 1).factory());
+        this.capacity = checkedCapacity(capacity);
+        workers = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("research-", 1).factory());
+    }
+
+    private static int checkedCapacity(int count) {
+        if (count != UNLIMITED && count < 1) throw new IllegalArgumentException("无法设置并行论文数");
+        return count;
+    }
+
+    private void enqueue(Turn turn) {
+        pending.addLast(turn);
+        dispatch();
+    }
+
+    private void dispatch() {
+        while (!closed && !pending.isEmpty() && (capacity == UNLIMITED || running < capacity)) {
+            running++;
+            workers.execute(pending.removeFirst());
+        }
     }
 
     /**
@@ -239,7 +271,7 @@ public final class ResearchScheduler implements AutoCloseable {
             var job = new Job();
             scheduled.put(paperId, job);
             WAITING.computeIfAbsent(paperId, ignored -> new HashSet<>()).add(job);
-            pool.execute(new Turn(this, paperId, job));
+            enqueue(new Turn(this, paperId, job));
             return job.completion.minimalCompletionStage();
         }
     }
@@ -301,24 +333,21 @@ public final class ResearchScheduler implements AutoCloseable {
     }
 
     private boolean detach(String id, Job job) {
-        if (job.predecessor == null && !pool.remove(new Turn(this, id, job))) return false;
+        if (job.predecessor == null && !pending.remove(new Turn(this, id, job))) return false;
         release(id, job);
         return true;
     }
 
     /** Approximate number of workers currently preparing, executing or saving a turn. */
-    public int running() { return pool.getActiveCount(); }
+    public int running() { return running; }
 
-    /** Apply the new limit to all papers. Active workers can finish when capacity decreases. */
-    public synchronized void capacity(int count) {
-        if (closed || count < 1) {
-            throw new IllegalArgumentException("无法设置并行论文数");
+    /** A positive limit or UNLIMITED. Lowering it never interrupts an already admitted turn. */
+    public void capacity(int count) {
+        synchronized (CLAIMS) {
+            if (closed) throw new IllegalArgumentException("无法设置并行论文数");
+            capacity = checkedCapacity(count);
+            dispatch();
         }
-        if (count > pool.getMaximumPoolSize()) {
-            pool.setMaximumPoolSize(count);
-        }
-        pool.setCorePoolSize(count);
-        pool.setMaximumPoolSize(count);
     }
 
     private boolean claim(String id, Job job) throws IOException {
@@ -368,7 +397,7 @@ public final class ResearchScheduler implements AutoCloseable {
             if (!closed && !job.withdrawn && (state.status() == Status.READY || job.recheck)) {
                 // Place a continuation behind other papers already waiting for a slot.
                 job.recheck = false;
-                pool.execute(new Turn(this, id, job));
+                pending.addLast(new Turn(this, id, job));
                 return;
             }
             release(id, job);
@@ -392,7 +421,7 @@ public final class ResearchScheduler implements AutoCloseable {
         }
         for (Turn next : job.successors) {
             next.job().predecessor = null;
-            next.owner().pool.execute(next);
+            if (!next.owner().closed) next.owner().enqueue(next);
         }
         job.successors.clear();
     }
@@ -455,19 +484,19 @@ public final class ResearchScheduler implements AutoCloseable {
     /** Stop new sends. In-flight calls settle against the latest checkpoint before exiting. */
     @Override
     public void close() {
-        var waiting = new ArrayList<Runnable>();
+        var waiting = new ArrayList<Turn>();
         synchronized (CLAIMS) {
             if (closed) return;
             closed = true;
-            pool.getQueue().drainTo(waiting);
+            waiting.addAll(pending);
+            pending.clear();
             scheduled.forEach((id, job) -> {
                 if (job.predecessor != null) waiting.add(new Turn(this, id, job));
             });
-            for (Runnable item : waiting) {
-                Turn turn = (Turn) item;
+            for (Turn turn : waiting) {
                 release(turn.id(), turn.job());
             }
-            pool.shutdown();
+            workers.shutdown();
         }
         if (waiting.isEmpty()) {
             queueDrained.countDown();
@@ -477,8 +506,7 @@ public final class ResearchScheduler implements AutoCloseable {
         // is slow. Read only: a restored PENDING is reconciled by its next live owner.
         Thread.startVirtualThread(() -> {
             try {
-                for (Runnable item : waiting) {
-                    Turn turn = (Turn) item;
+                for (Turn turn : waiting) {
                     try {
                         turn.job().complete(checkpoints.update(turn.id(), UnaryOperator.identity()), null);
                     } catch (IOException | RuntimeException failure) {
@@ -495,7 +523,7 @@ public final class ResearchScheduler implements AutoCloseable {
     public boolean awaitTermination(Duration timeout) throws InterruptedException {
         long budget = TimeUnit.NANOSECONDS.convert(timeout);
         long start = System.nanoTime();
-        return pool.awaitTermination(budget, TimeUnit.NANOSECONDS)
+        return workers.awaitTermination(budget, TimeUnit.NANOSECONDS)
                 && queueDrained.await(budget - (System.nanoTime() - start), TimeUnit.NANOSECONDS);
     }
 }
