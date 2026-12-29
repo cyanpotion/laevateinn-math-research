@@ -74,6 +74,19 @@ final class StudioChatAttachments {
         }
         return List.copyOf(labels);
     }
+    // The first attachment and selected passage determine which material an example describes.
+    record Focus(Key key, String digest, int page, int part, Origin origin) {
+        @Override public String toString() { return "Focus[local]"; }
+    }
+
+    Focus focus() {
+        if (selected.isEmpty()) return null;
+        var first = selected.firstEntry();
+        var document = first.getValue().document();
+        return new Focus(first.getKey(), document.digest(), document.page(),
+                passage() == null ? 0 : passage().part(), origin());
+    }
+
     ChatDocument automatic() { return reading == null ? null : selected.get(reading.key()).document(); }
     Origin origin() { return reading == null ? Origin.NONE : reading.origin(); }
     Passage passage() { return reading == null ? null : reading.passage(); }
@@ -156,6 +169,7 @@ final class StudioChatAttachments {
             notice = "";
             if (s.notebook == notebook) apply.run();
             else notice = "论文库已切换，请重新选择。";
+            if (s.chat.attachments() == this) s.chat.checkDraftFocus();
             page = Math.min(page, pages() - 1);
         });
     }

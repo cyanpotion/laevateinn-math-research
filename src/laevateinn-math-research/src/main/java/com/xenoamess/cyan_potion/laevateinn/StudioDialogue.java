@@ -121,6 +121,8 @@ final class StudioDialogue {
         int knownSuffix;
         String title = "未发送的草稿";
         String draft = "";
+        boolean example;
+        StudioChatAttachments.Focus draftFocus;
         double reading = -1;
         boolean includeHistory = true;
         boolean autoSearch = true;
@@ -386,9 +388,22 @@ final class StudioDialogue {
     }
 
     String draft() { return current.draft; }
+    boolean example() { return current.example; }
+    void markExample() { current.example = true; }
+
+    boolean changedFocus() {
+        if (current.draft.isEmpty() || current.attachments.busy()) return false;
+        var focus = current.attachments.focus();
+        if (Objects.equals(current.draftFocus, focus)) return false;
+        current.draftFocus = focus;
+        return true;
+    }
+
     void draft(String text) {
         if (!current.draft.equals(Objects.requireNonNull(text))) {
             current.draft = text;
+            current.example = false;
+            current.draftFocus = text.isEmpty() ? null : current.attachments.focus();
             current.touch();
         }
     }

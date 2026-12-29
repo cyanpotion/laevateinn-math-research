@@ -78,7 +78,19 @@ final class StudioChat {
         attachments().close();
         if (!busy() && (origin == ResearchSession.Screen.DESK || origin == ResearchSession.Screen.READER))
             attachments().reading(s);
+        checkDraftFocus();
         wake();
+    }
+
+    void checkDraftFocus() {
+        if (thread != dialogue.current() || !dialogue.changedFocus() || blankDraft()) return;
+        if (dialogue.example() && input.text().equals(dialogue.draft())) {
+            input.replace("");
+            edited();
+            hint = "材料已变更，请重新选择示例或输入问题。";
+        } else {
+            hint = "材料已变更，已保留草稿。发送前请核对。";
+        }
     }
 
     boolean sync(ResearchSession s) {
@@ -134,6 +146,7 @@ final class StudioChat {
         transcript.clear();
         transcript.restore(reading);
         input.replace(dialogue.draft());
+        checkDraftFocus();
         wake();
     }
 
@@ -303,7 +316,10 @@ final class StudioChat {
         deselect();
         if (sources.open()) { sources.press(id); return; }
         if (attachments().open() || id.equals("chat_attachments")) {
-            if (!busy() && !history) attachments().press(s, id);
+            if (!busy() && !history) {
+                attachments().press(s, id);
+                checkDraftFocus();
+            }
             return;
         }
         switch (id) {
@@ -330,11 +346,14 @@ final class StudioChat {
                 int index = Integer.parseInt(id.substring(id.lastIndexOf('_') + 1));
                 if (id.startsWith("chat_pick_")) select(index);
                 else if (id.startsWith("chat_example_")) {
-                    var choices = examples();
-                    if (choices.contains(input.text())) {
-                        input.replace(choices.get(index));
-                        edited();
-                    } else replace(choices.get(index));
+                    if (attachments().busy()) return;
+                    if (!blankDraft() && !dialogue.example()) {
+                        hint = "输入框里还有草稿，请先处理草稿。";
+                        return;
+                    }
+                    input.replace(examples().get(index));
+                    edited();
+                    dialogue.markExample();
                 }
                 else if (id.startsWith("chat_edit_")) replace(dialogue.turns().get(index).question());
                 else if (id.startsWith("chat_sources_")) sources.show(dialogue.sources(index), dialogue.openedPages(index));
