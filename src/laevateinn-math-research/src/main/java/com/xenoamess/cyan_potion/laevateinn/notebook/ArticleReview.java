@@ -2,10 +2,17 @@ package com.xenoamess.cyan_potion.laevateinn.notebook;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PdfDisclosure;
+import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.pdfparser.PDFParser;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.text.TextPosition;
+import org.apache.pdfbox.util.Matrix;
+import org.apache.pdfbox.util.Vector;
 
 import java.io.IOException;
 import java.io.StringWriter;
@@ -48,6 +55,8 @@ final class ArticleReview {
                 此文字层不能核定图像、版面或公式排版。请对照 article.txt 的原文，注明实际核对范围。
                 """);
         private int written;
+        private PDRectangle crop;
+        private boolean mapped, missing;
 
         String extract(byte[] pdf, int count) throws IOException {
             setLineSeparator("\n");
@@ -60,10 +69,43 @@ final class ArticleReview {
             return result.toString();
         }
 
+        @Override protected void startPage(PDPage page) throws IOException {
+            super.startPage(page);
+            crop = page.getCropBox();
+            missing = false;
+        }
+
+        @Override public void beginMarkedContentSequence(COSName tag, COSDictionary properties) {
+            // ActualText can substitute hidden names or paths for an otherwise visible formula.
+            super.beginMarkedContentSequence(tag, null);
+        }
+
+        @Override protected void showGlyph(Matrix matrix, PDFont font, int code, Vector displacement) throws IOException {
+            if (!crop.contains(matrix.getTranslateX(), matrix.getTranslateY())) return;
+            var state = getGraphicsState();
+            var mode = state.getTextState().getRenderingMode();
+            if (!(mode.isFill() && state.getNonStrokeAlphaConstant() > 0)
+                    && !(mode.isStroke() && state.getAlphaConstant() > 0)) return;
+            // PDFBox can drop an unmapped operator without emitting a replacement character.
+            mapped = false;
+            super.showGlyph(matrix, font, code, displacement);
+            if (!mapped) missing = true;
+        }
+
+        @Override protected void processTextPosition(TextPosition position) {
+            if (position.getUnicode() == null || position.getUnicode().isEmpty()) return;
+            mapped = true;
+            super.processTextPosition(position);
+        }
+
         @Override protected void endPage(PDPage page) throws IOException {
             super.endPage(page);
             fillSkipped(getCurrentPageNo() - 1);
-            append(CONTROL.matcher(text.getBuffer()).replaceAll("\ufffd"));
+            String content = CONTROL.matcher(text.getBuffer()).replaceAll("\ufffd");
+            append(content);
+            if (missing || content.indexOf('\ufffd') >= 0) {
+                result.append("[本页文字层可能缺字，请对照 article.txt 的公式原文。正文 L1 从题名下一行起，空行也计入。]\n");
+            }
             text.getBuffer().setLength(0);
         }
 

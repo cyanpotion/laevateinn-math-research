@@ -3,11 +3,16 @@ package com.xenoamess.cyan_potion.laevateinn.notebook;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDStream;
+import org.apache.pdfbox.pdmodel.documentinterchange.markedcontent.PDPropertyList;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.graphics.state.RenderingMode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -137,17 +142,84 @@ class ArticleReviewTest {
         assertNull(error.getCause());
     }
 
-    @Test void localCompilerProvidesAReadableArticleAndMatchingPages() throws Exception {
+    @Test void aMissingOperatorWarnsOnlyOnItsPageAndHiddenPdfTextNeverLeavesTheReader() throws IOException {
+        try (var doc = new PDDocument(); var output = new ByteArrayOutputStream()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            var mapping = new PDStream(doc);
+            try (var writer = mapping.createOutputStream()) {
+                writer.write("""
+                        begincmap
+                        1 begincodespacerange <00> <FF> endcodespacerange
+                        1 beginbfchar <3C> <FFFD> endbfchar
+                        endcmap
+                        """.getBytes(UTF_8));
+            }
+            font.getCOSObject().setItem(COSName.TO_UNICODE, mapping);
+            for (String formula : List.of("", "x < y", "x = y", "")) {
+                var page = new PDPage();
+                doc.addPage(page);
+                if (formula.isEmpty()) continue;
+                try (var stream = new PDPageContentStream(doc, page)) {
+                    stream.beginText();
+                    stream.setFont(font, 12);
+                    stream.newLineAtOffset(60, 600);
+                    stream.showText(formula);
+                    var properties = new COSDictionary();
+                    properties.setString(COSName.ACTUAL_TEXT, "Private replacement");
+                    stream.beginMarkedContent(COSName.getPDFName("Span"), PDPropertyList.create(properties));
+                    stream.showText(" in context");
+                    stream.endMarkedContent();
+                    stream.setRenderingMode(RenderingMode.NEITHER);
+                    stream.showText(" Private byline");
+                    stream.setRenderingMode(RenderingMode.FILL);
+                    stream.newLineAtOffset(0, 600);
+                    stream.showText("D:/Private/diagram.pdf");
+                    stream.endText();
+                }
+            }
+            doc.save(output);
+            archive(output.toByteArray(), 1, "");
+        }
+        var docs = book.reviewDocuments(id, 1);
+        for (String text : docs.values()) {
+            assertFalse(text.contains("Private"));
+            OutboundMaterial.check(text, true);
+        }
+        String pages = docs.get("pages.txt");
+        assertTrue(pages.contains("[PDF page 2]\nx \ufffd y in context"));
+        assertTrue(pages.contains("[PDF page 3]\nx = y in context"));
+        int warning = pages.indexOf("本页文字层可能缺字");
+        assertTrue(warning > pages.indexOf("[PDF page 2]") && warning < pages.indexOf("[PDF page 3]"));
+        assertEquals(warning, pages.lastIndexOf("本页文字层可能缺字"));
+    }
+
+    @Test void localCompilerPreservesOriginalFormulaLinesAndPhysicalPageOrder() throws Exception {
         assumeTrue(TexCompiler.available(), "Local pdfLaTeX installation required");
-        String body = "# Abstract\nWe count the edges.\n# Proof\n"
-                + "For a path on $n$ vertices there are $n-1$ edges.\n\n".repeat(90) + "End of argument.";
+        String sum = "\\[\\sum_{i=1}^n i=\\frac{n(n+1)}{2}.\\]";
+        String integral = "$$\\int_{0}^{1}x^2\\,dx=\\frac{1}{3}.$$";
+        String body = "# Abstract\r\nWe count the edges for $n \\in \\mathbb{N}$.\r\n\r\n# Proof\n"
+                + "First sum.\n" + sum + "\nFirst bound.\n$$\\sqrt[3]{27}=3,\\quad 2 \\leq 3 \\leq 4.$$\n"
+                + "Take \\(f:\\mathbb{R}\\to\\mathbb{R}\\).\n"
+                + "For a path on $n$ vertices there are $n-1$ edges.\n\n".repeat(90)
+                + "# Last section\r\n\r\nLast integral.\n" + integral + "\nEnd of argument.";
         book.saveArticle(id, 0, TITLE, body);
         var docs = book.reviewDocuments(id, 1);
         assertEquals(TITLE + "\n" + body, docs.get("article.txt"));
+        // The title precedes L1. Blank lines still count, including after a change in line endings.
+        var lines = docs.get("article.txt").lines().toList();
+        assertEquals(sum, lines.get(6));
+        assertEquals(integral, lines.get(193));
         int count = JSON.readTree(docs.get("build.json")).get("pages").intValue();
         assertTrue(count > 1);
-        assertTrue(docs.get("pages.txt").contains("[PDF page " + count + "]"));
-        assertTrue(docs.get("pages.txt").contains("End of argument."));
-        for (String text : docs.values()) OutboundMaterial.check(text, true);
+        String pages = docs.get("pages.txt");
+        String first = pages.substring(pages.indexOf("[PDF page 1]"), pages.indexOf("[PDF page 2]"));
+        assertTrue(first.contains("First sum.") && first.contains("n(n") && first.contains("27"));
+        String last = pages.substring(pages.indexOf("[PDF page " + count + "]"));
+        assertTrue(last.contains("Last integral.") && last.contains("dx") && last.contains("End of argument."));
+        assertTrue(pages.contains("不能核定图像、版面或公式排版"));
+        for (String text : docs.values()) {
+            assertFalse(text.contains(id) || text.contains(home.toString()) || text.contains("Private topic"));
+            OutboundMaterial.check(text, true);
+        }
     }
 }
