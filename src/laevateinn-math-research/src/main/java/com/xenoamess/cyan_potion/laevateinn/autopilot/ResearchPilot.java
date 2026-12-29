@@ -17,6 +17,7 @@ import com.xenoamess.cyan_potion.laevateinn.scheduler.ResearchScheduler.Result;
 import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.TransportIssue;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
@@ -121,6 +122,28 @@ public final class ResearchPilot implements AutoCloseable {
             Issue(String label) { this.label = label; }
 
             public String label() { return label; }
+
+            // Only the symptom crosses the save boundary. No exception message, HTTP body,
+            // user input or previous diagnosis belongs in a pending request or a model prompt.
+            TransportIssue pendingIssue() {
+                return switch (this) {
+                    case DEADLINE, HEADERS_TIMEOUT, STREAM_SILENCE_TIMEOUT, STREAM_PROGRESS_TIMEOUT,
+                            STREAM_EOF_TIMEOUT, STREAM_READ_TIMEOUT -> TransportIssue.TIMEOUT;
+                    case CONNECTION, HEADERS_IO -> TransportIssue.CONNECTION;
+                    case DISCONNECTED, TRUNCATED_BODY, SOCKET_INTERRUPTED, SOCKET_RESET, SOCKET_CLOSED,
+                            RESET_AFTER_COMPLETION, RESET_AFTER_DONE, RESET_DONE_ONLY, INTERRUPTED_AFTER_COMPLETION,
+                            INTERRUPTED_AFTER_DONE, INTERRUPTED_DONE_ONLY -> TransportIssue.DISCONNECTED;
+                    case CODEX_PROCESS_EXITED -> TransportIssue.PROCESS_EXIT;
+                    case CODEX_CHANNEL -> TransportIssue.LOCAL_CHANNEL;
+                    case PROTOCOL, MALFORMED_JSON, CONFLICTING_EVENT, MISSING_EVENT_DATA, CONFLICTING_RESPONSE,
+                            SEQUENCE_MISSING, SEQUENCE_INVALID, SEQUENCE_REPEATED, SEQUENCE_REVERSED, SEQUENCE_GAP,
+                            INVALID_DELTA, INVALID_MESSAGE, INVALID_TEXT_PART, INVALID_COMPLETION, INVALID_TOOL_CALL,
+                            INVALID_FAILURE, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT -> TransportIssue.INVALID_REPLY;
+                    case SERVICE, STREAM_TEMPORARY, BUSY -> TransportIssue.SERVICE;
+                    case CANCELLED -> TransportIssue.CANCELLED;
+                    default -> null;
+                };
+            }
 
             public String acceptedGap() {
                 if (this == UNKNOWN) return "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。";
@@ -550,7 +573,7 @@ public final class ResearchPilot implements AutoCloseable {
                         return result;
                     } catch (InterruptedException cancelled) {
                         Thread.currentThread().interrupt();
-                        return coordinator.attach(Result.unknown());
+                        return coordinator.attach(Result.unknown(TransportIssue.CANCELLED));
                     }
                 }).prepare(ready);
     }
@@ -1393,7 +1416,7 @@ public final class ResearchPilot implements AutoCloseable {
                 String reason = budgetGap(run.gaps());
                 return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(reason) : Result.rejected(reason);
             }
-            if (e.delivery == Delivery.UNKNOWN) return Result.unknown();
+            if (e.delivery == Delivery.UNKNOWN) return Result.unknown(e.issue.pendingIssue());
             if (e.delivery == Delivery.REJECTED && e.issue == Unavailable.Issue.INPUT_TOO_LONG)
                 return accepted ? Result.interrupted(e.issue.label() + "。") : Result.rejected(e.issue.label() + "。");
             if (e.reason == Unavailable.Reason.RATE_LIMIT) {
@@ -1405,7 +1428,8 @@ public final class ResearchPilot implements AutoCloseable {
             }
             return Result.rejected("本轮未受理，请核对账号、模型、订阅和可用额度。");
         } catch (IOException | RuntimeException e) {
-            if (sending) return Result.unknown();
+            if (sending) return Result.unknown(e instanceof IOException
+                    ? TransportIssue.LOCAL_IO : TransportIssue.LOCAL_FAILURE);
             if (!accepted) return Result.rejected("本地准备未完成，请核对本步要求及稿件。");
             // An unclear report normally permits another round. Never let a decoding or
             // local verification failure silently trigger another paid pair of requests.

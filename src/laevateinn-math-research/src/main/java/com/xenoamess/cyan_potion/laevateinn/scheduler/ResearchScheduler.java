@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.scheduler;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.TransportIssue;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.CallIds;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -107,7 +108,12 @@ public final class ResearchScheduler implements AutoCloseable {
 
         /** No reliable evidence of acceptance or refusal. */
         public static Result unknown() {
-            return new Result(ResearchRun::uncertain);
+            return unknown(null);
+        }
+
+        /** Context for manual reconciliation only. Never treat a symptom as a delivery receipt. */
+        public static Result unknown(TransportIssue issue) {
+            return new Result((run, id) -> run.uncertain(id, issue));
         }
 
         /** Renew only the group that this authorized reply just exhausted, atomically with its receipt. */
@@ -466,10 +472,10 @@ public final class ResearchScheduler implements AutoCloseable {
             return Objects.requireNonNull(prepared.worker().send(reservation, continuation(reservation)));
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
-            return Result.unknown();
+            return Result.unknown(TransportIssue.CANCELLED);
         } catch (IOException | RuntimeException uncertain) {
             // The worker may already have sent bytes. Preserve the slot for reconciliation.
-            return Result.unknown();
+            return Result.unknown(uncertain instanceof IOException ? TransportIssue.LOCAL_IO : TransportIssue.LOCAL_FAILURE);
         }
     }
 

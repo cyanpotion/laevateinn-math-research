@@ -362,6 +362,8 @@ final class ResearchPilotFormatTest {
         var result = run(new LocalStage(), channel, ignored -> {});
         assertEquals(Status.UNKNOWN, result.status());
         assertEquals(channel.reservation.pending(), result.pending());
+        assertEquals(ResearchRun.TransportIssue.CANCELLED, result.pendingIssue());
+        assertEquals(channel.reservation.gaps(), result.gaps());
         assertEquals(0, result.total());
         assertEquals(1, channel.corrections);
         assertEquals(List.of(1), channel.steps);
