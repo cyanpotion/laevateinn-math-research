@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Native app-server with a synthetic Responses endpoint. URLs are data and are never fetched. */
 @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
-final class CodexWebSearchProbeTest {
+public final class CodexWebSearchProbeTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String INSTRUCTIONS = "Check the synthetic references.";
     private static final String INPUT = "Compare HTTP specifications.";
@@ -273,6 +273,13 @@ final class CodexWebSearchProbeTest {
             assertEquals(expectedInput, request.path("input"));
         }
         return completion.get();
+    }
+
+    /** A synthetic final answer, optionally with a page action and a separate citation. */
+    public static String chatResponse(String answer, String page, String citation) throws IOException {
+        var calls = page == null ? new Call[0]
+                : new Call[]{new Call("completed", Map.of("type", "open_page", "url", page))};
+        return response(new Attempt(true, answer, citation, calls)).sse();
     }
 
     private static Stream response(Attempt attempt) throws IOException {

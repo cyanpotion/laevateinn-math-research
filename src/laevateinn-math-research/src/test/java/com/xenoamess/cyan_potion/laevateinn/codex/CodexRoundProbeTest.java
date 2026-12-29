@@ -153,8 +153,8 @@ public class CodexRoundProbeTest {
         checkSelectedRequest(root, request, model, effort, webSearch, workspace, false, inputs);
     }
 
-    static void checkRestoredChatRequest(Path root, JsonNode request, boolean webSearch, List<Turn> history,
-            ResearchInstructions.Message current) {
+    public static void checkRestoredChatRequest(Path root, JsonNode request, boolean webSearch, List<Turn> history,
+                                                ResearchInstructions.Message current) {
         var text = new java.util.ArrayList<String>();
         text.add(current.instructions());
         for (var turn : history) {

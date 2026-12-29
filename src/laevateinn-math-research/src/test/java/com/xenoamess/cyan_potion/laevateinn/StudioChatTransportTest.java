@@ -1,35 +1,47 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexRoundProbeTest;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexWebSearchProbeTest;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticDiscussion;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.laevateinn.StudioExecution.Feature.CHAT;
 import static com.xenoamess.cyan_potion.laevateinn.StudioExecution.Mode.DIRECT;
+import static com.xenoamess.cyan_potion.laevateinn.codex.CodexRoundProbeTest.runLocal;
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER;
 
-/** Exercise the actual Codex stdio protocol with an in-memory process and synthetic grant. */
+/** Exercise Codex stdio with synthetic grants and either an in-memory process or a native loopback server. */
 @Timeout(30)
 final class StudioChatTransportTest {
     private static final Advisor.Choice CHOICE = new Advisor.Choice("chosen", "high");
@@ -72,6 +84,7 @@ final class StudioChatTransportTest {
         assertTrue(advisor.followPriority());
         advisor.seedModels(advisor.profiles().getFirst(), List.of(
                 new Model("gpt-6-astra", "Account default", List.of("xhigh")),
+                new Model("gpt-5.4", "Native chat", List.of("high")),
                 new Model("chosen", "Chat", List.of("high", "xhigh"))));
     }
 
@@ -254,6 +267,90 @@ final class StudioChatTransportTest {
         assertEquals(Advisor.CHAT_SEARCH, instructions);
         assertTrue(instructions.contains("说明尚未核对原文"));
         assertFalse(instructions.contains("答复前须用"));
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
+    void nativeChatReplacesTheThreadWhenSearchChangesAndRestoresOnlyText(@TempDir Path root) throws Exception {
+        var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
+        accounts.select(owner);
+        var token = accounts.accessToken(owner);
+        var posts = new CopyOnWriteArrayList<JsonNode>();
+        HttpHandler responses = exchange -> {
+            try (exchange) {
+                posts.add(JSON.readTree(exchange.getRequestBody()));
+                int n = posts.size();
+                boolean search = n == 1 || n == 4;
+                CodexRoundProbeTest.stream(exchange, CodexWebSearchProbeTest.chatResponse("Synthetic answer " + n,
+                        search ? "https://example.test/opened-" + n : null,
+                        search ? "https://example.test/cited-" + n : null));
+            }
+        };
+        var servers = new ArrayDeque<CodexAppServer>();
+        StudioChatTransport.Codex launch = (id, state, request, choice, search) -> {
+            assertEquals(owner, id);
+            assertEquals(room.chat.dialogue.autoSearch(), search);
+            return SyntheticDiscussion.bind(accounts, id, state.resolve(id.toString()), request,
+                    new RuleLoader(root.resolve("unused")), servers.remove(), search);
+        };
+        runLocal(root.resolve("first"), token, true, responses, first ->
+                runLocal(root.resolve("disabled"), token, false, responses, disabled ->
+                        runLocal(root.resolve("enabled"), token, true, responses, enabled -> {
+                            servers.addAll(List.of(first, disabled, enabled));
+                            var dialogue = room.chat.dialogue;
+                            nativeTurn(root, launch, posts, 1, true);
+                            assertTrue(first.connected());
+
+                            // Leave the parked process in place so the transport must enforce the change.
+                            dialogue.toggleSearch();
+                            nativeTurn(root, launch, posts, 2, false);
+                            assertFalse(first.connected());
+                            assertTrue(disabled.connected());
+                            assertThrows(IllegalStateException.class, () -> disabled.injectChatHistory(dialogue.context()));
+                            nativeTurn(root, launch, posts, 3, false);
+                            assertTrue(disabled.connected());
+
+                            dialogue.toggleSearch();
+                            nativeTurn(root, launch, posts, 4, true);
+                            assertFalse(disabled.connected());
+                            assertTrue(enabled.connected());
+                            assertTrue(servers.isEmpty());
+                            assertEquals("https://example.test/opened-1", dialogue.sources(0).getFirst());
+                        })));
+    }
+
+    private void nativeTurn(Path root, StudioChatTransport.Codex launch, List<JsonNode> posts, int n, boolean search)
+            throws Exception {
+        var dialogue = room.chat.dialogue;
+        assertEquals(search, dialogue.autoSearch());
+        room.chat.approved = new StudioChatTransport.Approval(StudioConsent.previewAccount(room.advisor.profiles()),
+                room.execution.mode(CHAT), dialogue.autoSearch(), dialogue.current());
+        var question = "Question " + n;
+        var history = List.copyOf(dialogue.context());
+        assertEquals(n - 1, history.size());
+        var ticket = dialogue.begin(room, question);
+        var opened = new ArrayList<String>();
+        var result = StudioChatTransport.send(room, owner, history, question, new Advisor.Choice("gpt-5.4", "high"),
+                new ResponseActivity() {
+                    @Override public void activity(Phase phase) {
+                        if (phase == Phase.SEARCHING || phase == Phase.SEARCHED) assertTrue(search);
+                    }
+                    @Override public void chatOpenedPages(List<String> pages) { opened.addAll(pages); }
+                    @Override public void accept(String text) { }
+                }, launch);
+        assertEquals("Synthetic answer " + n, result.text());
+        assertEquals(search ? List.of("https://example.test/opened-" + n) : List.of(), opened);
+        assertEquals(search ? List.of("https://example.test/opened-" + n, "https://example.test/cited-" + n)
+                : List.of(), result.searchSources());
+        dialogue.openedPages(ticket, opened);
+        assertTrue(dialogue.completed(room, ticket, result.text(), result.searchSources()));
+        assertEquals(result.searchSources(), dialogue.sources(n - 1));
+        assertEquals(n, posts.size());
+        var request = posts.getLast();
+        assertFalse(request.toString().contains("example.test"));
+        assertFalse(request.hasNonNull("previous_response_id") || request.hasNonNull("conversation"));
+        CodexRoundProbeTest.checkRestoredChatRequest(root, request, search, history,
+                new Message(search ? Advisor.CHAT_SEARCH : Advisor.CHAT, question));
     }
 
     @Test void aSearchEventStopsTheChatWithoutAdoptingTheRestOfTheReply() throws Exception {
