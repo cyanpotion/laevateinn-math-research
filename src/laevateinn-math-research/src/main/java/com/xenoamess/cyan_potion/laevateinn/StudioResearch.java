@@ -155,7 +155,12 @@ final class StudioResearch {
     }
 
     static String attempts(ResearchRun run) {
-        return "第" + run.group() + "组　已计 " + run.used() + "/" + run.groupLimit() + " 轮";
+        return "第" + run.group() + "组　已计 " + run.used() + "/" + run.groupLimitText() + " 轮";
+    }
+
+    static boolean exhausted(ResearchRun run) {
+        int rounds = run.groupLimit();
+        return rounds != ResearchRun.UNLIMITED && run.used() >= rounds;
     }
 
     // Recheck the immutable checkpoint once per change, never reread the manuscript on the paint thread.
@@ -236,7 +241,8 @@ final class StudioResearch {
 
     static String extensionHint(ResearchRun run) {
         if (run.step() == 0 || run.status() != ResearchRun.Status.LIMIT) return "";
-        return "\n首行填「选择=续组 3」只给下一组 3 轮，「选择=续组」沿用开题的 " + run.limit() + " 轮。";
+        return "\n首行填「选择=续组 3」只给下一组 3 轮，「选择=续组」沿用开题的 "
+                + run.limitText() + " 轮。";
     }
 
     static String guidance(ResearchRun run, boolean historical, boolean editable) {
@@ -256,7 +262,7 @@ final class StudioResearch {
             case BLOCKED -> (StudioReview.budgetPause(run)
                     ? "本机预算暂停。点「处理研究」核对本篇和全室的请求用量与上限。"
                     : "请在「研究历程」核对阻碍，再点「处理研究」确认已解除或停下。")
-                    + (run.used() == run.groupLimit() ? "\n本组已达上限。解除后仍需决定" + StudioReview.limitOptions(run) + "。" : "");
+                    + (exhausted(run) ? "\n本组已达上限。解除后仍需决定" + StudioReview.limitOptions(run) + "。" : "");
             case COLLISION -> "点「处理研究」选择 A 另找衍生问题并重新查重，或 C 结束本篇。\n两种选择都保留原稿和记录。";
             case PENDING, UNKNOWN -> unknownCitation(run)
                     ? UNKNOWN_CITATION + "。\n确认后台已停止后，到「研究记录 → 核对请求」逐项核对。"
@@ -282,7 +288,8 @@ final class StudioResearch {
             var last = run.history().getLast();
             if (last.action() == ResearchRun.Action.DERIVE) return "已选 A。请先另存衍生问题，再从第 1 步重新查重。";
             if (last.action() == ResearchRun.Action.EXTEND) {
-                return "第 " + last.step() + " 步已续组 " + run.groupLimit(last.step(), last.group() + 1) + " 轮，未发送请求。"
+                int rounds = run.groupLimit(last.step(), last.group() + 1);
+                return "第 " + last.step() + " 步已续组 " + ResearchRun.limitText(rounds) + " 轮，未发送请求。"
                         + (run.step() == last.step() ? "请按「研究历程」中的待核项继续本步。" : "请先在第 4 步补验新版。");
             }
         }

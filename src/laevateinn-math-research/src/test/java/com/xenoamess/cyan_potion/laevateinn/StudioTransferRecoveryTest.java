@@ -49,7 +49,7 @@ final class StudioTransferRecoveryTest {
         Files.writeString(rules.resolve("journal.md"), "项目内同刊在投与已明确的投稿计划合计最多两篇，优先空刊。");
         var book = new Notebook(home, profile);
         var card = book.topics().add("Trees", "Count the edges of a tree.");
-        String paper = book.startReviewed(card, "", 10, Notebook.Harness.DIRECT).id();
+        String paper = book.startReviewed(card, "", ResearchRun.UNLIMITED, Notebook.Harness.DIRECT).id();
         book.saveDraft(paper, 0, "Trees", "First draft.");
         book.saveDraft(paper, 1, "Trees", DRAFT);
         book.saveRun(paper, ResearchRun.start(paper, 2).instruct("scope", "只讨论有限树。"));
@@ -67,6 +67,7 @@ final class StudioTransferRecoveryTest {
         runUntilExit(home, outcome);
 
         var checkpoint = new Notebook(home, profile).run(paper).orElseThrow();
+        assertTrue(checkpoint.unlimited());
         assertEquals(Action.INSTRUCT, checkpoint.history().getLast().action());
         assertEquals(NOTE, checkpoint.instructions().getLast().text());
         assertEquals(2, checkpoint.step());

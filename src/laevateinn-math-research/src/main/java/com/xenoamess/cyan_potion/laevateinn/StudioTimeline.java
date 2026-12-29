@@ -61,13 +61,13 @@ final class StudioTimeline {
         if (run.step() == 5 && book != null) appendReviewProgress(text, run, target, book, profile);
         if (run.step() > 0 && run.pending() != null) text.append('\n').append(StudioReview.REQUEST_ID_HINT);
         text.append("\n第 ").append(run.group()).append(" 组  ·  已用 ")
-                .append(run.used()).append(" / ").append(run.groupLimit()).append(" 轮");
+                .append(run.used()).append(" / ").append(run.groupLimitText()).append(" 轮");
         if (run.pending() != null) text.append("  ·  另预留 1 轮");
         text.append("\n累计派发记录 ").append(dispatches).append(" 条  ·  已发且确认受理 ")
                 .append(run.total()).append(" 轮  ·  有结果 ").append(answers).append(" 轮");
         if (rejected + interrupted > 0) {
-            text.append("\n未受理 ").append(rejected).append(" 次，不计入上限。受理后中断 ")
-                    .append(interrupted).append(" 轮，计入上限。");
+            text.append("\n未受理 ").append(rejected).append(" 次，不计轮次。受理后中断 ")
+                    .append(interrupted).append(" 轮，已计入轮次。");
         }
         String skipped = skippedSteps.stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
         text.append("\n本地指令 ").append(instructions).append(" 条  ·  本目标人工跳过")
@@ -99,13 +99,15 @@ final class StudioTimeline {
                 text.append(" 第 ").append(event.attempt().number());
                 // Group numbers restart on a new target, and step 7 restarts after a fresh audit.
                 if (i > size - target.size() && !(priorAudit && event.step() == 7)) {
-                    text.append(" / ").append(run.groupLimit(event.step(), event.group()));
+                    text.append(" / ").append(ResearchRun.limitText(run.groupLimit(event.step(), event.group())));
                 }
                 text.append(" 轮");
             }
             text.append("  ·  ").append(describe(run.history(), i - 1, instructions));
             if (event.action() == ResearchRun.Action.EXTEND) {
-                text.append("，上限 ").append(event.nextLimit() == null ? run.limit() : event.nextLimit()).append(" 轮");
+                int rounds = event.nextLimit() == null ? run.limit() : event.nextLimit();
+                if (rounds == ResearchRun.UNLIMITED) text.append("，轮次不限");
+                else text.append("，上限 ").append(rounds).append(" 轮");
             }
             if (event.action() == ResearchRun.Action.INSTRUCT) instructions--;
         }
@@ -251,7 +253,7 @@ final class StudioTimeline {
                     + "再到「研究记录 → 核对请求」处理，不自动重发。";
             case UNKNOWN -> "尚未确认请求是否受理。确认后台处理已停止后，到「研究记录 → 核对请求」处理，不自动重发。";
             case BLOCKED -> "遇到阻碍。核对并解决后到「研究记录 → 处理研究」选择「已解除」。"
-                    + (run.used() == run.groupLimit() ? "本组已用完，解除后还须决定" + StudioReview.limitOptions(run) + "。" : "")
+                    + (StudioResearch.exhausted(run) ? "本组已用完，解除后还须决定" + StudioReview.limitOptions(run) + "。" : "")
                     + run.skipBlock();
             case PAUSED -> run.needsNewPass() ? "原回执须重新核验，恢复后留在本步。" + run.skipBlock()
                     : "本步结果已通过，恢复后才推进。";

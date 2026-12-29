@@ -160,7 +160,8 @@ class StudioTimelineTest {
         assertTrue(StudioTimeline.report(null).contains("无法判断进度"));
         String text = StudioTimeline.report(ResearchRun.start(PRIVATE, 4));
         assertTrue(text.contains("第 4 步  本机形式化"));
-        assertTrue(text.contains("已用 0 / 10 轮"));
+        assertTrue(text.contains("已用 0 / 不限 轮"));
+        assertTrue(StudioTimeline.report(ResearchRun.start(PRIVATE, 4, 10)).contains("已用 0 / 10 轮"));
         assertTrue(text.contains("暂无研究事件"));
         assertFalse(text.contains("通过"));
         assertFalse(text.contains(PRIVATE));

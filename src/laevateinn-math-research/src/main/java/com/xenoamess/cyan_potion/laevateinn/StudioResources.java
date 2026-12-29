@@ -135,7 +135,9 @@ final class StudioResources {
     }
 
     static String limits(StudioSchedule schedule) {
-        return "并行上限 " + schedule.parallel() + " 篇    ·    新论文每步每组默认 " + schedule.attempts() + " 轮";
+        String parallel = schedule.parallel() > 0 ? "并行上限 " + schedule.parallelText() + " 篇" : "并行篇数不限";
+        String attempts = schedule.attempts() > 0 ? "默认 " + schedule.attemptsText() + " 轮" : "轮次不限";
+        return parallel + "    ·    新论文每步每组" + attempts;
     }
 
     static void paint(StudioCanvas c, ResearchSession s) {
@@ -206,7 +208,7 @@ final class StudioResources {
     }
 
     static String attempts(ResearchRun run) {
-        return "第 " + run.group() + " 组    ·    已计 " + run.used() + " / " + run.groupLimit()
+        return "第 " + run.group() + " 组    ·    已计 " + run.used() + " / " + run.groupLimitText()
                 + " 轮    ·    累计 " + run.total() + " 轮";
     }
 

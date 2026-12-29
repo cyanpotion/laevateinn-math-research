@@ -61,10 +61,11 @@ final class StudioDecisions {
             case REJECT -> (twoPossible ? "已确认本轮全部请求均未受理" : "已确认未受理")
                     + "，释放预留，不计次。未重发。请核对阻碍后点「处理研究」。";
             case INTERRUPT -> (twoPossible ? "至少一次请求已受理，本轮中断计 1 次" : "已记录受理后中断")
-                    + "，本组已用 " + next.used() + "/" + next.groupLimit()
-                    + " 次。未重发。请核对阻碍后点「处理研究」。";
-            case EXTEND -> "第 " + decision.step() + " 步已续至第 " + (decision.group() + 1) + " 组，可用 "
-                    + (decision.nextLimit() == null ? next.limit() + " 次。" : decision.nextLimit() + " 轮。")
+                    + "，本组已用 " + next.used() + "/" + next.groupLimitText()
+                    + (next.unlimited() ? " 轮" : " 次") + "。未重发。请核对阻碍后点「处理研究」。";
+            case EXTEND -> "第 " + decision.step() + " 步已续至第 " + (decision.group() + 1) + " 组，"
+                    + (decision.nextLimit() != null ? "可用 " + decision.nextLimit() + " 轮。"
+                    : next.limit() == ResearchRun.UNLIMITED ? "轮次不限。" : "可用 " + next.limitText() + " 次。")
                     + (next.step() == decision.step() ? "" : "先回第 4 步核验修订稿。") + "未自动发送请求。";
             case PAUSE -> next.phase() == ResearchRun.Status.LIMIT
                     ? "研究已暂停。恢复后仍需处理本组上限，未增加次数。" : "研究已暂停，保留当前进度。";
@@ -72,7 +73,8 @@ final class StudioDecisions {
                     ? "研究已停下。恢复后仍需处理本组上限，未增加次数。"
                     : "研究已停下。恢复后仍需核对阻碍。";
             case RECOVER -> next.status() == ResearchRun.Status.LIMIT
-                    ? "已记录解除阻碍。本组已用完 " + next.groupLimit() + " 次，请再次点「处理研究」决定下一步。"
+                    ? "已记录解除阻碍。本组已用完 " + next.groupLimitText() + " 次，请再次点「处理研究」决定下一步。"
+                    : next.unlimited() ? "已记录解除阻碍。本组轮次不限，已计 " + next.used() + " 轮。未自动发送请求。"
                     : "已记录解除阻碍。本组还可用 " + (next.groupLimit() - next.used()) + " 次。未自动发送请求。";
             case SKIP -> switch (next.status()) {
                 case SHELVED -> "已跳过第 7 步并上架。人工跳过的步骤仍列为未核验。";

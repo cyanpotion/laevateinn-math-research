@@ -132,7 +132,7 @@ final class StudioHandoff {
     }
 
     static ResearchRun.Action researchStop(ResearchRun run) {
-        if (run.status() != ResearchRun.Status.BLOCKED || run.used() >= run.groupLimit()) return null;
+        if (run.status() != ResearchRun.Status.BLOCKED || StudioResearch.exhausted(run)) return null;
         // An author may leave instructions after a terminal receipt and before opening this panel.
         for (var event : run.history().reversed()) {
             switch (event.action()) {

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import java.util.List;
@@ -29,9 +30,43 @@ class StudioResearchRecoveryTest {
         var sent = ResearchRun.start(PRIVATE, 1).dispatch("v", PRIVATE);
         for (var run : List.of(sent, sent.stop(), sent.pause().resume())) {
             var timeline = StudioTimeline.report(reopen(run));
-            assertTrue(timeline.contains("另预留 1 轮") && timeline.contains("已用 0 / 10 轮"));
+            assertTrue(timeline.contains("另预留 1 轮") && timeline.contains("已用 0 / 不限 轮"));
             assertTrue(timeline.contains("研究记录 → 核对请求") && timeline.contains("不自动重发"));
             assertFalse(timeline.contains("正在等待回执") || timeline.contains(PRIVATE));
+        }
+    }
+
+    @Test void unlimitedResearchKeepsHandoffAndAccountingAfterRestartPastTenRounds() throws Exception {
+        var run = ResearchRun.start(PRIVATE, 6);
+        for (int i = 0; i < 10; i++) {
+            var sent = run.dispatch("v", PRIVATE);
+            run = sent.finish(sent.pending().id(), StepReport.unverified("v", PRIVATE));
+        }
+        var sent = run.dispatch("v", PRIVATE);
+        assertNull(StudioHandoff.researchStop(sent));
+        var refused = reopen(sent.reject(sent.pending().id(), "服务未受理"));
+        assertEquals(ResearchRun.Action.REJECT, StudioHandoff.researchStop(refused));
+        assertEquals(10, refused.used());
+        var retry = refused.recover().dispatch("v", PRIVATE);
+        var blocked = reopen(retry.interrupted(retry.pending().id(), ResearchPilot.RATE_LIMIT_GAP));
+        assertNull(StudioHandoff.researchStop(blocked.pause()));
+        assertEquals(ResearchRun.Action.INTERRUPT, StudioHandoff.researchStop(blocked.pause().resume()));
+        assertEquals("第1组　已计 11/不限 轮", StudioResearch.attempts(blocked));
+        assertTrue(StudioStepChecklist.report(blocked).contains("已计 11/不限 轮"));
+        assertTrue(StudioResources.attempts(blocked).contains("已计 11 / 不限 轮    ·    累计 11 轮"));
+        String history = StudioTimeline.report(blocked);
+        assertTrue(history.contains("第 6 步  1 组 第 11 / 不限 轮"));
+        assertTrue(history.contains("未受理 1 次，不计轮次。受理后中断 1 轮，已计入轮次。"));
+        assertTrue(StudioReviewBudget.rateLimit(blocked).contains("服务限流"));
+        assertTrue(StudioDecisions.decisionMessage(blocked).contains("本组已用 11/不限 轮"));
+        var recovered = blocked.recover();
+        assertEquals(ResearchRun.Status.READY, recovered.status());
+        assertNull(StudioHandoff.researchStop(recovered));
+        String feedback = StudioDecisions.decisionMessage(recovered);
+        assertTrue(feedback.contains("轮次不限") && feedback.contains("未自动发送请求"));
+        for (var view : List.of(history, feedback, StudioReviewBudget.rateLimit(blocked),
+                StudioResearch.guidance(blocked, false, true), StudioStepChecklist.report(blocked))) {
+            assertFalse(view.contains("-1") || view.contains("续组") || view.contains("已达上限"), view);
         }
     }
 
