@@ -136,6 +136,33 @@ final class StudioChatModelRestartTest {
         }
     }
 
+    @Test void explicitlyPickingTheDisplayedFallbackSavesItWithoutAnotherMessage() throws Exception {
+        try (var room = open("甲")) {
+            send(room, "待恢复的问题", false);
+            click(room, "chat_model");
+            click(room, "choice_3");
+        }
+        var fallback = new Choice("gpt-6-astra", "xhigh");
+        try (var room = open("甲")) {
+            restore(room);
+            assertEquals(fallback, room.chat.dialogue.choice());
+            click(room, "chat_search");
+        }
+        var before = StudioChatArchive.decode(ProfileFiles.readChats(profile()).orElseThrow()).getFirst();
+        assertNull(before.choice());
+        assertFalse(before.autoSearch());
+        try (var room = open("甲")) {
+            restore(room);
+            click(room, "chat_model");
+            click(room, "choice_0");
+        }
+        var after = StudioChatArchive.decode(ProfileFiles.readChats(profile()).orElseThrow()).getFirst();
+        assertEquals(fallback, after.choice());
+        assertEquals(before.turns(), after.turns());
+        assertFalse(after.autoSearch());
+        assertEquals(1, requests.size());
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {2, 3})
     void unsafeCatalogPreferenceCannotPreventAnotherConversationFromBeingDeleted(int index) throws Exception {

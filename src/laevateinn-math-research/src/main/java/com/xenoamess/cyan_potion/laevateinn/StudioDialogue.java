@@ -367,9 +367,14 @@ final class StudioDialogue {
     Advisor.Choice choice() { return current.choice; }
 
     void choice(Advisor.Choice choice) {
-        // Resolving the initial default on first display is not an edit.
-        if (Objects.equals(choice, current.choice)) return;
-        if (current.choice != null) {
+        choice(choice, false);
+    }
+
+    void choice(Advisor.Choice choice, boolean fromPicker) {
+        // Only an explicit selection can confirm a displayed fallback before the next completed turn.
+        boolean confirmed = fromPicker && current.restoredWithoutChoice;
+        if (!confirmed && Objects.equals(choice, current.choice)) return;
+        if (confirmed || current.choice != null) {
             current.touch();
             current.restoredWithoutChoice = false;
         }

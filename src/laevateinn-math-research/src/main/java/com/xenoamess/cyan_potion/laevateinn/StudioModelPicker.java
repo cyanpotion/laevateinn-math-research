@@ -49,7 +49,7 @@ final class StudioModelPicker {
             }
             var choice = models ? model(catalog.get(index), effort) : new ModelChoice(name, labels.get(index));
             if (chat) {
-                s.chat.dialogue.choice(new Advisor.Choice(choice.slug(), choice.effort()));
+                s.chat.dialogue.choice(new Advisor.Choice(choice.slug(), choice.effort()), true);
                 s.chat.hint = s.chat.busy() ? "下一条消息将使用新选择。" : "仅更改本段对话。";
             } else if (s.models.allowDefault(s, choice)) {
                 s.advisor.select(choice.slug(), choice.effort());
