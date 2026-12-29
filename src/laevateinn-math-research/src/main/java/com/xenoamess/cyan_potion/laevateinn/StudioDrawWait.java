@@ -12,8 +12,8 @@ import java.util.StringJoiner;
 /** One draw's window-only public output. The game thread owns both the stream and its viewport. */
 final class StudioDrawWait {
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x86501C),
-            MUTED = new Color(0x51645B), RULE = new Color(0xC8AB70);
-    private static final int TEXT = 19, WIDTH = 708, VISIBLE = 10, EVENT_ROWS = 8;
+            MUTED = new Color(0x51645B), RULE = new Color(0xC8AB70), TRACK = new Color(0xD9D4C1);
+    private static final int TEXT = 19, LEFT = 191, WIDTH = 810 - LEFT, VISIBLE = 10, PITCH = 28;
     private static final int MAX_ROW = 256;
     private static final long SECOND = 1_000_000_000L;
 
@@ -26,11 +26,33 @@ final class StudioDrawWait {
     private Phase phase, lastSearch;
     private Long acceptedAt, heartbeatAt, searchAt, generatingAt, textAt;
     private long lastEvent;
-    private boolean received, discardedText, direct, reconnecting;
-    private boolean observing, cancelling, reviewingEvents, hasDetails;
+    private boolean received, interruptedText, direct, reconnecting;
+    private boolean observing, cancelling, textOnly, hasDetails;
     private long detailRevision;
-    private Transcript transcript = new Transcript(VISIBLE);
-    private Transcript events = new Transcript(EVENT_ROWS);
+    private Transcript timeline = new Transcript();
+    private Transcript transcript = new Transcript();
+
+    private enum Tone {
+        SERVICE("服务", 0x4A5A69, 0xE6ECF0),
+        SEARCH("检索", 0x14615D, 0xD8EDE6),
+        QUERY("检索词", 0x165A72, 0xDBEDF2),
+        PAGE("已打开", 0x315894, 0xE0E9FC),
+        SOURCE("来源", 0x315894, 0xE0E9FC),
+        NOTE("模型说明", 0x68438B, 0xF0E5F6),
+        INFO("进展", 0x775324, 0xF7EACD),
+        BODY("正文", 0x143E37, 0xE0EFE0),
+        INTERRUPTED("已中断", 0x8B4E3C, 0xF6E3D5),
+        RETRY("重连", 0x922F1F, 0xFBDDD3);
+
+        final String label;
+        final Color ink, tint;
+
+        Tone(String label, int ink, int tint) {
+            this.label = label;
+            this.ink = new Color(ink);
+            this.tint = new Color(tint);
+        }
+    }
 
     StudioDrawWait(int count, long startNanos) {
         this(count, startNanos, false);
@@ -54,22 +76,26 @@ final class StudioDrawWait {
     void detail(String text) {
         if (cancelling || text == null || text.isBlank()) return;
         hasDetails = true;
-        events.append(text.strip() + "\n");
+        Tone tone = text.startsWith("检索词") ? Tone.QUERY : text.startsWith("已打开") ? Tone.PAGE
+                : text.startsWith("来源") ? Tone.SOURCE : text.startsWith("模型说明") ? Tone.NOTE : Tone.INFO;
+        // Move only the local transport label into the margin. Never trim the public payload.
+        String label = tone.label + "  ·  ";
+        timeline.append(tone, text.startsWith(label) ? text.substring(label.length()) : text, null);
         detailRevision++;
     }
 
-    private void milestone(long instant, String label) {
-        events.append(clock(Math.max(0, instant - start) / SECOND) + "    " + label + "\n");
+    private void milestone(long instant, Tone tone, String label) {
+        timeline.append(tone, clock(Math.max(0, instant - start) / SECOND) + "    " + label, null);
         detailRevision++;
     }
 
-    private Transcript current() { return transcript.empty() || reviewingEvents ? events : transcript; }
+    private Transcript current() { return textOnly ? transcript : timeline; }
 
     private void clearPreview() {
-        if (!events.empty() || !transcript.empty()) detailRevision++;
-        transcript = new Transcript(VISIBLE);
-        events = new Transcript(EVENT_ROWS);
-        hasDetails = reviewingEvents = false;
+        if (!timeline.empty()) detailRevision++;
+        transcript = new Transcript();
+        timeline = new Transcript();
+        hasDetails = textOnly = false;
     }
 
     void progress(String text) {
@@ -101,14 +127,16 @@ final class StudioDrawWait {
     private void resetActivity() {
         acceptedAt = heartbeatAt = searchAt = generatingAt = textAt = null;
         lastSearch = null;
-        received = discardedText = false;
+        received = interruptedText = false;
     }
 
     private void restartPreview() {
-        // Both routes replay the answer from the start. Drop the failed attempt even when the player
-        // was reading an older row or had never opened the transcript. Keep this turn's clocks.
-        discardedText |= textAt != null;
-        clearPreview();
+        // Both routes replay the answer. Preserve the old rows and their reading position, but
+        // exclude every interrupted fragment from this attempt's answer-only view.
+        interruptedText |= textAt != null;
+        timeline.interrupt(transcript, textOnly);
+        transcript = new Transcript();
+        textOnly = hasDetails = false;
         heartbeatAt = searchAt = generatingAt = textAt = null;
         lastSearch = null;
     }
@@ -154,9 +182,12 @@ final class StudioDrawWait {
         }
         // Repeated heartbeats are liveness only. GENERATING can precede a whitespace-only delta.
         if (next == Phase.HEARTBEAT) {
-            if (firstPulse) milestone(nowNanos, "收到保活信号，服务仍有回应");
-        } else if (next != Phase.GENERATING && (previous != next || next == Phase.RETRYING)) {
-            milestone(nowNanos, next == Phase.ACCEPTED ? "服务已受理请求" : stage());
+            if (firstPulse) milestone(nowNanos, Tone.SERVICE, "收到保活信号，服务仍有回应");
+        } else if (next == Phase.RETRYING) {
+            milestone(nowNanos, Tone.RETRY, "此前接收已中断，片段仅供回看。以下接续本轮请求。");
+        } else if (next != Phase.GENERATING && previous != next) {
+            Tone tone = next == Phase.SEARCHING || next == Phase.SEARCHED ? Tone.SEARCH : Tone.SERVICE;
+            milestone(nowNanos, tone, next == Phase.ACCEPTED ? "服务已受理请求" : stage());
         }
     }
 
@@ -195,7 +226,7 @@ final class StudioDrawWait {
     String activityDetail(long now) {
         if (cancelling || phase == Phase.COMPLETED || phase == Phase.STALLED) return "";
         if (phase == Phase.RETRYING) {
-            return discardedText ? "已清除重连前的临时文字，恢复后从头显示本轮回复。"
+            return interruptedText ? "中断片段留在完整实录中，恢复后从头显示本轮正文。"
                     : "等待连接恢复后接收本轮公开正文。";
         }
         if (searchAt == null && textAt == null) {
@@ -236,8 +267,8 @@ final class StudioDrawWait {
             case "draw_live" -> observing = true;
             case "draw_animation" -> observing = false;
             case "draw_latest" -> current().follow();
-            case "draw_events" -> reviewingEvents = true;
-            case "draw_text" -> reviewingEvents = false;
+            case "draw_events" -> textOnly = false;
+            case "draw_text" -> textOnly = textAt != null && !transcript.empty();
             default -> throw new IllegalArgumentException();
         }
     }
@@ -251,26 +282,34 @@ final class StudioDrawWait {
         if (cancelling || delta.isEmpty()) return;
         Long arrived = generatingAt;
         generatingAt = null;
-        // Output may prefix a whitespace-only first delta with the local progress label.
+        // The local heading is not evidence of a model answer. Keep its spacing and every
+        // character of the first delta so the next chunk continues at the original column.
+        boolean content = !delta.isBlank();
         if (textAt == null && delta.startsWith("\n── ")) {
             String label = "\n── " + progress + " ──\n";
-            if (delta.startsWith(label) && delta.substring(label.length()).isBlank()) return;
+            if (delta.startsWith(label)) content = !delta.substring(label.length()).isBlank();
         }
-        if (!delta.isBlank()) {
+        if (content) {
             // A later stage may have replaced GENERATING before the game thread drained the text.
             textAt = arrived == null ? System.nanoTime() : arrived;
-        } else if (transcript.empty()) return;
-        transcript.append(delta);
+        }
+        timeline.append(Tone.BODY, delta, transcript);
     }
 
     /** Breaks are indexed on demand. Opening a hidden log only measures its last screenful of blocks. */
     private static final class Block {
-        private final long offset;
+        private final Tone tone;
+        private final int timelineIndex;
+        private final boolean entry;
         private final StringBuilder text = new StringBuilder();
-        private int[] starts = new int[16];
+        private int[] starts = new int[4];
         private int rows, measured, width;
 
-        Block(long offset) { this.offset = offset; }
+        Block(Tone tone, int timelineIndex, boolean entry) {
+            this.tone = tone;
+            this.timelineIndex = timelineIndex;
+            this.entry = entry;
+        }
 
         boolean full(int next) {
             int length = text.length();
@@ -312,10 +351,11 @@ final class StudioDrawWait {
     }
 
     private record Row(int block, int index) {}
+    private record Span(long offset, Block block) {}
 
     private static final class Transcript {
-        private final ArrayList<Block> blocks = new ArrayList<>();
-        private final int visible;
+        private final ArrayList<Span> blocks = new ArrayList<>();
+        private int interruptedBefore;
         private long length;
         private boolean carriage;
         private char high;
@@ -323,37 +363,58 @@ final class StudioDrawWait {
         private Row reading; // null follows the latest row
         private double fraction;
 
-        Transcript(int visible) { this.visible = visible; }
-
         boolean empty() { return blocks.isEmpty(); }
 
-        void append(String delta) {
+        void interrupt(Transcript answer, boolean readingAnswer) {
+            interruptedBefore = blocks.size();
+            if (readingAnswer && answer.reading != null) {
+                var row = answer.reading;
+                reading = new Row(answer.blocks.get(row.block).block.timelineIndex, row.index);
+                fraction = answer.fraction;
+            }
+        }
+
+        // The answer view holds references to the same text and line breaks, with independent
+        // offsets and scroll state. Adjacent deltas continue the same paragraph, even mid-glyph.
+        void append(Tone tone, String delta, Transcript answer) {
+            boolean entry = tone != Tone.BODY || empty() || blocks.getLast().block.tone != Tone.BODY;
+            Transcript decoder = answer == null ? this : answer;
+            if (answer == null) {
+                carriage = false;
+                high = 0;
+            }
             for (int i = 0; i < delta.length(); i++) {
                 char unit = delta.charAt(i);
                 if (Character.isHighSurrogate(unit)) {
-                    high = unit;
+                    decoder.high = unit;
                     continue;
                 }
                 int cp = unit;
                 if (Character.isLowSurrogate(unit)) {
-                    if (high == 0) continue;
-                    cp = Character.toCodePoint(high, unit);
+                    if (decoder.high == 0) continue;
+                    cp = Character.toCodePoint(decoder.high, unit);
                 }
-                high = 0;
-                boolean crlf = carriage && cp == '\n';
-                carriage = cp == '\r';
+                decoder.high = 0;
+                boolean crlf = decoder.carriage && cp == '\n';
+                decoder.carriage = cp == '\r';
                 if (crlf) continue;
-                if (carriage || cp == 0x2028 || cp == 0x2029) cp = '\n';
+                if (decoder.carriage || cp == 0x2028 || cp == 0x2029) cp = '\n';
                 if (cp != '\t' && cp != '\n' && Character.isISOControl(cp)) continue;
-                if (empty() || blocks.getLast().full(cp)) blocks.add(new Block(length));
-                Block block = blocks.getLast();
+                if (entry || blocks.getLast().block.full(cp)) {
+                    Block block = new Block(tone, blocks.size(), entry);
+                    blocks.add(new Span(length, block));
+                    if (answer != null) answer.blocks.add(new Span(answer.length, block));
+                    entry = false;
+                }
+                Block block = blocks.getLast().block;
                 if (cp == '\t') block.text.append("    ");
                 else block.text.appendCodePoint(cp);
-                length = block.offset + block.text.length();
+                length = blocks.getLast().offset + block.text.length();
+                if (answer != null) answer.length = answer.blocks.getLast().offset + block.text.length();
             }
         }
 
-        private Block block(int index) { return blocks.get(index).layout(metrics); }
+        private Block block(int index) { return blocks.get(index).block.layout(metrics); }
 
         private Row move(Row from, int delta) {
             if (delta <= -length) return new Row(0, 0);
@@ -366,12 +427,11 @@ final class StudioDrawWait {
 
         private Row bottom() {
             int last = blocks.size() - 1;
-            return move(new Row(last, block(last).rows - 1), 1 - visible);
+            return move(new Row(last, block(last).rows - 1), 1 - VISIBLE);
         }
 
         private long position(Row row) {
-            Block block = block(row.block);
-            return block.offset + block.starts[row.index];
+            return blocks.get(row.block).offset + block(row.block).starts[row.index];
         }
 
         void follow() {
@@ -395,7 +455,8 @@ final class StudioDrawWait {
             }
         }
 
-        void paint(StudioCanvas c, int y) {
+        void paint(StudioCanvas c) {
+            int y = 267;
             metrics = c.metrics(TEXT);
             Row bottom = bottom();
             Row top = reading == null ? bottom : reading;
@@ -404,11 +465,28 @@ final class StudioDrawWait {
             var g = c.g;
             var clip = g.getClip();
             try {
-                g.clipRect(98, y, WIDTH, visible * 29 - 4);
+                g.clipRect(86, y - 2, 730, VISIBLE * PITCH + 4);
                 int page = top.block, index = top.index;
-                for (int i = 0; i < visible && page < blocks.size(); i++) {
+                for (int i = 0; i < VISIBLE && page < blocks.size(); i++) {
                     Block current = block(page);
-                    c.text(current.row(index), 98, y + 20 + i * 29, TEXT, INK);
+                    Tone tone = page < interruptedBefore && current.tone == Tone.BODY
+                            ? Tone.INTERRUPTED : current.tone;
+                    int line = y + i * PITCH;
+                    boolean first = i == 0 || index == 0 && current.entry;
+                    if (tone == Tone.RETRY) {
+                        g.setColor(tone.tint);
+                        g.fillRoundRect(106, line, 706, PITCH - 1, 9, 9);
+                    }
+                    g.setColor(TRACK);
+                    g.drawLine(96, i == 0 ? line + 13 : line, 96, line + PITCH);
+                    if (first) {
+                        g.setColor(tone.ink);
+                        g.fillOval(92, line + 9, 9, 9);
+                        g.setColor(tone.tint);
+                        g.fillRoundRect(108, line + 1, 73, 24, 10, 10);
+                        c.text(tone.label, 144 - c.width(tone.label, 16) / 2, line + 19, 16, tone.ink);
+                    }
+                    c.text(current.row(index), LEFT, line + 20, TEXT, tone.ink);
                     if (++index == current.rows) {
                         index = 0;
                         page++;
@@ -419,7 +497,7 @@ final class StudioDrawWait {
             }
             long end = position(bottom);
             if (end > 0) {
-                int track = visible * 29 - 20;
+                int track = VISIBLE * PITCH - 20;
                 int thumb = Math.max(22, (int) (track * (length - end) / length));
                 g.setColor(new Color(0xE6D9B9));
                 g.fillRoundRect(820, y + 8, 5, track, 5, 5);
@@ -478,7 +556,7 @@ final class StudioDrawWait {
     }
 
     private boolean waitingForText() {
-        return transcript.empty() && !cancelling && phase != Phase.COMPLETED && phase != Phase.STALLED;
+        return textAt == null && !cancelling && phase != Phase.COMPLETED && phase != Phase.STALLED;
     }
 
     String transcriptHeader(long now) {
@@ -494,7 +572,7 @@ final class StudioDrawWait {
             case null -> "请求受理后，这里会显示等待时间。";
             case CONNECTING, CONNECTED -> reconnecting ? "等待接续本轮的公开正文，题卡以本机审核为准。"
                     : "等待服务确认受理后开始计时。";
-            case RETRYING -> discardedText ? "已清除重连前的临时文字，题卡以本机审核为准。"
+            case RETRYING -> interruptedText ? "中断片段仅供回看，题卡以本机审核为准。"
                     : "正在重连，恢复后会在这里显示本轮公开文字。";
             case HEARTBEAT -> "收到服务保活信号，仍在等待受理确认。";
             case ACCEPTED -> onlyHeartbeats() ? "受理后只收到保活信号，尚未收到网页检索进度。"
@@ -515,32 +593,21 @@ final class StudioDrawWait {
         g.drawRoundRect(74, 211, 770, 349, 16, 16);
         g.drawLine(96, 255, 821, 255);
         c.title("灵感实录", 96, 243, 23, INK);
-        String scope = reviewingEvents ? "本轮服务事件" : transcriptHeader(now);
+        String scope = textOnly ? "本次正文" : waitingForText() && acceptedAt != null
+                ? transcriptHeader(now) : "完整实录  ·  按接收顺序";
         c.text(scope, 821 - c.width(scope, 17), 242, 17, MUTED);
-        if (!events.empty() && !transcript.empty()) {
-            c.button(reviewingEvents ? "draw_text" : "draw_events", reviewingEvents ? "看正文" : "看进度",
+        if (textOnly || textAt != null && !transcript.empty()) {
+            c.button(textOnly ? "draw_events" : "draw_text", textOnly ? "看全部" : "仅正文",
                     357, 218, 89, 32, false, true);
         }
-        if (current() == transcript) {
-            transcript.paint(c, 261);
-            return;
-        }
-        if (cancelling) {
+        if (!current().empty()) {
+            current().paint(c);
+        } else if (cancelling) {
             centered(c, emptyHint(), 408, 20, MUTED);
-            return;
-        }
-        g.setColor(new Color(0xE7EFE6));
-        g.fillRoundRect(96, 265, 726, 43, 12, 12);
-        c.text("公开进度", 110, 294, 20, INK);
-        String guide = reviewingEvents ? "点「看正文」回到刚才的阅读位置。"
-                : waitingForText() ? "收到公开正文后自动切换。" : "题卡以本机审核结果为准。";
-        c.text(guide, 805 - c.width(guide, 17), 293, 17, MUTED);
-        if (events.empty()) {
+        } else {
             centered(c, stage(), 362, 21, INK);
             centered(c, emptyHint(), 401, 19, MUTED);
             centered(c, backgroundHint(now), 449, 18, GOLD);
-        } else {
-            events.paint(c, 319);
         }
     }
 
@@ -567,7 +634,7 @@ final class StudioDrawWait {
         if (detail.isEmpty()) detail = observing ? "题卡以本机审核结果为准。"
                 : "动画中的牌背仅作示意。打开「灵感实录」可查看公开进度和正文。";
         centered(c, detail, 687, 17, MUTED);
-        String help = observing ? "用滚轮回看，滚到底部恢复跟随。按 Esc 返回动画。" : backgroundHint(now);
+        String help = observing ? "滚轮翻阅，Home 到开头，End 回到底部，Esc 返回动画。" : backgroundHint(now);
         centered(c, help + "取消无法撤回已发出的请求。", 716, 17, GOLD);
     }
 

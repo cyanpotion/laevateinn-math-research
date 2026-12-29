@@ -11,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -20,22 +21,30 @@ import java.util.function.Consumer;
 final class StudioDraw {
     /** Live ticks and the one-time transcript share the current draw's in-memory public stream. */
     static final class Output implements ResponseActivity {
-        private Phase phase, pendingSearch;
-        private final ArrayList<String> details = new ArrayList<>();
+
+        // A single offset orders tool events and public text even when both arrive between frames.
+        private record Mark(int position, Phase phase, long time, String detail) {}
+        private final ArrayDeque<Mark> pending = new ArrayDeque<>();
+        private final ArrayList<Mark> replay = new ArrayList<>();
+        private int attemptStart;
+
+        private void detail(String text) {
+            var mark = new Mark(written, null, 0, text);
+            pending.add(mark);
+            replay.add(mark);
+        }
 
         @Override public synchronized void searchQuery(String text) {
-            if (!finished) ResponsesClient.publicProgress(text).ifPresent(query -> details.add("检索词  ·  " + query));
+            if (!finished) ResponsesClient.publicProgress(text).ifPresent(query -> detail("检索词  ·  " + query));
         }
 
         @Override public synchronized void openedPage(String url) {
-            if (!finished) ResponsesClient.publicPage(url).ifPresent(page -> details.add("已打开  ·  " + page));
+            if (!finished) ResponsesClient.publicPage(url).ifPresent(page -> detail("已打开  ·  " + page));
         }
 
         @Override public synchronized void drawCommentary(String text) {
-            if (!finished) ResponsesClient.publicProgress(text).ifPresent(message -> details.add("模型说明  ·  " + message));
+            if (!finished) ResponsesClient.publicProgress(text).ifPresent(message -> detail("模型说明  ·  " + message));
         }
-        private Long pendingAcceptance, pendingRetry;
-        private long lastEvent, lastPhase, searchAt;
         private boolean stalled, direct, recheck;
         private String requestId = "";
 
@@ -58,51 +67,18 @@ final class StudioDraw {
 
         synchronized void activity(Phase event, long now) {
             if (finished) return;
-            if ((event == Phase.CONNECTING || event == Phase.CONNECTED) && pendingRetry == null) {
-                pendingAcceptance = null;
-                lastEvent = 0;
-            }
-            if (event == Phase.CONNECTING || event == Phase.CONNECTED || event == Phase.RETRYING) pendingSearch = null;
-            if (event == Phase.ACCEPTED && pendingAcceptance == null) pendingAcceptance = now;
-            if (event == Phase.SEARCHING || event == Phase.SEARCHED) {
-                pendingSearch = event;
-                searchAt = now;
-            }
+            var mark = new Mark(written, event, now, null);
+            pending.add(mark);
             if (event == Phase.RETRYING) {
-                stalled = false;
-                pendingRetry = now;
-                lastEvent = 0;
-                discard();
-            } else if (event != Phase.STALLED && event != Phase.CONNECTING && event != Phase.CONNECTED) {
-                lastEvent = now;
+                stalled = visible = false;
+                attemptStart = written;
+                replay.add(mark);
+            } else if (event == Phase.STALLED) {
+                stalled = true;
             }
-            if (event != Phase.HEARTBEAT) {
-                phase = event;
-                lastPhase = now;
-            }
-            if (event == Phase.STALLED) stalled = true;
         }
 
         synchronized boolean stalled() { return stalled; }
-
-        synchronized void drainActivity(StudioDrawWait panel) {
-            // A single SSE frame can announce both acceptance and a search before the next tick.
-            if (pendingAcceptance != null && (phase != Phase.ACCEPTED || lastPhase != pendingAcceptance)) {
-                panel.activity(Phase.ACCEPTED, pendingAcceptance);
-            }
-            if (pendingRetry != null) panel.retry(direct, pendingRetry);
-            // Search and text can arrive in one tick. Neither a blank delta nor a heartbeat proves a search.
-            if (pendingSearch != null && pendingSearch != phase) panel.activity(pendingSearch, searchAt);
-            if (phase != null && phase != Phase.RETRYING) panel.activity(phase, lastPhase);
-            if (lastEvent != 0 && lastEvent != lastPhase) panel.activity(Phase.HEARTBEAT, lastEvent);
-            clearActivity();
-        }
-
-        private void clearActivity() {
-            pendingAcceptance = pendingRetry = null;
-            phase = pendingSearch = null;
-            lastEvent = lastPhase = 0;
-        }
 
         // A block bounds the work of one game tick, never the length of the transcript.
         private static final int BLOCK = 8192;
@@ -112,16 +88,16 @@ final class StudioDraw {
         private boolean visible, finished;
 
         private void discard() {
-            details.clear();
+            pending.clear();
+            replay.clear();
             blocks = new ArrayList<>();
-            written = drained = 0;
+            attemptStart = written = drained = 0;
             visible = false;
         }
 
         synchronized void next(String progress) {
             if (finished) return;
             header = progress;
-            clearActivity();
         }
 
         @Override public synchronized void accept(String text) {
@@ -147,16 +123,28 @@ final class StudioDraw {
             }
         }
 
-        // Take progress and the matching prefix under one lock, even when a retry races a tick.
+        // An interrupted preview remains readable but never becomes part of the new answer.
         synchronized String drainTo(StudioDrawWait panel) {
-            drainActivity(panel);
-            details.forEach(panel::detail);
-            details.clear();
-            return read(drained, drained + Math.min(BLOCK, written - drained), null);
+            int from = Math.max(drained, attemptStart);
+            int end = from + Math.min(BLOCK, written - from);
+            if (end > drained && Character.isHighSurrogate(at(end - 1))) end--;
+            while (!pending.isEmpty() && pending.getFirst().position() <= end) {
+                var mark = pending.removeFirst();
+                if (drained < mark.position()) {
+                    panel.append(read(drained, mark.position(), null));
+                }
+                if (mark.detail() != null) panel.detail(mark.detail());
+                else if (mark.phase() == Phase.RETRYING) panel.retry(direct, mark.time());
+                else panel.activity(mark.phase(), mark.time());
+            }
+            String tail = read(drained, end, null);
+            if (!tail.isEmpty()) panel.append(tail);
+            if (from >= end) return "";
+            return tail.length() == end - from ? tail : read(from, end, new StringBuilder());
         }
 
         synchronized String drain() {
-            return read(drained, written, null);
+            return read(Math.max(drained, attemptStart), written, null);
         }
 
         private static String remainingIssues(int count) {
@@ -195,13 +183,23 @@ final class StudioDraw {
 
         synchronized String finishTranscript(TopicDraw.Result result) {
             try {
-                if (!visible) return "";
-                // Build the one-time report directly from the blocks, including text not yet painted.
-                return read(0, written, result == null ? new StringBuilder() : audit(result));
+                if (result == null) return visible ? read(attemptStart, written, new StringBuilder()) : "";
+                if (!visible && written == 0 && replay.stream().noneMatch(mark -> mark.detail() != null)) return "";
+                // Include the unpainted tail. Local acceptance still uses only the final attempt.
+                var report = audit(result);
+                int cursor = 0;
+                if (attemptStart > 0) report.append("\n【已中断，以下片段仅供回看】");
+                for (var mark : replay) {
+                    appendRange(report, cursor, mark.position());
+                    cursor = mark.position();
+                    if (mark.detail() != null) report.append('\n').append(mark.detail());
+                    else report.append("\n【重连，上一次尝试到此结束，未计入审核】");
+                }
+                appendRange(report, cursor, written);
+                return report.toString();
             } finally {
                 finished = true;
                 header = null;
-                clearActivity();
                 discard();
             }
         }
@@ -219,6 +217,15 @@ final class StudioDraw {
                 return new String(blocks.get(from / BLOCK), from % BLOCK, end - from);
             }
             if (report == null) report = new StringBuilder(end - from);
+            appendRange(report, from, end);
+            return report.toString();
+        }
+
+        private void appendRange(StringBuilder report, int from, int end) {
+            if (from >= end) return;
+            if (Character.isHighSurrogate(at(end - 1))) end--;
+            if (Character.isLowSurrogate(at(from))) from++;
+            if (from >= end) return;
             if (!report.isEmpty() && at(from) != '\n') report.append('\n');
             report.ensureCapacity(report.length() + (end - from));
             while (from < end) {
@@ -226,7 +233,6 @@ final class StudioDraw {
                 report.append(blocks.get(from / BLOCK), from % BLOCK, count);
                 from += count;
             }
-            return report.toString();
         }
     }
 

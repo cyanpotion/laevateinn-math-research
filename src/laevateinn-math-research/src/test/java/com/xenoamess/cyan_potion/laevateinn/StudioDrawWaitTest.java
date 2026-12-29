@@ -82,6 +82,42 @@ final class StudioDrawWaitTest {
         return body(panel);
     }
 
+    private int[] line(int index) {
+        return pixels(107, 267 + index * 28, 704, 27);
+    }
+
+    @Test void oneTimelineInterleavesDistinctPublicEntriesAndUnabridgedParagraphs() {
+        wait.press("draw_live");
+        wait.activity(Phase.ACCEPTED, START);
+        wait.detail("检索词  ·  Paths");
+        wait.detail("已打开  ·  https://example.invalid/paths");
+        wait.detail("模型说明  ·  先查边界。");
+        wait.append("首段");
+        wait.append("到此。");
+        wait.detail("来源  ·  https://example.invalid/trees");
+        wait.append("另一段。");
+        wait.activity(Phase.COMPLETED, START + 3_000_000_000L);
+        var complete = body(wait);
+        var first = line(4);
+        var second = line(6);
+        var colors = new java.util.HashSet<Integer>();
+        for (int row = 0; row < 5; row++) colors.add(canvas.frame.getRGB(114, 271 + row * 28));
+        assertEquals(5, colors.size());
+        assertArrayEquals(pixels(108, 267 + 4 * 28, 73, 24), pixels(108, 267 + 6 * 28, 73, 24));
+        assertFalse(Arrays.equals(pixels(108, 267 + 5 * 28, 73, 24), pixels(108, 267 + 6 * 28, 73, 24)));
+
+        wait.press("draw_text");
+        body(wait);
+        assertArrayEquals(first, line(0));
+        assertArrayEquals(second, line(1));
+        expected("首段到此。");
+        assertArrayEquals(first, line(0));
+        expected("另一段。");
+        assertArrayEquals(second, line(0));
+        wait.press("draw_events");
+        assertArrayEquals(complete, body(wait));
+    }
+
     @Test void backgroundDrawShowsTheRequestIdOnItsOwnLineWithoutMovingTheViewButton() {
         room.screen = ResearchSession.Screen.POOL;
         room.drawWait = wait;
@@ -99,7 +135,7 @@ final class StudioDrawWaitTest {
         assertEquals(view, canvas.find("draw_view"));
     }
 
-    @Test void directRetryClearsTheOldPreviewAndKeepsTheOriginalClocksThroughBothConnectionEvents() {
+    @Test void directRetryMarksTheOldPreviewAndKeepsTheOriginalClocksThroughBothConnectionEvents() {
         long second = 1_000_000_000L;
         var output = new StudioDraw.Output();
         var id = UUID.randomUUID();
@@ -110,27 +146,28 @@ final class StudioDrawWaitTest {
         output.activity(Phase.SEARCHED, START + second);
         output.activity(Phase.GENERATING, START + 2 * second);
         output.accept(lines(0, 20));
-        wait.append(output.drainTo(wait));
+        output.drainTo(wait);
         body(wait);
         wait.scroll(1);
         var old = body(wait);
         assertNotNull(canvas.find("draw_latest"));
         output.accept("尚未显示的文字".repeat(100_000));
-        wait.append(output.drainTo(wait));
+        output.drainTo(wait);
         body(wait);
         output.activity(Phase.STALLED, START + 3 * second);
         assertTrue(output.stalled());
         output.activity(Phase.RETRYING, START + 4 * second);
         assertFalse(output.stalled());
-        wait.append(output.drainTo(wait));
+        output.drainTo(wait);
         assertTrue(wait.stage().contains("直连") && wait.stage().contains("重连"));
         assertTrue(wait.status().endsWith(" · 请求 " + id));
-        assertTrue(wait.emptyHint().contains("已清除"));
+        assertTrue(wait.emptyHint().contains("中断片段"));
         assertFalse(Arrays.equals(old, body(wait)));
-        assertNull(canvas.find("draw_latest"));
+        assertNotNull(canvas.find("draw_latest"));
+        var marked = body(wait);
         for (var phase : new Phase[]{Phase.CONNECTING, Phase.CONNECTED}) {
             output.activity(phase, START + 5 * second);
-            wait.append(output.drainTo(wait));
+            output.drainTo(wait);
             assertFalse(wait.status().contains("Codex"));
             assertTrue(wait.status().endsWith(" · 请求 " + id));
             assertEquals("受理后已等待 01:10", wait.transcriptHeader(START + 70 * second));
@@ -138,16 +175,22 @@ final class StudioDrawWaitTest {
             assertFalse(wait.emptyHint().contains("开始计时"));
         }
         output.activity(Phase.ACCEPTED, START + 71 * second);
-        wait.append(output.drainTo(wait));
+        output.drainTo(wait);
         assertEquals("受理后已等待 01:12", wait.transcriptHeader(START + 72 * second));
         output.activity(Phase.GENERATING, START + 73 * second);
         output.accept("本轮重新收到的正文");
-        wait.append(output.drainTo(wait));
+        output.drainTo(wait);
+        assertArrayEquals(marked, body(wait));
+        wait.press("draw_text");
         assertArrayEquals(expected("本轮重新收到的正文"), body(wait));
+        wait.press("draw_events");
+        assertArrayEquals(marked, body(wait));
+        wait.press("draw_latest");
+        assertFalse(Arrays.equals(marked, body(wait)));
         assertEquals("本轮重新收到的正文", output.finishTranscript());
     }
 
-    @Test void reconnectWithinOneFrameKeepsTheEarliestAdmissionAndDropsUnseenText() {
+    @Test void reconnectWithinOneFrameKeepsTheEarliestAdmissionAndMarksTheFirstFragment() {
         var output = new StudioDraw.Output();
         output.bind(UUID.randomUUID(), false);
         output.activity(Phase.ACCEPTED, START);
@@ -155,7 +198,17 @@ final class StudioDrawWaitTest {
         output.activity(Phase.RETRYING, START + 1_000_000_000L);
         output.activity(Phase.CONNECTING, START + 2_000_000_000L);
         output.activity(Phase.CONNECTED, START + 3_000_000_000L);
-        assertEquals("", output.drainTo(wait));
+        output.drainTo(wait);
+        wait.press("draw_live");
+        body(wait);
+        assertNull(canvas.find("draw_text"));
+        var interruption = line(1);
+        var reference = new StudioDrawWait(10, START);
+        reference.press("draw_live");
+        reference.append("重连前的预览");
+        reference.retry(true, START + 1_000_000_000L);
+        body(reference);
+        assertArrayEquals(line(0), interruption);
         assertEquals("受理后已等待 00:04", wait.transcriptHeader(START + 4_000_000_000L));
         assertEquals("最近一次服务事件 · 4 秒前", wait.eventAge(START + 4_000_000_000L));
         assertEquals("", output.finishTranscript());
@@ -232,9 +285,10 @@ final class StudioDrawWaitTest {
         assertTrue(wait.eventAge(START + 201_000_000_000L).endsWith(" 189 秒前"));
     }
 
-    @Test void phaseChangesLeaveTheTranscriptAloneAndCancellingDisablesBothExitButtons() {
+    @Test void phaseChangesLeaveTheAnswerOnlyViewAloneAndCancellingDisablesBothExitButtons() {
         wait.press("draw_live");
         wait.append(lines(0, 20));
+        wait.press("draw_text");
         var text = body(wait);
         var stage = pixels(74, 570, 360, 32);
         for (var phase : new Phase[]{Phase.CONNECTING, Phase.CONNECTED, Phase.HEARTBEAT, Phase.ACCEPTED,
@@ -255,21 +309,44 @@ final class StudioDrawWaitTest {
         assertNotNull(canvas.find("draw_animation"));
     }
 
-    @Test void onlyRealTextChangesTheEmptyViewAndSplitCharactersMatchUnsplitOutput() {
+    @Test void leadingWhitespaceAndSplitCharactersMatchUnsplitOutput() {
         wait.press("draw_live");
         var empty = body(wait);
+        wait.activity(Phase.ACCEPTED, START);
         wait.append(" \n");
         paint(wait, 101_000_000_000L);
-        assertArrayEquals(empty, pixels(98, 261, 708, 286));
+        assertEquals("受理后已等待 01:41", wait.transcriptHeader(START + 101_000_000_000L));
         wait.append("第一行\r");
         body(wait);
         wait.append("\n第二行\t\uD835");
         body(wait);
         String longWord = "abc数".repeat(57);
         wait.append("\uDC9C " + longWord);
+        wait.press("draw_text");
         var stream = body(wait);
         assertFalse(Arrays.equals(empty, stream));
-        assertArrayEquals(expected("第一行\n第二行    𝒜 " + longWord), stream);
+        assertArrayEquals(expected(" \n第一行\n第二行    𝒜 " + longWord), stream);
+    }
+
+    @Test void aLocalHeadingAndBlankFirstDeltaRetainEveryIndentWhenTheFirstWordArrives() {
+        var output = new StudioDraw.Output();
+        wait.progress("合成进度");
+        output.next(wait.progress);
+        output.activity(Phase.ACCEPTED, START);
+        output.activity(Phase.GENERATING, START + 1);
+        output.accept("  \n\t  ");
+        var header = "\n── 合成进度 ──\n  \n\t  ";
+        assertEquals(header, output.drainTo(wait));
+        wait.press("draw_live");
+        body(wait);
+        assertNull(canvas.find("draw_text"));
+        assertFalse(wait.stage().contains("已收到公开正文"));
+        output.activity(Phase.GENERATING, START + 2);
+        output.accept("正文第一行");
+        assertEquals("正文第一行", output.drainTo(wait));
+        wait.press("draw_text");
+        assertArrayEquals(expected(header + "正文第一行"), body(wait));
+        assertEquals(header + "正文第一行", output.finishTranscript());
     }
 
     private static String lines(int first, int limit) {
@@ -293,27 +370,24 @@ final class StudioDrawWaitTest {
         var source = body(wait);
         assertFalse(Arrays.equals(query, source));
         wait.detail("   ");
-        wait.append(" \n ");
         assertEquals(revision + 2, wait.detailRevision());
         assertArrayEquals(source, body(wait));
         assertEquals("受理后已等待 00:07", wait.transcriptHeader(START + 7_000_000_000L));
         assertEquals("最近一次服务事件 · 5 秒前", wait.eventAge(START + 7_000_000_000L));
         assertNull(canvas.find("draw_text"));
-        var records = pixels(98, 319, 708, 228);
+        var records = pixels(88, 267, 725, 4 * 28);
 
         wait.activity(Phase.GENERATING, START + 8_000_000_000L);
         wait.append("第一行公开正文");
-        assertArrayEquals(expected("第一行公开正文"), body(wait));
-        assertNotNull(canvas.find("draw_events"));
-        wait.press("draw_events");
-        body(wait);
+        assertFalse(Arrays.equals(source, body(wait)));
         assertNotNull(canvas.find("draw_text"));
-        assertArrayEquals(records, pixels(98, 319, 708, 228));
+        assertArrayEquals(records, pixels(88, 267, 725, 4 * 28));
         wait.append("，第二个片段");
         body(wait);
-        assertArrayEquals(records, pixels(98, 319, 708, 228));
+        assertArrayEquals(records, pixels(88, 267, 725, 4 * 28));
         wait.press("draw_text");
         assertArrayEquals(expected("第一行公开正文，第二个片段"), body(wait));
+        assertNotNull(canvas.find("draw_events"));
         assertFalse(canvas.controls.toString().contains("example.invalid"));
     }
 
@@ -327,6 +401,10 @@ final class StudioDrawWaitTest {
         assertNotNull(canvas.find("draw_latest"));
         wait.detail("公开说明    已补充一条网页来源");
         wait.append(lines(0, 100));
+        body(wait);
+        assertArrayEquals(history, pixels(98, 319, 708, 228));
+        assertNotNull(canvas.find("draw_latest"));
+        wait.press("draw_text");
         body(wait);
         assertNull(canvas.find("draw_latest"));
         wait.scroll(1);
@@ -343,6 +421,36 @@ final class StudioDrawWaitTest {
         wait.press("draw_text");
         assertArrayEquals(answer, body(wait));
         assertNotNull(canvas.find("draw_latest"));
+    }
+
+    @Test void interruptedAnswerKeepsTheVisibleParagraphWhenReturningToTheFullTimeline() {
+        wait.press("draw_live");
+        wait.detail("模型说明  ·  先列出情形。");
+        wait.append(lines(0, 20));
+        wait.detail("检索词  ·  图论");
+        wait.append(lines(20, 60));
+        wait.press("draw_text");
+        body(wait);
+        wait.scroll(3);
+        body(wait);
+        var original = pixels(191, 267, 616, 280);
+        wait.retry(true, START + 10);
+        wait.append(lines(60, 100));
+        body(wait);
+        assertNotNull(canvas.find("draw_latest"));
+        assertNotNull(canvas.find("draw_text"));
+        var interrupted = pixels(191, 267, 616, 280);
+        assertFalse(Arrays.equals(original, interrupted));
+        var reference = new StudioDrawWait(10, START);
+        reference.press("draw_live");
+        reference.append(lines(41, 51));
+        reference.retry(true, START + 10);
+        body(reference);
+        reference.scroll(Double.MAX_VALUE);
+        body(reference);
+        assertArrayEquals(interrupted, pixels(191, 267, 616, 280));
+        wait.press("draw_latest");
+        assertArrayEquals(expected(lines(90, 100)), body(wait));
     }
 
     @Test void samePhasePublicSearchUpdatesRepaintImmediatelyWithoutExposingThemToAutomation() throws Exception {
@@ -376,26 +484,38 @@ final class StudioDrawWaitTest {
         assertEquals("", output.drain(), "Public activity cannot stand in for a completed answer");
     }
 
-    @Test void retryClearsFailedAttemptDetailsAndCancellationSuppressesLatePublicEntries() {
+    @Test void retryRetainsInterruptedEntriesAndCancellationSuppressesLatePublicEntries() {
         wait.press("draw_live");
         wait.activity(Phase.ACCEPTED, START);
         wait.detail("公开说明    仅属于第一次接收");
         wait.activity(Phase.HEARTBEAT, START + 1);
         assertFalse(wait.activityDetail(START + 2).contains("尚无检索进度"));
         wait.append("失败尝试的文字");
-        wait.press("draw_events");
+        body(wait);
+        var history = pixels(88, 267, 725, 2 * 28);
+        wait.press("draw_text");
         wait.retry(true, START + 3);
         var restarted = new StudioDrawWait(10, START);
         restarted.press("draw_live");
         restarted.retry(true, START + 3);
-        assertArrayEquals(body(restarted), body(wait));
-        wait.detail("检索词    新的尝试");
         assertFalse(Arrays.equals(body(restarted), body(wait)));
+        assertArrayEquals(history, pixels(88, 267, 725, 2 * 28));
+        assertNull(canvas.find("draw_text"));
+        assertNull(canvas.find("draw_events"));
+        wait.detail("检索词    新的尝试");
+        wait.append("本次完整回复");
+        var complete = body(wait);
+        wait.press("draw_text");
+        assertArrayEquals(expected("本次完整回复"), body(wait));
+        wait.press("draw_events");
+        assertArrayEquals(complete, body(wait));
         assertTrue(wait.requestCancel());
         wait.paint(canvas, room, START + 4);
         var cancelled = pixels(98, 261, 708, 286);
         long revision = wait.detailRevision();
         wait.detail("来源    取消后到达的公开页面");
+        wait.append("取消后迟到的正文");
+        wait.retry(true, START + 5);
         wait.activity(Phase.SEARCHED, START + 5);
         wait.paint(canvas, room, START + 6);
         assertEquals(revision, wait.detailRevision());

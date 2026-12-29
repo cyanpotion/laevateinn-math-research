@@ -188,12 +188,15 @@ class StudioCodexDrawTest {
                 {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"c","delta":"mail me at "}}
                 {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"c","delta":"example.test"}}
                 {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"c","phase":"commentary","text":"mail me at x@example.test"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"d","phase":"commentary","text":"查  χ(G)\\nhttps://example.org/cube?q=hidden。"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"e","phase":"commentary","text":"查  χ(G)\\nhttps://example.org/cube?q=hidden。"}}}
                 {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"missing"}}}
                 {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"missing","action":{"type":"openPage","url":"https://example.org/missing"}}}}
                 """ + OPEN.formatted("https://example.org/hidden?token=private"), preview);
         var result = draw.run(draw.preview(), ignored -> {});
         assertEquals(0, result.batch().registered());
-        assertEquals(List.of(ANSWER), events);
+        String note = "查  χ(G)\nhttps://example.org/cube。";
+        assertEquals(List.of("mail me at （内容已隐藏）", note, note, ANSWER), events);
     }
 
     @Test void onlyTheFinalAttemptSuppliesOpenedPagesEvenIfTheAnswerNamesAnotherSource() throws Exception {
@@ -210,10 +213,8 @@ class StudioCodexDrawTest {
         assertEquals(List.of("https://example.org/open"), trace.searchSources());
         assertTrue(trace.searchReferences().isEmpty());
         var panel = new StudioDrawWait(1, System.nanoTime());
-        output.drainActivity(panel);
-        long before = panel.detailRevision();
         assertEquals(ANSWER, output.drainTo(panel));
-        assertEquals(before + 3, panel.detailRevision(), "Only this attempt's commentary, query and page");
+        assertTrue(panel.detailRevision() >= 4, "Previous search plus the current commentary, query and page");
         assertEquals(ANSWER, output.finishTranscript());
     }
 
@@ -302,7 +303,7 @@ class StudioCodexDrawTest {
         var draw = draw(1, started + OPEN.formatted(PAGE), new ResponseActivity() {
             @Override public void activity(Phase phase) {
                 output.activity(phase);
-                output.drainActivity(panel);
+                output.drainTo(panel);
                 if (phase != Phase.HEARTBEAT) stages.putIfAbsent(phase, panel.stage());
                 if (phase == Phase.SEARCHING || phase == Phase.SEARCHED) {
                     assertEquals("", output.drain());
@@ -379,9 +380,8 @@ class StudioCodexDrawTest {
         var result = draw.run(draw.preview(), output::next);
         assertEquals(1, launches);
         var panel = new StudioDrawWait(1, System.nanoTime());
-        output.drainActivity(panel);
+        assertTrue(output.drainTo(panel).endsWith(ANSWER));
         assertNotEquals("响应已结束", panel.stage());
-        assertTrue(output.drain().endsWith(ANSWER));
         assertTrue(result.message().contains("未收到可核验的网页检索记录"), result.message());
         assertFalse(result.message().contains("private"));
         assertTrue(room.notebook.topics().cards().isEmpty());

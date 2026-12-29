@@ -78,6 +78,34 @@ final class StudioDrawAuditOutputTest {
         return audit(transcript);
     }
 
+    @Test void interleavedDetailsKeepTheirPlaceAcrossFramesAndInTheUnpaintedTail() {
+        var output = new StudioDraw.Output();
+        var panel = new StudioDrawWait(1, 0);
+        String first = "字".repeat(8191) + "𝒜\n  χ(G)   ";
+        String last = "\n正文继续\n第二行。";
+        output.accept(first);
+        output.searchQuery("paths and cycles");
+        output.drawCommentary("先查  χ(G)\n再核对公式。");
+        output.accept(last);
+        assertEquals("字".repeat(8191), output.drainTo(panel));
+        assertEquals(0, panel.detailRevision());
+        assertEquals("𝒜\n  χ(G)   " + last, output.drainTo(panel));
+        assertEquals(2, panel.detailRevision());
+        output.openedPage("https://example.org/graph");
+        output.accept("最后一段。");
+        String report = output.finishTranscript(reviewed(UUID.randomUUID(), 1, List.of()));
+        assertTrue(report.endsWith(SEPARATOR + first + "\n检索词  ·  paths and cycles\n模型说明  ·  先查  χ(G)\n再核对公式。"
+                + last + "\n已打开  ·  https://example.org/graph\n最后一段。"));
+    }
+
+    @Test void aPublicNoteCanBeReadBackEvenWhenNoFinalAnswerArrives() {
+        var output = new StudioDraw.Output();
+        output.drawCommentary("正在核对命题。");
+        assertTrue(output.finishTranscript(new TopicDraw.Result(null, "连接中断"))
+                .endsWith(SEPARATOR + "模型说明  ·  正在核对命题。"));
+        assertEquals("", output.finishTranscript());
+    }
+
     @Test void theAuditBudgetIncludesNewlinesAndTheOmissionNotice() {
         var id = UUID.randomUUID();
         String prefix = rejected(id, List.of("T1 原因"));

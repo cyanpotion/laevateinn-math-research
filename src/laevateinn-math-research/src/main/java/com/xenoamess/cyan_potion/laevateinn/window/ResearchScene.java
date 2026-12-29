@@ -300,6 +300,10 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             case GLFW_KEY_DOWN -> "DOWN";
             case GLFW_KEY_LEFT -> "LEFT";
             case GLFW_KEY_RIGHT -> "RIGHT";
+            case GLFW_KEY_HOME -> "HOME";
+            case GLFW_KEY_END -> "END";
+            case GLFW_KEY_PAGE_UP -> "PAGE_UP";
+            case GLFW_KEY_PAGE_DOWN -> "PAGE_DOWN";
             default -> null;
         };
     }

@@ -21,7 +21,8 @@ final class StudioCommands {
             + "(?!(?:[\\s\\S]*[^\\ud800-\\udbff])?[\\udc00-\\udfff])"
             + "[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f]+" + END);
     private static final List<String> KEYS = java.util.stream.Stream.concat(
-            java.util.stream.Stream.of("TAB", "ESCAPE", "SPACE", "ENTER", "UP", "DOWN", "LEFT", "RIGHT", "CTRL+V"),
+            java.util.stream.Stream.of("TAB", "ESCAPE", "SPACE", "ENTER", "UP", "DOWN", "LEFT", "RIGHT", "CTRL+V",
+                    "HOME", "END", "PAGE_UP", "PAGE_DOWN"),
             StudioKeymap.choices().stream()).toList();
     private static final String EDITABLE = " Requires state.screen=DESK, state.kind=NOTES and "
             + "state.edition=state.versions (both zero before the first save) and state.autoResearch=false.";
@@ -68,7 +69,7 @@ final class StudioCommands {
                     + "are private to the desktop. While pending only quit is available through automation. "
                     + "In SETTINGS or PAPER_TOOLS use literature_watch to "
                     + "inspect LITERATURE_WATCH and watch_back to return. Settings, queries and history are desktop only. "
-                    + "Check state.drawing, state.drawBackground and state.drawResultReady. The draw animation, live output, draw_events and draw_text views, and draw_transcript replay are desktop only. In POOL, press reveal_skip while state.revealing=true. "
+                    + "Check state.drawing, state.drawBackground and state.drawResultReady. The draw animation, draw_events timeline, draw_text answer, draw_latest and draw_transcript replay are desktop only. HOME, END, PAGE_UP and PAGE_DOWN scroll the desktop timeline. In POOL, press reveal_skip while state.revealing=true. "
                     + "The badge and filtered match count are hidden until the reveal ends. "
                     + "Use discard_view to enter or leave pending reviews and F cards (state.discards). Use previous, next or card_detail to inspect. "
                     + "Only a player on the desktop can start topic_recheck for a pending card after previewing a new request. "

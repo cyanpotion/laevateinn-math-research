@@ -829,7 +829,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         String observedStage = !drawBackground && drawWait.observing() ? drawWait.stage() : null;
         long details = drawWait.detailRevision();
         String text = output == null ? "" : output.drainTo(drawWait);
-        if (!text.isEmpty()) drawWait.append(text);
         // Retain deltas in the tray without painting a hidden transcript on each token.
         if (drawBackground || nativeMode && !attentive) {
             if (previous != null && !previous.equals(drawWait.status())) revision++;
@@ -838,7 +837,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         long frame = clockNanos / (drawWait.observing() || options.reduceRevealMotion()
                 ? 1_000_000_000L : 33_333_333L);
-        // Reconnecting clears the previous preview even when no new text arrived this tick.
+        // A service event can add a row before the next text delta.
         if ((attentive && frame != drawFrame)
                 || observedStage != null && (!text.isEmpty() || details != drawWait.detailRevision()
                         || !observedStage.equals(drawWait.stage()))) {
@@ -1226,6 +1225,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "ESCAPE" -> drawWait.press("draw_animation");
                 case "UP" -> drawWait.scroll(1);
                 case "DOWN" -> drawWait.scroll(-1);
+                case "HOME" -> drawWait.scroll(Double.MAX_VALUE);
+                case "END" -> drawWait.press("draw_latest");
+                case "PAGE_UP" -> drawWait.scroll(3);
+                case "PAGE_DOWN" -> drawWait.scroll(-3);
                 default -> { }
             }
             return;

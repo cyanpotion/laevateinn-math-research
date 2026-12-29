@@ -253,6 +253,12 @@ final class StudioDrawWaitJourneyTest {
         assertTrue(room.input("ui_click", at).path("ok").asBoolean(), id);
     }
 
+    private void localKey(String key) {
+        var input = JSON.createObjectNode().put("key", key);
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_key", input), key);
+        assertTrue(room.input("ui_key", input).path("ok").asBoolean(), key);
+    }
+
     private void waiting(boolean live) throws IOException {
         assertNotNull(room.drawWait);
         assertEquals(live, room.drawWait.observing());
@@ -270,17 +276,12 @@ final class StudioDrawWaitJourneyTest {
     }
 
     private int[] transcript() {
-        // The third row overlaps the centered reconnect notice while the transcript is empty.
-        return room.render().getRGB(98, 261, 708, 58, null, 0, 708);
-    }
-
-    private int[] visibleRows() {
-        return room.render().getRGB(98, 261, 708, 286, null, 0, 708);
+        return room.render().getRGB(88, 263, 727, 288, null, 0, 727);
     }
 
     private int[] streamText(Reply reply, int[] before) throws InterruptedException {
         reply.first.complete(null);
-        await(() -> !Arrays.equals(before, transcript()));
+        await(() -> control("draw_text") != null && !Arrays.equals(before, transcript()));
         var prefix = transcript();
         reply.second.complete(null);
         await(() -> !Arrays.equals(prefix, transcript()));
@@ -336,6 +337,26 @@ final class StudioDrawWaitJourneyTest {
         click("draw_live");
         waiting(true);
         assertArrayEquals(complete, transcript());
+        if (ending == Ending.COMPLETE) {
+            localKey("HOME");
+            var beginning = transcript();
+            assertFalse(Arrays.equals(complete, beginning));
+            assertNotNull(control("draw_latest"));
+            localKey("PAGE_DOWN");
+            var next = transcript();
+            assertFalse(Arrays.equals(beginning, next));
+            localKey("PAGE_UP");
+            assertArrayEquals(beginning, transcript());
+            localKey("DOWN");
+            var scrolled = transcript();
+            assertFalse(Arrays.equals(scrolled, beginning) || Arrays.equals(scrolled, next));
+            localKey("UP");
+            assertArrayEquals(beginning, transcript());
+            localKey("END");
+            assertArrayEquals(complete, transcript());
+            assertNull(control("draw_latest"));
+            waiting(true);
+        }
         finish(reply, ending);
         assertNull(control("draw_live"));
         assertNull(control("draw_animation"));
@@ -610,7 +631,8 @@ final class StudioDrawWaitJourneyTest {
         assertEquals(replies.size(), calls.size(), () -> room.message);
         assertSame(panel, room.drawWait);
         assertTrue(panel.observing());
-        assertArrayEquals(empty, transcript(), "The old preview must clear before new deltas arrive");
+        await(() -> control("draw_text") == null && !Arrays.equals(empty, transcript()));
+        assertNull(control("draw_events"), "Only the timeline is available while awaiting a new answer");
         var next = calls.getLast();
         assertEquals(original.clientId(), next.clientId());
         assertEquals(original.auth(), next.auth());
@@ -664,7 +686,7 @@ final class StudioDrawWaitJourneyTest {
         assertTrue(pool.batches().isEmpty());
         assertTrue(pool.cards().isEmpty());
         resumed.first.complete(null);
-        await(() -> !Arrays.equals(empty, transcript()));
+        await(() -> control("draw_text") != null);
         resumed.second.complete(null);
         finish(resumed, Ending.COMPLETE);
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
@@ -688,33 +710,41 @@ final class StudioDrawWaitJourneyTest {
         var empty = transcript();
         byte[] privateScreen = room.screenshot();
         lost.first.complete(null);
-        await(() -> !Arrays.equals(empty, transcript()));
-        var reference = visibleRows();
+        await(() -> control("draw_text") != null);
+        click("draw_text");
+        var reference = transcript();
         lost.second.complete(null);
-        // The numbered rows occur at both ends. A leaked function fragment changes the visible tail.
-        await(() -> room.drawWait.stage().equals("网页检索工具正在工作") && Arrays.equals(reference, visibleRows()));
+        // The numbered rows occur at both ends. The search event belongs to the timeline only.
+        await(() -> room.drawWait.stage().equals("网页检索工具正在工作") && Arrays.equals(reference, transcript()));
+        click("draw_events");
+        assertFalse(Arrays.equals(reference, transcript()));
         assertFalse(room.state().toString().contains("fixture_"));
         assertArrayEquals(privateScreen, room.screenshot());
         room.chatWheel(1);
-        var anchor = visibleRows();
+        var anchor = transcript();
         assertFalse(Arrays.equals(reference, anchor));
         click("draw_background");
         click("chat");
         click("chat_close");
         click("draw_view");
-        assertArrayEquals(anchor, visibleRows());
+        assertArrayEquals(anchor, transcript());
         assertNotNull(control("draw_latest"));
 
         // Significant JSON stays short. Whitespace alone makes the final replay span many UI ticks.
         String corrected = topics(1, 1).replace(",\"field\":", ",\n" + " \n".repeat(36_000) + "\"field\":");
         var resumed = new Reply(corrected);
         reconnect(lost, resumed, empty);
-        assertNull(control("draw_latest"));
+        assertNotNull(control("draw_latest"));
+        var interrupted = transcript();
+        assertFalse(Arrays.equals(anchor, interrupted), "Interrupted paragraphs are marked in a different color");
         assertFalse(calls.getLast().body().toString().contains("fixture_"));
         assertTrue(room.notebook.topics().batches().isEmpty());
         resumed.first.complete(null);
-        await(() -> !Arrays.equals(empty, transcript()));
-        assertFalse(Arrays.equals(anchor, visibleRows()));
+        await(() -> control("draw_text") != null);
+        assertArrayEquals(interrupted, transcript(), "New text must not move the earlier reading position");
+        click("draw_latest");
+        assertFalse(Arrays.equals(interrupted, transcript()));
+        assertNull(control("draw_latest"));
         resumed.second.complete(null);
         finish(resumed, Ending.COMPLETE);
         var batch = room.notebook.topics().latestReveal().orElseThrow();
@@ -726,8 +756,15 @@ final class StudioDrawWaitJourneyTest {
         String separator = "\n\n模型公开输出\n";
         int body = room.report.indexOf(separator);
         assertTrue(body > 0);
-        assertEquals(corrected, room.report.substring(body + separator.length()));
-        for (String hidden : List.of("fixture_", "fc_unfinished", "call_hidden", "Paths of length 101")) {
+        var replay = room.report.substring(body + separator.length());
+        int previous = replay.indexOf(lost.text);
+        int boundary = replay.indexOf("【重连");
+        int complete = replay.indexOf(corrected);
+        assertTrue(replay.startsWith("【已中断") && previous > 0 && boundary >= previous + lost.text.length());
+        assertTrue(complete > boundary);
+        assertEquals(complete, replay.lastIndexOf(corrected));
+        assertFalse(room.state().toString().contains("Paths of length 101"));
+        for (String hidden : List.of("fixture_", "fc_unfinished", "call_hidden")) {
             assertFalse(room.report.contains(hidden));
             assertFalse(room.state().toString().contains(hidden));
         }
@@ -801,7 +838,8 @@ final class StudioDrawWaitJourneyTest {
         assertFalse(input.contains("Paths of length 101"));
         assertFalse(input.contains("Paths of length 121"));
         click("draw_live");
-        assertArrayEquals(empty, transcript());
+        assertNull(control("draw_text"));
+        assertNull(control("draw_latest"));
         streamText(fresh, empty);
         finish(fresh, Ending.COMPLETE);
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);

@@ -20,7 +20,7 @@ final class StudioRetryWaitTest {
         panel.progress("正在检索 1 张" + REQUEST);
         output.activity(Phase.ACCEPTED, SECOND);
         output.activity(Phase.RETRYING, 14 * SECOND);
-        output.drainActivity(panel);
+        output.drainTo(panel);
         assertEquals(RETRY, panel.stage());
         assertEquals(RETRY + REQUEST, panel.status());
         assertEquals("受理后已等待 00:14", panel.transcriptHeader(15 * SECOND));
@@ -29,32 +29,32 @@ final class StudioRetryWaitTest {
         assertTrue(panel.activityDetail(15 * SECOND).contains("等待连接恢复"));
         output.activity(Phase.RETRYING, 16 * SECOND);
         output.activity(Phase.HEARTBEAT, 17 * SECOND);
-        output.drainActivity(panel);
+        output.drainTo(panel);
         assertEquals(RETRY, panel.stage());
         assertEquals(RETRY + REQUEST, panel.status());
         assertEquals("最近一次服务事件 · 1 秒前", panel.eventAge(18 * SECOND));
         assertEquals("受理后已等待 00:17", panel.transcriptHeader(18 * SECOND));
         output.activity(Phase.SEARCHING, 19 * SECOND);
-        output.drainActivity(panel);
+        output.drainTo(panel);
         assertEquals("正在检索网页" + REQUEST, panel.status());
         assertTrue(panel.emptyHint().contains("等待检索结果"));
         assertEquals("受理后已等待 00:19", panel.transcriptHeader(20 * SECOND));
         output.activity(Phase.GENERATING, 21 * SECOND);
         output.accept("首次输出");
-        panel.append(output.drainTo(panel));
+        output.drainTo(panel);
         assertTrue(panel.stage().contains("已收到公开正文"));
         assertEquals("正在接收公开正文" + REQUEST, panel.status());
         assertTrue(panel.activityDetail(22 * SECOND).contains("上次公开正文 1 秒前"));
     }
 
-    @Test void hiddenPreviewIsClearedAndOnlyNewEventsEstablishProgress() {
+    @Test void hiddenPreviewIsMarkedInterruptedAndOnlyNewEventsEstablishProgress() {
         panel.activity(Phase.ACCEPTED, SECOND);
         panel.activity(Phase.SEARCHED, SECOND);
         panel.activity(Phase.GENERATING, 2 * SECOND);
         panel.append("部分文字");
         panel.activity(Phase.RETRYING, 3 * SECOND);
         assertEquals(RETRY, panel.status());
-        assertTrue(panel.emptyHint().contains("已清除"));
+        assertTrue(panel.emptyHint().contains("中断片段"));
         assertTrue(panel.emptyHint().contains("以本机审核为准"));
         assertTrue(panel.activityDetail(4 * SECOND).contains("从头显示"));
         panel.activity(Phase.GENERATING, 5 * SECOND);
@@ -118,7 +118,9 @@ final class StudioRetryWaitTest {
                 panel.activity(Phase.RETRYING, 4 * SECOND);
                 panel.paint(c, room, now);
                 assertFalse(Arrays.equals(rows, c.frame.getRGB(98, 261, 708, 286, null, 0, 708)));
-                assertNull(c.find("draw_latest"));
+                assertNotNull(c.find("draw_latest"));
+                assertNull(c.find("draw_text"));
+                var interrupted = c.frame.getRGB(98, 261, 708, 286, null, 0, 708);
                 assertEquals(RETRY + REQUEST, panel.status());
                 assertEquals("受理后已等待 23:59:59", panel.transcriptHeader(now));
                 assertTrue(c.width(panel.emptyHint(), 18) <= 708);
@@ -140,19 +142,25 @@ final class StudioRetryWaitTest {
                 panel.activity(Phase.GENERATING, now + 2 * SECOND);
                 panel.append(answer);
                 panel.paint(c, room, now + 2 * SECOND);
+                assertArrayEquals(interrupted, c.frame.getRGB(98, 261, 708, 286, null, 0, 708));
+                panel.press("draw_text");
+                panel.paint(c, room, now + 2 * SECOND);
                 int[] replay = c.frame.getRGB(98, 261, 708, 286, null, 0, 708);
                 var clean = new StudioDrawWait(1, 0);
                 clean.press("draw_live");
                 clean.append(answer);
                 clean.paint(c, room, now + 2 * SECOND);
                 assertArrayEquals(c.frame.getRGB(98, 261, 708, 286, null, 0, 708), replay);
-                // Even a complete restart between two game ticks must clear the old visible rows.
+                // A same-tick restart retains the interruption in the timeline only.
                 var output = new StudioDraw.Output();
                 output.activity(Phase.RETRYING, now + 3 * SECOND);
                 output.activity(Phase.GENERATING, now + 4 * SECOND);
                 output.accept(answer);
-                output.drainActivity(panel);
-                panel.append(output.drain());
+                output.drainTo(panel);
+                panel.paint(c, room, now + 4 * SECOND);
+                assertNotNull(c.find("draw_text"));
+                assertArrayEquals(interrupted, c.frame.getRGB(98, 261, 708, 286, null, 0, 708));
+                panel.press("draw_text");
                 panel.paint(c, room, now + 4 * SECOND);
                 assertArrayEquals(replay, c.frame.getRGB(98, 261, 708, 286, null, 0, 708));
             } finally {

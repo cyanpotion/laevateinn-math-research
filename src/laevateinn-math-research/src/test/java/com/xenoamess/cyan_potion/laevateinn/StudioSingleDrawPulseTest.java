@@ -17,11 +17,11 @@ final class StudioSingleDrawPulseTest {
         var output = new StudioDraw.Output();
         output.activity(Phase.ACCEPTED, SECOND);
         output.activity(Phase.SEARCHING, SECOND);
-        output.drainActivity(panel);
+        output.drainTo(panel);
         assertEquals("受理后已等待 00:50", panel.transcriptHeader(51 * SECOND));
         assertTrue(panel.emptyHint().contains("等待检索结果"));
         output.activity(Phase.HEARTBEAT, 53 * SECOND);
-        output.drainActivity(panel);
+        output.drainTo(panel);
         assertEquals("受理后已等待 01:00", panel.transcriptHeader(61 * SECOND));
         assertEquals("最近一次服务事件 · 8 秒前", panel.eventAge(61 * SECOND));
     }
@@ -30,7 +30,7 @@ final class StudioSingleDrawPulseTest {
         var output = new StudioDraw.Output();
         output.activity(Phase.ACCEPTED, 0);
         output.activity(Phase.ACCEPTED, SECOND);
-        output.drainActivity(panel);
+        output.drainTo(panel);
         assertEquals("受理后已等待 00:50", panel.transcriptHeader(50 * SECOND));
         assertEquals("最近一次服务事件 · 49 秒前", panel.eventAge(50 * SECOND));
     }
@@ -42,13 +42,13 @@ final class StudioSingleDrawPulseTest {
         output.activity(Phase.GENERATING, 6 * SECOND);
         output.accept("  \n");
         output.activity(Phase.HEARTBEAT, 7 * SECOND);
-        panel.append(output.drainTo(panel));
+        output.drainTo(panel);
         assertEquals("已完成一次网页检索", panel.status());
         assertEquals("检索完成于 5 秒前  ·  等待公开正文  ·  上次保活 3 秒前", panel.activityDetail(10 * SECOND));
         assertFalse(panel.stage().contains("已收到公开正文"));
         output.activity(Phase.GENERATING, 12 * SECOND);
         output.accept("公开正文");
-        panel.append(output.drainTo(panel));
+        output.drainTo(panel);
         assertEquals("检索完成于 10 秒前  ·  上次公开正文 3 秒前", panel.activityDetail(15 * SECOND));
     }
 
@@ -175,8 +175,7 @@ final class StudioSingleDrawPulseTest {
         output.activity(Phase.ACCEPTED, SECOND);
         output.activity(Phase.GENERATING, 5 * SECOND);
         output.accept(" \n");
-        output.drainActivity(panel);
-        panel.append(output.drain());
+        output.drainTo(panel);
         assertTrue(panel.activityDetail(7 * SECOND).contains("尚无检索进度或公开正文"));
         assertFalse(panel.stage().contains("已收到公开正文"));
     }
@@ -213,7 +212,7 @@ final class StudioSingleDrawPulseTest {
         assertEquals("", panel.backgroundHint(2 * SECOND));
     }
 
-    @Test void firstPublicLineReplacesWaitingAndBackgroundHints(@TempDir Path home) throws Exception {
+    @Test void firstPublicLineRetainsTheServiceAndHeartbeatRows(@TempDir Path home) throws Exception {
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             var c = new StudioCanvas();
             c.g = c.frame.createGraphics();
@@ -222,19 +221,24 @@ final class StudioSingleDrawPulseTest {
                 panel.activity(Phase.ACCEPTED, SECOND);
                 panel.paint(c, room, SECOND);
                 assertNotNull(c.find("draw_background"));
-                int[] hints = c.frame.getRGB(98, 315, 708, 160, null, 0, 708);
-                assertTrue(Arrays.stream(hints).anyMatch(p -> p != hints[0]));
+                int[] service = c.frame.getRGB(98, 267, 708, 27, null, 0, 708);
+                assertTrue(Arrays.stream(service).anyMatch(p -> p != service[0]));
+                assertNull(c.find("draw_text"));
                 panel.append(" \n");
                 panel.activity(Phase.HEARTBEAT, 31 * SECOND);
                 panel.paint(c, room, 31 * SECOND);
-                assertFalse(Arrays.equals(hints, c.frame.getRGB(98, 315, 708, 160, null, 0, 708)));
+                assertArrayEquals(service, c.frame.getRGB(98, 267, 708, 27, null, 0, 708));
+                int[] waiting = c.frame.getRGB(98, 267, 708, 3 * 28, null, 0, 708);
+                assertNull(c.find("draw_text"));
                 assertTrue(panel.emptyHint().contains("只收到保活信号"));
                 panel.append("第一段公开文字");
                 panel.paint(c, room, 32 * SECOND);
                 assertEquals("模型公开输出", panel.transcriptHeader(32 * SECOND));
                 assertTrue(panel.activityDetail(32 * SECOND).contains("上次公开正文"));
-                assertTrue(Arrays.stream(c.frame.getRGB(98, 315, 708, 160, null, 0, 708))
-                        .allMatch(p -> p == hints[0]));
+                assertArrayEquals(waiting, c.frame.getRGB(98, 267, 708, 3 * 28, null, 0, 708));
+                assertNotNull(c.find("draw_text"));
+                var line = c.frame.getRGB(191, 351, 615, 27, null, 0, 615);
+                assertTrue(Arrays.stream(line).anyMatch(p -> p != line[0]));
             } finally {
                 c.g.dispose();
             }

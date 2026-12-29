@@ -229,7 +229,10 @@ final class StudioCommandsTest {
     @Test void keyAndControlNamesAreExact() {
         var arg = JSON.createObjectNode();
         var keys = schema("ui_key", "key").get("enum");
-        assertEquals(30, keys.size());
+        assertEquals(34, keys.size());
+        for (String key : List.of("HOME", "END", "PAGE_UP", "PAGE_DOWN")) {
+            StudioCommands.check("ui_key", arg.put("key", key));
+        }
         for (JsonNode key : keys) StudioCommands.check("ui_key", arg.set("key", key));
         for (String key : List.of("enter", "ALT+0", "F13", "ALT+F4", "CTRL+V ")) reject("ui_key", arg.put("key", key));
         arg.removeAll();

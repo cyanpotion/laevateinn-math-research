@@ -27,6 +27,11 @@ final class ResearchSceneTest {
             assertEquals(command, ResearchScene.shortcut(GLFW_KEY_F1 + i, 0));
             assertEquals(command, ResearchScene.shortcut(GLFW_KEY_F1 + i, GLFW_MOD_CAPS_LOCK));
         }
+        for (var key : java.util.Map.of(GLFW_KEY_HOME, "HOME", GLFW_KEY_END, "END",
+                GLFW_KEY_PAGE_UP, "PAGE_UP", GLFW_KEY_PAGE_DOWN, "PAGE_DOWN").entrySet()) {
+            assertEquals(key.getValue(), ResearchScene.shortcut(key.getKey(), 0));
+            assertNull(ResearchScene.shortcut(key.getKey(), GLFW_MOD_ALT));
+        }
         assertNull(ResearchScene.shortcut(GLFW_KEY_F13, 0));
         assertNull(ResearchScene.shortcut(GLFW_KEY_0, GLFW_MOD_ALT));
         assertNull(ResearchScene.shortcut(GLFW_KEY_F4, GLFW_MOD_ALT));
