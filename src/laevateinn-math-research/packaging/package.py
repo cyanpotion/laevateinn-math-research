@@ -11,7 +11,7 @@ import sys
 import tarfile
 import tempfile
 import wave
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZipFile, ZipInfo
 
 HERE = Path(__file__).absolute().parent
 GAME = HERE.parent
@@ -22,6 +22,9 @@ import install_codex as codex
 import sync_public_rules as rules
 
 MODULE = "laevateinn-math-research"
+STEAM_CLIENT = "steamworks4j-1.10.0.jar"
+STEAM_CLIENT_SHA256 = "2da3d053f0405b6aeb68f94ab281f8eb827e7a9fc66230b7efb077be8aec2d64"
+STEAM_JAVA = "steamworks4j-1.10.0-java.jar"
 MAIN = "com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays"
 FONT = "engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"
 SETTINGS = "settings/LaevateinnSettings.x8l"
@@ -49,6 +52,24 @@ def copy(source, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     with source.open("rb") as reader, destination.open("xb") as writer:
         shutil.copyfileobj(reader, writer, 1024 * 1024)
+    return destination
+
+
+def steam_java(source, destination):
+    """GameManager links Steam callbacks even with runWithSteam=0. Keep only the pinned client classes."""
+    source = codex.checked_path(source, directory=False)
+    with source.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != STEAM_CLIENT_SHA256:
+            raise ValueError("Unexpected steamworks4j client SHA-256.")
+        stream.seek(0)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with ZipFile(stream) as client, ZipFile(destination, "x") as output:
+            for name in sorted(client.namelist()):
+                if re.fullmatch(r"com/codedisaster/steamworks/[\w$]+\.class", name, re.ASCII):
+                    # Store unchanged bytecode with fixed ZIP metadata on every host.
+                    entry = ZipInfo(name, (2000, 1, 1, 0, 0, 0))
+                    entry.create_system = 3
+                    output.writestr(entry, client.read(name))
     return destination
 
 
@@ -255,7 +276,7 @@ def dependency_notices(stage, artifacts):
             raise ValueError("Unexpected or duplicate dependency source record.")
         if digest(stage / "lib" / name) != binary_hash:
             raise ValueError(f"Dependency SHA-256 mismatch: {name}")
-        sources = artifacts[name].with_name(Path(name).stem + "-sources.jar")
+        sources = artifacts[name].with_name(artifacts[name].stem + "-sources.jar")
         if digest(copy(sources, target / sources.name)) != source_hash:
             raise ValueError(f"Source SHA-256 mismatch: {sources.name}")
         if not (target / license_file).exists():
@@ -283,6 +304,7 @@ def dependencies(manifest, stage, platform, version):
     supplemental = {}
     seen = set()
     required = {"org/apache/pdfbox/pdmodel/PDDocument.class", "com/auth0/jwt/JWT.class",
+                "com/codedisaster/steamworks/SteamUserCallback.class",
                 "com/fasterxml/jackson/databind/ObjectMapper.class", "com/xenoamess/cyan_potion/base/GameManager.class",
                 "com/xenoamess/cyan_potion/mcp/AutomationBridge.class", "org/lwjgl/glfw/GLFW.class"}
     natives = set()
@@ -297,10 +319,16 @@ def dependencies(manifest, stage, platform, version):
         if path.name.lower() in seen:
             raise ValueError(f"Duplicate jar in runtime classpath: {path.name}")
         seen.add(path.name.lower())
-        relative = "lib/" + path.name
+        if path.name == "steamworks4j-server-1.10.0.jar":
+            continue
+        if path.name.lower().startswith("steamworks4j-") and path.name != STEAM_CLIENT:
+            raise ValueError(f"Unreviewed Steam dependency: {path.name}")
+        name = STEAM_JAVA if path.name == STEAM_CLIENT else path.name
+        relative = "lib/" + name
         if not path.is_file():
             raise ValueError(f"Missing local dependency: {path.name}. Supply the target platform's native jars.")
-        with ZipFile(copy(path, stage / relative)) as jar:
+        stage_jar = steam_java if path.name == STEAM_CLIENT else copy
+        with ZipFile(stage_jar(path, stage / relative)) as jar:
             names = jar.namelist()
             if any(re.search(r"(?i)(?:^|/)(?:\.git|\.laevateinn|researches|paper_lessons_learned|auth\.json)(?:/|$)",
                              name) for name in names):
@@ -316,9 +344,9 @@ def dependencies(manifest, stage, platform, version):
                         check_binary(stream, platform, path.name)
                 natives.add(path.name.rsplit("-", 3)[0])
             if locations := license_locations(path, names):
-                licenses[path.name] = locations
+                licenses[name] = locations
             else:
-                supplemental[path.name] = path
+                supplemental[name] = path
         classpath.append(relative)
     if required or not {"lwjgl", "lwjgl-glfw", "lwjgl-openal", "lwjgl-opengl", "lwjgl-stb"} <= natives:
         raise ValueError("Incomplete engine, game or native dependencies. Use target/runtime-classpath.txt.")

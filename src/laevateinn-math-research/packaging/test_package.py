@@ -512,6 +512,34 @@ class PackageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "NOTICE"):
             package.check_runtime_notices(self.root, metadata)
 
+    def test_steam_only_stages_pinned_client_bytecode(self):
+        client = self.root / "steamworks4j/1.10.0" / package.STEAM_CLIENT
+        client.parent.mkdir(parents=True)
+        callback = "com/codedisaster/steamworks/SteamUserCallback.class"
+        with ZipFile(client, "w") as jar:
+            jar.writestr(callback, b"callback")
+            for name in ("steam_api64.dll", "libsteamworks4j.so", "libsteam_api.dylib", "other/Extra.class"):
+                jar.writestr(name, b"omit")
+        server = self.root / "steamworks4j-server/1.10.0/steamworks4j-server-1.10.0.jar"
+        server.parent.mkdir(parents=True)
+        server.write_bytes(b"never opened")
+        manifest = self.root / "cp.txt"
+        manifest.write_text(f"{server};{client}", encoding="utf-8")
+        stage = self.root / "out"
+        with self.assertRaisesRegex(ValueError, "client SHA-256"):
+            package.dependencies(manifest, stage, "windows", "1")
+        original = package.digest(client)
+        with patch.object(package, "STEAM_CLIENT_SHA256", original):
+            with self.assertRaisesRegex(ValueError, "Incomplete engine"):
+                package.dependencies(manifest, stage, "windows", "1")
+            staged = stage / "lib" / package.STEAM_JAVA
+            self.assertEqual([staged], list(staged.parent.iterdir()))
+            with ZipFile(staged) as jar:
+                self.assertEqual([callback], jar.namelist())
+                self.assertEqual(b"callback", jar.read(callback))
+            self.assertEqual(package.digest(staged), package.digest(package.steam_java(client, self.root / "again.jar")))
+        self.assertEqual(original, package.digest(client))
+
     def test_native_label_requires_an_actual_windows_x64_library(self):
         path = self.root / "lwjgl" / "1" / "lwjgl-1-natives-windows.jar"
         path.parent.mkdir(parents=True)

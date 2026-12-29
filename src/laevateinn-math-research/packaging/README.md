@@ -25,7 +25,9 @@
 
 ## 准备依赖源码和许可
 
-[来源表](licenses/dependencies/SOURCES.tsv)列出了 11 个需要另附许可的 Java 依赖。请先按表中 `source_url` 准备同版 `-sources.jar`，放在本地 Maven 仓库相应运行库旁边。例如，`commonx-0.13.1.jar` 旁应有 `commonx-0.13.1-sources.jar`。源码包无需加入 `runtime-classpath.txt`。
+[来源表](licenses/dependencies/SOURCES.tsv)列出了 10 个需要另附许可的 Java 依赖。请先按表中 `source_url` 准备同版 `-sources.jar`，放在本地 Maven 仓库相应运行库旁边。例如，`commonx-0.13.1.jar` 旁应有 `commonx-0.13.1-sources.jar`。源码包无需加入 `runtime-classpath.txt`。
+
+发行设置为 `runWithSteam=0`，引擎启动仍需加载客户端回调接口。请准备 Maven 原件 `steamworks4j-1.10.0.jar` 和 `steamworks4j-1.10.0-sources.jar`。打包脚本核对原件后，仅将客户端 Java 类写入 `steamworks4j-1.10.0-java.jar`，保留 MIT 声明和原源码包，排除 Steam 原生库、服务器包及其源码包。两平台的清单验收会核对精简包的固定摘要和许可索引。
 
 打包时逐一检查运行库与源码包的 SHA-256，附上[许可和来源说明](licenses/dependencies/SOURCES.md)，并补上 commonx 源码包缺少的两个 Java 9 变体。文件放在发行目录的 `licenses/dependencies/`，不加入游戏类路径。缺少文件、版本或摘要不符时停止。升级依赖时同步复核上游许可、源码和来源表。
 
@@ -77,5 +79,5 @@ node "$packaging\verify-windows.mjs" $release --headless
 - `app/classpath.args` 使用有序相对路径，`lib/` 存放对应依赖。引擎启动需要 `settings/` 中的窗口设置、`resources/` 中的文字、图标与着色器和引擎字体。
 - 游戏 jar 必须包含三张研究室插画、序章和五段配乐与一段暮钟音效，六个音频文件均为双声道 16 位 PCM。自动化不验证扬声器播放效果。
 - 十套题卡皮肤各保留一张横排六格的 1344×278 图集，并配一张同名的 F 废牌 `art/topic-cards/discard/<key>.png`。废牌为 224×278 的非隔行 RGBA 图。打包时逐张核对文件名、PNG 签名、IHDR 和头部校验码。
-- 按 `LICENSE`、`licenses/dependencies.tsv`、Java 的 `release`、`NOTICE` 及 `legal/` 核对来源和随附声明。Windows 验收检查每个运行库是否列入许可索引、索引引用的外部文件是否在清单内。正式分发前仍须复核原生库的再发行条件和第三方源码交付，尤其是 Steam 原生组件、Temurin 和 Codex 随附组件。
+- 按 `LICENSE`、`licenses/dependencies.tsv`、Java 的 `release`、`NOTICE` 及 `legal/` 核对来源和随附声明。Windows 验收检查每个运行库是否列入许可索引、索引引用的外部文件是否在清单内。正式分发前仍须复核原生库的再发行条件和第三方源码交付，尤其是 Temurin 和 Codex 随附组件。
 - 只分发尚未游玩、核对过摘要的发行目录。个人档案、旧安装、桌面设置、日志、论文及研究经验均不作为打包输入。维护公开规范时，先审查具体文件再增补白名单。

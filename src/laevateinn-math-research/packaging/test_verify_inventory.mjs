@@ -109,6 +109,38 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     'licenses/dependencies/commonx-java9/AtomicBooleanx.java', 'runtime/java/conf/management/jmxremote.password.template',
     'runtime/java/conf/security/policy/unlimited/default_US_export.policy', 'runtime/java/legal/java.base/asm.md'];
   const sums = names.map(row).join('\n') + '\n';
+  test(platform + ' requires the Java-only Steam client with its notices and rejects the original bundles', async t => {
+    const { source } = await fixture(t, [], []);
+    await mkdir(source);
+    const jar = 'lib/steamworks4j-1.10.0-java.jar';
+    const base = row('lib/base-0.167.3-SNAPSHOT.jar') + '\n';
+    const notices = ['licenses/dependencies/steamworks4j-LICENSE.txt',
+      'licenses/dependencies/steamworks4j-1.10.0-sources.jar',
+      'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv'];
+    const catalog = await readFile(new URL('./licenses/dependencies/SOURCES.tsv', import.meta.url), 'utf8');
+    const digest = catalog.split(/\r?\n/).find(line => line.startsWith(jar.slice(4) + '\t')).split('\t')[1];
+    const client = digest + '  ' + jar + '\n';
+    const reject = async (manifest, message) => {
+      await writeFile(join(source, 'SHA256SUMS'), manifest);
+      await assert.rejects(verifyInventory(source, platform), message);
+    };
+    await reject(sums + base, { message: 'Missing required release file: ' + jar });
+    await reject(sums + base + row(jar), /Java-only steamworks4j/);
+    for (const other of ['lib/steamworks4j-1.10.0.jar', 'lib/steamworks4j-server-1.10.0.jar',
+      'lib/Steamworks4j-2.0.jar', 'licenses/dependencies/steamworks4j-server-1.10.0-sources.jar']) {
+      await reject(sums + base + client + row(other), /Unexpected release path/);
+    }
+    const inventory = new Set([jar, ...notices]);
+    const index = listed => 'jar\tlicense or notice\n' + jar + '\t' + listed.join(', ') + '\n';
+    checkDependencyInventory(index(notices), inventory);
+    for (const missing of notices) {
+      await reject(sums.replace(row(missing) + '\n', '') + client + base,
+        { message: 'Missing required release file: ' + missing });
+      assert.throws(() => checkDependencyInventory(index(notices.filter(name => name !== missing)), inventory),
+        { message: 'Missing steamworks4j dependency notice: ' + missing });
+    }
+  });
+
   test(platform + ' requires the Nuklear font notices on disk and in the native jar entry', async t => {
     const { source } = await fixture(t, [], []);
     await mkdir(source);

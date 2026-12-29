@@ -24,7 +24,6 @@ class DependencyLicenseTest(unittest.TestCase):
             "multi_language": ("2018 XenoAmess",),
             "SDL_GameControllerDB_Util": ("2019 XenoAmess", "1997-2022 Sam Lantinga"),
             "steamworks4j": ("2014-2025 Daniel Ludwig",),
-            "steamworks4j-server": ("2014-2025 Daniel Ludwig",),
             "x8l": ("2018 XenoAmess",),
         }
         notices = set()
@@ -43,7 +42,8 @@ class DependencyLicenseTest(unittest.TestCase):
                     self.assertTrue(url.path.startswith("/maven2/"))
                     artifact, version, sources = url.path.split("/")[-3:]
                     artifacts.append(artifact)
-                    self.assertEqual(f"{artifact}-{version}.jar", row["jar"])
+                    classifier = "-java" if artifact == "steamworks4j" else ""
+                    self.assertEqual(f"{artifact}-{version}{classifier}.jar", row["jar"])
                     self.assertEqual(f"{artifact}-{version}-sources.jar", sources)
                     self.assertRegex(row["license"], r"^[a-zA-Z0-9_+-][a-zA-Z0-9_.+-]*\.txt$")
                     notices.add(row["license"])

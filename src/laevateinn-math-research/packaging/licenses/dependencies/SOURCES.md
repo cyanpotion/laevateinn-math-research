@@ -2,7 +2,7 @@
 
 发行目录的 `licenses/dependencies.tsv` 列出运行时依赖和许可位置。下列组件的二进制 JAR 未内嵌完整的许可文件，因此另附文件供查阅。
 
-[SOURCES.tsv](SOURCES.tsv) 逐行对应发行目录 `lib/` 下的 JAR。前两列记录文件名和 SHA-256，第三、四列记录 Maven Central 上同版本源码包的 SHA-256 和下载地址，末列给出本目录的许可文件名。发行包在这里附带同名的 `-sources.jar`，作为项目来源资料，启动器不会把它们加入运行时类路径。可用任意 ZIP 阅读器打开。上游代码中的逐文件声明保留在源码包内。
+[SOURCES.tsv](SOURCES.tsv) 逐行对应发行目录 `lib/` 下的 JAR。前两列记录文件名和 SHA-256，第三、四列记录 Maven Central 上同版本源码包的 SHA-256 和下载地址，末列给出本目录的许可文件名。发行包在这里附带下载地址所列的 `-sources.jar`，作为项目来源资料，启动器不会把它们加入运行时类路径。可用任意 ZIP 阅读器打开。上游代码中的逐文件声明保留在源码包内。
 
 ## commonx 0.13.1
 
@@ -26,6 +26,8 @@
 | java-jwt 4.6.2 | [MIT 许可](java-jwt-LICENSE.txt)来自 [4.6.2](https://github.com/auth0/java-jwt/blob/1d589a4c1c3ca3ed56dd453be7a8a55b6f41dde0/LICENSE)。 |
 | multi_language 0.47.3 和 x8l 2.3.9 | [multi_language](https://github.com/cyanpotion/multi_language/blob/28e35ad4aee0e5dab9c5b74b6b894e8f18ca547a/LICENSE) 和 [x8l](https://github.com/cyanpotion/x8l/blob/09d9b02b44adf8ded17f80c4ed8618f491ae1d2f/LICENSE) 的发布提交使用相同的 [MIT 许可](XenoAmess-MIT.txt)。 |
 | SDL_GameControllerDB_Util 1.9.202201107 | [许可](SDL_GameControllerDB_Util-LICENSE.txt)收录 [Java 包装器](https://github.com/cyanpotion/SDL_GameControllerDB_Util/blob/60a5eb68a801fae38bd4adbdee88355536df9b01/LICENSE)和 [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB/blob/4d39952f8dc7738d89a4b8fb427f08deda5e6fa4/LICENSE) 的声明。JAR 中的 `gamecontrollerdb.txt` 与[这份快照](https://github.com/mdqinc/SDL_GameControllerDB/blob/4d39952f8dc7738d89a4b8fb427f08deda5e6fa4/gamecontrollerdb.txt)逐字节相同。 |
-| steamworks4j 和 steamworks4j-server 1.10.0 | 两个 Java 包装器的 [MIT 许可](steamworks4j-LICENSE.txt)来自 [1.10.0](https://github.com/code-disaster/steamworks4j/blob/84790acfcb16f4ee25f25f5725bd0df39c527f6d/LICENSE)。 |
+| steamworks4j 1.10.0 | 客户端 Java 包装器的 [MIT 许可](steamworks4j-LICENSE.txt)来自 [1.10.0](https://github.com/code-disaster/steamworks4j/blob/84790acfcb16f4ee25f25f5725bd0df39c527f6d/LICENSE)。 |
 
-Maven 源码包只收录各项目选择发布的文件。涉及模块描述符、原生代码或构建脚本时，可另查上面链接的项目树。分发前还需单独核对嵌入的原生库及其来源和再发行条件，包括 steamworks4j 随带的 `steam_api` 库。
+引擎在 `runWithSteam=0` 时仍引用客户端回调接口。发行包从 Maven 原件 `steamworks4j-1.10.0.jar`（SHA-256 `2da3d053f0405b6aeb68f94ab281f8eb827e7a9fc66230b7efb077be8aec2d64`）提取原样的 Java 类，另存为 `steamworks4j-1.10.0-java.jar`。附带的源码包沿用上游文件名。发行包不含 Steam 原生库或服务器包。
+
+Maven 源码包只收录各项目选择发布的文件。涉及模块描述符、原生代码或构建脚本时，可另查上面链接的项目树。分发前还需单独核对嵌入的原生库及其来源和再发行条件。

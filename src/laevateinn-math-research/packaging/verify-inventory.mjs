@@ -11,6 +11,10 @@ const codexVersion = '0.180.0';
 const codexRoot = `runtime/codex/${codexVersion}`;
 const codexBinary = `${codexRoot}/bin/codex.exe`;
 const proggyNotices = ['licenses/font/ProggyClean-LICENSE.txt', 'licenses/font/ProggyClean-SOURCES.md'];
+const steamJava = 'lib/steamworks4j-1.10.0-java.jar';
+const steamNotices = ['licenses/dependencies/steamworks4j-LICENSE.txt',
+  'licenses/dependencies/steamworks4j-1.10.0-sources.jar',
+  'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv'];
 // package.py adds these notices to both platforms independently of the official runtime archive.
 const codexNotices = [
   'Apache-2.0.txt', 'NOTICE', 'SOURCES.md', 'Ratatui-LICENSE.txt', 'WezTerm-LICENSE.txt',
@@ -39,7 +43,7 @@ const javaNotices = module => ['LICENSE', 'ASSEMBLY_EXCEPTION', 'ADDITIONAL_LICE
   .map(name => `runtime/java/legal/${module}/${name}`);
 const commonFiles = [
   'LICENSE', 'README.txt', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
-  'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv',
+  ...steamNotices,
   'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE', ...proggyNotices,
   'licenses/font/source-han-sans/url.txt', 'licenses/script/LWJGL3/url.txt',
   'licenses/script/log4j/LICENSE', 'licenses/script/slf4j/LICENSE',
@@ -91,6 +95,7 @@ const optionalFiles = [
 ];
 
 function optionalFile(name, platform) {
+  if (/^(?:lib|licenses\/dependencies)\/steamworks4j-/i.test(name)) return name === steamJava;
   if (optionalFiles.some(rule => rule.test(name))) return true;
   if (platform === 'windows') return /^runtime\/java\/bin\/(?:javaw\.exe|(?:server\/)?[\w.+-]+\.(?:dll|jsa))$/.test(name);
   if (/^runtime\/java\/lib\/(?:jexec|(?:server\/)?[\w.+-]+\.(?:so(?:\.\d+)*|jsa))$/.test(name)) return true;
@@ -126,6 +131,12 @@ function parseInventory(text, platform) {
     const key = name.toLowerCase();
     assert.ok(!seen.has(key), 'Duplicate release path');
     seen.add(key);
+    // GameManager links the client callbacks even with runWithSteam=0. Pin the class-only jar independently.
+    if (name.startsWith('lib/base-')) required.add(steamJava);
+    if (name === steamJava) {
+      assert.equal(hash, '7e90601c974cf84b664461f75a6b4662e85f6a5b116c7183c0a2fdfaedbda9fd',
+        'Expected the Java-only steamworks4j client');
+    }
     if (name.startsWith('runtime/java/legal/')) {
       for (const notice of javaNotices(parts[3])) required.add(notice);
     }
@@ -154,6 +165,11 @@ export function checkDependencyInventory(index, inventory) {
     const fields = row.split('\t');
     assert.ok(fields.length === 2 && fields[1] && jars.delete(fields[0]), 'Unexpected dependency index entry');
     const locations = fields[1].split(', ');
+    if (fields[0] === steamJava) {
+      for (const notice of steamNotices) {
+        assert.ok(locations.includes(notice), 'Missing steamworks4j dependency notice: ' + notice);
+      }
+    }
     if (fields[0].startsWith('lib/lwjgl-nuklear-') && fields[0].includes('-natives-')) {
       for (const notice of ['licenses/script/LWJGL3/LICENSE.md', ...proggyNotices]) {
         assert.ok(locations.includes(notice), 'Missing Nuklear dependency notice: ' + notice);
