@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory.Log;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;
@@ -26,6 +27,7 @@ final class StudioPreprintThread {
             历史中的 STEERING 是作者追加的话，STEERED 表示收到，STEER_FAILED 表示当时未确认送达，存疑时请先澄清。
             文件名不代表你已读过文件。缺信息先问，不猜测署名、结果、授权、许可或披露。请作者本人核实署名和权利。
             不索取账号、令牌、密钥或路径。令牌只由本人在游戏独立密码框填写。只能提建议，不能保存、上传、授权或发布。
+            APPROVED 仅代表当次授权，PUBLISH 仅查询原记录。若缺少 RESULT 或与本机日志不符，请作者先核对原站点，勿重复提交。
             沙盒仅供测试。发布结果未知时，提醒先只读核对原记录，勿重复提交。只有已核验的正式站回执能证明正式公开。
             直接返回一个 JSON 对象。只对话时用 {"reply":"给作者的话"}。建议修改草稿时可加 "draft":"英文题名=新题名\\n摘要=新摘要"。
             draft 只写建议替换的字段，每行一项，省略的字段保留。仅限英文题名、摘要、AI 披露、关键词、日期、许可。
@@ -59,6 +61,21 @@ final class StudioPreprintThread {
 
     Log history() { return log; }
     String draft() { return draft; }
+
+    // A workspace may outlive a restored player backup. Only the desktop's own readback
+    // or checkpoint entries contradict a fresh start. Approval alone precedes any request.
+    static boolean hasRecord(Log history, int edition, Site site) {
+        String label = "Zenodo " + (site == Site.SANDBOX ? "沙盒" : "正式站");
+        String receipt = label + (site == Site.SANDBOX ? "（仅测试）" : "") + " · ";
+        for (var entry : history.entries()) {
+            if (entry.edition() != edition) continue;
+            String text = entry.text();
+            if ("PUBLISH".equals(entry.kind()) && text.startsWith("正在只读核对 " + label + " 的原记录")) return true;
+            if ("RESULT".equals(entry.kind()) && !text.endsWith("创建草稿被拒。")
+                    && (text.startsWith(receipt) || text.startsWith("本次操作未完成。" + receipt))) return true;
+        }
+        return false;
+    }
 
     synchronized void reload() throws IOException {
         var latest = SubmissionHistory.readPreprints(room.installation(), book.collection(), id);

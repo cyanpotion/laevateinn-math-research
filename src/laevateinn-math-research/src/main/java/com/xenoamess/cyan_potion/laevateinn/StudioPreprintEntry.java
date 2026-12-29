@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk.Destination;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal.Recovery;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
@@ -130,15 +131,13 @@ final class StudioPreprintEntry {
     }
 
     // Do not prompt for a token to view a verified DOI, or create a journal just by visiting.
-    private boolean needsToken(Destination target) throws IOException {
-        if (s.zenodoCredentials.revision(target.site(), target.account()) != 0) return false;
+    private Recovery recovery(Destination target) throws IOException {
         var directory = s.profile.resolve("publications");
-        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) return latest();
+        if (Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) return Recovery.CONFIRM_NEW;
         var pdf = paper.versions().get(edition - 1).pdf().orElseThrow(IOException::new);
         var journal = new PublicationJournal(directory, target.account(), target.site(), paper.id(),
                 "v" + edition, RecoveryFiles.digest(pdf));
-        Recovery recovery = journal.recovery();
-        return recovery != Recovery.OPEN_RECORD && (latest() || recovery != Recovery.CONFIRM_NEW);
+        return journal.recovery();
     }
 
     private void guide(Action action) {
@@ -156,7 +155,19 @@ final class StudioPreprintEntry {
             }
             boolean configure;
             try {
-                configure = action == Action.CREDENTIALS || needsToken(target);
+                if (action == Action.CREDENTIALS) configure = true;
+                else {
+                    var recovery = recovery(target);
+                    if (recovery == Recovery.CONFIRM_NEW && latest() && StudioPreprintThread.hasRecord(
+                            SubmissionHistory.readPreprints(s.installation(), book.collection(), paper.id()),
+                            edition, target.site())) {
+                        return () -> {
+                            if (visible()) s.message = "本版对话与本站发布日志不符。请恢复原日志并在原账号核对，勿重复提交。";
+                        };
+                    }
+                    configure = recovery != Recovery.OPEN_RECORD && (latest() || recovery != Recovery.CONFIRM_NEW)
+                            && s.zenodoCredentials.revision(target.site(), target.account()) == 0;
+                }
             } catch (IOException | IllegalArgumentException invalid) {
                 return () -> { if (visible()) s.message = "请核对原账号、本版 PDF 和本机发布记录，勿重复提交。"; };
             }
