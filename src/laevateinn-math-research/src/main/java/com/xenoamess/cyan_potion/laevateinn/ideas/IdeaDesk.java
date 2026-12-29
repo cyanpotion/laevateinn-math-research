@@ -6,8 +6,10 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -259,10 +261,27 @@ public final class IdeaDesk {
     }
 
     private List<Page> pages() throws IOException {
-        var link = new Link(source);
-        return book.pages().stream().filter(p -> p.history().stream().anyMatch(i -> link.equals(i.change())))
-                .sorted(Comparator.comparingLong((Page p) -> p.history().getLast().recordedAt()).reversed()
-                        .thenComparing(Page::id)).toList();
+        // A shared conjecture may receive evidence on another edition while this one is read-only.
+        record Recent(Page page, long recordedAt) {}
+        var entries = new ArrayList<Recent>();
+        for (Page page : book.pages()) {
+            var findings = new HashSet<UUID>();
+            Item latest = null;
+            for (var item : page.history()) {
+                switch (item.change()) {
+                    case Link link when source.equals(link.source()) -> latest = item;
+                    case Evidence evidence when source.equals(evidence.source()) -> {
+                        findings.add(item.id());
+                        latest = item;
+                    }
+                    case Review review when findings.contains(review.evidenceId()) -> latest = item;
+                    default -> { }
+                }
+            }
+            if (latest != null) entries.add(new Recent(page, latest.recordedAt()));
+        }
+        return entries.stream().sorted(Comparator.comparingLong(Recent::recordedAt).reversed()
+                .thenComparing(entry -> entry.page().id())).map(Recent::page).toList();
     }
 
     private String summary() throws IOException {

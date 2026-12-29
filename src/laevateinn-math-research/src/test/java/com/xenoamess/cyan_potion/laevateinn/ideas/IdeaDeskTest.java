@@ -309,6 +309,40 @@ class IdeaDeskTest {
         assertEquals(2, book.pages().size());
     }
 
+    @Test void newEditionActivityCannotReorderHistoryOrDisplaceItsSixthEntry() throws Exception {
+        String id = open();
+        var book = book();
+        var old = new ConjectureBook.Link(book.source(id, 1, "猜想簿手录", ""));
+        var shared = new UUID(0, 7);
+        for (int i = 7; i > 0; i--) {
+            var key = new UUID(0, i);
+            book.register(key, new ConjectureBook.Statement("树", "路径 " + i, "有限图", "玩家", "数学", "", ""));
+            book.append(key, old);
+        }
+        notebook().saveDraft(id, "V2", "Another statement");
+        Path profile = home.resolve("player");
+        var second = IdeaDesk.historyTemplate(notebook(), id, 1, profile).replace("检索页=", "检索页=2");
+        String before = report(id, 1);
+        String tail = IdeaDesk.historyQuery(notebook(), id, 1, profile, second);
+        assertFalse(before.contains(shared.toString()));
+        assertTrue(tail.contains(shared.toString()), tail);
+
+        var newer = book.source(id, 2, "猜想簿手录", "");
+        book.append(shared, new ConjectureBook.Link(newer));
+        var experiment = book.append(shared, new ConjectureBook.Experiment(newer, "四点树", 2, "逐一", "程序", "成立"));
+        var other = new UUID(0, 1);
+        book.append(other, new ConjectureBook.Link(newer));
+        var initial = report(id, 2);
+        assertTrue(initial.contains(other.toString()) && initial.indexOf(other.toString()) < initial.indexOf(shared.toString()), initial);
+        var review = template(id, 2).replace("操作=猜想", "操作=复核").replace("猜想号=", "猜想号=" + shared)
+                .replace("证据号=", "证据号=" + experiment.id()).replace("决定=", "决定=采纳").replace("理由=", "理由=逐项核对");
+        assertTrue(save(id, 2, review).contains("人工复核已记录"));
+        String current = report(id, 2);
+        assertTrue(current.contains(shared.toString()) && current.indexOf(shared.toString()) < current.indexOf(other.toString()), current);
+        assertEquals(before, report(id, 1));
+        assertEquals(tail, IdeaDesk.historyQuery(notebook(), id, 1, profile, second));
+    }
+
     @Test void searchCanReachOlderEntriesWithoutGrowingTheFormOrChangingTheArchive() throws Exception {
         var id = open();
         var book = book();
