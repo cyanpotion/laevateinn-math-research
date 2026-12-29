@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import org.junit.jupiter.api.AfterEach;
@@ -324,6 +325,50 @@ class StudioQuotaTransferTest {
             click("transfer_cancel");
             assertFalse(room.advisor.profiles().getFirst().enabled());
         }
+        assertUnchanged();
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void signingOutTheOriginalLoginInvalidatesAnOpenResearchHandoff(boolean signInAgain) throws Exception {
+        open(Action.INTERRUPT);
+        click("transfer_open");
+        var confirm = nativeControl("transfer_confirm");
+        var prior = room.advisor.profiles().getFirst().identity().orElseThrow();
+        assertTrue(room.advisor.logout(original));
+        assertTrue(room.advisor.profiles().getFirst().identity().isEmpty());
+        if (signInAgain) {
+            room.advisor.login(original);
+            assertNotSame(prior, room.advisor.profiles().getFirst().identity().orElseThrow());
+        }
+        assertEquals(backup, room.advisor.selectedAccount().orElseThrow());
+        assertTrue(room.input("ui_click", confirm).path("ok").asBoolean());
+        assertFalse(room.handoff.showing());
+        assertUnchanged();
+        // A new delegation can still be reviewed without reactivating the original account.
+        click("transfer_open");
+        click("transfer_cancel");
+        assertUnchanged();
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void revokingPrivateRulesVoidsThePreviewEvenIfTheSameLinesAreReapproved(boolean reapprove) throws Exception {
+        open(Action.REJECT);
+        var library = Files.createDirectory(home.resolve("private-rules"));
+        Files.writeString(library.resolve("rules.json"), """
+                {"format":1,"common":[],"steps":{"1":["opening.md"]}}
+                """);
+        Files.writeString(library.resolve("opening.md"), "Private notes\nCheck the base case.");
+        var selection = new RuleSelection(home, profile);
+        selection.choosePrivate(library);
+        selection.approve(selection.preview("opening.md", "2"));
+        click("transfer_open");
+        var confirm = nativeControl("transfer_confirm");
+        var other = new RuleSelection(home, profile);
+        other.revoke("opening.md");
+        if (reapprove) other.approve(other.preview("opening.md", "2"));
+        assertTrue(room.input("ui_click", confirm).path("ok").asBoolean());
+        assertFalse(room.handoff.showing());
+        assertEquals(reapprove, selection.status().approvals().containsKey("opening.md"));
         assertUnchanged();
     }
 

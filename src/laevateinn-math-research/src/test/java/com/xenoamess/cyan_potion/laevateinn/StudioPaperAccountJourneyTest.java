@@ -4,11 +4,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -44,6 +46,7 @@ class StudioPaperAccountJourneyTest {
     private final List<Call> calls = new CopyOnWriteArrayList<>();
     private final CompletableFuture<Void> rejectOpening = new CompletableFuture<>();
     private final CompletableFuture<Void> finishRetry = new CompletableFuture<>();
+    private int rejectedOpenings;
 
     private void serve(HttpExchange exchange) throws IOException {
         try (exchange) {
@@ -57,7 +60,7 @@ class StudioPaperAccountJourneyTest {
             } else {
                 calls.add(new Call(exchange.getRequestHeaders().getFirst("Authorization"),
                         JSON.readTree(exchange.getRequestBody())));
-                if (calls.size() == 1) {
+                if (calls.size() <= rejectedOpenings) {
                     rejectOpening.orTimeout(30, TimeUnit.SECONDS).join();
                     status = 429;
                     body = """
@@ -123,11 +126,8 @@ class StudioPaperAccountJourneyTest {
         assertEquals(owner, room.advisor.selectedAccount().orElseThrow());
     }
 
-    @ParameterizedTest @ValueSource(booleans = {false, true})
-    void aRejectedOpeningStaysPutUntilThePlayerConfirmsTheNewOwner(boolean restoreFirst, @TempDir Path home)
-            throws Exception {
-        var profile = home.resolve("profile");
-        StudioSchedule.INITIAL.save(profile, new StudioSchedule(1, 1).template());
+    private HttpServer startServer(Path home, Path profile, int parallel) throws IOException {
+        StudioSchedule.INITIAL.save(profile, new StudioSchedule(parallel, 1).template());
         var root = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(root.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":[],"steps":{"1":["opening.md"]}}
@@ -136,26 +136,40 @@ class StudioPaperAccountJourneyTest {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/models", this::serve);
         server.createContext("/v1/responses", this::serve);
+        rejectedOpenings = parallel;
+        if (parallel > 1) server.setExecutor(Thread::startVirtualThread);
         server.start();
+        return server;
+    }
+
+    private void approveQueue(ResearchSession room, UUID owner) throws Exception {
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
+        room.editor = (title, text, submit) -> prompts.add(new Prompt(title, text, submit));
+        settle(room, owner);
+        click(room, "pool");
+        room.execute("add_topic", JSON.createObjectNode().put("title", "Tree leaves").put("question", FIRST));
+        click(room, "queue_add");
+        room.execute("add_topic", JSON.createObjectNode().put("title", "Polygon tilings").put("question", SECOND));
+        click(room, "queue_open");
+        click(room, "queue_add_all");
+        click(room, "queue_start");
+        var batch = prompts.remove();
+        assertTrue(batch.title().contains("甲"));
+        assertTrue(batch.text().contains(FIRST) && batch.text().contains(SECOND));
+        assertTrue(calls.isEmpty());
+        batch.approve();
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void aRejectedOpeningStaysPutUntilThePlayerConfirmsTheNewOwner(boolean restoreFirst, @TempDir Path home)
+            throws Exception {
+        var profile = home.resolve("profile");
+        var server = startServer(home, profile, 1);
         try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
              var room = openWithLogins(home, profile, advisor)) {
-            room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
-            room.editor = (title, text, submit) -> prompts.add(new Prompt(title, text, submit));
             var a = advisor.profiles().getFirst().id();
             var b = advisor.profiles().getLast().id();
-            settle(room, a);
-            click(room, "pool");
-            room.execute("add_topic", JSON.createObjectNode().put("title", "Tree leaves").put("question", FIRST));
-            click(room, "queue_add");
-            room.execute("add_topic", JSON.createObjectNode().put("title", "Polygon tilings").put("question", SECOND));
-            click(room, "queue_open");
-            click(room, "queue_add_all");
-            click(room, "queue_start");
-            var batch = prompts.remove();
-            assertTrue(batch.title().contains("甲"));
-            assertTrue(batch.text().contains(FIRST) && batch.text().contains(SECOND));
-            assertTrue(calls.isEmpty());
-            batch.approve();
+            approveQueue(room, a);
             var associations = profile.resolve("send-accounts.json");
             byte[] original = Files.readAllBytes(associations);
             var approved = JSON.readValue(original, ObjectNode.class);
@@ -266,5 +280,114 @@ class StudioPaperAccountJourneyTest {
             finishRetry.complete(null);
             server.stop(0);
         }
+    }
+
+    @Test void twoRejectedPapersNeedIndependentApprovalEvenWithOneBackup(@TempDir Path home) throws Exception {
+        var profile = home.resolve("profile");
+        var server = startServer(home, profile, 2);
+        finishRetry.complete(null);
+        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+             var room = openWithLogins(home, profile, advisor)) {
+            var a = advisor.profiles().getFirst().id();
+            var b = advisor.profiles().getLast().id();
+            approveQueue(room, a);
+            await(room, () -> calls.size() >= 2);
+            assertEquals(2, calls.size());
+            assertTrue(calls.stream().allMatch(c -> ("Bearer synthetic-" + a).equals(c.authorization())));
+            rejectOpening.complete(null);
+            settle(room, b);
+            assertEquals(2, calls.size());
+            assertTrue(advisor.profiles().getFirst().usageLimited());
+            assertEquals(2, room.notebook.store().list().size());
+            click(room, "queue_refresh");
+            click(room, "queue_paper_0");
+            click(room, "research_record");
+            var first = room.run.id();
+            assertEquals(Status.BLOCKED, room.run.status());
+            var second = room.notebook.store().list().stream().map(p -> p.id()).filter(id -> !first.equals(id))
+                    .findFirst().orElseThrow();
+            var previous = room.notebook.run(second).orElseThrow();
+            assertEquals(Status.BLOCKED, previous.status());
+            assertEquals(a, room.consent.binding(first));
+            assertEquals(a, room.consent.binding(second));
+            click(room, "transfer_open");
+            click(room, "transfer_confirm");
+            settle(room, b);
+            var done = room.notebook.run(first).orElseThrow();
+            assertEquals(Status.LIMIT, done.status());
+            assertEquals(b, room.consent.binding(first));
+            assertEquals(a, room.consent.binding(second));
+            assertEquals(previous, room.notebook.run(second).orElseThrow());
+            assertEquals(3, calls.size());
+            assertIsolated(calls.getLast(), b, FIRST, SECOND);
+            var ledger = BudgetLog.load(profile);
+            assertEquals(3, ledger.receipts().size());
+
+            click(room, "pool");
+            click(room, "queue_open");
+            click(room, "queue_paper_1");
+            click(room, "research_record");
+            assertEquals(previous, room.run);
+            click(room, "transfer_open");
+            // A second window disables the recipient between preview and confirmation.
+            SyntheticAccounts.open(profile).setEnabled(b, false);
+            click(room, "transfer_confirm");
+            assertFalse(room.handoff.showing());
+            assertFalse(room.researchInProgress());
+            assertEquals(3, calls.size());
+            assertEquals(ledger, BudgetLog.load(profile));
+            assertEquals(done, room.notebook.run(first).orElseThrow());
+            assertEquals(previous, room.notebook.run(second).orElseThrow());
+            assertEquals(b, room.consent.binding(first));
+            assertEquals(a, room.consent.binding(second));
+            assertFalse(advisor.profiles().getLast().enabled());
+
+            // Enabling the same registration again must not reactivate that preview.
+            click(room, "settings");
+            click(room, "accounts");
+            saveAccountChange(room, "account_toggle_1");
+            settle(room, b);
+            assertEquals(3, calls.size());
+            assertEquals(ledger, BudgetLog.load(profile));
+            click(room, "pool");
+            click(room, "queue_open");
+            click(room, "queue_paper_1");
+            click(room, "research_record");
+            click(room, "transfer_open");
+            assertEquals(3, calls.size());
+            assertEquals(a, room.consent.binding(second));
+            click(room, "transfer_confirm");
+            settle(room, b);
+            assertEquals(4, calls.size());
+            assertIsolated(calls.getLast(), b, SECOND, FIRST);
+            assertEquals(done, room.notebook.run(first).orElseThrow());
+            assertEquals(Status.LIMIT, room.notebook.run(second).orElseThrow().status());
+            assertEquals(b, room.consent.binding(first));
+            assertEquals(b, room.consent.binding(second));
+            var receipts = BudgetLog.load(profile).receipts();
+            assertEquals(4, receipts.size());
+            assertEquals(4, receipts.stream().map(r -> r.request().requestId()).distinct().count());
+            for (String id : List.of(first, second)) {
+                var paper = receipts.stream().filter(r -> id.equals(r.request().paper())).toList();
+                assertEquals(2, paper.size());
+                assertEquals(a, paper.getFirst().request().owner().registration());
+                assertEquals(Outcome.REJECTED, paper.getFirst().usage().outcome());
+                assertEquals(b, paper.getLast().request().owner().registration());
+                assertEquals(Outcome.COMPLETED, paper.getLast().usage().outcome());
+                assertNull(paper.getLast().reconnectOf());
+            }
+        } finally {
+            rejectOpening.complete(null);
+            server.stop(0);
+        }
+    }
+
+    private static void assertIsolated(Call call, UUID owner, String included, String withheld) {
+        assertEquals("Bearer synthetic-" + owner, call.authorization());
+        assertTrue(call.body().at("/input/0/content").asText().contains(included));
+        assertFalse(call.body().toString().contains(withheld));
+        assertFalse(call.body().toString().contains("A_ONLY"));
+        var body = call.body();
+        assertFalse(body.has("previous_response_id") || body.has("thread_id") || body.has("conversation"));
     }
 }
