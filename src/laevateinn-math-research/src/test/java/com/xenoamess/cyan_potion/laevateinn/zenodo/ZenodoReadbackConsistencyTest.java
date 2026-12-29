@@ -59,7 +59,7 @@ class ZenodoReadbackConsistencyTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"subjects", "communities", "size", "checksum"})
+    @ValueSource(strings = {"subjects", "communities", "size", "checksum", "submitted"})
     void newVersionCannotOverwriteConflictingInheritedFields(String changed) throws IOException {
         var parent = record.deepCopy().put("id", 123).put("doi", "10.5072/zenodo.123");
         parent.putObject("links").put("bucket", Site.SANDBOX.origin + "/api/files/old");
@@ -69,6 +69,7 @@ class ZenodoReadbackConsistencyTest {
         record.put("submitted", false).putObject("links").put("bucket", Site.SANDBOX.origin + "/api/files/new");
         var file = (ObjectNode) record.at("/files/0");
         switch (changed) {
+            case "submitted" -> result.put("submitted", false);
             case "size" -> file.put("size", bytes.length + 1);
             case "checksum" -> file.put("checksum", "md5:" + "0".repeat(32));
             default -> record.withObject("/metadata").putArray(changed).add("private-edit");

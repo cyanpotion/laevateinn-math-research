@@ -684,6 +684,7 @@ public final class ZenodoClient implements AutoCloseable {
         String target = result.at("/links/latest_draft").asText("");
         String prefix = site.origin + DEPOSITS + "/";
         if (!target.startsWith(prefix) || !matchesState(result, "done")
+                || result.has("submitted") && !result.get("submitted").equals(parent.get("submitted"))
                 || identifier(result.path("owner")) != owner || identifier(result.path("conceptrecid")) != series) {
             throw new IOException("Zenodo 原版状态、新版草稿地址、系列或归属异常。");
         }
