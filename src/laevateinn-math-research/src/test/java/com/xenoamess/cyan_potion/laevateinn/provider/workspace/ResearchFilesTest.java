@@ -10,7 +10,10 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
@@ -186,10 +189,76 @@ class ResearchFilesTest {
     }
 
     @Test void aWideDirectoryDoesNotHideLateModules() throws Exception {
-        for (int i = 10_000; i < 11_025; i++) write(Integer.toString(i), "");
+        for (int i = 10_000; i < 11_025; i++) Files.createFile(root.resolve(Integer.toString(i)));
         write("last.lean", "last declaration");
         assertEquals("last.lean\n", ResearchFiles.list(root, 1025));
         assertEquals("last.lean:1: last declaration\n", ResearchFiles.search(root, "last declaration"));
+    }
+
+    @Test void wideScansKeepNameOrderAndExcludeUnsafeEntriesAcrossInspectionBatches() throws Exception {
+        var expected = new ArrayList<String>();
+        for (int i = 70; i >= 1; i--) {
+            String name = "m" + (100 + i);
+            if (i == 33) name += "/part";
+            write(name, i % 2 == 0 ? "" : "hit");
+            expected.addFirst(name);
+        }
+        Files.createLink(root.resolve("m132-link"), Files.writeString(temp.resolve("outside"), "hit secret"));
+        if (java.io.File.separatorChar == '\\') Files.setAttribute(write("m135-private", "hit secret"), "dos:hidden", true);
+        assertEquals(String.join("\n", expected.subList(30, 70)) + "\n[truncated]", ResearchFiles.list(root, 30));
+        var hits = new StringBuilder();
+        for (int i = 30; i < 70; i += 2) hits.append(expected.get(i)).append(":1: hit\n");
+        assertEquals(hits + "[truncated]", ResearchFiles.search(root, "hit", 15));
+    }
+
+    @Test void ordinaryWideDirectoriesFitOnePassAndOverflowResumesInOrder() throws Exception {
+        // Exercise the real batch selector without thousands of filesystem writes in the test.
+        var entries = new ArrayList<Path>();
+        for (int i = 0; i < 20_001; i++) entries.add(root.resolve("module-" + (100_000 + i)));
+        Collections.shuffle(entries, new Random(42));
+        var one = ResearchFiles.batch(entries, "");
+        assertFalse(one.more());
+        assertEquals(20_001, one.names().size());
+        assertEquals(Path.of("module-120000"), one.names().lastEntry().getValue());
+        for (int i = 20_001; i < 40_000; i++) entries.add(root.resolve("module-" + (100_000 + i)));
+        Collections.shuffle(entries, new Random(43));
+        var first = ResearchFiles.batch(entries, "");
+        assertTrue(first.more());
+        var second = ResearchFiles.batch(entries, first.names().lastKey());
+        assertFalse(second.more());
+        int number = 100_000;
+        for (var batch : List.of(first, second)) {
+            for (var name : batch.names().keySet()) assertEquals("module-" + number++, name);
+        }
+        assertEquals(140_000, number);
+    }
+
+    @Test void aLongNameBatchDoesNotLoseTheShortNamesThatFollowIt() throws Exception {
+        var entries = new ArrayList<Path>();
+        entries.add(Path.of("z"));
+        String prefix = "x".repeat(180);
+        for (int i = 0; i < 6_000; i++) entries.add(Path.of(prefix + (10_000 + i)));
+        entries.add(Path.of("a"));
+        var first = ResearchFiles.batch(entries, "");
+        assertTrue(first.more());
+        assertEquals("a", first.names().firstKey());
+        var second = ResearchFiles.batch(entries, first.names().lastKey());
+        assertFalse(second.more());
+        assertEquals("z", second.names().lastKey());
+        assertEquals(entries.size(), first.names().size() + second.names().size());
+    }
+
+    @Test void interruptionStopsEnumerationBeforeAnotherEntryIsRequested() {
+        Iterable<Path> entries = () -> List.of(root.resolve("one"), root.resolve("two"), root.resolve("late"))
+                .stream().peek(path -> {
+                    if (path.endsWith("two")) Thread.currentThread().interrupt();
+                    if (path.endsWith("late")) fail("Read another directory entry after cancellation");
+                }).iterator();
+        try {
+            assertThrows(InterruptedException.class, () -> ResearchFiles.batch(entries, ""));
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test void emptyFilesStillCountForListingAndUnsafeEmptyLinksStillMarkSearchIncomplete() throws Exception {

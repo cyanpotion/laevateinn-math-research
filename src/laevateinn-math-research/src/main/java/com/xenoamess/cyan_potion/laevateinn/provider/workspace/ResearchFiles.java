@@ -9,9 +9,14 @@ import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.DosFileAttributes;
+import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -20,7 +25,9 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 /** One bounded scan of the paper workspace while PaperWorkspace holds the shell lock. */
 final class ResearchFiles {
     private static final int OUTPUT_BYTES = 12 * 1024;
-    private static final int DIRECTORY_BATCH = 1024;
+    private static final int DIRECTORY_BATCH = 32 * 1024;
+    private static final int DIRECTORY_CHARS = 1024 * 1024;
+    private static final int INSPECTION_BATCH = 32;
     private static final int MAX_DEPTH = 12;
     private static final int CONTEXT = 80;
     private static final String TRUNCATED = "[truncated]";
@@ -36,6 +43,8 @@ final class ResearchFiles {
     private final int literalBytes;
     private final long offset;
     private final StringBuilder output = new StringBuilder();
+    // The pool starts threads only for wide directories. Each scan joins its own workers.
+    private final ExecutorService inspectors = Executors.newFixedThreadPool(4);
     private int outputLeft = ROW_BYTES;
     private long rows;
     private boolean partial;
@@ -101,7 +110,9 @@ final class ResearchFiles {
         if (offset < 0) throw new IOException();
         var entry = RecoveryFiles.inspect(root);
         if (!entry.attributes().isDirectory()) throw new IOException();
-        visit(root, entry.key(), 0);
+        try (inspectors) {
+            visit(root, entry.key(), 0);
+        }
         interrupted();
         if (done) output.append("[next offset=").append(rows).append("]\n");
         if (partial || done) output.append(TRUNCATED);
@@ -138,53 +149,104 @@ final class ResearchFiles {
             throws IOException, InterruptedException {
         String after = "";
         while (!done) {
-            var children = children(directory, after);
+            DirectoryBatch children;
+            try (var stream = Files.newDirectoryStream(directory)) {
+                children = batch(stream, after);
+            } catch (DirectoryIteratorException failed) {
+                throw failed.getCause();
+            }
             if (!key.equals(RecoveryFiles.fileKey(directory))) throw new IOException();
-            for (var child : children.values()) {
-                if (done) break;
+            var paths = children.names().values().iterator();
+            while (!done && paths.hasNext()) {
                 interrupted();
-                try {
-                    // This hint only selects the inspection. Both branches reject aliases and special files.
-                    var entry = Files.isRegularFile(child, NOFOLLOW_LINKS)
-                            ? source.inspectFile(child) : RecoveryFiles.inspect(child);
-                    if (java.io.File.separatorChar == '\\') {
-                        var dos = Files.readAttributes(child, DosFileAttributes.class, NOFOLLOW_LINKS);
-                        if (dos.isHidden() || dos.isSystem()) continue;
+                if (children.names().size() < INSPECTION_BATCH) {
+                    visitChild(inspect(directory.resolve(paths.next()), source), depth, source);
+                    continue;
+                }
+                // Only overlap metadata checks. Consume them in name order and never prefetch contents.
+                var checks = new ArrayList<Callable<Child>>(INSPECTION_BATCH);
+                while (paths.hasNext() && checks.size() < INSPECTION_BATCH) {
+                    var path = directory.resolve(paths.next());
+                    checks.add(() -> inspect(path, source));
+                }
+                for (var check : inspectors.invokeAll(checks)) {
+                    if (done) break;
+                    interrupted();
+                    try {
+                        visitChild(check.get(), depth, source);
+                    } catch (ExecutionException failed) {
+                        if (failed.getCause() instanceof Error fatal) throw fatal;
+                        throw new IOException(failed.getCause());
                     }
-                    if (entry.attributes().isDirectory()) {
-                        visit(child, entry.key(), depth + 1);
-                    } else if (literal == null || entry.attributes().size() != 0) {
-                        // Empty files still pass all path and link checks and participate in listing offsets.
-                        String name = root.relativize(child).toString().replace('\\', '/');
-                        if (literal == null) append(name);
-                        else searchFile(child, name, entry, source);
-                    }
-                } catch (IOException unsafe) {
-                    // Do not return the offending path or filesystem diagnostics.
-                    partial = true;
                 }
             }
             if (!key.equals(RecoveryFiles.fileKey(directory))) throw new IOException();
-            if (children.size() < DIRECTORY_BATCH) return;
-            after = children.lastKey();
+            if (!children.more()) return;
+            after = children.names().lastKey();
         }
     }
 
-    // Retain a bounded, sorted batch even when an untrusted command produced a wide tree.
-    private static TreeMap<String, Path> children(Path directory, String after) throws IOException, InterruptedException {
-        var children = new TreeMap<String, Path>();
-        try (var stream = Files.newDirectoryStream(directory)) {
-            for (Path child : stream) {
-                interrupted();
-                String name = child.getFileName().toString();
-                if (name.compareTo(after) <= 0 || !allowed(name)) continue;
-                children.put(name, child);
-                if (children.size() > DIRECTORY_BATCH) children.pollLastEntry();
-            }
-        } catch (DirectoryIteratorException failed) {
-            throw failed.getCause();
+    private record Child(Path path, RecoveryFiles.Entry entry) {}
+
+    private static Child inspect(Path path, RecoveryFiles.SourceDirectory source) {
+        try {
+            // This hint only selects the inspection. Both branches reject aliases and special files.
+            return new Child(path, Files.isRegularFile(path, NOFOLLOW_LINKS)
+                    ? source.inspectFile(path) : RecoveryFiles.inspect(path));
+        } catch (IOException unsafe) {
+            return new Child(path, null);
         }
-        return children;
+    }
+
+    private void visitChild(Child child, int depth, RecoveryFiles.SourceDirectory source) throws InterruptedException {
+        var path = child.path();
+        var entry = child.entry();
+        if (entry == null) {
+            partial = true;
+            return;
+        }
+        try {
+            if (java.io.File.separatorChar == '\\') {
+                var dos = entry.attributes() instanceof DosFileAttributes flags
+                        ? flags : Files.readAttributes(path, DosFileAttributes.class, NOFOLLOW_LINKS);
+                if (dos.isHidden() || dos.isSystem()) return;
+            }
+            if (entry.attributes().isDirectory()) {
+                visit(path, entry.key(), depth + 1);
+            } else if (literal == null || entry.attributes().size() != 0) {
+                // Empty files still pass all path and link checks and participate in listing offsets.
+                String name = root.relativize(path).toString().replace('\\', '/');
+                if (literal == null) append(name);
+                else searchFile(path, name, entry, source);
+            }
+        } catch (IOException unsafe) {
+            // Do not return the offending path or filesystem diagnostics.
+            partial = true;
+        }
+    }
+
+    record DirectoryBatch(TreeMap<String, Path> names, boolean more) {}
+
+    // Retain leaf paths, without repeating a long parent prefix or reconstructing native names
+    // from their display strings. If a budget is exhausted, resume after the last retained name.
+    static DirectoryBatch batch(Iterable<Path> entries, String after) throws InterruptedException {
+        var children = new TreeMap<String, Path>();
+        int chars = 0;
+        boolean more = false;
+        for (Path child : entries) {
+            interrupted();
+            Path leaf = child.getFileName();
+            String name = leaf.toString();
+            if (name.compareTo(after) <= 0 || more && name.compareTo(children.lastKey()) > 0
+                    || !allowed(name)) continue;
+            if (children.put(name, leaf) != null) continue;
+            chars += name.length();
+            while (children.size() > DIRECTORY_BATCH || chars > DIRECTORY_CHARS && children.size() > 1) {
+                chars -= children.pollLastEntry().getKey().length();
+                more = true;
+            }
+        }
+        return new DirectoryBatch(children, more);
     }
 
     private record Mark(int length, int budget, long rows) {}
