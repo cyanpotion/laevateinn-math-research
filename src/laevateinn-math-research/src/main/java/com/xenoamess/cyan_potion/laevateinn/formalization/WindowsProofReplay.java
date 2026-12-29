@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.formalization.NativeLeanProcess.Atte
 import com.xenoamess.cyan_potion.laevateinn.formalization.NativeLeanProcess.Step;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofSandbox.Observation;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsVerifier;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsVerifier.Phase;
 
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsLeanExporter;
 import java.io.IOException;
@@ -24,7 +25,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Every step starts clean. No process or file from the editable workspace supplies a verification result. */
 final class WindowsProofReplay {
     private static final int EXPORT_LIMIT = 128 << 20;
-    private static final int LOG_LIMIT = 512 << 10;
     private static final String INVALID = "无法核对待重放的隔离源码与本版清单。";
     private final Map<String, byte[]> material = new HashMap<>();
     private final Path installation;
@@ -70,12 +70,18 @@ final class WindowsProofReplay {
         var preflight = new WindowsProofReplay(root, new ArrayList<>());
         var actions = NativeLeanCommands.isolatedStart();
         var completed = new ArrayList<Observation>();
-        for (int i = 0; i < 2; i++) completed.add(preflight.observe(actions.get(i)));
+        try {
+            for (int i = 0; i < 2; i++) completed.add(preflight.observe(actions.get(i)));
+        } catch (WindowsVerifier.Failure failed) {
+            return unavailable(failed.phase());
+        }
         LocalProofVerifier.versions(completed.get(0), completed.get(1), lock);
         var bytes = solution.getBytes(UTF_8);
         preflight.material.put("Solution.lean", bytes);
         try {
             completed.add(preflight.observe(actions.getLast()));
+        } catch (WindowsVerifier.Failure failed) {
+            return unavailable(failed.phase());
         } catch (IOException invalid) {
             Step failed = preflight.journal.getLast();
             if (failed.exitCode() == null) throw invalid;
@@ -87,6 +93,24 @@ final class WindowsProofReplay {
                 preflight.solutionTruncated);
         var start = result.clean() ? new Start(paper.toRealPath(), tools, sha256(bytes), preflight, completed) : null;
         return new AutomaticLeanTrial.Prepared(result, start);
+    }
+
+    private static AutomaticLeanTrial.Prepared unavailable(Phase phase) {
+        var result = new AutomaticLeanTrial.Result(false, false, "未能完成隔离试编。" + guidance(phase));
+        return new AutomaticLeanTrial.Prepared(result, null);
+    }
+
+    private static String guidance(Phase phase) {
+        return switch (phase) {
+            case INPUT -> "隔离核验的命令与输入清单未能核对。请从本版源码重新生成输入。";
+            case WORKSPACE -> "未能准备 Windows 隔离工作目录。请检查本机临时目录权限与隔离环境。";
+            case TOOLCHAIN -> "未能在隔离环境中准备工具链。请检查锁定版本及依赖文件是否齐全。";
+            case STAGING -> "未能写入并核对隔离输入。请检查临时目录权限和磁盘空间。";
+            case EXECUTION -> "隔离命令未返回可核对的结果。请检查工具能否启动及本机可用资源。";
+            case MODULE -> "未能完整读回编译模块。请检查模块产物和磁盘空间。";
+            case OUTPUT -> "未能核对隔离命令返回的输出和模块文件。请重新检查本版构建产物。";
+            case CLEANUP -> "隔离环境清理未完成。请检查临时目录权限和文件占用。";
+        };
     }
 
     WindowsProofReplay(Path installation, List<Step> journal) {
@@ -192,15 +216,15 @@ final class WindowsProofReplay {
         long start = System.nanoTime();
         WindowsVerifier.Result result = null;
         String module = "";
+        Phase phase = Phase.INPUT;
         boolean ok = false;
         try {
             var files = inputs(action.name());
             boolean export = !action.output().isEmpty();
-            int max = export ? EXPORT_LIMIT : switch (action.name()) {
-                case "audit", "compare" -> Math.max(LOG_LIMIT, Formalization.readBudget());
-                default -> LOG_LIMIT;
-            };
+            int max = export ? EXPORT_LIMIT : Formalization.readBudget();
+            phase = Phase.EXECUTION;
             result = WindowsVerifier.run(installation, action.argv(), files, artifact, 120_000, max);
+            phase = Phase.OUTPUT;
             if (action.name().equals("solution")) solutionTruncated = result.truncated();
             require(result.exitCode() == 0 && !result.timedOut() && !result.truncated()
                     && result.stderr().isEmpty(), INVALID);
@@ -214,6 +238,7 @@ final class WindowsProofReplay {
                 ProofExecution.diagnostics(output, action.name().equals("challenge"));
             }
             if (!artifact.isEmpty()) {
+                phase = Phase.MODULE;
                 material.put(artifact, result.artifact());
                 var server = result.serverArtifact();
                 var hidden = result.privateArtifact();
@@ -223,14 +248,33 @@ final class WindowsProofReplay {
             }
             ok = true;
             return new Observation(0, false, output);
+        } catch (WindowsVerifier.Failure failed) {
+            phase = failed.phase();
+            throw failed;
         } finally {
             String err = result == null ? "" : result.stderr();
-            String detail = ok || result == null ? "" : NativeLeanProcess.filterDiagnostics(
-                    (action.output().isEmpty() ? result.output() : "") + "\n" + err);
-            if (result != null && result.truncated()) detail = "本机输出截断，不能完整核对。\n" + detail;
+            String detail = ok ? "" : diagnostics(action, result, phase);
             journal.add(new Step(action.name(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start),
                     result == null ? null : result.exitCode(), result != null && result.timedOut(), module,
                     err.isEmpty() ? "" : sha256(err.getBytes(UTF_8)), detail));
         }
+    }
+
+    static String diagnostics(Invocation action, WindowsVerifier.Result result, Phase phase) {
+        if (result == null) return guidance(phase);
+        // Never interpret an export as diagnostics or let one stream continue a message from the other.
+        String detail = NativeLeanProcess.filterDiagnostics(action.output().isEmpty() ? result.output() : "",
+                result.stderr());
+        String reason;
+        if (result.timedOut()) reason = "隔离命令超时。请检查证明搜索和计算开销。";
+        else if (result.exitCode() != 0) reason = detail.isEmpty()
+                ? "命令异常退出，未取得可安全转交的源码定位。请在隔离工作副本中核对导入、依赖和本步命令。" : "";
+        else if (!result.stderr().isEmpty()) reason = "标准错误流非空，仅凭退出码不能确认核验成功。";
+        else if (result.truncated()) reason = "";
+        else if (phase == Phase.MODULE) reason = guidance(phase);
+        else if (!action.output().isEmpty()) reason = "导出内容为空。请核对模块中的目标声明和导出工具。";
+        else reason = "命令输出含错误或未完成标记。请核对占位证明、未解目标和工具报告。";
+        if (result.truncated()) reason = "本机输出截断，不能完整核对。" + reason;
+        return detail.isEmpty() ? reason : reason.isEmpty() ? detail : reason + "\n" + detail;
     }
 }

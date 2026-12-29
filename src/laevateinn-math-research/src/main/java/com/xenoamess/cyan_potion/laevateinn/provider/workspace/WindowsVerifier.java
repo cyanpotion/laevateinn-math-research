@@ -26,6 +26,21 @@ public final class WindowsVerifier {
 
     private WindowsVerifier() {}
 
+    /** Last trusted operation attempted. No process output or filesystem exception crosses this boundary. */
+    public enum Phase { INPUT, WORKSPACE, TOOLCHAIN, STAGING, EXECUTION, MODULE, OUTPUT, CLEANUP }
+
+    public static final class Failure extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+        private final Phase phase;
+
+        private Failure(Phase phase) {
+            super(ERROR);
+            this.phase = phase;
+        }
+
+        public Phase phase() { return phase; }
+    }
+
     /** All three channels are untrusted. Callers must reject exporter stderr even on a zero exit status. */
     public record Result(int exitCode, String output, boolean timedOut, boolean truncated, byte[] artifact,
                          String stderr, byte[] serverArtifact, byte[] privateArtifact) {
@@ -49,24 +64,30 @@ public final class WindowsVerifier {
     public static Result run(Path toolchain, List<String> argv, Map<String, byte[]> files, String artifact,
                              int timeoutMillis, int maxOutputBytes) throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
-        require(toolchain != null && argv != null && files != null && artifact != null
-                && timeoutMillis > 0 && maxOutputBytes >= 0);
+        Phase phase = Phase.INPUT;
         try {
+            require(toolchain != null && argv != null && files != null && artifact != null
+                    && timeoutMillis > 0 && maxOutputBytes >= 0);
             var command = List.copyOf(argv);
             var inputs = prepare(command, Map.copyOf(files), artifact);
+            phase = Phase.WORKSPACE;
             Path parent = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
             try (var process = WindowsResearchProcess.create(parent)) {
                 Path work = process.workspace();
                 Object key = RecoveryFiles.fileKey(work);
+                phase = Phase.TOOLCHAIN;
                 LeanWorkspaceKit.installVerifier(work, toolchain, inputs.kit());
+                phase = Phase.STAGING;
                 require(key.equals(RecoveryFiles.fileKey(work)));
                 stage(work, inputs);
+                phase = Phase.EXECUTION;
                 var result = inputs.exporter()
                         ? process.runExporter(command, timeoutMillis, maxOutputBytes)
                         : process.runVerifier(command, timeoutMillis, maxOutputBytes);
                 // The job and all descendants have stopped. Only a requested module can leave the container.
                 byte[] module = new byte[0], server = new byte[0], privatePart = new byte[0];
                 if (!artifact.isEmpty() && result.exitCode() == 0 && !result.timedOut() && !result.truncated()) {
+                    phase = Phase.MODULE;
                     require(key.equals(RecoveryFiles.fileKey(work)));
                     module = RecoveryFiles.read(work.resolve(artifact), MODULE_LIMIT);
                     Path secondary = work.resolve(artifact + ".server"), hidden = work.resolve(artifact + ".private");
@@ -78,6 +99,7 @@ public final class WindowsVerifier {
                     require(module.length > 0 && key.equals(RecoveryFiles.fileKey(work)));
                 }
                 if (Thread.interrupted()) throw new InterruptedException();
+                phase = Phase.OUTPUT;
                 // Only the two -o invocations expand their source argument to an absolute path.
                 String out = result.output(), err = result.stderr();
                 if (!artifact.isEmpty()) {
@@ -85,12 +107,15 @@ public final class WindowsVerifier {
                     out = out.replace(absolute, name).replace(absolute.replace('\\', '/'), name);
                     err = err.replace(absolute, name).replace(absolute.replace('\\', '/'), name);
                 }
-                return new Result(result.exitCode(), out, result.timedOut(), result.truncated(), module, err, server, privatePart);
+                var verified = new Result(result.exitCode(), out, result.timedOut(), result.truncated(), module, err,
+                        server, privatePart);
+                phase = Phase.CLEANUP;
+                return verified;
             }
         } catch (IOException | IllegalArgumentException | NullPointerException | SecurityException invalid) {
             if (Thread.interrupted()) throw new InterruptedException();
             // Never propagate paths, process output or paper data through a filesystem diagnostic.
-            throw new IOException(ERROR);
+            throw new Failure(phase);
         }
     }
 

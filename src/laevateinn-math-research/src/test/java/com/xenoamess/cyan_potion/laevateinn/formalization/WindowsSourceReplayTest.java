@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.formalization;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsVerifier;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -238,6 +239,59 @@ class WindowsSourceReplayTest {
             }
             assertThrows(IOException.class, () -> ProofExecution.evidence(outcome.inventoryBytes(), outcome.replayBytes()));
         } finally {
+            if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
+            else System.setProperty(NativeProofReplay.ROOT, previous);
+        }
+    }
+
+    @Test void aLateCompilerErrorSurvivesMoreThanHalfAMegabyteOfOrdinaryOutput() throws Exception {
+        LeanToolchains.lock(root, "4.37.1");
+        String answer = "#check \"" + "x".repeat(540_000) + "\"\n"
+                + "theorem Trial.wrong : False := by exact True.intro\n";
+        String tools = System.getProperty("laevateinn.test.nativeLean");
+        var limited = WindowsVerifier.run(Path.of(tools), NativeLeanCommands.isolatedStart().getLast().argv(),
+                Map.of("Solution.lean", answer.getBytes(UTF_8)), "Solution.olean", 120_000, 512 << 10);
+        assertTrue(limited.truncated());
+        String previous = System.setProperty(NativeProofReplay.ROOT, tools);
+        try {
+            var trial = AutomaticLeanTrial.prepare(root.resolve("profile"), root, answer);
+            assertTrue(trial.result().ran());
+            assertFalse(trial.result().clean());
+            assertNull(trial.start);
+            String message = trial.result().feedback();
+            assertTrue(message.contains("truncated=false") && message.contains("Solution.lean:2:"), message);
+            assertFalse(message.contains("x".repeat(100)));
+        } finally {
+            if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
+            else System.setProperty(NativeProofReplay.ROOT, previous);
+        }
+    }
+
+    @Test void unavailableWorkspaceNamesTheFailedOperationWithoutLeakingThePath(@TempDir Path other) throws Exception {
+        var inventory = reviewed(true);
+        String solution = Files.readString(root.resolve("lean/Solution.lean"));
+        Path blocked = Files.createFile(other.resolve("private-workspace"));
+        String previous = System.setProperty(NativeProofReplay.ROOT, System.getProperty("laevateinn.test.nativeLean"));
+        String temp = System.setProperty("java.io.tmpdir", blocked.toString());
+        try {
+            var trial = AutomaticLeanTrial.prepare(root.resolve("profile"), root, solution);
+            assertFalse(trial.result().ran() || trial.result().clean());
+            assertNull(trial.start);
+            assertTrue(trial.result().feedback().contains("隔离工作目录"), trial.result()::feedback);
+            assertFalse(trial.result().feedback().contains("private-workspace"));
+            var outcome = LocalProofVerifier.verify(root, inventory);
+            assertFalse(outcome.result().passed());
+            assertTrue(outcome.environmentUnavailable());
+            var audit = JSON.readTree(outcome.replayBytes()).path("nativeAudit");
+            assertEquals(1, audit.path("commands").size());
+            assertTrue(audit.at("/commands/0/exitCode").isNull());
+            String diagnostic = audit.at("/commands/0/diagnostics").asText();
+            assertTrue(diagnostic.contains("隔离工作目录"));
+            assertTrue(outcome.result().gaps().stream().anyMatch(gap -> gap.contains(diagnostic)));
+            assertFalse(audit.toString().contains("private-workspace") || outcome.result().report().contains(blocked.toString()));
+            assertThrows(IOException.class, () -> ProofExecution.evidence(outcome.inventoryBytes(), outcome.replayBytes()));
+        } finally {
+            System.setProperty("java.io.tmpdir", temp);
             if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
             else System.setProperty(NativeProofReplay.ROOT, previous);
         }

@@ -259,6 +259,15 @@ class WindowsVerifierTest {
         assertArrayEquals(expected, fingerprints(COMPARE, compare, "").get("comparator.json"));
     }
 
+    @Test void invalidInputCarriesOnlyTheTrustedPhase(@TempDir Path root) {
+        var failure = assertThrows(WindowsVerifier.Failure.class, () -> WindowsVerifier.run(root, COMPILE,
+                Map.of("private-file", "private-text".getBytes(UTF_8)), "Solution.olean", 1000, 1024));
+        assertEquals(WindowsVerifier.Phase.INPUT, failure.phase());
+        assertFalse(failure.toString().contains("private"));
+        assertNull(failure.getCause());
+        assertEquals(0, failure.getSuppressed().length);
+    }
+
     @Test void interruptedRequestDoesNotStartAProcess(@TempDir Path root) {
         Thread.currentThread().interrupt();
         try {
@@ -273,8 +282,9 @@ class WindowsVerifierTest {
     void failedSetupExposesNoPathAndReclaimsItsWorkspace(@TempDir Path root) throws Exception {
         String previous = System.setProperty("java.io.tmpdir", root.toString());
         try {
-            var error = assertThrows(IOException.class,
+            var error = assertThrows(WindowsVerifier.Failure.class,
                     () -> WindowsVerifier.run(root.resolve("private-toolchain"), VERSION, Map.of(), "", 1000, 1024));
+            assertEquals(WindowsVerifier.Phase.TOOLCHAIN, error.phase());
             assertNull(error.getCause());
             assertFalse(error.getMessage().contains("private-toolchain"));
             try (var files = Files.list(root)) { assertEquals(0, files.count()); }
