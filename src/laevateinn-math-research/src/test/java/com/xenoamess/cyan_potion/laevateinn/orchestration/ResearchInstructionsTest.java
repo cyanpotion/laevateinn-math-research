@@ -502,6 +502,28 @@ class ResearchInstructionsTest {
     }
 
     @Test
+    void onlyTheCurrentReviewersOwnUnfinishedAnswerMayContinueWithinOneReview() throws Exception {
+        for (int step : List.of(5, 6)) {
+            var ready = ResearchRun.start("p", step, 2);
+            var first = assembly.prepare(ready, PAPER);
+            var pending = ready.dispatch(PAPER.revision(), first.rules().digest());
+            var recovered = pending.interrupted(pending.pending().id(), "中断前的临时评语").recover();
+            var next = assembly.prepare(recovered.instruct("note", "仅主笔可见的修改建议"), PAPER);
+
+            var blind = next.independent().orElseThrow();
+            assertEquals(first.independent().orElseThrow(), blind);
+            assertEquals(PAPER.frozen(), blind.input());
+            assertTrue(next.coordinator().input().contains("仅主笔可见的修改建议"));
+            for (String rule : List.of("断线恢复、工具接续或修正交付格式", "只能接续你本人在本次独立审阅中尚未交付完毕的答复",
+                    "临时判断本身不影响独立性", "主笔或其他复核人的判断", "即使同稿也不得沿用本人以往的判断",
+                    "无法确认判断来源", "如实报告，不能自称独立")) {
+                assertTrue(blind.instructions().contains(rule), rule);
+            }
+            assertFalse(blind.instructions().contains("若已接触本轮判断，如实报告"));
+        }
+    }
+
+    @Test
     void reviewHasNoJudgmentHistoryAndMissingFrozenMaterialIsAnExplicitGap() throws Exception {
         var ready = ResearchRun.start("p", 5);
         var review = assembly.prepare(ready, PAPER).independent().orElseThrow();
