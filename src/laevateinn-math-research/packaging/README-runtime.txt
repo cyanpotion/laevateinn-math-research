@@ -237,16 +237,27 @@ SHA256SUMS 列出初始文件摘要，licenses/dependencies.tsv 索引随包依�
 LWJGL-CI 源码归档及替换说明见 licenses/lwjgl/openal/ 下的 COPYING 和 NOTICE.md。
 默认字体为 Adobe Source Han Sans SC Normal 2.000R。
 字体许可和来源见 licenses/font/source-han-sans 下的 LICENSE 和 SOURCES.md。
-app/laevateinn.jar 内的 art/ 包含研究室插画 studio.png 和两张表情图
-studio-laugh.png、studio-puzzle.png。序章位于 story/prologue.json。
-laevateinn/music/ 中的 theme.wav、question.wav、study.wav、draw.wav、gold.wav 和傍晚钟声 bells.wav
-由 Sound 原创录音剪辑制作。
-本版未另附独立角色模型。Java 许可与声明见 runtime/java/legal 和 runtime/java/NOTICE。
+Java 许可与声明见 runtime/java/legal 和 runtime/java/NOTICE。
 runtime/java/release 中的 SOURCE_REPO、SOURCE 标明 Java 源码仓库和提交，
 BUILD_SOURCE_REPO、BUILD_SOURCE 标明对应的构建脚本仓库和提交。
 Codex 原版项目为 https://github.com/openai/codex ，许可见 licenses/codex，
 随附组件来源见 licenses/codex/SOURCES.md。语音库的源码地址和摘要见
 runtime/codex/{codex}/codex-resources/voice/sources.json。
+
+画面与声音
+
+用解压工具打开 app/laevateinn.jar 可查看以下文件。
+- art/ 下有研究室插画 studio.png 和两张表情图 studio-laugh.png、studio-puzzle.png。
+  这三张图的创作者和参考图来源尚未确认。本版未另附独立角色模型。序章位于 story/prologue.json。
+- art/topic-cards/ 下有十张六格选题卡图集，art/topic-cards/discard/ 下有十张同名的 F 牌。
+- laevateinn/music/ 下有 theme.wav、question.wav、study.wav、draw.wav、gold.wav 和暮钟 bells.wav。
+  制作记录将这六段声音追溯到 Sound 录音，原始录音的文件摘要未知。
+
+图标在发行目录的 resources/www/icon/icon.png。更早的演示项目也用过这张图，作者和最初来源未知。
+
+要逐件核对制作记录和成品 SHA-256，请在同批 SOURCE-MATERIALS.md 或发布页查找「游戏提交」，
+在上方游戏源码仓库切换到该提交，打开 src/laevateinn-math-research/docs/asset-provenance.md。
+若只看到开发版号或引擎提交，请向提供方索取这批游戏的提交号。
 
 第三方源码附包
 
