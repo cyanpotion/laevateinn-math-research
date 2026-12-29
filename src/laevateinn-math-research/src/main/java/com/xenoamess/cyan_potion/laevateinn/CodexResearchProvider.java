@@ -132,6 +132,9 @@ final class CodexResearchProvider implements ResearchProvider {
                     case TEMPORARY -> Issue.SERVICE;
                     case INTERRUPTED -> Issue.CODEX_INTERRUPTED;
                     case NO_FINAL_ANSWER -> Issue.CODEX_NO_ANSWER;
+                    case UNEXPECTED_TOOL -> Issue.CODEX_TOOL_EVENT;
+                    case RESTRICTED -> Issue.CODEX_RESTRICTED;
+                    case FAILED -> Issue.CODEX_TURN_FAILED;
                     default -> Issue.UNKNOWN;
                 };
             };

@@ -654,7 +654,7 @@ class ResearchAgentTest {
                 var error = automaticFailure(stub);
                 var expected = switch (kind) {
                     case USAGE_LIMIT, AUTHORIZATION, MODEL, RATE_LIMIT -> Delivery.REJECTED;
-                    case RESTRICTED, NO_FINAL_ANSWER -> Delivery.ACCEPTED;
+                    case RESTRICTED, UNEXPECTED_TOOL, NO_FINAL_ANSWER -> Delivery.ACCEPTED;
                     default -> Delivery.UNKNOWN;
                 };
                 assertEquals(preview ? Delivery.ACCEPTED : expected, error.delivery(), kind.name());
@@ -777,7 +777,7 @@ class ResearchAgentTest {
                 var error = assertThrows(ResearchAgent.Notice.class,
                         () -> agent.run(1, "SENSITIVE draft", LIMIT, IGNORE));
                 String message = error.getMessage();
-                assertTrue(message.contains(status < 0 ? "明确拒绝" : "工具权限或服务策略限制"));
+                assertTrue(message.contains(status < 0 ? "明确拒绝" : "服务限制了本轮请求"));
                 assertTrue(message.contains("未自动重投"));
                 assertFalse(message.contains("可能已送达") || message.contains("用量") || message.contains("SENSITIVE"));
                 assertNull(error.getCause());

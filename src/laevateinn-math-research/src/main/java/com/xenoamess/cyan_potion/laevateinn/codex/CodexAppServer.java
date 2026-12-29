@@ -427,7 +427,7 @@ public final class CodexAppServer implements AutoCloseable {
 
     /** Recovery categories derived only from structured protocol fields. */
     public enum FailureKind {
-        NONE, NO_FINAL_ANSWER, USAGE_LIMIT, RATE_LIMIT, AUTHORIZATION, RESTRICTED, TEMPORARY, MODEL, INTERRUPTED, FAILED
+        NONE, NO_FINAL_ANSWER, USAGE_LIMIT, RATE_LIMIT, AUTHORIZATION, RESTRICTED, UNEXPECTED_TOOL, TEMPORARY, MODEL, INTERRUPTED, FAILED
     }
 
     /** Whitelisted connection details from codexErrorInfo. These never determine admission. */
@@ -656,7 +656,7 @@ public final class CodexAppServer implements AutoCloseable {
 
     private Completion stopRestricted() {
         close();
-        return new Completion("failed", "", FailureKind.RESTRICTED, 0);
+        return new Completion("failed", "", FailureKind.UNEXPECTED_TOOL, 0);
     }
 
     /**

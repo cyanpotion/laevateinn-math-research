@@ -195,7 +195,7 @@ public final class ResearchAgent implements AutoCloseable {
             if (result.acceptedBeforeFailure()) delivery = Delivery.ACCEPTED;
             if (delivery == Delivery.ACCEPTED) return;
             delivery = switch (result.failureKind()) {
-                case NONE, NO_FINAL_ANSWER, RESTRICTED -> Delivery.ACCEPTED;
+                case NONE, NO_FINAL_ANSWER, RESTRICTED, UNEXPECTED_TOOL -> Delivery.ACCEPTED;
                 case USAGE_LIMIT, AUTHORIZATION, RATE_LIMIT, MODEL -> Delivery.REJECTED;
                 case INTERRUPTED, TEMPORARY, FAILED -> Delivery.UNKNOWN;
             };
@@ -679,7 +679,10 @@ public final class ResearchAgent implements AutoCloseable {
                     throw new IOException("本次研究的 ChatGPT 授权已失效，未采用回复。");
                 }
                 if (result.failureKind() == CodexAppServer.FailureKind.RESTRICTED) {
-                    throw new Notice("本轮讨论触及只读工具权限或服务策略限制，未采用回复，未自动重投。");
+                    throw new Notice("服务限制了本轮请求，未采用回复，未自动重投。");
+                }
+                if (result.failureKind() == CodexAppServer.FailureKind.UNEXPECTED_TOOL) {
+                    throw new Notice("本机无法核准本轮工具事件，未采用回复，未自动重投。");
                 }
                 if (!result.successful() || result.text() == null || result.text().isBlank()) {
                     throw new IOException("Codex 未返回完整答复，未采用预览文字。");

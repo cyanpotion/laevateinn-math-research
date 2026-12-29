@@ -97,7 +97,7 @@ class CodexPhaseTest {
             String snapshot = COMPLETE.replace("\"status\"", "\"items\":[" + item + "],\"status\"");
             for (String events : new String[]{event.formatted(item) + finalText + COMPLETE, finalText + snapshot}) {
                 Completion result = run(events);
-                assertEquals(FailureKind.RESTRICTED, result.failureKind());
+                assertEquals(FailureKind.UNEXPECTED_TOOL, result.failureKind());
                 assertEquals("", result.text());
             }
             assertTrue(run(event.formatted(item).replace("\"A\"", "\"previous\"") + finalText + COMPLETE).successful());
@@ -118,7 +118,7 @@ class CodexPhaseTest {
         assertTrue(run(review.replace("approved", "denied") + answer).successful());
         for (String event : new String[]{review, output}) {
             var result = run(event + PREVIEW + answer);
-            assertEquals(FailureKind.RESTRICTED, result.failureKind());
+            assertEquals(FailureKind.UNEXPECTED_TOOL, result.failureKind());
             assertEquals("", result.text());
             assertTrue(preview.isEmpty());
         }

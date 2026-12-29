@@ -130,7 +130,7 @@ final class CodexResearchToolsTest {
                 server.enableResearchTools(grant((_, _) -> "result" + count.incrementAndGet()));
                 start(server);
                 var result = server.awaitCompletion(WAIT, _ -> {});
-                assertEquals(CodexAppServer.FailureKind.RESTRICTED, result.failureKind());
+                assertEquals(CodexAppServer.FailureKind.UNEXPECTED_TOOL, result.failureKind());
                 assertEquals(0, count.get());
             }
         }

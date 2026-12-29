@@ -93,7 +93,7 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
                 case NONE -> switch (turn.kind()) {
                     case NO_FINAL_ANSWER -> DrawProblem.NO_ANSWER;
                     case TEMPORARY -> DrawProblem.CODEX_SERVICE;
-                    case AUTHORIZATION, MODEL, RATE_LIMIT, USAGE_LIMIT, RESTRICTED -> DrawProblem.CODEX_RESTRICTED;
+                    case AUTHORIZATION, MODEL, RATE_LIMIT, USAGE_LIMIT, RESTRICTED, UNEXPECTED_TOOL -> DrawProblem.CODEX_RESTRICTED;
                     case INTERRUPTED -> DrawProblem.INCOMPLETE;
                     case FAILED -> DrawProblem.CODEX_TURN_FAILED;
                     case NONE -> DrawProblem.UNKNOWN;

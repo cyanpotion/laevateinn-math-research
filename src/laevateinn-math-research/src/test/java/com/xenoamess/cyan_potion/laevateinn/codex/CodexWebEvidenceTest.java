@@ -469,7 +469,7 @@ final class CodexWebEvidenceTest {
                 server.startTurn("Check a reference.", "high");
                 var progress = new Progress();
                 var result = server.awaitCompletion(Duration.ofSeconds(5), progress);
-                assertEquals(CodexAppServer.FailureKind.RESTRICTED, result.failureKind(), type);
+                assertEquals(CodexAppServer.FailureKind.UNEXPECTED_TOOL, result.failureKind(), type);
                 assertTrue(result.searchSources().isEmpty());
                 assertTrue(result.text().isEmpty());
                 assertTrue(progress.text.isEmpty());
@@ -484,7 +484,7 @@ final class CodexWebEvidenceTest {
             server.startTurn("Check the argument.", "high");
             var progress = new Progress();
             var answer = server.awaitCompletion(Duration.ofSeconds(5), progress);
-            assertEquals(CodexAppServer.FailureKind.RESTRICTED, answer.failureKind());
+            assertEquals(CodexAppServer.FailureKind.UNEXPECTED_TOOL, answer.failureKind());
             assertEquals(List.of(Phase.CONNECTED, Phase.ACCEPTED), List.copyOf(progress.phases));
             assertTrue(progress.text.isEmpty());
         }

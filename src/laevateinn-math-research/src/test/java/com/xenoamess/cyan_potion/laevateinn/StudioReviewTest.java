@@ -505,7 +505,7 @@ class StudioReviewTest {
     @Test void codexGuidanceDistinguishesLocalCommunicationFromAnIncompleteAnswer() {
         var pending = ResearchRun.start(SENSITIVE, 2, 1).dispatch("v", SENSITIVE);
         for (var issue : List.of(Issue.CODEX_PROCESS_EXITED, Issue.CODEX_CHANNEL, Issue.CODEX_INTERRUPTED,
-                Issue.CODEX_NO_ANSWER)) {
+                Issue.CODEX_NO_ANSWER, Issue.CODEX_TURN_FAILED)) {
             var failed = pending.interrupted(pending.pending().id(), issue.acceptedGap());
             for (String view : both(failed)) {
                 assertTrue(view.contains(issue.acceptedGap()) && view.contains("不能凭编号续接回复"), issue.name());
@@ -995,7 +995,8 @@ class StudioReviewTest {
         var run = queued.finish(queued.pending().id(), report);
         String summary = StudioReview.template(run);
         assertTrue(summary.contains("可比的两轮独立审稿记录"));
-        assertTrue(summary.contains("仍含条件或未完成事项"));
+        // Report the two explicit findings without deriving another one from the summary.
+        assertFalse(summary.contains("仍含条件或未完成事项"));
         assertTrue(summary.contains("2 项未解决事项"));
         assertTrue(summary.contains("摘要前 12 位 0123456789ab"));
         assertFalse(summary.contains("0123456789abc") || summary.contains("衍生目标")

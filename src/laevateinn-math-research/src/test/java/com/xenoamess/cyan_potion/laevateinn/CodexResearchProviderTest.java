@@ -464,7 +464,7 @@ class CodexResearchProviderTest {
 
     @ParameterizedTest
     @CsvSource({"responseStreamDisconnected,null,DISCONNECTED,false", "httpConnectionFailed,null,CONNECTION,false",
-            "responseTooManyFailedAttempts,null,SERVICE,false", "unrecognized,null,UNKNOWN,false",
+            "responseTooManyFailedAttempts,null,SERVICE,false", "unrecognized,null,CODEX_TURN_FAILED,false",
             "responseStreamDisconnected,429,UNKNOWN,true"})
     void acceptedSearchKeepsTheSafeFailureUnlessThrottled(String type, String status, Unavailable.Issue expected,
                                                          boolean throttled) throws Exception {
@@ -488,9 +488,27 @@ class CodexResearchProviderTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void distinguishLocalToolRejectionFromExplicitServiceRestrictions(boolean local) throws Exception {
+        server.events = local ? """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"commandExecution","id":"private"}}}
+                """ : """
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"failed","items":[],\
+                "error":{"message":"private","codexErrorInfo":"inferenceHookDenied"}}}}
+                """;
+        try (var session = provider.open(request(false, false))) {
+            var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(Delivery.ACCEPTED, failure.delivery());
+            assertEquals(local ? Unavailable.Issue.CODEX_TOOL_EVENT : Unavailable.Issue.CODEX_RESTRICTED, failure.issue());
+            assertFalse(failure.rateLimited());
+            assertFalse(failure.getMessage().contains("private"));
+            assertFalse(accounts.profiles().getFirst().usageLimited());
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"interrupted,UNKNOWN,CODEX_INTERRUPTED", "completed,ACCEPTED,CODEX_NO_ANSWER",
-            "failed,UNKNOWN,UNKNOWN"})
+            "failed,UNKNOWN,CODEX_TURN_FAILED"})
     void terminalStatusDoesNotInferDeliveryOrEchoServiceText(String status, Delivery delivery,
                                                               Unavailable.Issue issue) throws Exception {
         server.events = """
