@@ -48,7 +48,8 @@ class ImportPrivacyFlowTest {
             assertFalse(visible(room, "edit"));
             assertThrows(IllegalArgumentException.class, () -> room.execute("save_draft",
                     JSON.createObjectNode().put("title", "Edited").put("body", "No replacement allowed.")));
-            press(room, "research_record");
+            assertFalse(visible(room, "research_record"));
+            press(room, "paper_tools");
             press(room, "assistants");
             while (!visible(room, "helper_preprints") && visible(room, "help_next")) press(room, "help_next");
             press(room, "helper_preprints");

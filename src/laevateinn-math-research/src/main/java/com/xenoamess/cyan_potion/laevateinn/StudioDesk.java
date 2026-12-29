@@ -61,7 +61,8 @@ final class StudioDesk {
 
     static void paint(StudioCanvas c, ResearchSession s) {
         boolean latest = s.edition == s.paper.versions().size();
-        boolean editable = latest && s.kind == Notebook.Kind.NOTES && s.run != null;
+        boolean hasRecord = StudioResearch.hasRecord(s);
+        boolean editable = latest && s.kind == Notebook.Kind.NOTES && hasRecord;
         readingPane(c, s, editable);
         c.g.setColor(RULE);
         c.g.drawLine(730, 128, 730, 710);
@@ -74,7 +75,7 @@ final class StudioDesk {
         String edition = !latest ? "旧版只读" : !editable ? "只读" : s.formalArticle ? "本机正式稿" : "本机草稿";
         c.text(category, 764, 139, 17, GOLD);
         c.text(edition, 764, 163, 16, MUTED);
-        c.button("paper_tools", "工具", 908, 121, 98, 45, false, false);
+        c.button("paper_tools", "工具", s.pages > 0 ? 908 : 1104, 121, 98, 45, false, false);
         if (s.edition > 1) c.button("diff", "对比前版", 1205, 213, 153, 42, false, false);
         c.button("folder", "打开目录", 1220, 121, 138, 45, false, true);
         preview(c, s.paper.title(), 762, 199, 28, s.edition > 1 ? 1 : 2);
@@ -94,11 +95,11 @@ final class StudioDesk {
         c.g.setColor(RULE);
         c.g.drawLine(764, 421, 1358, 421);
         c.title("研究进展", 764, 461, 23, GOLD);
-        c.button("research_record", "研究记录", 1048, 428, 154, 45, false, false);
-        if (s.run == null) {
+        if (!hasRecord) {
             c.lines("缺少开题记录。请打开论文目录，核对本机文件。", 764, 505, 594, 19, 2, MUTED);
             return;
         }
+        c.button("research_record", "研究记录", 1048, 428, 154, 45, false, false);
 
         ResearchRun run = s.run;
         var status = run.status();
@@ -502,10 +503,10 @@ final class StudioDesk {
 
     private static void imported(StudioCanvas c, ResearchSession s) {
         c.title("本机阅读", 764, 321, 26, INK);
-        c.button("research_record", "研究记录", 1204, 288, 154, 45, false, false);
         if (s.progress.isEmpty()) {
             if (s.legacyText) c.button("legacy_source", "查看原稿", 764, 597, 170, 48, true, true);
-            if (s.pages > 0 || s.legacyText) c.button("legacy_topic", "另拟后续题", 964, 597, 182, 48, false, true);
+            if (s.pages > 0 || s.legacyText)
+                c.button("legacy_topic", "另拟后续题", s.legacyText ? 964 : 764, 597, 182, 48, false, true);
         }
         if (s.pages == 0 && s.legacyText) {
             c.lines("这是旧项目的只读源码，没有归档 PDF。可在本机查看主稿或打开目录。", 764, 377, 594, 20, 3, INK);

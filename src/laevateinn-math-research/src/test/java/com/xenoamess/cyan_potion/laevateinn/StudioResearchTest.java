@@ -70,18 +70,19 @@ final class StudioResearchTest {
             s.paper = paper();
             s.edition = 3;
             assertEquals(Set.of(), paint(canvas, s));
-            for (var kind : Notebook.Kind.values()) {
-                s.kind = kind;
-                s.edition = 1;
-                assertEquals(Set.of("assistants", "submissions"), paint(canvas, s));
-                s.edition = 2;
-                assertEquals(Set.of("assistants", "submissions", "record_submission", "prepare_submission", "help_submit"),
-                        paint(canvas, s));
-            }
             s.kind = Notebook.Kind.COMPLETED;
+            s.edition = 2;
+            assertEquals(Set.of(), paint(canvas, s));
+            s.run = ResearchRun.start("other", 7);
+            assertEquals(Set.of(), paint(canvas, s));
             s.run = ResearchRun.start("p", 7);
+            s.edition = 1;
+            assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions"), paint(canvas, s));
+            s.edition = 2;
             assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
                     "record_submission", "prepare_submission", "help_submit"), paint(canvas, s));
+            s.kind = Notebook.Kind.IMPORTED;
+            assertEquals(Set.of(), paint(canvas, s));
         }
     }
 
@@ -90,6 +91,7 @@ final class StudioResearchTest {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             s.paper = paper();
             s.kind = Notebook.Kind.COMPLETED;
+            s.run = ResearchRun.start("p", 7);
             s.edition = 2;
             s.articleArchive = signed;
             var actual = new StudioCanvas();
@@ -118,8 +120,8 @@ final class StudioResearchTest {
             }
             s.edition = 1;
             var historical = paint(actual, s);
-            assertEquals(signed ? Set.of("assistants", "submissions", "signed_copy")
-                    : Set.of("assistants", "submissions"), historical);
+            assertEquals(signed ? Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions", "signed_copy")
+                    : Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions"), historical);
             assertEquals(new StudioCanvas.Control("submissions", 82, 600, 228, 48, false), actual.find("submissions"));
             if (signed) assertEquals(new StudioCanvas.Control("signed_copy", 604, 600, 228, 48, true),
                     actual.find("signed_copy"));

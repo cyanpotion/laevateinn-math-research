@@ -56,7 +56,7 @@ final class StudioPaperToolsTest {
             s.edition = 2;
             for (var kind : List.of(Notebook.Kind.IMPORTED, Notebook.Kind.COMPLETED)) {
                 s.kind = kind;
-                assertEquals(kind == Notebook.Kind.IMPORTED ? Set.of("literature_watch", "check_library",
+                assertEquals(kind == Notebook.Kind.IMPORTED ? Set.of("literature_watch", "assistants", "check_library",
                         "tools_scan", "export_zip", "folder", "verify_zip") : readOnly, paint(canvas, s));
             }
         }
@@ -69,7 +69,7 @@ final class StudioPaperToolsTest {
             s.paper = new Paper("a", "Imported paper", home, List.of(missing));
             s.kind = Notebook.Kind.IMPORTED;
             s.edition = 1;
-            assertEquals(Set.of("literature_watch", "check_library", "tools_scan", "folder", "verify_zip"),
+            assertEquals(Set.of("literature_watch", "assistants", "check_library", "tools_scan", "folder", "verify_zip"),
                     paint(canvas, s));
         }
     }

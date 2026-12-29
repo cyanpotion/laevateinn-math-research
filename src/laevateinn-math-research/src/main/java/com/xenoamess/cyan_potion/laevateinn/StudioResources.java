@@ -191,15 +191,16 @@ final class StudioResources {
         c.g.setColor(RULE);
         c.g.drawLine(80, 550, 829, 550);
         c.title("研究桌上的论文", 81, 592, 24, INK);
+        boolean hasRecord = StudioResearch.hasRecord(s);
         if (s.progress.isEmpty()) {
-            c.button("budget_settings", "研究预算", 348, 560, 147, 43, false, true);
-            c.button("budget_history", "用量记录", 514, 560, 147, 43, false, true);
+            c.button("budget_settings", "研究预算", hasRecord ? 348 : 514, 560, 147, 43, false, true);
+            c.button("budget_history", "用量记录", hasRecord ? 514 : 682, 560, 147, 43, false, true);
         }
         if (s.paper == null) {
             c.text("尚未打开论文。可以从书架打开已有稿件，或从思维池开题。", 83, 634, 20, MUTED);
             return;
         }
-        if (s.run == null) {
+        if (!hasRecord) {
             c.text(s.kind == Notebook.Kind.IMPORTED ? "只读导入，未建立研究任务。" : "暂无可核对的研究进度。",
                     83, 634, 19, MUTED);
             return;

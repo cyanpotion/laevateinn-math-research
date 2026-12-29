@@ -692,7 +692,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         message = switch (screen) {
             case PAPER_TOOLS, REPORT -> "本地检查只提示能发现的问题。还要复核数学内容。";
             case RESEARCH -> "在这里回顾研究进展、核对证据和处理待决定的事项。";
-            case ASSISTANTS -> "左右翻页查看研究助手，按 Esc 回到研究记录。";
+        if (next == Screen.RESEARCH && !StudioResearch.hasRecord(this)) {
+            next = paper == null ? Screen.LIBRARY : Screen.PAPER_TOOLS;
+        }
+            case ASSISTANTS -> StudioResearch.hasRecord(this)
+                    ? "左右翻页查看研究助手，按 Esc 回到研究记录。"
+                    : "左右翻页查看研究助手，按 Esc 回到论文工具。";
             case CAREER -> "这里的每一枚纪念章都有对应的研究记录。";
             case CARD -> "把已有结果和你打算证明的内容分开看。";
             case DIFF -> "这里对照两版归档稿源。";
@@ -1296,7 +1301,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 return;
             }
             if (screen == Screen.ASSISTANTS) {
-                navigate(Screen.RESEARCH);
+                navigate(StudioResearch.hasRecord(this) ? Screen.RESEARCH : Screen.PAPER_TOOLS);
                 return;
             }
             String close = switch (screen) {

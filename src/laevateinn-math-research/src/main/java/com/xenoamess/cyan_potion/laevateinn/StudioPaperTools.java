@@ -47,6 +47,8 @@ final class StudioPaperTools {
                 hint = "两项检查只适用于最新草稿。点「下一版」回到研究桌，切到第 "
                         + s.paper.versions().size() + " 版后再打开工具。";
             } else hint = "这篇笔记缺少研究记录。请打开论文目录核对稿件。";
+            if (imported && saved)
+                c.button("assistants", "研究助手", old ? 444 : 646, 264, 184, 48, false, false);
             if (old) c.button("newer", "下一版", 646, 264, 184, 48, false, false);
             c.lines(hint, 85, 342, 740, 19, 2, MUTED);
         }

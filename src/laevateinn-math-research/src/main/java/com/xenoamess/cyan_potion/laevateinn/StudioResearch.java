@@ -26,47 +26,49 @@ final class StudioResearch {
                 + "\n继续研究仍会消耗订阅用量，保存新稿或修订稿时可能暂停。";
     }
 
+    // History belongs to the local research project, including its earlier and shelved editions.
+    static boolean hasRecord(ResearchSession s) {
+        return s.paper != null && (s.kind == Notebook.Kind.NOTES || s.kind == Notebook.Kind.COMPLETED)
+                && s.run != null && s.paper.id().equals(s.run.id());
+    }
+
     static void paint(StudioCanvas c, ResearchSession s) {
-        boolean hasRun = s.paper != null && s.run != null;
+        boolean hasRun = hasRecord(s);
         paint(c, s, hasRun && s.automating(), hasRun ? s.automationLine() : "");
     }
 
     static boolean canStart(ResearchSession s, boolean automating) {
-        if (automating || !s.progress.isEmpty() || s.paper == null || s.kind != Notebook.Kind.NOTES
-                || s.run == null || !s.run.id().equals(s.paper.id()) || s.run.step() < 1
+        if (automating || !s.progress.isEmpty() || !hasRecord(s) || s.kind != Notebook.Kind.NOTES || s.run.step() < 1
                 || s.run.status() != ResearchRun.Status.READY) return false;
         var editions = s.paper.versions();
         return s.edition == editions.size() && (editions.isEmpty() || editions.getLast().number() == s.edition);
     }
 
     static void paint(StudioCanvas c, ResearchSession s, boolean automating, String automationLine) {
-        c.title("研究记录", 78, 159, 36, INK);
-        if (s.paper == null) {
-            c.text("请先从书架打开论文，或在思维池选题。", 83, 208, 20, MUTED);
+        if (!hasRecord(s)) {
+            c.text("请从书架打开本机研究稿，或在思维池选题。", 83, 208, 20, MUTED);
             return;
         }
+        c.title("研究记录", 78, 159, 36, INK);
         var editions = s.paper.versions();
         boolean saved = s.edition > 0 && s.edition <= editions.size()
                 && editions.get(s.edition - 1).number() == s.edition;
         boolean latest = saved && s.edition == editions.size();
         boolean opening = editions.isEmpty() && s.edition == 0;
-        boolean editable = (opening || latest) && s.run != null && s.kind == Notebook.Kind.NOTES
+        boolean editable = (opening || latest) && s.kind == Notebook.Kind.NOTES
                 && switch (s.run.phase()) {
                     case FAILED, SHELVED, POOL -> false;
                     default -> true;
                 };
         String version = saved ? "第 " + s.edition + " 版   ·   " + (latest ? "最新版" : "历史版本，只读")
                 : opening ? "尚未保存第一版" : "未选中有效版本";
-        boolean imported = s.kind == Notebook.Kind.IMPORTED;
-        c.lines(version, 256, imported ? 156 : 140, 217, 18, 1, GOLD);
-        if (!imported) {
-            String channel = s.activePaperMode == null ? "本篇通道待核对" : "本篇通道  ·  " + s.activePaperMode.label();
-            c.text(channel, 256, 165, 17, INK);
-        }
+        c.lines(version, 256, 140, 217, 18, 1, GOLD);
+        String channel = s.activePaperMode == null ? "本篇通道待核对" : "本篇通道  ·  " + s.activePaperMode.label();
+        c.text(channel, 256, 165, 17, INK);
         if (saved) c.button("assistants", "研究助手", 652, 123, 180, 48, false, false);
         boundedLines(c, s.paper.title(), 81, 194, 738, 19);
 
-        boolean current = editable && s.run.id().equals(s.paper.id()) && s.run.step() > 0;
+        boolean current = editable && s.run.step() > 0;
         boolean ready = current && s.run.status() == ResearchRun.Status.READY;
         boolean idle = current && !automating && s.progress.isEmpty();
         boolean canStart = canStart(s, automating);
@@ -88,29 +90,9 @@ final class StudioResearch {
             if (!caption.isEmpty()) progress = caption + "  " + progress;
         }
         section(c, "研究进展", 259, progress);
-        if (s.run != null) {
-            String status = reconcile ? "原请求待核对" : StudioResources.status(s.run);
-            c.lines("第 " + s.run.step() + " 步  ·  " + status,
-                    83, 293, 318, 18, 1, INK);
-            c.lines(attempts(s.run), 405, 293, 430, 16, 1, GOLD);
-            boolean samePaper = !imported && s.paper.id().equals(s.run.id());
-            boolean draft = samePaper && StudioOpeningDraft.available(s.run);
-            boolean journal = samePaper && StudioJournalDraft.available(s.run);
-            int count = 3 + (draft ? 1 : 0) + (journal ? 1 : 0);
-            int width = count == 5 ? 138 : count == 4 ? 174 : 228;
-            int stride = (750 - width) / (count - 1);
-            int last = 832 - width;
-            c.button("timeline", "研究历程", 82, 311, width, 48, false, false);
-            if (draft) c.button("opening_draft", "阶段稿 · 只读", 82 + stride, 311, width, 48, false, true);
-            if (journal) c.button("journal_draft", "选刊草案", last - 2 * stride, 311, width, 48, false, true);
-            c.button("step_rules", "本步规范", last - stride, 311, width, 48, false, false);
-            c.button("proof_status", "形式化准备", last, 311, width, 48, false, false);
-        } else {
-            c.text(s.kind == Notebook.Kind.IMPORTED ? "只读导入的论文没有本机研究任务。" : "暂无本篇的研究进度。",
-                    83, 305, 19, MUTED);
-        }
+        progressTools(c, s.run, reconcile);
 
-        section(c, "研究决策", 412, s.run == null ? "" : notice(s.run),
+        section(c, "研究决策", 412, notice(s.run),
                 transfer && canStart ? 478 : canStart || reconcile || transfer ? 625 : 833);
         if (idle && s.advisor.planEnabled() && !s.advisor.listModels().isEmpty()) {
             c.button("paper_models", "本篇模型", 479, 123, 158, 48, false, true);
@@ -160,6 +142,23 @@ final class StudioResearch {
         } else {
             c.text("保存稿件后可准备投稿包、查阅或登记投稿记录。", 83, 637, 19, MUTED);
         }
+    }
+
+    private static void progressTools(StudioCanvas c, ResearchRun run, boolean reconcile) {
+        String status = reconcile ? "原请求待核对" : StudioResources.status(run);
+        c.lines("第 " + run.step() + " 步  ·  " + status, 83, 293, 318, 18, 1, INK);
+        c.lines(attempts(run), 405, 293, 430, 16, 1, GOLD);
+        boolean draft = StudioOpeningDraft.available(run);
+        boolean journal = StudioJournalDraft.available(run);
+        int count = 3 + (draft ? 1 : 0) + (journal ? 1 : 0);
+        int width = count == 5 ? 138 : count == 4 ? 174 : 228;
+        int stride = (750 - width) / (count - 1);
+        int last = 832 - width;
+        c.button("timeline", "研究历程", 82, 311, width, 48, false, false);
+        if (draft) c.button("opening_draft", "阶段稿 · 只读", 82 + stride, 311, width, 48, false, true);
+        if (journal) c.button("journal_draft", "选刊草案", last - 2 * stride, 311, width, 48, false, true);
+        c.button("step_rules", "本步规范", last - stride, 311, width, 48, false, false);
+        c.button("proof_status", "形式化准备", last, 311, width, 48, false, false);
     }
 
     static String attempts(ResearchRun run) {
