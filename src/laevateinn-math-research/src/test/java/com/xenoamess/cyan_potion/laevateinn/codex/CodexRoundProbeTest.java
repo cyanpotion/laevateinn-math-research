@@ -206,7 +206,7 @@ public class CodexRoundProbeTest {
                 assertEquals("namespace", tool.path("type").textValue());
                 var names = tool.path("tools").valueStream().map(t -> t.path("name").textValue()).toList();
                 var expected = new java.util.HashSet<>(Set.of("read_file", "read_files", "list_files", "search_files",
-                        "apply_patch", "write_file", "run_shell"));
+                        "apply_patch", "write_file", "run_shell", "exec_command", "write_stdin", "stop_command"));
                 if (layout == Layout.PROOF) expected.add("apply_patch_and_check");
                 assertEquals(expected.size(), names.size());
                 assertEquals(expected, Set.copyOf(names));
