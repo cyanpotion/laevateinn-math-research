@@ -100,6 +100,13 @@ class StudioAccountRefreshTest {
                 """.formatted(slug));
     }
 
+    private static void codexCatalog(HttpExchange call) throws IOException {
+        reply(call, 200, """
+                {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list",
+                "supported_reasoning_levels":["xhigh"]}]}
+                """);
+    }
+
     private static void reply(HttpExchange call, int status, String text) throws IOException {
         try (call) {
             var bytes = text.getBytes(UTF_8);
@@ -302,16 +309,38 @@ class StudioAccountRefreshTest {
         assertTrue(profile(b).usageHint().contains("82%"));
     }
 
+    @Test void disablingTheLastEligibleAccountClearsSelectionOnceItsCodexHandleCloses() throws Exception {
+        var owner = login("A");
+        refresh.tick(room, now);
+        codexCatalog(pending(owner).get(owner));
+        await(() -> !advisor.listModels().isEmpty());
+        var login = profile(owner).identity().orElseThrow();
+
+        try (var last = advisor.codex(owner, home.resolve("unused"), home, UUID.randomUUID())) {
+            assertFalse(last.running());
+            advisor.enableAccount(owner, false);
+            refresh.tick(room, now);
+            selected(owner, "gpt-6-astra");
+            assertEquals("", refresh.status(owner));
+            assertFalse(refresh.tick(room, now));
+        }
+
+        // Closing the handle does not publish another roster snapshot.
+        refresh.tick(room, now);
+        assertTrue(advisor.selectedAccount().isEmpty());
+        assertTrue(advisor.listModels().isEmpty());
+        assertSame(login, profile(owner).identity().orElseThrow());
+        assertFalse(profile(owner).enabled());
+        assertFalse(refresh.tick(room, now + PERIOD));
+    }
+
     @Test void usageStopFollowsTheLatestPriorityWhenTheLastCodexHandleCloses() throws Exception {
         var a = login("A");
         var b = login("B");
         var c = login("C");
         refresh.tick(room, now);
         var calls = pending(a, b);
-        reply(calls.get(a), 200, """
-                {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list",
-                "supported_reasoning_levels":["xhigh"]}]}
-                """);
+        codexCatalog(calls.get(a));
         catalog(calls.get(b), "second", 5);
         await(() -> refresh.status(c).startsWith("正在"));
         catalog(pending(c).get(c), "third", 12);

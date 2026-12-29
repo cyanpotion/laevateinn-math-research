@@ -91,7 +91,9 @@ final class StudioAccountRefresh implements AutoCloseable {
             }
             // A request or Codex handle can outlive the room's last task. Its release won't change the roster.
             int preferred = StudioAccounts.chatPosition(rows);
-            pending = preferred > 0 && !rows.get(preferred - 1).selected();
+            // Keep an enabled, paused login selected for recovery, but retry clearing a disabled one.
+            pending = preferred > 0 ? !rows.get(preferred - 1).selected()
+                    : rows.stream().anyMatch(row -> row.selected() && !row.enabled());
         }
         boolean redraw = metersChanged(room.screen, rows, clock);
         if (!changed && results.isEmpty() && now - nextSweep < 0) return redraw;
