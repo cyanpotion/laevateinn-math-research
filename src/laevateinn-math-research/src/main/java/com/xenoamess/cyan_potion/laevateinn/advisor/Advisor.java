@@ -871,7 +871,7 @@ public final class Advisor implements AutoCloseable {
     /** No server-provided text, credentials, addresses or request identifiers leave the transport. */
     public enum Diagnostic {
         UNKNOWN, DEADLINE, DISCONNECTED("传输中断。"), PROTOCOL, SERVICE, CANCELLED,
-        SEARCH_UNVERIFIED, NO_SOURCE, INCOMPLETE,
+        SEARCH_UNVERIFIED, NO_SOURCE, INCOMPLETE, STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR,
         HEADERS_TIMEOUT("等待响应头超时。"),
         HEADERS_IO("收到响应头前通信失败。"),
         STREAM_SILENCE_TIMEOUT("等待新数据超时。"),
@@ -920,6 +920,8 @@ public final class Advisor implements AutoCloseable {
             if (failure.protocolIssue() != ResponsesClient.ProtocolIssue.UNKNOWN) {
                 return valueOf(failure.protocolIssue().name());
             }
+            var stream = failure.streamCause();
+            if (stream.isPresent()) return valueOf(stream.get().name());
             return switch (failure.kind()) {
                 case INTERRUPTED -> interrupted(failure.status(), failure.code(), failure.shape());
                 // Only the local dispatcher knows whether it attempted the tool after settling the POST.
@@ -938,13 +940,7 @@ public final class Advisor implements AutoCloseable {
                     case INVALID_STREAM -> PROTOCOL;
                     default -> UNKNOWN;
                 };
-                // An explicit service, quota or authorization error takes precedence over a search event.
-                case FAILED -> switch (failure.shape()) {
-                    case "response.web_search_call.failed", "response.web_search_call.incomplete",
-                            "response.web_search_call.cancelled", "response.web_search_call.canceled" -> SEARCH_UNVERIFIED;
-                    default -> SERVICE;
-                };
-                case TEMPORARY -> SERVICE;
+                case FAILED, TEMPORARY -> SERVICE;
                 default -> UNKNOWN;
             };
         }
@@ -1394,11 +1390,14 @@ public final class Advisor implements AutoCloseable {
         }
         Consumer<String> textPreview = guarded(request, round, delta);
         ResponseActivity listener = delta instanceof ResponseActivity activity ? activity : null;
-        Consumer<String> preview = new ResponseActivity() {
+        Consumer<String> preview = new ResponsesClient.StreamObserver() {
             private final Consumer<Phase> phases = listener == null ? ignored -> {}
                     : guarded(request, round, listener::activity);
             private final Consumer<Receipt> receipts = listener == null ? ignored -> {}
                     : guarded(request, round, listener::receipt);
+            private final Consumer<ResponsesClient.StreamStop> stops =
+                    listener instanceof ResponsesClient.StreamObserver observer
+                            ? guarded(request, round, observer::stopped) : ignored -> {};
             private final Consumer<List<String>> opened = listener == null ? ignored -> {}
                     : guarded(request, round, listener::chatOpenedPages);
 
@@ -1425,6 +1424,7 @@ public final class Advisor implements AutoCloseable {
             }
             @Override public boolean stageReply() { return listener != null && listener.stageReply(); }
             @Override public void receipt(Receipt value) { receipts.accept(value); }
+            @Override public void stopped(ResponsesClient.StreamStop stop) { stops.accept(stop); }
             @Override public void chatOpenedPages(List<String> pages) { opened.accept(pages); }
             @Override public void accept(String text) { textPreview.accept(text); }
             @Override public void activity(Phase phase) { phases.accept(phase); }

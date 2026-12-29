@@ -168,8 +168,12 @@ final class ResponseTransport implements AutoCloseable {
             try {
                 return exchange(request, stream, windows, (input, receipt) -> readStream(input, receipt, stream));
             } catch (Failure failure) {
-                if (stream.end != StreamEnd.OPEN
-                        || !ResponseContinuation.recoverable(failure, reconnects)) throw failure;
+                boolean reconnect = stream.end == StreamEnd.OPEN && ResponseContinuation.recoverable(failure, reconnects);
+                if (stream.listener instanceof ResponsesClient.StreamObserver observer) {
+                    var cause = failure.streamCause();
+                    if (cause.isPresent()) observer.stopped(new ResponsesClient.StreamStop(id, cause.get(), reconnect));
+                }
+                if (!reconnect) throw failure;
                 checkActive();
                 // Subscription continuations carry context in input. Each response has
                 // its own server identifiers and ordering, even with the same client ID.

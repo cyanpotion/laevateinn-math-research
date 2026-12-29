@@ -7,6 +7,8 @@ import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Receipt;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamCause;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamStop;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import org.junit.jupiter.api.Test;
@@ -73,6 +75,29 @@ final class ResponsesResearchReceiptTest {
     @CsvSource({"1,true,false", "1,true,true", "2,true,false", "2,true,true", "6,false,false", "6,false,true"})
     void oneRoundKeepsItsLastVerifiedPositionWithoutChangingSettlement(int attempts, boolean complete,
                                                                       boolean blocked, @TempDir Path home) throws Exception {
+        verify(attempts, complete, blocked, StreamCause.TRUNCATED_EVENT, "data: {\"type\":\"response.completed\"", home);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"server_error,STREAM_TEMPORARY", "missing_completion,STREAM_UNKNOWN_ERROR",
+            "https://example.test/PRIVATE_CODE,STREAM_UNKNOWN_ERROR"})
+    void failedFrameAfterSequenceTwoStopsWithoutASecondPost(String code, StreamCause cause,
+                                                            @TempDir Path home) throws Exception {
+        verify(1, false, false, cause, """
+                data: {"type":"response.failed","sequence_number":3,"response":{"error":{
+                data: "code":"%s","message":"PRIVATE_MESSAGE","param":"PRIVATE_PARAM"}}}
+
+                """.formatted(code), home);
+    }
+
+    @Test void cleanEofCanReconnectButDoneAloneStops(@TempDir Path home) throws Exception {
+        verify(2, true, false, StreamCause.MISSING_COMPLETION, "", Files.createDirectory(home.resolve("eof")));
+        verify(1, false, false, StreamCause.MISSING_COMPLETION, "data: [DONE]\n\n",
+                Files.createDirectory(home.resolve("done")));
+    }
+
+    private static void verify(int attempts, boolean complete, boolean blocked, StreamCause cause,
+                               String interrupted, Path home) throws Exception {
         Path profile = Files.createDirectory(home.resolve("profile"));
         Path records = profile.resolve("research-session-receipts");
         if (blocked) Files.writeString(records, "unrelated");
@@ -84,7 +109,7 @@ final class ResponsesResearchReceiptTest {
                 posts.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
                         + exchange.getRequestHeaders().getFirst("X-Client-Request-Id"));
                 exchange.getRequestBody().readAllBytes();
-                String tail = complete && posts.size() == attempts ? END : "data: {\"type\":\"response.completed\"";
+                String tail = complete && posts.size() == attempts ? END : interrupted;
                 byte[] bytes = (START + tail).replace("resp_research", "resp_research_" + posts.size()).getBytes(UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 exchange.getResponseHeaders().set("x-request-id", "req_PRIVATE_HEADER");
@@ -112,7 +137,7 @@ final class ResponsesResearchReceiptTest {
                     var error = assertThrows(ResearchPilot.Unavailable.class,
                             () -> channel.send(request, message, true, false, 2));
                     assertEquals(ResearchPilot.Delivery.ACCEPTED, error.delivery());
-                    assertEquals(ResearchPilot.Unavailable.Issue.TRUNCATED_EVENT, error.issue());
+                    assertEquals(ResearchPilot.Unavailable.Issue.valueOf(cause.name()), error.issue());
                 }
             }
         } finally {
@@ -132,7 +157,12 @@ final class ResponsesResearchReceiptTest {
             assertEquals(answered ? Outcome.COMPLETED : Outcome.FAILED, settled.usage().outcome());
             assertEquals(answered ? 10 : -1, settled.usage().inputTokens());
             assertEquals(answered ? 2 : -1, settled.usage().outputTokens());
+            assertEquals(i == 0 ? null : UUID.fromString(ledger.receipts().get(i - 1).request().requestId()),
+                    settled.reconnectOf());
             if (blocked) continue;
+            var stop = BudgetLog.responseStop(profile, id);
+            if (answered) assertTrue(stop.isEmpty());
+            else assertEquals(new StreamStop(id, cause, i + 1 < attempts), stop.orElseThrow());
             var value = BudgetLog.response(profile, id).orElseThrow();
             assertEquals(new Receipt(id, "", "resp_research_" + (i + 1), answered ? 3 : 2), value);
             String row = Files.readString(records.resolve(id.toString()));

@@ -95,6 +95,8 @@ public final class ResearchPilot implements AutoCloseable {
             SEARCH_PAGES_ONLY("已打开网页，但缺少独立检索记录"),
             TOOL_FAILED("本机工具调用未取得结果，未发送后续请求"),
             SERVICE("服务异常"),
+            STREAM_TEMPORARY("回复流报告临时服务异常，本次不自动重连"),
+            STREAM_UNKNOWN_ERROR("回复流报告未识别的错误，本次不自动重连"),
             CANCELLED("等待已取消"),
             SEARCH_UNVERIFIED("未确认检索完成"),
             NO_SOURCE("缺少可核对的网页来源"),

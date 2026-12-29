@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.budget;
 
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Receipt;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamCause;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamStop;
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -20,6 +22,32 @@ final class BudgetLogTest {
 
     private Path file(UUID id) {
         return profile.resolve("research-session-receipts").resolve(id.toString());
+    }
+
+    @Test void oldPositionRemainsReadableWithoutInferringTheCause() throws Exception {
+        var id = UUID.fromString("00000000-0000-0000-0000-000000000265");
+        String original = "v1\t" + id + "\tresp_demo:2\t1978b38ce4fec1be3af3e6ce056e07d59a29d4997df09e3c5ddd7244511fc652";
+        Files.createDirectories(file(id).getParent());
+        Files.writeString(file(id), original);
+        assertTrue(BudgetLog.responseStop(profile, id).isEmpty());
+        assertEquals(new Receipt(id, "", "resp_demo", 2), BudgetLog.response(profile, id).orElseThrow());
+        assertEquals(original, Files.readString(file(id)));
+    }
+
+    @Test void aStopCannotChangeTicketsBeErasedOrAuthorizeServiceRetries() throws Exception {
+        var position = new Receipt(request, "", "resp_demo", 2);
+        var stop = new StreamStop(request, StreamCause.STREAM_TEMPORARY, false);
+        assertFalse(stop.toString().contains(request.toString()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new StreamStop(request, StreamCause.STREAM_UNKNOWN_ERROR, true));
+        assertThrows(IOException.class, () -> BudgetLog.checkpointResponse(profile, position,
+                new StreamStop(UUID.randomUUID(), StreamCause.MISSING_COMPLETION, true)));
+        BudgetLog.checkpointResponse(profile, position, stop);
+        assertThrows(IOException.class, () -> BudgetLog.checkpointResponse(profile, position));
+        assertEquals(stop, BudgetLog.responseStop(profile, request).orElseThrow());
+        Files.writeString(file(request), Files.readString(file(request)).replace("STREAM_TEMPORARY", "MISSING_COMPLETION"));
+        assertThrows(IOException.class, () -> BudgetLog.responseStop(profile, request));
+        assertThrows(IOException.class, () -> BudgetLog.response(profile, request));
     }
 
     @Test void optionalPositionNeverRewritesOrInvalidatesTheBudget() throws Exception {
@@ -72,7 +100,8 @@ final class BudgetLogTest {
     }
 
     @Test void renamedCopiesAreStillOmittedFromManuscriptMigration() throws Exception {
-        BudgetLog.checkpointResponse(profile, new Receipt(request, "", "resp_" + "x".repeat(123), Long.MAX_VALUE));
+        BudgetLog.checkpointResponse(profile, new Receipt(request, "", "resp_" + "x".repeat(123), Long.MAX_VALUE),
+                new StreamStop(request, StreamCause.MISSING_COMPLETION, true));
         assertEquals(Long.MAX_VALUE, BudgetLog.response(profile, request).orElseThrow().sequenceNumber());
         var old = profile.resolve("old");
         var paper = Files.createDirectories(old.resolve("papers/Entry"));

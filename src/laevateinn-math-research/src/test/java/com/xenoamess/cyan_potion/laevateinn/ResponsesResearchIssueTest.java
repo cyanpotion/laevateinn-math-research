@@ -168,7 +168,7 @@ class ResponsesResearchIssueTest {
 
                 data: {"type":"response.failed","error":{"code":"%s","message":"PRIVATE_ERROR"}}
 
-                """.formatted(code), Issue.SERVICE, -1, -1);
+                """.formatted(code), Issue.STREAM_UNKNOWN_ERROR, -1, -1);
     }
 
     @ParameterizedTest
@@ -209,7 +209,7 @@ class ResponsesResearchIssueTest {
 
                 data: {"type":"response.web_search_call.failed","error":{"code":"server_error","message":"PRIVATE_ERROR"}}
 
-                """, Issue.SERVICE, -1, -1);
+                """, Issue.STREAM_TEMPORARY, -1, -1);
     }
 
     @Test void aUrlInProseCannotSupplyTheMissingSearchSources() throws Exception {

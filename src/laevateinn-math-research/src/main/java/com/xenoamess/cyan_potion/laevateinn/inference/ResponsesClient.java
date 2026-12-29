@@ -99,6 +99,28 @@ public final class ResponsesClient implements AutoCloseable {
         INCOMPLETE, INTERRUPTED, BUDGET, TOOL, FAILED
     }
 
+    /** Local classifications for HTTP 200 streams. Never persist a server's code, text or event name. */
+    public enum StreamCause {
+        STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR, SEARCH_UNVERIFIED, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT
+    }
+
+    /** Eligibility at the transport boundary. A new POST still needs a valid grant and ticket. */
+    public record StreamStop(UUID request, StreamCause cause, boolean reconnectAllowed) {
+        public StreamStop {
+            Objects.requireNonNull(request);
+            Objects.requireNonNull(cause);
+            if (reconnectAllowed && cause != StreamCause.MISSING_COMPLETION && cause != StreamCause.TRUNCATED_EVENT
+                    && cause != StreamCause.TRAILING_EVENT)
+                throw new IllegalArgumentException("Explicit service failure");
+        }
+
+        @Override public String toString() { return "StreamStop[" + cause + ", reconnectAllowed=" + reconnectAllowed + "]"; }
+    }
+
+    public interface StreamObserver extends ResponseActivity {
+        void stopped(StreamStop stop);
+    }
+
     /** Only a local check can identify a protocol violation. Service-provided codes are untrusted. */
     public enum ProtocolIssue {
         UNKNOWN, MALFORMED_JSON, CONFLICTING_EVENT, MISSING_EVENT_DATA, CONFLICTING_RESPONSE,
@@ -147,6 +169,28 @@ public final class ResponsesClient implements AutoCloseable {
 
         /** Suggested recovery category. */
         public Kind kind() { return kind; }
+
+        /** Only the parser can classify a missing terminal event as a transport interruption. */
+        public Optional<StreamCause> streamCause() {
+            if (status != 200 || protocolIssue != ProtocolIssue.UNKNOWN) return Optional.empty();
+            return switch (kind) {
+                case TEMPORARY -> Optional.of(StreamCause.STREAM_TEMPORARY);
+                // An unclassified error on a search operation still identifies that operation.
+                case FAILED -> Optional.of(switch (shape) {
+                    case "response.web_search_call.failed", "response.web_search_call.incomplete",
+                            "response.web_search_call.cancelled", "response.web_search_call.canceled" ->
+                            StreamCause.SEARCH_UNVERIFIED;
+                    default -> StreamCause.STREAM_UNKNOWN_ERROR;
+                });
+                case INTERRUPTED -> !code.equals("missing_completion") ? Optional.empty() : switch (shape) {
+                    case "stream_missing_completion" -> Optional.of(StreamCause.MISSING_COMPLETION);
+                    case "stream_truncated_event" -> Optional.of(StreamCause.TRUNCATED_EVENT);
+                    case "stream_trailing_event" -> Optional.of(StreamCause.TRAILING_EVENT);
+                    default -> Optional.empty();
+                };
+                default -> Optional.empty();
+            };
+        }
 
         /** This request or its continuation already produced output or began a tool call. */
         public boolean outputStarted() { return outputStarted; }

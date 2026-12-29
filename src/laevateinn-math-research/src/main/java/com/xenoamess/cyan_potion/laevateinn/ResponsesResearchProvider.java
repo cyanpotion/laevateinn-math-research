@@ -5,7 +5,8 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
-import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamObserver;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamStop;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 
 import java.io.IOException;
@@ -20,13 +21,14 @@ final class ResponsesResearchProvider implements ResearchProvider {
     private static final UUID NIL = new UUID(0, 0);
 
     // Bind each POST to its own budget entry. Stream fragments never enter the workflow.
-    static final class Monitor implements ResponseActivity, AutoCloseable {
+    static final class Monitor implements StreamObserver, AutoCloseable {
         private final Path profile;
         private final boolean stageReply;
         private final Control control;
         private final Set<UUID> used = new HashSet<>();
         private UUID id;
         private Receipt latest;
+        private StreamStop stop;
         private long attempted;
         private boolean dirty;
         private Unavailable blocked;
@@ -54,6 +56,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
             if (next == null || !used.add(next)) throw new Unavailable(Delivery.REJECTED);
             id = next;
             latest = null;
+            stop = null;
             attempted = 0;
             dirty = false;
         }
@@ -123,10 +126,16 @@ final class ResponsesResearchProvider implements ResearchProvider {
             if (first || value.sequenceNumber() - 128 >= attempted) save();
         }
 
+        @Override public void stopped(StreamStop value) {
+            if (latest == null || !id.equals(value.request())) return;
+            stop = value;
+            dirty = true;
+        }
+
         private void save() {
             attempted = latest.sequenceNumber();
             try {
-                BudgetLog.checkpointResponse(profile, latest);
+                BudgetLog.checkpointResponse(profile, latest, stop);
                 dirty = false;
             } catch (IOException | RuntimeException unavailable) {
                 // Never change admission, usage or the result because a diagnostic is unavailable.

@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.budget;
 
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamCause;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamStop;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -37,7 +39,7 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
     private static final int RECONNECT = 0x80;
     private static final String CATEGORY = "research-budget", FILE = "requests.bin";
     private static final String RESPONSES = "research-session-receipts";
-    private static final int RESPONSE_LIMIT = 256;
+    private static final int RESPONSE_LIMIT = 320;
     private static final String BAD_RESPONSE = "无法核对本轮直连回执。";
     private static final Pattern SECRET = Pattern.compile("(?i)[_-](?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)");
     private static final int SIZE = 16 * 1024 * 1024;
@@ -116,17 +118,35 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
 
     /** An optional local diagnostic. It cannot settle a charge, authorize a retry or resume a request. */
     public static Optional<ResponseActivity.Receipt> response(Path profile, UUID request) throws IOException {
+        return responseRecord(profile, request).map(ResponseRecord::position);
+    }
+
+    /** A transport decision is not a sent request. Check the ledger's reconnectOf links for actual POSTs. */
+    public static Optional<StreamStop> responseStop(Path profile, UUID request) throws IOException {
+        return responseRecord(profile, request).map(ResponseRecord::stop);
+    }
+
+    private record ResponseRecord(ResponseActivity.Receipt position, StreamStop stop) { }
+
+    private static Optional<ResponseRecord> responseRecord(Path profile, UUID request) throws IOException {
         var data = ProfileFiles.read(profile, RESPONSES, request.toString(), RESPONSE_LIMIT);
         return data.isEmpty() ? Optional.empty() : Optional.of(decodeResponse(request, data.get()));
     }
 
     /** Keep this record independent of requests.bin and its atomic replacement and revision checks. */
     public static void checkpointResponse(Path profile, ResponseActivity.Receipt next) throws IOException {
+        checkpointResponse(profile, next, null);
+    }
+
+    public static void checkpointResponse(Path profile, ResponseActivity.Receipt next, StreamStop stop) throws IOException {
         UUID request = next.clientRequestId();
-        byte[] encoded = encodeResponse(next);
+        byte[] encoded = encodeResponse(next, stop);
         ProfileFiles.update(profile, RESPONSES, request.toString(), current -> {
             if (current.isPresent()) {
-                var previous = decodeResponse(request, current.get());
+                var record = decodeResponse(request, current.get());
+                if (record.stop() != null && !MessageDigest.isEqual(current.get(), encoded))
+                    throw new IOException(BAD_RESPONSE);
+                var previous = record.position();
                 if (!previous.responseId().equals(next.responseId())
                         || previous.sequenceNumber() > next.sequenceNumber()) throw new IOException(BAD_RESPONSE);
             }
@@ -135,11 +155,14 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
     }
 
     // The v1 envelope is also recognized by the migration scanner after a file is renamed.
-    // Only the budget UUID, validated response identifier and last whole event are retained.
-    private static byte[] encodeResponse(ResponseActivity.Receipt value) throws IOException {
+    // Legacy and ongoing records have a two-part cursor. Stopped streams append only fixed labels.
+    private static byte[] encodeResponse(ResponseActivity.Receipt value, StreamStop stop) throws IOException {
         if (INITIAL.equals(value.clientRequestId()) || value.responseId().isEmpty()
-                || SECRET.matcher(value.responseId()).find()) throw new IOException(BAD_RESPONSE);
-        String prefix = "v1\t" + value.clientRequestId() + "\t" + value.responseId() + ":" + value.sequenceNumber() + "\t";
+                || SECRET.matcher(value.responseId()).find()
+                || stop != null && !value.clientRequestId().equals(stop.request())) throw new IOException(BAD_RESPONSE);
+        String suffix = stop == null ? "" : ":" + stop.cause().name() + (stop.reconnectAllowed() ? ":ELIGIBLE" : ":STOP");
+        String prefix = "v1\t" + value.clientRequestId() + "\t" + value.responseId() + ":" + value.sequenceNumber()
+                + suffix + "\t";
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(prefix.getBytes(UTF_8));
             return (prefix + HexFormat.of().formatHex(digest)).getBytes(UTF_8);
@@ -148,16 +171,18 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
         }
     }
 
-    private static ResponseActivity.Receipt decodeResponse(UUID request, byte[] bytes) throws IOException {
+    private static ResponseRecord decodeResponse(UUID request, byte[] bytes) throws IOException {
         if (bytes.length > RESPONSE_LIMIT) throw new IOException(BAD_RESPONSE);
         String[] fields = new String(bytes, UTF_8).split("\t", -1);
         if (fields.length != 4) throw new IOException(BAD_RESPONSE);
         String[] position = fields[2].split(":", -1);
-        if (position.length != 2) throw new IOException(BAD_RESPONSE);
+        if (position.length != 2 && position.length != 4) throw new IOException(BAD_RESPONSE);
         try {
             var value = new ResponseActivity.Receipt(request, "", position[0], Long.parseLong(position[1]));
-            if (!MessageDigest.isEqual(bytes, encodeResponse(value))) throw new IOException(BAD_RESPONSE);
-            return value;
+            StreamStop stop = position.length == 2 ? null
+                    : new StreamStop(request, StreamCause.valueOf(position[2]), position[3].equals("ELIGIBLE"));
+            if (!MessageDigest.isEqual(bytes, encodeResponse(value, stop))) throw new IOException(BAD_RESPONSE);
+            return new ResponseRecord(value, stop);
         } catch (IllegalArgumentException invalid) {
             throw new IOException(BAD_RESPONSE);
         }
