@@ -507,6 +507,28 @@ class OptimizeStageTest {
         assertEquals(prior, report.path("priorEstimate"));
         assertTrue(report.at("/comparison/estimate").isNull());
         assertEquals(data.get("assessment"), report.at("/comparison/assessment"));
+
+        var retry = context.notebook().saveRun(context.id(), finish(context, evidence, "核查尚未完成。"));
+        assertEquals(3, retry.step());
+        var reopened = new Notebook(HOME, profile, profile.resolve("collection"));
+        var ready = reopened.run(context.id()).orElseThrow();
+        var next = reopened.saveRun(context.id(), ready.dispatch(context.revision(), context.run().pending().rulesVersion()));
+        var again = new Stage.Context(reopened, HOME, profile, next, 1, 35, context.revision());
+        var stale = review(again);
+        assertEquals(prior, stale.get("estimate"));
+        var replay = new Stage.Answer(stale, UUID.randomUUID().toString(), true, now, now, false,
+                StepReport.Meaning.COMPLETE, List.of("https://example.org/trees"), null, null, true);
+        var denied = stage.apply(again, replay, null);
+        assertTrue(denied.receipts().isEmpty(), denied.receipts()::toString);
+        var prompt = stage.context(again);
+        assertTrue(prompt.contains("\"previous\":null"));
+        assertTrue(prompt.contains("\"estimateWithdrawn\":true"));
+        var closure = data.deepCopy().put("binding", stale.get("binding").textValue());
+        var corrected = stage.apply(again, new Stage.Answer(closure, UUID.randomUUID().toString(), true, now, now,
+                false, StepReport.Meaning.COMPLETE, List.of("https://example.org/trees"), null, null, true), null);
+        assertEquals(List.of(Check.REVISIONS, Check.BUILD, Check.EXHAUSTED),
+                corrected.receipts().stream().map(StepReport.Receipt::check).toList(), corrected.gaps()::toString);
+        assertEquals(1, reopened.store().open(context.id()).versions().size());
     }
 
     @Test void firstReviewStillRequiresAnArchivedBuild() throws Exception {

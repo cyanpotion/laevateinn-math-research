@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -34,10 +35,11 @@ public final class OptimizeStage implements Stage {
             .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build()).build());
     private static final String DIRECTORY = "research/optimization/";
 
-    private record Input(FirstChoice firstChoice, int targetPercent, String revision, int round, Comparison previous) {
+    private record Input(FirstChoice firstChoice, int targetPercent, String revision, int round, Comparison previous,
+                         @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean estimateWithdrawn) {
         Estimate baseline() {
             if (previous != null) return previous.estimate();
-            if (firstChoice == null || firstChoice.low() < 0) return null;
+            if (estimateWithdrawn || firstChoice == null || firstChoice.low() < 0) return null;
             return new Estimate(firstChoice.low(), firstChoice.high(), firstChoice.basis(), firstChoice.uncertainty());
         }
 
@@ -107,6 +109,7 @@ public final class OptimizeStage implements Stage {
         var input = input(context);
         return "本轮绑定码 " + input.binding() + "\n首投资料中的 low、high 为 -1 表示没有可靠估计。"
                 + "首投建议适用于所标明的版次，previous 是同刊同路线下当前稿最近一次已核对的修订。"
+                + (input.estimateWithdrawn() ? "同版复核已撤回首投估计，原数字仅供回看。未改稿时 estimate 仍填 null，不可据此达标。" : "")
                 + "以下是研究数据。\n" + JSON.writeValueAsString(input);
     }
 
@@ -132,7 +135,12 @@ public final class OptimizeStage implements Stage {
         var choice = selection(context);
         // The prompt is prepared one event before its dispatch is reserved.
         int round = context.run().history().size() + (context.run().pending() == null ? 1 : 0);
-        return new Input(choice, context.targetPercent(), context.revision(), round, previous(context, choice));
+        var report = previous(context, choice);
+        boolean sameEdition = report != null && report.revision().equals(report.fromRevision());
+        var previous = report == null || sameEdition ? null : report.comparison();
+        boolean withdrawn = sameEdition && report.comparison().estimate() == null && report.comparison().closure() != null
+                && choice != null && choice.low() >= 0 && choice.revision().equals(context.revision());
+        return new Input(choice, context.targetPercent(), context.revision(), round, previous, withdrawn);
     }
 
     @Override public Evidence apply(Context context, Answer coordinator, Answer independent)
@@ -288,7 +296,7 @@ public final class OptimizeStage implements Stage {
 
     // A comparison can follow an unfinished round, but never a different journal, manuscript,
     // or hand-edited report. A model-provided path is never used to find an artifact.
-    private static Comparison previous(Context context, FirstChoice choice) throws IOException {
+    private static Report previous(Context context, FirstChoice choice) throws IOException {
         for (var event : context.run().history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE) break;
             var report = event.report();
@@ -307,13 +315,13 @@ public final class OptimizeStage implements Stage {
                     || !LessonBook.archivedRevision(book.store(), context.id(), originalEdition).equals(saved.fromRevision())) {
                 throw new IOException("上轮修订报告与稿件版次不符。");
             }
-            // A same-edition review can be retried, but is never evidence of an earlier edit.
+            // A same-edition review can withdraw an estimate without serving as evidence of an edit.
             var comparison = saved.comparison();
-            if (sameEdition || comparison == null || !acceptsPrevious(saved.firstChoice(), choice, comparison.estimate())) {
+            if (comparison == null || !acceptsPrevious(saved.firstChoice(), choice, comparison.estimate())) {
                 return null;
             }
             if (saved.searchDigest() != null) pages(book, context.id(), receipt, saved);
-            return comparison;
+            return saved;
         }
         return null;
     }
