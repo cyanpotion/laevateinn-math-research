@@ -40,6 +40,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -49,6 +50,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -88,6 +90,7 @@ final class FullJourneyTest {
     private String id;
     private final Set<UUID> proofRequests = new HashSet<>();
     private final Opinions opinions = new Opinions();
+    private NativeRounds nativeRounds;
 
     /** Correlate the fresh, tool-free requests with the receipts saved in the original workflow rounds. */
     static final class Opinions {
@@ -525,11 +528,58 @@ final class FullJourneyTest {
         }
     }
 
+    private record Round(int step, int group, int attempt) {}
+
+    // drawAndStart already checks step 0. A single native delegation must advance through
+    // exactly these rounds, including both reviews and any planned proof or citation repairs.
+    private static final class NativeRounds {
+        private final List<Round> expected = new ArrayList<>();
+        private final LinkedBlockingQueue<Optional<Round>> changes = new LinkedBlockingQueue<>();
+        private volatile Round current;
+
+        NativeRounds(boolean repair) {
+            var attempts = List.of(1, 1, 2, repair ? 2 : 1, 2, repair ? 4 : 2, 1);
+            for (int step = 1; step <= attempts.size(); step++) {
+                for (int number = 1; number <= attempts.get(step - 1); number++) {
+                    expected.add(new Round(step, 1, number));
+                }
+            }
+        }
+
+        void accept(ResearchPilot.Progress event) {
+            var next = new Round(event.step(), event.group(), event.attempt());
+            if (next.equals(current)) return;
+            current = next;
+            changes.add(Optional.of(next));
+        }
+
+        ResearchRun await(CompletionStage<ResearchRun> pending) throws InterruptedException, ExecutionException {
+            var completed = pending.toCompletableFuture();
+            completed.whenComplete((result, failure) -> changes.add(Optional.empty()));
+            int index = 0;
+            while (true) {
+                // Tool activity and repeated status messages never renew this deadline.
+                var change = changes.poll(2, TimeUnit.MINUTES);
+                assertNotNull(change, () -> "Native journey stalled at " + current);
+                if (change.isEmpty()) {
+                    var done = completed.get();
+                    assertEquals(expected.size(), index, done.gaps()::toString);
+                    assertEquals(expected, done.history().stream().filter(e -> e.action() == Action.DISPATCH)
+                            .map(e -> new Round(e.step(), e.group(), e.attempt().number())).toList());
+                    return done;
+                }
+                assertTrue(index < expected.size(), () -> "Unexpected extra round " + change.get());
+                assertEquals(expected.get(index++), change.get());
+            }
+        }
+    }
+
     private ResearchRun send(ResearchPilot pilot, ResearchPilot.Channel channel) throws Exception {
         var ready = book.run(id).orElseThrow();
         assertEquals(Status.READY, ready.status());
         var pending = pilot.start(ready, 35, Stage.revisionOf(book, id), channel);
-        var settled = awaitJourney(pending, book, id, direct, repairErrors);
+        var settled = nativeRounds == null ? awaitJourney(pending, book, id, direct, repairErrors)
+                : nativeRounds.await(pending);
         assertFalse(pilot.busy());
         assertFalse(channel.valid());
         assertEquals(settled, book.run(id).orElseThrow());
@@ -572,7 +622,7 @@ final class FullJourneyTest {
     @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
-    @Timeout(480)
+    @Timeout(value = 15, unit = TimeUnit.MINUTES)
     void fromSingleDrawThroughNativeProofToReopenedShelfWithoutSkippingAnyStage() throws Exception {
         nativeJourney();
     }
@@ -581,7 +631,7 @@ final class FullJourneyTest {
     @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
-    @Timeout(480)
+    @Timeout(value = 15, unit = TimeUnit.MINUTES)
     void singleAuthorizationRepairsNativeProofAndUnsupportedBlindQuoteThroughReopenedShelf() throws Exception {
         repairErrors = true;
         nativeJourney();
@@ -684,10 +734,14 @@ final class FullJourneyTest {
         var stages = Map.<Integer, Stage>of(1, new OpeningStage(), 2, new JournalStage(), 3, new OptimizeStage(),
                 4, new ProofStage(), 5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
         ResearchRun finished;
+        Consumer<ResearchPilot.Progress> progress = repairErrors ? ignored -> {} : citationFixture(book, home, profile);
+        if (nativeProof && !direct) {
+            nativeRounds = new NativeRounds(repairErrors);
+            progress = progress.andThen(nativeRounds::accept);
+        }
         try (var responses = direct ? new ResponsesJourney(home, profile, id, AuditJourneyTest.ORIGIN, FILES,
                      repairErrors ? AuditJourneyTest.PREPRINT : null) : null;
-             var pilot = new ResearchPilot(book, home, profile, 1, stages,
-                     repairErrors ? ignored -> {} : citationFixture(book, home, profile))) {
+             var pilot = new ResearchPilot(book, home, profile, 1, stages, progress)) {
             if (nativeProof) proofRound = new ProofRound(book, id, home, profile, TOTAL, List.of(GENERAL, ZERO), FILES);
             var script = new ThroughProof();
             var channel = direct ? responses.channel(script) : script;
