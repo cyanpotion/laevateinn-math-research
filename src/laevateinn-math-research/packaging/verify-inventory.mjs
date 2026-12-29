@@ -109,7 +109,8 @@ function optionalFile(name, platform) {
 
 // Reject backup suffixes and mixed-case names even inside the variable file patterns.
 function privateName(part) {
-  return /(?:^|[._+-])(?:chat[-_.]?history|conversations|review[-_.]?checkpoints?|__pycache__|cache|pyc|sqlite\d*|config\.toml)(?:[._+-]|$)/i.test(part)
+  return /(?:^|[._+-])research[-_.]workspaces(?:[._+-]|$)/i.test(part)
+    || /(?:^|[._+-])(?:chat[-_.]?history|conversations|review[-_.]?checkpoints?|__pycache__|cache|pyc|sqlite\d*|config\.toml)(?:[._+-]|$)/i.test(part)
     || /(?:^|[._+-])(?:accounts|roster|send[-_.]?accounts|auth\.json|oauth2?|chatgpt[-_.]?registration|renewal|(?:access|refresh|id)[-_.]?token|credentials?)(?:[._+-]|$)/i.test(part);
 }
 
@@ -413,7 +414,7 @@ export async function withVerifiedRelease(source, destination, verify,
     if (directories.size) {
       if (keepCopy || inUse()) {
         console.warn('Retained verification copy', destination, keepCopy ? '(--keep-copy)' : '(exit unconfirmed)',
-          'Review after all processes exit. Preserve papers and profiles.');
+          'Review after all processes exit. Preserve papers, research-workspaces and profiles.');
       } else {
         await reclaim(destination, directories, files).catch(error =>
           console.warn('Check remaining verification files', destination, error.message));

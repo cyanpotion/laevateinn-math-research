@@ -1,7 +1,7 @@
 // Tiny offline releases only. Importing the Windows smoke test would launch the game.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -53,7 +53,8 @@ const voiceNotices = [
 const voiceSamples = ['codex-voice-host.exe', 'opus.dll', 'gstopus.dll', 'vcruntime140.dll']
   .map(name => voice + 'bin/' + name);
 const files = [...REQUIRED_FILES, extra];
-const playerFiles = ['researches/notes.txt', 'paper_lessons_learned/list.md', '.laevateinn/studio/room.txt'];
+const playerFiles = ['researches/notes.txt', 'research-workspaces/paper-42/Draft.lean',
+  'paper_lessons_learned/list.md', '.laevateinn/studio/room.txt'];
 const row = name => createHash('sha256').update(name).digest('hex') + '  ' + name;
 
 async function fixture(t, names = files, extras = playerFiles) {
@@ -84,7 +85,10 @@ test('copies exactly the listed release files and ignores empty directories and 
   assert.deepEqual(await copy(inventory), new Set(files));
   assert.equal(await readFile(join(destination, 'SHA256SUMS'), 'utf8'), inventory);
   for (const name of files) assert.equal(await readFile(join(destination, name), 'utf8'), name);
-  for (const name of playerFiles) await assert.rejects(readFile(join(destination, name)), { code: 'ENOENT' });
+  for (const name of playerFiles) {
+    await assert.rejects(readFile(join(destination, name)), { code: 'ENOENT' });
+    assert.equal(await readFile(join(source, name), 'utf8'), name);
+  }
 });
 
 test('accepts a final entry without a line terminator', async t => {
@@ -210,8 +214,11 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     await writeFile(join(source, extra), extra);
     await writeFile(join(source, 'SHA256SUMS'), manifest + row(extra) + '\n');
     await assert.rejects(verifyInventory(source, platform), /Missing dependency index/);
-    await mkdir(join(source, 'researches'));
-    await assert.rejects(verifyInventory(source, platform), /Unexpected release root entry/);
+    for (const root of ['researches', 'research-workspaces']) {
+      await mkdir(join(source, root));
+      await assert.rejects(verifyInventory(source, platform), /Unexpected release root entry/);
+      await rmdir(join(source, root));
+    }
   });
 
   test(platform + ' rejects listed local files and aliases in every managed root', async t => {
@@ -225,6 +232,8 @@ for (const [platform, required] of Object.entries(platformFiles)) {
       'licenses/dependencies/ROSTER.json.txt', 'lib/logs_2.sqlite.jar', 'lib/review.pyc.jar',
       'licenses/dependencies/archive.ReNeWaL.bin.txt', 'app/review-checkpoints/' + key + '.bin',
       'engine/cyan_potion/Chat-History/' + key, 'resources/CONVERSATIONS.bin', 'lib/Chat_History.jar',
+      'research-workspaces/paper-42/Draft.lean', 'lib/research-workspaces.jar',
+      'licenses/dependencies/archive.Research-Workspaces.txt', voice + 'lib/research-workspaces/draft.so',
       'math_research_public/analysis/__pycache__/review.pyc', 'resources/cache/models.json',
       'settings/sources/public-' + key + '.pdf', 'runtime/java/legal/java.base/cache.md',
       voice + 'lib/Review_Checkpoints/other.so', 'math_research_public/papers/private-draft.md',

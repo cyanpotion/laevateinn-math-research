@@ -1,4 +1,5 @@
 /researches/
+/research-workspaces/
 /paper_lessons_learned/
 # Player data when user.home or --profile points inside this checkout.
 .laevateinn/

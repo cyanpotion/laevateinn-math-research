@@ -41,12 +41,17 @@ DISCARD_CARDS = {f"art/topic-cards/discard/{key}.png" for key in CARD_SKINS}
 CARD_HEADER = struct.pack(">I4sII", 13, b"IHDR", 6 * 224, 278)
 DISCARD_HEADER = struct.pack(">I4sII", 13, b"IHDR", 224, 278)
 PUBLIC = {*rules.PACKAGE, *rules.OPTIONAL_TESTS}
+WORKSPACE_ENTRY = re.compile(r"(?:^|[/\\._+-])research[-_.]workspaces(?:[/\\._+-]|$)", re.I | re.ASCII)
 JAVA_MODULES = {"java.base", "java.desktop", "java.management", "java.net.http", "jdk.httpserver", "jdk.management"}
 # The commonx 0.13.1 Maven source jar omits its two Java 9 overrides.
 COMMONX_JAVA9 = {
     "AtomicBooleanUtilsx.java": "59b0f9f683ec24ab1ee9bd5a1da44adc9988a572403b2200fa76bd1df8ebd72e",
     "AtomicBooleanx.java": "6c30fb9cd0964430d960187267392327e0a69e476467c1f6f4eca6b1e9cc03a5",
 }
+
+
+def in_paper_workspace(path):
+    return any(part.casefold() == "research-workspaces" for part in path.absolute().parts)
 
 
 def copy(source, destination):
@@ -213,7 +218,7 @@ def game_jar(source, stage, platform):
             raise ValueError("Missing discard cards in game jar: " + ", ".join(sorted(missing)))
         if not assets.issubset(files) or MAIN.replace(".", "/") + ".class" not in files:
             raise ValueError("Expected the built desktop game jar with its art, story, license and Codex pins.")
-        if len(set(files)) != len(files) or any(
+        if any(WORKSPACE_ENTRY.search(name) for name in jar.namelist()) or len(set(files)) != len(files) or any(
                 entry not in assets and not re.fullmatch(r"com/xenoamess/cyan_potion/laevateinn/[\w$/-]+\.class", entry)
                 for entry in files):
             raise ValueError("Unexpected game jar contents. Rebuild from clean sources.")
@@ -335,6 +340,8 @@ def dependencies(manifest, stage, platform, version):
     natives = set()
     for entry in entries:
         path = native_variant(Path(entry), platform)
+        if in_paper_workspace(path):
+            raise ValueError("Classpath entries cannot come from a paper workspace.")
         if not path.is_absolute() or not re.fullmatch(r"[\w.+-]+\.jar", path.name, re.ASCII):
             raise ValueError("Classpath must contain absolute paths to individual Maven jars.")
         expected = path.parent.parent.name + "-" + path.parent.name
@@ -355,8 +362,9 @@ def dependencies(manifest, stage, platform, version):
         stage_jar = steam_java if path.name == STEAM_CLIENT else copy
         with ZipFile(stage_jar(path, stage / relative)) as jar:
             names = jar.namelist()
-            if any(re.search(r"(?i)(?:^|/)(?:\.git|\.laevateinn|researches|paper_lessons_learned|auth\.json)(?:/|$)",
-                             name) for name in names):
+            if any(WORKSPACE_ENTRY.search(name) or re.search(
+                    r"(?i)(?:^|[/\\])(?:\.git|\.laevateinn|researches|paper_lessons_learned|auth\.json)(?:[/\\]|$)",
+                    name) for name in names):
                 raise ValueError(f"Unexpected local data in {path.name}.")
             required.difference_update(names)
             if "-natives-" in path.name:
@@ -456,6 +464,17 @@ def runtime(source, destination, platform):
     return metadata["JAVA_VERSION"]
 
 
+def release_files(directory):
+    """Reject private workspace trees before listing their contents or hashing the release."""
+    for path in directory.iterdir():
+        if WORKSPACE_ENTRY.search(path.name):
+            raise ValueError("Unexpected research workspace in the release.")
+        if path.is_dir():
+            yield from release_files(codex.checked_path(path))
+        else:
+            yield codex.checked_path(path, directory=False)
+
+
 def build(stage, args):
     # The standalone installer may download when given None. Staging is always offline.
     if args.codex_archive is None:
@@ -483,16 +502,16 @@ def build(stage, args):
         launcher=launcher if windows else "bash Laevateinn.sh", version=version, platform=args.platform,
         java=java_version, codex=codex.VERSION)
     (stage / "README.txt").write_text(readme, encoding="utf-8", newline=newline)
-    files = sorted(path for path in stage.rglob("*") if path.is_file())
+    files = sorted(release_files(stage))
     inventory = "".join(f"{digest(path)}  {path.relative_to(stage).as_posix()}\n" for path in files)
     (stage / "SHA256SUMS").write_text(inventory, encoding="utf-8", newline="\n")
     return version, len(dependencies_cp)
 
 
 def project_directory(path):
-    """Match the PowerShell packager's workspace and per-drive output roots."""
+    """Keep releases under project roots and out of persistent paper workspaces."""
     return (path.is_absolute() and re.fullmatch(r"[A-Za-z]:", path.drive) is not None
-            and ".." not in path.parts
+            and ".." not in path.parts and not in_paper_workspace(path)
             and (ROOT in path.parents or Path(path.anchor, "cyan_potion") in path.parents))
 
 
@@ -510,6 +529,9 @@ def main():
     args = parser.parse_args()
     if sys.version_info < (3, 11):
         parser.error("Python 3.11 or newer is required.")
+    if any(in_paper_workspace(path) for path in (args.codex_archive, args.game_jar, args.classpath, args.jre,
+                                                args.source_han_font) if path is not None):
+        parser.error("Use release inputs outside research-workspaces.")
     args.codex_archive = codex.checked_path(args.codex_archive, directory=False)
     if args.game_jar is None:
         candidates = [path for path in (GAME / "target").glob(MODULE + "-*.jar")
@@ -519,7 +541,7 @@ def main():
         args.game_jar = candidates[0]
     output = args.output
     if not project_directory(output) or os.path.lexists(output):
-        parser.error("Use a new directory under the workspace or <drive>:/cyan_potion. "
+        parser.error("Use a new directory under the workspace or <drive>:/cyan_potion, outside research-workspaces. "
                      "No existing directory will be replaced.")
     for base in reversed(output.parents):
         if not os.path.lexists(base):

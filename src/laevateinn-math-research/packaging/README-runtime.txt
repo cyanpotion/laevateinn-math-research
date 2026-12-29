@@ -14,7 +14,7 @@ chmod +x runtime/java/bin/java runtime/java/lib/jspawnhelper
 chmod +x runtime/codex/{codex}/bin/codex runtime/codex/{codex}/bin/codex-code-mode-host runtime/codex/{codex}/bin/codex-exec-server
 chmod +x runtime/codex/{codex}/codex-path/rg runtime/codex/{codex}/codex-resources/bwrap runtime/codex/{codex}/codex-resources/voice/bin/codex-voice-host
 Windows 的 Java 无法识别某些安装路径字符。遇到这种路径时，启动器会把运行文件临时复制
-到系统临时目录并核对摘要，退出后清理。请保留约 500 MB 临时空间。
+到系统临时目录并核对摘要，退出后仅清理运行文件副本。请保留约 500 MB 临时空间。
 
 阅读、写草稿和查看 PDF 可以离线使用。请准备桌面图形环境和中文系统字体。
 开题和保存论文需要本机 Git。
@@ -121,6 +121,14 @@ Windows 的 Java 无法识别某些安装路径字符。遇到这种路径时，
    Comparator。Windows 可原生核对受限证明，无需 WSL。上架时请检查跳过和待核验的
    项目。本机检查不代表 Palomar 官方核验。自动研究不会投稿或公开论文。
 
+主笔的本机工作目录
+
+主笔在当前系统用户的普通权限下运行本机命令。工作目录不限制访问范围，
+命令可以读写该用户有权访问的其他文件。请勿以管理员或 root 身份运行游戏。
+每篇论文在安装目录下单独保留 research-workspaces/paper-<id>/，其中 <id> 是论文编号。
+research-workspaces 与默认论文集合 researches 同级，保存主笔的草稿、脚本等工作文件。
+关闭游戏或重启后这些文件仍然保留。请勿当作缓存清理，也不要将它们随发行包分享。
+
 用量详情会自动更新。刷新模型成功但缺少用量读数时，请到「管理用量」核对。
 若 Codex 只报告限流，请先等待或核对用量。确认原账号用量不足且另一账号有权接手，
 可在「账号管理」禁用原账号，再回本篇预览交接。仅凭限流不会自动停用或切换账号。
@@ -137,7 +145,7 @@ Windows 的 Java 无法识别某些安装路径字符。遇到这种路径时，
 
 游戏使用发行目录 runtime/codex/{codex} 下的原版 Codex App Server。
 如提示「未安装 Codex」或文件校验失败，请检查是否完整解压，并核对文件权限。
-必要时将原发行包完整解压到新的可写目录，按下文「更新与换机」保留论文和经验库，
+必要时将原发行包完整解压到新的可写目录，按下文「更新与换机」保留论文、工作目录和经验库，
 再点「研究设置 → 检查 Codex」。游戏不会调用系统中另装的 Codex 作为替代。
 
 从源码运行时才可能需要补装。安装脚本位于源码的 src/laevateinn-math-research
@@ -158,14 +166,17 @@ Linux      python3 -I -B tools/install_codex.py
 
 更新与换机
 
-先保存工作并确认游戏已退出。将用户主目录的 .laevateinn 档案、全部论文集合
-（含隐藏的 .git 目录）和旧发行目录下的 paper_lessons_learned 经验库分别备份。
-备份含私人资料，请妥善保管，不要分享使用过的发行目录。
+先保存工作，确认游戏和主笔启动的程序都已退出。分别备份用户主目录的 .laevateinn 档案、
+全部论文集合（含隐藏的 .git 目录），以及旧安装目录下的 research-workspaces 工作目录
+和 paper_lessons_learned 经验库。备份时保留每篇的子目录名称和隐藏文件。
+即使论文集合另选了位置，也请单独备份工作目录。备份含私人资料，请妥善保管。
 
-同机换目录安装时，默认档案仍沿用，自选论文目录仍指向原路径。默认论文集合
-researches 和经验库不会自动搬到新目录。可在「研究设置 → 切换论文目录」
-输入原集合的绝对路径，或先把集合完整复制到新位置再切换。请将经验库一并
-恢复到新发行目录下的同名空目录。切换设置不会移动文件。
+将新版解压到新的可写目录，保留旧安装目录。首次启动前，把 research-workspaces 和
+paper_lessons_learned 分别复制到新安装目录下的同名位置，核对每篇文件是否齐全。
+若同名目录已有内容，请保留两份，逐篇核对后再合并，切勿覆盖。
+同机更新仍沿用默认档案，自选论文目录仍指向原路径。默认论文集合 researches
+不会自动搬迁。可在「研究设置 → 切换论文目录」输入原集合的绝对路径，
+或先完整复制集合到新位置再切换。切换设置不会移动文件。
 
 换机时请保留完整备份，恢复个人资料时排除登录会话和旧机专用设置。
 重新选择论文目录，按需重新配置代理及证明环境，核对书架和论文版本后再登录。

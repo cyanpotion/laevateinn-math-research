@@ -38,7 +38,8 @@ async function fixture(t) {
 test('cleans only this copy and keeps the manifest, papers, logs, screenshots and profile', async t => {
   const { run, game, source, verify, warnings } = await fixture(t);
   const evidence = ['first-engine.log', 'room.png', '玩家 Læ/studio/room.txt',
-    '研究室 Lævateinn/researches/paper-1/editions/v001/main.pdf', 'other-run/' + binary];
+    '研究室 Lævateinn/researches/paper-1/editions/v001/main.pdf',
+    '研究室 Lævateinn/research-workspaces/paper-1/Draft.lean', 'other-run/' + binary];
   await verify(async files => {
     assert.deepEqual(files, new Set(REQUIRED_FILES));
     assert.equal(await readFile(join(game, binary), 'utf8'), binary);
@@ -63,13 +64,16 @@ test('a failed check still reclaims the copied runtime and propagates the origin
 
 test('an interrupted verification cleans up after the child exits', async t => {
   const { game, verify } = await fixture(t);
+  const work = join(game, 'research-workspaces/paper-42/local.md');
   const controller = new AbortController();
   let busy = true;
-  await assert.rejects(verify(() => {
+  await assert.rejects(verify(async () => {
+    await put(work, 'unfinished');
     controller.abort();
     busy = false;
   }, { signal: controller.signal, inUse: () => busy }), { name: 'AbortError' });
   await missing(join(game, 'runtime'));
+  assert.equal(await readFile(work, 'utf8'), 'unfinished');
 });
 
 test('failed copying reclaims only previously verified files', async t => {

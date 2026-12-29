@@ -334,6 +334,36 @@ class PackageTest(unittest.TestCase):
                 self.assertEqual((package.codex.PACKAGES[platform + "-x64"], archive), install.call_args.args[1:])
                 self.assertEqual([archive], list(self.root.iterdir()))
 
+    def test_upgrade_never_publishes_over_the_install_or_inside_a_paper_workspace(self):
+        install = self.root / "installed"
+        workspace = install / "research-workspaces"
+        paper = workspace / "paper-42"
+        paper.mkdir(parents=True)
+        draft = paper / "Draft.lean"
+        draft.write_bytes(b"synthetic work")
+        archive = self.root / "fixture.tar.gz"
+        archive.write_bytes(b"unused")
+        for output in (install, workspace, paper / "release", install / "RESEARCH-WORKSPACES/other"):
+            with (
+                patch.object(package, "build", side_effect=AssertionError("must stop before staging")),
+                patch.object(sys, "argv", ["package.py", "--platform", "windows", "--output", str(output),
+                                           "--game-jar", "fixture.jar", "--codex-archive", str(archive)]),
+                patch.object(sys, "stderr", new_callable=io.StringIO),
+                self.assertRaises(SystemExit, msg=output) as stopped,
+            ):
+                package.main()
+            self.assertEqual(2, stopped.exception.code)
+        # A local work product is not an input even if named like a release dependency.
+        manifest = self.root / "cp.txt"
+        manifest.write_text(str(paper / "sample/1/sample-1.jar"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "paper workspace"):
+            package.dependencies(manifest, self.root / "new", "windows", "1")
+        with self.assertRaisesRegex(ValueError, "research workspace"):
+            list(package.release_files(install))
+        self.assertEqual(b"synthetic work", draft.read_bytes())
+        self.assertEqual([draft], list(paper.iterdir()))
+        self.assertEqual([paper], list(workspace.iterdir()))
+
     def test_both_launch_paths_use_bundled_java_without_python(self):
         # Exercise the emitted scripts and the real JRE copy filter. The public
         # scoring references are data and are deliberately outside these paths.
@@ -351,6 +381,9 @@ class PackageTest(unittest.TestCase):
                 patch.object(package, "codex_notices"),
             ):
                 package.build(stage, args)
+                self.assertIn("research-workspaces/paper-<id>/", (stage / "README.txt").read_text("utf-8"))
+                self.assertNotIn("research-workspaces", (stage / "SHA256SUMS").read_text("utf-8"))
+                self.assertFalse((stage / "research-workspaces").exists())
                 windows = platform == "windows"
                 launcher = stage / ("Laevateinn.cmd" if windows else "Laevateinn.sh")
                 entry = launcher.read_text("utf-8")
@@ -664,6 +697,22 @@ class PackageTest(unittest.TestCase):
                 manifest.write_text(str(item), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, reason):
                     package.dependencies(manifest, self.root / "out", "windows", "1")
+
+    def test_rejects_private_workspace_entries_in_game_and_dependency_jars(self):
+        classes = package.MAIN.split(".window.")[0].replace(".", "/")
+        jar = self.game_jar(override={classes + "/research-workspaces/paper-42/Main.class": b"synthetic"})
+        with self.assertRaisesRegex(ValueError, "Unexpected game jar contents"):
+            package.game_jar(jar, self.root / "stage", "windows")
+        source = self.root / "sample/1/sample-1.jar"
+        source.parent.mkdir(parents=True)
+        manifest = self.root / "cp.txt"
+        manifest.write_text(str(source), encoding="utf-8")
+        for i, path in enumerate(("Research-Workspaces/paper-42/Main.lean",
+                                  r"sample\research-workspaces\paper-42\Draft.tex", "data/research-workspaces/")):
+            with ZipFile(source, "w") as jar:
+                jar.writestr(path, b"")
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "Unexpected local data"):
+                package.dependencies(manifest, self.root / f"out{i}", "linux", "1")
 
     def test_wrong_runtime_never_executes_a_binary_or_publishes_files(self):
         wrong = self.root / "wrong"
