@@ -1,28 +1,23 @@
 package com.xenoamess.cyan_potion.laevateinn.crosspaper;
 
+import com.xenoamess.cyan_potion.laevateinn.paperio.BookTextStripper;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
-import org.apache.pdfbox.io.RandomAccessReadBuffer;
-import org.apache.pdfbox.pdfparser.PDFParser;
-import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
-import org.apache.pdfbox.text.PDFTextStripper;
-import org.apache.pdfbox.text.TextPosition;
 
 import java.io.IOException;
-import java.io.StringWriter;
 import java.text.Normalizer;
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.CancellationException;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
-/** Bounded phrase lookup with shallow TeX structure. No macro expansion, includes or user regular expressions. */
+/** Streaming phrase lookup with shallow TeX structure. No macro expansion, includes or user regular expressions. */
 final class TextSearch {
     private static final Pattern HEADING = Pattern.compile(
-            "^\\\\(title|chapter|(?:sub){0,2}section)\\*?\\s*(?:\\[[^\\]]{0,256}]\\s*)?\\{([^}]{1,256})}"
-            + "|^(#{1,6})\\s+(.{1,256})");
+            "^\\\\(title|chapter|(?:sub){0,2}section)\\*?\\s*(?:\\[[^\\]]*+]\\s*)?\\{([^}]++)}"
+            + "|^(#{1,6})\\s+(.++)");
     private static final Pattern THEOREM = Pattern.compile(
             "(?i)\\\\begin\\{(?:theorem|thm|lemma|lem|proposition|prop|corollary|cor)\\*?}");
     private static final Pattern END = Pattern.compile(
@@ -30,13 +25,14 @@ final class TextSearch {
     private static final Pattern PLAIN = Pattern.compile(
             "(?i)^(?:(?:theorem|lemma|proposition|corollary)\\b|定理|引理|命题|推论)");
     private static final Pattern LAYOUT = Pattern.compile(
-            "(?<!\\\\)&(?=\\s*[=+*/\\-<>≤≥≠≈±×÷∈∩∪])|\\\\\\\\(?:\\[[^\\]]{0,24}])?$");
+            "(?<!\\\\)&(?=\\s*[=+*/\\-<>≤≥≠≈±×÷∈∩∪])|\\\\\\\\(?:\\[[^\\]]*+])?$");
     private final String phrase, type, section;
     @FunctionalInterface
     interface LocatedHit {
         boolean add(String label, int page, int first, int last);
     }
     private final LocatedHit onHit;
+    private final Window window;
     boolean partial;
     private int headingLines, statementLines;
 
@@ -47,7 +43,6 @@ final class TextSearch {
         if (scan.headingLines == 0 && scan.statementLines == 0) return "";
         return "识别到章节标题行 " + scan.headingLines + " 处，定理、引理、命题或推论的起始标记行 "
                 + scan.statementLines + " 处。"
-                + (scan.partial ? "有超长行未扫描，统计不完整。" : "")
                 + "仅按源码格式识别，不能据此判断结论数量、证明状态或其他论文的内容。";
     }
 
@@ -60,6 +55,7 @@ final class TextSearch {
         this.type = type;
         this.section = fold(section);
         this.onHit = onHit;
+        this.window = new Window();
     }
 
     void tex(String source) {
@@ -68,61 +64,67 @@ final class TextSearch {
     }
 
     void pdf(byte[] bytes) throws IOException {
-        // The line visitor may itself set partial when it skips an oversized row.
-        boolean skippedPages = scanPdf(bytes, (content, page) -> lines(content, page, false));
-        partial |= skippedPages;
+        partial |= scanPdf(bytes, 0, (content, page) -> lines(content, page, false));
     }
 
-    // The viewer must use exactly the same PDF extraction settings and page limits as the lookup.
     static String readPage(byte[] bytes, int wanted) throws IOException {
+        if (wanted < 1) throw new IOException();
         var selected = new StringBuilder();
-        scanPdf(bytes, (content, page) -> {
-            if (page == wanted) selected.append(content);
-            return page < wanted;
+        scanPdf(bytes, wanted, (content, page) -> {
+            selected.append(content);
+            return false;
         });
-        if (selected.isEmpty()) throw new IOException();
         return selected.toString();
     }
 
-    private static boolean scanPdf(byte[] bytes, BiPredicate<String, Integer> visit) throws IOException {
+    // Reuse the search layout for an exact result, extracting only its page after validating the book.
+    static List<String> readRows(byte[] bytes, int page, int first, int last) throws IOException {
+        if (page < 1 || first < 1 || last < first) throw new IOException();
+        var rows = new ArrayList<String>();
+        scanPdf(bytes, page, (content, number) -> {
+            var lines = content.lines().iterator();
+            for (int i = 0; i < last && lines.hasNext(); i++) {
+                SearchDesk.checkCancelled();
+                String line = lines.next();
+                if (i >= first - 1) rows.add(line);
+            }
+            return false;
+        });
+        if (rows.size() != last - first + 1) throw new IOException();
+        return rows;
+    }
+
+    private static boolean scanPdf(byte[] bytes, int page, BiPredicate<String, Integer> visit) throws IOException {
         SearchDesk.checkCancelled();
-        PaperPdf.validate(bytes);
-        try (var buffer = new RandomAccessReadBuffer(bytes);
-             var document = new PDFParser(buffer).parse(false)) {
-            var pages = new Pages(visit);
-            pages.setEndPage(60);
-            pages.setShouldSeparateByBeads(false);
-            pages.writeText(document, pages.text);
-            if (pages.searchable == 0) throw new IOException();
-            // PDFBox omits endPage for pages without a content stream.
-            return pages.searchable < document.getNumberOfPages();
-        } catch (CancellationException cancelled) {
-            throw cancelled;
-        } catch (RuntimeException malformed) {
-            throw new IOException("PDF 文本层无法读取");
+        try {
+            return PaperPdf.readBook(bytes, document -> {
+                var pages = new Pages(visit);
+                if (page != 0) {
+                    if (page > document.getNumberOfPages()) throw new IOException();
+                    pages.setStartPage(page);
+                    pages.setEndPage(page);
+                }
+                pages.extract(document);
+                SearchDesk.checkCancelled();
+                if (pages.searchable == 0) throw new IOException();
+                // PDFBox omits endPage for pages without a content stream.
+                return pages.partial() || pages.searchable < (page == 0 ? document.getNumberOfPages() : 1);
+            });
+        } catch (IOException unavailable) {
+            SearchDesk.checkCancelled();
+            throw unavailable;
         }
     }
 
-    private static final class Pages extends PDFTextStripper {
-        private final StringWriter text = new StringWriter();
+    private static final class Pages extends BookTextStripper {
         private final BiPredicate<String, Integer> visit;
-        private int total, searchable;
+        private int searchable;
 
         Pages(BiPredicate<String, Integer> visit) {
             this.visit = visit;
         }
 
-        @Override protected void processTextPosition(TextPosition position) {
-            total += Math.max(1, position.getUnicode() == null ? 1 : position.getUnicode().length());
-            SearchDesk.checkCancelled();
-            if (total > 500_000) throw new IllegalArgumentException();
-            super.processTextPosition(position);
-        }
-
-        @Override protected void endPage(PDPage page) throws IOException {
-            super.endPage(page);
-            String content = text.toString();
-            text.getBuffer().setLength(0);
+        @Override protected void finishPage(PDPage page, String content) {
             if (content.isBlank()) return;
             searchable++;
             if (!visit.test(content, getCurrentPageNo())) setEndPage(getCurrentPageNo());
@@ -131,7 +133,7 @@ final class TextSearch {
 
     private boolean lines(String source, int page, boolean draft) {
         String heading = "";
-        var window = new Window();
+        window.reset();
         boolean theorem = false, inside = section.isEmpty();
         int number = 0, matchedDepth = Integer.MAX_VALUE;
         var rows = source.lines().iterator();
@@ -139,14 +141,6 @@ final class TextSearch {
             SearchDesk.checkCancelled();
             number++;
             String raw = rows.next();
-            if (raw.length() > 8192 && raw.codePointCount(0, raw.length()) > 8192) {
-                partial = true;
-                heading = window.tail = "";
-                inside = section.isEmpty();
-                matchedDepth = Integer.MAX_VALUE;
-                theorem = false;
-                continue;
-            }
             String line = (page == 0 ? uncomment(raw) : raw).strip();
             if (page == 0 && raw.stripLeading().startsWith("%")) continue;
             if (draft) line = unescape(line);
@@ -172,18 +166,18 @@ final class TextSearch {
                 };
                 if (depth <= matchedDepth) matchedDepth = fold(heading).contains(section) ? depth : Integer.MAX_VALUE;
                 inside = matchedDepth < Integer.MAX_VALUE;
-                window.tail = "";
+                window.reset();
             }
             if (THEOREM.matcher(line).find()) {
                 theorem = true;
-                window.tail = "";
+                window.reset();
             }
             boolean result = theorem || PLAIN.matcher(line).find();
             boolean ended = END.matcher(line).find();
             if (ended) theorem = false;
             if (line.isBlank() || type.equals("定理") && !result || type.equals("标题") && !headingLine
                     || !inside) {
-                window.tail = "";
+                window.reset();
                 continue;
             }
             int first = window.append(fold(line), number);
@@ -196,33 +190,61 @@ final class TextSearch {
                 SearchDesk.checkCancelled();
                 if (!more) return false;
             }
-            if (headingLine || ended) window.tail = "";
+            if (headingLine || ended) window.reset();
         }
         return true;
     }
 
-    // Keep only a possible prefix of the next hit and its source positions, even for many short formula rows.
+    // Carry a KMP prefix and a ring of source line numbers across wraps. No repeated copying
+    // of a long query prefix when a formula is spread over many short lines.
     private final class Window {
+        private final int[] fallback = new int[phrase.length()];
         private final int[] origin = new int[phrase.length()];
-        private String tail = "";
+        private int next, matched, previous;
+
+        Window() {
+            for (int i = 1, k = 0; i < phrase.length(); i++) {
+                checkProgress(i);
+                while (k > 0 && phrase.charAt(i) != phrase.charAt(k)) k = fallback[k - 1];
+                if (phrase.charAt(i) == phrase.charAt(k)) k++;
+                fallback[i] = k;
+            }
+        }
+
+        void reset() {
+            matched = next = 0;
+            previous = -1;
+        }
 
         int append(String row, int number) {
-            if (row.isEmpty() || phrase.isEmpty()) {
-                // Non-breaking spaces may leave a row empty only after folding.
-                tail = "";
+            if (row.isEmpty()) {
+                reset();
                 return 0;
             }
-            boolean space = !tail.isEmpty() && !tight(tail.codePointBefore(tail.length())) && !tight(row.codePointAt(0));
-            String text = tail + (space ? " " : "") + row;
-            int index = text.indexOf(phrase);
-            int first = index < 0 ? 0 : index >= tail.length() ? number : origin[index];
-            int offset = Math.max(0, text.length() - phrase.length() + 1);
-            int kept = Math.max(0, tail.length() - offset);
-            if (kept > 0) System.arraycopy(origin, offset, origin, 0, kept);
-            tail = text.substring(offset);
-            Arrays.fill(origin, kept, tail.length(), number);
+            if (previous >= 0 && !tight(previous) && !tight(row.codePointAt(0))) accept(' ', number);
+            int first = 0;
+            for (int i = 0; i < row.length(); i++) {
+                checkProgress(i);
+                int start = accept(row.charAt(i), number);
+                if (first == 0) first = start;
+            }
+            previous = row.codePointBefore(row.length());
             return first;
         }
+
+        private int accept(char unit, int number) {
+            origin[next] = number;
+            if (++next == origin.length) next = 0;
+            while (matched > 0 && phrase.charAt(matched) != unit) matched = fallback[matched - 1];
+            if (phrase.charAt(matched) == unit) matched++;
+            if (matched < phrase.length()) return 0;
+            matched = fallback[matched - 1];
+            return origin[next];
+        }
+    }
+
+    private static void checkProgress(int offset) {
+        if ((offset & 4095) == 0) SearchDesk.checkCancelled();
     }
 
     private static boolean tight(int codePoint) {
@@ -235,6 +257,7 @@ final class TextSearch {
         var result = new StringBuilder(value.length());
         boolean space = false;
         for (int i = 0; i < value.length();) {
+            checkProgress(i);
             int cp = value.codePointAt(i);
             i += Character.charCount(cp);
             if (Character.isSpaceChar(cp) || Character.isWhitespace(cp)) {
@@ -254,6 +277,7 @@ final class TextSearch {
     private static String uncomment(String raw) {
         boolean escaped = false;
         for (int i = 0; i < raw.length(); i++) {
+            checkProgress(i);
             char c = raw.charAt(i);
             if (c == '%' && !escaped) return raw.substring(0, i);
             escaped = c == '\\' && !escaped;

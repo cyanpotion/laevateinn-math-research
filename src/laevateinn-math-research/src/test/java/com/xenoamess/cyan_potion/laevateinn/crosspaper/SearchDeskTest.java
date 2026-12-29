@@ -97,9 +97,9 @@ class SearchDeskTest {
         assertEquals("", SearchDesk.excerpt(notebook, "A", 1, GAME, root));
     }
 
-    @Test void excerptSkipsUnavailableAndCancelledInputsAndLabelsPartialData() throws Exception {
-        var file = paper("D", "Sensitive", "Lemma\n" + "x".repeat(8193)).resolve("editions/v001/main.tex");
-        assertTrue(SearchDesk.excerpt(notebook, "D", 1, GAME, root).contains("统计不完整"));
+    @Test void excerptCountsLongRowsAndSkipsUnavailableOrCancelledInputs() throws Exception {
+        var file = paper("D", "Sensitive", "Lemma\nLemma " + "x".repeat(8193)).resolve("editions/v001/main.tex");
+        assertTrue(SearchDesk.excerpt(notebook, "D", 1, GAME, root).contains("起始标记行 2 处"));
         Files.writeString(file, "Changed");
         assertEquals("", SearchDesk.excerpt(notebook, "D", 1, GAME, root));
         assertEquals("", SearchDesk.excerpt(notebook, "A", 3, GAME, root));
@@ -137,7 +137,7 @@ class SearchDeskTest {
         assertTrue(run("词句=path\n类型=标题").contains("命中 0 处"));
     }
 
-    @Test void excludingCurrentPaperSkipsEverySelfEditionBeforeSpendingSearchBudget() throws Exception {
+    @Test void excludingCurrentPaperSkipsEverySelfEdition() throws Exception {
         paper("A", "Trees", java.util.Collections.nCopies(61, "path").toArray(String[]::new));
         String form = SearchDesk.template(notebook, "A", 61, GAME, root);
         assertTrue(form.contains("其他论文"));
@@ -148,17 +148,17 @@ class SearchDeskTest {
         assertTrue(run("词句=path\n范围=书架").contains("Trees"));
     }
 
-    @Test void unicodeBudgetsCountCodePointsForHeadingsAndRows() throws Exception {
+    @Test void longUnicodeHeadingsAndRowsRemainSearchableThroughTheLastSymbol() throws Exception {
         String operator = "𝑥";
-        String heading = operator.repeat(128);
+        String heading = operator.repeat(2049);
         paper("D", "Terms", "\\section{" + heading + "}\n" + operator.repeat(8191) + "β");
         String query = "词句=𝑥β\n范围=D\n章节=" + heading;
         String result = run(query);
         assertTrue(result.contains("源码第 2 行") && !result.contains("部分范围"), result);
-        assertTrue(run(query + operator).contains("未开始检索"));
+        assertTrue(run(query + operator).contains("命中 0 处"));
         paper("D", "Terms", "\\section{" + heading + "}\n" + operator.repeat(8192) + "β");
         String over = run(query);
-        assertTrue(over.contains("命中 0 处") && over.contains("部分范围"), over);
+        assertTrue(over.contains("源码第 2 行") && !over.contains("部分范围"), over);
     }
 
     @Test void handlesAlignmentBeforeUnicodeRelationsAndKeepsLiteralOperatorDistinct() throws Exception {
@@ -173,14 +173,37 @@ class SearchDeskTest {
         assertTrue(run("词句=&≠ 𝑦\n范围=D").contains("源码第 2 行"));
     }
 
-    @Test void exactHitBudgetIsCompleteUntilAnotherMatchIsSkipped() throws Exception {
+    @Test void everyOccurrenceHasAnExactLinkBeyondTheFirstThirtyTwoRows() throws Exception {
         paper("D", "Terms", "path\n".repeat(32) + "unrelated");
         String result = run("词句=path\n范围=D");
         assertTrue(result.contains("命中 32 处") && !result.contains("部分范围"), result);
         paper("D", "Terms", "path\n".repeat(33));
         String over = run("词句=path\n范围=D");
-        assertTrue(over.contains("命中 32 处") && over.contains("部分范围"), over);
-        assertFalse(over.contains("源码第 33 行"), over);
+        assertTrue(over.contains("命中 33 处") && !over.contains("部分范围"), over);
+        assertTrue(over.contains("源码第 33 行"), over);
+        var shelf = SearchDesk.shelfResults(notebook, notebook.store().list(), "词句=path\n范围=D");
+        assertEquals(33, shelf.labels().size());
+        assertTrue(shelf.labels().getLast().startsWith("〔33〕"));
+        assertTrue(shelf.read(32).endsWith("33　path"));
+    }
+
+    @Test void reachesTheOldestEditionBeyondSixtyVersionsAndTwentyFourMiB() throws Exception {
+        var versions = new String[61];
+        java.util.Arrays.fill(versions, "%" + "x".repeat(420_000));
+        versions[0] = "Lemma " + "x".repeat(2 * 1024 * 1024) + "\nLast marker";
+        paper("D", "Large", versions);
+        var shelf = SearchDesk.shelfResults(notebook, notebook.store().list(), "词句=Last marker\n范围=D\n版本=全部");
+        assertTrue(shelf.report().contains("已查 61 版，命中 1 处"), shelf.report());
+        assertTrue(shelf.labels().getFirst().contains("第 1 版 · 源码第 2 行"));
+        assertTrue(shelf.read(0).endsWith("2　Last marker"));
+        assertTrue(SearchDesk.report(notebook, "D", 1, GAME, root).contains("稿源共 2 行"));
+        assertTrue(SearchDesk.excerpt(notebook, "D", 1, GAME, root).contains("起始标记行 1 处"));
+    }
+
+    @Test void longOverlappingPhraseKeepsItsExactStartAfterManyShortRows() throws Exception {
+        paper("D", "Formula", "x+\n".repeat(4096) + "y");
+        String result = run("词句=" + "x+".repeat(2048) + "y\n范围=D");
+        assertTrue(result.contains("命中 1 处") && result.contains("源码第 2049–4097 行"), result);
     }
 
     @Test void limitsArchivedVersionRangesAndNeverReadsLiveDrafts() throws Exception {
@@ -247,18 +270,50 @@ class SearchDeskTest {
         assertArrayEquals(scan, Files.readAllBytes(archived));
     }
 
-    @Test void skippedPdfPagesOrLinesKeepTheOriginalPageNumberAndReportPartialCoverage() throws Exception {
+    @Test void onlyPagesWithoutTextCausePartialCoverageAndPageNumbersArePreserved() throws Exception {
         for (String first : new String[]{null, "", "x".repeat(8193)}) {
             importedPdf(pdfPages(first, "Path segments in the text layer."));
             var papers = List.of(notebook.store().open("B"), notebook.store().open("C"));
             var view = SearchDesk.shelfResults(notebook, papers, "词句=path segments\n范围=书架");
-            assertTrue(view.report().contains("已查 2 版，命中 2 处") && view.report().contains("部分范围"), view.report());
+            assertTrue(view.report().contains("已查 2 版，命中 2 处"), view.report());
+            assertEquals(first == null || first.isEmpty(), view.report().contains("部分范围"), view.report());
             assertTrue(view.multiplePapers());
             assertEquals(List.of(1), view.otherPapers(0));
             assertTrue(view.labels().get(1).contains("PDF 第 2 页 第 1 行"), view.report());
             assertTrue(view.read(1).contains("Path segments in the text layer."));
             assertTrue(view.read(0).contains("Lemma 3. Path segments."));
         }
+    }
+
+    @Test void scansDensePagesAndReopensTheLastRowOfALongLargeBook() throws Exception {
+        var pages = new String[301];
+        java.util.Arrays.fill(pages, "x".repeat(1700));
+        pages[0] = "x".repeat(50_000) + "needle";
+        pages[300] = "last needle";
+        byte[] pdf;
+        try (var doc = org.apache.pdfbox.Loader.loadPDF(pdfPages(pages))) {
+            var payload = doc.getDocument().createCOSStream();
+            try (var out = payload.createOutputStream()) {
+                out.write(new byte[8 * 1024 * 1024]);
+            }
+            doc.getDocumentCatalog().getCOSObject().setItem(org.apache.pdfbox.cos.COSName.getPDFName("Payload"), payload);
+            var bytes = new ByteArrayOutputStream();
+            doc.save(bytes);
+            pdf = bytes.toByteArray();
+        }
+        assertTrue(pdf.length > 8 * 1024 * 1024);
+        importedPdf(pdf);
+        var shelf = SearchDesk.shelfResults(notebook, notebook.store().list(), "词句=needle\n范围=C");
+        assertTrue(shelf.report().contains("已查 1 版，命中 2 处"), shelf.report());
+        assertFalse(shelf.report().contains("部分范围"));
+        assertTrue(shelf.labels().getFirst().contains("PDF 第 1 页 第 1 行"));
+        assertTrue(shelf.read(0).endsWith("1　" + pages[0]));
+        assertTrue(shelf.labels().getLast().contains("PDF 第 301 页 第 1 行"));
+        assertTrue(shelf.read(1).endsWith("1　last needle"));
+        assertEquals(List.of("last needle"), TextSearch.readRows(pdf, 301, 1, 1));
+        assertThrows(IOException.class, () -> TextSearch.readRows(pdf, 302, 1, 1));
+        assertThrows(IOException.class, () -> TextSearch.readRows(pdf, 301, 1, 2));
+        assertThrows(IOException.class, () -> TextSearch.readRows(pdf, 301, 0, 1));
     }
 
     @Test void reportsImportedPdfByPage() throws Exception {
@@ -474,7 +529,7 @@ class SearchDeskTest {
         }
     }
 
-    @Test void hiddenClaimNamesStillConsumeTheHitBudget() throws Exception {
+    @Test void hiddenClaimNamesStayDistinctBeyondThirtyTwoMatches() throws Exception {
         var evidence = new KnowledgeIndex.Evidence("private", "reader", "a".repeat(64));
         var claims = new ArrayList<KnowledgeIndex.Claim>();
         for (int i = 0; i < 33; i++) {
@@ -483,7 +538,8 @@ class SearchDeskTest {
         }
         register("A", SECOND, claims);
         String result = run("类型=结论卡\n状态=已证");
-        assertTrue(result.contains("命中 32 处") && result.contains("部分范围"), result);
+        assertTrue(result.contains("命中 33 处") && !result.contains("部分范围"), result);
+        assertTrue(result.contains("〔本次 33〕"), result);
         assertFalse(result.contains("secret"), result);
     }
 
@@ -524,7 +580,7 @@ class SearchDeskTest {
                 "", List.of(), List.of("p.3"), new KnowledgeIndex.Evidence("notes", "reader", "a".repeat(64)), uses);
     }
 
-    @Test void claimSearchAndReopenFindTheLastRowBeyondTheTextSearchBudget() throws Exception {
+    @Test void claimSearchAndReopenFindTheLastRowOfALargeCollection() throws Exception {
         String source = "Lemma. A finite path has two ends.\n".repeat(65_000);
         paper("D", "Large collection", FIRST, source);
         String statement = "Both endpoints are distinct. ".repeat(80);
@@ -533,7 +589,7 @@ class SearchDeskTest {
         rows.add(card("L10001", "Last registered result", List.of()));
         register("D", source, rows);
         assertTrue(Files.size(root.resolve("papers/D/research/claims.json")) > 24L * 1024 * 1024);
-        assertTrue(SearchDesk.report(notebook, "D", 2, GAME, root).contains("仍可查最新结论卡"));
+        assertTrue(SearchDesk.report(notebook, "D", 2, GAME, root).contains("稿源共 65000 行"));
         var result = SearchDesk.shelfResults(notebook, notebook.store().list(), "范围=D\n类型=结论卡\n词句=L10001");
         assertEquals(1, result.labels().size(), result.report());
         assertTrue(result.read(0).contains("Last registered result"));
@@ -637,21 +693,21 @@ class SearchDeskTest {
         assertTrue(single.otherPapers(0).isEmpty());
     }
 
-    @Test void failsClosedOnBadInputDamageOverlongRowsAndSensitiveHeadings() throws Exception {
+    @Test void failsClosedOnBadInputDamageAndSensitiveHeadingsEvenForLargeSearches() throws Exception {
         for (var form : List.of("词句= ", "词句=a\n范围=../secret", "词句=x\n范围=本篇\n范围=书架",
-                "词句=x\n版本=3-2", "词句=x\n版本=0", "词句=" + "字".repeat(129), "范围=书架")) {
+                "词句=x\n版本=3-2", "词句=x\n版本=0", "词句=x\n版本=99999999999999999", "范围=书架")) {
             assertTrue(run(form).contains("未开始检索"));
         }
         var p = paper("D", "token=secret", "\\section{C:\\\\private}\n" + "path\n".repeat(42));
         String result = run("词句=path\n范围=D");
-        assertTrue(result.contains("命中 32 处") && result.contains("部分范围"), result);
+        assertTrue(result.contains("命中 42 处") && !result.contains("部分范围"), result);
         assertFalse(result.contains("secret") || result.contains("private"));
         Files.writeString(p.resolve("editions/v001/main.tex"), "path");
         assertTrue(run("词句=path\n范围=D").contains("跳过 1 版"));
         paper("D", "Other", "x".repeat(9000) + "path");
-        assertTrue(run("词句=path\n范围=D").contains("部分范围"));
-        paper("D", "Other", "x".repeat(2 * 1024 * 1024 + 1));
-        assertTrue(run("词句=x\n范围=D").contains("跳过 1 版"));
+        assertTrue(run("词句=path\n范围=D").contains("源码第 1 行"));
+        paper("D", "Other", "x".repeat(2 * 1024 * 1024 + 1) + "path");
+        assertTrue(run("词句=path\n范围=D").contains("源码第 1 行"));
     }
 
     @Test void literalMathAndEscapedNotebookCharactersAreSearchable() throws Exception {

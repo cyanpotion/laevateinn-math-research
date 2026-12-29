@@ -1,13 +1,14 @@
 package com.xenoamess.cyan_potion.laevateinn.crosspaper;
 
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -23,11 +24,9 @@ import java.util.regex.Pattern;
 
 /** Desktop-only, read-only keyword lookup. Never retain a query or send hits to another service. */
 public final class SearchDesk {
-    private static final int MAX_HITS = 32;
-    private static final int MAX_EDITIONS = 60;
-    private static final int MB = 1024 * 1024;
     private static final String HIDDEN = "（已隐藏）";
     private static final String MISSING = "请从书架打开一篇有存档的论文，再选择要查阅的版本。";
+    private static final String INSUFFICIENT = "本机可用内存不足，未保留不完整的检索结果。请缩小检索范围后重试。";
     private static final String CANCELLED = "已取消跨文检索，未保留查询和结果。";
     private static final Map<KnowledgeIndex.Status, String> STATUSES = Map.of(
             KnowledgeIndex.Status.PROVED, "已证", KnowledgeIndex.Status.CONJECTURE, "猜想",
@@ -49,9 +48,7 @@ public final class SearchDesk {
         String scope = "跨文检索 · 本机只读\n当前选中第 " + edition + " 版，共 " + selected.versions().size() + " 版。"
                 + "\n论文编号 " + id;
         try {
-            var archive = selected.versions().get(edition - 1);
-            if (Files.size(archive.source()) > 2 * MB) return scope + "\n源码超过文字检索的 2 MiB 上限，仍可查最新结论卡。";
-            String source = notebook.store().readVersion(paperId, edition, 2 * MB);
+            String source = notebook.store().readVersion(paperId, edition, Formalization.readBudget());
             scope += source.startsWith("% Read-only PDF import.") ? "\n已导入 PDF，检索依赖可提取的文字层。"
                     : "\n稿源共 " + source.lines().count() + " 行。只查这份存档，不读取未存档的编辑。";
         } catch (IOException unreadable) {
@@ -79,7 +76,7 @@ public final class SearchDesk {
             throws IOException {
         if (Thread.currentThread().isInterrupted() || selected(notebook, paperId, edition) == null) return "";
         try {
-            String source = notebook.store().readVersion(paperId, edition, 2 * MB);
+            String source = notebook.store().readVersion(paperId, edition, Formalization.readBudget());
             if (source.startsWith("% Read-only PDF import.")) return "";
             String counts = TextSearch.outline(source);
             checkCancelled();
@@ -141,13 +138,16 @@ public final class SearchDesk {
 
     private static String search(Notebook notebook, String paperId, int edition, List<Paper> visible, String form,
                                  List<ShelfResults.Hit> links) {
+        if (form != null && form.length() > Formalization.readBudget()) return INSUFFICIENT;
         Query query;
         try {
             query = Query.parse(form, paperId);
+        } catch (CancellationException cancelled) {
+            return CANCELLED;
         } catch (IllegalArgumentException malformed) {
             if (paperId == null) return "未开始检索。范围请填「书架」或论文编号，版本请填最新、旧版、全部或版号。"
-                    + "词句填 1 至 128 字。结论卡只查最新稿，按领域、状态或前提筛选时可不填词句。";
-            return "未开始检索。请填写 1 至 128 字的词句，按模板选定范围、版本和类型。"
+                    + "请填写检索词句。结论卡只查最新稿，按领域、状态或前提筛选时可不填词句。";
+            return "未开始检索。请填写检索词句，按模板选定范围、版本和类型。"
                     + "领域、状态、前提仅适用于结论卡，有筛选时可不填词句。结论卡只支持所选或最新版本，不支持章节筛选。";
         }
         try {
@@ -165,11 +165,15 @@ public final class SearchDesk {
             }
             Search search = new Search(notebook, query, links != null);
             search.run(paperId, edition, papers);
+            String result = search.results();
             checkCancelled();
             if (links != null) links.addAll(search.hits);
-            return search.results();
+            return result;
         } catch (CancellationException cancelled) {
             return CANCELLED;
+        } catch (ResultCapacity | OutOfMemoryError exhausted) {
+            if (links != null) links.clear();
+            return INSUFFICIENT;
         } catch (IOException failed) {
             if (Thread.currentThread().isInterrupted()) return CANCELLED;
             return "无法列出论文，请核对本机论文目录的读取权限。";
@@ -194,10 +198,12 @@ public final class SearchDesk {
                          String type, String section, String field, Set<KnowledgeIndex.Status> statuses,
                          String premise) {
         static Query parse(String form, String paperId) {
-            if (form == null || form.length() > 2048) throw new IllegalArgumentException();
+            if (form == null) throw new IllegalArgumentException();
             var fields = new HashMap<String, String>();
-            for (String raw : form.lines().toList()) {
-                String line = raw.strip();
+            var lines = form.lines().iterator();
+            while (lines.hasNext()) {
+                checkCancelled();
+                String line = lines.next().strip();
                 if (line.isEmpty() || line.startsWith("#")) continue;
                 int split = line.indexOf('=');
                 if (split <= 0 || fields.put(line.substring(0, split).strip(), line.substring(split + 1).strip()) != null)
@@ -225,8 +231,6 @@ public final class SearchDesk {
             boolean filtered = !statuses.isEmpty() || !field.isEmpty() || !premise.isEmpty();
             if (!Set.of("词句", "范围", "版本", "类型", "章节", "领域", "状态", "前提").containsAll(fields.keySet())
                     || phrase.isBlank() && !filtered || filtered && !type.equals("结论卡")
-                    || List.of(phrase, section, field, premise).stream()
-                            .anyMatch(s -> s.codePointCount(0, s.length()) > 128)
                     || !Set.of("全文", "定理", "标题", "结论卡").contains(type)
                     || type.equals("结论卡") && (!section.isEmpty() || !Set.of("所选", "最新").contains(version)))
                 throw new IllegalArgumentException();
@@ -241,7 +245,7 @@ public final class SearchDesk {
             }
             int first = 0, last = 0;
             if (!Set.of("所选", "最新", "全部", "旧版").contains(version)) {
-                if (!version.matches("[1-9][0-9]{0,6}(-[1-9][0-9]{0,6})?")) throw new IllegalArgumentException();
+                if (!version.matches("[1-9][0-9]*+(-[1-9][0-9]*+)?")) throw new IllegalArgumentException();
                 String[] values = version.split("-");
                 first = Integer.parseInt(values[0]);
                 last = Integer.parseInt(values[values.length - 1]);
@@ -262,6 +266,10 @@ public final class SearchDesk {
         }
     }
 
+    private static final class ResultCapacity extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
     private static final class Search {
         private final PaperStore store;
         private final Query query;
@@ -275,8 +283,9 @@ public final class SearchDesk {
         private final ArrayDeque<KnowledgeIndex.Key> pendingCards = new ArrayDeque<>();
         private record Scope(int slot, int edition, String prefix, Paper paper) {}
         private final Map<String, Scope> claims = new LinkedHashMap<>();
-        private int attempted, skipped, completed, bytes;
-        private boolean partial, hitLimitExceeded, rulesUnavailable;
+        private final StringBuilder rows = new StringBuilder();
+        private int attempted, skipped, completed, matches;
+        private boolean partial, rulesUnavailable;
 
         Search(Notebook notebook, Query query, boolean withLinks) {
             this.store = notebook.store();
@@ -287,7 +296,7 @@ public final class SearchDesk {
 
         void run(String paperId, int edition, List<Paper> papers) throws IOException {
             Set<String> seen = new HashSet<>();
-            editions: for (int i = 0; i < papers.size(); i++) {
+            for (int i = 0; i < papers.size(); i++) {
                 checkCancelled();
                 Paper paper = papers.get(i);
                 if (query.otherPapers && paper.id().equals(paperId)) continue;
@@ -298,11 +307,8 @@ public final class SearchDesk {
                 for (var version : paper.versions().reversed()) {
                     if (!query.accepts(version.number(), current, latest)) continue;
                     checkCancelled();
-                    if (hitLimitExceeded || attempted >= MAX_EDITIONS) {
-                        partial = true;
-                        break editions;
-                    }
                     attempted++;
+                    int previous = matches, length = rows.length();
                     String prefix = "书架 " + (i + 1) + " · " + label(paper.title()) + " · 第 " + version.number() + " 版";
                     try {
                         if (query.type.equals("结论卡")) {
@@ -317,6 +323,12 @@ public final class SearchDesk {
                         }
                     } catch (IOException | IllegalArgumentException invalid) {
                         checkCancelled();
+                        // PaperPdf wraps unchecked visitor failures as IOExceptions.
+                        if (invalid.getCause() instanceof ResultCapacity limit) throw limit;
+                        // A late PDF parse failure invalidates every position in this edition.
+                        rows.setLength(length);
+                        if (withLinks) hits.subList(previous, hits.size()).clear();
+                        matches = previous;
                         skipped++;
                     }
                 }
@@ -361,7 +373,6 @@ public final class SearchDesk {
                         + (hit.needsReview() ? " · 依赖待复核" : "")
                         + positions("依赖", direct.sources) + positions("用于", direct.consumers),
                         withLinks ? ShelfResults.claim(scope.paper, hit.entry(), index.rulesDigest()) : null);
-                if (hitLimitExceeded) break;
                 if (withLinks) cards.put(pin.key(), hits.getLast());
             }
             // Filters select starting points. A proof may use a claim that did not match the phrase.
@@ -433,47 +444,46 @@ public final class SearchDesk {
         }
 
         private void inspect(int slot, Paper paper, PaperStore.Version version, String prefix) throws IOException {
-            String source = store.readVersion(paper.id(), version.number(), Math.min(2 * MB, 24 * MB - bytes));
-            byte[] encoded = source.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            bytes += encoded.length;
+            String source = store.readVersion(paper.id(), version.number(), Formalization.readBudget());
             byte[] pdf = source.startsWith("% Read-only PDF import.")
-                    ? store.readPdf(paper.id(), version.number(), Math.min(8 * MB, 24 * MB - bytes)) : null;
-            if (pdf != null) bytes += pdf.length;
-            String stamp = withLinks ? ShelfResults.digest(pdf == null ? encoded : pdf) : "";
-            var pending = new LinkedHashMap<String, ShelfResults.Source>();
+                    ? store.readPdf(paper.id(), version.number(), PaperPdf.bookByteBudget()) : null;
+            String stamp = !withLinks ? "" : ShelfResults.digest(pdf == null
+                    ? source.getBytes(java.nio.charset.StandardCharsets.UTF_8) : pdf);
             var scan = new TextSearch(query.phrase, query.type, query.section, (where, page, first, last) -> {
-                pending.put(prefix + " · " + where, withLinks
+                add(slot, prefix + " · " + where, withLinks
                         ? ShelfResults.text(paper, version.number(), stamp, page, first, last) : null);
-                // Observe one extra position before declaring an exactly full result incomplete.
-                return hits.size() + pending.size() <= MAX_HITS;
+                return true;
             });
             if (pdf != null) scan.pdf(pdf);
             else scan.tex(source);
-            pending.forEach((label, sourceLink) -> add(slot, label, sourceLink));
             partial |= scan.partial;
         }
 
         private void add(int slot, String result, ShelfResults.Source source) {
-            if (hits.size() < MAX_HITS) {
-                String number = withLinks ? "〔" + (hits.size() + 1) + "〕" : "";
-                hits.add(new ShelfResults.Hit(slot, number + result, source));
-            }
-            else hitLimitExceeded = true;
+            String label = withLinks ? "〔" + (matches + 1) + "〕" + result : result;
+            // Reserve space for growth and the final UTF-16 report. No source fragments are retained.
+            long needed = (long) rows.length() + label.length() + 1;
+            if (needed > rows.capacity() && needed > Formalization.readBudget()) throw new ResultCapacity();
+            rows.append('\n').append(label);
+            if (withLinks) hits.add(new ShelfResults.Hit(slot, label, source));
+            matches++;
         }
 
         private String results() {
-            String message = "跨文检索 · 本机只读\n已查 " + completed + " 版，命中 " + hits.size() + " 处。";
+            String message = "跨文检索 · 本机只读\n已查 " + completed + " 版，命中 " + matches + " 处。";
             if (query.otherPapers) message += " 已排除本篇所有版本。";
-            if (!hits.isEmpty()) message += "\n" + String.join("\n", hits.stream().map(ShelfResults.Hit::label).toList());
-            else if (attempted == 0) message += " 所选范围没有可读版本，请核对论文编号和版本。";
-            else message += " 可尝试缩短词句或改查全文。";
-            if (query.type.equals("结论卡") && !hits.isEmpty()) {
-                message += "\n只列检索范围内相同版本与证据的直接证明依赖。登记状态和文字匹配不能替代证明核验。";
+            if (matches == 0) {
+                if (attempted == 0) message += " 所选范围没有可读版本，请核对论文编号和版本。";
+                else message += " 可尝试缩短词句或改查全文。";
             }
-            if (rulesUnavailable) message += "\n跳过 " + skipped + " 版。无法核对第 1 步跨篇复用规范，请检查所选规范及摘录核准。";
-            else if (skipped > 0) message += "\n跳过 " + skipped + " 版。请检查存档、结论清单、文本层或文件大小。";
-            if (partial || hitLimitExceeded) message += "\n仅显示部分范围。请缩小检索范围或检查论文编号、长行与结果上限。";
-            return message;
+            if (query.type.equals("结论卡") && matches > 0) {
+                rows.append("\n只列检索范围内相同版本与证据的直接证明依赖。登记状态和文字匹配不能替代证明核验。");
+            }
+            if (rulesUnavailable) rows.append("\n跳过 ").append(skipped).append(" 版。无法核对第 1 步跨篇复用规范，请检查所选规范及摘录核准。");
+            else if (skipped > 0) rows.append("\n跳过 ").append(skipped).append(" 版。请检查存档、结论清单、文本层或本机可用内存。");
+            if (partial) rows.append("\n仅显示部分范围。请检查论文编号或 PDF 文字层。");
+            if ((long) rows.length() + message.length() > PaperPdf.bookByteBudget() / 2) throw new ResultCapacity();
+            return rows.insert(0, message).toString();
         }
     }
 

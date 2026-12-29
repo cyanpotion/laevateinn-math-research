@@ -1,16 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.paperio.BookTextStripper;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
-import org.apache.pdfbox.contentstream.operator.Operator;
-import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.pdmodel.PDPage;
-import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
-import java.io.StringWriter;
-import java.io.UncheckedIOException;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -42,9 +38,9 @@ final class StudioReaderIndex {
         try {
             return PaperPdf.readBook(pdf, document -> {
                 var reader = new Pages(term);
-                reader.writeText(document, reader.text);
+                reader.extract(document);
                 checkCancelled();
-                return new Result(reader.hits, reader.partial || reader.searchable < document.getNumberOfPages(),
+                return new Result(reader.hits, reader.partial() || reader.searchable < document.getNumberOfPages(),
                         reader.searchable > 0, reader.baselines);
             });
         } catch (IOException | RuntimeException | StackOverflowError malformed) {
@@ -93,85 +89,19 @@ final class StudioReaderIndex {
         return Pattern.compile(pattern.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     }
 
-    // PDFBox keeps its overlap map for an entire page. Give dense pages a fresh map per
-    // block, while the main stripper still handles marked content, accents and layout.
-    private static final class Overprints extends PDFTextStripper {
-        private final List<TextPosition> accepted = new ArrayList<>(1);
-
-        Overprints(List<TextPosition> previous) {
-            setShouldSeparateByBeads(false);
-            charactersByArticle.add(accepted);
-            // A second printing of a bold word can start in the next block.
-            for (var position : previous) {
-                if (!position.getUnicode().isEmpty()) duplicate(position);
-            }
-        }
-
-        boolean duplicate(TextPosition position) {
-            accepted.clear();
-            super.processTextPosition(position);
-            return accepted.isEmpty();
-        }
-    }
-
-    private static final class Pages extends PDFTextStripper {
-        // Bound PDFBox's live glyph geometry, not the length of the searchable page.
-        private static final int BLOCK = 16_384;
+    private static final class Pages extends BookTextStripper {
         private final Pattern term;
         private final int overlap;
         private final List<Integer> hits = new ArrayList<>();
         private final Map<Integer, Float> baselines = new HashMap<>();
         private final List<Float> lines = new ArrayList<>();
-        private final StringWriter text = new StringWriter();
-        private Overprints overprints;
         private int searchable;
-        private boolean partial, lineStarted;
+        private boolean lineStarted;
 
         Pages(String phrase) {
             term = phrasePattern(phrase);
             // Each literal can consume a surrogate pair preceded by an optional wrap.
             overlap = 3 * phrase.codePointCount(0, phrase.length());
-            setShouldSeparateByBeads(false);
-            setPageEnd("");
-        }
-
-        @Override protected void processOperator(Operator operator, List<COSBase> operands) throws IOException {
-            checkCancelled();
-            super.processOperator(operator, operands);
-        }
-
-        @Override protected void processTextPosition(TextPosition position) {
-            try {
-                checkCancelled();
-                var positions = getCharactersByArticle().getFirst();
-                if (positions.size() >= BLOCK) flushBlock(positions);
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
-            }
-            String glyph = position.getUnicode();
-            if (glyph == null || glyph.isEmpty()) {
-                partial = true;
-                return;
-            }
-            if (glyph.indexOf('\ufffd') >= 0) partial = true;
-            if (overprints == null || !overprints.duplicate(position)) super.processTextPosition(position);
-        }
-
-        private void flushBlock(List<TextPosition> positions) throws IOException {
-            var last = positions.getLast();
-            super.writePage();
-            setSuppressDuplicateOverlappingText(false);
-            overprints = new Overprints(positions);
-            positions.clear();
-            // Preserve the previous glyph for PDFBox's word gap and line wrap detection.
-            // Do not split or duplicate a ligature substituted by the layout pass.
-            String glyph = last.getUnicode();
-            var buffer = text.getBuffer();
-            int start = buffer.length() - glyph.length();
-            if (start >= 0 && !glyph.isEmpty() && buffer.substring(start).equals(glyph)) {
-                buffer.setLength(start);
-                positions.add(last);
-            }
         }
 
         @Override protected void writeLineSeparator() throws IOException {
@@ -188,14 +118,7 @@ final class StudioReaderIndex {
             lines.add(positions.isEmpty() ? Float.NaN : positions.getFirst().getY());
         }
 
-        @Override protected void endPage(PDPage page) throws IOException {
-            super.endPage(page);
-            checkCancelled();
-            setSuppressDuplicateOverlappingText(true);
-            overprints = null;
-            String source = text.toString();
-            text.getBuffer().setLength(0);
-            if (source.length() > BLOCK) text.getBuffer().trimToSize();
+        @Override protected void finishPage(PDPage page, String source) throws IOException {
             String words = normalize(source, true);
             if (!words.isEmpty()) {
                 searchable++;

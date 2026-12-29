@@ -139,6 +139,15 @@ class StudioReaderIndexTest {
         assertFalse(result.partial());
     }
 
+    @Test void keepsLineGeometryAndResetsPageStateAfterDenseContent() throws Exception {
+        byte[] bytes = pdf("x".repeat(50_000) + "\nfirst marker", "second marker");
+        var result = StudioReaderIndex.find(bytes, "marker");
+        assertEquals(List.of(0, 1), result.pages());
+        assertFalse(result.partial());
+        assertTrue(result.baselines().get(0) > result.baselines().get(1));
+        assertTrue(StudioReaderIndex.find(bytes, "marker second").pages().isEmpty());
+    }
+
     @Test void searchesTheWholeBookBeyondThreeHundredPages() throws Exception {
         var contents = new String[321];
         Arrays.fill(contents, "x".repeat(3500));
