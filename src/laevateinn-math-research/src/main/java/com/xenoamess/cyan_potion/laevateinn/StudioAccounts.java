@@ -83,9 +83,8 @@ final class StudioAccounts {
         Instant now = Instant.now();
         c.title("ChatGPT 账号", 79, 159, 34, INK);
         if (accounts.stream().anyMatch(p -> p.identity().isPresent())) {
-            panelButton(c, "account_limits", "用量详情", 0, 125, false);
+            panelButton(c, "account_limits", "用量详情", 1, 125, false);
         }
-        panelButton(c, "account_usage", "管理用量", 1, 125, false);
         panelButton(c, "account_add", "添加账号", 2, 125, true);
         c.text(drawing ? drawHint(accounts) : priorityHint(accounts), 81, 195, 17, MUTED);
         c.g.setColor(RULE);

@@ -30,7 +30,7 @@ final class StudioDecorationsRestoreTest {
     }
 
     private static int[] shelf(BufferedImage frame) {
-        return frame.getRGB(70, 0, 400, 112, null, 0, 400);
+        return frame.getRGB(70, 78, 400, 112, null, 0, 400);
     }
 
     private static int rightEdge(int[] background, int[] decorated) {

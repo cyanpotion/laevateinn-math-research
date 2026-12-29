@@ -38,7 +38,7 @@ final class StudioMenuTest {
         } finally {
             canvas.g.dispose();
         }
-        assertControls(canvas, "keymap", "daily", "more");
+        assertControls(canvas, "keymap", "daily");
         // Draw on a transparent frame so a misplaced row or a lost line gap is visible.
         int bands = 0;
         boolean previous = false;

@@ -29,10 +29,10 @@ class StudioAccountsTest {
     private static final Account AUTHORIZED = new Account("private@example.test", true);
 
     @Test
-    void emptyPickerOffersNativeSetupAndUsageControls() throws IOException {
+    void emptyPickerOffersNativeSetupBelowTheSharedHeader() throws IOException {
         var canvas = new StudioCanvas();
         assertEquals(1, StudioAccounts.pageCount(0));
-        assertEquals(Set.of("account_add", "account_usage"), paint(canvas, List.of(), 0));
+        assertEquals(Set.of("account_add"), paint(canvas, List.of(), 0));
         assertEquals(-1, StudioAccounts.dropIndex(111, 250, 0, 0));
     }
 
@@ -58,7 +58,7 @@ class StudioAccountsTest {
         assertFalse(controls.contains("account_login_2"));
         assertFalse(controls.contains("account_next"));
         var active = paint(canvas, List.of(profile("当前", AUTHORIZED, true, false)), 0);
-        assertEquals(Set.of("account_add", "account_usage", "account_limits", "account_toggle_0",
+        assertEquals(Set.of("account_add", "account_limits", "account_toggle_0",
                 "account_logout_0", "account_rename_0"), active);
     }
 
@@ -112,9 +112,8 @@ class StudioAccountsTest {
         }
         assertEquals(StudioAccounts.RIGHT, x);
         var details = canvas.find("account_limits");
-        assertEquals(details.x(), canvas.find("account_previous").x());
-        assertEquals(details.x() + details.w() + 8, canvas.find("account_usage").x());
-        assertEquals(details.x() + 2 * (details.w() + 8), canvas.find("account_next").x());
+        assertEquals(canvas.find("account_previous").x() + details.w() + 8, details.x());
+        assertEquals(details.x() + details.w() + 8, canvas.find("account_next").x());
         assertEquals(canvas.find("account_next").x(), canvas.find("account_add").x());
     }
 

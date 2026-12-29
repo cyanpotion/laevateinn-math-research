@@ -2,10 +2,15 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -24,7 +29,7 @@ final class StudioDesktopControlsTest {
         assertTrue(room.input("ui_click", button(room, name)).path("ok").asBoolean(), name);
     }
 
-    @Test void roomExitRunsTheDesktopGuardAndTheHeaderUsesOneButtonSize() throws Exception {
+    @Test void roomExitRunsTheDesktopGuardAndTheMenuKeepsTwoColumns() throws Exception {
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             var exits = new AtomicInteger();
             room.nativeExit(exits::incrementAndGet);
@@ -36,22 +41,74 @@ final class StudioDesktopControlsTest {
             assertFalse(room.quitting(), "A deferred or declined native exit must keep the room open");
             var canvas = new StudioCanvas();
             canvas.paint(room);
-            var first = canvas.find("pool");
-            for (String id : new String[]{"library", "daily", "last_page", "story", "exit_game"}) {
+            var first = canvas.find("daily");
+            for (String id : List.of("career", "story", "exit_game")) {
                 var other = canvas.find(id);
                 assertEquals(first.w(), other.w());
                 assertEquals(first.h(), other.h());
             }
-            click(room, "settings");
-            canvas.paint(room);
-            var anchor = canvas.find("more");
-            for (String id : new String[]{"room", "pool", "library", "settings", "usage"}) {
-                var other = canvas.find(id);
-                assertEquals(anchor.w(), other.w());
-                assertEquals(anchor.h(), other.h());
-                assertEquals(anchor.y(), other.y());
+            var resume = canvas.find("last_page");
+            assertEquals(first.x(), resume.x());
+            assertEquals(canvas.find("career").x() + first.w(), resume.x() + resume.w());
+        }
+    }
+
+    private static void header(StudioCanvas canvas, ResearchSession room, boolean desk) {
+        canvas.paint(room);
+        var usage = room.screen == ResearchSession.Screen.ACCOUNTS ? "account_usage" : "usage";
+        var ids = List.of("room", "pool", "library", "settings", "desk", usage, "more");
+        int[] xs = {36, 190, 344, 498, 652, 1098, 1256};
+        assertEquals(1, canvas.controls.stream().filter(c -> c.id().equals("usage") || c.id().equals("account_usage")).count());
+        for (int i = 0; i < ids.size(); i++) {
+            String id = ids.get(i);
+            if (!desk && id.equals("desk")) {
+                assertNull(canvas.find(id));
+                continue;
             }
-            assertEquals(14, anchor.x() - canvas.find("usage").x() - anchor.w());
+            assertEquals(1, canvas.controls.stream().filter(c -> id.equals(c.id())).count(), id);
+            assertEquals(new StudioCanvas.Control(id, xs[i], 28, 144, 46, id.equals(usage)), canvas.find(id));
+            assertEquals(id, canvas.hit(xs[i] + 72, 51));
+            int red = canvas.frame.getRGB(xs[i] + 9, 51) >> 16 & 255;
+            assertEquals(id.equalsIgnoreCase(room.screen.name()), red > 200, id);
+        }
+    }
+
+    @Test void sameNavigationWorksFromTheRoomAndInteriorBeforeAndAfterOpeningAPaper() throws Exception {
+        var profile = home.resolve("profile");
+        var pdf = home.resolve("sample.pdf");
+        try (var document = new PDDocument()) {
+            document.addPage(new PDPage());
+            document.save(pdf.toFile());
+        }
+        new Notebook(home, profile).importPdf(pdf);
+        try (var room = new ResearchSession(home, profile, false)) {
+            var canvas = new StudioCanvas();
+            header(canvas, room, false);
+            assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", button(room, "usage")));
+            for (String id : List.of("pool", "library", "settings", "accounts", "more", "guide", "more",
+                    "room", "career", "room", "library")) {
+                room.execute("ui_click", button(room, id));
+                assertEquals(id, room.screen.name().toLowerCase(Locale.ROOT));
+                header(canvas, room, false);
+            }
+            click(room, "book_0");
+            assertEquals(ResearchSession.Screen.DESK, room.screen);
+            header(canvas, room, true);
+            click(room, "room");
+            room.reply = "回信";
+            header(canvas, room, true);
+            assertNotNull(canvas.find("reply"));
+            click(room, "desk");
+            assertEquals(ResearchSession.Screen.DESK, room.screen);
+            room.readerWindowWidth(960);
+            click(room, "reader");
+            canvas.compactReader = true;
+            header(canvas, room, true);
+            click(room, "chat");
+            assertTrue(room.chatOpen());
+            canvas.paint(room);
+            assertNull(canvas.find("room"));
+            assertNull(canvas.find("usage"));
         }
     }
 

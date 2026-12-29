@@ -216,6 +216,7 @@ final class StudioCanvas {
             } else {
                 if (s.screen == ResearchSession.Screen.ROOM) room(s, now);
                 else interior(s);
+                navigation(s);
                 dialogue(s);
                 if (s.screen == ResearchSession.Screen.ACCOUNTS) s.accounts.paintDrag(this);
             }
@@ -243,21 +244,16 @@ final class StudioCanvas {
         StudioSeasons.paint(g, s.tour.view(current), now.toLocalTime(), s.windowFrame);
         s.career.decorate(g);
         if (s.options.lighting()) StudioLight.paint(g, now.getHour());
-        title("与莱雯婷博士一起的", 88, 155, 30, GOLD);
-        title("快乐数学研究时光", 82, 234, 62, PAPER);
+        title("与莱雯婷博士一起的", 88, 227, 30, GOLD);
+        title("快乐数学研究时光", 82, 306, 62, PAPER);
         g.setFont(new Font("Serif", Font.ITALIC, 25));
-        g.drawString("Mathematical Days with Dr. Lævateinn", 88, 281);
+        g.drawString("Mathematical Days with Dr. Lævateinn", 88, 353);
         g.setColor(GOLD);
-        g.drawLine(89, 312, 535, 312);
-        g.fillPolygon(new int[]{548, 554, 560, 554}, new int[]{312, 306, 312, 318}, 4);
-        button("pool", "选题   ·   思维池", 86, 356, 224, 50, true, false);
-        button("library", "翻开论文书架", 328, 356, 224, 50, false, false);
-        button("settings", "研究设置", 1256, 28, 144, 46, false, false);
-        button("career", "研究成就", 1256, 88, 144, 46, false, false);
-        button("daily", "窗边日常", 86, 420, 224, 50, false, false);
-        button("last_page", "接着上次读", 328, 420, 224, 50, false, false);
-        if (s.paper != null) button("desk", "回到研究桌", 86, 484, 224, 50, false, false);
-        button("more", "更多功能", s.paper == null ? 86 : 328, 484, s.paper == null ? 466 : 224, 50, false, false);
+        g.drawLine(89, 384, 535, 384);
+        g.fillPolygon(new int[]{548, 554, 560, 554}, new int[]{384, 378, 384, 390}, 4);
+        button("last_page", "接着上次读", 86, 420, 466, 50, true, false);
+        button("daily", "窗边日常", 86, 484, 224, 50, false, false);
+        button("career", "研究成就", 328, 484, 224, 50, false, false);
         button("story", "博士的笔记", 86, 548, 224, 50, false, false);
         button("exit_game", "退出游戏", 328, 548, 224, 50, false, true);
         area("books", 120, 699, 211, 60, false);
@@ -278,7 +274,7 @@ final class StudioCanvas {
             area("tower", 1371, 167, 68, 127, false);
             if (hover.equals("tower")) hint("四季窗景", 1246, 192);
         }
-        if (hover.equals("books")) hint("翻开书架", 151, 565);
+        if (hover.equals("books")) hint("论文书架", 364, 711);
     }
 
     private void hint(String name, int x, int y) {
@@ -289,17 +285,24 @@ final class StudioCanvas {
         text(name, x + 19, y + 27, 21, PAPER);
     }
 
+    /** Stable positions even when the desk is closed or a reply arrives. */
+    private void navigation(ResearchSession s) {
+        button("room", "研究室", 36, 28, 144, 46, s.screen == ResearchSession.Screen.ROOM, false);
+        button("pool", "思维池", 190, 28, 144, 46, s.screen == ResearchSession.Screen.POOL, false);
+        button("library", "论文书架", 344, 28, 144, 46, s.screen == ResearchSession.Screen.LIBRARY, false);
+        button("settings", "研究设置", 498, 28, 144, 46, s.screen == ResearchSession.Screen.SETTINGS, false);
+        if (s.paper != null)
+            button("desk", "研究桌", 652, 28, 144, 46, s.screen == ResearchSession.Screen.DESK, false);
+        if (!s.reply.isEmpty() && s.screen != ResearchSession.Screen.REPLY)
+            button("reply", "回信", 809, 28, 93, 46, false, false);
+        button(s.screen == ResearchSession.Screen.ACCOUNTS ? "account_usage" : "usage",
+                "管理用量", 1098, 28, 144, 46, false, true);
+        button("more", "更多功能", 1256, 28, 144, 46, s.screen == ResearchSession.Screen.MORE, false);
+    }
+
     private void interior(ResearchSession s) {
         g.setColor(new Color(5, 23, 19, 49));
         g.fillRect(0, 0, 1440, 900);
-        String[] ids = {"room", "pool", "library", "settings", "desk"};
-        String[] labels = {"研究室", "思维池", "论文书架", "研究设置", "研究桌"};
-        for (int i = 0; i < (s.paper == null ? 4 : 5); i++) {
-            button(ids[i], labels[i], 36 + i * 154, 28, 144, 46, s.screen.name().equalsIgnoreCase(ids[i]), false);
-        }
-        if (s.screen != ResearchSession.Screen.GUIDE && s.screen != ResearchSession.Screen.MORE) {
-            button("more", "更多功能", 1256, 28, 144, 46, false, false);
-        }
         int w = switch (s.screen) {
             case DESK, READER, CARD, DIFF -> 1370;
             case REPORT -> s.knowledge.comparison() == null && !s.submissionOpen() && !s.preprintOpen() ? 852 : 1370;
@@ -431,16 +434,5 @@ final class StudioCanvas {
         if (s.screen == ResearchSession.Screen.READER && compactReader && (s.progress.isEmpty() || s.chat.busy()))
             StudioReaderCorner.paint(this, s, portrait(s.expression()));
         else dialogueBar(s);
-        if (!s.reply.isEmpty() && s.screen != ResearchSession.Screen.REPLY)
-            button("reply", "回信", 809, 28, 93, 46, false, false);
-        if (s.screen != ResearchSession.Screen.ACCOUNTS
-                && (s.advisor.planEnabled() || s.screen == ResearchSession.Screen.SETTINGS)) {
-            if (s.advisor.planEnabled()) {
-                g.setColor(INK);
-                g.fillRoundRect(915, 28, 169, 46, 12, 12);
-                text("使用 ChatGPT 方案", 927, 58, 17, PAPER);
-            }
-            button("usage", "管理用量", 1098, 28, 144, 46, false, true);
-        }
     }
 }

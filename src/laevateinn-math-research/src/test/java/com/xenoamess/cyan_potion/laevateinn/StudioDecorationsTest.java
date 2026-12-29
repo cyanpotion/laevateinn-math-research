@@ -22,7 +22,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioDecorationsTest {
-    private static final Rectangle BLACKBOARD = new Rectangle(70, 0, 400, 112);
+    private static final Rectangle BLACKBOARD = new Rectangle(70, 78, 400, 112);
 
     private static int[] paint(int books, int accepted, int published, int zoneOne) {
         var art = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_ARGB);
@@ -109,7 +109,7 @@ final class StudioDecorationsTest {
         try {
             g.setColor(Color.GREEN);
             g.translate(9, 4);
-            g.setClip(85, 23, 12, 52);
+            g.setClip(85, 101, 12, 52);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
             var transform = g.getTransform();
             var clip = g.getClipBounds();
@@ -119,8 +119,8 @@ final class StudioDecorationsTest {
             assertEquals(transform, g.getTransform());
             assertEquals(clip, g.getClipBounds());
             assertEquals(hints, g.getRenderingHints());
-            assertNotEquals(0, art.getRGB(102, 55));
-            assertEquals(0, art.getRGB(118, 55));
+            assertNotEquals(0, art.getRGB(102, 133));
+            assertEquals(0, art.getRGB(118, 133));
         } finally {
             g.dispose();
         }

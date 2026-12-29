@@ -30,7 +30,7 @@ final class StudioDecorations {
         if (completed <= 0 && accepted <= 0 && published <= 0) return;
         // An uncorroborated ranking must never create a medal on its own.
         var totals = new Totals(completed, accepted, published, zoneOne <= published ? zoneOne : 0);
-        parent.drawImage(layer(totals), 70, 0, null);
+        parent.drawImage(layer(totals), 70, 78, null);
     }
 
     // Supersample the small engraved details once. Hover and lighting redraws reuse only this transparent layer.

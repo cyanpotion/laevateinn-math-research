@@ -32,7 +32,7 @@ final class StudioMenu {
         c.title("操作手册", 78, 159, 36, INK);
         c.button("keymap", "修改快捷键", 352, 122, 151, 45, true, true);
         c.button("daily", "窗边日常", 516, 122, 151, 45, false, false);
-        c.button("more", "Esc 返回菜单", 680, 122, 160, 45, false, false);
+        c.text("Esc  更多功能", 706, 155, 18, GOLD);
 
         section(c, "01", "常用研究路线", 196);
         row(c, "思维池选题", "每次只请求一次，按实收揭牌。选卡后点「写论文」。", 224);
