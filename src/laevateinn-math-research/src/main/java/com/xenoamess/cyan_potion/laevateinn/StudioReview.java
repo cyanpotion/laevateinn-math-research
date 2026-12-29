@@ -28,6 +28,7 @@ import java.util.stream.Collectors;
 /** A local decision form. The caller owns checkpoint persistence and any later dispatch. */
 final class StudioReview {
     private static final String FIELD = "选择=";
+    private static final Pattern CUSTOM_ROUNDS = Pattern.compile("续组\\h+([0-9０-９]+)");
     private static final String BUDGET = ResearchPilot.budgetGap(List.of());
     private static final String REFUSAL = "本轮未受理，请核对账号、模型、订阅和可用额度。";
     static final String HELD_REPLY = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
@@ -55,17 +56,19 @@ final class StudioReview {
         if (!choices.isEmpty()) {
             text.append(FIELD).append("\n# 只在首行填一项，保留其余说明。这里不会发送请求。\n");
         }
-        String unit = budgetPause(run) ? " 轮" : " 次";
+        String unit = run.unlimited() || budgetPause(run) ? " 轮" : " 次";
         text.append("# 第 ").append(run.step()).append(" 步 · 第 ").append(run.group())
-                .append(" 组 · 已用 ").append(run.used()).append('/').append(run.groupLimit())
+                .append(" 组 · 已用 ").append(run.used()).append('/').append(run.groupLimitText())
                 .append(unit).append(" · 累计 ").append(run.total()).append(unit).append('\n');
         if (run.status() == ResearchRun.Status.LIMIT) {
             text.append("# 本组次数已用完。取消后仍可回到这里决定。\n");
-            if (run.step() > 0) text.append("# 只改下一组可填「续组 3」给 3 轮，可选 1 到 999 轮。"
+            if (run.step() > 0) text.append("# 只改下一组可填「续组 3」给 3 轮，轮数须为正整数。"
                     + "每轮可能用多次请求，不改变研究预算。\n");
         } else if (run.status() == ResearchRun.Status.BLOCKED) {
             text.append("# 先核实阻碍已消除，再填「已解除」。");
-            if (run.used() == run.groupLimit()) {
+            if (run.unlimited()) {
+                text.append("本组轮数不限，解除后仍按研究预算执行。\n");
+            } else if (run.used() == run.groupLimit()) {
                 text.append("本组次数已用完，解除后还须再次点「处理研究」。\n");
             } else {
                 text.append("解除后本组还剩 ").append(run.groupLimit() - run.used()).append(unit).append("。\n");
@@ -953,16 +956,17 @@ final class StudioReview {
 
     static String receiptTemplate(ResearchRun run, StudioReceiptStatus status) {
         if (!awaitingReceipt(run)) throw new IllegalStateException("没有待核对的请求。");
+        String unit = run.unlimited() ? " 轮" : " 次";
         return FIELD + "\n# 先确认其他窗口和后台都已停止处理这篇论文。若仍在运行或无法确认，请取消。\n"
                 + "# 第 " + run.step() + " 步 · 第 " + run.group() + " 组 · 预留第 " + run.pending().number()
-                + " 次 · 已用 " + run.used() + "/" + run.groupLimit() + " 次\n"
+                + unit + " · 已用 " + run.used() + "/" + run.groupLimitText() + unit + "\n"
                 + (mayHaveTwoRequests(run) ? requestOrder(run) : "")
                 + status.summary()
                 + "# 核对原请求的受理记录。断线、超时或没收到回复都不能证明未受理。\n"
                 + "# " + REQUEST_ID_HINT + "\n"
                 + "# 只在首行填一项，保留其余说明。本次只更新本机记录，不会自动重发。\n"
                 + receiptChoices(run, status)
-                + (run.pending().number() == run.groupLimit()
+                + (!run.unlimited() && run.pending().number() == run.groupLimit()
                         ? "# 这是本组最后一个名额。若确认结果丢失，解除阻碍后还须决定" + limitOptions(run)
                                 + "。" + run.skipBlock() + "\n"
                         : "")
@@ -999,9 +1003,15 @@ final class StudioReview {
         }
         if (run.status() == ResearchRun.Status.LIMIT && run.step() > 0 && selection.startsWith("续组")
                 && !selection.equals("续组")) {
-            var custom = Pattern.compile("续组\\h+([0-9０-９]{1,3})").matcher(selection);
-            if (!custom.matches()) throw new IllegalArgumentException("请填「续组」或「续组 3」这样的轮数，范围 1 至 999。");
-            return run.extend(Integer.parseInt(custom.group(1)));
+            var custom = CUSTOM_ROUNDS.matcher(selection);
+            if (!custom.matches()) throw new IllegalArgumentException("请填「续组」或在其后加正整数，例如「续组 3」。");
+            int rounds;
+            try {
+                rounds = Integer.parseInt(custom.group(1));
+            } catch (NumberFormatException overflow) {
+                throw new IllegalArgumentException("续组轮数过大，请填写较小的正整数。");
+            }
+            return run.extend(rounds);
         }
         for (var choice : choices) {
             if (choice.key.equals(selection)) return choice.action.apply(run);
@@ -1040,8 +1050,8 @@ final class StudioReview {
                 boolean recheck = (run.step() == 5 || run.step() == 6) && run.extend().step() == 4;
                 String effect = recheck ? "先回第 4 步核验修订稿，核验后继续第 " + run.step() + " 步。"
                         : "留在本步，保留待核项。";
-                var extend = new Choice("续组", effect + "第 " + (run.group() + 1) + " 组可用 "
-                        + run.limit() + " 次。", ResearchRun::extend);
+                String allowance = run.limit() == ResearchRun.UNLIMITED ? "轮数不限。" : "可用 " + run.limitText() + " 次。";
+                var extend = new Choice("续组", effect + "第 " + (run.group() + 1) + " 组" + allowance, ResearchRun::extend);
                 var stop = new Choice("停下", "保留进度。恢复后仍须处理本组上限。", ResearchRun::stop);
                 if (!run.skipBlock().isEmpty()) yield List.of(extend, PAUSE, stop);
                 yield List.of(extend, stop, new Choice("跳过", switch (run.step()) {

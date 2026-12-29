@@ -53,9 +53,12 @@ final class StudioDecisionsTest {
         var capped = queued.finish(queued.pending().id(), StepReport.unverified("v1", "缺少证据"));
         var template = StudioReview.template(capped);
         assertTrue(template.contains("续组 3"));
-        for (String invalid : List.of("续组 0", "续组 1000", "续组 -2", "续组 3 跳过", "续组 3\n选择=跳过")) {
+        assertFalse(template.contains("999 轮"));
+        for (String invalid : List.of("续组 0", "续组 ００", "续组 2147483648", "续组 -2", "续组 3 跳过", "续组 3\n选择=跳过")) {
             assertThrows(IllegalArgumentException.class, () -> feedback(capped, invalid));
         }
+        assertTrue(feedback(capped, "续组 1000").contains("可用 1000 轮。未自动发送请求。"));
+        assertTrue(feedback(capped, "续组　２１４７４８３６４７").contains("可用 2147483647 轮。未自动发送请求。"));
         var form = template.replaceFirst("选择=", "选择=续组　３");
         var renewed = StudioReview.apply(capped, form);
         assertEquals(1, renewed.limit());
@@ -93,7 +96,7 @@ final class StudioDecisionsTest {
         profile = home.resolve("profile");
         notebook = new Notebook(home, profile);
         var card = notebook.topics().add("Tree paths", "Which paths have a common vertex?");
-        paper = notebook.start(card.id(), "stable").id();
+        paper = notebook.start(card.id(), "stable", 10).id();
         notebook.saveDraft(paper, card.title(), "Let T be a finite tree.");
     }
 
@@ -147,7 +150,7 @@ final class StudioDecisionsTest {
     }
 
     private ResearchRun budgetStop(int step) throws IOException {
-        var pending = ResearchRun.start(paper, step).dispatch("v1", "rules");
+        var pending = ResearchRun.start(paper, step, 10).dispatch("v1", "rules");
         return notebook.saveRun(paper, pending.reject(pending.pending().id(),
                 "本机预算不足或记录不可用，请在研究状态中核对研究预算。"));
     }
