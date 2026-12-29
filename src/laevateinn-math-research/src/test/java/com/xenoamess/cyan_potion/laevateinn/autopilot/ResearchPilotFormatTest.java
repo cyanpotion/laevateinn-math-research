@@ -12,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -48,7 +50,7 @@ final class ResearchPilotFormatTest {
         var source = Path.of("math_research_public");
         var loader = new RuleLoader(source);
         var files = new HashSet<String>();
-        for (int step : List.of(1, 2, 5)) files.addAll(loader.snapshot(step, RuleLoader.Role.COORDINATOR).paths());
+        for (int step : List.of(1, 2, 3, 5, 7)) files.addAll(loader.snapshot(step, RuleLoader.Role.COORDINATOR).paths());
         for (String name : files) {
             Path target = home.resolve(source).resolve(name);
             Files.createDirectories(target.getParent());
@@ -112,6 +114,7 @@ final class ResearchPilotFormatTest {
                 return new ResearchPilot.Response(last, SEARCH);
             }
             assertEquals(2, steps.size());
+            assertFalse(message.input().contains("FAKE_PRIVATE_MARKER"));
             assertEquals(10, corrections);
             assertEquals(1, checkpoint.total());
             return new ResearchPilot.Response(BLOCKED, SEARCH);
@@ -207,6 +210,68 @@ final class ResearchPilotFormatTest {
         assertTrue(report.receipts().isEmpty());
         assertTrue(report.localGaps().getFirst().contains("修正格式 10 次"));
         assertTrue(report.localGaps().getFirst().contains("data.title"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 3, 7})
+    void repeatedExhaustionReturnsUnadoptedProgressToTheSameCoordinator(int step) throws Exception {
+        var ready = notebook.saveRun(id, ResearchRun.start(id, step).instruct("test", "请继续核对。"));
+        var fresh = new ArrayList<Message>();
+        var requests = new HashSet<UUID>();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int node) {
+                assertTrue(requests.add(request));
+                assertFalse(independent);
+                assertEquals(step, node);
+                int attempt = (requests.size() - 1) % 11;
+                assertEquals(step != 7 && attempt == 0, search);
+                if (attempt == 0) {
+                    fresh.add(message);
+                    if (fresh.size() == 3) return BLOCKED;
+                } else {
+                    assertTrue(message.instructions().contains("第 " + attempt + " 次修正"));
+                }
+                return "{\"work\":\"draft-" + fresh.size() + "-" + attempt + "\"}";
+            }
+        };
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1, Map.of(step, new LocalStage()), p -> {})) {
+            var result = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(150, TimeUnit.SECONDS);
+            assertEquals(Status.BLOCKED, result.status());
+            assertEquals(List.of(Action.RETRY, Action.RETRY, Action.BLOCK), result.history().stream()
+                    .filter(e -> e.report() != null).map(ResearchRun.Event::action).toList());
+        }
+        assertEquals(23, requests.size());
+        assertEquals(1, applied.size());
+        assertTrue(fresh.get(1).input().contains("draft-1-10"));
+        assertTrue(fresh.get(1).input().contains("顶层缺少 status"));
+        assertTrue(fresh.get(2).input().contains("draft-1-10"));
+        assertTrue(fresh.get(2).input().contains("draft-2-10"));
+    }
+
+    @Test void renewedPermissionCannotRestoreThePreviousGrantsUnadoptedDraft() throws Exception {
+        id = notebook.start(notebook.topics().add("Branches", "Can a tree have exactly one leaf?").id(), "", 1).id();
+        notebook.saveDraft(id, 0, "Branches", "A nontrivial tree has at least two leaves.");
+        revision = Stage.revisionOf(notebook, id);
+        var first = new LocalChannel() {
+            @Override String malformed(int index) { return "{\"data\":{\"draft\":\"private-retry-marker\"}}"; }
+            @Override String repair(int attempt) { return malformed(attempt); }
+        };
+        var limit = run(new LocalStage(), first, p -> {});
+        assertEquals(Status.LIMIT, limit.status());
+        assertEquals(11, first.requests.size());
+        assertEquals(List.of(first.malformed(10)), first.retained);
+        notebook.saveRun(id, limit.extend(2));
+        var next = new LocalChannel() {
+            @Override public ResearchPilot.Response coordinate(UUID request, Message message, boolean search, int step,
+                                                               String current, boolean proofFiles) {
+                assertTrue(search);
+                assertFalse(first.requests.contains(request));
+                assertFalse((message.input() + message.instructions()).contains("private-retry-marker"));
+                return new ResearchPilot.Response(BLOCKED, SEARCH);
+            }
+        };
+        assertEquals(Status.BLOCKED, run(new LocalStage(), next, p -> {}).status());
     }
 
     @Test void escapedPrivateMaterialNeverEntersCorrectionsOrRetainedAttempts() throws Exception {

@@ -387,6 +387,23 @@ public final class ResearchPilot implements AutoCloseable {
 
     private record ProofRetry(int instructions, List<StepReport.Receipt> receipts, ProofStage.TrialInputs inputs) {}
 
+    // Unadopted drafts never enter the opening archive. Only consecutive retries within this
+    // delegation, on identical instructions, rules and manuscript, may consult them as data.
+    private record FormatRetry(ResearchRun.Attempt attempt, StageHistory.Transcript drafts) {
+        boolean matches(ResearchRun run) {
+            var next = run.pending();
+            var events = run.history();
+            if (events.size() < 2) return false;
+            var settled = events.get(events.size() - 2);
+            return settled.action() == ResearchRun.Action.RETRY && attempt.equals(settled.attempt())
+                    && attempt.step() == next.step() && attempt.revision().equals(next.revision())
+                    && attempt.rulesVersion().equals(next.rulesVersion())
+                    && attempt.instructionCount() == next.instructionCount();
+        }
+
+        @Override public String toString() { return "FormatRetry[private]"; }
+    }
+
     private final class Grant {
         final int target;
         final Channel channel;
@@ -397,6 +414,7 @@ public final class ResearchPilot implements AutoCloseable {
         volatile Coordinator coordinator;
         // Single-use, confined to one paper's active grant. A new grant starts without receipts.
         volatile ProofRetry proofRetry;
+        volatile FormatRetry formatRetry;
 
         Grant(ResearchRun approved, int target, Channel channel, String revision) throws IOException {
             checkedEvents = approved.history().size();
@@ -1029,6 +1047,13 @@ public final class ResearchPilot implements AutoCloseable {
             } else if (run.step() >= 4 && run.step() <= 6) {
                 principal = continueStage(principal, grant.channel.priorContext(run.step()), grant.channel.workspaces());
             }
+            if (grant.formatRetry != null) {
+                if (grant.formatRetry.matches(run)) {
+                    principal = continueStage(principal, grant.formatRetry.drafts(), grant.channel.workspaces());
+                } else {
+                    grant.formatRetry = null;
+                }
+            }
             // Only the citation audit requires the coordinator to search. A supplementary review
             // shares step five's optional lookup, while both independent readers still search.
             boolean search = run.step() == 1 || run.step() == 2 || run.step() == 3
@@ -1114,10 +1139,11 @@ public final class ResearchPilot implements AutoCloseable {
                         },
                         (id, message, attempt) -> repair.send(id, coordination == null ? message
                                 : ReviewSourceEvidence.forRepair(message, original.searchSources()), attempt));
+                grant.formatRetry = null;
                 response = fixed.value();
                 raw = repaired(original, fixed.text());
             } catch (FormatRepair.Exhausted failure) {
-                return correction(grant.channel, ctx, request, failure.last, failure.getMessage());
+                return correction(grant, ctx, request, failure.last, failure.getMessage());
             }
             if (second != null) reviewFailure = Unavailable.Issue.LOCAL_REVIEW;
             try {
@@ -1245,10 +1271,10 @@ public final class ResearchPilot implements AutoCloseable {
                         decision = fixed.value();
                         opinion = repaired(opinion, fixed.text());
                     } catch (FormatRepair.Exhausted exhausted) {
-                        return correction(grant.channel, ctx, opinionRequest, exhausted.last, exhausted.getMessage());
+                        return correction(grant, ctx, opinionRequest, exhausted.last, exhausted.getMessage());
                     }
                     if (decision == null) {
-                        return correction(grant.channel, ctx, opinionRequest, opinion.text(), proof
+                        return correction(grant, ctx, opinionRequest, opinion.text(), proof
                                 ? "未能确认模型已核对本版全文和两份执行证据，请继续复核。"
                                 : "未能确认模型已核对本版全文引用、初核、盲核和裁决证据，请继续复核。");
                     }
@@ -1380,7 +1406,7 @@ public final class ResearchPilot implements AutoCloseable {
         return new Response(text, original.searchSources(), original.sources(), original.manuscript());
     }
 
-    private static Result correction(Channel channel, Stage.Context ctx, UUID request,
+    private static Result correction(Grant grant, Stage.Context ctx, UUID request,
                                      String text, String issue) throws IOException {
         ctx.ensureCurrent();
         String material;
@@ -1392,7 +1418,16 @@ public final class ResearchPilot implements AutoCloseable {
         } catch (IOException unsafe) {
             material = "上次交付因隐私检查未通过，原文未带入本轮。";
         }
-        channel.remember(ctx.run().step(), request, ctx.revision(), material, issue);
+        int step = ctx.run().step();
+        grant.channel.remember(step, request, ctx.revision(), material, issue);
+        // Steps 4–6 already restore coordinator drafts through the channel's private history.
+        if (step < 4 || step == 7) {
+            String previous = grant.formatRetry == null ? "" : grant.formatRetry.drafts().text();
+            String next = previous + "未采纳的交付草稿，仅供定位，须按本轮要求重新核验。\n"
+                    + issue + "\n" + material + "\n\n";
+            grant.formatRetry = new FormatRetry(ctx.run().pending(),
+                    new StageHistory.Transcript(next, previous.codePointCount(0, previous.length())));
+        }
         return retry(ctx, issue);
     }
 
