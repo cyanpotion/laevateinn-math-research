@@ -66,8 +66,8 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         reopen = game.reopen;
         var callbacks = game.getCallbackManager();
         previousClose = callbacks.getWindowCloseCallback();
-        var close = new CloseActions(session::formOpen, this::showForm,
-                exit -> warning.deferExit(session.researchInProgress(), exit),
+        var close = new CloseActions(session::exitEditorOpen, this::showForm,
+                exit -> warning.deferExit(session.exitConfirmationRequired(), exit),
                 () -> previousClose.invoke(window.getWindow()));
         // Only a separate native dialog owns focus. Embedded forms are restored with the room itself.
         tray = new RoomTray(window, inputs::add, warning::showing, warning::reveal, close::requestExit);

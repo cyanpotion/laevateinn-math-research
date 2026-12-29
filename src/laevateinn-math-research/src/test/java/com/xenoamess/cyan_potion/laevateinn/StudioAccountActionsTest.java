@@ -98,7 +98,9 @@ final class StudioAccountActionsTest {
             click(s, point(s, "account_down_3"));
             assertTrue(s.accounts.saving());
             assertFalse(s.state().path("busy").asBoolean());
+            assertTrue(s.exitConfirmationRequired(), "Tray exit would interrupt the pending write");
             await(s, () -> !s.accounts.saving());
+            assertFalse(s.exitConfirmationRequired());
             assertTrue(s.message.contains("未保存"), () -> s.message);
             assertEquals(0, s.accounts.page());
             assertEquals(List.of("A0", "A1", "A2", "A3", "A4"), aliases(s));

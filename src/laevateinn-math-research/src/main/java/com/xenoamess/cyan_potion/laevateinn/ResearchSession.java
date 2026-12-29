@@ -943,6 +943,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     public boolean formOpen() { return form.showing() || zenodoCredentials.showing(); }
 
+    /** Account editors use their own input routing, but also hold unconfirmed changes. */
+    public boolean exitEditorOpen() { return formOpen() || accounts.alias.active(); }
+
+    /** An account write runs outside the foreground worker and is interrupted on close. */
+    public boolean exitConfirmationRequired() { return researchInProgress() || accounts.saving(); }
+
     private boolean modal() {
         return executionOpen || drawVisible() || approval.showing() || handoff.showing() || picker.showing()
                 || formOpen() || savingCorrection();

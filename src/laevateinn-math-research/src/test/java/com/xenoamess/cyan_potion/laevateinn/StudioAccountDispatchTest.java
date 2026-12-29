@@ -139,6 +139,7 @@ class StudioAccountDispatchTest {
             assertTrue(masked.length > 0);
             room.chatText("私人笔记");
             assertEquals("私人笔记", room.accounts.alias.text());
+            assertTrue(room.exitEditorOpen(), "Tray exit must return to the unconfirmed alias");
             assertFalse(room.state().toString().contains("私人笔记"));
             assertArrayEquals(masked, room.screenshot());
             for (String key : List.of("ESCAPE", "ENTER", "CTRL+V", "TAB")) {
@@ -156,6 +157,7 @@ class StudioAccountDispatchTest {
             assertTrue(room.accounts.alias.active());
             click(room, "account_alias_cancel");
             assertFalse(room.accounts.alias.active());
+            assertFalse(room.exitEditorOpen());
             click(room, "account_rename_1");
             assertEquals("个人", room.accounts.alias.text());
             room.chatText("私人笔记");
