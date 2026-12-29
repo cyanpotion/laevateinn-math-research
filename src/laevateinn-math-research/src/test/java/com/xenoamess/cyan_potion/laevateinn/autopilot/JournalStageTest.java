@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -86,6 +87,40 @@ class JournalStageTest {
 
     private Stage.Evidence apply(ObjectNode data) throws IOException {
         return stage.apply(context, new Stage.Answer(data, "local-run", true), null);
+    }
+
+    @Test void midnightSurveyRetainsTheActualCheckDayAndCanReserve() throws IOException {
+        var data = sample();
+        var today = LocalDate.now();
+        var yesterday = today.minusDays(1);
+        var midnight = today.atStartOfDay(ZoneId.systemDefault()).toInstant();
+        String source = "https://synthetic.invalid/division | 跨日核查分区 | " + yesterday + " | " + today;
+        first(data).put("分区来源", source);
+        JournalSubmission.validate(data);
+        var evidence = stage.apply(context, new Stage.Answer(data, "midnight", true,
+                midnight.minusSeconds(1), midnight, false, StepReport.Meaning.COMPLETE), null);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        var desk = new VenueAutomation(book, id, 1, HOME, profile);
+        assertTrue(desk.registered().isPresent());
+        assertEquals(yesterday, desk.deskPlan().selected().candidate().ranking().source().checked());
+        assertEquals(today, desk.deskPlan().selected().candidate().comparableWork().checked());
+    }
+
+    @Test void crossingMidnightCannotBackdateOrExtendACitation() throws IOException {
+        var today = LocalDate.now();
+        var midnight = today.atStartOfDay(ZoneId.systemDefault()).toInstant();
+        var data = sample();
+        for (String dates : List.of(today.minusDays(2) + " | " + today, today.plusDays(1) + " | " + today.plusDays(2),
+                today.minusDays(1) + " | " + today.minusDays(1), "2026-02-29 | " + today)) {
+            first(data).put("费用来源", "https://synthetic.invalid/fee | 核查费用 | " + dates);
+            var evidence = stage.apply(context, new Stage.Answer(data, "old", true,
+                    midnight.minusSeconds(1), midnight, false, StepReport.Meaning.COMPLETE), null);
+            assertTrue(evidence.receipts().isEmpty());
+            assertTrue(evidence.gaps().getFirst().contains("费用来源"), evidence.gaps().toString());
+        }
+        first(data).put("费用来源", "https://synthetic.invalid/fee | 核查费用 | " + today.minusDays(1) + " | " + today);
+        assertTrue(apply(data).receipts().isEmpty());
+        assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isEmpty());
     }
 
     private String template() throws IOException {

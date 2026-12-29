@@ -20,6 +20,8 @@ import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -121,7 +123,8 @@ public final class JournalStage implements Stage {
                 将「未查明」写在来源的核查结果中。未查明的 AI 政策、名额、冷却天数、冷却适用、触发条件和费用填「未知」。
                 另逐项必填以下来源，不得以单个笼统来源替代。
                 %s
-                每项格式为 公开网址 | 条款定位与核查结果 | 核查日 | 有效至。日期用 YYYY-MM-DD，核查日为本机今日。
+                每项格式为 公开网址 | 条款定位与核查结果 | 核查日 | 有效至。日期用 YYYY-MM-DD，核查日按本机时区填写本轮实际查证的日期。
+                跨过午夜时，保留各条实际核查日。提交时请重新核实已过期的条款，不要只改日期。
                 使用公开文章或政策页的原始网址。条款只用单行纯文字概括，不复制网页格式、隐形字符或联系资料。
                 描述作者义务时只写角色与责任，不列个人标识、联系字段、登录信息、投稿编号或本地路径。
                 查无明文时保留检索范围和风险。录用估计来源要解释本稿相对同类论文的依据或无法估计的原因。
@@ -156,7 +159,9 @@ public final class JournalStage implements Stage {
     }
 
     @Override public String context(Context context) throws IOException {
-        return desk(context, context.edition()).directions();
+        var zone = ZoneId.systemDefault();
+        return "选刊资料准备时间为本机 " + LocalDate.now(zone) + "（" + zone + "）。\n"
+                + desk(context, context.edition()).directions();
     }
 
     private static VenueAutomation desk(Context context, int edition) throws IOException {
@@ -188,7 +193,14 @@ public final class JournalStage implements Stage {
         Survey proposal;
         List<Map<String, String>> routes;
         try {
-            routes = routes(coordinator.data(), LocalDate.now());
+            if (coordinator.started() == null || coordinator.submitted() == null
+                    || coordinator.submitted().isBefore(coordinator.started()))
+                throw new IOException("无法核对本轮选刊检索起止时间，请重新检索。");
+            var zone = ZoneId.systemDefault();
+            var received = coordinator.submitted().atZone(zone).toLocalDate();
+            var today = LocalDate.now(zone);
+            if (received.isAfter(today)) throw new IOException("选刊回执日期晚于本机日期，请核对时钟。");
+            routes = routes(coordinator.data(), coordinator.started().atZone(zone).toLocalDate(), received, today);
             proposal = survey(desk, routes);
             // The desk only accepts a manual target if the survey includes that exact route.
             var decision = proposal.plan().decision();
@@ -249,6 +261,13 @@ public final class JournalStage implements Stage {
     }
 
     static List<Map<String, String>> routes(JsonNode data, LocalDate checked) throws IOException {
+        return routes(data, checked, checked, checked);
+    }
+
+    // The model may check different clauses on different days within one search.
+    // A prior survey or a delay between receipt and reservation must not extend that interval.
+    private static List<Map<String, String>> routes(JsonNode data, LocalDate first, LocalDate last,
+                                                     LocalDate checked) throws IOException {
         if (data == null || !data.isObject() || data.size() != 1 || !data.path("routes").isArray()
                 || data.path("routes").size() < 3)
             throw new IOException("请按 routes 数组提交三档选刊记录。");
@@ -281,15 +300,24 @@ public final class JournalStage implements Stage {
             var findings = new HashSet<String>();
             for (String key : SOURCES) {
                 String[] parts = fields.getOrDefault(key, "").split("\\|", -1);
-                if (parts.length != 4 || parts[1].isBlank()
-                        || checked != null && !parts[2].strip().equals(checked.toString()))
-                    throw new IOException("请逐项提供当日核查的" + key + "与条款定位。");
+                String label = "第 " + (result.size() + 1) + " 条的" + key;
+                if (parts.length != 4 || parts[1].isBlank())
+                    throw new IOException(label + "须分四栏填写网址、条款定位与核查结果、核查日和有效至。");
                 // Require a public citation for new surveys. Older archives keep their original receipt.
                 if (checked != null && ResponsesClient.publicPage(parts[0].strip()).isEmpty())
                     throw new IOException("请为第 " + (result.size() + 1) + " 条的" + key + "提供可比对的公开网址。");
                 findings.add(parts[1].strip());
-                if (checked != null && parts[3].strip().compareTo(checked.toString()) < 0)
-                    throw new IOException("请重新核查已过期的" + key + "。");
+                if (checked != null) {
+                    try {
+                        var date = LocalDate.parse(parts[2].strip());
+                        if (date.isBefore(first) || date.isAfter(last))
+                            throw new IOException(label + "的核查日不在本轮检索期间，请重新核实。");
+                        if (LocalDate.parse(parts[3].strip()).isBefore(checked))
+                            throw new IOException(label + "已过期，请重新核查。");
+                    } catch (DateTimeParseException invalid) {
+                        throw new IOException(label + "的核查日和有效至须填真实日期，格式为 YYYY-MM-DD。");
+                    }
+                }
             }
             if (findings.size() == 1) throw new IOException("请按各项分别记录条款和检索判断。");
             for (String key : List.of("期刊", "路线", "分区")) {
