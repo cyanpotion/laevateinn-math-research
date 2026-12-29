@@ -928,14 +928,15 @@ public final class Notebook {
         return verifiedArticle(id, edition).isPresent();
     }
 
-    /** A single archived snapshot. Only a verified local build can bypass the import limits. */
+    /** A single archived snapshot. Only a verified local build has compiler provenance. */
     public record ReadingPdf(byte[] bytes, boolean compiled) {}
 
     /** Read an edition for display or local search without trusting its file name or source alone. */
     public ReadingPdf readingPdf(String id, int edition) throws IOException {
         var compiled = verifiedArticle(id, edition);
         if (compiled.isPresent()) return new ReadingPdf(compiled.get().pdf(), true);
-        return new ReadingPdf(store.readPdf(id, edition, 32 * 1024 * 1024), false);
+        int budget = state(id).map(State::imported).orElse(false) ? PaperPdf.bookByteBudget() : 32 * 1024 * 1024;
+        return new ReadingPdf(store.readPdf(id, edition, budget), false);
     }
 
     /**
@@ -1064,7 +1065,7 @@ public final class Notebook {
 
     /** Validate once, then archive those exact bytes in a separate read-only paper. */
     public Paper importPdf(Path file) throws IOException {
-        byte[] bytes = PaperPdf.readValidated(file);
+        byte[] bytes = PaperPdf.readBook(file);
         String title = file.getFileName().toString().replaceFirst("(?i)\\.pdf$", "");
         String id = UUID.randomUUID().toString();
         return withOpeningLock(() -> {

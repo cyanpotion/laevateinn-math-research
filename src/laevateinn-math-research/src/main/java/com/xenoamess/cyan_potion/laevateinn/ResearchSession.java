@@ -516,12 +516,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         int v = version == 0 ? book.versions().size() : version;
         var snapshot = v == 0 || book.versions().get(v - 1).pdf().isEmpty() ? null
                 : notebook.readingPdf(book.id(), v);
-        var preview = snapshot == null ? null : snapshot.compiled()
-                ? PaperPdf.previewCompiled(snapshot.bytes(), index, 1080)
-                : PaperPdf.preview(snapshot.bytes(), index, 1080);
+        var selectedKind = notebook.kind(book.id());
+        PaperPdf.Preview preview = null;
+        if (snapshot != null) {
+            if (snapshot.compiled()) preview = PaperPdf.previewCompiled(snapshot.bytes(), index, 1080);
+            else if (selectedKind == Notebook.Kind.IMPORTED) preview = PaperPdf.previewBook(snapshot.bytes(), index, 1080);
+            else preview = PaperPdf.preview(snapshot.bytes(), index, 1080);
+        }
         var state = notebook.run(book.id()).orElse(null);
         var source = notebook.origin(book.id()).map(Card::question).orElse("");
-        var selectedKind = notebook.kind(book.id());
         articleArchive = selectedKind != Notebook.Kind.IMPORTED
                 && (snapshot != null && snapshot.compiled() || StudioArticle.isArticle(notebook, book, v));
         formalArticle = articleArchive && selectedKind == Notebook.Kind.NOTES && v == book.versions().size();

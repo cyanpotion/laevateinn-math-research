@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.paperio;
 
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSInteger;
 import org.apache.pdfbox.cos.COSName;
@@ -31,9 +32,13 @@ import java.util.IdentityHashMap;
  */
 public final class PaperPdf {
     private static final int MAX_BYTES = 32 * 1024 * 1024;
-    /** Page limit for library imports. */
+    /** Page limit for simple drafts and the bounded exchange format. */
     public static final int MAX_PAGES = 300;
-    private enum Kind { IMPORT, SOURCE, COMPILED }
+    private enum Kind {
+        IMPORT, SOURCE, COMPILED, BOOK;
+
+        boolean checkResources() { return this == SOURCE || this == BOOK; }
+    }
 
     private PaperPdf() {
     }
@@ -99,12 +104,37 @@ public final class PaperPdf {
     }
 
     /**
-     * Checks an existing PDF snapshot with the same limits used during local import.
+     * Checks an existing PDF snapshot with the same limits used by {@link #readValidated(Path)}.
      * @param bytes PDF contents, kept unchanged during this call
      * @throws IOException if the document fails validation
      */
     public static void validate(byte[] bytes) throws IOException {
         read(bytes, Kind.IMPORT, PDDocument::getNumberOfPages);
+    }
+
+    /** Keep room for parsing and rendering alongside the exact local book snapshot. */
+    public static int bookByteBudget() {
+        var vm = Runtime.getRuntime();
+        long available = vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
+        return (int) Math.min(Integer.MAX_VALUE - 8L, available / 2);
+    }
+
+    /** Read a user-selected regular file for the local bookshelf, preserving the exact validated bytes. */
+    public static byte[] readBook(Path file) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+        byte[] bytes = RecoveryFiles.read(file.toAbsolutePath(), bookByteBudget());
+        readBook(bytes, PDDocument::getNumberOfPages);
+        return bytes;
+    }
+
+    /** Open an untrusted local book for one operation. All page counts and crops must agree before use. */
+    public static <T> T readBook(byte[] bytes, Reader<T> reader) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+        try {
+            return read(bytes, Kind.BOOK, reader);
+        } catch (OutOfMemoryError | StackOverflowError unavailable) {
+            throw new IOException("书架 PDF 结构过深或可用内存不足，无法完整读取。");
+        }
     }
 
     /**
@@ -128,7 +158,7 @@ public final class PaperPdf {
 
     /**
      * Check the local article compiler's output, including every branch of the page tree.
-     * Use {@link #validate(byte[])} for library imports and {@link #readSource(byte[], Reader)}
+     * Use {@link #readBook(byte[], Reader)} for library imports and {@link #readSource(byte[], Reader)}
      * for local or downloaded references.
      * @param bytes a fresh build or a snapshot matched to its registered source and build receipt
      * @return the number of validated pages
@@ -172,7 +202,12 @@ public final class PaperPdf {
      * @throws IOException if the PDF is invalid or the requested preview cannot be rendered
      */
     public static Preview preview(byte[] bytes, int pageIndex, int width) throws IOException {
-        return preview(bytes, pageIndex, width, false);
+        return preview(bytes, pageIndex, width, Kind.IMPORT);
+    }
+
+    /** Render one page of an imported book with the same image safeguards as a small preview. */
+    public static Preview previewBook(byte[] bytes, int pageIndex, int width) throws IOException {
+        return preview(bytes, pageIndex, width, Kind.BOOK);
     }
 
     /**
@@ -184,14 +219,14 @@ public final class PaperPdf {
      * @throws IOException if the snapshot is invalid or the image cannot be rendered
      */
     public static Preview previewCompiled(byte[] bytes, int pageIndex, int width) throws IOException {
-        return preview(bytes, pageIndex, width, true);
+        return preview(bytes, pageIndex, width, Kind.COMPILED);
     }
 
-    private static Preview preview(byte[] bytes, int pageIndex, int width, boolean compiled) throws IOException {
+    private static Preview preview(byte[] bytes, int pageIndex, int width, Kind kind) throws IOException {
         if (width < 1 || width > 4096) {
             throw new IOException("PDF preview width must be between 1 and 4096 pixels.");
         }
-        return read(bytes, compiled ? Kind.COMPILED : Kind.IMPORT, document -> {
+        Reader<Preview> render = document -> {
             int count = document.getNumberOfPages();
             if (pageIndex < 0 || pageIndex >= count) {
                 throw new IOException("Page outside the document.");
@@ -211,7 +246,8 @@ public final class PaperPdf {
             renderer.setAnnotationsFilter(annotation -> false);
             renderer.setSubsamplingAllowed(true);
             return new Preview(renderer.renderImage(pageIndex, scale), count);
-        });
+        };
+        return kind == Kind.BOOK ? readBook(bytes, render) : read(bytes, kind, render);
     }
 
     private static byte[] load(Path file) throws IOException {
@@ -230,7 +266,7 @@ public final class PaperPdf {
 
     private static <T> T read(byte[] bytes, Kind kind, Reader<T> reader) throws IOException {
         if (bytes == null || bytes.length < 8) throw new IOException("Missing PDF header.");
-        if (kind != Kind.COMPILED && bytes.length > MAX_BYTES) {
+        if ((kind == Kind.IMPORT || kind == Kind.SOURCE) && bytes.length > MAX_BYTES) {
             throw new IOException("Expected a PDF of at most 32 MiB.");
         }
         if (!new String(bytes, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
@@ -254,7 +290,7 @@ public final class PaperPdf {
             checkPageCounts(document.getPages().getCOSObject(), count, kind);
             int actual = 0;
             for (PDPage page : document.getPages()) {
-                if (kind == Kind.SOURCE && Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+                if (kind.checkResources() && Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
                 PDRectangle crop = page.getCropBox();
                 actual++;
                 if (actual > count || crop.getWidth() <= 0 || crop.getHeight() <= 0
@@ -279,7 +315,7 @@ public final class PaperPdf {
         // A compact file can expand into many dictionaries. Budget both branches and leaves
         // against currently available heap, before resolving or indexing untrusted page numbers.
         var vm = Runtime.getRuntime();
-        long nodes = kind == Kind.SOURCE
+        long nodes = kind.checkResources()
                 ? (vm.maxMemory() - vm.totalMemory() + vm.freeMemory()) / 1024 : Long.MAX_VALUE;
         if (pages > nodes) throw new IOException("可用内存不足以核对原件页树。");
         var pending = new ArrayDeque<COSDictionary>();
@@ -292,7 +328,7 @@ public final class PaperPdf {
             if (kids == null) throw new IOException("Invalid PDF page tree.");
             int remaining = checkedCount(branch, pages);
             for (int i = 0; i < kids.size(); i++) {
-                if (kind == Kind.SOURCE && Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+                if (kind.checkResources() && Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
                 if (seen.size() >= nodes) throw new IOException("可用内存不足以核对原件页树。");
                 if (!(kids.getObject(i) instanceof COSDictionary child) || !seen.add(child)) {
                     throw new IOException("Invalid PDF page tree.");

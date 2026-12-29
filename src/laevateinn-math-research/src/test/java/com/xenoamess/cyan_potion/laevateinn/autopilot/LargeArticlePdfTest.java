@@ -67,12 +67,19 @@ class LargeArticlePdfTest {
                 .put("edition", 1).put("sourceSha256", tex).put("pdfSha256", pdf).put("log", log));
     }
 
-    @Test void reopeningAndAuditingUseTheVerifiedEditionWhileImportsRemainBounded(@TempDir Path home) throws Exception {
+    @Test void longBooksAndCompiledArticlesReopenSeparatelyFromBoundedExchangeFiles(@TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         Path file = home.resolve("long.pdf");
         var pdf = syntheticPdf(file);
-        assertThrows(IOException.class, () -> book.importPdf(file));
+        var imported = book.importPdf(file);
+        assertEquals(Notebook.Kind.IMPORTED, book.kind(imported.id()));
+        var reading = new Notebook(home, profile).readingPdf(imported.id(), 1);
+        assertFalse(reading.compiled());
+        assertEquals(sha(pdf), sha(reading.bytes()));
+        assertEquals(1001, PaperPdf.previewBook(reading.bytes(), 1000, 128).pageCount());
+        assertThrows(IOException.class, () -> PaperPdf.previewBook(reading.bytes(), 1001, 128));
+        assertThrows(IOException.class, () -> PaperPdf.previewBook(reading.bytes(), 1000, 4097));
         assertThrows(IOException.class, () -> PaperPdf.validate(pdf));
         assertThrows(IOException.class, () -> PaperPdf.preview(pdf, 0, 100));
 

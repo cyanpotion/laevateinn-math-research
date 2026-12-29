@@ -290,6 +290,9 @@ class PaperPdfTest {
         assertEquals(640, image.getWidth());
         assertEquals(320, image.getHeight());
         assertThrows(IOException.class, () -> PaperPdf.render(file, 1, 1000));
+        byte[] book = PaperPdf.readBook(file);
+        assertEquals(320, PaperPdf.previewBook(book, 0, 640).image().getHeight());
+        assertThrows(IOException.class, () -> PaperPdf.previewBook(book, 1, 1000));
     }
 
     @Test
@@ -331,6 +334,9 @@ class PaperPdfTest {
                 assertEquals(declared == Integer.MAX_VALUE, invalid instanceof PaperPdf.PageLimitExceeded);
                 assertThrows(IOException.class, () -> PaperPdf.readSource(Files.readAllBytes(inconsistent),
                         ignored -> fail("Unverified page tree reached a reader")));
+                assertThrows(IOException.class, () -> PaperPdf.readBook(inconsistent));
+                assertThrows(IOException.class, () -> PaperPdf.readBook(Files.readAllBytes(inconsistent),
+                        ignored -> fail("Unverified page tree reached the bookshelf")));
             }
         }
     }
@@ -348,6 +354,7 @@ class PaperPdfTest {
                     .getMessage().contains("Encrypted"));
             assertThrows(IOException.class, () -> PaperPdf.readSource(Files.readAllBytes(file),
                     ignored -> fail("Encrypted original reached a reader")));
+            assertThrows(IOException.class, () -> PaperPdf.readBook(file));
             assertThrows(IOException.class, () -> PaperPdf.render(file, 0, 600));
         }
     }
