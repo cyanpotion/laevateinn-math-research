@@ -37,7 +37,7 @@ final class StudioSubmissions {
 
     private StudioSubmissions() {}
 
-    private static String label(Type type) {
+    static String label(Type type) {
         return switch (type) {
             case PLANNED -> "计划";
             case CANCELLED -> "取消计划";

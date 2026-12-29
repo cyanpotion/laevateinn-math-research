@@ -121,6 +121,11 @@ class StudioSubmissionReceiptTest {
         assertTrue(events.getLast().text().contains("更正"));
         assertFalse(events.getLast().text().contains("private correction"));
         assertWorkspace();
+
+        var thread = new StudioSubmissionThread(room);
+        assertEquals(1, StudioSubmissionReceipt.sync(thread));
+        assertTrue(history().entries().getLast().text().contains("事件=计划"));
+        assertEquals(0, StudioSubmissionReceipt.sync(new StudioSubmissionThread(room)));
     }
 
     @Test void attachmentApprovalIsStillRequiredAndOnlyItsDigestIsCopied() throws Exception {
@@ -166,7 +171,10 @@ class StudioSubmissionReceiptTest {
     }
 
     @Test void anUnavailableCopyNeverUndoesOrRepeatsTheLedgerRegistration() throws Exception {
-        var input = form("投稿");
+        var thread = new StudioSubmissionThread(room);
+        var input = form("投稿").replace("\n稿号=", "\n稿号=token=privateKey")
+                .replace("\n时间=", "\n时间=2025-01-02T13:14+08:00")
+                .replace("\n依据=", "\n依据=privateEvidence").replace("\n已核对=否", "\n已核对=是");
         Path broken = Files.writeString(history().directory().resolve("history.json"), "private damaged record");
         accept.accept(input);
         assertTrue(room.message.contains("主账已登记") && room.message.contains("副本")
@@ -176,7 +184,76 @@ class StudioSubmissionReceiptTest {
         accept.accept(input);
         assertEquals(1, ledger.timelines().size());
         assertEquals(1, ledger.timelines().getFirst().events().size());
+        assertThrows(IOException.class, () -> StudioSubmissionReceipt.sync(thread));
         assertEquals("private damaged record", Files.readString(broken));
+        Files.delete(broken);
+        thread.note("ACTION_UNKNOWN", "另一次操作待核对");
+        assertEquals(1, StudioSubmissionReceipt.sync(thread));
+        var reopened = new StudioSubmissionThread(room);
+        assertTrue(reopened.uncertain());
+        var copy = reopened.history().entries().getLast();
+        assertEquals("RECORDED", copy.kind());
+        assertEquals(2, copy.edition());
+        assertTrue(copy.text().contains("时间=2025-01-02T13:14+08:00"));
+        assertTrue(copy.text().contains("稿号=已隐藏"));
+        assertTrue(copy.text().contains("已记录人工核对"));
+        assertFalse(copy.text().contains("private"));
+        assertEquals(0, StudioSubmissionReceipt.sync(reopened));
+        assertEquals(reopened.history(), history());
+        assertEquals(1, ledger.timelines().getFirst().history().size());
+    }
+
+    private void ledgerOnly(String input) throws IOException {
+        String result = StudioSubmissions.record(profile, paper, input);
+        assertTrue(result.startsWith("已在本机登记"), result);
+    }
+
+    @Test void replayFollowsEachCorrectionAndFreezesTheDeliveryAtThatPointInTheChain() throws Exception {
+        String other = StudioSubmissions.template(profile, "elsewhere").replace("\n事件=", "\n事件=投稿")
+                .replace("\n期刊=", "\n期刊=Other journal").replace("\n版本=", "\n版本=1");
+        assertTrue(StudioSubmissions.record(profile, "elsewhere", other).startsWith("已在本机登记"));
+        ledgerOnly(form("投稿").replace("版本=2", "版本=1").replace("\n稿号=", "\n稿号=A-01"));
+        submit(form("外审"));
+        ledgerOnly(form("大修").replace("版本=2", "版本=").replace("\n截止=", "\n截止=2025-04-05T00:00Z"));
+        submit(form("修回").replace("\n稿号=", "\n稿号=B-02")
+                .replace("\n依据=", "\n依据=private").replace("\n已核对=否", "\n已核对=是"));
+        String fix = "\n更正序号=1.1\n原因=private correction";
+        ledgerOnly(form("投稿").replace("\n稿号=", "\n稿号=A-02").replace("\n更正序号=\n原因=", fix));
+        ledgerOnly(form("投稿").replace("\n稿号=", "\n稿号=A-03").replace("版本=2", "版本=1")
+                .replace("\n更正序号=\n原因=", fix));
+        ledgerOnly(form("外审").replace("版本=2", "版本=").replace("\n更正序号=\n原因=", fix.replace("1.1", "1.2")));
+        var original = ledger.timelines();
+        var before = history().entries();
+        assertEquals(2, before.size());
+        assertEquals("RECEIPT", before.getLast().kind());
+        assertEquals(5, StudioSubmissionReceipt.sync(new StudioSubmissionThread(room)));
+        var entries = history().entries();
+        assertEquals(before, entries.subList(0, 2));
+        assertEquals(List.of(1, 2, 1, 1, 2, 1, 1), entries.stream().map(SubmissionHistory.Entry::edition).toList());
+        assertTrue(entries.get(2).text().contains("稿号=A-01"));
+        assertTrue(entries.get(2).text().contains("已由后续更正替代"));
+        assertTrue(entries.get(3).text().contains("稿号=A-01"));
+        assertTrue(entries.get(3).text().contains("截止=2025-04-05T00:00Z"));
+        assertTrue(entries.get(4).text().contains("稿号=A-02"));
+        assertTrue(entries.get(4).text().contains("已由后续更正替代"));
+        assertTrue(entries.get(5).text().contains("稿号=A-03"));
+        assertTrue(entries.getLast().text().contains("投稿记录 1.2 · 第 7 项登记（更正）"));
+        assertTrue(entries.getLast().text().contains("稿号=A-03"));
+        assertTrue(entries.getLast().text().contains("时间=未填写"));
+        assertTrue(entries.stream().noneMatch(e -> e.text().contains("Other journal") || e.text().contains("private")));
+        assertEquals(0, StudioSubmissionReceipt.sync(new StudioSubmissionThread(room)));
+        assertEquals(entries, history().entries());
+        assertEquals(original, ledger.timelines());
+    }
+
+    @Test void conflictingLegacyCopyBlocksAllBackfillWithoutChangingTheLedgerOrWorkspace() throws Exception {
+        ledgerOnly(form("投稿"));
+        ledgerOnly(form("外审").replace("版本=2", "版本="));
+        var thread = new StudioSubmissionThread(room);
+        thread.note("RECORDED", "投稿记录 1.2 · 第 2 项登记\n事件=拒稿");
+        assertThrows(IOException.class, () -> StudioSubmissionReceipt.sync(thread));
+        assertEquals(thread.history(), history());
+        assertEquals(2, ledger.timelines().getFirst().history().size());
     }
 
     @Test void invalidInputAndAnUnavailableLedgerNeverCreateAReceipt() throws Exception {
