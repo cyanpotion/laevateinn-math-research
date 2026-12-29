@@ -81,9 +81,7 @@ final class StudioMenuTest {
             press(session, "daily", "DAILY");
             press(session, "post", "POST");
             key(session, "ESCAPE", "DAILY");
-            press(session, "lecture", "LECTURE");
-            press(session, "lecture_0", "REPORT");
-            key(session, "ESCAPE", "LECTURE");
+            press(session, "moment", "REPORT");
             key(session, "ESCAPE", "DAILY");
             key(session, "ESCAPE", "ROOM");
             press(session, "more", "MORE");

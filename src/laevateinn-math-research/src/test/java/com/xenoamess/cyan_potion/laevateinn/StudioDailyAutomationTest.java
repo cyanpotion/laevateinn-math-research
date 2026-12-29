@@ -32,6 +32,27 @@ final class StudioDailyAutomationTest {
         assertTrue(game.execute("ui_click", point).path("ok").asBoolean(), id);
     }
 
+    @Test void removedWindowActionsCannotBeDiscoveredOrReplayed() throws Exception {
+        try (var game = new ResearchSession(home, home.resolve("profile"), false)) {
+            click(game, "daily");
+            var controls = game.state().path("controls");
+            for (String id : List.of("rest", "lecture", "lecture_0", "lecture_1", "lecture_2", "lecture_3")) {
+                assertFalse(controls.valueStream().anyMatch(item -> id.equals(item.path("id").asText())));
+                assertFalse(game.commands().stream().anyMatch(command -> id.equals(command.name())));
+                assertThrows(IllegalArgumentException.class,
+                        () -> game.execute("press", JSON.createObjectNode().put("id", id)));
+                assertEquals(ResearchSession.Screen.DAILY, game.screen);
+            }
+            assertTrue(control(game, "room_options").path("nativeOnly").asBoolean());
+            assertTrue(control(game, "calendar_edit").path("nativeOnly").asBoolean());
+            click(game, "moment");
+            assertEquals(ResearchSession.Screen.REPORT, game.screen);
+            click(game, "report_close");
+            click(game, "calendar");
+            assertTrue(game.calendarOpen());
+        }
+    }
+
     @Test void discoveredTowerCyclesOnlySceneryAndCannotSetTheDateOrClaimBells() throws Exception {
         var profile = home.resolve("player");
         var settings = StudioRoomOptions.save(profile,

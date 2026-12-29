@@ -39,29 +39,26 @@ class StudioClockworkTest {
     }
 
     @Test
-    void returningToTheWindowDuringABreakKeepsThePausedPaperPaused(@TempDir Path home) throws IOException {
+    void readingABookmarkLeavesTheResearchHoldAndCurrentDraftIntact(@TempDir Path home) throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             s.execute("press", JSON.createObjectNode().put("id", "pool"));
             s.execute("add_topic", JSON.createObjectNode().put("title", "Tree paths").put("question", "Count paths"));
             s.execute("press", JSON.createObjectNode().put("id", "start"));
             s.execute("save_draft", JSON.createObjectNode().put("title", "Paths").put("body", "A path has two ends."));
-            for (String id : List.of("pause", "room", "daily", "rest", "room", "daily")) {
+            String paper = s.paper.id();
+            var draft = s.notebook.draft(paper, 1).orElseThrow();
+            for (String id : List.of("pause", "room", "daily", "moment", "report_close", "room", "desk")) {
                 s.execute("press", JSON.createObjectNode().put("id", id));
             }
             assertEquals("PAUSED", s.state().path("status").asText());
-            assertTrue(s.rest.resting());
-            assertTrue(StudioClockwork.restStatus(s).contains("已暂停"));
-            s.progress = "正在核对另一项任务";
-            assertTrue(StudioClockwork.restStatus(s).contains("已暂停"));
-            s.progress = "";
-            s.execute("press", JSON.createObjectNode().put("id", "rest"));
-            assertFalse(s.rest.resting());
-            assertEquals("PAUSED", s.state().path("status").asText());
+            s.execute("press", JSON.createObjectNode().put("id", "resume"));
+            assertEquals("READY", s.state().path("status").asText());
+            assertEquals(draft, s.notebook.draft(paper, 1).orElseThrow());
         }
     }
 
     @Test
-    void touchTargetsFollowRoomOptionsAndQuietTimeWithoutBlockingNavigation(@TempDir Path home) throws IOException {
+    void touchTargetsFollowRoomOptionsWithoutBlockingNavigation(@TempDir Path home) throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             var c = new StudioCanvas();
             s.screen = ResearchSession.Screen.ROOM;
@@ -74,14 +71,12 @@ class StudioClockworkTest {
             assertEquals("bookmark", c.hit(1250, 745));
 
             s.paper = new Paper("p", "书页", home, List.of());
-            s.rest.toggle();
+            s.options = new StudioRoomOptions(false, true, true);
             var quiet = paint(c, s);
             assertTrue(quiet.stream().noneMatch(touches::contains));
             assertTrue(quiet.containsAll(Set.of("daily", "last_page", "desk", "books", "notebook", "more")));
-            s.rest.toggle();
+            s.options = new StudioRoomOptions(true, true, true);
             assertTrue(paint(c, s).containsAll(touches));
-            s.options = new StudioRoomOptions(false, true, true);
-            assertTrue(paint(c, s).stream().noneMatch(touches::contains));
         }
     }
 
@@ -94,16 +89,14 @@ class StudioClockworkTest {
             s.screen = ResearchSession.Screen.MORE;
             assertTrue(paint(c, s).contains("daily"));
             s.screen = ResearchSession.Screen.DAILY;
-            assertTrue(paint(c, s).containsAll(Set.of("room", "rest", "lecture", "post")));
+            assertTrue(paint(c, s).containsAll(Set.of("room", "calendar", "moment", "post")));
             s.screen = ResearchSession.Screen.POST;
             s.letters = List.of("第一封", "第二封", "第三封");
             s.postPage = 1;
             assertTrue(paint(c, s).containsAll(Set.of("daily", "post_prev", "post_next")));
-            s.screen = ResearchSession.Screen.LECTURE;
-            assertTrue(paint(c, s).containsAll(Set.of("daily", "lecture_0", "lecture_1", "lecture_2", "lecture_3")));
             s.screen = ResearchSession.Screen.REPORT;
-            s.reportTitle = "博士讲堂 · " + StudioLecture.title(2);
-            s.report = StudioLecture.page(2);
+            s.reportTitle = "窗边书签";
+            s.report = StudioMoment.next(java.time.LocalDate.EPOCH, 0, 0);
             var report = paint(c, s);
             assertTrue(report.contains("report_close"));
             assertFalse(report.contains("excerpt"));
@@ -125,7 +118,7 @@ class StudioClockworkTest {
     }
 
     @Test
-    void sevenDestinationsStayReachableInsideThePaperWhenBusy(@TempDir Path home) throws IOException {
+    void dailyControlsStayAlignedAndReachableInsideThePaperWhenBusy(@TempDir Path home) throws IOException {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
             for (String status : new String[]{"", "正在使用 ChatGPT 方案"}) {
                 session.progress = status;
@@ -149,8 +142,20 @@ class StudioClockworkTest {
                     occupied.add(rect);
                     assertEquals(id, c.hit((int) rect.getCenterX(), (int) rect.getCenterY()));
                 }
-                assertEquals(Set.of("post", "calendar", "calendar_edit", "room_options", "moment", "rest", "lecture"),
+                assertEquals(Set.of("post", "calendar", "calendar_edit", "room_options", "moment"),
                         Set.copyOf(destinations));
+                var post = c.find("post");
+                var calendar = c.find("calendar");
+                var bookmark = c.find("moment");
+                var settings = c.find("room_options");
+                assertEquals(post.y(), calendar.y());
+                assertEquals(calendar.y(), c.find("calendar_edit").y());
+                assertEquals(post.x(), bookmark.x());
+                assertEquals(post.w(), bookmark.w());
+                assertEquals(calendar.x(), settings.x());
+                assertEquals(settings.x() + settings.w(), c.find("calendar_edit").x() + c.find("calendar_edit").w());
+                assertEquals(bookmark.y(), settings.y());
+                assertTrue(post.y() + post.h() < bookmark.y());
                 for (int y = 0; y < c.frame.getHeight(); y++) {
                     for (int x = 0; x < c.frame.getWidth(); x++) {
                         if (c.frame.getRGB(x, y) >>> 24 != 0) assertTrue(PANEL.contains(x, y));

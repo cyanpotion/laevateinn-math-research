@@ -48,8 +48,7 @@ final class DailyRestoreTest {
                 assertEquals(ResearchRun.Status.PAUSED, paused.status());
                 press(session, "room");
                 press(session, "daily");
-                press(session, "rest");
-                assertTrue(session.rest.resting());
+                assertFalse(session.options.greetings());
                 var evening = calendar(session);
                 assertTrue(evening.contains("今天    " + day));
                 assertTrue(evening.contains("即将到来    " + tomorrow));

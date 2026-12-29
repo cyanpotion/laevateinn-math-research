@@ -92,17 +92,17 @@ final class StudioTouchHintsTest {
         }
     }
 
-    @Test void restAndTouchPreferenceHideFocusAndExistingNavigationStillWorks(@TempDir Path home) throws IOException {
+    @Test void dailyNavigationAndDisabledTouchReturnEnterToTheRoom(@TempDir Path home) throws IOException {
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             key(room, "LEFT");
             assertEquals("bookmark", room.touches.focus());
-            press(room, "daily", "rest", "room");
-            key(room, "RIGHT");
+            press(room, "daily", "moment", "report_close", "room");
             assertEquals("", room.touches.focus());
             key(room, "ENTER");
             assertEquals(ResearchSession.Screen.POOL, room.screen);
-            press(room, "room", "daily", "rest", "room");
+            press(room, "room");
             key(room, "RIGHT");
+            assertEquals("face", room.touches.focus());
             key(room, "TAB");
             assertEquals(ResearchSession.Screen.POOL, room.screen);
             key(room, "F1");
@@ -140,7 +140,7 @@ final class StudioTouchHintsTest {
         }
     }
 
-    @Test void restAndStoryRoundTripsCannotResetALocalBreak(@TempDir Path home) throws IOException {
+    @Test void bookmarksAndStoryRoundTripsCannotResetALocalBreak(@TempDir Path home) throws IOException {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
             var cheek = SPOTS.getFirst();
             var point = JSON.createObjectNode().put("x", cheek.x).put("y", cheek.y);
@@ -151,9 +151,7 @@ final class StudioTouchHintsTest {
             long latestEnd = System.nanoTime() + 8_000_000_000L;
             assertTrue(session.message.contains("星星"));
 
-            press(session, "daily", "rest", "room");
-            assertRoomSpots(session, List.of());
-            press(session, "daily", "rest", "room");
+            press(session, "daily", "moment", "report_close", "room");
             assertRoomSpots(session, SPOTS.subList(1, 4));
             press(session, "story");
             assertEquals("INDEX", session.state().path("story").path("view").asText());
@@ -304,7 +302,7 @@ final class StudioTouchHintsTest {
         }
     }
 
-    @Test void staleHoverCannotRevealDisabledOrRestingTouchTargets(@TempDir Path home) throws IOException {
+    @Test void staleHoverCannotRevealDisabledTouchTargets(@TempDir Path home) throws IOException {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
             var canvas = new StudioCanvas();
             session.hover(950, 330);
@@ -312,15 +310,14 @@ final class StudioTouchHintsTest {
             canvas.paint(session, NIGHT);
             var disabled = crop(canvas.frame, 0, 0, 1440, 900);
             for (var spot : SPOTS) assertNull(canvas.find(spot.id));
-            session.options = new StudioRoomOptions(true, true, false);
-            session.rest.toggle();
+            session.hover(0, 0);
             canvas.paint(session, NIGHT);
             for (var spot : SPOTS) assertNull(canvas.find(spot.id));
             assertArrayEquals(disabled, crop(canvas.frame, 0, 0, 1440, 900));
             assertEquals("books", canvas.hit(200, 726));
             assertEquals("notebook", canvas.hit(952, 742));
             assertEquals("story", canvas.hit(204, 577));
-            session.rest.toggle();
+            session.options = new StudioRoomOptions(true, true, false);
             canvas.paint(session, NIGHT);
             for (var spot : SPOTS) assertEquals(spot.id, canvas.hit(spot.x, spot.y));
         }

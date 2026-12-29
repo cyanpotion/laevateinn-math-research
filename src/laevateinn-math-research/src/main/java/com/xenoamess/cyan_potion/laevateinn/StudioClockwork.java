@@ -13,13 +13,6 @@ final class StudioClockwork {
     private static final Color EDGE = new Color(0xC6A971), PAPER = new Color(0xFFFAEB);
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("M 月 d 日   EEEE", Locale.CHINA);
 
-    private static final String[] LEVELS = {
-            "从两条路的端点出发，找出更长的走法。",
-            "写下路径长度，用反证法说明为什么一定相交。",
-            "两条路不一样长时，还能得到怎样的下界？",
-            "如果图中有环，论证的哪一步会受影响？"
-    };
-
     private StudioClockwork() { }
 
     static void paint(StudioCanvas c, ResearchSession s) {
@@ -27,50 +20,36 @@ final class StudioClockwork {
     }
 
     static void paint(StudioCanvas c, ResearchSession s, LocalDateTime now) {
-        c.title("窗边日常", 78, 159, 36, INK);
-        // Keep the editor away from the return buttons on the mailbox, calendar and bookmark pages.
-        c.button("room_options", "日常设置", 250, 121, 164, 46, false, true);
-        c.text(quietStatus(s.options, now.toLocalTime(), s.rest.resting()), 434, 152, 18, GOLD);
-
-        panel(c, 81);
-        envelope(c);
-        c.title("桌角的信", 194, 245, 24, GOLD);
-        c.text("只收研究室里的来信。", 194, 280, 18, INK);
-        c.button("post", "私人信箱", 102, 311, 320, 51, true, false);
-
-        panel(c, 478);
         LocalDate today = now.toLocalDate();
-        calendar(c, today);
-        c.title(DATE.format(today), 584, 245, 22, GOLD);
-        c.text("查阅月历和返修日程。", 584, 280, 18, INK);
-        c.button("calendar", "研究日历", 498, 311, 153, 51, false, false);
-        c.button("calendar_edit", "今天加提醒", 667, 311, 153, 51, false, true);
-
-        c.title("黑板与书页", 82, 442, 24, GOLD);
+        c.title("窗边日常", 78, 159, 36, INK);
+        String quiet = quietStatus(s.options, now.toLocalTime());
+        int end = quiet.isEmpty() ? 831 : 831 - c.width(quiet, 18) - 24;
         c.g.setColor(EDGE);
-        c.g.drawLine(234, 433, 827, 433);
-        c.g.fillPolygon(new int[]{826, 833, 840, 833}, new int[]{433, 426, 433, 440}, 4);
-        c.button("lecture", "博士讲堂", 82, 469, 201, 53, false, false);
-        c.text("去黑板前，和莱雯婷一起拆开证明里的每一步。", 311, 503, 19, INK);
-        c.button("moment", "翻一张书签", 82, 546, 201, 53, false, false);
-        c.text("看看今天夹在书页间的那句话。", 311, 580, 19, INK);
-        c.button("rest", s.rest.label(), 82, 623, 201, 53, false, false);
-        c.text(restStatus(s), 311, 657, 19, INK);
+        c.g.drawLine(250, 147, end, 147);
+        c.g.fillPolygon(new int[]{end - 7, end, end + 7, end}, new int[]{147, 140, 147, 154}, 4);
+        if (!quiet.isEmpty()) c.text(quiet, end + 24, 153, 18, GOLD);
+
+        panel(c, 81, 197, "桌角的信", "只收研究室里的来信。");
+        envelope(c);
+        c.button("post", "私人信箱", 102, 329, 320, 51, true, false);
+
+        panel(c, 478, 197, DATE.format(today), "查阅月历和返修日程。");
+        calendar(c, today);
+        c.button("calendar", "研究日历", 499, 329, 152, 51, false, false);
+        c.button("calendar_edit", "今天加提醒", 667, 329, 152, 51, false, true);
+
+        panel(c, 81, 453, "书页之间", "读一段夹在书里的故事。");
+        bookmark(c);
+        c.button("moment", "翻一张书签", 102, 585, 320, 51, false, false);
+
+        panel(c, 478, 453, "研究室偏好", "调整问候、音乐和窗景。");
+        sliders(c);
+        c.button("room_options", "日常设置", 499, 585, 320, 51, false, true);
     }
 
-    static String restStatus(ResearchSession s) {
-        if (!s.rest.resting()) {
-            return s.progress.isEmpty() ? "放下粉笔，听一会儿窗外的声音。" : "休息不会中断正在处理的任务。";
-        }
-        String quiet = "休息中，问候和轻触暂停。";
-        // A background request can concern another paper, even while this one is paused.
-        if (s.run != null) return quiet + "本篇 · " + StudioResources.status(s.run);
-        return s.progress.isEmpty() ? quiet : quiet + "后台任务继续。";
-    }
-
-    static String quietStatus(StudioRoomOptions options, LocalTime now, boolean resting) {
+    static String quietStatus(StudioRoomOptions options, LocalTime now) {
         // Only show a music deadline when the schedule itself is keeping the room silent.
-        if (resting || options.muted() || options.volume() == 0 || options.audibleAt(now)) {
+        if (options.muted() || options.volume() == 0 || options.audibleAt(now)) {
             return greetingStatus(options, now);
         }
         String subject = options.greetingsEnabled() ? "安静时段 · 问候和音乐" : "问候已关 · 音乐";
@@ -89,51 +68,40 @@ final class StudioClockwork {
         return day + " " + options.quietUntil();
     }
 
-    static void lecture(StudioCanvas c) {
-        c.title("博士讲堂", 78, 159, 36, INK);
-        // A second click on the report's close button must not leave the level selector.
-        c.button("daily", "窗边日常", 480, 117, 164, 42, false, false);
-        c.g.setColor(INK);
-        c.g.fillRoundRect(82, 190, 754, 149, 16, 16);
+    private static void panel(StudioCanvas c, int x, int y, String title, String hint) {
+        c.g.setColor(PAPER);
+        c.g.fillRoundRect(x, y, 362, 211, 20, 20);
         c.g.setColor(EDGE);
-        c.g.drawRoundRect(88, 196, 742, 137, 12, 12);
-        c.text("本机板书    /    四叶树", 113, 233, 18, new Color(0xFFDD95));
-        c.title("两条最长路，一定共用一条边吗？", 111, 277, 27, PAPER);
-        c.text("选一种讲法，和莱雯婷一起看这个例子。", 113, 314, 18, PAPER);
+        c.g.drawRoundRect(x, y, 362, 211, 20, 20);
+        c.title(title, x + 108, y + 52, 22, GOLD);
+        c.text(hint, x + 108, y + 87, 18, INK);
+    }
 
-        // Two longest paths of the four-leaf star in StudioLecture, meeting only at O.
-        int x = 702, y = 264;
-        c.g.setColor(new Color(0xFFDD95));
-        c.g.drawLine(x - 63, y - 42, x, y);
-        c.g.drawLine(x, y, x - 63, y + 42);
-        c.g.setColor(new Color(0xA9E1EA));
-        c.g.drawLine(x + 63, y - 42, x, y);
-        c.g.drawLine(x, y, x + 63, y + 42);
-        node(c, "A", x - 63, y - 42, -25);
-        node(c, "B", x - 63, y + 42, -25);
-        node(c, "C", x + 63, y - 42, 13);
-        node(c, "D", x + 63, y + 42, 13);
-        node(c, "O", x, y, 13);
+    private static void bookmark(StudioCanvas c) {
+        var g = c.g;
+        g.setColor(INK);
+        g.fillRoundRect(113, 475, 53, 68, 8, 8);
+        g.setColor(EDGE);
+        g.drawLine(123, 476, 123, 537);
+        g.drawRoundRect(130, 492, 27, 15, 3, 3);
+        g.setColor(PAPER);
+        g.fillRoundRect(117, 532, 50, 7, 4, 4);
+        g.setColor(new Color(0x9B3727));
+        g.fillPolygon(new int[]{137, 150, 150, 144, 137}, new int[]{531, 531, 552, 546, 552}, 5);
+    }
 
-        // Keep choices clear of the entry button on the left and the next-page button below.
-        for (int i = 0; i < LEVELS.length; i++) {
-            int top = 373 + i * 75;
-            c.lines(LEVELS[i], 82, top + 33, 529, 19, 1, INK);
-            c.button("lecture_" + i, StudioLecture.title(i), 643, top, 193, 52, i == 0, false);
+    private static void sliders(StudioCanvas c) {
+        var g = c.g;
+        int y = 487;
+        for (int x : new int[]{520, 546, 530}) {
+            g.setColor(INK);
+            g.fillRoundRect(504, y - 2, 60, 4, 4, 4);
+            g.setColor(GOLD);
+            g.fillOval(x - 8, y - 8, 16, 16);
+            g.setColor(PAPER);
+            g.fillOval(x - 5, y - 5, 10, 10);
+            y += 22;
         }
-    }
-
-    private static void node(StudioCanvas c, String name, int x, int y, int offset) {
-        c.g.setColor(PAPER);
-        c.g.fillOval(x - 5, y - 5, 10, 10);
-        c.text(name, x + offset, y + 6, 18, PAPER);
-    }
-
-    private static void panel(StudioCanvas c, int x) {
-        c.g.setColor(PAPER);
-        c.g.fillRoundRect(x, 197, 362, 191, 20, 20);
-        c.g.setColor(EDGE);
-        c.g.drawRoundRect(x, 197, 362, 191, 20, 20);
     }
 
     private static void envelope(StudioCanvas c) {

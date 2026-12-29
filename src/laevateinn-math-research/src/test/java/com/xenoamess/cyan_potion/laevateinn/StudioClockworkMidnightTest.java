@@ -43,16 +43,15 @@ class StudioClockworkMidnightTest {
     @Test void musicHasItsOwnQuietNoticeEvenIfGreetingsAreDisabled() {
         var musicOnly = new StudioRoomOptions(true, true, false, START, END);
         var both = new StudioRoomOptions(true, true, true, START, END);
-        assertEquals("按时问候已关闭", StudioClockwork.quietStatus(musicOnly, START.minusNanos(1), false));
-        assertTrue(StudioClockwork.quietStatus(musicOnly, START, false).endsWith("音乐暂停至明天 05:45"));
-        assertTrue(StudioClockwork.quietStatus(musicOnly, LocalTime.MIDNIGHT, false).endsWith("音乐暂停至今天 05:45"));
-        assertTrue(StudioClockwork.quietStatus(both, END.minusNanos(1), false).endsWith("问候和音乐暂停至今天 05:45"));
-        assertEquals("按时问候已关闭", StudioClockwork.quietStatus(musicOnly, END, false));
+        assertEquals("按时问候已关闭", StudioClockwork.quietStatus(musicOnly, START.minusNanos(1)));
+        assertTrue(StudioClockwork.quietStatus(musicOnly, START).endsWith("音乐暂停至明天 05:45"));
+        assertTrue(StudioClockwork.quietStatus(musicOnly, LocalTime.MIDNIGHT).endsWith("音乐暂停至今天 05:45"));
+        assertTrue(StudioClockwork.quietStatus(both, END.minusNanos(1)).endsWith("问候和音乐暂停至今天 05:45"));
+        assertEquals("按时问候已关闭", StudioClockwork.quietStatus(musicOnly, END));
         for (var options : List.of(new StudioRoomOptions(true, true, true, START, END, 28, true),
                 new StudioRoomOptions(true, true, false, START, END, 0, false))) {
-            assertFalse(StudioClockwork.quietStatus(options, START, false).contains("音乐暂停至"));
+            assertFalse(StudioClockwork.quietStatus(options, START).contains("音乐暂停至"));
         }
-        assertFalse(StudioClockwork.quietStatus(both, START, true).contains("音乐暂停至"));
     }
 
     @Test void birthdayMarkOnlyAppearsOnTheLocalDayAndQuietTextFits(@TempDir Path home) throws IOException {
@@ -75,7 +74,7 @@ class StudioClockworkMidnightTest {
             c.g.setBackground(new java.awt.Color(0, true));
             c.g.clearRect(0, 0, c.frame.getWidth(), c.frame.getHeight());
             StudioClockwork.paint(c, s, now);
-            var notice = StudioClockwork.quietStatus(s.options, now.toLocalTime(), false);
+            var notice = StudioClockwork.quietStatus(s.options, now.toLocalTime());
             assertTrue(434 + c.width(notice, 18) <= 840);
             return c.frame.getRGB(551, 214, 28, 26, null, 0, 28);
         } finally {

@@ -103,20 +103,19 @@ class StudioMomentTest {
         }
     }
 
-    @Test void optionalRoomEffectsAndRestDoNotTurnPagesWithoutARequest(@TempDir Path home) throws IOException {
+    @Test void repaintingTheWindowDoesNotTurnPagesWithoutARequest(@TempDir Path home) throws IOException {
         var profile = home.resolve("profile");
         StudioRoomOptions.save(profile, "触碰=关\n动态光照=关\n按时问候=关");
         try (var session = new ResearchSession(home, profile, false)) {
             press(session, "daily");
-            press(session, "rest");
-            assertTrue(session.rest.resting());
+            session.render();
+            session.render();
             assertEquals(0, session.moment);
             press(session, "moment");
             assertEquals(1, session.moment);
             assertEquals(ResearchSession.Screen.REPORT, session.screen);
             press(session, "report_close");
             assertEquals(1, session.moment);
-            assertTrue(session.rest.resting());
             assertFalse(session.options.greetings());
             assertFalse(session.options.touch());
         }

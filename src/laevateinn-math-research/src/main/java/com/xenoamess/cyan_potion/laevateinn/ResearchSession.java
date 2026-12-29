@@ -42,7 +42,7 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 
 /** The only UI and automation owner of the active notebook. */
 public final class ResearchSession implements AutomationTarget, AutoCloseable {
-    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, RULE_LIBRARY, LITERATURE_WATCH, NETWORK, CHAT, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
+    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, RULE_LIBRARY, LITERATURE_WATCH, NETWORK, CHAT, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, STORY }
     private final boolean nativeMode;
     private final StudioMusic music = new StudioMusic();
     private final StudioBells bells = new StudioBells();
@@ -64,14 +64,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     boolean hearTower(java.time.LocalDateTime now) {
-        return attentive && screen == Screen.ROOM && !rest.resting() && options.audibleAt(now.toLocalTime())
+        return attentive && screen == Screen.ROOM && options.audibleAt(now.toLocalTime())
                 && worker == null && reveal == null && expression() == StudioTouch.Expression.LISTENING;
     }
 
     private void soundtrack() {
         var now = java.time.LocalDateTime.now();
         boolean audible = hearTower(now);
-        if (!foreground || rest.resting() || !options.audibleAt(now.toLocalTime())) {
+        if (!foreground || !options.audibleAt(now.toLocalTime())) {
             music.scene("off", 0);
         } else {
             music.scene(screen == Screen.PROLOGUE ? "question" : "study", options.volume());
@@ -276,16 +276,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     final StudioTouches touches = new StudioTouches();
-    final StudioRest rest = new StudioRest();
     StudioRoomOptions options = new StudioRoomOptions();
-    int postPage, moment, lectureIndex;
+    int postPage, moment;
     List<String> letters = List.of();
     private double affection;
     private StudioTouch.Expression reaction = StudioTouch.Expression.LISTENING;
     private long reactionStarted;
 
     StudioTouch.Expression expression() {
-        return screen == Screen.ROOM && !rest.resting() ? reaction : StudioTouch.Expression.LISTENING;
+        return screen == Screen.ROOM ? reaction : StudioTouch.Expression.LISTENING;
     }
 
     void settleExpression(long now) {
@@ -468,7 +467,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private String welcome() {
         var now = java.time.LocalDateTime.now();
         String greeting = StudioHour.greeting(now, affection, options);
-        if (!options.greetingsAt(now.toLocalTime()) || rest.resting()
+        if (!options.greetingsAt(now.toLocalTime())
                 || now.toLocalDate().equals(lastWelcome) && greeting.equals(lastGreeting)) {
             return "研究室已就绪。";
         }
@@ -730,7 +729,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case ROOM -> welcome();
             case DAILY -> "今天要不要从桌角的一封信开始？";
             case POST -> "这些话，等你有空的时候再看就好。";
-            case LECTURE -> "同一个问题，试着换一种讲法吧。";
             case POOL -> discards ? "待核题可以继续核查前作。捞回 F 废牌前，请先读一读落选原因。" : trash ? "丢弃的题目仍可放回思维池。" : "可以手动指定选题，也可以抽取一批方向。开题前，先读一读问题。";
             case LIBRARY -> unavailable > 0 ? "有 " + unavailable + " 条记录无法读取，已暂时隐藏。请从论文工具检查论文库。"
                     : "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
@@ -875,10 +873,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         if (accounts.alias.active() && accounts.alias.blink(attentive)) revision++;
         if (chat.sync(this) || chat.blink(chatOpen() && attentive)) revision++;
-        if (rest.expire()) {
-            if (screen == Screen.DAILY && progress.isEmpty()) message = "二十分钟到了。桌上的草稿还在等你。";
-            revision++;
-        }
         long clockNanos = System.nanoTime();
         settleExpression(clockNanos);
         if (drawWait != null) tickDraw(clockNanos, drawOutput);
@@ -1328,7 +1322,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
         }
         if (key.equals("ESCAPE")) {
-            if (screen == Screen.POST || screen == Screen.LECTURE || screen == Screen.DAILY) {
+            if (screen == Screen.POST || screen == Screen.DAILY) {
                 navigate(screen == Screen.DAILY ? Screen.ROOM : Screen.DAILY);
                 return;
             }
@@ -1577,7 +1571,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "story" -> {
                 updateCareer();
-                story.open(affection, career.completed(), options.greetings() && !rest.resting());
+                story.open(affection, career.completed(), options.greetings());
                 navigate(Screen.STORY);
             }
             case "story_add" -> {
@@ -1601,14 +1595,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 reportTitle = "窗边书签";
                 message = "书页里还夹着几张。要不要再翻一张？";
             }
-            case "lecture" -> navigate(Screen.LECTURE);
-            case "lecture_0", "lecture_1", "lecture_2", "lecture_3" -> {
-                lectureIndex = Integer.parseInt(id.substring("lecture_".length()));
-                reportFromHere(StudioLecture.page(lectureIndex));
-                reportTitle = "博士讲堂 · " + StudioLecture.title(lectureIndex);
-                message = "先看这两条路在哪里相遇，再想想它们有没有共用一条边。";
-            }
-            case "rest" -> message = rest.toggle();
             case "last_page" -> lastPage();
             case "reveal_skip" -> skipReveal();
             case "reveal_replay" -> {
@@ -1658,7 +1644,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "back" -> navigate(returnTo);
             case "tower" -> message = tour.advance(options.seasonFor(java.time.LocalDate.now()));
             case "face", "clip", "greenbook", "bookmark" -> {
-                if (options.touch() && !rest.resting()) {
+                if (options.touch()) {
                     long now = System.nanoTime();
                     touches.press(id, affection, now).ifPresent(reply -> {
                         message = reply.line();

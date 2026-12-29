@@ -1,6 +1,6 @@
 # 序章 · 今天，我们研究什么？
 
-[雨天序章](story.md) · [本地台词和题面](../src/main/resources/story/prologue.json) · [四叶星形树的讲解](lecture.md)
+[雨天序章](story.md) · [本地台词和题面](../src/main/resources/story/prologue.json) · [四叶星形树的例子](design.md#研究室的一个下午)
 
 这段开场用两张纸把选择交给玩家。一张画着博士的小树，另一张还空着。全程从研究者的座位看出去。说话人「你」用第一人称记下所见，只有加「」的那一句说出了声。
 

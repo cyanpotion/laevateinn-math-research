@@ -8,7 +8,6 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 
-import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioRoomOptionsRolloverTest {
@@ -17,13 +16,7 @@ final class StudioRoomOptionsRolloverTest {
         return canvas.frame.getRGB(1250, 210, 150, 120, null, 0, 150);
     }
 
-    private static void toggleRest(ResearchSession room) {
-        for (var id : new String[]{"daily", "rest", "room"}) {
-            assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
-        }
-    }
-
-    @Test void restoringLightingDuringRestCannotBypassOvernightSilence(@TempDir Path home) throws IOException {
+    @Test void restoringLightingCannotBypassOvernightSilence(@TempDir Path home) throws IOException {
         var profile = home.resolve("player");
         var midnight = LocalDateTime.of(2029, 1, 1, 0, 0);
         var dawn = midnight.plusHours(5);
@@ -37,19 +30,16 @@ final class StudioRoomOptionsRolloverTest {
             var unlit = window(canvas, room, midnight);
             assertArrayEquals(unlit, window(canvas, room, dawn));
             assertFalse(room.hearTower(quietEnd));
-            toggleRest(room);
             room.audioVisible(false, false);
             var on = StudioRoomOptions.save(profile, off.template()
                     .replace("静音=开", "静音=关").replace("动态光照=关", "动态光照=开"));
             room.audioVisible(true, true);
             assertEquals(on, room.options);
-            assertTrue(room.rest.resting());
-            assertFalse(room.hearTower(quietEnd));
+            assertFalse(room.hearTower(midnight));
             var night = window(canvas, room, midnight.minusNanos(1));
             assertFalse(Arrays.equals(unlit, night));
             assertArrayEquals(night, window(canvas, room, midnight));
 
-            toggleRest(room);
             assertTrue(room.hearTower(midnight.minusMinutes(1).minusNanos(1)));
             assertFalse(room.hearTower(midnight.minusMinutes(1)));
             assertFalse(room.hearTower(midnight));

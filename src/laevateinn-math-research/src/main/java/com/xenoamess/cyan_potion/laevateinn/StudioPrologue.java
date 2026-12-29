@@ -133,7 +133,7 @@ public final class StudioPrologue {
         g.setColor(GOLD);
         g.drawOval(85, 75, 25, 25);
         g.drawOval(101, 75, 25, 25);
-        c.text(explaining ? "博士讲堂" : "序　章", 145, 96, 22, GOLD);
+        c.text(explaining ? "序章解题" : "序　章", 145, 96, 22, GOLD);
         g.drawLine(254, 88, 540, 88);
         g.fillPolygon(new int[]{545, 551, 557, 551}, new int[]{88, 82, 88, 94}, 4);
 

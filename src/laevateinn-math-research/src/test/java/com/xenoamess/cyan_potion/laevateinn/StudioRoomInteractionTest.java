@@ -87,14 +87,6 @@ final class StudioRoomInteractionTest {
                 assertFalse(session.report.isBlank());
                 go(session, "report_close", "DAILY");
             }
-            go(session, "lecture", "LECTURE");
-            for (int level = 0; level < 4; level++) {
-                go(session, "lecture_" + level, "REPORT");
-                assertEquals(StudioLecture.page(level), session.report);
-                go(session, "report_close", "LECTURE");
-            }
-            go(session, "daily", "DAILY");
-            go(session, "rest", "DAILY");
             go(session, "room", "ROOM");
             assertArrayEquals(unlit, windowLight(canvas, session));
             for (String id : TOUCH) assertNull(control(session, id));

@@ -412,20 +412,11 @@ async function exercise(client, state, tag) {
   }
   passed(runtime + ' mailbox, calendar, bookmark story and desktop-only room settings');
 
-  await click('lecture', { screen: 'LECTURE' });
-  await capture('01k-lecture');
-  for (let level = 0; level < 4; level++) {
-    await click('lecture_' + level, { screen: 'REPORT' });
-    await capture('01k-lecture-' + level);
-    await key('ESCAPE', { screen: 'LECTURE' });
+  for (const id of ['lecture', 'lecture_0', 'lecture_1', 'lecture_2', 'lecture_3', 'rest']) {
+    assert.ok(!visible(id), 'Retired window control ' + id);
   }
-  await key('ESCAPE', daily);
-  await click('rest', daily);
-  await capture('01l-rest');
-  await click('rest', daily);
-  await capture('01m-resumed');
   await key('ESCAPE', { screen: 'ROOM', cards: 0, papers: 0, status: 'NONE' });
-  passed(runtime + ' all four lecture levels, quiet time toggle and return to the empty room');
+  passed(runtime + ' daily controls and return to the empty room');
 
   for (const id of ['clip', 'bookmark', 'greenbook']) {
     await click(id, { screen: 'ROOM', cards: 0, papers: 0 });
@@ -589,13 +580,13 @@ async function exercise(client, state, tag) {
   await click('settings', { screen: 'SETTINGS' });
   await capture('07-settings');
   await checkExecutionSettings();
-  for (const id of ['login', 'logout']) {
+  for (const id of ['login', 'logout', 'releases', 'legacy_preview']) {
     assert.ok(!visible(id), 'Obsolete shortcut on SETTINGS: ' + id);
     await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
   }
   state = await client.state();
   expect({ screen: 'SETTINGS', busy: false, shellEnabled: false, papers: 1, versions: 2 });
-  await rejectDesktopActions('proof_settings', 'identity', 'usage', 'collection', 'releases', 'verify_codex', 'schedule', 'copy_collection');
+  await rejectDesktopActions('proof_settings', 'identity', 'usage', 'collection', 'lean', 'verify_codex', 'schedule', 'copy_collection');
   await checkWatch('SETTINGS', '07a-watch-settings');
   const settings = { ...reopened, screen: 'SETTINGS', cards: 1 };
   assert.equal(control('rule_library').nativeOnly, false);

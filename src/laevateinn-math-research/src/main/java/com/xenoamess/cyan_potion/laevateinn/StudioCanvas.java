@@ -258,7 +258,7 @@ final class StudioCanvas {
         button("exit_game", "退出游戏", 328, 548, 224, 50, false, true);
         area("books", 120, 699, 211, 60, false);
         area("notebook", 825, 713, 382, 47, false);
-        if (s.options.touch() && !s.rest.resting()) {
+        if (s.options.touch()) {
             if (s.touches.available("face")) area("face", 886, 228, 237, 184, false);
             if (s.touches.available("clip")) area("clip", 1045, 130, 97, 62, false);
             area("greenbook", 164, 612, 182, 79, false);
@@ -325,7 +325,6 @@ final class StudioCanvas {
                 StudioLetterReader.paint(this, s.letters, s.postPage);
                 button("daily", "窗边日常", 674, 117, 164, 42, false, false);
             }
-            case LECTURE -> StudioClockwork.lecture(this);
             case GUIDE -> StudioMenu.guide(this);
             case RESOURCES -> StudioResources.paint(this, s);
             case ACCOUNTS -> StudioAccounts.paint(this, s.advisor.profiles(), s.accounts.page(),
