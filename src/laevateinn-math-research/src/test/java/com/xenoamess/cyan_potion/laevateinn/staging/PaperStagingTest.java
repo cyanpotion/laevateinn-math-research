@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.staging;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -249,16 +250,18 @@ class PaperStagingTest {
 
     @Test
     void rejectsUnapprovedDataAndPathsBeforePublishingAnyCopy() throws IOException {
+        assertThrows(IOException.class, () -> PaperStaging.prepare(paper, copies, Map.of()));
         for (String name : List.of("../manuscript/main.tex", "private/name", "paper.json", ".git/config",
                 "manuscript/../lean/Main.lean", "manuscript/main.tex:key", "manuscript\\main.tex",
                 "manuscript/author.tex", "lean/lakefile.lean", "experiments/config.py",
+                "lean/Lemma12345.lean:extra", "lean/Lemma１２３４５.lean", "lean/Lemma1/Proof.lean",
                 "experiments/main.exe", "research/workflow/profile.json")) {
             assertThrows(IOException.class, () -> PaperStaging.prepare(paper, copies, Map.of(name, ORIGINAL)));
         }
         for (String text : List.of("\\author{Private Person}", "\\affiliation{Private}", "hello@example.invalid", "orcid identifier",
                 "OPENAI_API_KEY=fixture", "Bearer fixture", "refresh_token=fixture", "user.name = someone",
                 "github_pat_fixture", "https://user:fixture@intranet/",
-                "C:\\Users\\Someone", "a\u0000b", "x".repeat(512 * 1024 + 1))) {
+                "C:\\Users\\Someone", "a\u0000b", "x".repeat(512 * 1024) + "Bearer fixture")) {
             Files.writeString(paper.resolve(MAIN), text);
             assertThrows(IOException.class, () -> PaperStaging.prepare(paper, copies, Map.of(MAIN, text)));
         }
@@ -286,7 +289,7 @@ class PaperStagingTest {
         Path script = Files.createFile(copy.resolve("setup.ps1"));
         assertThrows(IOException.class, stage::review);
         Files.delete(script);
-        Files.writeString(copy.resolve(MAIN), "x".repeat(512 * 1024 + 1));
+        Files.writeString(copy.resolve(MAIN), "x".repeat(512 * 1024 - 3) + "client_secret: fixture");
         assertThrows(IOException.class, stage::review);
         Files.writeString(copy.resolve(MAIN), "access_token: fixture");
         assertThrows(IOException.class, stage::review);
@@ -296,20 +299,86 @@ class PaperStagingTest {
     }
 
     @Test
-    void limitsBothTotalBytesAndFileCount() throws IOException {
+    void largeProofsAndNumberedFilesRemainBoundToTheirExactText() throws IOException {
         var approved = new HashMap<String, String>();
-        String block = "a".repeat(512 * 1024);
+        String block = "-- " + "a".repeat(512 * 1024 - 4) + "𝔸\r\n";
         Files.createDirectory(paper.resolve("lean"));
-        for (int i = 1; i <= 9; i++) {
-            String name = "lean/Lemma" + i + ".lean";
-            approved.put(name, block);
-            Files.writeString(paper.resolve(name), block);
+        for (int i = 0; i < 65; i++) {
+            String name = "lean/Lemma" + (10000 + i) + ".lean";
+            String text = (i < 9 ? block : "") + "theorem part" + i + " : True := by trivial\n";
+            approved.put(name, text);
+            Files.writeString(paper.resolve(name), text);
         }
-        assertThrows(IOException.class, () -> PaperStaging.prepare(paper, copies, approved));
-        for (int i = 10; i <= 33; i++) {
-            approved.put("lean/Lemma" + i + ".lean", "");
+        String first = "lean/Lemma10000.lean";
+        String last = "lean/Lemma10064.lean";
+        try (var stage = PaperStaging.prepare(paper, copies, approved)) {
+            Path copy = stage.directory();
+            assertEquals(-1, Files.mismatch(paper.resolve(first), copy.resolve(first)));
+            assertEquals(approved.get(last), Files.readString(copy.resolve(last)));
+            String extended = block + "theorem newPart : True := by trivial\n";
+            Files.writeString(copy.resolve(first), extended);
+            Files.writeString(copy.resolve(last), "");
+            Files.writeString(Files.createDirectory(copy.resolve("manuscript")).resolve("chapter10001.tex"), "A");
+            Files.writeString(Files.createDirectory(copy.resolve("experiments")).resolve("experiment10001.py"), "a=1");
+            var review = stage.review();
+            assertTrue(review.conflicts().isEmpty());
+            var changes = stage.verifiedChanges(review);
+            assertEquals(List.of("experiments/experiment10001.py", first, last, "manuscript/chapter10001.tex"),
+                    changes.stream().map(PaperStaging.Change::path).toList());
+            assertEquals(extended, changes.get(1).proposed());
+            assertEquals("", changes.get(2).proposed());
+            Files.writeString(paper.resolve(last), "local edit");
+            assertEquals(List.of(last), stage.review().conflicts());
+            assertThrows(IOException.class, () -> stage.verifiedChanges(review));
         }
-        assertThrows(IOException.class, () -> PaperStaging.prepare(paper, copies, approved));
+    }
+
+    @Test
+    void wideProposalChecksTheFinalFileForLinksMalformedInputAndDeletion() throws IOException {
+        try (var stage = prepare()) {
+            Path folder = Files.createDirectory(stage.directory().resolve("lean"));
+            for (int i = 10000; i <= 10127; i++) Files.createFile(folder.resolve("Lemma" + i + ".lean"));
+            Path last = folder.resolve("Proof.lean");
+            Files.writeString(last, "proposal");
+            var review = stage.review();
+            assertEquals(129, review.changes().size());
+            assertEquals(PROOF, review.changes().getLast().path());
+            Files.write(last, new byte[]{(byte) 0xff}, java.nio.file.StandardOpenOption.APPEND);
+            assertThrows(IOException.class, stage::review);
+            Files.writeString(last, "safe\n".repeat(2048) + "Bearer fixture");
+            assertThrows(IOException.class, stage::review);
+            Files.delete(last);
+            Path external = Files.writeString(temp.resolve("external"), "safe");
+            Files.createLink(last, external);
+            assertThrows(IOException.class, stage::review);
+            Files.delete(last);
+            assertEquals("safe", Files.readString(external));
+            assertThrows(IOException.class, () -> stage.verifiedChanges(review));
+            Files.createFile(folder.resolve("ZZZ.tmp"));
+            assertThrows(IOException.class, stage::review);
+            assertEquals(ORIGINAL, Files.readString(paper.resolve(MAIN)));
+        }
+    }
+
+    @Test
+    void streamsTheEntireManifestAndDetectsAnEditInItsLastBlock() throws IOException {
+        Path manifest = paper.resolve("paper.json");
+        try (var writer = Files.newBufferedWriter(manifest)) {
+            String whitespace = " ".repeat(8192);
+            for (int i = 0; i < 1025; i++) writer.write(whitespace);
+            writer.write("{}");
+        }
+        try (var stage = prepare()) {
+            var review = stage.review();
+            assertTrue(review.conflicts().isEmpty());
+            assertFalse(Files.exists(stage.directory().resolve("paper.json")));
+            try (var channel = Files.newByteChannel(manifest, java.nio.file.StandardOpenOption.WRITE)) {
+                channel.position(channel.size() - 3);
+                channel.write(ByteBuffer.wrap(new byte[]{'\n'}));
+            }
+            assertEquals(List.of("paper.json"), stage.review().conflicts());
+            assertThrows(IOException.class, () -> stage.verifiedChanges(review));
+        }
     }
 
     @Test

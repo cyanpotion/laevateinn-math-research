@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.staging;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -8,13 +9,11 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
-import java.util.TreeMap;
 import java.util.TreeSet;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -30,7 +29,7 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 public final class PaperStaging implements AutoCloseable {
     private final StagingFiles.Root paper;
     private final StagingFiles.Root copy;
-    private final Set<StagingFiles.Root> copiedFolders = new HashSet<>();
+    private final Map<Path, StagingFiles.Root> copiedFolders = new HashMap<>();
     private final Map<String, StagingFiles.Draft> unselectedManuscripts;
     private final Map<String, String> original;
     private final byte[] manifestDigest;
@@ -81,12 +80,12 @@ public final class PaperStaging implements AutoCloseable {
 
     /**
      * Copy only the selected, already anonymized text. Map keys are paper-relative paths with forward
-     * slashes. Values must match the complete UTF-8 file, including line endings. Maximum 32 files,
-     * 512 KiB each and 4 MiB altogether. Both root directories must already exist and be disjoint.
+     * slashes. Values must match the complete UTF-8 file, including line endings.
+     * Both root directories must already exist and be disjoint.
      * The private temporary directory must also be outside other papers.
      * Supported paths are manuscript/{main,supplement,chapterN}.tex, manuscript/references.bib,
      * research/{problem,claims}.md,
-     * lean/{Main,Proof,LemmaN}.lean, experiments/{main,check,experimentN}.{py,cpp} with 1–4 digits for N.
+     * lean/{Main,Proof,LemmaN}.lean, experiments/{main,check,experimentN}.{py,cpp} with ASCII digits for N.
      */
     public static PaperStaging prepare(Path paperRoot, Path privateTempRoot, Map<String, String> approvedInputs)
             throws IOException {
@@ -100,39 +99,50 @@ public final class PaperStaging implements AutoCloseable {
         for (Path dir = parent.path(); dir != null && !paper.path().startsWith(dir); dir = dir.getParent()) {
             StagingFiles.checkOutsidePaper(dir);
         }
-        if (approvedInputs.isEmpty() || approvedInputs.size() > StagingFiles.MAX_FILES) {
-            throw new IOException("请明确选择 1 至 32 个匿名源文件");
-        }
+        if (approvedInputs.isEmpty()) throw new IOException("请明确选择至少一个匿名源文件");
         byte[] digest = StagingFiles.manifestDigest(paper.path());
         var inputs = Map.copyOf(approvedInputs);
         var unselected = StagingFiles.unselectedManuscripts(paper.path(), inputs.keySet());
         var reader = new StagingFiles();
         for (var entry : inputs.entrySet()) {
-            if (!reader.matches(StagingFiles.resolve(paper.path(), entry.getKey()), entry.getValue())) {
+            Path source = StagingFiles.resolve(paper.path(), entry.getKey());
+            StagingFiles.checkText(entry.getValue());
+            if (!reader.matches(source, entry.getValue())) {
                 throw new IOException("授权后的原稿已变更，请重新核对");
             }
         }
+        reader.verify();
         paper.verify();
         parent.verify();
+        reader.checkSpace(parent.path());
         var copy = StagingFiles.directory(Files.createTempDirectory(parent.path(), "review-"));
         var staging = new PaperStaging(paper, copy, inputs, digest, unselected);
         try {
             for (var entry : inputs.entrySet()) {
                 copy.verify();
                 Path file = StagingFiles.resolve(copy.path(), entry.getKey());
-                Files.createDirectories(file.getParent());
-                StagingFiles.checkFolder(file.getParent());
-                staging.copiedFolders.add(StagingFiles.directory(file.getParent()));
-                Files.writeString(file, entry.getValue(), CREATE_NEW, NOFOLLOW_LINKS);
+                Path folder = file.getParent();
+                var prepared = staging.copiedFolders.get(folder);
+                if (prepared == null) {
+                    Files.createDirectory(folder);
+                    staging.copiedFolders.put(folder, StagingFiles.directory(folder));
+                } else {
+                    prepared.verify();
+                }
+                StagingFiles.checkFolder(folder);
+                try (var writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8, CREATE_NEW, NOFOLLOW_LINKS)) {
+                    writer.write(entry.getValue());
+                }
             }
             staging.verifyCopy();
             return staging;
-        } catch (IOException | RuntimeException failure) {
+        } catch (IOException | RuntimeException | OutOfMemoryError failure) {
             try {
                 staging.close();
             } catch (IOException cleanup) {
                 failure.addSuppressed(cleanup);
             }
+            if (failure instanceof OutOfMemoryError) throw new IOException("内存不足，无法创建研究副本", failure);
             throw failure;
         }
     }
@@ -146,7 +156,7 @@ public final class PaperStaging implements AutoCloseable {
     // can bring in a different paper and must never be accepted or discarded.
     private void verifyCopy() throws IOException {
         copy.verify();
-        for (var folder : copiedFolders) {
+        for (var folder : copiedFolders.values()) {
             if (!Files.notExists(folder.path(), NOFOLLOW_LINKS)) folder.verify();
         }
     }
@@ -154,34 +164,43 @@ public final class PaperStaging implements AutoCloseable {
     /** Compare against the approved input. Reject unsafe outputs and deletion requests. */
     public synchronized Review review() throws IOException {
         if (state != State.OPEN) throw new IOException("工作副本已停用，不能继续核对或接受修改");
+        try {
+            return compare();
+        } catch (OutOfMemoryError exhausted) {
+            throw new IOException("内存不足，无法完整保留研究副本的修改", exhausted);
+        }
+    }
+
+    private Review compare() throws IOException {
         paper.verify();
         verifyCopy();
-        var proposed = new TreeMap<String, String>();
+        var proposed = new TreeSet<String>();
         var reader = new StagingFiles();
         try (var folders = Files.newDirectoryStream(copy.path())) {
             for (Path folder : folders) {
-                StagingFiles.checkFolder(folder);
+                reader.folder(folder);
                 try (var files = Files.newDirectoryStream(folder)) {
                     for (Path file : files) {
                         String path = folder.getFileName() + "/" + file.getFileName();
-                        proposed.put(path, reader.read(StagingFiles.resolve(copy.path(), path)));
+                        StagingFiles.resolve(copy.path(), path);
+                        if (!proposed.add(path)) throw new IOException("副本文件重名");
                     }
                 }
             }
         }
-        if (!proposed.keySet().containsAll(original.keySet())) {
+        if (!proposed.containsAll(original.keySet())) {
             throw new IOException("提议删除了已授权的输入，保留原稿等待核对");
         }
         var changes = new ArrayList<Change>();
         var conflicts = new TreeSet<String>();
         var baseline = new StagingFiles();
-        for (var entry : proposed.entrySet()) {
-            String relative = entry.getKey();
+        for (String relative : proposed) {
             String previous = original.get(relative);
+            String proposal = reader.read(StagingFiles.resolve(copy.path(), relative), previous);
             Path source = StagingFiles.resolve(paper.path(), relative);
             if (previous == null) {
                 if (!Files.notExists(source.getParent(), NOFOLLOW_LINKS)) {
-                    StagingFiles.checkFolder(source.getParent());
+                    baseline.folder(source.getParent());
                 }
                 if (!Files.notExists(source, NOFOLLOW_LINKS)) {
                     conflicts.add(relative);
@@ -189,10 +208,12 @@ public final class PaperStaging implements AutoCloseable {
             } else if (!baseline.matches(source, previous)) {
                 conflicts.add(relative);
             }
-            if (!entry.getValue().equals(previous)) {
-                changes.add(new Change(relative, Optional.ofNullable(previous), entry.getValue()));
+            if (!proposal.equals(previous)) {
+                changes.add(new Change(relative, Optional.ofNullable(previous), proposal));
             }
         }
+        reader.verify();
+        baseline.verify();
         // Compare both key sets. A local deletion while the agent writes must not turn
         // a previously unapproved chapter into an apparently new file.
         var current = StagingFiles.unselectedManuscripts(paper.path(), original.keySet());

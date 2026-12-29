@@ -3,7 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.staging;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -12,6 +13,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -20,18 +22,15 @@ import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.READ;
 
-/** The same path, size and content checks apply to the original and proposed text. */
+/** A single scan of approved sources or their disposable working copy. */
 final class StagingFiles {
-    static final int MAX_FILES = 32;
-    private static final int MAX_FILE = 512 * 1024;
-    private static final int MAX_TOTAL = 4 * 1024 * 1024;
-    private static final int MAX_MANIFEST = 8 * 1024 * 1024;
     private static final Set<String> DIRECTORIES = Set.of("manuscript", "research", "lean", "experiments");
     private static final Pattern ALLOWED = Pattern.compile(
-            "manuscript/((main|supplement|chapter[0-9]{1,4})\\.tex|references\\.bib)|research/(problem|claims)\\.md|"
-            + "lean/(Main|Proof|Lemma[0-9]{1,4})\\.lean|"
-            + "experiments/(main|check|experiment[0-9]{1,4})\\.(py|cpp)");
+            "manuscript/((main|supplement|chapter[0-9]++)\\.tex|references\\.bib)|research/(problem|claims)\\.md|"
+            + "lean/(Main|Proof|Lemma[0-9]++)\\.lean|"
+            + "experiments/(main|check|experiment[0-9]++)\\.(py|cpp)");
     // Defense in depth. The caller must review and approve the exact anonymous text before preparation.
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)\\\\(?:author(?!\\s*\\{(?:anonymous)?\\})|authors|authorrunning|IEEEauthorblock[NA]|thanks"
@@ -43,8 +42,9 @@ final class StagingFiles {
             + "|password|(?:secret|token)[\"']?\\s*[:=]|sk-[a-z0-9_-]{12}|gh[pousr]_|-----begin [a-z0-9 _-]{0,64}private key"
             + "|[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]");
 
-    private int bytes;
-    private int count;
+    private final Map<Path, RecoveryFiles.SourceDirectory> folders = new HashMap<>();
+    private final char[] buffer = new char[8192];
+    private long bytes;
 
     record Root(Path path, Object key) {
         void verify() throws IOException {
@@ -54,8 +54,9 @@ final class StagingFiles {
 
     static Root directory(Path supplied) throws IOException {
         Path path = supplied.toAbsolutePath();
-        if (!RecoveryFiles.attributes(path).isDirectory()) throw new IOException("工作位置不是目录");
-        return new Root(path, RecoveryFiles.fileKey(path));
+        var entry = RecoveryFiles.inspect(path);
+        if (!entry.attributes().isDirectory()) throw new IOException("工作位置不是目录");
+        return new Root(path, entry.key());
     }
 
     static boolean isLink(Path path, BasicFileAttributes attrs) throws IOException {
@@ -70,6 +71,7 @@ final class StagingFiles {
         Path folder = paper.resolve("manuscript");
         if (Files.notExists(folder, NOFOLLOW_LINKS)) return Map.of();
         checkFolder(folder);
+        var source = new RecoveryFiles.SourceDirectory(folder);
         var snapshots = new TreeMap<String, Draft>();
         try (var entries = Files.newDirectoryStream(folder)) {
             for (Path file : entries) {
@@ -77,12 +79,12 @@ final class StagingFiles {
                 if (java.io.File.separatorChar == '\\') name = name.toLowerCase(Locale.ROOT);
                 String relative = "manuscript/" + name;
                 if (!ALLOWED.matcher(relative).matches() || selected.contains(relative)) continue;
-                var attrs = RecoveryFiles.attributes(file);
-                if (!attrs.isRegularFile()) throw new IOException("请核对论文源码文件");
-                var draft = new Draft(RecoveryFiles.fileKey(file), attrs.size(), attrs.lastModifiedTime());
+                var entry = source.inspectFile(file);
+                var draft = new Draft(entry.key(), entry.attributes().size(), entry.attributes().lastModifiedTime());
                 if (snapshots.putIfAbsent(relative, draft) != null) throw new IOException("论文源码文件重名");
             }
         }
+        source.verifyUnchanged();
         return Map.copyOf(snapshots);
     }
 
@@ -127,30 +129,101 @@ final class StagingFiles {
     static byte[] manifestDigest(Path paper) throws IOException {
         checkPending(paper);
         Path path = paper.resolve("paper.json");
+        RecoveryFiles.Entry before;
         try {
-            return MessageDigest.getInstance("SHA-256").digest(RecoveryFiles.read(path, MAX_MANIFEST));
+            before = RecoveryFiles.inspect(path);
         } catch (NoSuchFileException missing) {
             return new byte[0];
+        }
+        if (!before.attributes().isRegularFile()) throw new IOException("论文清单不是普通文件");
+        try (var in = Files.newInputStream(path, NOFOLLOW_LINKS)) {
+            var digest = MessageDigest.getInstance("SHA-256");
+            byte[] block = new byte[64 * 1024];
+            long bytes = 0;
+            for (int n; (n = in.read(block)) != -1;) {
+                if (n > before.attributes().size() - bytes) throw new IOException("读取期间论文清单增长");
+                digest.update(block, 0, n);
+                bytes += n;
+            }
+            verifyFile(before, RecoveryFiles.inspect(path), bytes);
+            return digest.digest();
         } catch (NoSuchAlgorithmException unavailable) {
             throw new AssertionError(unavailable);
         }
     }
 
-    String read(Path file) throws IOException {
-        checkFolder(file.getParent());
-        if (++count > MAX_FILES) throw new IOException("研究副本超过文件个数限制");
-        byte[] content = RecoveryFiles.read(file, Math.min(MAX_FILE, MAX_TOTAL - bytes));
-        bytes += content.length;
-        String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content)).toString();
+    private static void verifyFile(RecoveryFiles.Entry before, RecoveryFiles.Entry after, long size) throws IOException {
+        if (size != before.attributes().size() || size != after.attributes().size() || !before.key().equals(after.key())
+                || !before.attributes().lastModifiedTime().equals(after.attributes().lastModifiedTime())) {
+            throw new IOException("读取期间文件或文件身份发生变化");
+        }
+    }
+
+    RecoveryFiles.SourceDirectory folder(Path path) throws IOException {
+        var source = folders.get(path);
+        if (source == null) {
+            checkFolder(path);
+            source = new RecoveryFiles.SourceDirectory(path);
+            folders.put(path, source);
+        }
+        return source;
+    }
+
+    void verify() throws IOException {
+        for (var entry : folders.entrySet()) {
+            checkFolder(entry.getKey());
+            entry.getValue().verifyUnchanged();
+        }
+    }
+
+    void checkSpace(Path destination) throws IOException {
+        if (bytes > Files.getFileStore(destination).getUsableSpace()) throw new IOException("工作副本磁盘空间不足");
+    }
+
+    static void checkText(String text) throws IOException {
         if (SENSITIVE.matcher(text).find()) {
             throw new IOException("请先核对署名、个人资料、凭据或非文本内容");
         }
-        return text;
+    }
+
+    // Reuse the already checked immutable input when every character matches. Only materialize
+    // changed text, so a review does not retain a second copy of every approved document.
+    String read(Path file, String approved) throws IOException {
+        var source = folder(file.getParent());
+        var before = source.inspectFile(file);
+        try (var channel = FileChannel.open(file, READ, NOFOLLOW_LINKS);
+             var reader = Channels.newReader(channel, StandardCharsets.UTF_8.newDecoder(), -1)) {
+            StringBuilder changed = approved == null ? new StringBuilder() : null;
+            int offset = 0;
+            for (int n; (n = reader.read(buffer)) != -1;) {
+                if (channel.position() > before.attributes().size()) throw new IOException("读取期间研究文件增长");
+                if (changed == null) {
+                    int i = 0;
+                    while (i < n && offset + i < approved.length() && buffer[i] == approved.charAt(offset + i)) i++;
+                    if (i == n) {
+                        offset += n;
+                        continue;
+                    }
+                    changed = new StringBuilder().append(approved, 0, offset);
+                }
+                changed.append(buffer, 0, n);
+            }
+            long size = channel.position();
+            verifyFile(before, source.inspectFile(file), size);
+            if (size > Long.MAX_VALUE - bytes) throw new IOException("工作副本大小超出本机容量");
+            bytes += size;
+            if (changed == null && offset == approved.length()) return approved;
+            String text = changed == null ? approved.substring(0, offset) : changed.toString();
+            checkText(text);
+            return text;
+        } catch (OutOfMemoryError exhausted) {
+            throw new IOException("内存不足，无法完整核对研究文件", exhausted);
+        }
     }
 
     boolean matches(Path file, String approved) throws IOException {
         try {
-            return read(file).equals(approved);
+            return read(file, approved).equals(approved);
         } catch (NoSuchFileException missing) {
             return false;
         }
