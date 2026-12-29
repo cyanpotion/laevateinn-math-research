@@ -56,6 +56,10 @@ class ZenodoDisclosureTest {
 
     private static void write(Path file, String author, boolean comment) throws IOException {
         try (var doc = new PDDocument()) {
+            // A private annotation on the last page must still block a long preprint.
+            if (comment) {
+                for (int i = 0; i < 300; i++) doc.addPage(new PDPage());
+            }
             var page = new PDPage();
             doc.addPage(page);
             doc.getDocumentInformation().setAuthor(author);

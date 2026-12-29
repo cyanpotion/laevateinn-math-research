@@ -1,7 +1,10 @@
 package com.xenoamess.cyan_potion.laevateinn.zenodo;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Author;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Metadata;
@@ -10,6 +13,9 @@ import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Receipt;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Review;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Stage;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -62,6 +68,77 @@ class ZenodoClientTest {
 
     private Review review(Plan plan) {
         return new Review(plan.sha256(), "private-evidence", "private-audit", true);
+    }
+
+    // Synthetic build receipt and last-page stream exercise the archive without a TeX installation.
+    private void archiveLongArticle(Notebook book, String id) throws Exception {
+        try (var document = new PDDocument()) {
+            for (int i = 0; i < 301; i++) document.addPage(new PDPage());
+            var stream = new PDStream(document);
+            try (var output = stream.createOutputStream()) {
+                byte[] block = " ".repeat(64 * 1024).getBytes(StandardCharsets.US_ASCII);
+                for (int i = 0; i < 512; i++) output.write(block);
+                output.write("q Q\n".getBytes(StandardCharsets.US_ASCII));
+            }
+            document.getPage(300).setContents(stream);
+            document.save(file.toFile());
+        }
+        byte[] pdf = Files.readAllBytes(file);
+        assertTrue(pdf.length > 32 << 20);
+        String source = ArticleSource.write(METADATA.title(), "A synthetic article.");
+        var sha = MessageDigest.getInstance("SHA-256");
+        String texHash = HexFormat.of().formatHex(sha.digest(source.getBytes(StandardCharsets.UTF_8)));
+        String pdfHash = HexFormat.of().formatHex(sha.digest(pdf));
+        String log = "engine=TeX-Live-pdflatex\nshellEscape=disabled\nsourceSha256=" + texHash
+                + "\npdfSha256=" + pdfHash + "\npages=301\nexitCode=0\npasses=1\n";
+        var receipt = JSON.createObjectNode().put("schema", 1).put("paperId", id).put("edition", 1)
+                .put("sourceSha256", texHash).put("pdfSha256", pdfHash).put("log", log);
+        book.store().saveDraft(id, 0, source, pdf, JSON.writeValueAsBytes(receipt));
+    }
+
+    @Test void longArticleRequiresTheLastPublicByteAndOnlyRetriesAnonymousReadback() throws Exception {
+        Path profile = folder.resolve("profile");
+        var book = new Notebook(folder, profile);
+        String id = book.start(book.topics().add("Trees", "How many edges?").id(), "").id();
+        archiveLongArticle(book, id);
+        var reopened = new Notebook(folder, profile);
+        assertTrue(reopened.articleBuildVerified(id, 1));
+        String form = PreprintDesk.template(reopened, id, 1, folder, profile)
+                .replace("本机账号=", "本机账号=local").replace("英文题名=", "英文题名=Test preprint")
+                .replace("摘要=", "摘要=Consider a < b & c.").replace("AI 披露=", "AI 披露=Editing only.")
+                .replace("日期=", "日期=2026-01-01").replace("许可=", "许可=cc-by-4.0")
+                .replace("作者=", "作者=Example, Alice|Test Institute|0000-0002-1694-233X");
+        var saved = PreprintDesk.save(reopened, id, 1, folder, profile, form);
+        assertTrue(saved.startsWith("已保存"), saved);
+        var pub = PreprintDesk.publication(reopened, id, 1, profile);
+        assertEquals(Files.size(file), pub.size());
+        String download = "/api/records/123/files/main.pdf/content";
+        try (var client = new ZenodoClient(Site.SANDBOX, TOKEN.toCharArray(), new Routes(), (request, limit) -> {
+            var reply = remote.send(request, limit);
+            if (request.uri().getPath().equals(download)) {
+                assertEquals(pub.size(), limit);
+                if (remote.anonymousReads == 2) reply.body()[limit - 1] ^= 1;
+            }
+            return reply;
+        })) {
+            var plan = client.prepare(id, "v1", pub.pdf(), pub.metadata());
+            assertEquals(pub.sha256(), plan.sha256());
+            assertEquals(pub.size(), plan.size());
+            assertTrue(remote.requests.isEmpty());
+            var journal = new PublicationJournal(profile.resolve("publications"), "local", Site.SANDBOX,
+                    id, "v1", pub.sha256());
+            var mismatch = assertThrows(IOException.class,
+                    () -> journal.publish(client, plan, review(plan), PUBLIC_RELEASE));
+            assertTrue(mismatch.getMessage().contains("公开 PDF 与本次发布版本不一致"));
+            assertEquals(2, remote.anonymousReads);
+            assertEquals(Stage.PENDING, journal.history().getLast().receipt().stage());
+            assertArrayEquals(Files.readAllBytes(file), remote.pdf);
+            int sent = remote.requests.size();
+            assertEquals(Stage.VERIFIED, journal.verifyPublic(client, plan).stage());
+            assertEquals(List.of("GET /api/records/123", "GET " + download),
+                    remote.requests.subList(sent, remote.requests.size()));
+            assertEquals(1, remote.publications);
+        }
     }
 
     private static final class Routes extends ProxySelector {
