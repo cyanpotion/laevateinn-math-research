@@ -136,6 +136,36 @@ final class StudioReadingJourneyTest {
         }
     }
 
+    @Test void jumpInsideCompanionReadingKeepsCorrectionsOnFourDigitPages() throws Exception {
+        byte[] pdf = manuscript(1001);
+        Path profile = home.resolve("profile");
+        try (var room = new ResearchSession(home, profile, false)) {
+            room.nativeEditor();
+            room.notebook.importPdf(Files.write(home.resolve("long-book.pdf"), pdf));
+            click(room, "library", "book_0", "reader", "reading_open", "reading_jump");
+            room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+            room.chatText("2147483648");
+            click(room, "form_confirm");
+            assertNull(control(room, "reading_prev"));
+            click(room, "reading_jump");
+            room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+            room.chatText("１００１");
+            click(room, "form_confirm");
+            assertNull(control(room, "reading_next"));
+            click(room, "reading_edit");
+            room.chatText("末页的本地修订");
+            click(room, "form_confirm", "reading_pdf");
+            assertEquals(1001, room.state().path("page").asInt());
+            var saved = archive(room, pdf);
+            assertEquals("末页的本地修订", saved.get(1001, 1, LAST).revision());
+            assertNull(saved.get(1, 1, FIRST));
+            click(room, "reading_open", "reading_edit");
+            assertNotNull(control(room, "form_confirm"));
+            click(room, "form_cancel");
+            assertTrue(BudgetLog.load(profile).receipts().isEmpty());
+        }
+    }
+
     @Test void reopeningTheSamePdfPageRestoresItsSecondPassage() throws Exception {
         byte[] pdf = PaperPdf.draft("Paths", "Given a finite graph, count the edges along a single path.\n".repeat(30));
         Path profile = home.resolve("profile");
@@ -255,20 +285,25 @@ final class StudioReadingJourneyTest {
     }
 
     private static byte[] manuscript() throws IOException {
+        return manuscript(3);
+    }
+
+    private static byte[] manuscript(int pages) throws IOException {
         try (var doc = new PDDocument()) {
             var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
-            for (String text : List.of(FIRST, "", LAST)) {
+            for (int i = 0; i < pages; i++) {
                 var page = new PDPage();
                 doc.addPage(page);
+                if (i > 1 && i < pages - 1) continue;
                 try (var out = new PDPageContentStream(doc, page)) {
-                    if (text.isEmpty()) {
+                    if (i == 1) {
                         var scan = new BufferedImage(12, 12, BufferedImage.TYPE_INT_RGB);
                         out.drawImage(LosslessFactory.createFromImage(doc, scan), 10, 10);
                     } else {
                         out.beginText();
                         out.setFont(font, 12);
                         out.newLineAtOffset(40, 700);
-                        out.showText(text);
+                        out.showText(i == 0 ? FIRST : LAST);
                         out.endText();
                     }
                 }

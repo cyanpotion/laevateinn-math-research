@@ -30,7 +30,6 @@ final class StudioReadingArchive {
     private static final String MEMORY = "本机内存不足，无法处理完整伴读记录。";
     private static final int HEADER = "v1\t".length() + 64 + 1;
     private static final int POSITION_LIMIT = 128;
-    private static final int MAX_PARTS = 2000;
     private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
     private static final Set<String> MODES = Set.of("source", "chinese", "parallel", "notes");
 
@@ -87,7 +86,7 @@ final class StudioReadingArchive {
 
     // Moving between paragraphs must not rewrite or reread an entire book's translations.
     synchronized void position(String mode, int index) throws IOException {
-        if (mode == null || !MODES.contains(mode) || index < 0 || index >= MAX_PARTS) {
+        if (mode == null || !MODES.contains(mode) || index < 0) {
             throw new IOException("请核对伴读模式和段落位置。");
         }
         ProfileFiles.update(profile, DIRECTORY, cursor, current -> {
@@ -104,7 +103,7 @@ final class StudioReadingArchive {
         String[] fields = new String(bytes, US_ASCII).stripTrailing().split("\t", 5);
         if (fields.length != 4 || !MODES.contains(fields[3])) throw new IOException(INVALID);
         int index = number(fields[2]);
-        if (index < 0 || index >= MAX_PARTS || !Arrays.equals(bytes, encode(cursor, index + "\t" + fields[3] + "\n"))) {
+        if (index < 0 || !Arrays.equals(bytes, encode(cursor, index + "\t" + fields[3] + "\n"))) {
             throw new IOException(INVALID);
         }
         return new Position(fields[3], index);
@@ -144,7 +143,7 @@ final class StudioReadingArchive {
     }
 
     private static boolean validLocation(int page, int part) {
-        return page > 0 && page <= 300 && part > 0 && part <= MAX_PARTS;
+        return page > 0 && part > 0;
     }
 
     private static boolean valid(Entry entry) {

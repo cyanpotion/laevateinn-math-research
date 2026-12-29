@@ -162,20 +162,86 @@ class ReadingPassagesTest {
         }
     }
 
-    @Test void oversizedPageAbortsTheEntirePreview() throws Exception {
-        byte[] pdf = pdf("First", "x".repeat(50_001), "Last");
+    @Test void denseVisiblePageKeepsAllGlyphsThroughTheLastPageOfALongBook() throws Exception {
+        try (var doc = new PDDocument()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            for (int i = 0; i < 300; i++) doc.addPage(new PDPage());
+            var page = new PDPage();
+            doc.addPage(page);
+            try (var out = new PDPageContentStream(doc, page)) {
+                out.beginText();
+                out.setFont(font, 1);
+                out.setLeading(2);
+                out.newLineAtOffset(4, 750);
+                for (int i = 0; i < 46; i++) {
+                    out.showText("x".repeat(1200));
+                    out.newLine();
+                }
+                out.showText("Last visible line");
+                out.endText();
+            }
+            var read = ReadingPassages.extract(save(doc));
+            assertEquals(301, read.pageCount());
+            assertEquals(300, read.unreadablePages().size());
+            assertTrue(read.page(300).isEmpty());
+            assertEquals(read.passages(), read.page(301));
+            assertEquals(301, read.passages().getFirst().page());
+            assertEquals(55_200, read.passages().stream().flatMapToInt(s -> s.text().chars())
+                    .filter(c -> c == 'x').count());
+            assertTrue(read.passages().getLast().text().endsWith("Last visible line"));
+        }
+    }
+
+    @Test void expandedUnicodePassagesReachTheEndWithoutChangingSelectionSize() throws Exception {
+        // Exercise the full text volume with a small PDF and relatively few glyph positions.
+        try (var doc = new PDDocument()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            var mapping = new PDStream(doc);
+            try (var writer = mapping.createOutputStream()) {
+                writer.write("""
+                        begincmap
+                        1 begincodespacerange <00> <FF> endcodespacerange
+                        1 beginbfchar <78> <%s> endbfchar
+                        endcmap
+                        """.formatted("0078".repeat(64)).getBytes(UTF_8));
+            }
+            font.getCOSObject().setItem(COSName.TO_UNICODE, mapping);
+            for (int i = 0; i < 55; i++) {
+                var page = new PDPage();
+                doc.addPage(page);
+                try (var out = new PDPageContentStream(doc, page)) {
+                    out.beginText();
+                    out.setFont(font, 1);
+                    out.newLineAtOffset(10, 400);
+                    out.showText("x".repeat(1000));
+                    out.endText();
+                }
+            }
+            var read = ReadingPassages.extract(save(doc));
+            assertEquals(3_520_000, read.characters());
+            assertEquals(2200, read.passages().size());
+            String part = "x".repeat(1600);
+            assertEquals(new Passage(55, 40, part), read.passages().getLast());
+            assertEquals(new Passage(51, 1, part), read.passages().get(2000));
+            assertEquals(new Passage(1, 1, part), read.page(1).getFirst());
+            assertTrue(read.passages().stream().allMatch(p -> part.equals(p.text())));
+        }
+    }
+
+    @Test void excessiveOffPageGlyphsAbortTheEntirePreview() throws Exception {
+        byte[] pdf = pdf("First", "x".repeat(50_500), "Last");
         var error = assertThrows(IOException.class, () -> ReadingPassages.extract(pdf));
-        assertTrue(error.getMessage().contains("过长"));
+        assertTrue(error.getMessage().contains("复杂"));
         assertFalse(error.getMessage().contains("First"));
+        assertNull(error.getCause());
     }
 
     @Test void documentBudgetCountsEvenInvisibleGlyphs() throws Exception {
         String[] pages = new String[23];
         java.util.Arrays.fill(pages, "x".repeat(50_000));
-        pages[22] = "y";
         byte[] pdf = pdf(pages);
         var error = assertThrows(IOException.class, () -> ReadingPassages.extract(pdf));
-        assertTrue(error.getMessage().contains("过长"));
+        assertTrue(error.getMessage().contains("复杂"));
     }
 
     @Test void invalidAndEncryptedPdfsFailWithoutExposingInput() throws Exception {

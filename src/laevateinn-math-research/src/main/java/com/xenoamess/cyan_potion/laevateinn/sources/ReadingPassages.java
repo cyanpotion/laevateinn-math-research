@@ -5,8 +5,6 @@ import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
-import org.apache.pdfbox.io.RandomAccessReadBuffer;
-import org.apache.pdfbox.pdfparser.PDFParser;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDFont;
@@ -19,23 +17,25 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.io.StringWriter;
 import java.text.BreakIterator;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.RandomAccess;
 import java.util.stream.IntStream;
 
 /** Local text-layer preview of one PDF snapshot. Review the exact passages before authorizing any disclosure. */
 public final class ReadingPassages {
     private static final int PART_LIMIT = 1_600;
-    private static final int MAX_PASSAGES = 2_000;
-    private static final int PAGE_LIMIT = 50_000;
-    private static final int DOCUMENT_LIMIT = 1_100_000;
+    // Discarded glyphs still cost CPU, even though they never become readable text.
+    private static final int HIDDEN_PER_PAGE = 50_000;
+    private static final int HIDDEN_TOTAL = 1_100_000;
     private static final int OPERATOR_LIMIT = 2_000_000;
     private final List<List<Passage>> pages;
     private final List<Passage> passages;
     private final List<Integer> unreadablePages;
-    private final int characters;
+    private final long characters;
 
     /** Both the PDF page and the part within that page start at one. */
     public record Passage(int page, int part, String text) {
@@ -44,38 +44,61 @@ public final class ReadingPassages {
         }
     }
 
-    private ReadingPassages(List<List<Passage>> pages) {
-        this.pages = List.copyOf(pages);
-        passages = pages.stream().flatMap(List::stream).toList();
-        if (passages.size() > MAX_PASSAGES) throw new Limit();
+    // Keep checked text once per page. Only materialize the requested part and reuse it while painting.
+    private record Slice(int page, int part, String source, int start, int end) {
+        @Override public String toString() { return "Slice[page=" + page + ", part=" + part + "]"; }
+    }
+
+    private static final class Parts extends AbstractList<Passage> implements RandomAccess {
+        private final List<Slice> slices;
+        private volatile Passage recent;
+
+        Parts(List<Slice> slices) { this.slices = List.copyOf(slices); }
+        @Override public int size() { return slices.size(); }
+        @Override public Passage get(int index) {
+            Slice slice = slices.get(index);
+            Passage last = recent;
+            if (last != null && last.page == slice.page && last.part == slice.part) return last;
+            return recent = new Passage(slice.page, slice.part, slice.source.substring(slice.start, slice.end));
+        }
+    }
+
+    private ReadingPassages(List<Slice> slices, int[] sizes) {
+        passages = Collections.unmodifiableList(new Parts(slices));
+        var byPage = new ArrayList<List<Passage>>(sizes.length);
+        int offset = 0;
+        for (int size : sizes) {
+            byPage.add(passages.subList(offset, offset + size));
+            offset += size;
+        }
+        pages = List.copyOf(byPage);
         unreadablePages = IntStream.rangeClosed(1, pages.size()).filter(i -> page(i).isEmpty()).boxed().toList();
-        characters = passages.stream().mapToInt(p -> p.text().length()).sum();
+        characters = slices.stream().mapToLong(s -> s.end - s.start).sum();
     }
 
     public int pageCount() { return pages.size(); }
     public List<Passage> passages() { return passages; }
     public List<Passage> page(int oneBasedPage) { return pages.get(oneBasedPage - 1); }
     public List<Integer> unreadablePages() { return unreadablePages; }
-    public int characters() { return characters; }
+    public long characters() { return characters; }
 
     /** Run on the reader worker. An empty passage list means no page had usable text. */
     public static ReadingPassages extract(byte[] pdf) throws IOException {
         checkCancelled();
         try {
-            PaperPdf.validate(pdf);
-            checkCancelled();
-            try (var source = new RandomAccessReadBuffer(pdf); var document = new PDFParser(source).parse(false)) {
+            return PaperPdf.readBook(pdf, document -> {
+                checkCancelled();
                 var reader = new Pages(document.getNumberOfPages());
                 reader.writeText(document, reader.text);
                 checkCancelled();
-                return new ReadingPassages(reader.pages);
+                return new ReadingPassages(reader.slices, reader.sizes);
+            });
+        } catch (IOException malformed) {
+            checkCancelled();
+            if (malformed.getCause() instanceof Limit) {
+                throw new IOException("内存不足或 PDF 排版过于复杂，无法生成完整伴读预览。");
             }
-        } catch (Limit exceeded) {
-            checkCancelled();
-            throw new IOException("PDF 文字过长或排版过于复杂，无法生成完整伴读预览。");
-        } catch (IOException | RuntimeException | StackOverflowError malformed) {
-            checkCancelled();
-            throw new IOException("无法读取伴读文字层，请核对 PDF 是否完整、未加密且在阅读限制内。");
+            throw new IOException("无法读取伴读文字层，请核对 PDF 是否完整、未加密且可用内存充足。");
         }
     }
 
@@ -85,25 +108,42 @@ public final class ReadingPassages {
 
     // Prefer paragraph, line and word boundaries. Keep math symbols and grapheme clusters intact.
     static List<Passage> split(int page, String text) {
-        var parts = new ArrayList<Passage>();
+        var slices = new ArrayList<Slice>();
+        index(page, text, slices);
+        return Collections.unmodifiableList(new Parts(slices));
+    }
+
+    private static void index(int page, String text, List<Slice> slices) {
         var clusters = BreakIterator.getCharacterInstance(Locale.ROOT);
         clusters.setText(text);
+        int part = 0;
         for (int start = 0; start < text.length();) {
+            if (Thread.currentThread().isInterrupted()) throw new Limit();
             int end = text.length();
             if (end - start > PART_LIMIT) {
-                int stop = start + PART_LIMIT;
-                int min = start + PART_LIMIT / 2;
-                int cut = text.lastIndexOf("\n\n", stop);
-                if (cut < min) cut = text.lastIndexOf('\n', stop);
-                if (cut < min) cut = text.lastIndexOf(' ', stop);
-                end = clusters.preceding((cut >= min ? cut : stop) + 1);
+                end = clusters.preceding(preferredCut(text, start) + 1);
                 if (end <= start) throw new Limit();
             }
-            String part = text.substring(start, end).strip();
-            if (!part.isEmpty()) parts.add(new Passage(page, parts.size() + 1, part));
+            int left = start, right = end;
+            while (left < right && Character.isWhitespace(text.charAt(left))) left++;
+            while (right > left && Character.isWhitespace(text.charAt(right - 1))) right--;
+            if (left < right) slices.add(new Slice(page, ++part, text, left, right));
             start = end;
         }
-        return List.copyOf(parts);
+    }
+
+    // Avoid scanning the entire preceding page for each part of an unbroken formula.
+    private static int preferredCut(String text, int start) {
+        int stop = start + PART_LIMIT;
+        int line = -1, word = -1;
+        for (int i = stop; i >= start + PART_LIMIT / 2; i--) {
+            if (text.charAt(i) == '\n') {
+                if (i + 1 < text.length() && text.charAt(i + 1) == '\n') return i;
+                if (line < 0) line = i;
+            } else if (word < 0 && text.charAt(i) == ' ') word = i;
+        }
+        if (line >= 0) return line;
+        return word >= 0 ? word : stop;
     }
 
     // Glyph callbacks cannot throw checked exceptions. Never return a truncated preview.
@@ -112,15 +152,17 @@ public final class ReadingPassages {
     }
 
     private static final class Pages extends PDFTextStripper {
-        private final List<List<Passage>> pages;
+        private final List<Slice> slices = new ArrayList<>();
+        private final int[] sizes;
         private final StringWriter text = new StringWriter();
-        private int pageSize, total, emitted, operators;
+        private int hidden, hiddenTotal, operators;
+        private long available;
         private PDRectangle crop;
         private boolean missing, mapped;
 
         Pages(int pageCount) {
             // PDFBox skips pages without a content stream, including leading and trailing blanks.
-            pages = new ArrayList<>(Collections.nCopies(pageCount, List.of()));
+            sizes = new int[pageCount];
             setShouldSeparateByBeads(false);
             setLineSeparator("\n");
             setParagraphEnd("\n");
@@ -130,6 +172,9 @@ public final class ReadingPassages {
         @Override protected void startPage(PDPage page) throws IOException {
             super.startPage(page);
             crop = page.getCropBox();
+            // PDFBox holds positions for the current page. Earlier pages retain just text and offsets.
+            var vm = Runtime.getRuntime();
+            available = vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
             // Use writing-direction coordinates for sideways pages so each glyph does not start a new line.
             setSortByPosition(page.getRotation() % 180 != 0);
         }
@@ -147,12 +192,16 @@ public final class ReadingPassages {
 
         @Override protected void showGlyph(Matrix matrix, PDFont font, int code, Vector displacement) throws IOException {
             if (Thread.currentThread().isInterrupted()) throw new Limit();
-            if (++pageSize > PAGE_LIMIT || ++total > DOCUMENT_LIMIT) throw new Limit();
-            if (!crop.contains(matrix.getTranslateX(), matrix.getTranslateY())) return;
             var state = getGraphicsState();
             var mode = state.getTextState().getRenderingMode();
-            if (!(mode.isFill() && state.getNonStrokeAlphaConstant() > 0)
-                    && !(mode.isStroke() && state.getAlphaConstant() > 0)) return;
+            boolean visible = mode.isFill() && state.getNonStrokeAlphaConstant() > 0
+                    || mode.isStroke() && state.getAlphaConstant() > 0;
+            if (!visible || !crop.contains(matrix.getTranslateX(), matrix.getTranslateY())) {
+                if (++hidden > HIDDEN_PER_PAGE || ++hiddenTotal > HIDDEN_TOTAL) throw new Limit();
+                return;
+            }
+            // Reserve for the position and PDFBox's per-page layout and duplicate detection.
+            if ((available -= 512) < 0) throw new Limit();
             // PDFBox can skip processTextPosition entirely for an unmapped glyph.
             mapped = false;
             super.showGlyph(matrix, font, code, displacement);
@@ -163,10 +212,8 @@ public final class ReadingPassages {
             String glyph = position.getUnicode();
             if (glyph == null || glyph.isEmpty()) return;
             mapped = true;
-            int extra = glyph.length() - 1;
-            if (extra > PAGE_LIMIT - pageSize || extra > DOCUMENT_LIMIT - total) throw new Limit();
-            pageSize += extra;
-            total += extra;
+            // A mapped glyph can expand into many UTF-16 units in the writer and grapheme index.
+            if ((available -= 16L * glyph.length()) < 0) throw new Limit();
             super.processTextPosition(position);
         }
 
@@ -175,13 +222,15 @@ public final class ReadingPassages {
             checkCancelled();
             String value = text.toString().strip();
             text.getBuffer().setLength(0);
-            if (value.length() > PAGE_LIMIT || value.length() > DOCUMENT_LIMIT - emitted) throw new Limit();
-            emitted += value.length();
+            text.getBuffer().trimToSize();
+            int number = getCurrentPageNo();
             if (!missing && !value.matches("(?U)\\s*(?:\\d{1,3}\\s*)?")
                     && value.codePoints().noneMatch(Pages::unreliable)) {
-                pages.set(getCurrentPageNo() - 1, split(getCurrentPageNo(), value));
+                int first = slices.size();
+                index(number, value, slices);
+                sizes[number - 1] = slices.size() - first;
             }
-            pageSize = 0;
+            hidden = 0;
             missing = false;
         }
 

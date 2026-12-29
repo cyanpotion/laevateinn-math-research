@@ -38,13 +38,13 @@ final class StudioReading {
         }
 
         byte[] verifiedPdf() throws IOException {
-            byte[] bytes = notebook.store().readPdf(paper.id(), edition, 32 << 20);
+            byte[] bytes = notebook.readingPdf(paper.id(), edition).bytes();
             if (!digest.equals(StudioReadTools.hash(bytes))) throw new IOException();
             return bytes;
         }
     }
 
-    // Detect an external edit or replacement between sends without rereading up to 32 MiB per passage.
+    // Detect an external edit or replacement between sends without rereading the book per passage.
     private record Stamp(Path path, Object key, long size, FileTime modified) {
         static Stamp read(Path path) throws IOException {
             var file = RecoveryFiles.inspect(path);
@@ -155,7 +155,13 @@ final class StudioReading {
             }
             case "reading_jump" -> s.edit("跳到原文页 · 输入 1 至 " + document.pageCount(), "" + current().page(), value -> {
                 if (s.reading != this) return;
-                int number = value.strip().matches("[0-9０-９]{1,3}") ? Integer.parseInt(value.strip()) : 0;
+                String input = value.strip();
+                int number;
+                try {
+                    number = input.matches("[0-9０-９]++") ? Integer.parseInt(input) : 0;
+                } catch (NumberFormatException outOfRange) {
+                    number = 0;
+                }
                 if (number < 1 || number > document.pageCount()) s.message = "请输入有效的 PDF 页码。";
                 else if (document.page(number).isEmpty()) s.message = "本页文字无法可靠提取，请回原 PDF 查看。";
                 else select(first[number], mode);

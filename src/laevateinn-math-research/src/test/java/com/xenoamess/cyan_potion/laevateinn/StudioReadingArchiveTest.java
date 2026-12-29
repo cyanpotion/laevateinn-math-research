@@ -147,11 +147,10 @@ class StudioReadingArchiveTest {
         var archive = read();
         assertThrows(IOException.class, () -> archive.position("English", 0));
         assertThrows(IOException.class, () -> archive.position("source", -1));
-        assertThrows(IOException.class, () -> archive.position("notes", 2000));
         assertThrows(IOException.class, () -> archive.save(0, 1, SOURCE, FIRST));
-        assertThrows(IOException.class, () -> archive.save(301, 1, SOURCE, FIRST));
+        assertThrows(IOException.class, () -> archive.save(-1, 1, SOURCE, FIRST));
         assertThrows(IOException.class, () -> archive.save(1, 0, SOURCE, FIRST));
-        assertThrows(IOException.class, () -> archive.save(1, 2001, SOURCE, FIRST));
+        assertThrows(IOException.class, () -> archive.save(1, -1, SOURCE, FIRST));
         String original = "𝔸".repeat(800);
         var longEntry = new Entry("译".repeat(8191) + "𝔸", "注".repeat(20_000), "改".repeat(40_000));
         for (String bad : List.of(" ", "\ud800", original + "x")) {
@@ -164,11 +163,14 @@ class StudioReadingArchiveTest {
             assertThrows(IOException.class, () -> archive.save(1, 1, SOURCE, bad));
         }
         assertFalse(Files.exists(player));
-        archive.position("notes", 1999);
-        archive.save(300, 2000, original, longEntry);
+        archive.position("notes", 12000);
+        archive.save(301, 12001, original, longEntry);
         var restored = read();
-        assertEquals(1999, restored.index());
-        assertEquals(longEntry, restored.get(300, 2000, original));
+        assertEquals(12000, restored.index());
+        assertEquals("notes", restored.mode());
+        assertEquals(longEntry, restored.get(301, 12001, original));
+        assertNull(restored.get(301, 12001, original.substring(2)));
+        assertNull(restored.get(300, 12001, original));
     }
 
     @Test void fullArchiveKeepsLongCorrectionsAcrossRetranslationAndOtherProfileLimitsStayInPlace() throws IOException {
@@ -261,7 +263,7 @@ class StudioReadingArchiveTest {
         archive.position("parallel", 4);
         Path file = record(true);
         String valid = Files.readString(file);
-        for (String body : List.of("-1\tsource\n", "00\tchinese\n", "2000\tnotes\n", "0\tother\n")) {
+        for (String body : List.of("-1\tsource\n", "00\tchinese\n", "2147483648\tnotes\n", "0\tother\n")) {
             String check = StudioReadTools.hash((file.getFileName() + "\t" + body).getBytes(UTF_8));
             Files.writeString(file, "v1\t" + check + "\t" + body);
             assertThrows(IOException.class, this::read);
