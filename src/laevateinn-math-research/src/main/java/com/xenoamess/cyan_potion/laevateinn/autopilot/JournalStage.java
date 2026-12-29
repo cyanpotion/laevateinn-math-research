@@ -112,6 +112,30 @@ public final class JournalStage implements Stage {
                 """.formatted(String.join("、", FIELDS), String.join("、", SOURCES));
     }
 
+    @Override public String format(Context context, boolean independent) {
+        String contract = format(independent);
+        var run = context.run();
+        var current = run.pending();
+        var events = run.history();
+        if (independent || run.step() != 2 || current == null || events.size() < 3
+                || events.getLast().action() != ResearchRun.Action.DISPATCH) return contract;
+        var event = events.get(events.size() - 2);
+        var previous = event.attempt();
+        var report = event.report();
+        if (event.action() != ResearchRun.Action.RETRY || event.step() != 2 || previous == null
+                || !previous.revision().equals(current.revision()) || !previous.rulesVersion().equals(current.rulesVersion())
+                || previous.instructionCount() != current.instructionCount() || report == null
+                || !current.revision().equals(report.revision()) || !report.receipts().isEmpty()
+                || report.localGapCount() != 1) return contract;
+        // Only fixed local notices may travel. Neither the rejected value nor the desk's
+        // reading copy, free-form reason or storage digest belongs in a new request.
+        String gap = report.localGaps().getFirst();
+        String notice = report.meaning() == StepReport.Meaning.COMPLETE && isFieldWarning(gap)
+                ? gap : JournalDraft.notice(event, gap);
+        return notice.isEmpty() ? contract : contract + "\n上轮选刊未通过。" + notice
+                + "条次仅对应上轮候选。请重新查证公开资料，逐条核对本轮相应字段。";
+    }
+
     @Override public String context(Context context) throws IOException {
         return desk(context, context.edition()).directions();
     }
