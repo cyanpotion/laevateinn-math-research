@@ -160,11 +160,15 @@ final class StudioChatSwitchJourneyTest {
         }
     }
 
-    private void openPaper(String id) {
+    private void openPaper(String id) throws InterruptedException, IOException {
         click("library");
         click("book_" + room.papers.stream().map(p -> p.id()).toList().indexOf(id));
         assertEquals(id, room.paper.id());
         click("chat");
+        var files = room.chat.attachments();
+        await(() -> !files.busy());
+        assertEquals(1, files.count(), files.notice());
+        assertEquals("PRIVATE draft " + id, files.automatic().text(1));
     }
 
     // The second desktop must recover the conversation from the profile, without any live session objects.
@@ -183,6 +187,16 @@ final class StudioChatSwitchJourneyTest {
             first.await(() -> !advisor.listModels().isEmpty());
             first.openPaper("paper-a");
             session.chatText("甲的原题");
+            // Opening chat from the desk includes the displayed edition. Decline it and send only the question.
+            first.click("chat_send");
+            assertTrue(session.approval.showing());
+            assertFalse(session.chat.busy());
+            first.click("approval_cancel");
+            first.click("chat_attachments");
+            first.click("chat_attach_0");
+            first.click("chat_attach_done");
+            assertTrue(session.chat.attachments().documents().isEmpty());
+            assertEquals("甲的原题", session.chat.input.text());
             first.click("chat_send");
             first.await(() -> !session.chat.busy());
             assertEquals(List.of(PAGE), session.chat.dialogue.sources(0));
@@ -247,6 +261,7 @@ final class StudioChatSwitchJourneyTest {
                 assertTrue(room.chat.dialogue.turns().isEmpty());
                 click("chat_history");
                 click("chat_pick_" + room.chat.dialogue.threads().getFirst().id());
+                assertTrue(room.chat.attachments().documents().isEmpty());
                 assertTrue(room.chat.input.text().isEmpty());
                 assertFalse(room.chat.dialogue.autoSearch());
                 assertEquals(List.of(PAGE), room.chat.dialogue.sources(0));
