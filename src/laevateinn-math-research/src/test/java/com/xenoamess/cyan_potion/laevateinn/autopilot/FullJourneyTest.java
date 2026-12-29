@@ -483,16 +483,21 @@ final class FullJourneyTest {
         return proofReply(data);
     }
 
-    static boolean isolatedWorkspace(boolean workspace) {
-        return workspace && java.io.File.separatorChar == '\\'
+    private static boolean windowsLean4371() {
+        return java.io.File.separatorChar == '\\'
                 && "4.37.1".equals(System.getProperty("laevateinn.test.nativeVersion", "4.37.1"));
+    }
+
+    static boolean isolatedWorkspace(boolean workspace) {
+        return workspace && windowsLean4371();
     }
 
     // A Windows source replay provisions separate AppContainers. Repair also repeats the
     // proof submission and the citation audit, for 19 simulated turns instead of 15.
     private static int waitSeconds(boolean workspace, boolean repair) {
         if (isolatedWorkspace(workspace)) return repair ? 1200 : 900;
-        return workspace && repair ? 420 : 240;
+        // The Windows native repair also repeats both checks, without the workspace setup cost.
+        return repair && (workspace || windowsLean4371()) ? 420 : 240;
     }
 
     static void workspaceJourney(boolean repair, Executable journey) {
