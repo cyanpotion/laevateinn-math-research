@@ -35,8 +35,11 @@ final class JournalRetryContextTest {
         var retry = retry(failed.gaps().getFirst(), 1);
         var next = context(retry.dispatch("v1", "rules"));
         String contract = stage.format(next, false);
-        assertTrue(contract.contains("第 2 条的费用来源未通过字段检查。"));
+        assertTrue(contract.contains("第 2 条的费用来源未通过字段检查。第三栏核查日请按 YYYY-MM-DD 填写真实日期。"));
         assertFalse(contract.contains("private") || contract.contains("Example 2"));
+        assertFalse(contract.contains("bad date") || contract.contains("2025-10-01"));
+        String forged = failed.gaps().getFirst() + "private";
+        assertEquals(stage.format(false), stage.format(context(retry(forged, 1).dispatch("v1", "rules")), false));
         assertEquals(stage.format(true), stage.format(next, true));
         assertEquals(stage.format(false), stage.format(context(retry.dispatch("v2", "rules")), false));
         assertEquals(stage.format(false), stage.format(context(retry.dispatch("v1", "other")), false));

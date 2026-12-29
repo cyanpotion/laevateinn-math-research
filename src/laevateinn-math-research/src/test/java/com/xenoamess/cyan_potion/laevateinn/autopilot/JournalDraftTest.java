@@ -206,7 +206,8 @@ public class JournalDraftTest {
                 "https://synthetic.invalid/private | private finding | bad date | 2025-10-01");
         var evidence = stage.apply(context, answer(data, Meaning.INCOMPLETE, true), null);
         String reason = "本轮选刊答复尚未完成，请继续逐刊核查。";
-        String notice = "选刊草案未通过字段或隐私检查，未保存。第 2 条的费用来源未通过字段检查。";
+        String notice = "选刊草案未通过字段或隐私检查，未保存。第 2 条的费用来源未通过字段检查。"
+                + "第三栏核查日请按 YYYY-MM-DD 填写真实日期。";
         assertEquals(List.of(reason + "\n" + notice), evidence.gaps());
         assertTrue(evidence.receipts().isEmpty());
         assertTrue(book.store().readEvidence(id, path(context)).isEmpty());
