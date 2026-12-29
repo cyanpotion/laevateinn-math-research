@@ -414,5 +414,6 @@ final class StudioStory {
         c.button("story_menu", "绿色笔记本", 296, 791, 210, 54, false, false);
         c.button("library", "打开书架", 526, 791, 207, 54, false, false);
         if (hasDesk) c.button("desk", "继续刚才的研究", 752, 791, 262, 54, true, false);
+        else c.button("last_page", "接着上次读", 752, 791, 262, 54, false, false);
     }
 }

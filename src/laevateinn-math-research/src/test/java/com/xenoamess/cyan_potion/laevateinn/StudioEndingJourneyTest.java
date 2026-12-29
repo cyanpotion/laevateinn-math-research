@@ -106,11 +106,13 @@ final class StudioEndingJourneyTest {
 
         try (var room = new ResearchSession(home, profile, false)) {
             assertEquals("ROOM", room.state().path("screen").asText());
-            press(room, "last_page", "room", "story");
+            assertNull(room.paper);
+            press(room, "story");
             assertTrue(room.state().path("story").path("ended").asBoolean());
             press(room, "story_chapter_9", "story_skip");
             assertEnding(room);
-            press(room, "desk");
+            press(room, "last_page");
+            assertEquals("DESK", room.state().path("screen").asText());
             assertEquals(current, room.paper.id());
             assertEquals(paused, room.run);
             press(room, "resume");

@@ -93,10 +93,12 @@ final class StudioStoryTest {
         assertEquals(true, story.state().get("ended"));
         frame(story, c, true);
         assertNotNull(c.find("desk"));
+        assertNull(c.find("last_page"));
         assertNotNull(c.find("library"));
         assertNotNull(c.find("room"));
         frame(story, c, false);
         assertNull(c.find("desk"));
+        assertNotNull(c.find("last_page"));
         story.press("story_menu");
         story.open(100, 100, false);
         frame(story, c, false);
