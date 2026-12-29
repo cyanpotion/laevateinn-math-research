@@ -12,11 +12,86 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioApprovalPanelTest {
+    @Test void chatPreviewKeepsTheLastWordsWithTheQuestionAndPreservesConsent() throws IOException {
+        var c = new StudioCanvas();
+        String title = "账号「演示」\n可能消耗 ChatGPT 方案用量";
+        String attachments = """
+                本轮附件 · 3 份
+                第 17 / 18 页
+                图论例题 · 第 1 版
+                第 2 份 · 本机 #1234abcd
+                第 1 / 18 页 · 图论例题.pdf
+                第 3 份 · 本机 #5678efab
+                第 1 / 18 页 · 图论例题.pdf
+                不会发送本机路径或短号。
+                """;
+        // Reproduce the fifteen visible rows independently of the host's Chinese font.
+        String message = """
+                如需移除材料，请取消并打开「附件」。
+
+                本段已关闭搜索。
+
+                本条消息
+                请先看第 1 份附件。请解释第 17 页，再看下一
+                页。""";
+        for (String heading : List.of("确认发送附件", "换号后续聊", "恢复后续聊")) {
+            var panel = new StudioApprovalPanel(heading, title, attachments + message, true);
+            var first = paint(c, panel);
+            var notes = pixels(c, 181, 66);
+            var warning = pixels(c, 655, 58);
+            var body = pixels(c, 264, 368);
+            assertNotNull(first.get("approval_next"));
+            panel.turn(1);
+            var last = paint(c, panel);
+            assertNull(last.get("approval_next"));
+            assertEquals(first.get("approval_confirm"), last.get("approval_confirm"));
+            assertArrayEquals(notes, pixels(c, 181, 66));
+            assertArrayEquals(warning, pixels(c, 655, 58));
+            var tail = pixels(c, 264, 368);
+            paint(c, new StudioApprovalPanel(heading, title, attachments, true));
+            assertArrayEquals(body, pixels(c, 264, 368));
+            paint(c, new StudioApprovalPanel(heading, title, message, true));
+            assertArrayEquals(tail, pixels(c, 264, 368));
+            panel.turn(-1);
+            paint(c, panel);
+            assertArrayEquals(body, pixels(c, 264, 368));
+        }
+    }
+
+    @Test void singleParagraphSpansBalancedChatPagesWithoutLosingWrappedRows() throws IOException {
+        var c = new StudioCanvas();
+        String paragraph = IntStream.rangeClosed(1, 400)
+                .mapToObj(i -> "请核对第" + i + "项。").collect(Collectors.joining());
+        List<String> rows;
+        c.g = c.frame.createGraphics();
+        try {
+            rows = StudioTransferPanel.wrap(c.metrics(18), paragraph);
+        } finally {
+            c.g.dispose();
+        }
+        int pages = Math.ceilDiv(rows.size(), 14);
+        assertTrue(pages >= 3);
+        var panel = new StudioApprovalPanel("确认发送附件", "账号", paragraph, true);
+        for (int page = 0, start = 0; page < pages; page++) {
+            var controls = paint(c, panel);
+            assertEquals(page + 1 < pages, controls.containsKey("approval_next"));
+            var rendered = pixels(c, 264, 368);
+            int end = start + Math.ceilDiv(rows.size() - start, pages - page);
+            String expected = String.join("\n", rows.subList(start, end));
+            paint(c, new StudioApprovalPanel("确认发送附件", "账号", expected, true));
+            assertArrayEquals(rendered, pixels(c, 264, 368), "page " + page);
+            start = end;
+            panel.turn(1);
+        }
+    }
+
     @Test void researchCostsFitTheApprovalAndReportAndStayOffOtherConfirmations() throws IOException {
         var c = new StudioCanvas();
         c.g = c.frame.createGraphics();

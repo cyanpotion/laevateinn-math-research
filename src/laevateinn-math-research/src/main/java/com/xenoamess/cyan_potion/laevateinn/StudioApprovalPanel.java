@@ -31,6 +31,17 @@ final class StudioApprovalPanel {
         page = Math.clamp((long) page + delta, 0, pages - 1);
     }
 
+    private boolean continuingChat() {
+        return rebind && (heading.equals("换号后续聊") || heading.equals("恢复后续聊"));
+    }
+
+    private int firstRow(int index, int total) {
+        if (index == pages) return total;
+        if (!SEND_ATTACHMENTS.equals(heading) && !continuingChat()) return index * ROWS;
+        // Share wrapped rows evenly so a question's last few characters don't get a page of their own.
+        return index * (total / pages) + Math.min(index, total % pages);
+    }
+
     boolean presented() { return presented; }
 
     void cancel() {
@@ -71,9 +82,10 @@ final class StudioApprovalPanel {
         g.fillRoundRect(LEFT, 264, WIDTH, 367, 14, 14);
         g.setColor(RULE);
         g.drawRoundRect(LEFT, 264, WIDTH, 367, 14, 14);
-        int start = page * ROWS;
-        for (int i = 0; i < ROWS && start + i < rows.size(); i++) {
-            c.text(rows.get(start + i), LEFT + 16, 291 + i * 25, TEXT, INK);
+        int start = firstRow(page, rows.size());
+        int end = firstRow(page + 1, rows.size());
+        for (int i = start; i < end; i++) {
+            c.text(rows.get(i), LEFT + 16, 291 + (i - start) * 25, TEXT, INK);
         }
         footer(c);
         presented = layout.ready();
@@ -102,7 +114,7 @@ final class StudioApprovalPanel {
         if (SEND_ATTACHMENTS.equals(heading)) {
             confirm = "确认发送";
             reminder = "取消后保留草稿和附件，不发送消息。";
-        } else if (rebind && (heading.equals("换号后续聊") || heading.equals("恢复后续聊"))) {
+        } else if (continuingChat()) {
             confirm = "确认续聊";
             reminder = "取消后保留草稿和历史，不发送消息。";
         } else {
