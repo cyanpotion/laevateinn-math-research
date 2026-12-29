@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Source;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueAutomation;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueFieldIssue;
 
@@ -123,14 +124,16 @@ final class JournalSubmission {
         String checked = parts[2].strip();
         String until = parts[3].strip();
         try {
-            if (checked.length() == 10 && until.length() == 10) {
-                if (LocalDate.parse(until).isBefore(LocalDate.parse(checked)))
+            var expiry = Source.parseValidThrough(until);
+            var day = LocalDate.parse(checked);
+            if (checked.length() == 10 && (expiry == null || until.length() == 10)) {
+                if (expiry != null && expiry.isBefore(day))
                     throw new IOException(prefix + "第四栏有效至不能早于第三栏核查日。");
                 return;
             }
         } catch (DateTimeParseException invalid) {
             // Parser messages quote the submitted text.
         }
-        throw new IOException(prefix + "第三栏核查日和第四栏有效至须为 YYYY-MM-DD 格式的真实日期。");
+        throw new IOException(prefix + "第三栏核查日和第四栏有效至须为 YYYY-MM-DD 格式的真实日期。来源未公布截止日时，第四栏填「未注明」。");
     }
 }

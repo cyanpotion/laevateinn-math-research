@@ -89,6 +89,29 @@ class JournalStageTest {
         return stage.apply(context, new Stage.Answer(data, "local-run", true), null);
     }
 
+    @Test void allThirtyThreeFindingsCanBeCheckedWithoutInventingAnExpiryDate() throws IOException {
+        var data = sample();
+        int rows = 0;
+        for (var row : data.path("routes")) {
+            for (var key : JournalStage.SOURCES) {
+                String value = row.path(key).asText();
+                ((ObjectNode) row).put(key, value.substring(0, value.lastIndexOf('|') + 1) + " 未注明");
+                rows++;
+            }
+        }
+        assertEquals(33, rows);
+        JournalSubmission.validate(data);
+        var evidence = apply(data);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        var reopened = new Notebook(HOME, profile, profile.resolve("collection"));
+        var desk = new VenueAutomation(reopened, id, 1, HOME, profile);
+        assertTrue(desk.registered().isPresent());
+        var source = desk.deskPlan().selected().candidate().ranking().source();
+        assertNull(source.validThrough());
+        assertTrue(source.current(LocalDate.now()));
+        assertFalse(source.current(LocalDate.now().plusDays(1)));
+    }
+
     @Test void midnightSurveyRetainsTheActualCheckDayAndCanReserve() throws IOException {
         var data = sample();
         var today = LocalDate.now();
@@ -111,7 +134,8 @@ class JournalStageTest {
         var midnight = today.atStartOfDay(ZoneId.systemDefault()).toInstant();
         var data = sample();
         for (String dates : List.of(today.minusDays(2) + " | " + today, today.plusDays(1) + " | " + today.plusDays(2),
-                today.minusDays(1) + " | " + today.minusDays(1), "2026-02-29 | " + today)) {
+                today.minusDays(1) + " | " + today.minusDays(1), today.minusDays(1) + " | 未注明",
+                "2026-02-29 | " + today)) {
             first(data).put("费用来源", "https://synthetic.invalid/fee | 核查费用 | " + dates);
             var evidence = stage.apply(context, new Stage.Answer(data, "old", true,
                     midnight.minusSeconds(1), midnight, false, StepReport.Meaning.COMPLETE), null);

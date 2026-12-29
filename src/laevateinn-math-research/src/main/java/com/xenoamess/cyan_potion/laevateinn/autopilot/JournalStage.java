@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Source;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.SelectionChanged;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Slot;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Tier;
@@ -124,7 +125,8 @@ public final class JournalStage implements Stage {
                 另逐项必填以下来源，不得以单个笼统来源替代。
                 %s
                 每项格式为 公开网址 | 条款定位与核查结果 | 核查日 | 有效至。日期用 YYYY-MM-DD，核查日按本机时区填写本轮实际查证的日期。
-                跨过午夜时，保留各条实际核查日。提交时请重新核实已过期的条款，不要只改日期。
+                来源未公布截止日时，第四栏填「未注明」。无需向玩家索取日期，禁止猜测或把核查日当作截止日。
+                跨过午夜时，保留各条实际核查日。若条款已过期或未注明截止日且核查日已过，请重新核实，不要只改日期。
                 使用公开文章或政策页的原始网址。条款只用单行纯文字概括，不复制网页格式、隐形字符或联系资料。
                 描述作者义务时只写角色与责任，不列个人标识、联系字段、登录信息、投稿编号或本地路径。
                 查无明文时保留检索范围和风险。录用估计来源要解释本稿相对同类论文的依据或无法估计的原因。
@@ -312,10 +314,13 @@ public final class JournalStage implements Stage {
                         var date = LocalDate.parse(parts[2].strip());
                         if (date.isBefore(first) || date.isAfter(last))
                             throw new IOException(label + "的核查日不在本轮检索期间，请重新核实。");
-                        if (LocalDate.parse(parts[3].strip()).isBefore(checked))
+                        var expiry = Source.parseValidThrough(parts[3]);
+                        if (expiry == null && date.isBefore(checked))
+                            throw new IOException(label + "未公布截止日，已跨日，请重新核查并保留「未注明」。");
+                        if (expiry != null && (expiry.isBefore(checked) || expiry.isBefore(date)))
                             throw new IOException(label + "已过期，请重新核查。");
                     } catch (DateTimeParseException invalid) {
-                        throw new IOException(label + "的核查日和有效至须填真实日期，格式为 YYYY-MM-DD。");
+                        throw new IOException(label + "的核查日和有效至须填真实日期，格式为 YYYY-MM-DD。未公布截止日时，第四栏填「未注明」。");
                     }
                 }
             }
