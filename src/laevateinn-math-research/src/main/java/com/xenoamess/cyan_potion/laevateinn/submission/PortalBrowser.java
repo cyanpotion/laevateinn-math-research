@@ -114,14 +114,11 @@ public final class PortalBrowser implements AutoCloseable {
         cdp.connect(browser, profile);
         cdp.onDisconnect(this::close);
         var navigation = cdp.call("Page.navigate", Map.of("url", destination.toASCIIString()));
-        frame = navigation.path("frameId").textValue();
-        if (frame == null || navigation.has("errorText") || navigation.path("isDownload").asBoolean()) {
-            throw new IOException("未能打开投稿页面，请核对网址与网络连接。");
-        }
+        frame = navigationFrame(navigation);
         // Page.navigate may acknowledge before the old (blank) document has been replaced.
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (cdp.call("Page.getFrameTree", Map.of()).at("/frameTree/frame/url").asText().startsWith("about:blank")) {
-            if (System.nanoTime() >= deadline) throw new IOException("打开投稿页面超时。");
+            if (System.nanoTime() >= deadline) throw new NavigationFailure("打开投稿页面超时，请稍后重新打开。");
             try {
                 Thread.sleep(50);
             } catch (InterruptedException stop) {
@@ -129,6 +126,38 @@ public final class PortalBrowser implements AutoCloseable {
                 throw new InterruptedIOException("打开投稿页面已取消。");
             }
         }
+    }
+
+    // Only fixed diagnostics may be persisted in the conversation. Chromium errors
+    // can include the original URL, private query parameters or a local filename.
+    private static final class NavigationFailure extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+
+        private NavigationFailure(String message) { super(message); }
+    }
+
+    public static String openingFailure(Throwable problem) {
+        return problem instanceof NavigationFailure ? problem.getMessage()
+                : "浏览器未连接，请检查 Chrome 或 Edge 与期刊网址。";
+    }
+
+    static String navigationFrame(JsonNode result) throws IOException {
+        if (result.path("isDownload").asBoolean()) {
+            throw new NavigationFailure("链接指向文件下载，请改用期刊的投稿表单网址。");
+        }
+        if (result.has("errorText")) {
+            throw new NavigationFailure(switch (result.path("errorText").asText("")) {
+                case "net::ERR_ABORTED" -> "浏览器中止了页面加载，请重新打开投稿入口。";
+                case "net::ERR_NAME_NOT_RESOLVED" -> "无法解析期刊域名，请核对投稿网址和网络。";
+                case "net::ERR_TIMED_OUT", "net::ERR_CONNECTION_TIMED_OUT" -> "连接期刊网站超时，请稍后再试。";
+                case "net::ERR_CONNECTION_REFUSED" -> "期刊网站拒绝连接，请核对网址和网络。";
+                case "net::ERR_INTERNET_DISCONNECTED" -> "网络已断开，请联网后重新打开投稿入口。";
+                default -> "浏览器报告页面加载失败，请核对网址与网络连接。";
+            });
+        }
+        var id = result.path("frameId").textValue();
+        if (id == null || id.isBlank()) throw new NavigationFailure("浏览器未返回页面标识，请重新打开投稿入口。");
+        return id;
     }
 
     public URI origin() {

@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.submission;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -37,6 +38,26 @@ class PortalBrowserTest {
         try (var paths = Files.list(home)) {
             assertEquals(0, paths.count());
         }
+    }
+
+    @Test void navigationExplainsTheFailureWithoutSavingBrowserText() throws IOException {
+        var result = JsonNodeFactory.instance.objectNode();
+        assertTrue(PortalBrowser.openingFailure(assertThrows(IOException.class,
+                () -> PortalBrowser.navigationFrame(result))).contains("页面标识"));
+        result.put("frameId", "frame-1");
+        assertEquals("frame-1", PortalBrowser.navigationFrame(result));
+        result.put("errorText", "net::ERR_ABORTED");
+        assertTrue(PortalBrowser.openingFailure(assertThrows(IOException.class,
+                () -> PortalBrowser.navigationFrame(result))).contains("中止"));
+        result.put("isDownload", true);
+        assertTrue(PortalBrowser.openingFailure(assertThrows(IOException.class,
+                () -> PortalBrowser.navigationFrame(result))).contains("文件下载"));
+        String privateUrl = "https://journal.example/new?sid=synthetic";
+        result.put("isDownload", false).put("errorText", "net::ERR_ABORTED " + privateUrl);
+        var failure = assertThrows(IOException.class, () -> PortalBrowser.navigationFrame(result));
+        assertFalse(failure.toString().contains("synthetic"));
+        assertTrue(PortalBrowser.openingFailure(failure).contains("页面加载失败"));
+        assertFalse(PortalBrowser.openingFailure(new IOException(privateUrl)).contains("synthetic"));
     }
 
     @Test void endpointAlwaysBelongsToLoopback() throws IOException {

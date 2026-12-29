@@ -130,8 +130,9 @@ final class StudioSubmissionDesk implements AutoCloseable {
                 thread.note("CONNECTED", "已连接  " + name + "。登录和验证码由作者在浏览器处理。");
                 return () -> s.message = "登录并打开投稿表单，再点「继续对话」。";
             } catch (IOException | RuntimeException unavailable) {
-                thread.note("DISCONNECTED", "浏览器未连接，请检查 Chrome 或 Edge 与期刊网址。");
-                return () -> s.message = "请检查浏览器和期刊网址。也可以先查阅历史。";
+                String reason = PortalBrowser.openingFailure(unavailable);
+                thread.note("DISCONNECTED", reason);
+                return () -> s.message = reason;
             }
         });
     }
