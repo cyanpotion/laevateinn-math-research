@@ -146,6 +146,20 @@
 - **原版 Codex** 通过[动态工具](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexResearchTools.java)在 `thread/start` 注册 `research_tools`，游戏处理 `item/tool/call` 并回传结果。App Server 自带的 Shell 和统一执行仍关闭。原版工具的对照见[工具差异](codex-tool-parity.md)。
 - **Responses 直连** 通过[函数调用](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java)使用同一组工具。游戏把工具结果作为 `function_call_output` 放在后续请求中发送给模型。
 
+### 协调轮的进程工具
+
+**开发中，待两条通道联测。** 上版的 `run_shell({command})` 仍保留，适合等命令结束后一次查看结果。要在运行中看输出、补输入或停止命令，获准使用工作副本的主笔可按下表操作。原版 Codex 通过 `research_tools` 动态工具调用，Responses 直连通过同名函数调用。两路均由游戏执行，App Server 原生 Shell 和 `unified_exec` 仍关闭。
+
+| 调用 | 用法 |
+| --- | --- |
+| `exec_command({cmd,yield_time_ms})` | 在本轮副本启动 `cmd`。若仍在运行，保留返回的 `session_id`，后续用它读写同一进程。不要重复启动命令来取输出。 |
+| `write_stdin({session_id,chars,yield_time_ms,end_input})` | 按原样写入 UTF-8 文本 `chars`，不会自动加换行。只查看进度时传 `chars=""` 和 `end_input=false`。最后一次输入可用 `end_input=true` 关闭标准输入，让等待读完的程序继续处理。 |
+| `stop_command({session_id})` | 停止对应命令及其子进程，等待回收。仅关闭标准输入时不用调用它。 |
+
+`yield_time_ms` 是本次等候输出的毫秒数，可传非负整数或 `null`。等待结束时进程可能仍在运行。`end_input` 可传布尔值或 `null`。命令禁网，以普通管道收发，不分配伪终端（PTY）。运行中按完整行增量回传，最后一行若一直没有换行符，等进程退出才返回。因此，等待输入的程序若只打印了半行提示，轮询时可能暂时看不到它。
+
+同一工作副本一次只运行一条命令。等命令退出或停止并回收后，再修改文件、保存草稿或执行下一条命令。即使主笔沿用同一对话线程，`session_id` 也只在当前协调请求、账号和稿件版次内有效。正式核验、独立审稿、盲核和聊天均不提供这些进程工具。
+
 ## 本机预算和中断记录
 
 [StudioBudget](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioBudget.java)在每次自动研究或中文伴读调用前检查全室和本篇的同时请求数、累计请求数、活跃时间。研究主请求、独立复核和每段翻译分别计数，两个范围都允许才能发出。每个范围按本机请求区间合计活跃时长，重叠时间只计一次。手动讨论、抽题、本机编译和证明不占这份预算。

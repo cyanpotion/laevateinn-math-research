@@ -6,7 +6,19 @@
 
 **工具回传长度。** [原版 0.180.0 的模型表](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/models-manager/models.json#L15-L18)对 Astra 使用 10,000 token。游戏曾把同一个数字写成字节。12 月 29 日用随包程序对本机模拟服务读取 11,820 字符 Lean 和另一个文件中的 Unicode 片段。修复前结果中间出现截断提示，改回原版单位后两段在一次调用中完整送到下一次请求。只验证该样本。一次读取过多片段时仍可能被原版裁剪，应按需缩小范围。
 
-**当前实现与对照基线的差别。** 下表的游戏配置取自 `c7593978e`。后续代码用 `research_tools` 注册 `list_files`、`search_files`、`read_file`、`read_files`、`write_file`、`apply_patch` 和 `run_shell`，由游戏管理副本和进程。第 4 步同时具备结论清单和试编条件时，另有 `apply_patch_and_check`。整批补丁成功后，它才会在隔离副本中试编 `lean/Solution.lean` 一次。若已返回 `patched`，即使试编失败也要从修改后的文件继续。试编结果不能代替正式验收。这些工具不提供原版 `exec_command` 与 `write_stdin` 的交互式进程会话。Responses 直连通过函数调用提供相同的研究工具，回传结果的 POST 单独计入本机预算。这里的实现说明不代表已用真实订阅完成验证。
+**当前实现与对照基线的差别。** 下文[工具差距矩阵](#工具差距矩阵)的游戏配置取自 `c7593978e`。后续代码用 `research_tools` 注册 `list_files`、`search_files`、`read_file`、`read_files`、`write_file`、`apply_patch` 和 `run_shell`，由游戏管理副本和进程。第 4 步同时具备结论清单和试编条件时，另有 `apply_patch_and_check`。整批补丁成功后，它才会在隔离副本中试编 `lean/Solution.lean` 一次。若已返回 `patched`，即使试编失败也要从修改后的文件继续。试编结果不能代替正式验收。Responses 直连通过函数调用提供相同的研究工具，回传结果的 POST 单独计入本机预算。这里的实现说明不代表已用真实订阅完成验证。
+
+## 工作副本中的进程工具
+
+**开发中，待生产联测。** 上版的 `run_shell` 在一次调用内返回命令结果，不能向运行中的命令追加输入。新接口保留 `run_shell`，另由授权协调轮通过 Codex 的 `research_tools` 动态工具或 Responses 直连函数调用以下三项。两路使用同一套[参数和会话规则](agent-runtime.md#协调轮的进程工具)。
+
+| 调用 | 游戏工作副本的约束 |
+| --- | --- |
+| `exec_command({cmd,yield_time_ms})` | 启动禁网命令，通过管道收发，不分配 PTY。每个副本一次只运行一条，避免并发更改文件和草稿。 |
+| `write_stdin({session_id,chars,yield_time_ms,end_input})` | 续写标准输入或用空字符串轮询。`end_input` 接受布尔值或 `null`，传 `true` 关闭输入。只增量返回完整行，未换行的末尾等退出时再返回。 |
+| `stop_command({session_id})` | 由游戏停止并回收本次命令及其子进程。会话不能跨请求、账号或版次使用。 |
+
+两处 `yield_time_ms` 都接受非负整数或 `null`。正式核验、独审和聊天没有这些接口。`exec_command` 和 `write_stdin` 与下文矩阵中的原版工具同名，执行方仍是游戏。原生 `shell_tool`、`unified_exec` 保持关闭，也没有转发主机的 `process/spawn`。`8876078b0` 仅定义[隔离进程接口](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WorkspaceSession.java)，不能据此认定两平台或真实订阅已经通过验收。
 
 ## 这次核对了什么
 
