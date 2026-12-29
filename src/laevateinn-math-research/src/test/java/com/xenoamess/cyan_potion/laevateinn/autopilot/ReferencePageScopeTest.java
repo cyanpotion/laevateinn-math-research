@@ -62,7 +62,7 @@ class ReferencePageScopeTest {
         run = run.skip();
         book.saveRun(id, run);
         pdf = root.resolve("private-source.pdf");
-        byte[] source = PaperPdf.draft("Trees", INTRO + "\n" + "Background\n".repeat(56) + QUOTE);
+        byte[] source = PaperPdf.draft("Trees", INTRO + "\n" + "Background\n".repeat(56) + QUOTE + "\nBackground");
         if (quotePage == 2) {
             Files.write(pdf, source);
             assertEquals(2, PaperPdf.pageCount(pdf));
@@ -164,6 +164,10 @@ class ReferencePageScopeTest {
     }
 
     @Test void onlyAnExplicitPhysicalPageCanRestrictTheQuoteMatch() {
+        for (String instructions : List.of(stage.format(false), stage.format(true))) {
+            assertTrue(instructions.contains("原文须在该登记页命中"));
+            assertTrue(instructions.contains("未指定实际页序时，原文须在登记范围内只命中一页"));
+        }
         assertEquals(2, ReferenceStageSources.physicalPage("PDF p. 2"));
         assertEquals(9999, ReferenceStageSources.physicalPage("PDF p.9999"));
         assertEquals(-1, ReferenceStageSources.physicalPage("PDF p.2147483648"));
@@ -171,6 +175,27 @@ class ReferencePageScopeTest {
                 "PDF p.0", "PDF p.023", "Chapter 1 (PDF p.2)")) {
             assertEquals(0, ReferenceStageSources.physicalPage(locator), locator);
         }
+    }
+
+    @Test void aRepeatedPassageRequiresAnExactPageInTheAuditTable() throws Exception {
+        var context = dispatch(ready(3));
+        register(2);
+        var index = ReferenceStageInventory.read(context);
+        var freeze = new Freeze(id, revision, context.run().pending().id(), index.manifest());
+        var data = table("PDF p.2");
+        var row = (ObjectNode) data.at("/rows/0");
+        row.put("quote", "Background").put("locator", "p.1");
+        var answer = new Stage.Answer(data, "test", true, Instant.EPOCH, Instant.EPOCH.plusSeconds(1),
+                false, StepReport.Meaning.COMPLETE);
+        assertThrows(ReferenceStageIssues.SourceMismatch.class,
+                () -> ReferenceStageTable.read(context, index, freeze, answer, "test"));
+        row.put("locator", "PDF p.1");
+        var audit = ReferenceStageTable.read(context, index, freeze, answer, "test");
+        assertTrue(audit.locations().get("R1").endsWith("#page=1"));
+        row.putArray("quote").addObject().put("page", 2).put("text", "Background");
+        row.put("locator", "Section two");
+        audit = ReferenceStageTable.read(context, index, freeze, answer, "test");
+        assertTrue(audit.locations().get("R1").endsWith("#page=2"));
     }
 
     @Test void everyPartMustMatchItsRegisteredPageAndCannotBeSplicedIntoOneQuote() throws Exception {

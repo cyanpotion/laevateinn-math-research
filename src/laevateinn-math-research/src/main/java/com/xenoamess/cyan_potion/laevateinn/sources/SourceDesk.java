@@ -273,7 +273,7 @@ public final class SourceDesk {
             if (bytes == null) return new Lookup(Availability.STALE);
             int count = selected.count;
             var storage = selected.storage();
-            search = storage.parse(bytes, document -> SourcePages.inspect(document, count, pages, quote));
+            search = storage.parse(bytes, document -> SourcePages.inspect(document, count, pages, quote, physicalPage));
             if (!selected.identity.equals(storage.identity(selected.file(file)))) return new Lookup(Availability.STALE);
         } catch (AccessDeniedException | SecurityException denied) {
             checkCancelled();

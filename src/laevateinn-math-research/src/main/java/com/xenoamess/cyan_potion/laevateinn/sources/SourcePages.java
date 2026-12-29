@@ -87,10 +87,19 @@ final class SourcePages extends PDFTextStripper {
     }
 
     // A null quote probes the same authorized pages without returning or retaining any text.
-    static Search inspect(PDDocument document, int count, Ranges pages, String quote) throws IOException {
+    static Search inspect(PDDocument document, int count, Ranges pages, String quote, int physicalPage) throws IOException {
+        int first = pages.ends.firstKey();
         int last = pages.ends.lastEntry().getValue();
         if (count != document.getNumberOfPages() || last > count) throw new IOException();
-        var reader = new SourcePages(pages.ends.firstKey(), last, quote, pages);
+        if (physicalPage != 0) {
+            if (pages.contains(physicalPage)) {
+                first = last = physicalPage;
+            } else {
+                // Probe only registered pages so the caller can still diagnose an out-of-scope request.
+                quote = null;
+            }
+        }
+        var reader = new SourcePages(first, last, quote, pages);
         reader.writeText(document, reader.page);
         return new Search(reader.searchable, reader.matchedPage);
     }

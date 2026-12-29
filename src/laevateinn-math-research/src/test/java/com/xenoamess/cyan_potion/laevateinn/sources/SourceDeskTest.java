@@ -222,7 +222,11 @@ class SourceDeskTest {
         assertTrue(quote(origin, "Private appendix.").isEmpty());
         assertThrows(SourceDesk.UnregisteredPage.class,
                 () -> SourceDesk.matchQuote(book, "example", 1, profile, origin, "Private appendix.", 999));
-        assertTrue(SourceDesk.matchQuote(book, "example", 1, profile, origin, repeated, 1001).isEmpty());
+        assertTrue(quote(origin, repeated).isEmpty());
+        for (int page : new int[]{301, 1001}) {
+            assertEquals(Optional.of("sha256:" + digest + "#page=" + page),
+                    SourceDesk.matchQuote(book, "example", 1, profile, origin, repeated, page));
+        }
         assertArrayEquals(original, Files.readAllBytes(pdf));
     }
 
@@ -376,13 +380,34 @@ class SourceDeskTest {
         assertTrue(quote(origin, "Page 2 of 3").isEmpty());
     }
 
-    @Test void shortMatchesOnTwoRegisteredPagesAreAmbiguousEvenWithALocator() throws Exception {
+    @Test void anExplicitRegisteredPageDisambiguatesARepeatedHeading() throws Exception {
+        String origin = "https://example.org/headings";
+        String title = "Counting finite paths";
+        writeTextPdf(title + "\nA. Author", "An introduction", title + "\n3", "Proof", title + "\n5");
+        save(form().replace("Publisher 2026", origin).replace("页码=2-3", "页码=1-4"));
+        assertTrue(quote(origin, title).isEmpty());
+        assertTrue(quote(origin, title + " A. Author").orElseThrow().endsWith("#page=1"));
+        for (int page : new int[]{1, 3}) {
+            assertTrue(SourceDesk.matchQuote(book, "example", 1, profile, origin, title, page)
+                    .orElseThrow().endsWith("#page=" + page));
+        }
+        for (int page : new int[]{2, 4, 6, Integer.MAX_VALUE}) {
+            assertTrue(SourceDesk.matchQuote(book, "example", 1, profile, origin, title, page).isEmpty());
+        }
+        assertThrows(SourceDesk.UnregisteredPage.class,
+                () -> SourceDesk.matchQuote(book, "example", 1, profile, origin, title, 5));
+    }
+
+    @Test void aLocatorIdentifiesAPageEvenWhenAnEquationOccursTwiceOnIt() throws Exception {
         String origin = "https://example.org/equations";
-        writeTextPdf("", "2+2=4", "2+2=4");
+        writeTextPdf("", "First 2+2=4. Again 2+2=4.", "2+2=4");
         save(form().replace("Publisher 2026", origin));
         assertEquals(Availability.READY, probe(origin));
         assertTrue(quote(origin, "2+2=4").isEmpty());
-        assertTrue(SourceDesk.matchQuote(book, "example", 1, profile, origin, "2+2=4", 2).isEmpty());
+        assertTrue(SourceDesk.matchQuote(book, "example", 1, profile, origin, "2+2=4", 2)
+                .orElseThrow().endsWith("#page=2"));
+        assertTrue(SourceDesk.matchQuote(book, "example", 1, profile, origin, "2 +2=4", 2).isEmpty());
+        assertTrue(SourceDesk.matchQuote(book, "example", 1, profile, origin, "First 2+2=4", 3).isEmpty());
     }
 
     @Test void quoteCannotCrossRegistrationGapsOrChooseAmongConflictingMatches() throws Exception {
