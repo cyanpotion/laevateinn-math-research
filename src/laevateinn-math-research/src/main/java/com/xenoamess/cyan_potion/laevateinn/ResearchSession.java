@@ -2074,7 +2074,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "shelf_knowledge" -> StudioKnowledge.open(this);
             case "knowledge_source" -> knowledge.choose(this);
             case "knowledge_links" -> knowledge.links(this);
-            case "legacy_preview" -> migration();
             case "knowledge_compare" -> knowledge.compare(this);
             case "knowledge_left_prev", "knowledge_left_next", "knowledge_right_prev", "knowledge_right_next" ->
                     knowledge.comparison().turn(id);
@@ -2451,20 +2450,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             reportFromHere(reason);
             reportTitle = "前版重评";
         };
-    }
-
-    private void migration() {
-        edit("旧项目预检  ·  填写绝对路径，只读检查本机目录", "", value -> {
-            Path workspace = Path.of(value.strip());
-            if (!workspace.isAbsolute() || !Files.isDirectory(workspace)) throw new IllegalArgumentException();
-            var target = collection;
-            async("正在核对旧项目的稿件清单…", () -> {
-                String summary = StudioMigration.report(workspace, target);
-                return () -> {
-                    if (screen == Screen.SETTINGS && target.equals(collection)) reportFromHere(summary);
-                };
-            });
-        });
     }
 
     private void inspect(String id) throws IOException {

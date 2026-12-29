@@ -23,11 +23,13 @@ class StudioMigrationLocationTest {
         Files.createDirectory(first.resolve("paper-CAFÉ"));
         Path shelf = Files.move(first, home.resolve("迁移 后"));
         var desk = new Notebook(home, home.resolve("player"), shelf);
-        assertEquals(LegacyImport.Status.CONFLICT, LegacyImport.plan(old, desk).rows().getFirst().status());
-        String summary = StudioMigration.report(old, shelf);
+        var plan = LegacyImport.plan(old, desk, StudioMigration::report);
+        assertEquals(LegacyImport.Status.CONFLICT, plan.rows().getFirst().status());
+        String summary = plan.report();
         assertTrue(summary.contains("目标目录名已占用"), summary);
         assertFalse(summary.contains("可预选主稿") || summary.contains("CAFÉ") || summary.contains(shelf.toString()));
-        assertTrue(StudioMigration.report(old, first).contains("可预选主稿"));
+        var empty = new Notebook(home, home.resolve("player"), first);
+        assertTrue(LegacyImport.plan(old, empty, StudioMigration::report).report().contains("可预选主稿"));
         assertFalse(Files.exists(first));
     }
 
@@ -39,8 +41,9 @@ class StudioMigrationLocationTest {
         Path manifest = Files.createDirectories(shelf.resolve("paper-existing")).resolve("paper.json");
         Files.writeString(manifest, "{\"schema\":1,\"paper_id\":\"existing\",\"title\":\"CAFE\u0301\",\"versions\":[]}");
         var desk = new Notebook(home, home.resolve("player"), shelf);
-        assertTrue(LegacyImport.plan(old, desk).rows().getFirst().detail().contains("同名"));
-        String summary = StudioMigration.report(old, shelf);
+        var plan = LegacyImport.plan(old, desk, StudioMigration::report);
+        assertTrue(plan.rows().getFirst().detail().contains("同名"));
+        String summary = plan.report();
         assertTrue(summary.contains("当前书架有同名论文"), summary);
         assertTrue(summary.contains("请先核对原稿编号和来源"));
     }

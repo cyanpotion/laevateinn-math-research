@@ -76,7 +76,9 @@ class StudioLegacyTest {
             await(s);
             assertEquals(1, s.papers.size(), () -> s.report + "\n" + s.message);
             press(s, "report_close");
-            assertTrue(preview(s, source).text.contains("已收录 1 项"));
+            var repeated = preview(s, source).text;
+            assertTrue(repeated.contains("已收录 1 项") && repeated.contains("已核对同版  ·  1 项"));
+            assertFalse(repeated.contains("可预选主稿"));
             press(s, "book_0");
             assertTrue(s.legacyText);
             assertEquals(Notebook.Kind.IMPORTED, s.kind);

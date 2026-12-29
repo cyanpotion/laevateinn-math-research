@@ -28,7 +28,7 @@ final class StudioLegacy {
                     s.async("只读核对旧工作区和书架，未导入…", () -> {
                         LegacyImport.Plan plan;
                         try {
-                            plan = LegacyImport.plan(source, book);
+                            plan = LegacyImport.plan(source, book, StudioMigration::report);
                         } catch (IOException | RuntimeException unavailable) {
                             return () -> s.message = "无法读取清单，请检查权限、来源目录及论文库是否相互独立。";
                         }
@@ -40,6 +40,7 @@ final class StudioLegacy {
                             for (var row : rows) {
                                 report.append("\n#").append(row.number()).append("  ·  ").append(row.detail());
                             }
+                            report.append("\n\n").append(plan.report());
                             return () -> {
                                 if (!available(s, book)) return;
                                 s.reportFromHere(report.toString());
@@ -49,7 +50,7 @@ final class StudioLegacy {
                         }
                         return () -> {
                             if (!available(s, book)) return;
-                            s.edit("在首行填写编号或范围，例如「选择=1,3-5」。其余保持原样，下一步核对复制范围。",
+                            s.edit("先看清单和检查结果。只改首行，例如「选择=1,3-5」，下一步核对复制范围。",
                                     plan.template(), form -> {
                                 if (!available(s, book)) return;
                                 LegacyImport.Selection selection;

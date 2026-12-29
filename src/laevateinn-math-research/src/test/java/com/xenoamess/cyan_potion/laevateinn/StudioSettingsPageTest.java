@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class StudioSettingsPageTest {
     private static final Rectangle PANEL = new Rectangle(58, 115, 807, 598);
     private static final Set<String> NAVIGATION = Set.of("rule_library", "literature_watch", "accounts", "network");
-    private static final Set<String> OFFLINE = Set.of("identity", "collection", "legacy_preview", "copy_collection",
+    private static final Set<String> OFFLINE = Set.of("identity", "collection", "copy_collection",
             "zenodo_settings", "proof_settings", "lean", "schedule", "execution_settings", "verify_codex");
 
     @Test void inProgressSettingsKeepNavigationAndDimLockedActionsInPlace(@TempDir Path home) throws IOException {
@@ -33,10 +33,11 @@ final class StudioSettingsPageTest {
             actions.addAll(NAVIGATION);
             var open = paint(s, actions);
             assertNull(open.find("releases"));
-            var version = open.find("lean");
-            var second = open.find("collection");
-            assertEquals(open.find("identity").x(), version.x());
-            assertEquals(second.x() + second.w(), version.x() + version.w());
+            assertNull(open.find("legacy_preview"));
+            aligned(open, "identity", "lean");
+            aligned(open, "collection", "schedule");
+            aligned(open, "copy_collection", "proof_settings");
+            neighbors(open, "collection", "copy_collection");
             // An update remains queued until tick(), so the research lock is deterministic.
             s.async("", () -> () -> { });
             var locked = Set.of("proof_settings", "copy_collection", "execution_settings");
@@ -114,6 +115,15 @@ final class StudioSettingsPageTest {
             }
         }
         assertNotEquals(255, busy.frame.getRGB(x + w + 2, y + h / 2) >>> 24, id);
+    }
+
+    private static void aligned(StudioCanvas c, String upper, String lower) {
+        var a = c.find(upper);
+        var b = c.find(lower);
+        assertEquals(a.x(), b.x());
+        assertEquals(a.w(), b.w());
+        assertEquals(a.h(), b.h());
+        assertTrue(a.y() + a.h() < b.y());
     }
 
     private static void neighbors(StudioCanvas c, String left, String right) {

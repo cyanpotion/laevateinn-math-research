@@ -14,6 +14,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /** Explicit local archive selections. Never accept a path, title or paper identifier from a form. */
@@ -34,6 +35,17 @@ public final class LegacyImport {
 
     /** Scan and compare against the chosen shelf. No file creation, Git, research or network access. */
     public static Plan plan(Path workspace, Notebook notebook) throws IOException {
+        return plan(workspace, notebook, scan -> {
+            var preview = scan.preview();
+            var hints = new ArrayList<String>();
+            if (!preview.issues().isEmpty()) hints.add("扫描未能识别全部资料，请核对旧工作区和已排除项。");
+            hints.addAll(preview.recoveryHints());
+            return String.join("\n", hints);
+        });
+    }
+
+    /** Format the optional desktop report from the exact inventory that authorizes the numbered choices. */
+    public static Plan plan(Path workspace, Notebook notebook, Function<Inspection, String> report) throws IOException {
         if (notebook == null || workspace == null || !workspace.isAbsolute()) {
             throw new IOException("请选择旧工作区的本机绝对路径和当前论文库。");
         }
@@ -42,13 +54,20 @@ public final class LegacyImport {
             Path target = PreviewFiles.root(notebook.collection(), true);
             var roots = new Roots(source, target);
             var review = roots.review(notebook);
-            return new Plan(roots, notebook, review.entries(), review.preview());
+            return new Plan(roots, notebook, review.entries(), report.apply(review.inspection()));
         } catch (IOException | RuntimeException problem) {
             throw new IOException("无法核对旧工作区和当前论文库。请确认两个目录互不重叠、不含链接且可读取。");
         }
     }
 
-    private record Review(LegacyPreview.Report preview, List<LegacyImportReview> entries) {}
+    /** Indexed in the same order as the immutable candidate list. No target identifiers leave the review. */
+    public record Comparison(Row row, boolean sameId, boolean occupied, boolean sameTitle) {}
+
+    public record Inspection(LegacyPreview.Report preview, int shelfSize, List<Comparison> comparisons) {
+        public Inspection { comparisons = List.copyOf(comparisons); }
+    }
+
+    record Review(Inspection inspection, List<LegacyImportReview> entries) {}
 
     private static final class Roots {
         final Path source, target;
@@ -74,9 +93,9 @@ public final class LegacyImport {
             check();
             try {
                 var preview = LegacyPreview.scan(source, target, LegacyPreview.DEFAULT);
-                var entries = LegacyImportReview.inspect(preview, notebook);
+                var review = LegacyImportReview.inspect(preview, notebook);
                 check();
-                return new Review(preview, entries);
+                return review;
             } catch (IOException | RuntimeException unavailable) {
                 throw new IOException("无法复核来源或论文库，请重新预检。");
             }
@@ -105,25 +124,27 @@ public final class LegacyImport {
         private final Roots roots;
         private final Notebook notebook;
         private final List<LegacyImportReview> entries;
+        private final String report;
         private final String instructions;
 
-        private Plan(Roots roots, Notebook notebook, List<LegacyImportReview> entries, LegacyPreview.Report preview) {
+        private Plan(Roots roots, Notebook notebook, List<LegacyImportReview> entries, String report) {
             this.roots = roots;
             this.notebook = notebook;
             this.entries = List.copyOf(entries);
+            this.report = report;
             var text = new StringBuilder("\n只修改首行，填写本次要收录的编号，例如 1,3,5 或 2-4。留空不会导入。")
                     .append("\n请逐篇核对复制权限、署名和附件。旧记录仅作历史材料。")
                     .append("\n本次清单  ").append(UUID.randomUUID()).append("\n候选 ").append(entries.size())
                     .append(" 项，可新收录 ").append(entries.stream().filter(e -> e.row().status() == Status.READY).count())
                     .append(" 项，已收录 ").append(entries.stream().filter(e -> e.row().status() == Status.ALREADY).count())
                     .append(" 项。已收录项仅定位原件。");
-            if (!preview.issues().isEmpty()) text.append("\n另有未能识别或已排除的项目，请核对旧项目预检报告。");
-            for (var hint : preview.recoveryHints()) text.append('\n').append(hint);
             for (var entry : entries) text.append('\n').append(entry.row().line());
+            if (!report.isBlank()) text.append("\n\n").append(report);
             instructions = text.toString();
         }
 
         public List<Row> rows() { return entries.stream().map(LegacyImportReview::row).toList(); }
+        public String report() { return report; }
 
         /** Empty authorization by default. The remainder is tied to this exact in-memory inventory. */
         public String template() { return PREFIX + instructions; }

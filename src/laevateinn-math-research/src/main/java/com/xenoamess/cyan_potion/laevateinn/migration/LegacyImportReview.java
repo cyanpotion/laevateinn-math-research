@@ -13,7 +13,6 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 
 import static com.xenoamess.cyan_potion.laevateinn.migration.LegacyRegistry.key;
@@ -23,13 +22,15 @@ record LegacyImportReview(Candidate candidate, String fingerprint, Row row) {
     private static final Set<Issue> COLLISIONS = Set.of(Issue.DUPLICATE_CONTENT, Issue.DUPLICATE_ID,
             Issue.NAME_COLLISION, Issue.CONFLICTING_LEAN, Issue.AMBIGUOUS_MAIN);
 
-    static List<LegacyImportReview> inspect(LegacyPreview.Report preview, Notebook notebook) throws IOException {
+    static LegacyImport.Review inspect(LegacyPreview.Report preview, Notebook notebook) throws IOException {
         var ids = new HashSet<String>();
         var titles = new HashSet<String>();
-        for (var paper : notebook.store().list()) {
+        var shelf = notebook.store().list();
+        for (var paper : shelf) {
             ids.add(key(paper.id()));
             titles.add(key(paper.title()));
         }
+        var recognized = Set.copyOf(ids);
         // Include occupied, unrecognized paper directories too. Never resolve an old ID as a path.
         if (!Files.notExists(notebook.collection(), LinkOption.NOFOLLOW_LINKS)) {
             try (var entries = Files.newDirectoryStream(notebook.collection())) {
@@ -41,11 +42,17 @@ record LegacyImportReview(Candidate candidate, String fingerprint, Row row) {
         }
         boolean truncated = preview.issues().contains(Issue.ENTRY_LIMIT) || preview.issues().contains(Issue.TOTAL_LIMIT);
         var rows = new ArrayList<LegacyImportReview>();
+        var comparisons = new ArrayList<LegacyImport.Comparison>();
         for (Candidate candidate : preview.papers()) {
             int number = rows.size() + 1;
-            rows.add(inspect(number, candidate, truncated, ids, titles, notebook));
+            var entry = inspect(number, candidate, truncated, ids, titles, notebook);
+            rows.add(entry);
+            String id = key(candidate.paperId());
+            boolean sameId = recognized.contains(id);
+            comparisons.add(new LegacyImport.Comparison(entry.row(), sameId,
+                    !sameId && !id.isEmpty() && ids.contains(id), titles.contains(key(LegacyCopy.title(candidate)))));
         }
-        return rows;
+        return new LegacyImport.Review(new LegacyImport.Inspection(preview, shelf.size(), comparisons), rows);
     }
 
     private static LegacyImportReview inspect(int number, Candidate paper, boolean truncated, Set<String> ids,

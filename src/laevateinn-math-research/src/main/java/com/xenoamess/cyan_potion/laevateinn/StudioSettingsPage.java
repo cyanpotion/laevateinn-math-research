@@ -26,15 +26,13 @@ final class StudioSettingsPage {
         action(c, 3, 120, "zenodo_settings", "Zenodo 令牌", false, ready);
 
         section(c, "01", "本机档案", 195);
-        action(c, 0, 209, "identity", "我的身份卡", true, ready);
-        action(c, 1, 209, "collection", "切换论文目录", false, drawSettings);
-        action(c, 2, 209, "legacy_preview", "旧项目预检", false, ready);
+        wideAction(c, 209, "identity", "我的身份卡", true, ready);
+        action(c, 2, 209, "collection", "切换论文目录", false, drawSettings);
         action(c, 3, 209, "copy_collection", "复制论文库", false, idle);
         c.text(fit(c.metrics(17), s.collection.toString(), FULL, true), LEFT, 278, 17, INK);
 
         section(c, "02", "研究环境", 319);
-        if (ready) c.button("lean", "选择 Lean 版本", LEFT, 333, HALF, HEIGHT, false, true);
-        else c.disabledButton("选择 Lean 版本", LEFT, 333, HALF, HEIGHT);
+        wideAction(c, 333, "lean", "选择 Lean 版本", false, ready);
         action(c, 2, 333, "schedule", "研究调度", false, drawSettings);
         action(c, 3, 333, "proof_settings", "证明环境", false, idle);
         String version = s.lean.version().equals("stable")
@@ -122,6 +120,11 @@ final class StudioSettingsPage {
         int x = LEFT + column * (WIDTH + GAP);
         if (ready) c.button(id, label, x, y, WIDTH, HEIGHT, gold, true);
         else c.disabledButton(label, x, y, WIDTH, HEIGHT);
+    }
+
+    private static void wideAction(StudioCanvas c, int y, String id, String label, boolean gold, boolean ready) {
+        if (ready) c.button(id, label, LEFT, y, HALF, HEIGHT, gold, true);
+        else c.disabledButton(label, LEFT, y, HALF, HEIGHT);
     }
 
     private static void section(StudioCanvas c, String number, String title, int y) {

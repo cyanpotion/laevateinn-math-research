@@ -1,20 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyCopy;
-import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview;
+import com.xenoamess.cyan_potion.laevateinn.migration.LegacyImport;
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview.Candidate;
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview.Issue;
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview.Kind;
-import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
-import java.io.IOException;
-import java.nio.file.DirectoryIteratorException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.EnumMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -30,46 +23,15 @@ final class StudioMigration {
 
     private enum Group {
         CONFLICT("待核对冲突"), INCOMPLETE("资料不全"), REVIEW("需人工复核"),
-        MANUSCRIPT("可预选主稿"), PDF("可预选只读 PDF");
+        MANUSCRIPT("可预选主稿"), PDF("可预选只读 PDF"), ALREADY("已核对同版");
         final String label;
         Group(String label) { this.label = label; }
     }
 
     private StudioMigration() {}
 
-    static String report(Path workspace, Path collection) throws IOException {
-        if (workspace == null || collection == null || !workspace.isAbsolute() || !collection.isAbsolute()) {
-            throw new IOException("请指定本机旧工作区和当前论文库的绝对路径。");
-        }
-        LegacyPreview.Report preview;
-        List<PaperStore.Paper> shelf;
-        var occupied = new HashSet<String>();
-        try {
-            preview = LegacyPreview.scan(workspace, collection, LegacyPreview.DEFAULT);
-        } catch (IOException | DirectoryIteratorException | SecurityException error) {
-            throw new IOException("无法预检。请选择两个互不重叠、可读取且不含链接的本机目录。");
-        }
-        try {
-            shelf = new PaperStore(collection).list();
-            // PaperStore skips damaged entries when reading the shelf, but their names still
-            // block new workspaces. Compare names without resolving paths supplied by a source.
-            if (!Files.notExists(collection, LinkOption.NOFOLLOW_LINKS)) {
-                try (var entries = Files.newDirectoryStream(collection)) {
-                    for (var entry : entries) {
-                        String name = key(entry.getFileName().toString());
-                        if (name.startsWith("paper-")) occupied.add(name);
-                    }
-                }
-            }
-        } catch (IOException | DirectoryIteratorException | SecurityException error) {
-            throw new IOException("无法比对当前论文库。请核对论文库位置和读取权限后再预检。");
-        }
-        var ids = new HashSet<String>();
-        var titles = new HashSet<String>();
-        for (var book : shelf) {
-            ids.add(key(book.id()));
-            titles.add(key(book.title()));
-        }
+    static String report(LegacyImport.Inspection inspection) {
+        var preview = inspection.preview();
 
         // Title alone cannot establish identity. A missing or reused ID still needs review.
         var uncertainTitles = preview.papers().stream()
@@ -83,15 +45,15 @@ final class StudioMigration {
             if (paper.indexed()) indexed++;
             if (paper.registered()) registered++;
             if (paper.present()) present++;
-            boolean sameId = ids.contains(key(paper.paperId()));
-            boolean blocked = !sameId && !paper.paperId().isBlank()
-                    && occupied.contains("paper-" + key(paper.paperId()));
-            String title = key(LegacyCopy.title(paper));
-            boolean sameTitle = titles.contains(title);
+            var match = inspection.comparisons().get(number - 1);
+            var row = match.row();
+            boolean sameId = match.sameId();
+            boolean blocked = match.occupied();
+            boolean sameTitle = match.sameTitle();
             boolean repeated = sameTitle || paper.issues().contains(Issue.DUPLICATE_TITLE);
-            boolean uncertain = repeated && uncertainTitles.contains(title);
-            var group = group(paper, sameId || blocked || uncertain, preview.issues().contains(Issue.ENTRY_LIMIT));
-            String detail = detail(number, paper);
+            boolean uncertain = repeated && uncertainTitles.contains(key(LegacyCopy.title(paper)));
+            var group = group(paper, row, sameId || blocked || uncertain);
+            String detail = detail(row, paper);
             if (sameId) detail += "，当前书架有同一编号";
             if (blocked) detail += "，目标目录名已占用，未确认是同一篇。请先在「工具 → 检查论文库」核对清单，勿覆盖";
             if (sameTitle) detail += "，当前书架有同名论文";
@@ -100,11 +62,11 @@ final class StudioMigration {
             for (String hint : paper.recoveryHints()) detail += "，" + hint;
             groups.get(group).add(detail);
         }
-        var text = new StringBuilder("旧论文迁移预检  ·  仅读取本机资料，未迁入论文，未启动研究。\n")
+        var text = new StringBuilder("旧稿检查结果  ·  仅读取本机资料，未迁入论文，未启动研究。\n")
                 .append("候选 ").append(number).append(" 项，索引登记 ").append(indexed)
                 .append(" 项，子模块登记 ").append(registered).append(" 项，发现目录 ").append(present).append(" 个。\n")
                 .append("已识别材料共 ").append(preview.bytes()).append(" 字节。已与当前书架可识别的 ")
-                .append(shelf.size()).append(" 篇论文比对编号和题名。同名需核对，不能据此合并。\n");
+                .append(inspection.shelfSize()).append(" 篇论文比对编号和题名。同名需核对，不能据此合并。\n");
         if (!preview.issues().isEmpty()) text.append("扫描提示  ·  ").append(describe(preview.issues())).append("。\n");
         if (number == 0) text.append("未找到候选论文。\n");
         for (String hint : preview.recoveryHints()) text.append(hint).append('\n');
@@ -117,8 +79,8 @@ final class StudioMigration {
                 text.append("另有 ").append(details.size() - DETAILS_PER_GROUP).append(" 项未展开。\n");
             }
         }
-        return text.append("\n没有读取 Git 历史或执行来源脚本。PDF 仅检查文件头。")
-                .append("实际迁入前请逐篇核对授权、署名、附件和版本。").toString();
+        return text.append("\n没有读取旧库 Git 历史或执行来源脚本。PDF 仅检查文件头。")
+                .append("收录前请逐篇核对授权、署名、附件和版本。").toString();
     }
 
     private static String key(String label) {
@@ -126,13 +88,16 @@ final class StudioMigration {
         return Normalizer.normalize(label.strip(), Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
     }
 
-    private static Group group(Candidate paper, boolean collision, boolean truncated) {
+    private static Group group(Candidate paper, LegacyImport.Row row, boolean collision) {
         var issues = paper.issues();
-        if (collision || issues.stream().anyMatch(CONFLICTS::contains)) return Group.CONFLICT;
-        if (truncated || paper.items().isEmpty() || issues.stream().anyMatch(INCOMPLETE::contains)) {
+        if (row.status() == LegacyImport.Status.ALREADY) return Group.ALREADY;
+        if (collision || row.status() == LegacyImport.Status.CONFLICT
+                || issues.stream().anyMatch(CONFLICTS::contains)) return Group.CONFLICT;
+        if (row.status() == LegacyImport.Status.MISSING || paper.items().isEmpty()
+                || issues.stream().anyMatch(INCOMPLETE::contains)) {
             return Group.INCOMPLETE;
         }
-        if (issues.stream().anyMatch(i -> i != Issue.PDF_ONLY && i != Issue.NO_MAIN
+        if (!row.selectable() || issues.stream().anyMatch(i -> i != Issue.PDF_ONLY && i != Issue.NO_MAIN
                 && i != Issue.UNREGISTERED && i != Issue.DUPLICATE_TITLE)) {
             return Group.REVIEW;
         }
@@ -140,10 +105,9 @@ final class StudioMigration {
         return issues.contains(Issue.PDF_ONLY) ? Group.PDF : Group.INCOMPLETE;
     }
 
-    private static String detail(int number, Candidate paper) {
-        // Only a single plain directory label can identify an entry. Never echo registry-only strings.
-        String name = paper.directory();
-        String label = paper.present() && name.matches("[\\p{L}\\p{N} _.-]{1,48}") ? "  " + name : "";
+    private static String detail(LegacyImport.Row row, Candidate paper) {
+        // Reuse the screened label. A report with no choices must not expose directory names.
+        String label = row.selectable() ? "  " + row.label() : "";
         String count = paper.items().size() + " 个文件";
         if (paper.items().stream().anyMatch(item -> item.kind() == Kind.MAIN && item.bytes() == 0)) {
             count += "，主稿为空，请从备份恢复后重新预检";
@@ -152,7 +116,7 @@ final class StudioMigration {
             count += "，请核对主稿文件名和所在目录，补齐缺失的源码";
         }
         if (!paper.leanVersion().isBlank()) count += "，Lean " + paper.leanVersion();
-        return "#" + number + label + "  ·  " + count
+        return "#" + row.number() + label + "  ·  " + count
                 + (paper.issues().isEmpty() ? "" : "，" + describe(paper.issues()));
     }
 
