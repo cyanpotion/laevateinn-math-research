@@ -145,8 +145,13 @@ public final class ProofStage implements Stage {
                 再单独写一行 *** End of File。新文件段用 *** Add File: lean/claims.json 这样的行开头，直接写 + 行。
                 同一补丁内继续写下一个 *** Update File: 或 *** Add File: 文件段，全部结束后只写一次 *** End Patch。
                 整批通过才返回 patched，失败时重读核对各文件。
-                每推进一段就及时写入，保持两份文件的声明同步，不要等到最后集中输出。用 research_tools.run_shell(command)
-                运行 lean lean/Solution.lean 试编，查看退出码和诊断，保留已编译的部分，按报错位置修正后复试。
+                每推进一段就及时写入，保持两份文件的声明同步，不要等到最后集中输出。
+                改解答并试编时，若工具可用，优先用 research_tools.apply_patch_and_check(patch) 一次完成。
+                首行 patched 只表示补丁已应用。核对后续退出码和诊断，失败时按报错位置修正后复试。
+                本轮已完整试编成功，且解答、依赖和工具链都没变时，无须再用 run_shell 重复试编。
+                改稿后尚未试编、依赖或工具链变化、只检查过片段、结果缺失、超时或截断时，须重新试编。
+                合并工具不可用或只需试编时，用 research_tools.run_shell(command) 运行 lean lean/Solution.lean，
+                核对 exit=0 和完整诊断，确认没有错误或未完成证明。
                 需要导入时使用 import Init 或 import Std。两份文件按 claims 顺序逐项写同名顶层 theorem，
                 声明头逐字一致，跨行时续行缩进。辅助引理写在证明内部，不添加额外顶层命令。
                 Challenge 只给独立命题，证明位置写 := by sorry。Solution 在 := by 后换行缩进写真实证明，

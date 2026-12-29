@@ -173,6 +173,13 @@ final class ProofStageSourcesTest {
         assertTrue(format.contains("*** Begin Patch\n*** Update File: lean/Solution.lean\n@@\n"));
         assertTrue(format.contains("唯一定位") && format.contains("追加") && format.contains("*** End of File"));
         assertTrue(format.contains("*** End Patch") && format.contains("patched"));
+        assertTrue(format.contains("若工具可用") && format.contains("research_tools.apply_patch_and_check(patch)"));
+        assertTrue(format.contains("patched 只表示补丁已应用") && format.contains("核对后续退出码和诊断"));
+        assertTrue(format.contains("本轮已完整试编成功") && format.contains("解答、依赖和工具链都没变")
+                && format.contains("无须再用 run_shell 重复试编"));
+        assertTrue(format.contains("合并工具不可用") && format.contains("改稿后尚未试编")
+                && format.contains("只检查过片段、结果缺失、超时或截断时，须重新试编"));
+        assertTrue(format.contains("局部试编成功不能代替全文核验") && format.contains("独立模型对照全文复核"));
         assertTrue(format.contains("research_tools.run_shell") && format.contains("lean lean/Solution.lean"));
         assertTrue(format.contains("INCOMPLETE") && format.contains("gaps") && format.contains("续写位置"));
         assertTrue(format.contains("同一轮可以反复调用工具") && format.contains("接着处理下一个未证结论"));
