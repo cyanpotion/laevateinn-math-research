@@ -107,6 +107,10 @@ final class SourceSpacing {
     private boolean adjustable(int left) {
         int[] points = symbols.values;
         int a = points[left], b = points[left + 1];
+        // Displayed formulas may have a gap before the sentence stop in one PDF extractor only.
+        // Never move a decimal point, or infer a space within a name or an abbreviation.
+        if (b == '.' && left + 2 == points.length && Character.isLetter(a))
+            return java.util.Arrays.stream(points).anyMatch(c -> Character.getType(c) == Character.MATH_SYMBOL);
         if (!punctuation(a) && !punctuation(b)) return false;
         int mark = punctuation(a) ? left : left + 1;
         if (points[mark] != ',' && points[mark] != '-' && points[mark] != '/') return true;
@@ -152,6 +156,7 @@ final class SourceSpacing {
         int first = text.codePointAt(start), last = text.codePointBefore(end);
         int before = start == 0 ? -1 : text.codePointBefore(start);
         int next = end == text.length() ? -1 : text.codePointAt(end);
+        if (last == '.' && (next == '.' || Character.isUnicodeIdentifierPart(next))) return false;
         if (Character.isUnicodeIdentifierPart(first) && Character.isUnicodeIdentifierPart(before)
                 || Character.isUnicodeIdentifierPart(last) && Character.isUnicodeIdentifierPart(next)) return false;
         if (Character.isDigit(first) && decimal(before) && start > 1

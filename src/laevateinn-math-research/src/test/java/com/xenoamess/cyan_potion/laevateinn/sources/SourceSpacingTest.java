@@ -88,6 +88,19 @@ class SourceSpacingTest {
         assertTrue(hint("wordstogether", "words together").isEmpty());
     }
 
+    @Test void terminalFormulaPeriodCanVaryWithoutJoiningDecimalsOrProse() {
+        String q = "yn = xn .";
+        assertEquals(List.of(new Edit(7, false)), hint(q, "where yn = xn. Thus yn = xn."));
+        assertEquals(List.of(new Edit(7, true)), hint("yn = xn.", q));
+        for (String suffix : List.of("5", "x", "_tail", "..")) {
+            assertTrue(hint(q, "yn = xn." + suffix).isEmpty());
+        }
+        assertTrue(hint(q, "yn = xn.", q).isEmpty());
+        assertTrue(hint("x = 12 .", "x = 12.5").isEmpty());
+        assertTrue(hint("x = 12 .5", "x = 12.5").isEmpty());
+        assertTrue(hint("A (word) ends .", "A (word) ends.").isEmpty());
+    }
+
     @Test void distinctSuggestionsOrAnExactOccurrenceSuppressAllAdvice() {
         String q = "x + y";
         assertEquals(List.of(new Edit(1, false)), hint(q, "x+ y and x+ y", "x+ y"));
