@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.topics;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
@@ -48,7 +50,8 @@ import java.util.regex.Pattern;
 
 /** Profile-local thought pool. The caller supplies the current paper index and transports model requests. */
 public final class TopicPool {
-    private static final JsonMapper JSON = JsonMapper.builder()
+    private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build()).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
             .build();
     private static final JsonMapper REVEAL_JSON = JSON.rebuild()
@@ -1036,7 +1039,7 @@ public final class TopicPool {
         try {
             if (!UUID.fromString(id).toString().equals(id)) return List.of();
             var file = folder.resolve(id).resolve("research.json");
-            JsonNode result = JSON.readTree(RecoveryFiles.read(file, 16 * 1024 * 1024));
+            JsonNode result = JSON.readTree(RecoveryFiles.read(file));
             JsonNode candidates = result.path("candidates");
             if (!candidates.isArray() || candidates.size() != batch.path("registered").asInt(-1)
                     || !batch.path("cutoff").equals(result.path("cutoff"))) return List.of();

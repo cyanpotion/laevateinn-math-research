@@ -88,6 +88,22 @@ final class TopicDiscardLegacyTest {
         }
     }
 
+    @Test void aLargeLegacyReplyRestoresTheWholeEvidenceWithoutChangingTheOriginalDecision() throws IOException {
+        var state = legacy();
+        save(state);
+        var reply = response();
+        String evidence = "x".repeat(20_000_001) + " end";
+        ((ObjectNode) reply.at("/candidates/1")).put("evidence", evidence);
+        var file = Files.createDirectory(batch()).resolve("research.json");
+        JSON.writeValue(file.toFile(), reply);
+        assertTrue(Files.size(file) > 16 * 1024 * 1024);
+        var face = reopen().latestReveal().orElseThrow().discards().getFirst();
+        assertEquals("F", face.grade());
+        assertEquals("T2 冻结", face.reason().lines().findFirst().orElseThrow());
+        assertEquals(evidence, face.evidence());
+        assertEquals(state.toPrettyString(), Files.readString(archive()));
+    }
+
     @Test void aFiveDigitPendingFaceSurvivesLegacyArchiveAndCheckpointRecovery() throws IOException {
         var state = legacy();
         var issues = record(state).put("registered", 10_000).putArray("issues");

@@ -134,6 +134,32 @@ class TopicActualCountTest {
         assertEquals(1, calls.get());
     }
 
+    @Test void longFieldsSurviveScoringAndReopeningWhileInvalidRowsStayOut() throws IOException {
+        String title = "Tree ".repeat(2_000) + "counts";
+        String evidence = "𝑥".repeat(131_073) + " \"原文\"\t第 3 节\r\nhttps://example.org/tree";
+        String reply = response(0,
+                candidate(1).put("title", title).put("source", "见证据").put("evidence", evidence),
+                candidate(2).put("reason", "证".repeat(9_000) + "\0"),
+                candidate(3).put("evidence", false));
+        var batch = pool().accept(1, "图论", List.of(), reply);
+        assertEquals(3, batch.registered());
+        assertEquals(List.of("T2 字段无效 reason", "T3 字段无效 evidence"), batch.issues());
+        assertEquals(1, batch.cards().size());
+        var card = batch.cards().getFirst();
+        assertEquals("B", card.grade());
+        assertEquals(title, card.title());
+        assertEquals(evidence, card.evidence());
+        var directory = Path.of(batch.report()).getParent();
+        assertEquals(reply, Files.readString(directory.resolve("research.json")));
+        for (String table : List.of("proposals.tsv", "reviews.tsv")) {
+            var row = TopicRatingTable.read(directory.resolve(table), TopicRatingTable.REVIEWS).get("T1");
+            assertEquals(evidence, row.get("证据"));
+        }
+        assertTrue(Files.readString(Path.of(batch.report())).contains(evidence.replace("\r\n", "<br>")));
+        assertEquals(batch, pool().latestReveal().orElseThrow());
+        assertEquals(List.of(card), pool().cards());
+    }
+
     @Test void lateCandidatesStillRequireEvidenceNoveltyAndValidScores() throws IOException {
         var pool = pool();
         pool.trash(pool.add("Topic 16", "已丢弃").id());

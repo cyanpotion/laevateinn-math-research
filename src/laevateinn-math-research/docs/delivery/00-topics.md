@@ -25,10 +25,12 @@
 | 位置 | 类型和要求 |
 |---|---|
 | `cutoff` | 字符串，实际检索截止日，格式 `YYYY-MM-DD`。日期须有效，本机最多容许比当地今天晚一天 |
-| `candidates` | 对象数组，最多 1,000 项。普通抽取确实没有候选时交空数组，继续核查时必须恰有一项 |
+| `candidates` | 对象数组。普通抽取按实际考察的题目逐项登记，数量可以超过目标，没有候选时交空数组。继续核查时必须恰有一项 |
 | `candidates[]` | 每题一个对象，按清单顺序由本机编号为 T1、T2 等。以下各字段都在该对象中 |
 
-文字字段均为字符串，每栏在去除首尾空白前最多 8,192 个 UTF-16 代码单元，不含空字符 U+0000。必填文字去除首尾空白后不能留空，也不能只写「待填」或「—」。缺少证据时写明缺口。
+文字字段均为字符串，不含空字符 U+0000。必填文字去除首尾空白后不能留空，也不能只写「待填」或「—」。缺少证据时写明缺口。
+
+本机接收普通抽取结果时，不设固定候选数或单栏字数上限。长证据可以分行填写，换行和引号按 JSON 规则转义。整份答复仍须能在模型上下文、传输和本机可用内存范围内完成。
 
 | 每题字段 | 应填内容 |
 |---|---|
@@ -177,4 +179,6 @@
 
 ## 对照实现
 
-以 `23a94666a` 为准。可查[单次授权](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicDraw.java)、[选题要求](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicScouting.java)、[字段解析](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicReview.java)、[评分与复算](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicRating.java)、[查重与入池](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java)、[继续核查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicRecheck.java)、[检索回执](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDrawRequest.java)和[本机核对项](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java)。
+与基线 `23a94666a` 相比，当前源码已取消普通抽取的 1,000 项限制和每栏 8,192 个 UTF-16 代码单元的限制。离线测试覆盖[大批候选和长证据入池、重开](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicActualCountTest.java)及[从旧档恢复未收录题](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicDiscardLegacyTest.java)。
+
+可查[单次授权](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicDraw.java)、[选题要求](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicScouting.java)、[字段解析](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicReview.java)、[评分与复算](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicRating.java)、[查重与入池](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java)、[继续核查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicRecheck.java)、[检索回执](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDrawRequest.java)和[本机核对项](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java)。

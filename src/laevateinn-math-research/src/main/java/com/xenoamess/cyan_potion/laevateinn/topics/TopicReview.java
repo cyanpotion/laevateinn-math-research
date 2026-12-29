@@ -12,7 +12,6 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -254,7 +253,7 @@ final class TopicReview {
         if (node.isMissingNode()) {
             return "";
         }
-        if (!node.isTextual() || node.textValue().length() > 8192 || node.textValue().contains("\0")) {
+        if (!node.isTextual() || node.textValue().contains("\0")) {
             throw new IllegalArgumentException("字段无效 " + field);
         }
         return TopicRatingTable.strip(node.textValue());
@@ -353,16 +352,15 @@ final class TopicReview {
     }
 
     private static void verify(Path path, String expected) throws IOException {
-        byte[] bytes = expected.getBytes(UTF_8);
-        if (!Arrays.equals(bytes, RecoveryFiles.read(path.toAbsolutePath().normalize(), bytes.length))) {
+        if (!RecoveryFiles.matches(path.toAbsolutePath().normalize(), expected.getBytes(UTF_8))) {
             throw new IOException("选题表与审核结果不一致");
         }
     }
 
     private static Map<String, Assessment> assessments(List<Review> rows, String rendered) throws IOException {
         Map<String, Assessment> grades = new HashMap<>();
-        for (String line : rendered.lines().toList()) {
-            var match = GRADE.matcher(line);
+        for (var lines = rendered.lines().iterator(); lines.hasNext();) {
+            var match = GRADE.matcher(lines.next());
             if (!match.matches()) continue;
             var assessment = new Assessment(match.group(2), match.group(3), match.group(4));
             if (grades.put(match.group(1), assessment) != null) {

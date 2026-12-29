@@ -25,8 +25,7 @@ final class TopicRatingTable {
     private int index;
 
     private TopicRatingTable(Path file) throws IOException {
-        // Bound the untrusted file and each field independently of the number of candidates.
-        var bytes = RecoveryFiles.read(file.toAbsolutePath().normalize(), 128 * 1024 * 1024);
+        var bytes = RecoveryFiles.read(file.toAbsolutePath().normalize());
         text = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         if (text.startsWith("\ufeff")) index++;
     }
@@ -76,10 +75,8 @@ final class TopicRatingTable {
                     index++;
                 }
                 value.append(c);
-                if (value.length() > 2 * 131072) throw new IOException("选题表字段过长");
             }
             if (quoted) throw new IOException("选题表引号未闭合");
-            if (value.codePointCount(0, value.length()) > 131072) throw new IOException("选题表字段过长");
             values.add(value.toString());
         } while (take('\t'));
         if (index < text.length() && !newline()) throw new IOException("选题表引号后有多余内容");
