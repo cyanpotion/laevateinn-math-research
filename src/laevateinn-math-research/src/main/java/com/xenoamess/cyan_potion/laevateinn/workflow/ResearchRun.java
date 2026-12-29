@@ -37,6 +37,12 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Only explicit player actions change the hold. */
     public enum Hold { NONE, PAUSED, STOPPED }
 
+    /** Local reconciliation context. Never store a transport message in the workflow or its gaps. */
+    public enum TransportIssue {
+        TIMEOUT, CONNECTION, DISCONNECTED, PROCESS_EXIT, LOCAL_CHANNEL, INVALID_REPLY,
+        SERVICE, CANCELLED, LOCAL_IO, LOCAL_FAILURE
+    }
+
     /** Durable action names for audit and recovery. */
     public enum Action {
         DISPATCH, UNKNOWN, REJECT, INTERRUPT, INSTRUCT, QUARANTINE, RETRY, BLOCK, PASS,
@@ -106,7 +112,14 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                         StepReport report, List<String> gaps,
                         @JsonInclude(JsonInclude.Include.NON_NULL) InstructionReceipt instructionReceipt,
                         @JsonInclude(JsonInclude.Include.NON_NULL) Integer nextLimit,
-                        @JsonInclude(JsonInclude.Include.NON_NULL) String proofRevision) {
+                        @JsonInclude(JsonInclude.Include.NON_NULL) String proofRevision,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) TransportIssue transportIssue) {
+        public Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
+                     StepReport report, List<String> gaps, InstructionReceipt receipt, Integer nextLimit,
+                     String proofRevision) {
+            this(action, step, group, attempt, instruction, report, gaps, receipt, nextLimit, proofRevision, null);
+        }
+
         public Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
                      StepReport report, List<String> gaps, InstructionReceipt receipt, Integer nextLimit) {
             this(action, step, group, attempt, instruction, report, gaps, receipt, nextLimit, null);
@@ -124,6 +137,12 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
 
         public Event {
             Objects.requireNonNull(action);
+            if (transportIssue != null && (action != Action.UNKNOWN || attempt == null
+                    || attempt.step != step || attempt.group != group || instruction != null || report != null
+                    || instructionReceipt != null && attempt.calls != null
+                    && !attempt.calls.coordinator.equals(instructionReceipt.coordinator))) {
+                throw new IllegalArgumentException("待核对原因与请求不符");
+            }
             if (action == Action.REPROVE ? proofRevision == null || proofRevision.isBlank()
                     || step != 5 && step != 6 || attempt != null || report != null || instruction != null
                     || instructionReceipt != null || !List.of(REVISION_PROOF_GAP).equals(gaps)
@@ -145,7 +164,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 || attempt.calls != null && !attempt.calls.coordinator.equals(receipt.coordinator)) return this;
         var events = new ArrayList<>(history);
         events.set(events.size() - 1, new Event(last.action, last.step, last.group, attempt, last.instruction,
-                last.report, last.gaps, receipt));
+                last.report, last.gaps, receipt, last.nextLimit, last.proofRevision, last.transportIssue));
         return new ResearchRun(id, limit, step, group, used, phase, hold, pending, gaps, events);
     }
 
@@ -163,7 +182,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 || (phase == Status.PENDING || phase == Status.UNKNOWN) != (pending != null)
                 || pending != null && (pending.step != step || pending.group != group || bounded && used >= rounds
                 || pending.number != used + 1)
-                || !matchesDispatch(id, phase, pending, history) || !distinctCalls(history)) {
+                || !matchesDispatch(id, phase, pending, history) || !validReservations(id, history)) {
             throw new IllegalArgumentException("研究进度与请求记录不符");
         }
     }
@@ -190,12 +209,26 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     }
 
     // Holds and settlements repeat the same attempt. Only a dispatch allocates new call IDs.
-    private static boolean distinctCalls(List<Event> history) {
+    private static boolean validReservations(String id, List<Event> history) {
         var seen = new HashSet<UUID>();
-        for (var event : history) {
-            if (event.action != Action.DISPATCH || event.attempt == null) continue;
-            var calls = event.attempt.calls;
-            if (calls != null && (!seen.add(calls.independent) || !seen.add(calls.coordinator))) return false;
+        int dispatch = -1;
+        for (int i = 0; i < history.size(); i++) {
+            var event = history.get(i);
+            switch (event.action) {
+                case DISPATCH -> {
+                    dispatch = i;
+                    var calls = event.attempt == null ? null : event.attempt.calls;
+                    if (calls != null && (!seen.add(calls.independent) || !seen.add(calls.coordinator))) return false;
+                }
+                case PAUSE, STOP, RESUME, INSTRUCT -> { }
+                default -> {
+                    // Validate attributed events even after the request has been settled.
+                    if (event.transportIssue != null && (dispatch < 0
+                            || !event.attempt.equals(history.get(dispatch).attempt)
+                            || !event.attempt.id.equals(id + "-attempt-" + (dispatch + 1)))) return false;
+                    dispatch = -1;
+                }
+            }
         }
         return true;
     }
@@ -284,8 +317,23 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
 
     /** Keep the reservation until a definitive transport outcome is known. */
     public ResearchRun uncertain(String attemptId) {
-        return matches(attemptId) && phase != Status.UNKNOWN
-                ? change(Action.UNKNOWN, Status.UNKNOWN, used, pending, gaps, null) : this;
+        return uncertain(attemptId, null);
+    }
+
+    public ResearchRun uncertain(String attemptId, TransportIssue issue) {
+        if (!matches(attemptId) || phase == Status.UNKNOWN) return this;
+        var events = new ArrayList<>(history);
+        events.add(new Event(Action.UNKNOWN, step, group, pending, null, null, gaps, null, null, null, issue));
+        return new ResearchRun(id, limit, step, group, used, Status.UNKNOWN, hold, pending, gaps, events);
+    }
+
+    /** A player hold or instruction may follow UNKNOWN while the same reservation is still pending. */
+    public TransportIssue pendingIssue() {
+        if (phase != Status.UNKNOWN) return null;
+        for (var event : history.reversed()) {
+            if (event.action == Action.UNKNOWN && pending.equals(event.attempt)) return event.transportIssue;
+        }
+        return null;
     }
 
     /** Confirmed refusal before acceptance. Release the slot and wait for the blocker. */

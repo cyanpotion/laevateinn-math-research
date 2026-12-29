@@ -1179,6 +1179,7 @@ public final class Notebook {
                 // Old EXTEND events and all other actions have no override. Keep the original default.
                 if (!entry.has("nextLimit")) entry.putNull("nextLimit");
                 if (!entry.has("proofRevision")) entry.putNull("proofRevision");
+                if (!entry.has("transportIssue")) entry.putNull("transportIssue");
             }
             // Pre-attribution reports have no trusted local gaps.
             if (event.path("report") instanceof ObjectNode report
