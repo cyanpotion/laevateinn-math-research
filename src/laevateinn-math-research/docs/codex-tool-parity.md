@@ -2,25 +2,31 @@
 
 [运行方式](agent-runtime.md) · [Windows 隔离验收](codex-isolation.md) · [官方 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0)
 
-**原版只读模式仍可向模型提供命令工具。** 游戏关闭 App Server 的原生 Shell。当前实现可在授权协调轮通过[游戏提供的动态工具](agent-runtime.md#协调轮怎样使用本机工具)读写隔离副本、执行 Shell 并回传结果。同样显示「只读」，模型收到的工具清单和能读到的文件仍可能不同。判断一次委托的权限，需要同时看线程实际策略、发出的工具定义、工具执行方和返回的证据。
+**游戏关闭 App Server 的原生 Shell，另给获授权的主笔提供命令工具。** 主笔可通过[游戏动态工具](agent-runtime.md#协调轮怎样使用本机工具)以当前普通用户身份执行命令、联网、读写用户有权访问的文件，包括工作目录之外的文件。原版只读模式仍可向模型提供命令工具，判断权限时要同时核对线程策略、工具定义和实际执行方。
 
 **工具回传长度。** [原版 0.180.0 的模型表](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/models-manager/models.json#L15-L18)对 Astra 使用 10,000 token。游戏曾把同一个数字写成字节。12 月 29 日用随包程序对本机模拟服务读取 11,820 字符 Lean 和另一个文件中的 Unicode 片段。修复前结果中间出现截断提示，改回原版单位后两段在一次调用中完整送到下一次请求。只验证该样本。一次读取过多片段时仍可能被原版裁剪，应按需缩小范围。
 
-**当前实现与对照基线的差别。** 下文[工具差距矩阵](#工具差距矩阵)的游戏配置取自 `c7593978e`。后续代码用 `research_tools` 注册 `list_files`、`search_files`、`read_file`、`read_files`、`write_file`、`apply_patch` 和 `run_shell`，由游戏管理副本和进程。第 4 步同时具备结论清单和试编条件时，另有 `apply_patch_and_check`。整批补丁成功后，它才会在隔离副本中试编 `lean/Solution.lean` 一次。若已返回 `patched`，即使试编失败也要从修改后的文件继续。试编结果不能代替正式验收。Responses 直连通过函数调用提供相同的研究工具，回传结果的 POST 单独计入本机预算。这里的实现说明不代表已用真实订阅完成验证。
+**当前实现与对照基线的差别。** 下文[工具差距矩阵](#工具差距矩阵)的游戏配置取自 `c7593978e`。后续代码用 `research_tools` 注册 `list_files`、`search_files`、`read_file`、`read_files`、`write_file`、`apply_patch` 和 `run_shell`，由游戏管理每篇论文的工作目录和本轮进程。第 4 步同时具备结论清单和试编条件时，另有 `apply_patch_and_check`。整批补丁成功后，它才会在本篇工作目录中试编 `lean/Solution.lean` 一次。若已返回 `patched`，即使试编失败也要从修改后的文件继续。试编结果不能代替正式验收。Responses 直连通过函数调用提供相同的研究工具，回传结果的 POST 单独计入本机预算。这里的实现说明不代表已用真实订阅完成验证。
 
-## 工作副本中的进程工具
+## 主笔的进程工具
 
-**`ee789e973` 已接通双路交互命令。** 上版的 `run_shell` 在一次调用内返回命令结果，不能向运行中的命令追加输入。新接口保留 `run_shell`，另由授权协调轮通过 Codex 的 `research_tools` 动态工具或 Responses 直连函数调用以下三项。两路使用同一套[参数和会话规则](agent-runtime.md#协调轮的进程工具)。
+**资料按篇保留，命令会话按请求回收。** 游戏安装目录的 `research-workspaces/` 下每篇论文直接对应一个 `paper-<标识>/` 子目录。重启、切换步骤或换账号后，获授权的主笔仍能看到这里留下的文件。请勿放入密码、访问令牌、私钥等凭据。
 
-| 调用 | 游戏工作副本的约束 |
+`run_shell` 在一次调用内返回命令结果，需要中途交互时使用下表中的三项工具。获授权的主笔可以通过原版 Codex 的 `research_tools` 动态工具或 Responses 直连函数调用，两路共用[参数和会话规则](agent-runtime.md#协调轮的进程工具)。
+
+| 调用 | 主笔使用方式 |
 | --- | --- |
-| `exec_command({cmd,yield_time_ms})` | 主笔命令[可联网](research-command-permissions.md)，使用管道，不分配 PTY。每个副本一次一条，单条上限 120 秒。命令占用副本时暂停文件操作。 |
+| `exec_command({cmd,yield_time_ms})` | 主笔命令[可联网](research-command-permissions.md)，使用管道，不分配 PTY。同篇一次运行一条，运行中暂停本篇文件工具。与 `run_shell` 一样，没有固定的运行时限。 |
 | `write_stdin({session_id,chars,yield_time_ms,end_input})` | 续写或传空串轮询。`end_input` 接受布尔值或 `null`，传 `true` 关闭输入。只增量返回通过外发检查的完整行。退出时检查未换行的末行，舍弃截断残片。 |
 | `stop_command({session_id})` | 停止并回收进程树，丢弃剩余输出。撤权时无需再轮询也会终止进程树。会话不能跨请求、账号或版次。 |
 
-两处 `yield_time_ms` 都接受非负整数或 `null`。正式核验、独审和聊天没有这些接口。`exec_command` 和 `write_stdin` 与下文矩阵中的原版工具同名，执行方仍是游戏。原生 `shell_tool`、`unified_exec` 保持关闭，也没有转发主机的 `process/spawn`。游戏通过 [WorkspaceCommands](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WorkspaceCommands.java) 管理副本内的命令。
+两处 `yield_time_ms` 都接受非负整数或 `null`。该参数只控制本次等候输出的时间。独立审稿、补审、盲核、独立复核和聊天没有 Shell。正式核验另在离线隔离环境执行。`exec_command` 和 `write_stdin` 与下文矩阵中的原版工具同名，执行方仍是游戏。原生 `shell_tool`、`unified_exec` 保持关闭，也没有转发主机的 `process/spawn`。游戏通过 [WorkspaceCommands](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WorkspaceCommands.java) 管理本次交互会话。
 
-**Windows 回环联测。** 两路均在真实的 Windows AppContainer 内执行命令，由本机模拟服务返回工具调用。下表只记录已核对的行为，线上订阅和 Linux 实机另验。
+**当前 Windows 主笔。** `d6fc6d431` 的[普通用户会话测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsAuthorSessionTest.java)在本机独立目录按名称与绝对路径运行 `cmd`、Git、Python、PowerShell。另验关闭后再次读取已写文件、拒绝被替换的目录、后台撤权和输入阻塞时的进程回收。
+
+## 工作副本中的进程工具
+
+**旧版 Windows 回环联测。** 下表记录的是按轮创建隔离副本、命令限时 120 秒的旧版。两路在 Windows AppContainer 内执行命令，由本机模拟服务返回工具调用。当前主笔已改用普通用户进程。线上订阅和 Linux 实机另验。
 
 | 验收入口 | 已核对的行为 |
 | --- | --- |
@@ -53,17 +59,17 @@
 | 空目录，省略两项 | 两项均未指定 | `readOnly`、`on-request` |
 | 原版只读，分别用两种审批 | `read-only`、`on-request` 或 `never` | `readOnly`，审批分别与请求一致 |
 | 原版 Auto，在配置及线程均申请可写 | `workspace-write`、`on-request` | **仍为 `readOnly`**、`on-request` |
-| 游戏常规研究轮 | `read-only`、`never` | `readOnly`、`never`，开始本轮时再次指定只读及禁网 |
+| 基线的原生研究线程 | `read-only`、`never` | `readOnly`、`never`，开始本轮时再次指定只读及禁网 |
 
-以上线程均回读 `networkAccess=false`。本机 `windows=null`，`windowsSandbox/readiness` 返回 `notConfigured`。未验证可写沙盒下的实际读写，也不能由此认定其他 Windows 安装或 Linux 会得到相同结果。[原版 Windows 沙盒](https://learn.chatgpt.com/docs/windows/windows-sandbox)存在多种实现，[就绪接口](https://learn.chatgpt.com/docs/app-server)返回 `ready` 时仍需辨明实现和实际权限。
+以上原生线程均回读 `networkAccess=false`。这项配置不限制游戏另行启动的主笔命令。本机 `windows=null`，`windowsSandbox/readiness` 返回 `notConfigured`。未验证可写沙盒下的实际读写，也不能由此认定其他 Windows 安装或 Linux 会得到相同结果。[原版 Windows 沙盒](https://learn.chatgpt.com/docs/windows/windows-sandbox)存在多种实现，[就绪接口](https://learn.chatgpt.com/docs/app-server)返回 `ready` 时仍需辨明实现和实际权限。
 
 ## 工具差距矩阵
 
-游戏栏针对有本轮指令、未额外登记动态工具的临时线程。启动和回读见 [CodexProcess](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)，线程与轮次核对见 [CodexAppServer](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java)，请求应答见 [CodexStdio](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexStdio.java)。
+游戏栏记录 `c7593978e` 基线，针对有本轮指令、未额外登记动态工具的临时线程。启动和回读见 [CodexProcess](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)，线程与轮次核对见 [CodexAppServer](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java)，请求应答见 [CodexStdio](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexStdio.java)。
 
 | 能力 | 原版 0.180.0 | 游戏常规研究轮 | 验证边界 |
 | --- | --- | --- | --- |
-| 执行 Shell 命令和续写标准输入 | `shell_tool`、`unified_exec` 默认开。只读及 Auto 对照均列出 `exec_command`、`write_stdin` | 关闭两项及 Shell 快照，禁登录 Shell，模型目录指定 `shell_type=disabled` | 原生工具仅核对合成声明。游戏另行提供的命令见[双路联测](#工作副本中的进程工具) |
+| 执行 Shell 命令和续写标准输入 | `shell_tool`、`unified_exec` 默认开。只读及 Auto 对照均列出 `exec_command`、`write_stdin` | 关闭两项及 Shell 快照，禁登录 Shell，模型目录指定 `shell_type=disabled` | 原生工具仅核对合成声明。游戏另行提供的命令见[主笔的进程工具](#主笔的进程工具) |
 | 本地文件与图片 | Astra 声明 `apply_patch`、`view_image`，命令工具另可用于读文件。普通命令读写受实际沙盒约束 | 关闭命令和本机看图，研究轮未列出补丁。游戏负责按授权组装资料、保存和验证成果 | 原版 `apply_patch_freeform` 已标为 `removed`，单设为 `false` 无法证明没有补丁工具。越界读写未验 |
 | 公开网页检索 | [官方默认用缓存](https://learn.chatgpt.com/docs/agent-approvals-security)，实际声明随模型改变 | 按轮选择 `disabled` 或 `live`，同时校验功能开关。启用时接收原始事件，[核对实际页面操作](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebEvidence.java) | 声明可用（合成）。托管检索与本地命令联网分别授权。本轮未查真实网页或验证订阅权限 |
 | MCP 与插件 | [本地 MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 可按服务配置允许的工具。Astra 列出资源查询接口，本次 `mcpServerStatus/list` 返回 0 个服务 | `mcp_servers={}`，关闭应用、插件、自动装配技能依赖与钩子。游戏引擎的 MCP 不自动成为研究会话的服务器 | 状态查询可用（本机），实际外部工具未验 |
@@ -96,7 +102,7 @@ Astra 的 `functions.exec` 说明中列出 `apply_patch`、`exec_command`、`wri
 
 [App Server 动态工具](https://learn.chatgpt.com/docs/app-server)需声明 `experimentalApi` 并在 `thread/start` 提供 `dynamicTools`。在游戏常规研究轮上加一个合成工具做对照，平铺 `function` 会生成顶层独立函数。改用 `namespace` 包裹后，Astra 和 5.4 都发出了 `research_fixture.read_fixture` 的命名空间定义，Astra 检索轮同时保留 `web_search`。本次仅观察声明，没有实际调用这个函数。
 
-游戏新增的[研究工具适配器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexResearchTools.java)使用 `research_tools` 命名空间。只有为新临时研究轮登记了处理器，才会追加本次委托的函数。收到 `item/tool/call` 时先核对线程、轮次、命名空间、工具名及参数形状，再按[本次委托](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/ResearchTools.java)的 `callId` 去重。具体参数、工作目录及可执行操作仍由各处理器限制。回调验证见[研究工具测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexResearchToolsTest.java)。这项接入没有给模型通用命令行或任意文件路径。
+游戏新增的[研究工具适配器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexResearchTools.java)使用 `research_tools` 命名空间。只有为本轮登记了处理器，才会追加本次委托的函数。收到 `item/tool/call` 时先核对线程、轮次、命名空间、工具名及参数形状，再按[本次委托](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/ResearchTools.java)的 `callId` 去重。具体参数、工作目录及可执行操作仍由各处理器限制。回调验证见[研究工具测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexResearchToolsTest.java)。文件工具的相对路径检查不适用于 Shell 命令。运行中的脚本可以直接访问网络，工具回传检查无法拦截脚本自行发送的资料。
 
 以下是客户端到主机的 RPC。协议中存在这些接口，不能推断模型能调用它们。游戏常规研究轮未转发下列入口。
 

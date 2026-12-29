@@ -4,12 +4,12 @@
 
 按功能、步骤和凭据查阅[游戏接入现状清单](access-inventory.md)。
 
-**首版各项推理默认使用原版 Codex App Server 0.180.0。** 玩家可在「研究设置 → 推理通道」主动选择 Responses 直连。游戏负责调度研究，在本机编译、复算、检查和保存稿件。经玩家授权，自动研究的协调轮可以在[隔离副本](#协调轮怎样使用本机工具)中读写文件和执行 Shell 命令。要委托一篇论文，请看[自动研究操作指南](automatic-research.md)。
+**首版各项推理默认使用原版 Codex App Server 0.180.0。** 玩家可在「研究设置 → 推理通道」主动选择 Responses 直连。游戏负责调度研究，在本机编译、复算、检查和保存稿件。授权自动研究后，主笔可以从[本篇工作目录](#协调轮怎样使用本机工具)启动 Shell。**命令以当前普通用户权限运行，可以联网，也能在该用户权限范围内读写工作目录外的文件。** 要委托一篇论文，请看[自动研究操作指南](automatic-research.md)。
 
 | 用同一项论文任务比较 | 自研执行层 | 修改 Codex 源码并发行 | 通过 App Server 嵌入原版 |
 | --- | --- | --- | --- |
 | 订阅 | 自行维护上下文和工具循环 | 分叉也要取得本应用授权 | 游戏负责登录，使用[官方配置](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server) |
-| Shell 和文件 | 自建审批、进程隔离、取消与差异合并 | 可深入改动，长期跟进安全补丁 | 通过动态工具调用游戏的隔离副本。Codex 原生命令与文件审批仍拒绝，公开检索单独控制 |
+| Shell 和文件 | 自建审批、进程隔离、取消与差异合并 | 可深入改动，长期跟进安全补丁 | 游戏提供文件工具和普通用户命令。Codex 原生命令与文件审批仍拒绝，公开检索单独控制 |
 | 插话与恢复 | 自建消息队列和恢复协议 | 自行维护改动后的存档兼容 | `turn/steer` 插话，`turn/interrupt` 中断。协议提供 `thread/resume`，桌面讨论尚未接入续作 |
 | 持续维护 | 定制灵活，工作量大 | 维护游戏、Rust 分支和沙箱 | 固定验收版本，升级后跑协议回归 |
 
@@ -42,7 +42,7 @@
 | 问博士 | 本篇通道，按预览发送资料，不可插话。第 1 步开题和第 2 步[选刊](venues-desktop.md#在研究桌手动选刊)必须联网检索，第 3 至 7 步不检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
 | 论文讨论 | 本篇通道，每次确认另开只读请求，不检索。仅 Codex 可插话 | 完整草稿可另行采纳，不计入自动轮次 |
 | [中文伴读](access-inventory.md#中文伴读会发送什么) | 已开题论文沿用本篇通道，导入稿按预览时的「新论文」设置。两路均用当前账号默认模型和推理强度，每段另开只读请求，不检索、不可插话 | 译注保存在本机玩家档案，不改稿、不开题、不占研究轮次。[每段请求占用研究预算](#中文伴读怎样计次和停止) |
-| 自动研究的协调者（主笔） | 本篇通道，可按授权使用本机工具。第 1、2、3 步及第 6 步引用初核和对照须检索。第 5 步审稿和第 6 步补审按需检索。第 4、7 步不检索 | 游戏核对本轮结果和本机材料，可写稿、编译、归档或进入下一步 |
+| 自动研究的协调者（主笔） | 本篇通道，可按授权使用本机工具。第 1、2、3 步及第 6 步引用初核和对照须检索。第 5 步审稿和第 6 步补审按需检索。第 4、7 步关闭托管检索，主笔命令仍可联网 | 游戏核对本轮结果和本机材料，可写稿、编译、归档或进入下一步 |
 | 第 5 步独立审稿、第 6 步独立补审 | 本篇通道，另开请求并单独计入预算，须自行检索 | 本机工具仅限只读[同版稿件和可用的证明材料](delivery/05-review.md#审稿和补审能查哪些材料)。只交报告，不能改稿或执行命令 |
 | 引用盲核及验收后的独立复核 | 本篇通道，另开请求并单独计入预算。第 6 步引用盲核须检索，验收后的独立复核不检索 | 不使用本机工具，只交报告，游戏再核对 |
 | 测试方案连接 | 按测试设置，测试页可手动切换「仅本次」的通道。确认后发送固定例题，不检索 | 不附论文，不改稿 |
@@ -97,6 +97,7 @@
 
 - **游戏内授权与 Responses。** [Advisor](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)把同一个选择器交给账号管理和模型客户端。保存后从下一次请求生效。跟随系统时，Java 客户端若无法取得有效路由或首选是 SOCKS，就停止请求。系统浏览器自行决定如何联网。[登录回调](../src/main/java/com/xenoamess/cyan_potion/laevateinn/auth/LoopbackLogin.java)只监听本机 `127.0.0.1`，游戏的回环连接绕过代理。
 - **原版 Codex。** 新开的会话通过 [CodexNetwork](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexNetwork.java)固定启动时的路由。跟随系统时启用 `features.respect_system_proxy`，手动模式通过子进程的 `HTTPS_PROXY` 提供代理地址，`NO_PROXY` 排除回环地址。网络代理选择「直接连接」时，关闭系统代理并让所有目的地址绕过代理。[子进程配置](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)不复制宿主的代理环境变量。切换代理不会给 Codex 新增检索、Shell 或文件权限。
+- **主笔命令。** 手动 HTTP 代理通过 `http_proxy` 和 `https_proxy` 交给支持这些变量的程序。选择「跟随系统」或「直接连接」时，游戏不给命令设置这两个变量。程序仍可按自己的配置联网。代理设置无法限制脚本向哪些地址发送材料。
 - **测试与权限。** [连接测试](../src/main/java/com/xenoamess/cyan_potion/laevateinn/network/NetworkCheck.java)只请求固定的两份公开资源，不跟随重定向，不附带令牌、Cookie 或客户端证书。结果不能验证账号、推理权限或 Codex 进程连通性。游戏 MCP 能用 `press` 打开 `network` 页面，[本机专用控件](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioNetworkTest.java)拒绝远程切换、编辑或发起测试。修改代理也不替代玩家对发送材料的授权。
 
 ## 自动研究如何写入论文
@@ -104,10 +105,10 @@
 1. 在「研究桌 → 研究记录 → 自动研究」核对预览，确认从当前步到本篇上架的委托。新任务按[账号优先级](client.md#多账号与用量恢复)使用首个可用账号。游戏绑定注册账号、当前登录、模型、推理强度、优化目标和稿件版本。调序或禁用不转移已有委托。账号到限或授权失效时停止，不自动换号重发。换号须逐篇重新授权，退出后也须重新授权。
 2. [ResearchScheduler](../src/main/java/com/xenoamess/cyan_potion/laevateinn/scheduler/ResearchScheduler.java)按论文预留轮次，同一篇串行处理。默认并行 2 篇，每步每组 10 轮。在「研究设置 → 研究调度」可以调整。每轮可能有多个模型请求，每次发送前另查[本机预算](#本机预算和中断记录)。
 3. [ResearchInstructions](../src/main/java/com/xenoamess/cyan_potion/laevateinn/orchestration/ResearchInstructions.java)按步骤和角色读取随游戏提供的 `math_research_public`，组装题面、授权范围内的本版材料和指令。需要独立评审时，先开单独请求，只给冻结稿与复核要求。评审交表后，协调者才收到该份报告。独立性指上下文隔离，不保证评审来自不同模型或不同账号。
-4. [ResearchAgent](../src/main/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchAgent.java)为每次自动研究的 Codex 请求绑定当时的登录，启动独立进程和新会话。同一注册重新登录后，排队中的旧请求不能借新登录发稿。「插入指令」先记入本篇，只有本篇正在运行的主 Codex 会话会尝试通过 `turn/steer` 即时接收。其他情况由下一轮读取。独立复核人不接收插话。依据旧指令或旧稿作答的结果不能直接推进。
+4. [ResearchAgent](../src/main/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchAgent.java)为每次自动研究的 Codex 请求绑定当时的登录，同篇主笔在本次授权内可复用兼容会话，独立评审另开请求。同一注册重新登录后，排队中的旧请求不能借新登录发稿。「插入指令」先记入本篇，只有本篇正在运行的主 Codex 会话会尝试通过 `turn/steer` 即时接收。其他情况由下一轮读取。独立复核人不接收插话。依据旧指令或旧稿作答的结果不能直接推进。
 5. [ResearchPilot](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)解析主答复、核对独立结论并交给各步验收。游戏依据[本步证据与回复文案](workflow.md)决定推进、继续或停下等待玩家。中断后恢复的是本机研究进度，桌面没有接入 `thread/resume` 自动续接旧会话。原请求是否受理不明时，先在「核对请求」处理，不能直接重发。
 
-**跨账号交接**由[本机交接面板](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioHandoff.java)发起。原版 [App Server](https://learn.chatgpt.com/docs/app-server) 可读回线程或基于旧历史创建分支。游戏为每次委托分配独立的账号目录和请求编号。交接时，用新登录启动新会话，不读取其他账号的数据库、复制 `CODEX_HOME` 或沿用旧的线程标识。
+**跨账号交接**由[本机交接面板](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioHandoff.java)发起。原版 [App Server](https://learn.chatgpt.com/docs/app-server) 可读回线程或基于旧历史创建分支。游戏为每次委托分配独立的账号目录和请求编号。交接时，用新登录启动新会话，不读取其他账号的数据库、复制 `CODEX_HOME` 或沿用旧的线程标识。 **换号后本篇工作目录仍在，接手的主笔能读取原来留下的资料。** 交接前请核对目录内容。
 
 - 自动研究从已保存的本步进度重建输入。保留已计次数、作者指令和稿件。若本轮含独立复核，接手时按当前规范重新执行。未完成的流式内容不构成审稿或证明证据。
 - 只读讨论从内存取得玩家确认的材料、补充说明和可见回复片段，另行预览。确认后重读本步规范。原账号或接手账号仍有同篇未结讨论时不发送。
@@ -121,48 +122,52 @@
 
 ### 主笔的连续工作
 
-从 `aa11ae5bd` 起，[原版 Codex 通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProvider.java)在同篇、同一授权内为带研究工具的阶段交付保留主笔线程。模型、推理强度、搜索、证明清单模式和工具定义兼容时，新一轮用 `turn/start` 接着工作。新指令和工作副本按本轮绑定，插话、用量和受理状态按请求编号核对。主笔仍可能看到本次委托此前的内容和工具返回。当前稿件、工具读到的文件和本机验证结果优先于旧对话。
+**一篇论文一个工作目录。** 游戏直接在安装目录的 `research-workspaces/` 下为每篇论文建立 `paper-<标识>/`。主笔可读取、修改和继续使用这里的笔记、脚本、下载材料与试算结果。切换步骤、重启游戏或换账号后仍保留这些资料。`request.txt` 由游戏按本轮授权更新，请将要留给下一轮的笔记另存文件。
 
-独立盲审不能继承主笔对话。撤销授权、网络设置变化、换号、结束委托或退出都会阻断旧线程的使用。下次获准后从本机稿件、工作副本、[阶段历史](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/StageHistory.java)及回执继续。游戏没有给整篇论文永久绑定一个远端线程编号。随包原版加本机模拟服务核对了两轮对话、工具换绑和轮间盲审隔离，详见[主笔测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProviderTest.java)。
+**不要把密码、访问令牌、私钥或其他凭据放入工作目录。** 文件工具按相对路径操作本篇材料。Shell 以普通用户身份运行，能按系统权限读写其他论文、个人目录等位置，也能把读到的内容直接发往外站。工具回传检查只处理交给模型的结果，无法拦截脚本自己的网络请求。
 
-**单篇委托、批量委托和交接研究都要先核对授权。** 协调者负责本轮的研究及修订。两条通道都能在协调请求中提供以下工具。独立审稿、盲核、选题抽卡、聊天和手动论文讨论不获得这组工具。是否需要公开检索另由任务决定。
+从 `aa11ae5bd` 起，[原版 Codex 通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProvider.java)在同篇、同一授权内为带研究工具的阶段交付保留主笔线程。模型、推理强度、搜索、证明清单模式和工具定义兼容时，新一轮用 `turn/start` 接着工作。新指令和工具授权按本轮绑定，插话、用量和受理状态按请求编号核对。主笔仍可能看到本次委托此前的内容和工具返回。当前稿件、工具读到的文件和本机验证结果优先于旧对话。
+
+独立盲审不能继承主笔对话。撤销授权、网络设置变化、换号、结束委托或退出都会阻断旧线程的使用。下次获准后从本机稿件、本篇工作目录、[阶段历史](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/StageHistory.java)及回执继续。游戏没有给整篇论文永久绑定一个远端线程编号。随包原版加本机模拟服务核对了两轮对话、工具换绑和轮间盲审隔离，详见[主笔测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProviderTest.java)。
+
+**单篇委托、批量委托和交接研究都要先核对授权。** 协调者负责本轮的研究及修订。两条通道都能在协调请求中提供以下工具。独立审稿、补审、盲核、独立复核、选题抽卡、聊天和手动论文讨论不获得这组工具。是否需要公开检索另由任务决定。
 
 | 工具 | 可操作的范围 | 发回模型的内容 |
 | --- | --- | --- |
-| `read_file` | 读取隔离副本内的 UTF-8 文件，可按位置分段。本轮材料在 `request.txt` | 所读片段或访问失败提示 |
+| `read_file` | 读取本篇工作目录内的 UTF-8 文件，可按位置分段。本轮材料在 `request.txt` | 所读片段或访问失败提示 |
 | `read_files` | 一次读取多份文件或多个片段，各项沿用 `read_file` 参数 | 按请求顺序返回字符串数组。每项每页最多 12,288 个 Unicode 码点，单独给出续读位置。若单项或拼接内容未通过外发检查，整批不回传原文。超出本机传输缓冲时提示分批读取 |
-| `write_file` | 在副本中创建或替换 UTF-8 文件 | 写入结果或失败提示 |
+| `write_file` | 在本篇工作目录中创建或替换 UTF-8 文件 | 写入结果或失败提示 |
 | `apply_patch` | 一次新增或按唯一上下文修改多份文件，每个路径出现一次，不移动或删除 | 全批应用成功或未应用提示 |
-| `list_files` | 查看副本内可访问的文件 | 相对路径及截断提示 |
+| `list_files` | 查看本篇工作目录内可访问的文件 | 相对路径及截断提示 |
 | `search_files` | 按字面量查找文本 | 路径、行号和匹配片段 |
-| `run_shell` | 在隔离环境中运行命令，Windows 使用 `cmd.exe`，Linux 使用 `/bin/sh` | 退出码、命令输出以及超时或截断标记。无法运行时返回提示 |
+| `run_shell` | 在本篇工作目录以普通用户身份运行命令，Windows 使用 `cmd.exe`，Linux 使用 `/bin/sh` | 等待结束后返回退出码、输出及可能的截断标记。无法运行时返回提示 |
 
-**审稿和补审另有一项只读工具。** 第 5 步审稿和第 6 步补审时，主笔与独立审稿人可用 `research_tools.read_evidence` 分页核对同版正文、带物理页码的 PDF 文字层和构建摘要。文字层无法确认视觉版面。有同版 Lean 核验记录时另附结论映射、题面、解答和执行记录。双方都不能更改冻结材料。独立审稿人只能使用这一项本机工具，不接触主笔工作区或历史。主笔的按需检索不能替代独立审稿人的检索记录。
+**审稿和补审另有一项只读工具。** 第 5 步审稿和第 6 步补审时，主笔与独立审稿人可用 `research_tools.read_evidence` 分页核对同版正文、带物理页码的 PDF 文字层和构建摘要。文字层无法确认视觉版面。有同版 Lean 核验记录时另附结论映射、题面、解答和执行记录。这个只读接口不能更改冻结材料。独立审稿人只能使用这一项本机工具，不接触主笔工作区或历史。主笔的按需检索不能替代独立审稿人的检索记录。
 
-[PaperWorkspace](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java)为本轮准备独立目录。第 4 至 6 步续做时，仅主笔的 `request.txt` 保留当前材料和本篇同一步、同账号、同通道的[获准历史](automatic-research.md#博士怎样找到上次的诊断)，包括第 5 步主笔修稿反馈和实际取得的公开检索来源。游戏从本地记录边界计算最近一轮的起点，以 Unicode 码点给出 `offset`。模型可直接跳到最近的答复和核验意见，再查阅相关旧记录，无须为了翻完旧页而消耗一轮。核定全文仍需核对当前稿件及本步要求的全部证据。第 4、6 步的最终独立复核只取当前版全文、本轮主笔原答和程序原始证据，分别附同版证明或本轮盲核原答。
+[PaperWorkspace](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java)按本轮授权准备文件和工具。第 4 至 6 步续做时，游戏在主笔的 `request.txt` 中写入当前材料和本篇同一步、同账号、同通道的[获准历史](automatic-research.md#博士怎样找到上次的诊断)，包括第 5 步主笔修稿反馈和实际取得的公开检索来源。游戏从本地记录边界计算最近一轮的起点，以 Unicode 码点给出 `offset`。模型可直接跳到最近的答复和核验意见，再查阅相关旧记录，无须为了翻完旧页而消耗一轮。核定全文仍需核对当前稿件及本步要求的全部证据。第 4、6 步的最终独立复核只取当前版全文、本轮主笔原答和程序原始证据，分别附同版证明或本轮盲核原答。
 
-工具输出会经过外发检查，被拦下时只回传提示。请勿把凭据、个人信息或无权外发的材料放入委托。命令产生的文件不会整目录合并到论文库。游戏另行检查候选材料，命令成功也不能代替正式的编译、证明重放或引用核验。
+命令产生的文件不会整目录合并到论文库。游戏另行检查候选材料，命令成功也不能代替正式的编译、证明重放或引用核验。请勿向模型提供个人信息或无权外发的材料。
 
 - **原版 Codex** 通过[动态工具](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexResearchTools.java)在 `thread/start` 注册 `research_tools`，游戏处理 `item/tool/call` 并回传结果。App Server 自带的 Shell 和统一执行仍关闭。原版工具的对照见[工具差异](codex-tool-parity.md)。
 - **Responses 直连** 通过[函数调用](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java)使用同一组工具。游戏把工具结果作为 `function_call_output` 放在后续请求中发送给模型。
 
 ### 协调轮的进程工具
 
-**`ee789e973` 已接通两条通道。** 上版的 `run_shell({command})` 仍保留，适合等命令结束后一次查看结果。要在运行中看输出、补输入或停止命令，获准使用工作副本的主笔可按下表操作。原版 Codex 通过 `research_tools` 动态工具调用，Responses 直连通过同名函数调用。两路均由游戏执行，App Server 原生 Shell 和 `unified_exec` 仍关闭。
+`run_shell({command})` 启动后关闭标准输入，等命令结束再一次返回结果。需要查看运行中的输出、追加输入或主动停止时，主笔可按下表操作。两条推理通道都由游戏启动命令，App Server 原生 Shell 和 `unified_exec` 仍关闭。
 
 | 调用 | 用法 |
 | --- | --- |
-| `exec_command({cmd,yield_time_ms})` | 在本轮副本启动 `cmd`。返回 `session_id=…` 时，保留该编号继续读写。返回 `exit=…` 时，命令已结束，等号后为退出码。 |
+| `exec_command({cmd,yield_time_ms})` | 在本篇工作目录执行 `cmd` 中的命令。返回 `session_id=…` 时，保留该编号继续读写。返回 `exit=…` 时，命令已结束，等号后为退出码。 |
 | `write_stdin({session_id,chars,yield_time_ms,end_input})` | 按原样写入 UTF-8 文本 `chars`，需自行加换行。传 `chars=""` 可轮询。`end_input` 可传布尔值或 `null`。仅 `true` 会在写完后关闭输入。关闭后仍可用空串轮询。 |
 | `stop_command({session_id})` | 停止命令及其子进程，回收后返回 `stopped`，丢弃未取出的输出。要保留最后的结果，请先关闭输入并轮询到 `exit`。 |
 
-**每条命令最多运行 120 秒**，与 `run_shell` 相同。`yield_time_ms` 只决定本次等候输出的时间，可传非负整数或 `null`。传 `null` 时启动默认等 10 秒，续写或轮询默认等 1 秒。多次轮询不会延长命令时限。超时会标记 `timeout`，输出被截断时标记 `truncated`。
+**`run_shell` 和 `exec_command` 均已取消旧版 120 秒时限。** `yield_time_ms` 只控制这次等候输出的时间，可传非负整数或 `null`。传 `null` 时启动默认等 10 秒，续写或轮询默认等 1 秒。等待结束后命令可以继续运行，输出被截断时标记 `truncated`。
 
-主笔命令可联网，手动 HTTP 代理由 `http_proxy` 和 `https_proxy` 提供给支持的程序。Windows 仍可能阻止回环代理，详见[对照实测](research-command-permissions.md)。工具回传检查无法阻止脚本自行外发资料。命令通过普通管道收发，不分配伪终端（PTY）。运行中只回传通过外发检查的新增完整行。若程序只打印了半行提示，轮询时可能暂时看不到。没有换行符的末行在退出时检查后返回，截断留下的残片不会发出。命中隐私检查后，该命令后续输出也会被拦下。
+主笔命令的代理选择见[研究请求如何使用代理](#研究请求如何使用代理)。命令通过普通管道收发，不分配伪终端（PTY）。运行中只回传通过外发检查的新增完整行。若程序只打印了半行提示，轮询时可能暂时看不到。没有换行符的末行在退出时检查后返回，截断留下的残片不会发出。命中隐私检查后，该命令后续输出也会被拦下。
 
-同一副本一次只运行一条命令。读到 `exit` 或停止命令后，才能再用副本的文件工具或启动下一条命令。游戏收取草稿前会先关闭未结束的命令。撤销授权时，即使主笔不再轮询，游戏也会终止进程树。主笔可沿用对话线程，`session_id` 仅在当前协调请求、账号和稿件版次内有效。正式核验、独立审稿、盲核和聊天均不提供这些进程工具。
+同一篇论文的主笔一次只运行一条命令。读到 `exit` 或停止命令后，才能再用本篇的文件工具或启动下一条命令。游戏收取草稿前会先关闭未结束的命令。撤销授权时，即使主笔不再轮询，游戏也会终止进程树。主笔可沿用对话线程，`session_id` 仅在当前协调请求、账号和稿件版次内有效。独立审稿、补审、盲核、独立复核和聊天均无 Shell。正式核验由游戏在隔离的离线环境执行固定命令。
 
-[双路联测](codex-tool-parity.md#工作副本中的进程工具)使用原版 Codex 0.180.0 和 Responses 直连客户端，在 Windows AppContainer 中执行真实命令。模型服务由本机模拟，尚未据此验证线上订阅或 Linux 实机。
+[Windows 普通用户会话测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsAuthorSessionTest.java)覆盖按名称及绝对路径调用 `cmd`、Git、Python 和 PowerShell，以及关闭后保留文件、撤销授权时回收进程。[旧版双路联测](codex-tool-parity.md#工作副本中的进程工具)使用 AppContainer 和本机模拟服务，不能用来判断当前主笔的文件及网络权限。
 
 ## 本机预算和中断记录
 
@@ -198,13 +203,13 @@
 
 ## 本机能执行什么
 
-- **写稿和归档**由 [Notebook](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java)管理。游戏把英文段落、分节和允许的数学表达式转换为[固定 TeX 稿件](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleSource.java)，调用[本机 pdfLaTeX](../src/main/java/com/xenoamess/cyan_potion/laevateinn/texbuild/TexCompiler.java)，关闭 Shell escape，保存构建结果和本篇本地 Git 记录。副本里的 Shell 实验不会改变正式稿件的构建方式。
-- **第 4 步生成候选。** [ProofStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)在源码模式下接收与正文行号对应的 `claims`，从本轮隔离副本读取 `lean/Challenge.lean` 和 `lean/Solution.lean`。证明写在 Lean 文件中。完整清单可以直接填在答复中，也可分轮写进 `lean/claims.json`，最后用 `@lean/claims.json` 选用。若本轮取得非空源码或结论清单草稿，[ProofScratch](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/ProofScratch.java)可在玩家档案中暂存。后续获授权的同账号、同通道、同篇同版协调轮能从副本读取并续写。第 5 或第 6 步改稿后，[RevisionProof](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/RevisionProof.java)核对上版和独立复核请求的归属，再供主笔[参考上版草稿](delivery/04-proof.md#改稿后怎样复用证明)。原账号触限时，玩家也可在[交接研究](automatic-research.md#账号用量暂停后怎样继续同一篇论文)预览并选择附带本版草稿。新账号已有草稿时不覆盖。游戏核对两份文件的声明及清单对应关系，通过后把未验证的候选保存到本篇 Git。游戏只自动启用当前玩家档案、论文库和稿件对应的完整候选。手动启用、玩家标注、原件改动或来源冲突时，保留原件，按[人工接管说明](claims-desktop.md#更换证明候选)核对。
+- **写稿和归档**由 [Notebook](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java)管理。游戏把英文段落、分节和允许的数学表达式转换为[固定 TeX 稿件](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleSource.java)，调用[本机 pdfLaTeX](../src/main/java/com/xenoamess/cyan_potion/laevateinn/texbuild/TexCompiler.java)，关闭 Shell escape，保存构建结果和本篇本地 Git 记录。工作目录里的 Shell 实验不会改变正式稿件的构建方式。
+- **第 4 步生成候选。** [ProofStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)在源码模式下接收与正文行号对应的 `claims`，从本篇工作目录读取 `lean/Challenge.lean` 和 `lean/Solution.lean`。证明写在 Lean 文件中。完整清单可以直接填在答复中，也可分轮写进 `lean/claims.json`，最后用 `@lean/claims.json` 选用。若本轮取得非空源码或结论清单草稿，[ProofScratch](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/ProofScratch.java)可在玩家档案中暂存。后续获授权的同账号、同通道、同篇同版协调轮能从工作目录读取并续写。第 5 或第 6 步改稿后，[RevisionProof](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/RevisionProof.java)核对上版和独立复核请求的归属，再供主笔[参考上版草稿](delivery/04-proof.md#改稿后怎样复用证明)。原账号触限时，玩家也可在[交接研究](automatic-research.md#账号用量暂停后怎样继续同一篇论文)预览并选择附带本版草稿。新账号已有草稿时不覆盖。这里的交接选项只管游戏暂存的草稿，本篇工作目录里的文件仍对接手主笔可见。游戏核对两份文件的声明及清单对应关系，通过后把未验证的候选保存到本篇 Git。游戏只自动启用当前玩家档案、论文库和稿件对应的完整候选。手动启用、玩家标注、原件改动或来源冲突时，保留原件，按[人工接管说明](claims-desktop.md#更换证明候选)核对。
 - **旧版结构化候选的分批续写。** 此段只适用于使用 `declarations` 或 `proofBatch` 的旧格式。已有未核定候选且预留版本与规则相符时，下一轮把清单码、起始序号、原文和证明位置发给模型。未写项和遗漏提示优先，余量内再列最近暂存项的正文位置。续写优先提交空 `claims` 和 `proofBatch`，后者只含 `key`、`start` 和连续的 `items`。每项只接收 `statement`、`proof`，声明名从本机清单按顺序补入。如果起点的推导仍有缺口，协议允许在 `INCOMPLETE` 下用正确的清单码和起点提交空 `items` 并说明缺口。此时不写暂存、不签发凭据，下轮仍从同一项开始。提交非空证明也仅代表候选，语法检查无法判断推导是否已经闭合。模型看不到本机保存的证明和标注。主程序按完整目标排序检查本轮与前段，拒绝跳号、覆盖和混交。分批草稿只存入本机 `proof-batches`，按论文库、论文、版本、规范和清单内容隔离，重开时重新检查。仅玩家可在[校对暂存](claims-desktop.md#校对暂存的证明)修改单项证明，更新前核对当前工作流、原始清单和已读前段。修改清单或前段命题要重交完整 `claims` 和 `declarations`。非末批若有某一项的声明或证明超出受限语法，本机重新检查并暂存它之前连续合格的部分。进度与首个错误位置一起记入本地报告，下轮优先补这一项。清单码、起点、格式或编号引用出错时整批拒绝。末批按整批核对，缺少全文完成语义或未通过整份检查时保留此前的进度，重交末段。
-- **正式核验。** 实际通过须用[匹配的本机工具链](local-proof-checks.md)重放 Lean 与 Comparator。Windows 可以原生执行，隔离环境可选。还须回读本版自动候选或人工核定记录、清单和规范，核对逐项目标的交集，再由独立模型对照全文、协调答复、证明和执行证据。可修正的问题退回第 4 步续做。
+- **正式核验。** 实际通过须用[匹配的本机工具链](local-proof-checks.md)重放 Lean 与 Comparator。正式核验使用独立的离线隔离环境，Windows 原生路径也在 AppContainer 中执行，不沿用主笔的命令进程和可写编译产物。还须回读本版自动候选或人工核定记录、清单和规范，核对逐项目标的交集，再由独立模型对照全文、协调答复、证明和执行证据。可修正的问题退回第 4 步续做。
 - **第 5、6 步修订。** [ReviewStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReviewStage.java)使用[内置 Java 评分器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/review/ReviewScorer.java)核对原始评分脚本的摘要和量表，再复算综合分。两步只有协调者可以随修订稿附 `proofDraft`。新版编译和回读成功后，再核对第 4 步规范摘要、修订稿行号和全部声明。除旧档已跳过形式化的情形，修稿后会回第 4 步重新核验全文，取得独立复核意见再回原步骤。修稿和补验分别计入各步轮次。末轮正式改稿且须补验时按[续组条件](automatic-research.md#第-56-步修稿后怎样继续)处理。旧分数不能计入新版的两轮独立审稿。
 - **第 6 步复核。** [ReferenceStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStage.java)需要补审时按第 5 步的两种角色重读规范，占用第 6 步轮次。审稿依据齐备或已明确跳过审稿后，再全量初核、独立盲核和裁决。短引须在本版[已登记的来源 PDF](sources-desktop.md)中核对。若核验失败且能读出书目，[本机来源检查](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStageSources.java)按书目编号查登记、权限、原件版本、文字层和歧义。查出缺件时暂停，不把本机路径或原文片段带进操作提示。材料可读取仍需逐条核实引文。
-- **授权边界**不包含直接修改原项目、加载玩家的 MCP 或插件、Palomar 官方核验、投稿、付款或公开预印本。工具进程和文件访问的验证范围见[隔离验收](codex-isolation.md)。
+- **委托范围**不包含直接修改原项目、加载玩家的 MCP 或插件、Palomar 官方核验、投稿、付款或公开预印本。普通用户命令仍有可能改动目录外文件，详见[命令权限与验收](codex-isolation.md#游戏如何运行研究命令)。
 
 ## 从记录查明停下的原因
 
@@ -236,6 +241,6 @@
 
 要复验[八路并发握手](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexParallelProbeTest.java)，运行本模块 JUnit 测试时同时传入 `-Dlaevateinn.codex.parallel=true` 和 `-Dlaevateinn.codex.executable=<已校验的原生程序绝对路径>`。缺少任一参数时跳过此项。测试要求八路调用时间重叠，采样到至少两个并发 Codex 进程，并检查独立目录及进程回收。本机记录的进程采样峰值为 8。采样也可能包括短暂运行的 `--version` 进程，不能据此推算并发推理数。
 
-**上述检查针对 App Server 原生配置。** 原生 Shell、MCP 和插件仍关闭。自动研究的动态工具由游戏另起隔离进程运行命令。服务端网页检索与本机工具分开授权。上述 Windows 实例的 `notConfigured`、线程的 `read-only` 和审批策略 `never` 都不能证明工具进程已隔离。进程、文件、网络和凭据的复核范围见[隔离验收清单](codex-isolation.md)。
+**上述检查针对 App Server 原生配置。** 原生 Shell、MCP 和插件仍关闭。自动研究的动态工具由游戏以当前用户权限运行主笔命令。服务端网页检索与本机工具分开授权。上述 Windows 实例的 `notConfigured`、线程的 `read-only` 和审批策略 `never` 都不限制游戏启动的主笔命令。进程、文件、网络和凭据的复核范围见[隔离验收清单](codex-isolation.md)。
 
-两条通道的真实订阅七步联网流程仍须分别验收。Linux 桌面和完整证明环境仍待实机验收。还须用隔离样稿和测试账号验证完整推理、断线恢复和令牌更新。并行写同名文件时取消甲篇应不影响乙篇，重启后不应重复执行。App Server 原生工具与游戏的隔离副本需分别验收。
+两条通道的真实订阅七步联网流程仍须分别验收。Linux 桌面和完整证明环境仍待实机验收。还须用隔离样稿和测试账号验证完整推理、断线恢复和令牌更新。并行写同名文件时取消甲篇应不影响乙篇，重启后不应重复执行。App Server 原生工具、游戏主笔命令与离线正式核验需分别验收。
