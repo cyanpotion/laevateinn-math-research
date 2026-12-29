@@ -656,12 +656,13 @@ public final class ReferenceStage implements Stage {
         var issues = ReferenceStageTable.ids(edit.path("issues"));
         boolean omissions = ReferenceOmissions.current(c.edition(), ReferenceStageIssues.stored(packet.path("issues")));
         field(edit, "reason");
+        // Findings belong to the frozen edition even if the proposed replacement is unchanged or invalid.
+        var subjects = ReferenceStageInventory.checkEditIds(original.body(), issues);
+        if (!packet.has("blind")) ReferenceStageIssues.collect(packet, c.edition(), subjects, edit);
+        if (!subjects.isEmpty()) ReferenceStageIssues.edits(packet, c.edition(), issues);
         require((!issues.isEmpty() || omissions) && body != null && !body.isBlank(),
                 "修稿须有问题编号、影响说明和完整正文。");
         require(!original.body().equals(body), "修稿须包含实际的正文或书目改动。");
-        var subjects = ReferenceStageInventory.checkEditIds(original.body(), issues);
-        // Before the first seal, a revision can flag other citations that it does not repair.
-        if (!packet.has("blind")) ReferenceStageIssues.collect(packet, c.edition(), subjects, edit);
         ReferenceStageInventory.checkStructure(body);
         // Reject invalid proposals before starting TeX. The original edition stays current.
         try {
@@ -669,7 +670,8 @@ public final class ReferenceStage implements Stage {
         } catch (IOException invalid) {
             throw new ReferenceStageInventory.Missing("修订稿排版格式无效，请核对标题、正文、公式分组及未支持的命令。");
         }
-        ReferenceStageIssues.edits(packet, c.edition(), issues);
+        // Legacy manuscripts without a usable index still need a structurally valid repair first.
+        if (subjects.isEmpty()) ReferenceStageIssues.edits(packet, c.edition(), issues);
         check(c);
         Paper saved;
         try {
