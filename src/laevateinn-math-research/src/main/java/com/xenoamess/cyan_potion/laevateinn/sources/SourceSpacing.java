@@ -82,10 +82,21 @@ final class SourceSpacing {
 
     private List<Edit> changes(int[] candidate) {
         var result = new ArrayList<Edit>();
+        boolean splitsLetters = false;
+        boolean removesSpace = false;
         int after = 1;
         for (int i = 0; i < original.length; i++) {
             if (original[i] != candidate[i]) {
-                if (original[i] > 1 || candidate[i] > 1 || !adjustable(i)) return List.of();
+                if (original[i] > 1 || candidate[i] > 1) return List.of();
+                if (!adjustable(i)) {
+                    // A formula and the following word can run together during text extraction.
+                    // Suggest only a split present on the page. Never join words or move a boundary.
+                    if (original[i] != 0 || !Character.isLetter(symbols.values[i])
+                            || !Character.isLetter(symbols.values[i + 1])) return List.of();
+                    splitsLetters = true;
+                }
+                removesSpace |= original[i] != 0;
+                if (splitsLetters && removesSpace) return List.of();
                 result.add(new Edit(after, original[i] == 0));
             }
             after += 1 + original[i];

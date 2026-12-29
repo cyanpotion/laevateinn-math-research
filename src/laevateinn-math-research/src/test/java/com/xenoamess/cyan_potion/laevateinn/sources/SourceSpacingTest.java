@@ -74,6 +74,20 @@ class SourceSpacingTest {
         assertTrue(hint("well - known", "well-known").isEmpty());
     }
 
+    @Test void aFormulaJoinedToTheFollowingWordNeedsAConsistentInsertionOnly() {
+        String joined = "ab−1cdbecomes c + d (mod n),";
+        String spaced = "ab−1cd becomes c + d (mod n),";
+        assertEquals(List.of(new Edit(6, true)), hint(joined, spaced, "Here " + spaced));
+        assertEquals(List.of(new Edit(5, true)), hint("𝑥−1rsbecomes z,", "𝑥−1rs becomes z,"));
+        assertTrue(hint(spaced, joined).isEmpty());
+        assertTrue(hint(joined, spaced, joined).isEmpty());
+        assertTrue(hint(joined, spaced, "ab−1c dbecomes c + d (mod n),").isEmpty());
+        assertTrue(hint(joined, "ab−1cd becomes c+d (mod n),").isEmpty());
+        assertTrue(hint(joined, "ab−1cd becomes c + d (mod p),").isEmpty());
+        assertTrue(hint("ab−1cd2becomes z,", "ab−1cd2 becomes z,").isEmpty());
+        assertTrue(hint("wordstogether", "words together").isEmpty());
+    }
+
     @Test void distinctSuggestionsOrAnExactOccurrenceSuppressAllAdvice() {
         String q = "x + y";
         assertEquals(List.of(new Edit(1, false)), hint(q, "x+ y and x+ y", "x+ y"));
