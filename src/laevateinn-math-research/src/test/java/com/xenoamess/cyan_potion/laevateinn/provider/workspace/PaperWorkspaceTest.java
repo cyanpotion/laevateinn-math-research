@@ -92,6 +92,31 @@ class PaperWorkspaceTest {
         assertTrue(write(name, "replacement").contains("无法访问"), name);
     }
 
+    @Test void undeclaredOptionsNeverAuthorizeAnEditOrCommand() throws Exception {
+        var launched = new AtomicInteger();
+        try (var work = open(command -> "ran " + launched.incrementAndGet())) {
+            assertEquals("saved", write("draft.txt", "original"));
+            var write = path("draft.txt").put("content", "replacement").put("append", true);
+            var patch = patchArgs("*** Add File: other.txt\n+preview\n").put("dry_run", true);
+            var shell = JsonNodeFactory.instance.objectNode().put("command", "echo fixture").put("workdir", "other");
+            var activity = new java.util.ArrayList<String>();
+            work.onProofActivity(activity::add);
+            assertTrue(call("write_file", write).contains("未执行"));
+            assertTrue(call("apply_patch", patch).contains("未执行"));
+            assertTrue(call("run_shell", shell).contains("未执行"));
+            var unknown = call("write_file", path("draft.txt").put("content", "private").putNull("private-option"));
+            assertTrue(unknown.contains("未执行"));
+            assertFalse(unknown.contains("private"));
+            assertTrue(activity.isEmpty());
+            assertEquals("original", read("draft.txt"));
+            assertTrue(Files.notExists(root.resolve("other.txt")));
+            assertEquals(0, launched.get());
+            assertEquals("saved", write("draft.txt", "authorized"));
+            assertEquals("patched", patch("*** Add File: other.txt\n+authorized\n"));
+            assertEquals("ran 1", run("echo fixture"));
+        }
+    }
+
     @Test void aFirstManuscriptCanBeCreatedByPatchOrReplacedByTheFileTool() throws Exception {
         try (var work = filesOnly()) {
             work.restoreManuscript(null);

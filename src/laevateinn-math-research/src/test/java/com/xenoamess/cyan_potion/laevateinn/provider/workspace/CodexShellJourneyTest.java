@@ -85,6 +85,37 @@ class CodexShellJourneyTest {
         }
     }
 
+    @Test @Timeout(60)
+    void nativeToolCanCorrectAnUnsupportedPreviewBeforeWriting(@TempDir Path root) throws Exception {
+        Path copy = Files.createDirectory(root.resolve("copy"));
+        String patch = "*** Begin Patch\n*** Add File: note.txt\n+approved\n*** End Patch";
+        Script script = (n, request) -> switch (n) {
+            case 1 -> call(n, "apply_patch", Map.of("patch", patch, "dry_run", true));
+            case 2 -> {
+                String output = lastOutput(n, request);
+                assertTrue(output.contains("未执行") && output.contains("patch"));
+                assertTrue(Files.notExists(copy.resolve("note.txt")));
+                yield call(n, "apply_patch", Map.of("patch", patch));
+            }
+            case 3 -> {
+                assertEquals("patched", lastOutput(n, request));
+                yield answer(n, "complete");
+            }
+            default -> fail("Unexpected model request");
+        };
+        try (var paper = PaperWorkspace.initialize(copy, "fixture", "", () -> true, _ -> fail(), () -> {})) {
+            CodexRoundProbeTest.runLocal(root.resolve("server"), exchange -> respond(exchange, script), server -> {
+                server.enableResearchTools(paper.tools());
+                server.startRoundThread("gpt-6-astra", "Use the workspace.");
+                server.startTurn("Write a note.", "high");
+                var result = server.awaitCompletion(Duration.ofSeconds(45), _ -> {});
+                if (failure != null) throw failure;
+                assertEquals("complete", result.text());
+            });
+        }
+        assertEquals("approved\n", Files.readString(copy.resolve("note.txt")));
+    }
+
     private static final class Interactive implements Script {
         // Both set /p prompts are unterminated. The final set /a value also has no newline.
         private static final String ADD = "echo ready&set /p \"lhs=left-\"&set lhs&set /p \"rhs=sum-\"&set /a lhs+rhs";

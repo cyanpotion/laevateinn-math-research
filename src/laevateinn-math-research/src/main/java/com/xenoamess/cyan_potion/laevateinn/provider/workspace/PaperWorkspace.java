@@ -324,6 +324,12 @@ public final class PaperWorkspace implements AutoCloseable {
         if (closed || damaged || !valid.getAsBoolean() || !identity.equals(RecoveryFiles.fileKey(root))) throw new IOException();
     }
 
+    private static boolean onlyTextFields(JsonNode args, String... fields) {
+        if (args.size() != fields.length) return false;
+        for (String key : fields) if (!args.path(key).isTextual()) return false;
+        return true;
+    }
+
     private static String field(JsonNode args, String name) throws IOException {
         if (!args.path(name).isTextual()) throw new IOException();
         return args.get(name).textValue();
@@ -344,6 +350,13 @@ public final class PaperWorkspace implements AutoCloseable {
             default -> false;
         };
         if (commands != null && commands.active() && !interactive) return commands.busy();
+        // Never ignore options that could change the intent of an edit or command, such as a dry run.
+        if (name.equals("write_file") && !onlyTextFields(args, "path", "content"))
+            return "未执行 write_file。只接受字符串 path 和 content。写入会替换文件，追加内容请用 apply_patch。";
+        if (name.equals("apply_patch") && !onlyTextFields(args, "patch"))
+            return "未执行 apply_patch。只接受字符串 patch。提交后会直接修改文件，不支持预演。";
+        if (name.equals("run_shell") && !onlyTextFields(args, "command"))
+            return "未执行 run_shell。只接受字符串 command。命令从本篇工作目录启动。";
         if (activity != null) activity.begin(name);
         boolean trial = name.equals(PATCH_AND_CHECK);
         boolean patched = false;

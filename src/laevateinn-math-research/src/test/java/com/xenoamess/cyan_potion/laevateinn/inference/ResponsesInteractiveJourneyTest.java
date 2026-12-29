@@ -40,6 +40,26 @@ class ResponsesInteractiveJourneyTest {
     private final StringBuilder transcript = new StringBuilder();
     private boolean sentLastLine;
 
+    @Test void unsupportedWriteAndShellOptionsReturnActionableResultsInTheSameRound() throws Exception {
+        run(0, (turn, output) -> switch (turn) {
+            case 1 -> new Tool("write_file", Map.of("path", "request.txt", "content", "ignored", "append", true));
+            case 2 -> {
+                assertTrue(output.contains("未执行") && output.contains("path") && output.contains("content"));
+                yield new Tool("run_shell", Map.of("command", "echo unexpected>request.txt", "workdir", "private"));
+            }
+            case 3 -> {
+                assertTrue(output.contains("未执行") && output.contains("command"));
+                assertFalse(output.contains("private"));
+                yield new Tool("run_shell", Map.of("command", "type request.txt"));
+            }
+            case 4 -> {
+                assertEquals("exit=0\nfixture", output);
+                yield null;
+            }
+            default -> fail("Unexpected model request");
+        });
+    }
+
     @Test void reconnectKeepsTheFirstWriteAndNeverFeedsItToTheSecondRead() throws Exception {
         // Each set /p prompt lacks a newline. Only the following set completes its line.
         run(3, (turn, output) -> {
