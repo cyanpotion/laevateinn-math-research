@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import javax.imageio.ImageIO;
 import java.awt.*;
 import java.awt.image.BufferedImage;
@@ -408,6 +409,19 @@ final class StudioCanvas {
         if (page + 1 < pages) button(report ? "report_next" : "next", "下一页", 661, 659, 155, 45, false, false);
     }
 
+    static String chatLabel(ResearchSession s) {
+        if (s.screen == ResearchSession.Screen.READER) return s.reading == null ? "讲解这一页" : "讲解这一段";
+        if (s.screen == ResearchSession.Screen.DESK) {
+            if (s.kind == Notebook.Kind.IMPORTED) {
+                if (s.pages > 0) return "讲解这份 PDF";
+                return s.legacyText ? "讲解这份原稿" : "和博士聊聊";
+            }
+            if (s.edition > 0) return "讲解这版稿件";
+            if (!s.question.isBlank()) return "讲解这道题";
+        }
+        return "和博士聊聊";
+    }
+
     private void dialogueBar(ResearchSession s) {
         g.setColor(new Color(5, 26, 24, 224));
         g.fillRoundRect(38, 762, 1364, 115, 20, 20);
@@ -424,7 +438,7 @@ final class StudioCanvas {
         else if (!idle) button("cancel", "取消", 1207, 795, 144, 47, false, true);
         else if (s.preprintOpen()) text("预印本对话", 1210, 827, 20, GOLD);
         else if (s.submissionOpen()) text("投稿对话", 1220, 827, 20, GOLD);
-        else button("chat", "和博士聊聊", 1194, 795, 158, 47, true,
+        else if (find("chat") == null) button("chat", chatLabel(s), 1194, 795, 158, 47, true,
                 s.screen != ResearchSession.Screen.ROOM || s.advisor.signedIn());
         if (!idle && s.chat.busy()) button("chat", "回到对话", 1044, 795, 146, 47, true, true);
     }

@@ -503,14 +503,13 @@ final class StudioDesk {
 
     private static void imported(StudioCanvas c, ResearchSession s) {
         c.title("本机阅读", 764, 321, 26, INK);
-        if (s.progress.isEmpty()) {
-            if (s.legacyText) c.button("legacy_source", "查看原稿", 764, 597, 170, 48, true, true);
-            if (s.pages > 0 || s.legacyText)
-                c.button("legacy_topic", "另拟后续题", s.legacyText ? 964 : 764, 597, 182, 48, false, true);
-        }
         if (s.pages == 0 && s.legacyText) {
             c.lines("这是旧项目的只读源码，没有归档 PDF。可在本机查看主稿或打开目录。", 764, 377, 594, 20, 3, INK);
             c.lines("旧资料仅作历史参考。开新题需要重新查重和核验。", 764, 512, 594, 18, 2, MUTED);
+            if (s.progress.isEmpty()) {
+                c.button("legacy_source", "查看原稿", 764, 597, 170, 48, true, true);
+                c.button("legacy_topic", "另拟后续题", 964, 597, 182, 48, false, true);
+            }
             return;
         }
         if (s.pages == 0) {
@@ -527,9 +526,17 @@ final class StudioDesk {
         c.g.fillRect(764, 394, 594, 3);
         c.g.setColor(GOLD);
         c.g.fillRect(764, 394, Math.round(594f * (s.page + 1) / s.pages), 3);
-        c.lines("这里展示的是本机保存的 PDF 副本。导入不会移动原件或启动研究。", 764, 459,
-                594, 20, 3, INK);
-        if (s.pages > 1) c.text("按左右方向键翻页。", 764, 554, 18, MUTED);
+        c.text(s.pages > 1 ? "按左右方向键翻页，点左侧书页放大阅读。" : "点左侧书页放大阅读。", 764, 438, 19, MUTED);
+        c.g.setColor(RULE);
+        c.g.drawLine(764, 477, 1358, 477);
+        c.title("和博士聊聊", 764, 526, 26, INK);
+        c.text("带入当前页，可继续追问。确认发送后，博士可查阅整份 PDF。", 764, 566, 18, MUTED);
+        if (s.progress.isEmpty()) {
+            int width = s.legacyText ? 188 : 289;
+            c.button("chat", StudioCanvas.chatLabel(s), 764, 597, width, 52, true, true);
+            c.button("legacy_topic", "另拟后续题", 764 + width + 16, 597, width, 52, false, true);
+            if (s.legacyText) c.button("legacy_source", "查看原稿", 1172, 597, 186, 52, false, true);
+        }
     }
 
     private static String label(ResearchRun.Status status) {

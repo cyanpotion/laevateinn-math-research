@@ -32,12 +32,6 @@ final class StudioReaderCorner {
 
         c.area("chat", X, Y, SIZE, SIZE, true);
         boolean hot = c.hovered("chat");
-        if (hot) {
-            c.g.setColor(GLASS);
-            c.g.fillRoundRect(1108, 793, 166, 54, 24, 24);
-            String hint = busy ? "回到对话" : "和博士聊聊";
-            c.text(hint, 1191 - c.width(hint, 22) / 2, 828, 22, PAPER);
-        }
         // The room illustrations share the same framing. Keep the badge below her face.
         int side = portrait.getHeight() / 2;
         var head = portrait.getSubimage(portrait.getWidth() * 69 / 100 - side / 2,
@@ -51,11 +45,11 @@ final class StudioReaderCorner {
         c.g.setPaint(new TexturePaint(head, bounds));
         c.g.fillOval(bounds.x, bounds.y, bounds.width, bounds.height);
 
+        String hint = busy ? "回到对话" : StudioCanvas.chatLabel(s);
         c.g.setColor(INK);
-        c.g.fillRoundRect(X + 67, Y + 76, 45, 32, 22, 22);
+        c.g.fillRoundRect(X, Y + 76, SIZE, 34, 22, 22);
         c.g.setColor(hot ? Color.WHITE : GOLD);
-        c.g.fillRoundRect(X + 69, Y + 78, 41, 28, 20, 20);
-        c.g.setColor(INK);
-        for (int i = 0; i < 3; i++) c.g.fillOval(X + 78 + 9 * i, Y + 90, 5, 5);
+        c.g.fillRoundRect(X + 2, Y + 78, SIZE - 4, 30, 20, 20);
+        c.text(hint, X + (SIZE - c.width(hint, 18)) / 2, Y + 100, 18, INK);
     }
 }

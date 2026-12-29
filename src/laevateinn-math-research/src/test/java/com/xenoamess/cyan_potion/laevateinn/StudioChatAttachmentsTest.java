@@ -41,8 +41,10 @@ final class StudioChatAttachmentsTest {
 
     private void click(String... ids) throws InterruptedException {
         for (String id : ids) {
-            var button = room.state().path("controls").valueStream()
-                    .filter(c -> id.equals(c.path("id").asText())).findFirst().orElseThrow(() -> new AssertionError(id));
+            var matches = room.state().path("controls").valueStream()
+                    .filter(c -> id.equals(c.path("id").asText())).toList();
+            assertEquals(1, matches.size(), id);
+            var button = matches.getFirst();
             int x = button.path("x").asInt(), y = button.path("y").asInt();
             assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", x).put("y", y)).path("ok").asBoolean(), id);
             room.nativeRelease(x, y);
@@ -58,7 +60,9 @@ final class StudioChatAttachmentsTest {
         String id = book.start(book.topics().add("Paths", "Which paths are shortest?").id(), "stable").id();
         var manual = ChatDocument.text("manual.txt", "Keep this note");
         attachments.add(manual);
-        click("library", "book_0", "chat");
+        click("library", "book_0");
+        assertEquals("讲解这道题", StudioCanvas.chatLabel(room));
+        click("chat");
         assertEquals(TOPIC, attachments.origin());
         assertTrue(room.chat.examples().getFirst().contains("题面"));
         assertTrue(room.chat.examples().get(1).contains("简单情形"));
@@ -68,7 +72,9 @@ final class StudioChatAttachmentsTest {
         String proof = "Proof. The path has $n-1$ edges.";
         book.store().saveDraft(id, 0, ArticleSource.write("A path", proof), null);
         book.store().saveDraft(id, 1, "Newer working copy", null);
-        click("library", "book_0", "older", "chat");
+        click("library", "book_0", "older");
+        assertEquals("讲解这版稿件", StudioCanvas.chatLabel(room));
+        click("chat");
         assertEquals(MANUSCRIPT, attachments.origin());
         assertTrue(room.chat.examples().getFirst().contains("这版论文"));
         assertTrue(room.chat.examples().get(1).contains("证明缺口"));
@@ -110,7 +116,9 @@ final class StudioChatAttachmentsTest {
             pdf.save(file.toFile());
         }
         room.notebook.importPdf(file);
-        click("library", "book_0", "reader", "reading_open", "reading_next", "chat");
+        click("library", "book_0", "reader", "reading_open", "reading_next");
+        assertEquals("讲解这一段", StudioCanvas.chatLabel(room));
+        click("chat");
         assertEquals(IMPORTED, attachments.origin());
         var doc = attachments.automatic();
         assertEquals(ChatDocument.Kind.PDF, doc.kind());
