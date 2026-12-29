@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
@@ -382,7 +383,7 @@ final class StudioZenodo {
 
         Preview preview() throws IOException { return preview(List.of()); }
 
-        private ResearchSupplement supplement(List<Path> files) throws IOException {
+        private ResearchSupplement supplement(List<Path> files, Evidence evidence) throws IOException {
             var installation = home.toAbsolutePath().normalize();
             for (var path : files) {
                 try {
@@ -396,7 +397,7 @@ final class StudioZenodo {
                 }
             }
             try {
-                return ResearchSupplement.build(book, id, edition, files);
+                return ResearchSupplement.forPublication(book, id, edition, files, evidence.proof());
             } catch (IOException invalid) {
                 throw new Notice("无法核对公开附件，请检查同版稿件、证明、数据文件及隐私信息。");
             }
@@ -441,14 +442,14 @@ final class StudioZenodo {
             } catch (IOException stale) {
                 throw new Notice("第 6 步封存记录、构建或 PDF 无法回读，请核对本篇存档并重新核验。");
             }
-            return new Evidence(run, revision, release, pass.attempt().id(), selection, proofSummary(run, revision));
+            return new Evidence(run, revision, release, pass.attempt().id(), selection, proofResult(run, revision));
         }
 
         // Local proof coverage is advisory. Snapshot it for the same consent recheck as the PDF and audit.
-        private Optional<String> proofSummary(ResearchRun run, String revision) {
+        private Optional<Formalization.Result> proofResult(ResearchRun run, String revision) {
             if (run.skipped().contains(4)) return Optional.empty();
             try {
-                return ProofStage.currentSummary(new Context(book, home, profile, run, edition,
+                return ProofStage.currentResult(new Context(book, home, profile, run, edition,
                         StudioGoal.target(profile, id), revision));
             } catch (IOException | IllegalArgumentException unavailable) {
                 return Optional.empty();
@@ -457,11 +458,11 @@ final class StudioZenodo {
     }
 
     private record Evidence(ResearchRun run, String revision, String rules, String audit, String selectionRevision,
-                            Optional<String> proofSummary) {
+                            Optional<Formalization.Result> proof) {
         @Override public String toString() { return "Private release checks"; }
 
         String localChecks() {
-            if (proofSummary.isPresent()) return "本版回执  " + proofSummary.get();
+            if (proof.isPresent()) return "本版回执  " + proof.get().summary();
             return missingProofs() + "，未做 Palomar 官方核验";
         }
 
@@ -525,7 +526,7 @@ final class StudioZenodo {
             this.prior = prior;
             this.evidence = evidence;
             this.data = data;
-            supplement = data == null ? null : selection.supplement(data);
+            supplement = data == null ? null : selection.supplement(data, evidence);
             supplementHash = current == null ? (supplement == null ? "" : supplement.sha256())
                     : confirmedHistory.getLast().supplementSha256();
         }
@@ -672,7 +673,7 @@ final class StudioZenodo {
             String answer = input.replace("\r\n", "\n");
             recheck();
             if (fresh() && supplement == null) throw new Notice("请确认本次公开材料清单后再发布。");
-            if (fresh() && !selection.supplement(data).sha256().equals(supplementHash)) throw new Notice(CHANGED);
+            if (fresh() && !selection.supplement(data, evidence).sha256().equals(supplementHash)) throw new Notice(CHANGED);
             String contribution = fresh() ? contribution(answer) : "";
             if (!fresh() && !answer.equals(form() + challenge())) throw new Notice("查询未确认，未发送请求。");
             var destination = pub.destination();

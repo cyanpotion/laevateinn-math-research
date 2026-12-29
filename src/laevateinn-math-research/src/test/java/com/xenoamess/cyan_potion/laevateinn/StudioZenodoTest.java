@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,9 +40,12 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.zip.ZipInputStream;
 
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site.SANDBOX;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -235,10 +239,13 @@ final class StudioZenodoTest {
             book.store().saveDraft(id, "\\section{Edge count}\n" + STATEMENT, PaperPdf.draft("Trees", STATEMENT));
             var selection = prepareEdition(credentials, 2);
             var passed = book.saveRun(id, pass(sha));
-            var before = selection.preview();
+            var data = Files.writeString(home.resolve("edges.csv"), "vertices,edges\n2,1\n");
+            var before = selection.preview(List.of(data));
             assertTrue(before.form().contains("早期稿件的通过记录，未确认覆盖本版"));
+            assertFalse(before.form().contains("lean/Solution.lean"));
             String replay = saveSyntheticProofs(2);
-            var checked = selection.preview();
+            byte[] receipt = book.store().readEvidence(id, replay).orElseThrow();
+            var checked = selection.preview(List.of(data));
             assertTrue(checked.form().contains("已跳过步骤 [5]") && checked.form().contains("两项同时通过 1/1"));
             assertTrue(checked.form().contains("未隔离") && checked.form().contains("官方核验未执行"));
             assertFalse(checked.form().contains("早期稿件") || checked.form().contains("private-output"));
@@ -249,10 +256,39 @@ final class StudioZenodoTest {
                     .getMessage().contains("请重新核对发布预览"));
             assertTrue(server.requests.isEmpty());
             assertFalse(Files.exists(home.resolve("player/zenodo-contributions")));
-            var damaged = selection.preview();
+            var damaged = selection.preview(List.of(data));
             assertTrue(damaged.form().contains("早期稿件的通过记录，未确认覆盖本版"));
-            assertFalse(damaged.form().contains("两项同时通过"));
+            assertFalse(damaged.form().contains("两项同时通过") || damaged.form().contains("lean/Solution.lean"));
             assertEquals(passed, book.run(id).orElseThrow());
+
+            book.store().saveEvidence(id, replay, receipt);
+            var restored = selection.preview(List.of(data));
+            assertEquals(checked.form(), restored.form());
+            assertTrue(restored.execute(confirm(restored)).contains("10.5072/zenodo.123"));
+            assertUploadedResearch(restored.form(), data);
+        }
+    }
+
+    private void assertUploadedResearch(String preview, Path data) throws Exception {
+        byte[] archive = server.uploadedSupplement();
+        assertTrue(preview.contains("research.zip · " + archive.length + " 字节 · SHA-256 " + digest(archive)));
+        var files = new TreeMap<String, byte[]>();
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(archive), UTF_8)) {
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                String name = entry.getName();
+                byte[] bytes = zip.readAllBytes();
+                assertNull(files.put(name, bytes), name);
+                assertTrue(preview.contains(name + " · " + bytes.length + " 字节 · SHA-256 " + digest(bytes)), name);
+                assertFalse(new String(bytes, UTF_8).contains("private-output"), name);
+            }
+        }
+        assertEquals(Set.of("README.md", "SHA256SUMS", "paper/main.tex", "data/edges.csv",
+                "lean/Challenge.lean", "lean/Solution.lean", "lean/lean-toolchain", "lean/lake-manifest.json",
+                "lean/lakefile.toml", "lean/comparator.json", "lean/Audit.lean", "lean/claims.json"), files.keySet());
+        assertArrayEquals(book.store().readVersion(id, 2).getBytes(UTF_8), files.get("paper/main.tex"));
+        assertArrayEquals(Files.readAllBytes(data), files.get("data/edges.csv"));
+        for (String name : List.of("lean/Challenge.lean", "lean/Solution.lean")) {
+            assertArrayEquals(book.store().readEvidence(id, name).orElseThrow(), files.get(name), name);
         }
     }
 

@@ -1195,7 +1195,8 @@ public final class ProofStage implements Stage {
         return currentResult(c).map(Formalization.Result::summary);
     }
 
-    private static Optional<Formalization.Result> currentResult(Context c) {
+    /** Revalidate the same pinned receipts for consumers that also need the underlying proof files. */
+    public static Optional<Formalization.Result> currentResult(Context c) {
         if (c.edition() < 1) return Optional.empty();
         try {
             if (!c.revision().equals(c.currentRevision())) return Optional.empty();

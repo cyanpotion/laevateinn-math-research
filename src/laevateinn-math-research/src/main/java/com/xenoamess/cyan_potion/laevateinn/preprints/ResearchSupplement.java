@@ -26,6 +26,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -100,6 +101,27 @@ public final class ResearchSupplement {
 
     /** Include only these explicitly selected public data files, never their directories or local paths. */
     public static ResearchSupplement build(Notebook book, String id, int edition, List<Path> data) throws IOException {
+        return assemble(book, id, edition, data, (revision, source) -> proofFiles(book, id, revision, source));
+    }
+
+    /** Use the exact proof selection shown in the consent preview, including a later same-edition replay.
+     * A skipped or missing check must not silently rediscover an earlier workflow pass. */
+    public static ResearchSupplement forPublication(Notebook book, String id, int edition, List<Path> data,
+                                                     Optional<Formalization.Result> proof) throws IOException {
+        return assemble(book, id, edition, data, (revision, source) -> {
+            if (proof.isEmpty()) return Map.of();
+            if (!proof.get().passed()) throw new IOException();
+            return checkedProof(book.store(), id, source, revision, proof.get().receipts());
+        });
+    }
+
+    @FunctionalInterface
+    private interface ProofFiles {
+        Map<String, byte[]> read(String revision, String source) throws IOException;
+    }
+
+    private static ResearchSupplement assemble(Notebook book, String id, int edition, List<Path> data,
+                                               ProofFiles selected) throws IOException {
         var files = new TreeMap<String, byte[]>();
         try {
             addData(files, List.copyOf(data), book.collection());
@@ -121,7 +143,7 @@ public final class ResearchSupplement {
                 files.put("paper/main.tex", source);
             }
             String revision = LessonBook.archivedRevision(store, id, edition);
-            var proof = proofFiles(book, id, revision, digest(source));
+            var proof = selected.read(revision, digest(source));
             files.putAll(proof);
             var version = store.open(id).versions().get(edition - 1);
             String pdf = version.pdf().isPresent() ? PreprintPdf.digest(book, id, edition) : "";
@@ -183,7 +205,7 @@ public final class ResearchSupplement {
                 continue;
             if (!report.gaps(4).isEmpty()) break;
             try {
-                return checkedProof(book.store(), id, source, report);
+                return checkedProof(book.store(), id, source, revision, report.receipts());
             } catch (IOException | RuntimeException missing) {
                 // A historical pass may have lost its files. Never substitute a draft or a different edition.
                 break;
@@ -198,22 +220,22 @@ public final class ResearchSupplement {
         return bytes;
     }
 
-    private static byte[] receipt(PaperStore store, String id, StepReport report, StepReport.Check kind)
+    private static byte[] receipt(PaperStore store, String id, List<StepReport.Receipt> checks, StepReport.Check kind)
             throws IOException {
-        var entry = report.receipts().stream().filter(r -> r.check() == kind).findFirst().orElseThrow(IOException::new);
+        var entry = checks.stream().filter(r -> r.check() == kind).findFirst().orElseThrow(IOException::new);
         if (!entry.location().matches("sha256:[a-f0-9]{64}")) throw new IOException();
         String hash = entry.location().substring(7);
         return evidence(store, id, "research/proofs/" + hash + ".json", hash);
     }
 
     // The private receipts select the public files. No report, command output, host, session or raw ledger is copied.
-    private static Map<String, byte[]> checkedProof(PaperStore store, String id, String source, StepReport report)
-            throws IOException {
-        byte[] inventory = receipt(store, id, report, StepReport.Check.INVENTORY);
-        byte[] replay = receipt(store, id, report, StepReport.Check.LOCAL_PROOFS);
+    private static Map<String, byte[]> checkedProof(PaperStore store, String id, String source, String revision,
+                                                    List<StepReport.Receipt> checks) throws IOException {
+        byte[] inventory = receipt(store, id, checks, StepReport.Check.INVENTORY);
+        byte[] replay = receipt(store, id, checks, StepReport.Check.LOCAL_PROOFS);
         var claims = JSON.readValue(inventory, Formalization.Inventory.class);
-        var result = Formalization.verify(store.open(id).directory(), report.revision(), claims.session(), inventory, replay);
-        if (!result.passed() || !report.receipts().containsAll(result.receipts())
+        var result = Formalization.verify(store.open(id).directory(), revision, claims.session(), inventory, replay);
+        if (!result.passed() || !checks.containsAll(result.receipts())
                 || !claims.manuscriptSha256().equals(Map.of("main.tex", source))) throw new IOException();
         var comparison = JSON.readValue(replay, Formalization.Replay.class).runs().stream()
                 .filter(r -> r.tool() == Formalization.Tool.COMPARATOR).findFirst().orElseThrow(IOException::new);

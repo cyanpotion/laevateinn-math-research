@@ -54,6 +54,11 @@ public final class ZenodoVersionTest {
         private byte[] zip;
         private int id = 123;
 
+        public byte[] uploadedSupplement() {
+            assertNotNull(zip, "research.zip was not uploaded");
+            return zip.clone();
+        }
+
         @Override public ZenodoClient apply(Site site, char[] token) {
             assertEquals(Site.SANDBOX, site);
             return new ZenodoClient(site, token, this::send);
