@@ -242,6 +242,49 @@ class StudioReviewTest {
         }
     }
 
+    private static final String REFERENCE_REVISION = "v3-" + "a".repeat(64);
+    private static final StepReport.Receipt AUDIT = new StepReport.Receipt(StepReport.Check.COMMIT,
+            REFERENCE_REVISION, "reference-audit-git", "sha256:" + "b".repeat(64));
+
+    private static ResearchRun referenceRetry(int limit, String reason, int local, StepReport.Receipt... receipts) {
+        var sent = ResearchRun.start("paper", 6, limit)
+                .dispatch(REFERENCE_REVISION, "rules", ResearchRun.CallIds.random());
+        return sent.finish(sent.pending().id(), new StepReport(REFERENCE_REVISION, SENSITIVE,
+                StepReport.Meaning.INCOMPLETE, SENSITIVE, List.of("C88 缺原文", reason), List.of(receipts), local));
+    }
+
+    @Test void aRegisteredSourceWithAnUnmatchedQuoteNeedsThePhysicalPageAndVerbatimText() {
+        for (String row : List.of("C7", "R12")) {
+            var limit = referenceRetry(1, row + " 缺原文", 1, AUDIT);
+            var next = limit.extend().dispatch(REFERENCE_REVISION, "rules", ResearchRun.CallIds.random());
+            for (var run : List.of(limit, next, referenceRetry(2, row + " 缺原文", 1, AUDIT))) {
+                for (String view : both(run)) {
+                    assertTrue(view.contains(row + " 的来源 PDF 已登记"), view);
+                    assertTrue(view.contains("精确页码") && view.contains("逐字引文") && view.contains("跨页"), view);
+                    assertFalse(view.contains("登记资料") || view.contains("C88"), view);
+                }
+                assertTrue(StudioResearch.notice(run).contains(row + " 的来源 PDF 已登记"));
+            }
+        }
+    }
+
+    @Test void missingRegistrationsUntrustedGapsAndStaleAuditRecordsDoNotBecomeQuoteRepairs() {
+        var ready = referenceRetry(1, "C7 缺原文", 1, AUDIT).extend();
+        var stale = new StepReport.Receipt(AUDIT.check(), "v3-" + "c".repeat(64), AUDIT.source(), AUDIT.location());
+        var foreign = new StepReport.Receipt(AUDIT.check(), AUDIT.revision(), SENSITIVE, AUDIT.location());
+        var outside = "C7 指定的 PDF 第 5 页不在登记范围内，请核对版本和实际页序，按原件补登记。";
+        var blocked = blocked(6, 1, 2, "C7 缺原文", outside);
+        for (String view : both(blocked)) assertTrue(view.contains(outside) && view.contains("登记资料"));
+        for (var run : List.of(blocked, referenceRetry(1, "C7 缺原文", 0, AUDIT),
+                referenceRetry(1, "C7 缺原文" + SENSITIVE, 1, AUDIT), referenceRetry(1, "C7 缺原文", 1),
+                referenceRetry(1, "C7 缺原文", 1, foreign), referenceRetry(1, "C7 缺原文", 1, stale),
+                referenceRetry(1, "C7 缺原文", 1, AUDIT, AUDIT), ready.instruct("i", SENSITIVE),
+                ready.dispatch(REFERENCE_REVISION, "new"), ready.dispatch(stale.revision(), "rules"))) {
+            for (String view : both(run)) assertFalse(view.contains("来源 PDF 已登记"), view);
+            assertFalse(StudioResearch.notice(run).contains("来源 PDF 已登记"));
+        }
+    }
+
     @Test void restoredReviewShowsOnlyTheLatestRequestBlockEvenWhenTheSlotWasReused() throws Exception {
         var first = ResearchRun.start(SENSITIVE, 5, 2).dispatch("v", SENSITIVE);
         var budget = first.reject(first.pending().id(), BUDGET);

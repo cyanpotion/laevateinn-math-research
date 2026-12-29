@@ -360,7 +360,29 @@ final class StudioReview {
 
     static String stepNotice(ResearchRun run) {
         String transport = transportNotice(run);
-        return transport.isEmpty() ? reviewNotice(run) : transport;
+        if (!transport.isEmpty()) return transport;
+        String citation = citationNotice(run);
+        return citation.isEmpty() ? reviewNotice(run) : citation;
+    }
+
+    // A failed source probe or a page outside the registered range blocks the attempt.
+    // With a successful probe the audit can retry a quotation or page mismatch on its own.
+    private static String citationNotice(ResearchRun run) {
+        if (run.step() != 6 || run.phase() != ResearchRun.Status.READY && run.phase() != ResearchRun.Status.PENDING
+                && run.phase() != ResearchRun.Status.LIMIT) return "";
+        var event = recentReview(run);
+        if (event == null || event.action() != ResearchRun.Action.RETRY) return "";
+        var report = event.report();
+        var attempt = event.attempt();
+        if (attempt.step() != 6 || attempt.group() != event.group() || !report.revision().equals(attempt.revision())
+                || report.localGapCount() != 1 || report.receipts().size() != 1) return "";
+        var receipt = report.receipts().getFirst();
+        if (receipt.check() != Check.COMMIT || !receipt.source().equals("reference-audit-git")
+                || !receipt.revision().equals(report.revision()) || !receipt.location().matches("sha256:[0-9a-f]{64}")) {
+            return "";
+        }
+        var row = MISSING_SOURCE.matcher(report.localGaps().getFirst());
+        return row.matches() ? "上轮 " + row.group(1) + " 的来源 PDF 已登记，引文与页码仍待核对" : "";
     }
 
     static boolean budgetPause(ResearchRun run) {
@@ -370,6 +392,11 @@ final class StudioReview {
     }
 
     static List<String> guidance(ResearchRun run) {
+        String citation = citationNotice(run);
+        if (!citation.isEmpty()) {
+            return List.of(citation + "。请按来源 PDF 从第 1 页起算的实际页序填写精确页码，"
+                    + "逐字引文须在同一页连续出现。匹配多处时补入相邻原文，跨页时分段并分别标明页码。");
+        }
         boolean betweenBatches = run.step() == 4 && run.phase() == ResearchRun.Status.READY;
         if (!betweenBatches && run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT)
             return List.of();
