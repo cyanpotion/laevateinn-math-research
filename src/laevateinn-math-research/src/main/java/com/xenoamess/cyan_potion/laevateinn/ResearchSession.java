@@ -2114,7 +2114,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 edit("本机 PDF 绝对路径  ·  选择文件或粘贴路径，确认后导入只读副本", "", value -> {
                     Path path = Path.of(value.strip().replaceAll("^\"|\"$", ""));
                     if (!path.isAbsolute()) throw new IllegalArgumentException();
-                    var imported = notebook.importPdf(path);
+                    Paper imported;
+                    try {
+                        imported = notebook.importPdf(path);
+                    } catch (IOException unavailable) {
+                        message = "未能导入 PDF。请重新选择可读、未加密的本机原件，并检查论文目录能否写入。";
+                        return;
+                    }
                     refresh();
                     open(imported, 0, 0);
                 });

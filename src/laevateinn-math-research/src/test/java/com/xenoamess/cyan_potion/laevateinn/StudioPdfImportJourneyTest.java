@@ -94,6 +94,29 @@ final class StudioPdfImportJourneyTest {
         }
     }
 
+    @Test void movingASelectedPdfBeforeConfirmationExplainsHowToRetryWithoutExposingItsPath() throws Exception {
+        byte[] original = PaperPdf.draft("Private", "Kept outside the shelf until confirmed.");
+        Path source = Files.write(root.resolve("private-draft.pdf"), original);
+        try (var room = open()) {
+            click(room, "library", "import", "form_choose_pdf");
+            replies.remove().accept(source);
+            room.tick();
+            Path moved = Files.move(source, root.resolve("renamed.pdf"));
+            click(room, "form_confirm");
+            assertEquals(ResearchSession.Screen.LIBRARY, room.screen);
+            assertTrue(room.notebook.store().list().isEmpty());
+            assertTrue(room.message.contains("PDF") && room.message.contains("重新选择"), () -> room.message);
+            assertFalse(room.state().toString().contains("private-draft"));
+            assertFalse(room.message.contains(root.toString()));
+            click(room, "import", "form_choose_pdf");
+            replies.remove().accept(moved);
+            room.tick();
+            click(room, "form_confirm");
+            assertEquals(1, room.notebook.store().list().size());
+            assertArrayEquals(original, Files.readAllBytes(room.notebook.store().pdf(room.paper.id(), 1).orElseThrow()));
+        }
+    }
+
     @Test void latePickerCannotReleaseOrReplaceANewerPendingSelection() throws Exception {
         Path discarded = Files.write(root.resolve("已取消 (1).pdf"), PaperPdf.draft("Old", "Old source."));
         byte[] expected = PaperPdf.draft("Selected", "New source.");
