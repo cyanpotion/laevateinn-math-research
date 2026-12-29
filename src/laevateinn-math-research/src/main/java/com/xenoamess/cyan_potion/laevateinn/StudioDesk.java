@@ -119,7 +119,7 @@ final class StudioDesk {
             return;
         }
         if (active) {
-            activeControls(c, run, s.automationLine());
+            activeControls(c, run, s.edition, s.automationLine());
             return;
         }
         if (status == ResearchRun.Status.READY) {
@@ -170,11 +170,15 @@ final class StudioDesk {
                 : "论文讨论只读，不检索、不改稿。", 764, 703, 17, MUTED);
     }
 
-    static void activeControls(StudioCanvas c, ResearchRun run, String activity) {
+    static void activeControls(StudioCanvas c, ResearchRun run, int edition, String activity) {
         if (run.status() == ResearchRun.Status.READY || run.status() == ResearchRun.Status.PENDING)
             c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
         c.button("note", "插入指令", 764, 578, 180, 52, true, true);
         String previous = proofProgress(run);
+        if (previous.isEmpty() || run.gaps().equals(List.of(ResearchRun.REVISION_PROOF_GAP))) {
+            String caption = StudioResearch.proofCaption(run, edition);
+            if (!caption.isEmpty()) previous = caption;
+        }
         if (previous.isEmpty()) {
             c.lines(activity, 764, 671, 585, 18, 2, INK);
         } else {

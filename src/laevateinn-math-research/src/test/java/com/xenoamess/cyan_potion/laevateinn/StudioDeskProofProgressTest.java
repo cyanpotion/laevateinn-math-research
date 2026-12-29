@@ -144,7 +144,7 @@ final class StudioDeskProofProgressTest {
         var canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();
         try {
-            StudioDesk.activeControls(canvas, run, "第 4 步 · 第 18 组 · 第 4 轮 · 独立复核全文、证明和本机执行结果");
+            StudioDesk.activeControls(canvas, run, 1, "第 4 步 · 第 18 组 · 第 4 轮 · 独立复核全文、证明和本机执行结果");
         } finally {
             canvas.g.dispose();
         }

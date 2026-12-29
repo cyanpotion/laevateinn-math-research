@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.awt.Color;
+import java.lang.ref.WeakReference;
 import java.util.stream.Collectors;
 
 /** The paper's live research checkpoint and the edition selected for submission records. */
@@ -81,6 +82,10 @@ final class StudioResearch {
         } else if (canStart) {
             progress = "授权后，博士会从当前步骤开始自动研究。你可以随时暂停。";
         }
+        if (current && latest && (automating || canStart)) {
+            String caption = proofCaption(s.run, s.edition);
+            if (!caption.isEmpty()) progress = caption + "  " + progress;
+        }
         section(c, "研究进展", 259, progress);
         if (s.run != null) {
             String status = reconcile ? "原请求待核对" : StudioResources.status(s.run);
@@ -150,6 +155,26 @@ final class StudioResearch {
 
     static String attempts(ResearchRun run) {
         return "第" + run.group() + "组　已计 " + run.used() + "/" + run.groupLimit() + " 轮";
+    }
+
+    // Recheck the immutable checkpoint once per change, never reread the manuscript on the paint thread.
+    private static WeakReference<ResearchRun> lastRun = new WeakReference<>(null);
+    private static StudioTimeline.ProofHistory lastProof;
+
+    static synchronized String proofCaption(ResearchRun run, int edition) {
+        if (edition < 1 || run.step() != 4 && run.step() != 5
+                || run.status() != ResearchRun.Status.READY && run.status() != ResearchRun.Status.PENDING) return "";
+        if (!lastRun.refersTo(run)) {
+            lastProof = StudioTimeline.proofHistory(run);
+            lastRun = new WeakReference<>(run);
+        }
+        if (lastProof == null) return "";
+        if (run.step() == 4 && edition == lastProof.revised())
+            return "第 5 步修订为第 " + edition + " 版，回到第 4 步补证。";
+        // A pass establishes the edition under review, not whether the last compile was reused.
+        if (run.step() == 5 && lastProof.revised() == 0 && edition == lastProof.passed())
+            return "第 " + edition + " 版已通过第 4 步，第 5 步同版审稿。";
+        return "";
     }
 
     // The journal may contain unpublished text. Only local counts and validated labels are safe.

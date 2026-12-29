@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
@@ -207,6 +208,67 @@ final class StudioResearchTest {
                 }
             }
         }
+    }
+
+    @Test void progressLinksTheReviewEditAndItsProofToTheRightEdition() throws IOException {
+        String first = "v1-" + "a".repeat(64), second = "v2-" + "b".repeat(64);
+        var proof = ResearchRun.start("p", 4).dispatch(first, "rules");
+        var review = proof.finish(proof.pending().id(), checkedProof(first)).dispatch(first, "rules");
+        var edit = new StepReport(second, "private", StepReport.Meaning.INCOMPLETE, "private",
+                List.of(ResearchRun.REVISION_PROOF_GAP), List.of(), 1);
+        var ready = review.finish(review.pending().id(), second, edit);
+        var pending = ready.dispatch(second, "rules");
+        String caption = "第 5 步修订为第 2 版，回到第 4 步补证。";
+        assertEquals(caption, StudioResearch.proofCaption(ready, 2));
+        assertEquals("", StudioResearch.proofCaption(ready, 1));
+        assertEquals("", StudioResearch.proofCaption(ready.dispatch("v2-" + "c".repeat(64), "rules"), 2));
+        assertEquals("", StudioResearch.proofCaption(pending.pause(), 2));
+        assertEquals("", StudioResearch.proofCaption(ResearchRun.start("p", 5).dispatch(second, "rules"), 2));
+        var retry = pending.finish(pending.pending().id(), StepReport.unverified(second, "private"));
+        assertEquals(caption, StudioResearch.proofCaption(retry.dispatch(second, "rules"), 2));
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.paper = paper();
+            s.kind = Notebook.Kind.NOTES;
+            s.edition = 2;
+            s.run = pending;
+            assertProofProgress(s, caption, "第 4 步 · 第 1 组 · 第 2 轮 · 独立复核全文、证明和本机执行结果");
+            assertProofProgress(s, caption, "第 4 步 · 第 18 组 · 第 3 轮 · 沿用第 2 版核验记录，正在独立复核全文和证明");
+            s.run = pending.finish(pending.pending().id(), checkedProof(second)).dispatch(second, "rules");
+            assertProofProgress(s, "第 2 版已通过第 4 步，第 5 步同版审稿。", "第 5 步 · 第 1 组 · 第 2 轮 · 独立只读复核与公开检索");
+        }
+    }
+
+    private static StepReport checkedProof(String revision) {
+        String done = "本版全文所有数学结论均已完成形式化证明。";
+        var checks = StepReport.required(4).stream()
+                .map(check -> new StepReport.Receipt(check, revision, "local", check.name())).toList();
+        return new StepReport(revision, done, StepReport.Meaning.COMPLETE, done, List.of(), checks)
+                .withOpinion(4, UUID.randomUUID(), "a".repeat(64));
+    }
+
+    private static void assertProofProgress(ResearchSession s, String caption, String activity) throws IOException {
+        var actual = new StudioCanvas();
+        assertTrue(paint(actual, () -> StudioResearch.paint(actual, s, true, activity)).contains("pause"));
+        var expected = new StudioCanvas();
+        paint(expected, () -> {
+            String text = caption + " 自动研究中 · " + activity;
+            expected.lines(text, 210, 247, 608, 16, 3, new Color(0x143e37));
+        });
+        assertTrue(java.util.Arrays.stream(expected.frame.getRGB(210, 279, 608, 24, null, 0, 608))
+                .allMatch(pixel -> pixel == 0));
+        // The step and status below the progress panel start at y=278.
+        assertArrayEquals(expected.frame.getRGB(210, 231, 608, 47, null, 0, 608),
+                actual.frame.getRGB(210, 231, 608, 47, null, 0, 608));
+        var desk = new StudioCanvas();
+        desk.g = desk.frame.createGraphics();
+        try {
+            StudioDesk.activeControls(desk, s.run, s.edition, activity);
+        } finally {
+            desk.g.dispose();
+        }
+        paint(expected, () -> expected.text(caption, 764, 660, 17, new Color(0x52665c)));
+        assertArrayEquals(expected.frame.getRGB(764, 640, 594, 28, null, 0, 594),
+                desk.frame.getRGB(764, 640, 594, 28, null, 0, 594));
     }
 
     @Test void explainsTheRemainingChoicesWithoutTreatingASkipAsApproval() {
