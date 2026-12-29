@@ -155,6 +155,8 @@
 4. 游戏在 `research/proofs/<摘要>.json` 分别归档清单和重放记录，回读后比对本轮回执。`INVENTORY` 表示全文清点核对通过，`LOCAL_PROOFS` 要求非空清单中每一项同时通过两项本机检查。两项分别通过的数目不能代替交集。成功后本机保存 `proof-checks` 关联记录。稿件、自动候选或人工核定记录、输入或规范变化时须重新核对。
 5. 自动研究确认本轮报告完成、没有缺口且有本机回执后，另请模型只读复核。复核前后再次对照材料。复核存疑或否决时，具体意见交回协调者重做。模型意见不能签发或补齐本机回执。
 
+**大型证明的本机核验。** [原生执行](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeLeanProcess.java)和 [Windows 隔离核验](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsVerifier.java)已取消导出文件 128 MiB、编译模块 256 MiB 的固定上限，改按游戏可用内存和临时盘剩余空间核对。若资源不足导致无法完整写入或读回，本轮拿不到 `LOCAL_PROOFS`，第 4 步不能通过。请先释放内存、腾出临时盘空间，再核验本版。无需为旧上限删减结论。
+
 **独立复核中断后继续。** 明确拒收或已核清的中断解除后，主笔重新交付，游戏核对同一版稿件、研究规范、玩家指令、自动登记的结论和顺序、题面和解答原件、环境与回执。如果仍与本机通过记录吻合，可省去重复试编及正式执行。安装后再次对照，如已变化就不能沿用。独立复核仍须发起新请求。改稿、人工重验及尚未核清受理状态的请求不走这条恢复路径。
 
 **独立复核退回后续组。** 独立复核未通过或依据不足时，游戏把本轮请求、核验记录和复核意见关联保存。该记录不能让论文过关。跨组或重启后，主笔在有效委托内重新交付同一版完整清单和源码，游戏重新核对上述条件及退回记录。全部吻合时可沿用本机核验结果，仍须另请独立模型复核全文。插话、改稿、规范变化、记录不符或旧存档缺少关联记录时，不能凭上轮退回意见省去核验。重启后须重新授权。
@@ -203,6 +205,8 @@
 基线 `23a94666a` 已有双文件、受限声明、分批暂存、人工核定、本机重放及九项模型复核。工作区先检查报 `COMPLETE` 的候选格式，再查稿与保存。报 `INCOMPLETE` 的进展由原流程处理。游戏取消了原句 4096 字、前提 1500 字、清单每行 8192 字以及独立复核回复 4096 字和问题说明 240 字的旧长度限制。旧提示仍可识别。既有核定解答若定理顺序不同，按目标与声明摘要核对，新源码候选须与清单同序。旧稿跳过本步时保留未核验标记，后续改版须按本版状态处理。
 
 工作区新增 Windows 隔离核验路径。原生模式可以逐字节重建的受限输入仍能在可信工具链上执行。Windows 遇到无法按受限语法重建的源码或命令行过长时，须使用锁定的 Lean 4.37.1 和可用的隔离环境，无法隔离时不能直接运行任意源码。
+
+**大文件回归（`7c25f0358`）。** [原生导出测试](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeLeanProcessTest.java)完整回读 134,217,736 字节并比对 SHA-256。[Windows 测试](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsVerificationProcessTest.java)核对末条记录、超过 256 MiB 的合成模块输入及超出本次读取预算时的拒收。另用 Lean 4.37.1 编译合成证明，在导出的 JSON 各行补空格至总计 135,238,158 字节，Windows 隔离内核重放和 Lake 比对均通过。补空格只增加导出体积，未增加证明难度。
 
 工作区另有 [AutomaticLeanTrial](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/AutomaticLeanTrial.java)，可判读单份解答的隔离试编结果并过滤敏感输出。第 4 步在工作区交付完整解答并明确声明完成后调用它。Windows 原生 Lean 4.37.1 用[同一轮的隔离编译](../local-proof-checks.md#一轮核验的实际成本)继续正式核验，正式回执覆盖全部九条命令。实际试编时若退出异常、诊断不全或解答含占位，这份解答不会进入正式核验。若授权和运行条件允许继续，下一轮可根据诊断修正草稿。缺少可用环境时不能据此签发回执。[工作区工具试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)、[玩家手动试编](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProofCorrection.java)和[正式双项核验](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/LocalProofVerifier.java)各有独立入口，不能据此推断每轮都自动试编过。
 
