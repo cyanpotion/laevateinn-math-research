@@ -99,10 +99,11 @@ public final class ResponsesClient implements AutoCloseable {
         INCOMPLETE, INTERRUPTED, BUDGET, TOOL, FAILED
     }
 
-    /** Local classifications for HTTP 200 streams. Never persist a server's code, text or event name. */
+    /** Local classifications for response transport and stream errors. Never persist a server's code, text or event name. */
     public enum StreamCause {
         STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR, SEARCH_UNVERIFIED, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT,
-        ERROR_EVENT, INVALID_FAILURE, LIMIT_REPORTED, POLICY_REJECTED, REQUEST_REJECTED, BUSY, RETRIES_EXHAUSTED
+        ERROR_EVENT, INVALID_FAILURE, LIMIT_REPORTED, POLICY_REJECTED, REQUEST_REJECTED, BUSY, RETRIES_EXHAUSTED,
+        PROTOCOL_INVALID, HTTP_UNEXPECTED, TLS_FAILED, NETWORK_INTERRUPTED, SERVICE_UNAVAILABLE
     }
 
     /** Eligibility at the transport boundary. A new POST still needs a valid grant and ticket. */
@@ -111,7 +112,8 @@ public final class ResponsesClient implements AutoCloseable {
             Objects.requireNonNull(request);
             Objects.requireNonNull(cause);
             if (reconnectAllowed && switch (cause) {
-                case STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT -> false;
+                case STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT,
+                        NETWORK_INTERRUPTED, SERVICE_UNAVAILABLE -> false;
                 default -> true;
             }) throw new IllegalArgumentException("Unrecoverable stream");
         }

@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamCause;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
@@ -205,8 +206,8 @@ final class ResponseTransport implements AutoCloseable {
                 if (!reconnect && failure.retryableFailedResponse)
                     failure.stopReason = ResponsesClient.StreamCause.RETRIES_EXHAUSTED;
                 if (stream.listener instanceof ResponsesClient.StreamObserver observer) {
-                    var cause = failure.streamCause();
-                    if (cause.isPresent()) observer.stopped(new ResponsesClient.StreamStop(id, cause.get(), reconnect));
+                    var cause = failure.streamCause().orElseGet(() -> transportCause(failure, http));
+                    if (cause != null) observer.stopped(new ResponsesClient.StreamStop(id, cause, reconnect));
                 }
                 if (!reconnect) throw failure;
                 checkActive();
@@ -234,8 +235,31 @@ final class ResponseTransport implements AutoCloseable {
                 checkActive();
                 stream.bounds.resetPreview();
                 stream.available = stream.bounds.textChars;
+            } catch (javax.net.ssl.SSLException tls) {
+                if (stream.listener instanceof ResponsesClient.StreamObserver observer)
+                    observer.stopped(new ResponsesClient.StreamStop(id, StreamCause.TLS_FAILED, false));
+                throw tls;
             }
         }
+    }
+
+    // This is a diagnostic for the local ledger only. It must never change admission,
+    // decide whether to retry or reinterpret provider text as a trusted protocol error.
+    static StreamCause transportCause(Failure failure, boolean temporaryHttp) {
+        if (temporaryHttp) return StreamCause.SERVICE_UNAVAILABLE;
+        if (failure.protocolIssue() != ProtocolIssue.UNKNOWN) return StreamCause.PROTOCOL_INVALID;
+        if (failure.status() != 0 && failure.status() != 200) {
+            return switch (failure.status()) {
+                case 400, 401, 402, 403, 404, 405, 413, 415, 422 -> StreamCause.REQUEST_REJECTED;
+                case 429 -> StreamCause.LIMIT_REPORTED;
+                default -> StreamCause.HTTP_UNEXPECTED;
+            };
+        }
+        if (failure.kind() == Kind.INTERRUPTED && switch (failure.code()) {
+            case "headers_interrupted", "body_interrupted", "stream_stalled" -> true;
+            default -> false;
+        }) return StreamCause.NETWORK_INTERRUPTED;
+        return null;
     }
 
     // A client request ID is for tracing, not deduplication. Even if HttpClient internally

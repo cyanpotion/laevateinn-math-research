@@ -534,6 +534,11 @@ final class StudioBudget {
             var stop = BudgetLog.responseStop(profile, UUID.fromString(request)).orElse(null);
             if (stop == null) return;
             String cause = switch (stop.cause()) {
+                case PROTOCOL_INVALID -> "回复格式异常，未能核实本次结果";
+                case HTTP_UNEXPECTED -> "收到异常 HTTP 状态，未能核实本次结果";
+                case TLS_FAILED -> "TLS 连接失败，请检查网络与代理";
+                case NETWORK_INTERRUPTED -> "等待响应或读取回复时连接中断";
+                case SERVICE_UNAVAILABLE -> "服务暂时不可用（HTTP 5xx）";
                 case STREAM_TEMPORARY -> "回复流报告临时服务异常";
                 case STREAM_UNKNOWN_ERROR -> "回复流报告未识别的错误";
                 case ERROR_EVENT -> "收到单独的错误通知，缺少可接续的失败回执";
