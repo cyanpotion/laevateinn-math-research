@@ -1,6 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.sources;
 
-import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
@@ -87,29 +87,25 @@ final class SourcePages extends PDFTextStripper {
     }
 
     // A null quote probes the same authorized pages without returning or retaining any text.
-    static Search inspect(byte[] bytes, int count, Ranges pages, String quote) throws IOException {
-        return PaperPdf.readSource(bytes, document -> {
-            int last = pages.ends.lastEntry().getValue();
-            if (count != document.getNumberOfPages() || last > count) throw new IOException();
-            var reader = new SourcePages(pages.ends.firstKey(), last, quote, pages);
-            reader.writeText(document, reader.page);
-            return new Search(reader.searchable, reader.matchedPage);
-        });
+    static Search inspect(PDDocument document, int count, Ranges pages, String quote) throws IOException {
+        int last = pages.ends.lastEntry().getValue();
+        if (count != document.getNumberOfPages() || last > count) throw new IOException();
+        var reader = new SourcePages(pages.ends.firstKey(), last, quote, pages);
+        reader.writeText(document, reader.page);
+        return new Search(reader.searchable, reader.matchedPage);
     }
 
-    static String locate(byte[] bytes, int count, int first, int last, String term) throws IOException {
-        return PaperPdf.readSource(bytes, document -> {
-            if (count != document.getNumberOfPages() || last > count) throw new IOException();
-            var reader = new SourcePages(first, last, term, null);
-            reader.writeText(document, reader.page);
-            if (Thread.currentThread().isInterrupted()) throw new IOException();
-            int missing = last - first + 1 - reader.extracted;
-            if (reader.extracted == 0) return "登记页未提取到文字。请对照原件，未进行图像识别。";
-            String result = reader.hits.length() > 0 ? "文字匹配 PDF 第 " + reader.hits + " 页。"
-                    : "在可读取的文字中没有匹配。";
-            if (missing > 0) result += "另有 " + missing + " 页未提取到文字。";
-            return result + "\n仅供定位。请回到原件核对公式、前提和引用位置。";
-        });
+    static String locate(PDDocument document, int count, int first, int last, String term) throws IOException {
+        if (count != document.getNumberOfPages() || last > count) throw new IOException();
+        var reader = new SourcePages(first, last, term, null);
+        reader.writeText(document, reader.page);
+        if (Thread.currentThread().isInterrupted()) throw new IOException();
+        int missing = last - first + 1 - reader.extracted;
+        if (reader.extracted == 0) return "登记页未提取到文字。请对照原件，未进行图像识别。";
+        String result = reader.hits.length() > 0 ? "文字匹配 PDF 第 " + reader.hits + " 页。"
+                : "在可读取的文字中没有匹配。";
+        if (missing > 0) result += "另有 " + missing + " 页未提取到文字。";
+        return result + "\n仅供定位。请回到原件核对公式、前提和引用位置。";
     }
 
     @Override public void processPage(PDPage current) throws IOException {

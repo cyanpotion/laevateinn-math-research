@@ -2,9 +2,11 @@ package com.xenoamess.cyan_potion.laevateinn.sources;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk.Availability;
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,8 +16,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -204,6 +209,59 @@ class SourceDeskTest {
                 () -> SourceDesk.matchQuote(book, "example", 1, profile, origin, "Private appendix.", 999));
         assertTrue(SourceDesk.matchQuote(book, "example", 1, profile, origin, repeated, 1001).isEmpty());
         assertArrayEquals(original, Files.readAllBytes(pdf));
+    }
+
+    @Test void aLargeManualOriginalReopensWithOnlyTheApprovedPageAndStillChecksEveryByte() throws Exception {
+        String origin = "https://example.org/large-book";
+        String sentence = "The last theorem concerns a finite path.";
+        var lines = new String[1001];
+        Arrays.fill(lines, "");
+        lines[999] = "Private appendix.";
+        lines[1000] = sentence;
+        writeTextPdf(lines);
+        try (var document = Loader.loadPDF(Files.readAllBytes(pdf))) {
+            var padding = new PDStream(document);
+            try (var out = padding.createOutputStream()) {
+                byte[] block = new byte[64 * 1024];
+                Arrays.fill(block, (byte) ' ');
+                for (int i = 0; i < 512; i++) out.write(block);
+            }
+            document.getPage(0).setContents(padding);
+            document.save(pdf.toFile());
+        }
+        assertTrue(Files.size(pdf) > (32L << 20));
+        var expected = MessageDigest.getInstance("SHA-256");
+        try (var bytes = new DigestInputStream(Files.newInputStream(pdf), expected)) {
+            bytes.transferTo(OutputStream.nullOutputStream());
+        }
+        String digest = HexFormat.of().formatHex(expected.digest());
+        String input = form().replace("Publisher 2026", origin).replace("页码=2-3", "页码=1001");
+        assertTrue(save(input).contains(digest));
+        book = new Notebook(home, profile);
+        assertEquals(Availability.READY, probe(origin));
+        assertEquals(Optional.of("sha256:" + digest + "#page=1001"), quote(origin, sentence));
+        assertTrue(save("操作=定位\n编号=S1\n关键词=finite").contains("文字匹配 PDF 第 1001 页"));
+        String unrelated = save("操作=定位\n编号=S1\n关键词=appendix");
+        assertTrue(unrelated.contains("没有匹配"), unrelated);
+        assertThrows(SourceDesk.UnregisteredPage.class,
+                () -> SourceDesk.matchQuote(book, "example", 1, profile, origin, lines[999], 1000));
+        String excerpt = SourceDesk.excerpt(book, "example", 1, home, profile);
+        assertTrue(excerpt.contains("第 1001 页，共 1001 页") && !SourceDesk.needsReview(excerpt));
+        assertFalse(excerpt.contains(sentence) || excerpt.contains(digest) || excerpt.contains("Private")
+                || excerpt.contains(origin) || excerpt.contains(home.toString()));
+
+        // Alter whitespace in the first page's unregistered stream without changing size or mtime.
+        var modified = Files.getLastModifiedTime(pdf);
+        try (var file = new RandomAccessFile(pdf.toFile(), "rw")) {
+            file.seek(16L << 20);
+            assertEquals(' ', file.read());
+            file.seek(16L << 20);
+            file.write('\n');
+        }
+        Files.setLastModifiedTime(pdf, modified);
+        assertEquals(Availability.STALE, probe(origin));
+        assertTrue(quote(origin, sentence).isEmpty());
+        assertTrue(report().contains("内容已变"));
     }
 
     @Test void sparseAndOverlappingIntervalsCannotAllocateByOrOverflowTheLastPage() {

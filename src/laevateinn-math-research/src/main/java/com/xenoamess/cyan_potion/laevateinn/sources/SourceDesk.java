@@ -54,9 +54,31 @@ public final class SourceDesk {
     private static final Pattern REFERENCE = Pattern.compile("^\\[[1-9][0-9]*+\\]\\h+(.+)\\h+(https://\\S+)$");
     private static final Pattern CACHE_NAME = Pattern.compile("public-[0-9a-f]{64}\\.pdf");
     private static final int LIMIT = 1024 * 1024;
-    private static final int PDF_LIMIT = 32 * 1024 * 1024;
+    private static final int PUBLIC_PDF_LIMIT = 32 * 1024 * 1024;
 
     private SourceDesk() { }
+
+    // Apply the same policy at registration and on every subsequent read, including after a restart.
+    private enum Storage {
+        LOCAL, CACHE;
+
+        byte[] bytes(Path pdf) throws IOException {
+            checkCancelled();
+            return RecoveryFiles.read(pdf, this == LOCAL ? PaperPdf.bookByteBudget() : PUBLIC_PDF_LIMIT);
+        }
+
+        <T> T parse(byte[] bytes, PaperPdf.Reader<T> reader) throws IOException {
+            return this == LOCAL ? PaperPdf.readBook(bytes, reader) : PaperPdf.readSource(bytes, reader);
+        }
+
+        String identity(Path pdf) throws IOException {
+            // Keep historical stamps stable. RecoveryFiles.read also checks single-link identity.
+            var info = RecoveryFiles.attributes(pdf);
+            if (!info.isRegularFile() || this == CACHE && info.size() > PUBLIC_PDF_LIMIT) throw new IOException();
+            return hash((info.fileKey() + "|" + info.creationTime() + "|" + info.lastModifiedTime()
+                    + "|" + info.size()).getBytes(UTF_8));
+        }
+    }
 
     private record Source(String title, String origin, String version, String purpose, String pages, String path,
                           int count, String sha256, String identity,
@@ -64,8 +86,10 @@ public final class SourceDesk {
                           PublicPreprint.Receipt receipt) {
         // Managed copies persist just a generated basename. A restored index cannot fall back to
         // another profile. Player-selected paths are absolute and retain their original semantics.
+        Storage storage() { return CACHE_NAME.matcher(path).matches() ? Storage.CACHE : Storage.LOCAL; }
+
         Path file(Path registry) throws IOException {
-            return CACHE_NAME.matcher(path).matches() ? registry.resolveSibling(path) : local(path);
+            return storage() == Storage.CACHE ? registry.resolveSibling(path) : local(path);
         }
 
         boolean sameDocument(Source other) {
@@ -247,8 +271,10 @@ public final class SourceDesk {
         try {
             byte[] bytes = verifiedBytes(file, selected);
             if (bytes == null) return new Lookup(Availability.STALE);
-            search = SourcePages.inspect(bytes, selected.count, pages, quote);
-            if (!selected.identity.equals(identity(selected.file(file)))) return new Lookup(Availability.STALE);
+            int count = selected.count;
+            var storage = selected.storage();
+            search = storage.parse(bytes, document -> SourcePages.inspect(document, count, pages, quote));
+            if (!selected.identity.equals(storage.identity(selected.file(file)))) return new Lookup(Availability.STALE);
         } catch (AccessDeniedException | SecurityException denied) {
             checkCancelled();
             return new Lookup(Availability.UNAUTHORIZED);
@@ -354,7 +380,7 @@ public final class SourceDesk {
     public static synchronized boolean registerPublic(Notebook notebook, String paperId, int edition, Path profile,
                                                        String origin, String version, byte[] pdf) throws IOException {
         checkCancelled();
-        if (pdf == null || pdf.length == 0 || pdf.length > PDF_LIMIT || version == null
+        if (pdf == null || pdf.length == 0 || pdf.length > PUBLIC_PDF_LIMIT || version == null
                 || version.isBlank() || origin == null || !PublicPreprint.supports(origin)) return false;
         PublicPreprint verified;
         try {
@@ -392,7 +418,7 @@ public final class SourceDesk {
                 } catch (FileAlreadyExistsException conflict) {
                     return false;
                 }
-                String stamp = identity(cache);
+                String stamp = Storage.CACHE.identity(cache);
                 int count = verified.pages();
                 var source = new Source(slot.title, origin, verified.version(), "公开原文", count == 1 ? "1" : "1-" + count,
                         cache.getFileName().toString(), count, digest, stamp, verified.receipt());
@@ -401,7 +427,7 @@ public final class SourceDesk {
                         || notebook.kind(paperId) != Notebook.Kind.NOTES
                         || !slot.profileKey.equals(RecoveryFiles.fileKey(profile))
                         || !created.equals(RecoveryFiles.fileKey(cache))
-                        || !RecoveryFiles.matches(cache, bytes) || !stamp.equals(identity(cache))) return false;
+                        || !RecoveryFiles.matches(cache, bytes) || !stamp.equals(Storage.CACHE.identity(cache))) return false;
                 var changed = new TreeMap<>(slot.items);
                 changed.put(slot.id(), source);
                 checkCancelled();
@@ -610,7 +636,7 @@ public final class SourceDesk {
             for (var slot : corrected) {
                 if (!slot.profileKey.equals(RecoveryFiles.fileKey(file.getParent().getParent()))
                         || !Files.notExists(removal(file, slot.scope), NOFOLLOW_LINKS)
-                        || !prior.get(slot.id()).identity.equals(identity(slot.cache()))) return false;
+                        || !prior.get(slot.id()).identity.equals(Storage.CACHE.identity(slot.cache()))) return false;
             }
             return directory.equals(RecoveryFiles.fileKey(file.getParent()))
                     && notebook.kind(paperId) == Notebook.Kind.NOTES
@@ -768,8 +794,9 @@ public final class SourceDesk {
             if (bytes == null) return "文件内容或记录已变。请重新核对并登记后定位。";
             var pages = range(source.pages);
             if (pages == null) throw new IOException();
-            return id + " · 仅查登记的第 " + source.pages + " 页\n"
-                    + SourcePages.locate(bytes, source.count, pages.first, pages.last, term);
+            String locations = source.storage().parse(bytes,
+                    document -> SourcePages.locate(document, source.count, pages.first, pages.last, term));
+            return id + " · 仅查登记的第 " + source.pages + " 页\n" + locations;
         } catch (IOException | RuntimeException unreadable) {
             return Thread.currentThread().isInterrupted() ? "已取消定位。"
                     : "未完成定位。原件或文字层不可读，或文字量超过限制。请对照原件。";
@@ -778,9 +805,10 @@ public final class SourceDesk {
 
     private static byte[] verifiedBytes(Path registry, Source source) throws IOException {
         Path path = source.file(registry);
-        if (!source.identity.equals(identity(path))) return null;
-        byte[] bytes = RecoveryFiles.read(path, PDF_LIMIT);
-        return source.identity.equals(identity(path)) && source.sha256.equals(hash(bytes)) ? bytes : null;
+        var storage = source.storage();
+        if (!source.identity.equals(storage.identity(path))) return null;
+        byte[] bytes = storage.bytes(path);
+        return source.identity.equals(storage.identity(path)) && source.sha256.equals(hash(bytes)) ? bytes : null;
     }
 
     private static Map<String, String> parse(String form) throws IOException {
@@ -829,19 +857,20 @@ public final class SourceDesk {
         try {
             boolean useRegistered = old != null && !fields.containsKey("PDF");
             Path pdf = useRegistered ? old.file(registry) : local(path);
-            String stamp = identity(pdf);
-            byte[] content = RecoveryFiles.read(pdf, PDF_LIMIT);
-            int count = PaperPdf.readSource(content, PDDocument::getNumberOfPages);
+            Storage storage = useRegistered ? old.storage() : Storage.LOCAL;
+            String stamp = storage.identity(pdf);
+            byte[] content = storage.bytes(pdf);
+            int count = storage.parse(content, PDDocument::getNumberOfPages);
             String digest = hash(content);
             var receipt = useRegistered && old.identity.equals(stamp) && old.origin.equals(origin)
                     && old.version.equals(version) && old.sha256.equals(digest) ? old.receipt : null;
             selected = new Source(title, origin, version, purpose, pages, useRegistered ? old.path : pdf.toString(),
                     count, digest, stamp, receipt);
-            if (!stamp.equals(identity(pdf))) throw new IOException();
+            if (!stamp.equals(storage.identity(pdf))) throw new IOException();
         } catch (InterruptedIOException cancelled) {
             throw cancelled;
         } catch (IOException | RuntimeException invalid) {
-            throw new IOException("请指定可读、未加密且不超过 32 MiB 的本机 PDF，核对可用内存。不支持网络路径或链接。");
+            throw new IOException("请指定可读、未加密的本机 PDF，并核对可用内存。不支持网络路径或链接。");
         }
         return selected;
     }
@@ -884,9 +913,10 @@ public final class SourceDesk {
     private static Status status(Path registry, Source source) {
         try {
             Path pdf = source.file(registry);
-            String before = identity(pdf);
-            byte[] bytes = RecoveryFiles.read(pdf, PDF_LIMIT);
-            if (!before.equals(identity(pdf))) return Status.UNSTABLE;
+            var storage = source.storage();
+            String before = storage.identity(pdf);
+            byte[] bytes = storage.bytes(pdf);
+            if (!before.equals(storage.identity(pdf))) return Status.UNSTABLE;
             if (!hash(bytes).equals(source.sha256)) return Status.CHANGED;
             return before.equals(source.identity) ? Status.SAME : Status.REPLACED;
         } catch (IOException | RuntimeException unavailable) {
@@ -904,14 +934,6 @@ public final class SourceDesk {
         Path path = Path.of(value);
         if (!path.isAbsolute() || !path.equals(path.normalize())) throw new IOException();
         return path;
-    }
-
-    private static String identity(Path pdf) throws IOException {
-        // Retain the stored identity format. RecoveryFiles.read independently verifies single-link identity.
-        var info = RecoveryFiles.attributes(pdf);
-        if (!info.isRegularFile() || info.size() > PDF_LIMIT) throw new IOException();
-        return hash((info.fileKey() + "|" + info.creationTime() + "|" + info.lastModifiedTime()
-                + "|" + info.size()).getBytes(UTF_8));
     }
 
     static String hash(byte[] content) {
