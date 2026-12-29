@@ -36,6 +36,47 @@ class ReviewSubmissionTest {
         return data;
     }
 
+    private static ObjectNode adjudication() {
+        var sheet = JSON.createObjectNode().put("previous", "auto-43d24147-0db2-44c4-ac3c-4ec580a7f25e");
+        sheet.putObject("differences").putObject("基础·成果深度").put("previous", 4.5).put("current", 3)
+                .put("excerpt", QUOTE).put("reason", "端点计数只覆盖路径，不能推广到一般图。");
+        return sheet;
+    }
+
+    @Test void onlyTheCoordinatorCanSubmitScoreDifferencesIncludingDuringSupplementaryReview() throws IOException {
+        var main = main();
+        var blind = blind();
+        for (var data : List.of(main, blind)) data.set("adjudication", adjudication());
+        for (boolean supplement : List.of(false, true)) {
+            if (supplement) {
+                main.put("reviewRules", DIGEST);
+                blind.put("reviewRules", DIGEST);
+            }
+            var before = main.deepCopy();
+            ReviewSubmission.validate(main, false);
+            assertEquals(before, main);
+            invalid(blind, true, "adjudication");
+        }
+        invalid(main.put(SECRET, SECRET), false, "多余字段");
+    }
+
+    @Test void malformedAdjudicationKeepsSpecificCorrectionHintsWithoutRepeatingUntrustedText() {
+        var main = main();
+        invalid(main.putNull("adjudication"), false, "data.adjudication");
+        var sheet = adjudication();
+        main.set("adjudication", sheet);
+        var row = (ObjectNode) sheet.at("/differences/基础·成果深度");
+        row.put("previous", 4.25);
+        invalid(main, false, "半分");
+        row.put("previous", 4.5).put("current", 5.5);
+        invalid(main, false, "0 至 5");
+        row.put("current", 3).put(SECRET, SECRET);
+        invalid(main, false, "data.adjudication");
+        row.remove(SECRET);
+        sheet.put("previous", SECRET);
+        invalid(main, false, "UUID");
+    }
+
     @Test void anEvidenceOnlyResolutionNamesOneKindOfSupportAndNeverSuppliesItsOwnAuthority()
             throws Exception {
         for (String field : List.of("proofTargets", "sourceUrls")) {

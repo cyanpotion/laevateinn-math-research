@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewAdjudication;
 
 import java.io.IOException;
 import java.util.HashSet;
@@ -23,6 +24,16 @@ final class ReviewSubmission {
         if (data == null || !data.isObject()) throw new IOException("审稿 data 必须是 JSON 对象。");
         // A supplementary review can carry a public digest. Private digests are bound locally.
         int extra = version(data, "reviewRules", "data");
+        if (data.has("adjudication")) {
+            if (independent)
+                throw new IOException("独立审稿请省略 data.adjudication，依据本版材料独立评分。");
+            try {
+                ReviewAdjudication.parse(data.get("adjudication"));
+            } catch (IllegalArgumentException invalid) {
+                throw new IOException(invalid.getMessage());
+            }
+            extra++;
+        }
         if (independent) {
             fields(data, "独立审稿 data", extra, "basis", "excerpt", "review", "scores", "issues", "noAdvice", "exhausted");
             line(data.get("basis"), "data.basis");
