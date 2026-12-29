@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.migration;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -57,11 +59,16 @@ final class CollectionHistory {
         private byte[] previous = new byte[0];
 
         void accept(byte[] bytes, int length) throws IOException {
+            require(!detectsPrivateRecord(bytes, length), PRIVATE);
+        }
+
+        private boolean detectsPrivateRecord(byte[] bytes, int length) {
             byte[] block = Arrays.copyOf(previous, previous.length + length);
             System.arraycopy(bytes, 0, block, previous.length, length);
             String input = new String(block, UTF_8);
-            require(!CREDENTIAL.matcher(input).find() && !ProfileRecords.contains(input), PRIVATE);
+            if (CREDENTIAL.matcher(input).find() || ProfileRecords.contains(input)) return true;
             previous = Arrays.copyOfRange(block, Math.max(0, block.length - OVERLAP), block.length);
+            return false;
         }
     }
 
@@ -94,26 +101,19 @@ final class CollectionHistory {
         } catch (IOException unavailable) {
             throw new Problem(HISTORY);
         }
+        var reader = new FutureTask<>(() -> {
+            try (var output = process.getInputStream()) {
+                return scan(output, args[0]);
+            }
+        });
         try {
             process.getOutputStream().close();
-            var reader = new FutureTask<Integer>(() -> {
-                try (var output = process.getInputStream()) {
-                    int count = 0;
-                    byte[] bytes = new byte[64 * 1024];
-                    var scanner = new CredentialCheck();
-                    for (int n; (n = output.read(bytes)) >= 0;) {
-                        if (args[0].equals("cat-file")) scanner.accept(bytes, n);
-                        if (args[0].equals("status")) {
-                            for (int i = 0; i < n; i++) if (bytes[i] == 0) count++;
-                        }
-                    }
-                    return count;
-                }
-            });
             Thread.startVirtualThread(reader);
-            int result = reader.get(120, TimeUnit.SECONDS);
-            require(process.waitFor(5, TimeUnit.SECONDS) && process.exitValue() == 0, HISTORY);
-            return result;
+            var result = reader.get(120, TimeUnit.SECONDS);
+            boolean exited = process.waitFor(5, TimeUnit.SECONDS);
+            require(!result.privateRecord(), PRIVATE);
+            require(exited && process.exitValue() == 0, HISTORY);
+            return result.changes();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new Problem(BUSY);
@@ -123,7 +123,51 @@ final class CollectionHistory {
         } catch (TimeoutException timeout) {
             throw new Problem(HISTORY);
         } finally {
+            reader.cancel(true);
+            if (process.isAlive()) stop(process);
+        }
+    }
+
+    record Scan(int changes, boolean privateRecord) {}
+
+    static Scan scan(InputStream output, String command) throws IOException {
+        int changes = 0;
+        byte[] bytes = new byte[64 * 1024];
+        var scanner = new CredentialCheck();
+        for (int n; (n = output.read(bytes)) >= 0;) {
+            if (Thread.currentThread().isInterrupted()) throw new Problem(BUSY);
+            if (command.equals("cat-file") && scanner.detectsPrivateRecord(bytes, n)) {
+                // Let Git for Windows and its launcher release the paper directory normally.
+                // Discard the rest without decoding, storing or logging any more object data.
+                output.transferTo(OutputStream.nullOutputStream());
+                return new Scan(0, true);
+            } else if (command.equals("status")) {
+                for (int i = 0; i < n; i++) if (bytes[i] == 0) changes++;
+            }
+        }
+        return new Scan(changes, false);
+    }
+
+    // On timeout or cancellation Git's launcher may still own a child with the paper as its cwd.
+    private static void stop(Process process) throws Problem {
+        boolean interrupted = Thread.interrupted();
+        try {
+            var children = process.descendants().toList();
+            children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
             if (process.isAlive()) process.destroyForcibly();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (process.isAlive() || children.stream().anyMatch(ProcessHandle::isAlive)) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) throw new Problem(BUSY);
+                try {
+                    if (process.isAlive()) process.waitFor(remaining, TimeUnit.NANOSECONDS);
+                    else Thread.sleep(10);
+                } catch (InterruptedException cancelled) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 }

@@ -9,6 +9,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -198,6 +199,28 @@ final class ProfileRecordsTest {
         assertPrivate(book, root.resolve("copy"), profile);
         book.store().saveEvidence(paper.id(), path, "{}".getBytes(UTF_8));
         assertPrivate(book, root.resolve("copy"), profile);
+    }
+
+    @Test void findingASplitPrivateRecordDrainsTheRemainingGitOutputWithoutAcceptingIt() throws IOException {
+        var blob = "x".repeat(64 * 1024 - 4) + "\n" + ARCHIVE + "tail".repeat(80_000);
+        var input = new ByteArrayInputStream(blob.getBytes(UTF_8));
+        var result = CollectionHistory.scan(input, "cat-file");
+        assertTrue(result.privateRecord());
+        assertEquals(0, input.available());
+        assertFalse(result.toString().contains(NOTE));
+    }
+
+    @Test void rejectedHistoricalBlobReleasesThePaperDirectoryBeforeReturning() throws Exception {
+        var book = new Notebook(root, root.resolve("profile"));
+        var paper = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable");
+        String path = "research/notes.txt";
+        // More than a pipe buffer follows the private marker in this superseded object.
+        book.store().saveEvidence(paper.id(), path, (ARCHIVE + "a".repeat(1 << 20)).getBytes(UTF_8));
+        book.store().saveEvidence(paper.id(), path, "corrected".getBytes(UTF_8));
+        var blocked = assertThrows(IOException.class, () -> CollectionHistory.check(paper.directory()));
+        var moved = Files.move(paper.directory(), root.resolve("after-rejection"));
+        assertEquals(CollectionMigration.PRIVATE, blocked.getMessage());
+        assertEquals("corrected", Files.readString(moved.resolve(path)));
     }
 
     @Test void renamedReadingArchiveBlocksMigrationEvenAfterItsGitBlobIsSuperseded() throws Exception {
