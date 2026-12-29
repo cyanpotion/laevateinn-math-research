@@ -11,6 +11,8 @@ import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.apache.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification;
 import org.apache.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile;
+import org.apache.pdfbox.pdmodel.documentinterchange.logicalstructure.PDStructureElement;
+import org.apache.pdfbox.pdmodel.documentinterchange.logicalstructure.PDStructureTreeRoot;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
 import org.junit.jupiter.api.Test;
@@ -198,6 +200,32 @@ class SubmissionPackageTest {
         }
     }
 
+    @Test void checksRunningAuthorsAndHyperrefMetadataWithoutRejectingSoftwareOrBibliography() throws Exception {
+        var book = new Notebook(home, home.resolve("profile"));
+        String id = book.store().create("trees", "Trees").id();
+        int edition = 0;
+        for (String signed : List.of("\\renewcommand{\\shortauthors}{Ada Example}", "\\shortauthor{Ada Example}",
+                "\\hypersetup{pdfinfo={Title={Trees},%\n Author={Ada Example}}}",
+                "\\hypersetup{pdfinfo={Creator={Ada Example}}}",
+                "\\hypersetup{pdfcreator={Ada Example}}")) {
+            book.store().saveDraft(id, signed, null);
+            rejectsAnonymous(book, id, ++edition, "仅源码");
+            assertTrue(preview(book, id, edition, "仅源码", false).confirmation().contains("editor.zip"));
+        }
+        String safe = """
+                \\renewcommand{\\shortauthors}{Anonymous}
+                \\hypersetup{pdfinfo={Title={Trees}, Subject={A tree}, Creator={Microsoft Word}}}
+                \\hypersetup{pdfcreator={LaTeX with hyperref}}
+                @article{ref, author={Ada Example}, title={An edge}}
+                """;
+        book.store().saveDraft(id, safe, null);
+        var current = preview(book, id, ++edition, "仅源码", true);
+        current.export(preview(book, id, edition, "仅源码", true), current.confirmation());
+        try (var zip = new ZipFile(home.resolve("drafts/review.zip").toFile())) {
+            assertArrayEquals(safe.getBytes(UTF_8), zip.getInputStream(zip.getEntry("main.tex")).readAllBytes());
+        }
+    }
+
     @Test void checksVisibleBylinesInImportedPdfsEvenWithoutAuthorProperties() throws Exception {
         var book = new Notebook(home, home.resolve("profile"));
         Path file = sample("By Ada Example\n\nTwo leaves of a star share a neighbour.", false);
@@ -253,6 +281,36 @@ class SubmissionPackageTest {
             String signed = book.importPdf(pdf).id();
             rejectsAnonymous(book, signed, 1, "仅PDF");
             assertTrue(preview(book, signed, 1, "仅PDF", false).confirmation().contains("editor.zip"));
+        }
+    }
+
+    @Test void checksTaggedPdfDescriptionsIndependentlyOfVisibleTextAndOtherTags() throws Exception {
+        var book = new Notebook(home, home.resolve("profile"));
+        Path pdf = home.resolve("tagged.pdf");
+        try (var doc = Loader.loadPDF(PaperPdf.draft("Trees", "Two leaves share a neighbour."))) {
+            doc.getDocumentInformation().setTitle(null);
+            var root = new PDStructureTreeRoot();
+            doc.getDocumentCatalog().setStructureTreeRoot(root);
+            var section = new PDStructureElement("Sect", root);
+            section.setTitle("References");
+            root.appendKid(section);
+            var figure = new PDStructureElement("Figure", section);
+            section.appendKid(figure);
+            figure.setPage(doc.getPage(0));
+            figure.setAlternateDescription("A tree with two leaves.");
+            doc.save(pdf.toFile());
+            String safe = book.importPdf(pdf).id();
+            assertTrue(preview(book, safe, 1, "仅PDF", true).confirmation().contains("review.zip"));
+
+            for (var field : List.of(COSName.ALT, COSName.ACTUAL_TEXT, COSName.T, COSName.E)) {
+                if (field.equals(COSName.T)) figure.getCOSObject().removeItem(COSName.TYPE);
+                figure.getCOSObject().setString(field, "Author: Ada Example");
+                doc.save(pdf.toFile());
+                String signed = book.importPdf(pdf).id();
+                rejectsAnonymous(book, signed, 1, "仅PDF");
+                assertTrue(preview(book, signed, 1, "仅PDF", false).confirmation().contains("editor.zip"));
+                figure.getCOSObject().removeItem(field);
+            }
         }
     }
 

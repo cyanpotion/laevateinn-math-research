@@ -41,6 +41,16 @@ public final class SubmissionPackage {
     private static final List<String> SECTIONS = List.of("投稿附信", "英文亮点", "作者声明");
     private static final List<String> HEADERS = List.of("新目录", "主稿", "主稿去向", "匿名已核对", "必交");
     private static final Pattern ATTACHMENT = Pattern.compile("(?i).+\\.(?:zip|tex|pdf|txt|docx|bib|png|jpg|jpeg)");
+    private static final Pattern SHORT_AUTHOR = Pattern.compile(
+            "(?i)\\\\shortauthors?\\b\\s*+}?\\s*+\\{(?!\\s*+(?:anonymous|匿名)?\\s*+})");
+    private static final Pattern PDF_INFO = Pattern.compile("(?i)\\bpdfinfo\\s*+=\\s*+\\{");
+    private static final Pattern INFO_AUTHOR = Pattern.compile(
+            "(?i)\\bauthor\\s*+=\\s*+(?!\\{\\s*+(?:anonymous|匿名)?\\s*+})");
+    private static final String CREATOR_VALUE = "creator\\s*+=\\s*+(?:\\{([^{}]*+)|([^,{}\\]]++))";
+    private static final Pattern PDF_CREATOR = Pattern.compile("(?i)\\bpdf" + CREATOR_VALUE);
+    private static final Pattern INFO_CREATOR = Pattern.compile("(?i)\\b" + CREATOR_VALUE);
+    private static final Set<String> CREATOR_SOFTWARE = Set.of("Microsoft Word", "Microsoft Office Word",
+            "Adobe Acrobat", "Adobe Acrobat Pro", "LibreOffice Writer", "OpenOffice Writer");
     private static final Pattern PRIVATE = Pattern.compile(
             "(?iu)-----BEGIN [A-Z ]*PRIVATE KEY|\\b(?:sk-|ghp_|github_pat_|bearer\\h+)\\S{8,}"
             + "|\\b(?:token|secret|cookie|authorization|password|api[_-]?key)[\"']?\\h*[:=]"
@@ -228,13 +238,15 @@ public final class SubmissionPackage {
                 String source = new String(tex, UTF_8);
                 checkAnonymousText(source, "源码");
                 // Check line-based credits inside comments, including comments after a TeX command.
-                if (source.contains("%")) checkAnonymousText(source.replace('%', '\n'), "源码注释");
+                String comments = source.replace('%', '\n');
+                if (source.contains("%")) checkAnonymousText(comments, "源码注释");
+                checkAnonymousMetadata(comments);
             }
             if (draft.isPresent()) checkAnonymousText(draft.get().title() + "\n" + draft.get().body(), "正文");
             if (pdf != null) {
                 String title = draft.map(Notebook.Draft::title).orElse("");
                 check(PdfDisclosure.inspect(pdf, List.of(), title, "", List.of(), SubmissionPackage::isAnonymousText)
-                        .isEmpty(), "匿名稿 PDF 属性或书签仍有提示，请核对后另存符合匿名要求的版本。");
+                        .isEmpty(), "匿名稿 PDF 属性、书签或无障碍标签仍有提示，请核对后另存符合匿名要求的版本。");
                 var pages = ReadingPassages.extract(pdf);
                 check(pages.unreadablePages().isEmpty(), "匿名稿 PDF 文字层未能完整核对，请检查正文和图像。");
                 checkAnonymousText(pages.passages().stream().map(ReadingPassages.Passage::text)
@@ -290,6 +302,40 @@ public final class SubmissionPackage {
         String consent = "仅将下列草稿保存到本机新目录，不投稿，不登记。核对后原样确认。\n" + target
                 + "\n作者自留  author-checklist.txt\n" + guide + pasted;
         return new SubmissionPackage(target, key, packs, expected, guide.toString(), consent);
+    }
+
+    private static void checkAnonymousMetadata(String source) throws Notice {
+        String warning = "匿名稿源码的短署名或 PDF 属性可能含作者信息，请核对后另存符合匿名要求的版本。";
+        check(!SHORT_AUTHOR.matcher(source).find(), warning);
+        checkCreators(PDF_CREATOR, source, warning);
+        // Hyperref's pdfinfo accepts Author alongside nested values. Confine this check to
+        // that group so an ordinary BibTeX author field elsewhere remains a citation.
+        var info = PDF_INFO.matcher(source);
+        int start = 0;
+        while (info.find(start)) {
+            int end = info.end();
+            int depth = 1;
+            while (end < source.length() && depth > 0) {
+                char next = source.charAt(end++);
+                if (next == '\\' && end < source.length()) end++;
+                else if (next == '{') depth++;
+                else if (next == '}') depth--;
+            }
+            check(depth == 0, warning);
+            String fields = source.substring(info.end(), end - 1);
+            check(!INFO_AUTHOR.matcher(fields).find(), warning);
+            checkCreators(INFO_CREATOR, fields, warning);
+            start = end;
+        }
+    }
+
+    // Creator usually names software. Reuse the byline check for a bare personal name.
+    private static void checkCreators(Pattern field, String source, String warning) throws Notice {
+        var creator = field.matcher(source);
+        while (creator.find()) {
+            String value = creator.group(creator.start(1) == -1 ? 2 : 1).strip();
+            check(CREATOR_SOFTWARE.contains(value) || isAnonymousText(value) && isAnonymousText("By " + value), warning);
+        }
     }
 
     private static boolean isAnonymousText(String text) {

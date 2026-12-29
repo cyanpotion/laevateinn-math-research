@@ -61,9 +61,9 @@ public final class PdfDisclosure {
         return inspect(pdf, authors, title, summary, keywords, ignored -> true);
     }
 
-    /** Also check each bookmark title independently. A non-text title passes null to the predicate. */
+    /** Check each bookmark and accessibility string independently. Non-text fields pass null. */
     public static Set<Risk> inspect(byte[] pdf, List<String> authors, String title, String summary,
-                                    List<String> keywords, Predicate<String> approvedBookmark) throws IOException {
+                                    List<String> keywords, Predicate<String> approvedText) throws IOException {
         var risks = EnumSet.noneOf(Risk.class);
         try (var source = new RandomAccessReadBuffer(pdf);
              PDDocument document = new PDFParser(source).parse(false)) {
@@ -94,11 +94,7 @@ public final class PdfDisclosure {
                 }
                 if (value instanceof COSDictionary dict && seen.add(dict)) {
                     checkDictionary(dict, authors, risks);
-                    // Outline items have a Parent and a Title outside both Info and the page text.
-                    if (dict.containsKey(COSName.PARENT) && dict.containsKey(COSName.TITLE)
-                            && !approvedBookmark.test(dict.getString(COSName.TITLE))) {
-                        risks.add(Risk.PROPERTIES);
-                    }
+                    if (!approvedProperties(dict, approvedText)) risks.add(Risk.PROPERTIES);
                     dict.getValues().forEach(pending::addLast);
                 } else if (value instanceof COSArray array && seen.add(array)) {
                     array.forEach(pending::addLast);
@@ -109,6 +105,22 @@ public final class PdfDisclosure {
             // Parser errors may include object contents or private identifiers.
             throw new IOException("无法完成 PDF 隐私检查，请核对文件。");
         }
+    }
+
+    // Outline and accessibility text can be absent from both Info and the extracted page text.
+    // T and E have unrelated meanings elsewhere. A structure element may omit its Type.
+    private static boolean approvedProperties(COSDictionary dict, Predicate<String> approvedText) {
+        boolean element = COSName.STRUCT_ELEM.equals(dict.getCOSName(COSName.TYPE))
+                || dict.containsKey(COSName.P) && dict.getCOSName(COSName.S) != null;
+        return (!dict.containsKey(COSName.PARENT) || approvedField(dict, COSName.TITLE, approvedText))
+                && approvedField(dict, COSName.ALT, approvedText)
+                && approvedField(dict, COSName.ACTUAL_TEXT, approvedText)
+                && (!element || approvedField(dict, COSName.T, approvedText)
+                        && approvedField(dict, COSName.E, approvedText));
+    }
+
+    private static boolean approvedField(COSDictionary dict, COSName key, Predicate<String> approvedText) {
+        return !dict.containsKey(key) || approvedText.test(dict.getString(key));
     }
 
     private static void checkProperties(COSDictionary info, String title, String summary, List<String> keywords,
