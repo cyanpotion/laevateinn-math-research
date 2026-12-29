@@ -666,7 +666,11 @@ public final class CodexAppServer implements AutoCloseable {
         return "agentMessage".equals(item.path("type").textValue()) && text != null && !text.isEmpty();
     }
 
-    private record MessageStart(long sequence, String phase) {}
+    private record MessageStart(long sequence, String phase) {
+        boolean possibleAnswer() {
+            return phase == null || "final_answer".equals(phase);
+        }
+    }
 
     // 0.180.0 includes the last final or unphased message in the successful turn summary.
     // A summary cannot establish when generation started or turn commentary into an answer.
@@ -674,7 +678,7 @@ public final class CodexAppServer implements AutoCloseable {
         JsonNode items = turn.path("items");
         if (!"summary".equals(turn.path("itemsView").textValue()) || !items.isArray() || items.size() != 1
                 || pendingId.isBlank() || turn.hasNonNull("error")
-                || start.phase() != null && !"final_answer".equals(start.phase())) return null;
+                || !start.possibleAnswer()) return null;
         JsonNode item = items.get(0);
         if (phased || start.phase() != null || item.hasNonNull("phase")) {
             if (!"final_answer".equals(item.path("phase").textValue())) return null;
@@ -931,11 +935,11 @@ public final class CodexAppServer implements AutoCloseable {
                 String delta = params.path("delta").textValue();
                 if (delta != null && !delta.isEmpty()) {
                     accepted = true;
-                    // A missing phase can still turn out to be commentary. In a draw only a
-                    // declared answer streams directly. The verified terminal text fills any gaps.
+                    // Public answer deltas can arrive without item/started or a phase. Preview
+                    // them immediately. Explicit commentary waits for its complete message.
                     if (draw != null) {
                         var start = starts.get(id);
-                        if (start == null || !"final_answer".equals(start.phase()) || start.sequence() <= progressAfter)
+                        if (start == null || start.sequence() <= progressAfter || !start.possibleAnswer())
                             continue;
                     }
                     if (!interruptRequested && frame.sequence() > previewAfter) onDelta.accept(delta);

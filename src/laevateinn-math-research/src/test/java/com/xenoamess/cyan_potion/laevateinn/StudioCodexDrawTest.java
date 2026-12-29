@@ -149,6 +149,29 @@ class StudioCodexDrawTest {
         assertEquals(prefix ? List.of(first, ANSWER.substring(first.length())) : List.of(ANSWER), draft);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unphasedAnswerStreamsBeforeCompletionAndOnlyTheMissingSuffixIsAppended(boolean started) throws Exception {
+        var draft = new ArrayList<String>();
+        var draw = draw(1, "", new ResponseActivity() {
+            @Override public void activity(Phase phase) { }
+            @Override public void accept(String text) { draft.add(text); }
+        });
+        String start = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m"}}}
+                """;
+        String first = ANSWER.substring(0, 15);
+        var json = new ObjectMapper();
+        server.events = OPEN.formatted(PAGE) + (started ? start : "") + """
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m","delta":%s}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","text":%s}}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+                """.formatted(json.writeValueAsString(first), json.writeValueAsString(ANSWER));
+        var result = draw.run(draw.preview(), ignored -> {});
+        assertEquals(1, result.batch().registered(), result.message());
+        assertEquals(List.of(first, ANSWER.substring(first.length())), draft);
+    }
+
     @Test void privateOrForeignMessagesAndUnpairedPageEventsDoNotReachTheDraw() throws Exception {
         var events = new ArrayList<String>();
         var preview = new ResponseActivity() {
