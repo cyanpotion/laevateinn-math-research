@@ -40,6 +40,7 @@ public final class ZenodoVersionTest {
         public boolean lost;
         public boolean unknown;
         public boolean uploadLost;
+        public boolean supplementLost;
         public String forbidden;
         private boolean unsafe;
         private boolean extras;
@@ -50,6 +51,7 @@ public final class ZenodoVersionTest {
         private boolean parentEditing;
         private ObjectNode draft;
         private byte[] pdf;
+        private byte[] zip;
         private int id = 123;
 
         @Override public ZenodoClient apply(Site site, char[] token) {
@@ -57,7 +59,7 @@ public final class ZenodoVersionTest {
             return new ZenodoClient(site, token, this::send);
         }
 
-        private ZenodoApi.Reply send(HttpRequest request, int limit) throws IOException {
+        ZenodoApi.Reply send(HttpRequest request, int limit) throws IOException {
             assertEquals("sandbox.zenodo.org", request.uri().getHost());
             String path = request.uri().getPath();
             boolean anonymous = path.startsWith("/api/records/");
@@ -106,6 +108,18 @@ public final class ZenodoVersionTest {
                     if (uploadLost) throw new IOException("Upload acknowledgement lost");
                     yield new ZenodoApi.Reply(201, new byte[0]);
                 }
+                case "PUT /api/files/123/research.zip", "PUT /api/files/124/research.zip" -> {
+                    assertEquals("application/zip", request.headers().firstValue("Content-Type").orElseThrow());
+                    zip = body(request);
+                    storeFiles();
+                    if (supplementLost) throw new IOException("Lost supplement response");
+                    yield new ZenodoApi.Reply(200, new byte[0]);
+                }
+                case "GET /api/files/123/research.zip", "GET /api/files/124/research.zip",
+                     "GET /api/records/123/files/research.zip/content", "GET /api/records/124/files/research.zip/content" -> {
+                    assertEquals(zip.length, limit);
+                    yield new ZenodoApi.Reply(200, zip.clone());
+                }
                 case "GET /api/files/123/main.pdf", "GET /api/files/124/main.pdf",
                      "GET /api/records/123/files/main.pdf/content", "GET /api/records/124/files/main.pdf/content" -> {
                     assertEquals(draft.at("/files/0/filesize").asInt(), limit);
@@ -125,8 +139,14 @@ public final class ZenodoVersionTest {
 
         private void storeMain(byte[] bytes) {
             pdf = bytes;
+            storeFiles();
+        }
+
+        private void storeFiles() {
             draft.putArray("files").addObject().put("filename", "main.pdf").put("filesize", pdf.length)
                     .put("checksum", hash("MD5", pdf));
+            if (zip != null) draft.withArray("files").addObject().put("key", "research.zip")
+                    .put("size", zip.length).put("checksum", "md5:" + hash("MD5", zip));
         }
 
         private String bucket() { return "https://sandbox.zenodo.org/api/files/" + id; }
@@ -134,7 +154,7 @@ public final class ZenodoVersionTest {
             return new ZenodoApi.Reply(status, JSON.writeValueAsBytes(object));
         }
 
-        private static byte[] body(HttpRequest request) {
+        static byte[] body(HttpRequest request) {
             var sink = HttpResponse.BodySubscribers.ofByteArray();
             request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<>() {
                 public void onSubscribe(Flow.Subscription subscription) { sink.onSubscribe(subscription); }
@@ -154,18 +174,18 @@ public final class ZenodoVersionTest {
         }
     }
 
-    private static Plan plan(ZenodoClient client, Path home, Receipt previous) throws IOException {
+    static Plan plan(ZenodoClient client, Path home, Receipt previous) throws IOException {
         String version = previous == null ? "v1" : "v2";
         var pdf = Files.write(home.resolve(version + ".pdf"), PaperPdf.draft("Trees", version));
         return client.prepare("paper", version, pdf, metadata(version), previous, () -> {});
     }
 
-    private static Metadata metadata(String description) {
+    static Metadata metadata(String description) {
         return new Metadata("Trees", description, "Editing only.",
                 List.of(new Author("Test, A", "", "")), List.of(), LocalDate.of(2026, 1, 1), "cc-by-4.0");
     }
 
-    private static Receipt publish(ZenodoClient client, Plan plan) throws IOException {
+    static Receipt publish(ZenodoClient client, Plan plan) throws IOException {
         return client.publish(plan, new Review(plan.sha256(), "human", "audit", true),
                 Confirmation.PUBLIC_RELEASE, ignored -> {});
     }

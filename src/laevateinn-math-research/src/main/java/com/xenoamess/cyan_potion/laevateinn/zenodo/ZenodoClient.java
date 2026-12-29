@@ -13,7 +13,6 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -27,7 +26,7 @@ import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoApi.DEPOSITS;
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoApi.JSON;
 
 /**
- * A single account and site for depositing a new, open, single-PDF preprint.
+ * A single account and site for depositing a PDF preprint and its optional research archive.
  * Call from a background worker. Only an explicit user action may call publish.
  */
 public final class ZenodoClient implements AutoCloseable {
@@ -142,7 +141,7 @@ public final class ZenodoClient implements AutoCloseable {
         PUBLISHING,
         /** Awaiting the public record or DOI. */
         PENDING,
-        /** Anonymous API readback and PDF bytes match the plan. */
+        /** Anonymous API readback and all published bytes match the plan. */
         VERIFIED,
         /** The initial deposit POST was explicitly denied before a draft was created. */
         CREATE_REJECTED
@@ -179,7 +178,22 @@ public final class ZenodoClient implements AutoCloseable {
     private record Edition(String paperId, String version) {
     }
 
-    private record DepositBinding(Edition edition, String sha256) { }
+    private record DepositBinding(Edition edition, String sha256, String supplementSha256) { }
+
+    private static final String PDF = "main.pdf";
+    private static final String ZIP = "research.zip";
+
+    private record Attachment(String name, int size, String sha256, String md5) {
+        Attachment(String name, byte[] bytes) {
+            this(name, bytes.length, digest("SHA-256", bytes), digest("MD5", bytes));
+        }
+
+        boolean matches(byte[] bytes) {
+            return bytes.length == size && sha256.equals(digest("SHA-256", bytes));
+        }
+    }
+
+    private record Supplement(byte[] bytes, Attachment file) { }
 
     /** Recheck the reviewed local manuscript, metadata and authorization immediately before each write. */
     @FunctionalInterface
@@ -187,14 +201,14 @@ public final class ZenodoClient implements AutoCloseable {
         void verify() throws IOException;
     }
 
-    /** Local preview of the one PDF that will be published as main.pdf. Bound to this session. */
+    /** Session-bound preview of main.pdf and an optional, separately reviewed research.zip. */
     public static final class Plan {
         private final Object session;
         private final Edition edition;
         private final Path pdf;
-        private final String sha256;
-        private final String md5;
-        private final int size;
+        private final Attachment main;
+        private final Supplement supplement;
+        private final String previousSupplement;
         private final ObjectNode metadata;
         private final Receipt previous;
         private final int previousSize;
@@ -215,19 +229,64 @@ public final class ZenodoClient implements AutoCloseable {
             if (!risks.isEmpty()) {
                 throw new IOException("请先清理 PDF 中未确认的公开内容，再重新预览。" + risks);
             }
-            size = bytes.length;
-            sha256 = digest("SHA-256", bytes);
-            md5 = digest("MD5", bytes); // Required by Zenodo's deposit file checksum field.
+            main = new Attachment(PDF, bytes);
+            supplement = null;
+            previousSupplement = "";
+        }
+
+        private Plan(Plan source, Supplement supplement, String previousSupplement) {
+            session = source.session;
+            edition = source.edition;
+            pdf = source.pdf;
+            main = source.main;
+            metadata = source.metadata;
+            previous = source.previous;
+            previousSize = source.previousSize;
+            recheck = source.recheck;
+            this.supplement = supplement;
+            this.previousSupplement = previousSupplement;
+        }
+
+        /** Freeze the caller's approved, same-edition archive. Does not authorize publication. */
+        public Plan withSupplement(byte[] zip) throws IOException {
+            if (zip == null || zip.length == 0) throw new IOException("本版 research.zip 不能为空。");
+            try {
+                byte[] frozen = zip.clone();
+                return new Plan(this, new Supplement(frozen, new Attachment(ZIP, frozen)), previousSupplement);
+            } catch (OutOfMemoryError unavailable) {
+                throw new IOException("可用内存不足，无法完整保留本版研究附件。");
+            }
+        }
+
+        /** Bind a previous verified archive. An empty digest means the parent had only a PDF. */
+        public Plan withPreviousSupplement(String sha256) throws IOException {
+            if (sha256 == null || !sha256.isEmpty() && (previous == null || !sha256.matches("[0-9a-f]{64}")))
+                throw new IOException("上一版 research.zip 的回执或摘要无效。");
+            return new Plan(this, supplement, sha256);
+        }
+
+        /** {@return the exact research.zip digest, or an empty string for a PDF-only preview} */
+        public String supplementSha256() {
+            return supplement == null ? "" : supplement.file.sha256;
+        }
+
+        private List<Attachment> files() {
+            return supplement == null ? List.of(main) : List.of(main, supplement.file);
+        }
+
+        private Set<String> inheritedNames() {
+            if (previous == null) return Set.of();
+            return previousSupplement.isEmpty() ? Set.of(PDF) : Set.of(PDF, ZIP);
         }
 
         /** {@return the SHA-256 of the reviewed local file} */
         public String sha256() {
-            return sha256;
+            return main.sha256;
         }
 
         /** {@return the exact PDF size in bytes} */
         public int size() {
-            return size;
+            return main.size;
         }
 
         private byte[] readPdf() throws IOException {
@@ -241,7 +300,7 @@ public final class ZenodoClient implements AutoCloseable {
         private byte[] unchangedPdf() throws IOException {
             recheck.verify();
             byte[] current = readPdf();
-            if (!sha256.equals(digest("SHA-256", current))) {
+            if (!main.matches(current)) {
                 throw new IOException("预览后 PDF 已更改。请重新核查本版。");
             }
             return current;
@@ -301,25 +360,32 @@ public final class ZenodoClient implements AutoCloseable {
         var rows = api.json("GET", DEPOSITS + "?status=draft&size=100", null, 200, plan::unchangedPdf);
         if (!rows.isArray()) throw new IOException("无法读取草稿清单。");
         var candidates = new java.util.LinkedHashSet<Long>();
+        var partial = new java.util.LinkedHashSet<Long>();
         var inherited = new java.util.LinkedHashSet<Long>();
         for (var draft : rows) {
             long id = identifier(draft.path("id"));
             if (id <= 0) continue;
             var files = draft.path("files");
+            Map<String, JsonNode> named;
             try {
                 checkDraftIdentity(draft, plan, id, files.size());
+                named = attachments(draft);
             } catch (IOException mismatch) {
                 continue;
             }
             try {
                 DepositMetadata.check(draft.path("metadata"), plan.metadata);
-                if (!files.isEmpty()) checkFile(draft, plan);
+                if (plan.supplement != null && files.size() == 1) {
+                    checkFile(named.get(PDF), plan.main);
+                    partial.add(id);
+                    continue;
+                }
+                if (!files.isEmpty()) checkFiles(draft, plan.files());
                 candidates.add(id);
             } catch (IOException mismatch) {
-                // A lost newversion reply precedes both PUTs. The draft can still contain the
-                // parent's title, description and PDF. Never claim these match the new edition.
-                if (plan.previous != null && !plan.previous.conceptDoi().isEmpty() && files.size() == 1
-                        && matchesFileField(files.get(0), "filename", "key", "main.pdf")) {
+                // A lost newversion reply can leave the parent's metadata and attachments.
+                if (plan.previous != null && !plan.previous.conceptDoi().isEmpty()
+                        && named.keySet().equals(plan.inheritedNames())) {
                     inherited.add(id);
                 }
             }
@@ -327,8 +393,9 @@ public final class ZenodoClient implements AutoCloseable {
         // The archive or confirmed selection may have changed while waiting for the list.
         plan.unchangedPdf();
         return "已只读核对本站草稿列表的前 " + rows.size() + " 条。"
-                + (candidates.isEmpty() && inherited.isEmpty() ? "未找到可匹配项，仍可能已建稿。" : "")
+                + (candidates.isEmpty() && inherited.isEmpty() && partial.isEmpty() ? "未找到可匹配项，仍可能已建稿。" : "")
                 + (candidates.isEmpty() ? "" : "候选草稿编号 " + candidates + "。")
+                + (partial.isEmpty() ? "" : "仅有主 PDF，缺少 research.zip 的候选草稿编号 " + partial + "。")
                 + (inherited.isEmpty() ? "" : "同系列候选草稿编号 " + inherited
                         + "。可能仍沿用旧版字段或附件，尚未确认属于本版。")
                 + "请在原站点人工核对，未接管草稿或重新发布。";
@@ -342,17 +409,26 @@ public final class ZenodoClient implements AutoCloseable {
         var draft = api.json("GET", DEPOSITS + "/" + id, null, 200, plan::unchangedPdf);
         int count = draft.path("files").size();
         checkDraft(draft, plan, id, count);
+        boolean partial = count == 1 && plan.supplement != null;
         if (count != 0) {
-            checkFile(draft, plan);
-            byte[] pdf = api.download(api.filePath(draft), plan.size, plan::unchangedPdf);
-            if (!plan.sha256.equals(digest("SHA-256", pdf))) {
-                throw new IOException("原草稿附件与本版主 PDF 不符。");
-            }
+            var expected = partial ? List.of(plan.main) : plan.files();
+            checkFiles(draft, expected);
+            verifyDraftBytes(plan, draft, expected);
             checkUnchangedDraft(plan, id, draft);
         }
         plan.unchangedPdf();
         if (count == 0) return "已只读确认原草稿的元数据，当前尚无附件。请在原站点处理。";
+        if (partial) return "原草稿仅有本版主 PDF，缺少 research.zip。未续传或发布，请在原站点处理。";
+        if (count == 2) return "已只读确认原草稿的元数据、主 PDF 和 research.zip。未续传或发布。";
         return "已只读确认原草稿的元数据、唯一附件和主 PDF。未续传或发布。";
+    }
+
+    private void verifyDraftBytes(Plan plan, JsonNode draft, List<Attachment> expected) throws IOException {
+        String bucket = api.bucketPath(draft);
+        for (var file : expected) {
+            if (!file.matches(api.download(bucket + "/" + file.name, file.size, plan::unchangedPdf)))
+                throw new IOException("草稿中的 " + file.name + " 与预览不符。");
+        }
     }
 
     /**
@@ -421,7 +497,7 @@ public final class ZenodoClient implements AutoCloseable {
                            Consumer<Receipt> checkpoint) throws IOException {
         checkSession(plan);
         if (confirmation != Confirmation.PUBLIC_RELEASE || review == null || !review.publicationRightsConfirmed()
-                || !plan.sha256.equals(review.verifiedPdfSha256()) || review.humanResearchEvidenceId() == null
+                || !plan.sha256().equals(review.verifiedPdfSha256()) || review.humanResearchEvidenceId() == null
                 || review.humanResearchEvidenceId().isBlank() || review.passedReferenceAuditId() == null
                 || review.passedReferenceAuditId().isBlank() || checkpoint == null) {
             throw new IOException("请核对本版研究证据、引用回执、发布授权及操作记录。");
@@ -462,24 +538,39 @@ public final class ZenodoClient implements AutoCloseable {
         checkSiteLinks(draft);
         rememberDeposit(plan, id);
         if (plan.previous == null) checkpoint.accept(receipt(plan, Stage.DRAFT, id));
-        checkDraft(draft, plan, id, plan.previous == null ? 0 : 1);
-        String file = api.filePath(draft);
+        int inherited = plan.inheritedNames().size();
+        checkDraft(draft, plan, id, inherited);
+        String bucket = api.bucketPath(draft);
         byte[] pdf = plan.unchangedPdf();
         // Even a newly created, empty draft may have been edited while saving its ID or routing the PUT.
-        api.upload(file, pdf, () -> {
+        api.upload(bucket + "/" + PDF, pdf, () -> {
             checkUnchangedDraft(plan, id, draft);
             plan.unchangedPdf();
         });
+        if (plan.supplement != null) {
+            api.upload(bucket + "/" + ZIP, plan.supplement.bytes, () -> {
+                var prior = attachments(draft).get(ZIP);
+                if (prior != null) {
+                    // Recheck the inherited archive after the PDF transfer and the final route lookup.
+                    verifyInherited(plan, bucket, ZIP, prior);
+                }
+                // Nothing except main.pdf may have changed since the preceding PUT.
+                var current = readDraft(plan, id, draft, Math.max(1, inherited));
+                var named = attachments(current);
+                checkFile(named.get(PDF), plan.main);
+                if (!Objects.equals(named.get(ZIP), prior))
+                    throw new IOException("草稿中的 research.zip 已更改，未覆盖。");
+                plan.unchangedPdf();
+            });
+        }
         checkpoint.accept(receipt(plan, Stage.UPLOADED, id));
         String path = DEPOSITS + "/" + id;
         api.publish(path, () -> {
             // Check both the bytes and the attachment list after resolving the publish route.
             // Until both reads succeed there is no ambiguous publication to journal.
-            if (!Arrays.equals(pdf, api.download(file, plan.size, plan::unchangedPdf))) {
-                throw new IOException("远端 PDF 与预览文件不符。");
-            }
-            var uploaded = readDraft(plan, id, draft, 1);
-            checkFile(uploaded, plan);
+            verifyDraftBytes(plan, draft, plan.files());
+            var uploaded = readDraft(plan, id, draft, plan.files().size());
+            checkFiles(uploaded, plan.files());
             plan.unchangedPdf();
             checkpoint.accept(receipt(plan, Stage.PUBLISHING, id));
             // Saving the reservation can block. Re-read the approved snapshot before the POST.
@@ -499,7 +590,7 @@ public final class ZenodoClient implements AutoCloseable {
     private JsonNode readDraft(Plan plan, long id, JsonNode expected, int files) throws IOException {
         var current = api.json("GET", DEPOSITS + "/" + id, null, 200, plan::unchangedPdf);
         checkDraftIdentity(current, plan, id, files);
-        if (!api.filePath(expected).equals(api.filePath(current))
+        if (!api.bucketPath(expected).equals(api.bucketPath(current))
                 || !expected.path("owner").equals(current.path("owner"))
                 || (expected.hasNonNull("conceptrecid")
                     && identifier(expected.path("conceptrecid")) != identifier(current.path("conceptrecid")))
@@ -510,13 +601,15 @@ public final class ZenodoClient implements AutoCloseable {
     }
 
     private void checkUnchangedDraft(Plan plan, long id, JsonNode draft) throws IOException {
-        var files = draft.path("files");
-        if (!files.equals(readDraft(plan, id, draft, files.size()).path("files"))) {
+        var files = attachments(draft);
+        if (!files.equals(attachments(readDraft(plan, id, draft, files.size())))) {
             throw new IOException("草稿附件已变化，请在原站点核对。");
         }
     }
 
     private JsonNode versionParent(Plan plan) throws IOException {
+        if (!plan.previousSupplement.isEmpty() && plan.supplement == null)
+            throw new IOException("上一版含 research.zip，请在本版重新核对研究附件，未创建新版。");
         var prior = plan.previous;
         String path = DEPOSITS + "/" + prior.depositId();
         var parent = api.json("GET", path, null, 200, plan::unchangedPdf);
@@ -535,24 +628,43 @@ public final class ZenodoClient implements AutoCloseable {
                 || links.hasNonNull("latest_draft")) {
             throw new IOException("请在原站点核对上一版、系列编号与已有草稿。");
         }
-        inheritedSize(plan, parent);
-        api.filePath(parent);
+        inheritedFiles(plan, parent);
+        api.bucketPath(parent);
         return parent;
     }
 
-    private static int inheritedSize(Plan plan, JsonNode record) throws IOException {
-        JsonNode file = mainFile(record);
-        int size = file.path("filesize").asInt(file.path("size").asInt());
-        // Older callers may have only a receipt. Bound their declared download by available memory.
-        if (size <= 0 || !matchesFileField(file, "filesize", "size", Integer.toString(size))
-                || (plan.previousSize == 0 ? size > PaperPdf.bookByteBudget() : size != plan.previousSize)) {
-            throw new IOException("无法核对上一版 PDF 的字节数，请检查原记录和本机归档。");
+    private static Map<String, JsonNode> inheritedFiles(Plan plan, JsonNode record) throws IOException {
+        var files = attachments(record);
+        if (!files.keySet().equals(plan.inheritedNames()))
+            throw new IOException("上一版附件与已核对的发布记录不符。");
+        for (var item : files.entrySet()) {
+            var file = item.getValue();
+            int size = inheritedSize(file);
+            int approved = PDF.equals(item.getKey()) ? plan.previousSize : 0;
+            // A receipt without a local length still bounds the remote download by available memory.
+            if (size <= 0 || !matchesFileField(file, "filesize", "size", Integer.toString(size))
+                    || (approved == 0 ? size > PaperPdf.bookByteBudget() : size != approved))
+                throw new IOException("无法核对上一版附件的字节数，请检查原记录和本机归档。");
         }
-        return size;
+        return files;
+    }
+
+    private static int inheritedSize(JsonNode file) {
+        return file.path("filesize").asInt(file.path("size").asInt());
+    }
+
+    private Attachment verifyInherited(Plan plan, String bucket, String name, JsonNode file) throws IOException {
+        int size = inheritedSize(file);
+        var observed = new Attachment(name, api.download(bucket + "/" + name, size, plan::unchangedPdf));
+        String sha256 = PDF.equals(name) ? plan.previous.sha256() : plan.previousSupplement;
+        if (observed.size != size || !sha256.equals(observed.sha256))
+            throw new IOException("继承文件与上次公开记录不符，请核对草稿。");
+        checkFile(file, observed);
+        return observed;
     }
 
     // The action returns the original record. Follow only a same-site, numeric latest_draft.
-    // Never delete inherited files. Only a byte-identical inherited main.pdf may be replaced.
+    // Never delete inherited files. Only byte-identical inherited files may be replaced by name.
     private JsonNode newVersion(Plan plan, JsonNode parent, Consumer<Receipt> checkpoint, byte[] body, Recheck reserve)
             throws IOException {
         var prior = plan.previous;
@@ -573,9 +685,10 @@ public final class ZenodoClient implements AutoCloseable {
         checkpoint.accept(receipt(plan, Stage.DRAFT, id));
         String next = DEPOSITS + "/" + id;
         var draft = api.json("GET", next, null, 200, plan::unchangedPdf);
-        checkDraftIdentity(draft, plan, id, 1);
-        int size = inheritedSize(plan, draft);
-        if (size != inheritedSize(plan, parent) || identifier(draft.path("owner")) != owner
+        var priorFiles = inheritedFiles(plan, parent);
+        checkDraftIdentity(draft, plan, id, priorFiles.size());
+        var inherited = inheritedFiles(plan, draft);
+        if (identifier(draft.path("owner")) != owner
                 || identifier(draft.path("conceptrecid")) != series) {
             throw new IOException("新版草稿归属或附件与上次公开记录不符，未覆盖任何附件。");
         }
@@ -586,22 +699,22 @@ public final class ZenodoClient implements AutoCloseable {
                 throw new IOException("新版草稿的继承元数据已变化，未覆盖远端编辑。");
             }
         }
-        String file = api.filePath(draft);
-        if (file.equals(api.filePath(parent))) throw new IOException("新版草稿仍指向旧版文件，未覆盖任何附件。");
-        byte[] inherited = api.download(file, size, plan::unchangedPdf);
-        if (inherited.length != size || !prior.sha256().equals(digest("SHA-256", inherited))) {
-            throw new IOException("继承文件与上次公开记录不符，请核对草稿。");
+        String bucket = api.bucketPath(draft);
+        if (bucket.equals(api.bucketPath(parent))) throw new IOException("新版草稿仍指向旧版文件，未覆盖任何附件。");
+        for (var item : priorFiles.entrySet()) {
+            String name = item.getKey();
+            int size = inheritedSize(item.getValue());
+            var file = inherited.get(name);
+            if (inheritedSize(file) != size) throw new IOException("新版继承附件的字节数与上一版不符。");
+            checkFile(item.getValue(), verifyInherited(plan, bucket, name, file));
         }
-        String md5 = digest("MD5", inherited);
-        checkFile(parent, inherited.length, md5);
-        checkFile(draft, inherited.length, md5);
         var updated = api.json("PUT", next, body, 200, () -> {
             checkUnchangedDraft(plan, id, draft);
             plan.unchangedPdf();
         });
         if (identifier(updated.path("id")) != id || identifier(updated.path("owner")) != owner
-                || identifier(updated.path("conceptrecid")) != series || !draft.path("files").equals(updated.path("files"))
-                || !file.equals(api.filePath(updated))) throw new IOException("新版草稿在上传前已被更改。");
+                || identifier(updated.path("conceptrecid")) != series || !inherited.equals(attachments(updated))
+                || !bucket.equals(api.bucketPath(updated))) throw new IOException("新版草稿在上传前已被更改。");
         return updated;
     }
 
@@ -637,14 +750,16 @@ public final class ZenodoClient implements AutoCloseable {
             throw new IOException("Zenodo 公开记录的英文题名与预览不符。");
         }
         DepositMetadata.checkPublic(record.path("metadata"), plan.metadata);
-        checkFile(record, plan);
-        byte[] published = api.download(path + "/files/main.pdf/content", plan.size);
-        if (!plan.sha256.equals(digest("SHA-256", published))) {
-            throw new IOException("公开 PDF 与本次发布版本不一致。");
+        checkFiles(record, plan.files());
+        for (var file : plan.files()) {
+            if (!file.matches(api.download(path + "/files/" + file.name + "/content", file.size))) {
+                throw new IOException(file == plan.main ? "公开 PDF 与本次发布版本不一致。"
+                        : "公开 research.zip 与本次发布版本不一致。");
+            }
         }
         // A successful remote read cannot verify an edition replaced locally during that read.
         plan.unchangedPdf();
-        return new Receipt(site, plan.edition.paperId, plan.edition.version, plan.sha256,
+        return new Receipt(site, plan.edition.paperId, plan.edition.version, plan.sha256(),
                 Stage.VERIFIED, depositId, doi, concept);
     }
 
@@ -665,10 +780,10 @@ public final class ZenodoClient implements AutoCloseable {
         if (known != 0 && known != depositId) {
             throw new IOException("本版已关联其他 Zenodo 编号，请在原站点核对，勿重复提交。");
         }
-        var binding = new DepositBinding(plan.edition, plan.sha256);
+        var binding = new DepositBinding(plan.edition, plan.sha256(), plan.supplementSha256());
         var previous = deposits.putIfAbsent(depositId, binding);
         if (previous != null && !previous.equals(binding)) {
-            throw new IOException("此 Zenodo 编号已关联其他论文、版本或 PDF，请在原站点核对，勿重复提交。");
+            throw new IOException("此 Zenodo 编号已关联其他论文、版本或附件，请在原站点核对，勿重复提交。");
         }
         started.put(plan.edition, depositId);
     }
@@ -772,7 +887,7 @@ public final class ZenodoClient implements AutoCloseable {
     }
 
     private Receipt receipt(Plan plan, Stage stage, long id) {
-        return new Receipt(site, plan.edition.paperId, plan.edition.version, plan.sha256, stage, id, "", "");
+        return new Receipt(site, plan.edition.paperId, plan.edition.version, plan.sha256(), stage, id, "", "");
     }
 
     // A published deposit may be open for edits even when submitted is still true.
@@ -803,25 +918,31 @@ public final class ZenodoClient implements AutoCloseable {
         }
     }
 
-    private static void checkFile(JsonNode record, Plan plan) throws IOException {
-        checkFile(record, plan.size, plan.md5);
-    }
-
-    private static JsonNode mainFile(JsonNode record) throws IOException {
+    // Both endpoints can list attachments in any order. Reject stand-ins and duplicate keys.
+    private static Map<String, JsonNode> attachments(JsonNode record) throws IOException {
         JsonNode files = record.path("files");
-        if (!files.isArray() || files.size() != 1) throw new IOException("Zenodo 附件数量与预览不符。");
-        JsonNode file = files.path(0);
-        if (!matchesFileField(file, "filename", "key", "main.pdf"))
-            throw new IOException("Zenodo 附件名与预览不符。");
-        return file;
+        if (!files.isArray()) throw new IOException("Zenodo 附件列表缺失。");
+        var result = new HashMap<String, JsonNode>();
+        for (JsonNode file : files) {
+            String name = file.path("filename").asText(file.path("key").asText(""));
+            if ((!PDF.equals(name) && !ZIP.equals(name)) || !matchesFileField(file, "filename", "key", name)
+                    || result.put(name, file) != null)
+                throw new IOException("Zenodo 附件名重复或与预览不符。");
+        }
+        return result;
     }
 
-    private static void checkFile(JsonNode record, int size, String md5) throws IOException {
-        JsonNode file = mainFile(record);
-        if (!matchesFileField(file, "filesize", "size", Integer.toString(size)))
+    private static void checkFiles(JsonNode record, List<Attachment> expected) throws IOException {
+        var files = attachments(record);
+        if (files.size() != expected.size()) throw new IOException("Zenodo 附件数量与预览不符。");
+        for (var file : expected) checkFile(files.get(file.name), file);
+    }
+
+    private static void checkFile(JsonNode file, Attachment expected) throws IOException {
+        if (file == null || !matchesFileField(file, "filesize", "size", Integer.toString(expected.size)))
             throw new IOException("Zenodo 附件字节数与预览不符。");
         String checksum = file.path("checksum").asText("").replaceFirst("^md5:", "");
-        if (!md5.equalsIgnoreCase(checksum)) throw new IOException("Zenodo 附件校验值与预览不符。");
+        if (!expected.md5.equalsIgnoreCase(checksum)) throw new IOException("Zenodo 附件校验值与预览不符。");
     }
 
     // The deposit and public APIs use different keys. If both occur, neither may contradict the preview.

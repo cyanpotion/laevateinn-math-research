@@ -107,12 +107,12 @@ final class ZenodoApi implements AutoCloseable {
         };
     }
 
-    String filePath(JsonNode draft) throws IOException {
+    String bucketPath(JsonNode draft) throws IOException {
         String bucket = draft.path("links").path("bucket").asText("");
         if (!bucket.startsWith(origin) || !bucket.substring(origin.length()).matches("/api/files/[A-Za-z0-9-]+")) {
             throw new IOException("Zenodo 返回的文件地址不属于当前站点或格式不正确。");
         }
-        return bucket.substring(origin.length()) + "/main.pdf";
+        return bucket.substring(origin.length());
     }
 
     JsonNode json(String method, String path, byte[] body, int expected) throws IOException {
@@ -139,8 +139,8 @@ final class ZenodoApi implements AutoCloseable {
         throw new IOException("无法解析 Zenodo 回执，请核对远端状态。");
     }
 
-    void upload(String path, byte[] pdf, ZenodoClient.Recheck beforeSend) throws IOException {
-        Reply reply = request("PUT", path, pdf, JSON_LIMIT, beforeSend);
+    void upload(String path, byte[] bytes, ZenodoClient.Recheck beforeSend) throws IOException {
+        Reply reply = request("PUT", path, bytes, JSON_LIMIT, beforeSend);
         if (reply.status != 200) {
             check(reply, 201);
         }
@@ -178,7 +178,8 @@ final class ZenodoApi implements AutoCloseable {
             }
         }
         if (body != null) {
-            builder.header("Content-Type", path.startsWith("/api/files/") ? "application/pdf" : "application/json");
+            builder.header("Content-Type", !path.startsWith("/api/files/") ? "application/json"
+                    : path.endsWith("/research.zip") ? "application/zip" : "application/pdf");
         }
         HttpRequest request = builder.method(method, body == null
                 ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body)).build();
