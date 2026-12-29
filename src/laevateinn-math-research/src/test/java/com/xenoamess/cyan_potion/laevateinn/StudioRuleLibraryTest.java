@@ -48,8 +48,8 @@ final class StudioRuleLibraryTest {
         loader = RuleLoader.selected(home, profile);
         room = new ResearchSession(home, profile, desktop);
         room.editor = (title, text, accept) -> forms.add(new Form(text, accept));
-        press("settings");
-        press("rule_library");
+        // The settings shortcut is hidden. Exercise the retained local panel's consent checks in isolation.
+        room.screen = ResearchSession.Screen.RULE_LIBRARY;
         assertEquals("RULE_LIBRARY", room.state().path("screen").asText());
     }
 
@@ -115,7 +115,38 @@ final class StudioRuleLibraryTest {
         }
     }
 
-    @Test void automationCanNavigateButCannotInspectOrChangeTheLocalLibrary() throws Exception {
+    @Test void hiddenShortcutDoesNotResetAnExistingPrivateSelection() throws Exception {
+        var home = Files.createDirectory(temp.resolve("game"));
+        var profile = temp.resolve("player");
+        var source = Files.createDirectory(temp.resolve("PrivateAlpha"));
+        Files.writeString(source.resolve("rules.json"), MANIFEST);
+        Files.writeString(source.resolve(FILE), OMITTED + "\n" + FIRST);
+        selection = new RuleSelection(home, profile);
+        selection.choosePrivate(source);
+        selection.approve(selection.preview(FILE, "2"));
+        var saved = Files.readAllBytes(profile.resolve("rules/selection.json"));
+        room = new ResearchSession(home, profile, true);
+        room.editor = (title, text, accept) -> forms.add(new Form(text, accept));
+        press("settings");
+        assertTrue(room.state().path("controls").valueStream()
+                .noneMatch(c -> c.path("id").asText().startsWith("rule_")));
+        for (String id : List.of("rule_library", "rule_choose", "rule_preview", "rule_revoke", "rule_status", "rule_bundled")) {
+            assertThrows(IllegalArgumentException.class, () -> press(id), id);
+        }
+        assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", 363).put("y", 141)).path("ok").asBoolean());
+        assertEquals(ResearchSession.Screen.SETTINGS, room.screen);
+        assertTrue(forms.isEmpty());
+        assertPrivate();
+        var snapshot = RuleLoader.selected(home, profile).snapshot(3, RuleLoader.Role.COORDINATOR);
+        assertTrue(snapshot.privateSource());
+        assertTrue(snapshot.text().contains(FIRST));
+        assertFalse(snapshot.text().contains(OMITTED));
+        room.close();
+        room = null;
+        assertArrayEquals(saved, Files.readAllBytes(profile.resolve("rules/selection.json")));
+    }
+
+    @Test void automationCannotInspectOrChangeTheRetainedLocalPanel() throws Exception {
         open(false);
         for (String id : List.of("rule_choose", "rule_preview", "rule_revoke", "rule_status", "rule_bundled")) {
             var at = desktopButton(id);

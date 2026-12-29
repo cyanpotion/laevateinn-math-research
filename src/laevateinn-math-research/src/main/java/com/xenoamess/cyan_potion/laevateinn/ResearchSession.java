@@ -1558,7 +1558,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 navigate(Screen.LITERATURE_WATCH);
             }
             case "watch_back" -> navigate(watchOrigin);
-            case "rule_library" -> navigate(Screen.RULE_LIBRARY);
             case "network_back", "rule_back" -> navigate(Screen.SETTINGS);
             case "prologue" -> { prologue.restart(); navigate(Screen.PROLOGUE); }
             case "prologue_next" -> prologue.next();

@@ -140,7 +140,7 @@ async function exercise(client, state, tag) {
     passed(runtime + ' remote actions cannot open or change the local inference settings');
   }
   const watchDesktop = ['watch_settings', 'watch_history', 'watch_check'];
-  const ruleDesktop = ['rule_choose', 'rule_preview', 'rule_status', 'rule_revoke', 'rule_bundled'];
+  const hiddenRules = ['rule_library', 'rule_back', 'rule_choose', 'rule_preview', 'rule_status', 'rule_revoke', 'rule_bundled'];
   async function checkWatch(origin, frame) {
     const { cards, papers, edition, versions, page, status } = state;
     const paper = { cards, papers, edition, versions, page, status };
@@ -206,9 +206,7 @@ async function exercise(client, state, tag) {
       for (const term of ['SETTINGS', 'PAPER_TOOLS', 'literature_watch', 'LITERATURE_WATCH', 'watch_back']) {
         assert.ok(command.description.includes(term), 'Missing literature watch guidance for ' + term);
       }
-      for (const term of ['rule_library', 'RULE_LIBRARY', 'rule_back']) {
-        assert.ok(command.description.includes(term), 'Missing rule library guidance for ' + term);
-      }
+      assert.doesNotMatch(command.description, /\brule_\w+/i, 'Hidden rule library advertised by MCP');
     }
   }
   const reopened = { screen: 'DESK', kind: 'NOTES', status: 'READY', step: 1, papers: 1, versions: 2, edition: 2, page: 1 };
@@ -580,7 +578,7 @@ async function exercise(client, state, tag) {
   await click('settings', { screen: 'SETTINGS' });
   await capture('07-settings');
   await checkExecutionSettings();
-  for (const id of ['login', 'logout', 'releases', 'legacy_preview']) {
+  for (const id of ['login', 'logout', 'releases', 'legacy_preview', ...hiddenRules]) {
     assert.ok(!visible(id), 'Obsolete shortcut on SETTINGS: ' + id);
     await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
   }
@@ -588,15 +586,6 @@ async function exercise(client, state, tag) {
   expect({ screen: 'SETTINGS', busy: false, shellEnabled: false, papers: 1, versions: 2 });
   await rejectDesktopActions('proof_settings', 'identity', 'usage', 'collection', 'lean', 'verify_codex', 'schedule', 'copy_collection');
   await checkWatch('SETTINGS', '07a-watch-settings');
-  const settings = { ...reopened, screen: 'SETTINGS', cards: 1 };
-  assert.equal(control('rule_library').nativeOnly, false);
-  await press('rule_library', { ...settings, screen: 'RULE_LIBRARY' });
-  assert.equal(control('rule_back').nativeOnly, false);
-  await capture('07b-rule-library');
-  await rejectDesktopPressAndClick(...ruleDesktop);
-  await press('rule_back', settings);
-  assert.ok(visible('rule_library') && !visible('rule_back'));
-  passed(runtime + ' rule library returns to settings and keeps private inputs on desktop');
   await click('accounts', { screen: 'ACCOUNTS', papers: 1, versions: 2 });
   await click('settings', { screen: 'SETTINGS', papers: 1, versions: 2 });
   passed(runtime + ' two editions, page turning, shelf and settings');
@@ -612,10 +601,10 @@ async function exercise(client, state, tag) {
     assert.ok(events.some(event => event.command === name && event.result.ok), 'Missing event ' + name);
   }
   assert.ok(!events.some(event => event.arguments.id === 'add' || event.arguments.key === 'CTRL+V'));
-  const rejected = [...watchDesktop, ...ruleDesktop, 'exit_game', 'account_add', 'account_usage', 'login', 'logout',
+  const rejected = [...watchDesktop, ...hiddenRules, 'exit_game', 'account_add', 'account_usage', 'login', 'logout',
     'usage', 'execution_settings', 'execution_research_direct', 'execution_all_direct', 'execution_all_codex'];
   assert.ok(!events.some(event => rejected.includes(event.arguments.id)), 'Rejected desktop action recorded');
-  const navigation = ['literature_watch', 'watch_back', 'literature_watch', 'watch_back', 'rule_library', 'rule_back'];
+  const navigation = ['literature_watch', 'watch_back', 'literature_watch', 'watch_back'];
   const visits = events.filter(event => event.command === 'press' && navigation.includes(event.arguments.id));
   assert.deepEqual(visits.map(event => event.arguments.id), navigation);
   assert.ok(visits.every(event => event.result.ok));

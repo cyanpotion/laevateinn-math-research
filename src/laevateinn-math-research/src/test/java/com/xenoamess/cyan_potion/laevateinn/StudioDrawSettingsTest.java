@@ -71,7 +71,8 @@ final class StudioDrawSettingsTest {
         for (String id : protectedActions) assertNull(control(id), id);
         for (var position : oldLocations) click(position);
         assertFalse(room.picker.showing() || room.formOpen() || room.accounts.test != null);
-        for (String id : List.of("identity", "accounts", "network", "rule_library", "lean", "zenodo_settings")) {
+        assertNull(control("rule_library"));
+        for (String id : List.of("identity", "accounts", "network", "lean", "zenodo_settings")) {
             assertNotNull(control(id), id);
         }
 

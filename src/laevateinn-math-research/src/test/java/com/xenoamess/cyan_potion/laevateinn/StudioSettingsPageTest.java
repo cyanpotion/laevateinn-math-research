@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioSettingsPageTest {
     private static final Rectangle PANEL = new Rectangle(58, 115, 807, 598);
-    private static final Set<String> NAVIGATION = Set.of("rule_library", "literature_watch", "accounts", "network");
+    private static final Set<String> NAVIGATION = Set.of("literature_watch", "accounts", "network");
     private static final Set<String> OFFLINE = Set.of("identity", "collection", "copy_collection",
             "zenodo_settings", "proof_settings", "lean", "schedule", "execution_settings", "verify_codex");
 
@@ -34,6 +34,9 @@ final class StudioSettingsPageTest {
             var open = paint(s, actions);
             assertNull(open.find("releases"));
             assertNull(open.find("legacy_preview"));
+            neighbors(open, "literature_watch", "zenodo_settings");
+            aligned(open, "literature_watch", "collection");
+            aligned(open, "zenodo_settings", "copy_collection");
             aligned(open, "identity", "lean");
             aligned(open, "collection", "schedule");
             aligned(open, "copy_collection", "proof_settings");
@@ -157,6 +160,8 @@ final class StudioSettingsPageTest {
             assertEquals(id, c.hit((int) rect.getCenterX(), (int) rect.getCenterY()));
         }
         assertEquals(expected, controls);
+        assertNull(c.find("rule_library"));
+        assertEquals("", c.hit(363, 141), "The former rules button must not trigger another action");
         neighbors(c, "accounts", "network");
         for (int y = 0; y < c.frame.getHeight(); y++) {
             for (int x = 0; x < c.frame.getWidth(); x++) {

@@ -21,7 +21,8 @@ final class StudioSettingsPage {
         boolean idle = ready && !s.researchInProgress();
         boolean drawSettings = ready && !s.drawing();
         c.title("研究设置", LEFT, 155, 36, INK);
-        navigation(c, 1, 120, "rule_library", "研究规范", false);
+        c.g.setColor(RULE);
+        c.g.drawLine(LEFT + c.g.getFontMetrics().stringWidth("研究设置") + 20, 142, LEFT + HALF - 5, 142);
         navigation(c, 2, 120, "literature_watch", "文献跟踪", false);
         action(c, 3, 120, "zenodo_settings", "Zenodo 令牌", false, ready);
 
