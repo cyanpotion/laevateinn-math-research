@@ -145,32 +145,49 @@ class WindowsResearchProcessTest {
 
     @Test void timeoutAndInterruptKillTheNestedShellBeforeReturn() throws Exception {
         try (var session = WindowsResearchProcess.create(parent)) {
-            Path work = session.workspace();
-            Files.writeString(work.resolve("loop.cmd"), "@echo live>live.txt\r\n:spin\r\n@goto spin\r\n");
-            String command = "cmd /d /c loop.cmd";
-            assertTrue(session.run(command, 1000, 256).timedOut());
-            Files.delete(work.resolve("live.txt"));
-            var thrown = new AtomicReference<Throwable>();
-            Thread caller = Thread.ofVirtual().start(() -> {
-                try {
-                    session.run(command, 30000, 256);
-                } catch (Throwable e) {
-                    thrown.set(e);
-                }
-            });
-            try {
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (Files.notExists(work.resolve("live.txt")) && System.nanoTime() < deadline)
-                    Thread.sleep(10);
-                assertTrue(Files.exists(work.resolve("live.txt")));
-            } finally {
-                caller.interrupt();
-                caller.join(5000);
-            }
-            assertFalse(caller.isAlive());
-            assertInstanceOf(InterruptedException.class, thrown.get());
-            Files.delete(work.resolve("loop.cmd"));
+            // The private executable identifies this test's nested shell even during parallel runs.
+            Path shell = Files.copy(system("cmd.exe"), session.workspace().resolve("nested.exe"));
+            stopNestedShell(session, shell, false);
+            stopNestedShell(session, shell, true);
             assertEquals("alive", session.run("echo alive", 5000, 128).output().strip());
+        }
+    }
+
+    private static void stopNestedShell(WindowsResearchProcess session, Path shell, boolean interrupt) throws Exception {
+        Path script = Files.writeString(session.workspace().resolve("loop.cmd"),
+                "@echo live>live.txt\r\n:spin\r\n@goto spin\r\n");
+        Path live = session.workspace().resolve("live.txt");
+        var thrown = new AtomicReference<Throwable>();
+        var result = new AtomicReference<WindowsResearchProcess.Result>();
+        Thread caller = Thread.ofVirtual().start(() -> {
+            try {
+                result.set(session.run("nested.exe /d /c loop.cmd", interrupt ? 30000 : 1000, 256));
+            } catch (Throwable e) {
+                thrown.set(e);
+            }
+        });
+        ProcessHandle nested;
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (Files.notExists(live) && System.nanoTime() < deadline) Thread.sleep(10);
+            assertTrue(Files.exists(live));
+            nested = ProcessHandle.current().descendants()
+                    .filter(p -> p.info().command().map(Path::of).filter(shell::equals).isPresent())
+                    .findFirst().orElseThrow();
+        } finally {
+            if (interrupt) caller.interrupt();
+            caller.join(5000);
+        }
+        assertFalse(caller.isAlive());
+        assertFalse(nested.isAlive(), "nested shell still running after return");
+        Files.delete(script);
+        Files.delete(live);
+        if (interrupt) {
+            assertInstanceOf(InterruptedException.class, thrown.get());
+            assertEquals(0, thrown.get().getSuppressed().length, "job cleanup failed during interruption");
+        } else {
+            assertNull(thrown.get());
+            assertTrue(result.get().timedOut());
         }
     }
 

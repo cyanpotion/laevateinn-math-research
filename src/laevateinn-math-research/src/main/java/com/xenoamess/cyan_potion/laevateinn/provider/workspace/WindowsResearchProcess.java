@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +46,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Windows Job runner for a persistent author directory or a disposable AppContainer. */
 final class WindowsResearchProcess implements AutoCloseable {
+    private static final int JOB_PROCESS_LIMIT = 64;
     private static final String ERROR = "无法建立或安全回收 Windows 研究隔离环境。";
     private static final String TOO_LONG = "Windows 命令行过长。请用符号文件导出，或缩短临时目录路径。";
     private static final Set<List<String>> VERIFIER = Set.of(
@@ -515,6 +517,7 @@ final class WindowsResearchProcess implements AutoCloseable {
         private final Arena arena;
         private MemorySegment job = NULL, read = NULL, write = NULL, input = NULL, process = NULL, thread = NULL;
         private MemorySegment errorRead = NULL, errorWrite = NULL;
+        private int rootPid;
         private final MemorySegment bytes, count;
         private final boolean export;
         private final boolean split = use == Use.VERIFIER;
@@ -536,7 +539,7 @@ final class WindowsResearchProcess implements AutoCloseable {
             // JOBOBJECT_EXTENDED_LIMIT_INFORMATION, kill descendants when the last job handle closes.
             var limits = arena.allocate(144, 8);
             limits.set(JAVA_INT, 16, 0x2000 | 8); // KILL_ON_JOB_CLOSE | ACTIVE_PROCESS
-            limits.set(JAVA_INT, 40, 64);
+            limits.set(JAVA_INT, 40, JOB_PROCESS_LIMIT);
             check(Native.LIMITS, job, 9, limits, 144);
             // Keep window handles, the clipboard, global atoms and desktop settings out of the job.
             check(Native.LIMITS, job, 4, arena.allocateFrom(JAVA_INT, 0xff), 4);
@@ -601,6 +604,7 @@ final class WindowsResearchProcess implements AutoCloseable {
                         wide(workspace.toString()), startup, info);
                 process = info.get(ADDRESS, 0);
                 thread = info.get(ADDRESS, 8);
+                rootPid = info.get(JAVA_INT, 16);
             } finally {
                 call(Native.DELETE, attributes);
             }
@@ -764,9 +768,54 @@ final class WindowsResearchProcess implements AutoCloseable {
             return true;
         }
 
+        private long[] jobProcessIds() throws IOException {
+            // JOBOBJECT_BASIC_PROCESS_ID_LIST contains two DWORDs followed by ULONG_PTRs.
+            var ids = arena.allocate(8L + JOB_PROCESS_LIMIT * 8L, 8);
+            check(Native.QUERY, job, 3, ids, (int) ids.byteSize(), NULL);
+            int returned = ids.get(JAVA_INT, 4);
+            if (returned < ids.get(JAVA_INT, 0) || returned > JOB_PROCESS_LIMIT) throw new IOException(ERROR);
+            return ids.asSlice(8, returned * 8L).toArray(JAVA_LONG);
+        }
+
+        private void captureDescendants(List<MemorySegment> handles) throws IOException {
+            for (long pid : jobProcessIds()) {
+                if ((int) pid == rootPid) continue;
+                // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION. Only the job may terminate processes.
+                var child = (MemorySegment) call(Native.OPEN_PROCESS, 0x101000, 0, (int) pid);
+                if (child.equals(NULL)) {
+                    // The process may have already exited since the snapshot.
+                    if (Arrays.stream(jobProcessIds()).anyMatch(id -> id == pid)) throw new IOException(ERROR);
+                    continue;
+                }
+                handles.add(child);
+                check(Native.MEMBER, child, job, count);
+                if (count.get(JAVA_INT, 0) == 0) { // PID reused outside this job
+                    check(Native.CLOSE, handles.removeLast());
+                }
+            }
+        }
+
         private void terminate() throws IOException {
-            check(Native.KILL, job, 1);
-            if (number(Native.WAIT, process, 2000) != 0) throw new IOException(ERROR);
+            // ActiveProcesses can reach zero while a nested cmd still holds its script.
+            // Pin the processes before terminating the job and wait for their actual exit signals.
+            var descendants = new ArrayList<MemorySegment>();
+            try {
+                try {
+                    captureDescendants(descendants);
+                } finally {
+                    check(Native.KILL, job, 1);
+                }
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                if (number(Native.WAIT, process, 2000) != 0) throw new IOException(ERROR);
+                for (var child : descendants) {
+                    int remaining = (int) Math.max(0, Math.ceilDiv(until - System.nanoTime(), 1_000_000L));
+                    if (number(Native.WAIT, child, remaining) != 0) throw new IOException(ERROR);
+                }
+            } finally {
+                boolean ok = true;
+                for (var child : descendants) ok &= number(Native.CLOSE, child) != 0;
+                if (!ok) throw new IOException(ERROR);
+            }
             var accounting = arena.allocate(48, 8);
             for (int i = 0; i < 200; i++) {
                 check(Native.QUERY, job, 1, accounting, 48, NULL);
@@ -887,6 +936,7 @@ final class WindowsResearchProcess implements AutoCloseable {
                 UPDATE = fn(K, "UpdateProcThreadAttribute", I, P, I, L, P, L, P, P),
                 DELETE = fn(K, "DeleteProcThreadAttributeList", null, P),
                 CREATE = fn(K, "CreateProcessW", I, P, P, P, P, I, I, P, P, P, P),
+                OPEN_PROCESS = fn(K, "OpenProcess", P, I, I, I),
                 MEMBER = fn(K, "IsProcessInJob", I, P, P, P),
                 TOKEN = fn(A, "OpenProcessToken", I, P, I, P),
                 INFO = fn(A, "GetTokenInformation", I, P, I, P, I, P),
