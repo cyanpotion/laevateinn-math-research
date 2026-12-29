@@ -11,6 +11,7 @@ final class StudioPreprintDesk {
     private final StudioPublicationTimeline timeline = new StudioPublicationTimeline();
     private final String paper;
     private final int edition;
+    private volatile String questionDraft = "";
     private boolean showReport;
     private StudioOpeningPages pages;
 
@@ -43,7 +44,7 @@ final class StudioPreprintDesk {
     void press(String id) throws IOException {
         if (!active() || !s.preprintControls()) return;
         switch (id) {
-            case "preprint_ask" -> s.edit("和博士商量预印本  ·  不要在对话中填写令牌或本机路径", "", this::ask);
+            case "preprint_ask" -> s.edit("和博士商量预印本  ·  不要在对话中填写令牌或本机路径", questionDraft, this::ask);
             case "preprint_path" -> s.edit("预印本历史  ·  可复制本机目录",
                     thread.history().directory().toString(), ignored -> {});
             case "preprint_report" -> {
@@ -66,7 +67,9 @@ final class StudioPreprintDesk {
     }
 
     private void ask(String value) {
-        if (value == null || value.isBlank() || !active()) return;
+        if (value == null || !active()) return;
+        questionDraft = StudioPreprintThread.allowed(value) ? value : "";
+        if (value.isBlank()) return;
         showReport = false;
         s.async("正在整理拟公开信息和预印本历史，尚未发送…", () -> {
             StudioPublicationTurn.Channel model;
@@ -88,7 +91,12 @@ final class StudioPreprintDesk {
                     if (!active() || !prompt.body().equals(approved)) return;
                     new StudioPublicationTurn(s, model, this::active, thread::note, this::ask)
                             .start("博士正在核对预印本…", (send, progress) -> {
-                                thread.answer(prompt, approved, send, progress);
+                                int before = thread.history().size();
+                                try {
+                                    thread.answer(prompt, approved, send, progress);
+                                } finally {
+                                    if (thread.history().size() > before) questionDraft = "";
+                                }
                                 return thread.draft() == null ? "本轮已保存，可以接着问。"
                                         : "点「核对博士建议」可查看并编辑拟公开信息。尚未保存草稿。";
                             });

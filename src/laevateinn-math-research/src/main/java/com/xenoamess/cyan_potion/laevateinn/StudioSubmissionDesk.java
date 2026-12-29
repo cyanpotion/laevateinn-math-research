@@ -17,6 +17,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
             BRASS = new Color(0x92541b), PALE = new Color(0xfffbf0);
     private final ResearchSession s;
     private final StudioSubmissionThread thread;
+    private volatile String questionDraft = "";
     private volatile PortalBrowser browser;
     private volatile boolean closed;
     private final StudioPublicationTimeline timeline = new StudioPublicationTimeline();
@@ -61,7 +62,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
     void press(String id) throws IOException {
         if (!active() || !s.progress.isEmpty()) return;
         switch (id) {
-            case "submit_ask" -> s.edit("和博士商量投稿  ·  请勿填写登录凭据", "", this::ask);
+            case "submit_ask" -> s.edit("和博士商量投稿  ·  请勿填写登录凭据", questionDraft, this::ask);
             case "submit_browser" -> {
                 if (linked()) disconnect();
                 else s.edit("在独立浏览器中打开期刊官方投稿网址  ·  请在浏览器登录", "", this::connect);
@@ -146,7 +147,9 @@ final class StudioSubmissionDesk implements AutoCloseable {
     }
 
     private void ask(String question) {
-        if (question == null || question.isBlank() || !active()) return;
+        if (question == null || !active()) return;
+        questionDraft = StudioSubmissionModel.safe(question) ? question : "";
+        if (question.isBlank()) return;
         s.async("正在整理本篇投稿对话和页面控件，尚未发送…", () -> {
             StudioPublicationTurn.Channel model;
             try {
@@ -167,7 +170,13 @@ final class StudioSubmissionDesk implements AutoCloseable {
                     if (!active() || !prompt.body().equals(approved)) return;
                     new StudioPublicationTurn(s, model, this::active, thread::note, this::ask)
                             .start("博士正在核对本次投稿…", (send, progress) -> {
-                                thread.answer(prompt, approved, send, progress);
+                                // PLAYER is the first write, even when saving PAGE or calling Codex fails.
+                                int before = thread.history().size();
+                                try {
+                                    thread.answer(prompt, approved, send, progress);
+                                } finally {
+                                    if (thread.history().size() > before) questionDraft = "";
+                                }
                                 return thread.plan() == null ? "已将本轮对话保存在本篇。" :
                                         "有一项待核对的操作。请核对浏览器与操作内容。";
                             });

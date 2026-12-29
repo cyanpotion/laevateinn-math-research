@@ -6,6 +6,8 @@ import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -18,6 +20,8 @@ import java.util.function.BooleanSupplier;
 import static com.xenoamess.cyan_potion.laevateinn.ResearchSession.Screen.*;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_END;
+import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 
 @Timeout(90)
 class StudioPublicationTurnTest {
@@ -70,6 +74,77 @@ class StudioPublicationTurnTest {
         click(s, "form_confirm");
         until(s, () -> visible(s, "approval_confirm") || s.progress.isEmpty() && !s.approval.showing());
         click(s, "approval_confirm");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"help_submit, submit_ask", "preprint_open, preprint_ask"})
+    void failedPreparationAndCancelledApprovalKeepAnEditableQuestionUntilSent(String open, String ask)
+            throws Exception {
+        try (var s = room()) {
+            var calls = new AtomicInteger();
+            s.publicationModel = ignored -> { throw new IOException(); };
+            click(s, open);
+            until(s, () -> s.progress.isEmpty());
+            click(s, ask);
+            String question = "请核对署名。\n保留作者顺序。";
+            s.chatText(question);
+            click(s, "form_confirm");
+            until(s, () -> s.progress.isEmpty());
+            assertFalse(s.approval.showing());
+
+            s.publicationModel = ignored -> new StudioPublicationTurn.Channel("test", (i, p, d) -> {
+                calls.incrementAndGet();
+                return "已核对。";
+            }, () -> false, text -> fail("Unexpected steering"));
+            click(s, ask);
+            assertTrue(visible(s, "form_confirm"));
+            click(s, "form_confirm");
+            until(s, () -> s.progress.isEmpty());
+            click(s, "approval_cancel");
+            assertEquals(0, calls.get());
+
+            click(s, ask);
+            s.chatKey(GLFW_KEY_END, GLFW_MOD_CONTROL);
+            String addition = "再看看题名。";
+            s.chatText(addition);
+            click(s, "form_confirm");
+            until(s, () -> visible(s, "approval_confirm") || s.progress.isEmpty() && !s.approval.showing());
+            assertEquals(0, calls.get());
+            click(s, "approval_confirm");
+            until(s, () -> s.progress.isEmpty());
+            assertEquals(1, calls.get());
+            var log = s.submissionOpen() ? new StudioSubmissionThread(s).history() : new StudioPreprintThread(s).history();
+            assertEquals(List.of("PLAYER", "CODEX"), log.entries().stream().map(SubmissionHistory.Entry::kind).toList());
+            assertEquals(question + addition, log.entries().getFirst().text());
+            click(s, ask);
+            assertTrue(s.form.showing());
+            assertFalse(visible(s, "form_confirm"));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"help_submit, submit_ask", "preprint_open, preprint_ask"})
+    void unsentQuestionsExcludeCredentialsAndDoNotSurviveLeavingTheDesk(String open, String ask) throws Exception {
+        try (var s = room()) {
+            s.publicationModel = ignored -> { throw new IOException(); };
+            click(s, open);
+            until(s, () -> s.progress.isEmpty());
+            click(s, ask);
+            s.chatText(s.submissionOpen() ? "password=example" : "abc123".repeat(10));
+            click(s, "form_confirm");
+            until(s, () -> s.progress.isEmpty());
+            click(s, ask);
+            assertFalse(visible(s, "form_confirm"));
+            s.chatText("只留在本页。");
+            click(s, "form_confirm");
+            until(s, () -> s.progress.isEmpty());
+            click(s, "report_close");
+            click(s, open);
+            until(s, () -> s.progress.isEmpty());
+            click(s, ask);
+            assertTrue(s.form.showing());
+            assertFalse(visible(s, "form_confirm"));
+        }
     }
 
     @Test void steeringFailureRetainsTextAndNeverProducesAnAction() throws Exception {

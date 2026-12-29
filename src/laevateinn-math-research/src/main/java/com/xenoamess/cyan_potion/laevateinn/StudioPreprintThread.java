@@ -83,7 +83,7 @@ final class StudioPreprintThread {
         log = SubmissionHistory.appendPreprint(room.installation(), book.collection(), id, log.head(), edition, kind, text);
     }
 
-    private static boolean allowed(String text) {
+    static boolean allowed(String text) {
         return StudioSubmissionModel.safe(text) && !TOKEN.matcher(text).find();
     }
 
