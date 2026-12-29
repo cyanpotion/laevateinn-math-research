@@ -179,11 +179,12 @@ class ResearchSchedulerFairnessTest {
         var occupied = new CountDownLatch(1);
         var release = new CompletableFuture<Void>();
         var calls = new AtomicInteger();
-        var limit = ResearchRun.start("A", 6);
+        var limit = ResearchRun.start("A", 6, 10);
         for (int n = 0; n < 10; n++) {
             var sent = limit.dispatch("draft", "rules");
             limit = sent.finish(sent.pending().id(), StepReport.unverified("draft", "仍有待核条目"));
         }
+        assertEquals(Status.LIMIT, limit.status());
         papers.put("A", limit);
         try (var runner = new ResearchScheduler(store, 1, ready -> new Prepared("draft", "rules", (run, text) -> {
             if ("B".equals(run.id())) {
