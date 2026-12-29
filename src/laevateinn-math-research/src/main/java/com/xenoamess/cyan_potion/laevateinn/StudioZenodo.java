@@ -119,26 +119,6 @@ final class StudioZenodo {
         return new PreprintDesk.Destination(site, rows.getLast().substring("本机账号=".length()).strip());
     }
 
-    static void credentials(ResearchSession s, Path profile) throws IOException {
-        var book = s.notebook;
-        var id = s.paper.id();
-        int edition = s.edition;
-        s.async("正在核对本版预印本的站点和账号…", () -> {
-            PreprintDesk.Destination target;
-            try {
-                target = PreprintDesk.destination(book, id, edition, profile);
-            } catch (IOException | IllegalArgumentException invalid) {
-                return () -> s.message = MISSING;
-            }
-            try {
-                String result = s.zenodoCredentials.manage(target.site(), target.account());
-                return () -> s.message = result;
-            } catch (IOException invalid) {
-                return () -> s.message = invalid.getMessage();
-            }
-        });
-    }
-
     static void request(ResearchSession s, Path home, Path profile) throws IOException {
         request(s, home, profile, null);
     }

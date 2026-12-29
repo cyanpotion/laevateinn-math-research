@@ -338,6 +338,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     ResearchSession(Path home, Path profile, boolean nativeMode, Advisor supplied) throws IOException {
+        this(home, profile, nativeMode, supplied, null);
+    }
+
+    ResearchSession(Path home, Path profile, boolean nativeMode, Advisor supplied,
+                    ZenodoCredentials credentials) throws IOException {
         this.home = home.toAbsolutePath().normalize();
         this.profile = Files.createDirectories(profile).toAbsolutePath().normalize();
         chat.dialogue.attach(this.profile);
@@ -358,7 +363,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         network = new NetworkProxy(this.profile);
         watch = new StudioLiteratureWatch(this.profile, this.home, network,
                 nativeMode && !DesktopPaths.automated(this.profile));
-        zenodoCredentials = new ZenodoCredentials(network);
+        zenodoCredentials = credentials == null ? new ZenodoCredentials(network) : credentials;
         zenodoSettingsPrompt = zenodoCredentials::manage;
         advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile, network,
                 nativeMode && !DesktopPaths.automated(this.profile)) : supplied;
@@ -1994,7 +1999,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "signed_copy" -> StudioSignature.request(this, profile);
             case "network_system", "network_direct", "network_manual", "network_test" -> connections.press(this, id);
             case "zenodo_settings" -> StudioZenodo.settings(this, profile);
-            case "zenodo_credentials" -> StudioZenodo.credentials(this, profile);
+            case "zenodo_credentials" -> StudioPreprintEntry.credentials(this);
             case "help_submit" -> StudioSubmissionDesk.open(this);
             case "submit_ask", "submit_browser", "submit_receipt", "submit_check", "submit_review",
                     "submit_reload", "submit_path" -> submission.press(id);

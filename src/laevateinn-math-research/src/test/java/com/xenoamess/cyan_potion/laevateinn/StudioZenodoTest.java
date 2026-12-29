@@ -19,11 +19,13 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoCredentialFixture;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoVersionTest.Sandbox;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
@@ -37,12 +39,14 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site.SANDBOX;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.*;
 
 final class StudioZenodoTest {
     private static final Path HOME = Files.isDirectory(Path.of("math_research_public")) ? Path.of(".")
@@ -693,6 +697,146 @@ final class StudioZenodoTest {
             assertEquals(checked, server.requests.size());
             assertEquals(history, journal.history());
         }
+    }
+
+    private static void click(ResearchSession room, String key) throws InterruptedException {
+        var button = room.state().path("controls").valueStream()
+                .filter(c -> key.equals(c.path("id").asText())).findFirst().orElseThrow(() -> new AssertionError(key));
+        assertTrue(button.path("nativeOnly").asBoolean(), key);
+        var point = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
+        assertTrue(room.input("ui_click", point).path("ok").asBoolean(), key);
+        while (!room.progress.isEmpty() && !room.zenodoCredentials.showing()) {
+            room.tick();
+            Thread.sleep(5);
+        }
+        room.tick();
+    }
+
+    private void openPreprint(ResearchSession room) throws InterruptedException {
+        room.nativeEditor();
+        for (String key : List.of("library", "book_0", "research_record")) press(room, key);
+        click(room, "preprint_open");
+        assertEquals(id, room.paper.id());
+        assertEquals(1, room.edition);
+        assertTrue(room.zenodoCredentials.showing(), room.message);
+    }
+
+    @Test @Timeout(90)
+    void replacingAKeyAfterAnotherWindowChangesSiteCannotTestOrOverwriteTheOldAccount() throws Exception {
+        var probes = new AtomicInteger();
+        var vault = new ZenodoCredentials((site, token) -> {
+            int status = Arrays.equals("mock-denied".toCharArray(), token) ? 403 : 200;
+            return ZenodoCredentialFixture.create(site, token, () -> {
+                probes.incrementAndGet();
+                return status;
+            });
+        });
+        setup(vault);
+        try (var room = new ResearchSession(home, home.resolve("player"), false, null, vault)) {
+            openPreprint(room);
+            room.chatText("mock-denied");
+            click(room, "secret_test");
+            assertEquals(0, vault.revision(SANDBOX, "local"));
+            assertTrue(room.message.contains("读取草稿列表失败"), room.message);
+            assertTrue(room.preprintControls());
+            click(room, "zenodo_publish");
+            room.chatText("mock-approved");
+            click(room, "secret_test");
+            long approved = vault.revision(SANDBOX, "local");
+            assertTrue(approved > 0);
+            assertEquals(2, probes.get());
+
+            click(room, "zenodo_credentials");
+            assertTrue(vault.showing());
+            // A different window saves the same edition while the replacement dialog is open.
+            String switched = PreprintDesk.template(book, id, 1, HOME, room.profile)
+                    .replace("站点=沙盒", "站点=正式站");
+            assertTrue(PreprintDesk.save(book, id, 1, HOME, room.profile, switched).startsWith("已保存"));
+            room.chatText("mock-stale");
+            click(room, "secret_test");
+            assertEquals(2, probes.get(), "A stale dialog must not send a probe");
+            assertEquals(approved, vault.revision(SANDBOX, "local"));
+            assertEquals(0, vault.revision(ZenodoClient.Site.PRODUCTION, "local"));
+            assertTrue(room.message.contains("站点"), room.message);
+
+            click(room, "zenodo_publish");
+            assertTrue(vault.showing());
+            click(room, "secret_cancel");
+            click(room, "preprint_edit");
+            room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+            room.chatText(PreprintDesk.template(book, id, 1, HOME, room.profile)
+                    .replace("站点=正式站", "站点=沙盒"));
+            click(room, "form_confirm");
+            assertTrue(room.preprintControls());
+            assertFalse(room.formOpen());
+            click(room, "zenodo_credentials");
+            click(room, "secret_cancel");
+            assertTrue(room.message.contains("已取消"), room.message);
+            assertEquals(approved, vault.revision(SANDBOX, "local"));
+            assertFalse((room.state().toString() + room.report + room.message).contains("mock-"));
+            assertFalse(Files.exists(room.profile.resolve("publications")));
+        }
+    }
+
+    @Test @Timeout(120)
+    void returnToThePaperAfterALostZipReplyAndCorrectTheKeyWithoutResending() throws Exception {
+        // Only the initial release uses synthetic review evidence. Recovery uses the desktop controls.
+        try (var vault = new ZenodoCredentials(server)) {
+            var selection = setup(vault);
+            signIn(vault);
+            book.saveRun(id, pass(sha));
+            server.supplementLost = true;
+            server.pending = true;
+            var preview = selection.preview();
+            assertThrows(IOException.class, () -> preview.execute(confirm(preview)));
+        }
+        var profile = home.resolve("player");
+        var journal = new PublicationJournal(profile.resolve("publications"), "local", SANDBOX, id, "v1", sha);
+        var history = journal.history();
+        assertEquals(ZenodoClient.Stage.DRAFT, history.getLast().receipt().stage());
+        assertFalse(history.getLast().supplementSha256().isEmpty());
+        int writesDone = server.requests.size();
+        var restored = new ZenodoCredentials((site, token) -> {
+            server.forbidden = Arrays.equals("mock-expired".toCharArray(), token)
+                    ? "GET /api/deposit/depositions/123" : null;
+            return server.apply(site, token);
+        });
+        try (var room = new ResearchSession(home, profile, false, null, restored)) {
+            openPreprint(room);
+            assertTrue(room.report.contains("编号 123"), room.report);
+            room.chatText("mock-expired");
+            click(room, "secret_save");
+            assertFalse(room.message.contains("尚未上传"), room.message);
+            assertEquals(writesDone, server.requests.size());
+            query(room);
+            assertTrue(room.report.contains("403") && room.report.contains("令牌"), room.report);
+            assertEquals(history, journal.history());
+            press(room, "report_close");
+            assertEquals(ResearchSession.Screen.RESEARCH, room.screen);
+            click(room, "preprint_open");
+            click(room, "zenodo_credentials");
+            room.chatText("mock-corrected");
+            click(room, "secret_save");
+            query(room);
+            assertTrue(room.report.contains("主 PDF 和 research.zip") && room.report.contains("未续传或发布"),
+                    room.report);
+            assertEquals(history, journal.history());
+            assertEquals(id, room.paper.id());
+            assertEquals(1, room.edition);
+            assertEquals(List.of("GET /api/records/123", "GET /api/deposit/depositions/123",
+                    "GET /api/records/123", "GET /api/deposit/depositions/123", "GET /api/files/123/main.pdf",
+                    "GET /api/files/123/research.zip", "GET /api/deposit/depositions/123"),
+                    server.requests.subList(writesDone, server.requests.size()));
+        }
+    }
+
+    private void query(ResearchSession room) throws InterruptedException {
+        click(room, "zenodo_publish");
+        assertTrue(room.form.showing(), room.message);
+        room.chatKey(GLFW_KEY_END, GLFW_MOD_CONTROL);
+        room.chatText("仅查询沙盒 " + sha.substring(0, 12));
+        click(room, "form_confirm");
+        assertTrue(room.preprintControls());
     }
 
     @Test void roomAutomationCannotEnterCredentialOrPublicationDialogs() throws Exception {

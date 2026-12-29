@@ -19,7 +19,7 @@ final class StudioPreprintEntry {
     private static final String KEY = "preprints";
     private static final String MISSING = "请点「填写信息」选择站点，填写本机账号别名。令牌请在独立密码框中输入。";
     private static final String CHANGED = "稿件或站点已变化，请重新打开本版预印本核对。";
-    private enum Action { OPEN, SAVED, PUBLISH }
+    private enum Action { OPEN, SAVED, CREDENTIALS, PUBLISH }
 
     private final ResearchSession s;
     private final Notebook book;
@@ -57,6 +57,10 @@ final class StudioPreprintEntry {
 
     static void edit(ResearchSession s) throws IOException {
         if (s.preprintControls() && s.edition == s.paper.versions().size()) new StudioPreprintEntry(s).form();
+    }
+
+    static void credentials(ResearchSession s) {
+        if (s.preprintControls()) new StudioPreprintEntry(s).guide(Action.CREDENTIALS);
     }
 
     static void publish(ResearchSession s) throws IOException {
@@ -131,15 +135,15 @@ final class StudioPreprintEntry {
                     else form();
                 };
             }
-            boolean missing;
+            boolean configure;
             try {
-                missing = needsToken(target);
+                configure = action == Action.CREDENTIALS || needsToken(target);
             } catch (IOException | IllegalArgumentException invalid) {
                 return () -> { if (visible()) s.message = "请核对原账号、本版 PDF 和本机发布记录，勿重复提交。"; };
             }
             return () -> {
                 if (!visible()) return;
-                if (missing) prompt(target);
+                if (configure) prompt(target, action);
                 else if (action == Action.PUBLISH) {
                     try {
                         StudioZenodo.request(s, s.installation(), s.profile);
@@ -151,22 +155,28 @@ final class StudioPreprintEntry {
         });
     }
 
-    private void prompt(Destination target) {
+    private void prompt(Destination target, Action action) {
         var visit = new Object();
         s.zenodoSettingsVisit = visit;
         ZenodoCredentials.Guard guard = () -> {
-            if (s.zenodoSettingsVisit != visit || !target.equals(destination())) throw new IOException(CHANGED);
+            // Recheck before a test or change and again after a slow connection test.
+            try {
+                if (target.equals(destination()) && s.zenodoSettingsVisit == visit) return;
+            } catch (IOException | IllegalArgumentException unavailable) {
+                // Never expose storage diagnostics in the password panel's result.
+            }
+            throw new IOException(CHANGED);
         };
         s.async("请在独立密码框中配置本站的 Zenodo 令牌…", () -> {
             String message;
             try {
                 message = s.zenodoCredentials.manage(target.site(), target.account(), guard);
-                if (s.zenodoCredentials.revision(target.site(), target.account()) != 0) {
-                    message = latest() ? "已保存本次游戏的令牌。请点「发布核对」继续，尚未上传。"
+                if (action != Action.CREDENTIALS && s.zenodoCredentials.revision(target.site(), target.account()) != 0) {
+                    message = latest() ? "已保存本次游戏的令牌。请点「发布核对」查看本版进度和下一步。"
                             : "已保存本次游戏的令牌。请点「只读核对」查询原记录。";
                 }
-            } catch (IOException | IllegalArgumentException invalid) {
-                message = "令牌未保存，请核对本版站点、本机账号和令牌。";
+            } catch (IOException invalid) {
+                message = invalid.getMessage();
             }
             String result = message;
             return () -> {
