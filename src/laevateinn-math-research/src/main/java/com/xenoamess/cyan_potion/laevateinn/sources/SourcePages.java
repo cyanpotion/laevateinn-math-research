@@ -29,7 +29,8 @@ final class SourcePages extends PDFTextStripper {
     private final StringJoiner hits = new StringJoiner("、");
     private int extracted, matchedPage;
     private long characters, capacity;
-    private boolean searchable;
+    private boolean searchable, clipped;
+    private String publicExcerpt;
 
     private SourcePages(int first, int last, String term, Ranges quotePages) {
         this.term = quotePages == null ? Pattern.compile(term, Pattern.LITERAL)
@@ -70,7 +71,7 @@ final class SourcePages extends PDFTextStripper {
         return Pattern.compile(left + Pattern.quote(text) + right, Pattern.UNICODE_CHARACTER_CLASS);
     }
 
-    record Search(boolean searchable, int matchedPage, java.util.List<Integer> spaces) { }
+    record Search(boolean searchable, int matchedPage, java.util.List<Integer> spaces, boolean clipped) { }
 
     // Index the union by the number of registrations, never by a page number from the archive.
     static final class Ranges {
@@ -110,11 +111,14 @@ final class SourcePages extends PDFTextStripper {
             }
         }
         var reader = new SourcePages(first, last, quote, pages);
-        if (quote != null && publicQuote != null) reader.spacing = new SourceSpacing(publicQuote);
+        if (quote != null && publicQuote != null) {
+            reader.spacing = new SourceSpacing(publicQuote);
+            if (physicalPage > 0) reader.publicExcerpt = quote;
+        }
         reader.writeText(document, reader.page);
         var spaces = reader.matchedPage != 0 || reader.spacing == null ? java.util.List.<Integer>of()
                 : reader.spacing.suggestions().stream().map(edit -> edit.insert() ? edit.after() : -edit.after()).toList();
-        return new Search(reader.searchable, reader.matchedPage, spaces);
+        return new Search(reader.searchable, reader.matchedPage, spaces, reader.matchedPage == 0 && reader.clipped);
     }
 
     static String locate(PDDocument document, int count, int first, int last, String term) throws IOException {
@@ -236,6 +240,8 @@ final class SourcePages extends PDFTextStripper {
                 matchedPage = matchedPage == 0 ? getCurrentPageNo() : -1;
                 return;
             }
+            // The literal passed but the word or decimal boundary did not. Never accept a prefix.
+            if (publicExcerpt != null && line.contains(publicExcerpt)) clipped = true;
         }
     }
 }

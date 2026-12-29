@@ -433,6 +433,8 @@ class SourceDeskTest {
         save(form().replace("Publisher 2026", origin));
         assertTrue(quote(origin, "The constant is 2.").isEmpty());
         assertTrue(quote(origin, "The constant is 2").isEmpty());
+        assertFalse(SourceDesk.checkQuote(book, "example", 1, profile, origin, "The constant is 2", 2).clipped(),
+                "Do not provide extraction hints for a private PDF");
         assertTrue(quote(origin, "The constant is 2.5.").isPresent());
         byte[] bytes = Files.readAllBytes(pdf);
         var modified = Files.getLastModifiedTime(pdf);

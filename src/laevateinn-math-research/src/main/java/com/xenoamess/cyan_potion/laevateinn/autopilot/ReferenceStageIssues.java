@@ -48,6 +48,7 @@ final class ReferenceStageIssues {
         private final int position; // Expected R number for ref, or one-based quote part (zero for a string).
         private final int page;
         private final List<Integer> spaces;
+        private final boolean clipped;
         private Sheet sheet;
 
         SourceMismatch(String id, Kind kind, int position) {
@@ -59,8 +60,13 @@ final class ReferenceStageIssues {
         }
 
         SourceMismatch(String id, Kind kind, int position, int page, List<Integer> spaces) {
+            this(id, kind, position, page, spaces, false);
+        }
+
+        SourceMismatch(String id, Kind kind, int position, int page, List<Integer> spaces, boolean clipped) {
             super(id + " " + kind.reason);
             this.spaces = List.copyOf(spaces);
+            this.clipped = clipped;
             this.id = id;
             this.kind = kind;
             this.position = position;
@@ -119,11 +125,14 @@ final class ReferenceStageIssues {
 
         String spacingCorrection(boolean blind) {
             if (page <= 0 || !subject(id) || kind != Kind.QUOTE && kind != Kind.PAGE) return "";
+            String part = position == 0 ? "quote" : "quote 第 " + position + " 段";
+            String location = "请只核对本轮" + (blind ? "盲核表 " : "初核表 ") + id + " 的 " + part
+                    + "，你填写的是来源 PDF 第 " + page + " 页。";
+            if (clipped) return location + "摘录首尾可能截断了单词、数字或公式。请对照原页检查上下标和小数，"
+                    + "沿用本轮已查证的内容，重新摘录包含完整表达式的连续原文。无法确认时请如实列为待核。";
             String spacing = spacingHint(spaces);
             if (spacing.isEmpty()) return "";
-            String part = position == 0 ? "quote" : "quote 第 " + position + " 段";
-            return "请只核对本轮" + (blind ? "盲核表 " : "初核表 ") + id + " 的 " + part + "，你填写的是来源 PDF 第 " + page + " 页。"
-                    + spacing + "沿用本轮已查证的原文、页序和判断，仅修正摘录空格。无法确认时请如实列为待核。";
+            return location + spacing + "沿用本轮已查证的原文、页序和判断，仅修正摘录空格。无法确认时请如实列为待核。";
         }
 
         static String hint(JsonNode packet, String gap) {

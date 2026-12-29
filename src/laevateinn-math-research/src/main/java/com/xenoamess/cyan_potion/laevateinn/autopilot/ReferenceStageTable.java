@@ -85,11 +85,13 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             throws IOException {
         var mismatch = Kind.QUOTE;
         List<Integer> spaces = List.of();
+        boolean clipped = false;
         try {
             var check = SourceDesk.checkQuote(c.notebook(), c.id(), c.edition(), c.profile(),
                     origin, passage.text(), passage.page());
             if (check.locator().isPresent()) return check.locator().orElseThrow();
             spaces = check.spaces();
+            clipped = check.clipped();
             // Diagnose a wrong page within the same registered ranges. A match elsewhere can
             // never satisfy this submission. Explicitly unregistered pages take the catch below.
             if (passage.page() != 0 && SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(),
@@ -102,7 +104,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             // Recheck the current registration without copying sensitive errors into the audit.
         }
         // Another page can repeat the passage with different spacing. Keep the submitted page's hint.
-        throw new SourceMismatch(id, mismatch, part, passage.page(), spaces);
+        throw new SourceMismatch(id, mismatch, part, passage.page(), spaces, clipped);
     }
 
     static ReferenceStageTable read(Context c, ReferenceStageInventory index, Freeze freeze,

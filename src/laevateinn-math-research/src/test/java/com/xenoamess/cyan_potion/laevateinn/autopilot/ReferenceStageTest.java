@@ -1065,7 +1065,7 @@ class ReferenceStageTest {
         var observed = new Answer(data, "reader", true, now, now, true, Meaning.COMPLETE, List.of(ARXIV));
         ReferenceStage.checkBlindSpacing(c, observed); // Unregistered. Leave it to the source workflow.
         assertTrue(SourceDesk.registerPublic(c.notebook(), c.id(), 1, c.profile(), ARXIV, "2401.12345v2",
-                PublicPreprintTest.stamped("2401.12345v2", QUOTE + ".\nClaim x+ y = z")));
+                PublicPreprintTest.stamped("2401.12345v2", QUOTE + ".\nClaim x+ y = z\nExpressions Sn and 2.5.")));
         ReferenceStage.checkBlindSpacing(c, new Answer(data, "reader", true, now, now, true, Meaning.COMPLETE));
         ReferenceStage.checkBlindSpacing(c, new Answer(data, "reader", false, now, now, true,
                 Meaning.COMPLETE, List.of(ARXIV)));
@@ -1082,6 +1082,16 @@ class ReferenceStageTest {
                 .getMessage();
         assertEquals(advice.replace("盲核表", "初核表"), initialHint);
         assertTrue(initialHint.contains("初核表"));
+        for (String partial : List.of("Expressions S", "Sn and 2")) {
+            passage.put("text", partial);
+            String clipped = assertThrows(StageReply.Invalid.class,
+                    () -> ReferenceStage.checkBlindSpacing(c, observed)).getMessage();
+            assertTrue(clipped.contains("盲核表 C1 的 quote 第 1 段") && clipped.contains("截断"), clipped);
+            assertFalse(clipped.contains("Expressions") || clipped.contains("2.5") || clipped.contains(ARXIV));
+            assertThrows(StageReply.Invalid.class, () -> ReferenceStage.checkInitialSpacing(c, initial));
+        }
+        passage.put("text", "Expressions Sn and 2.5.");
+        assertTrue(ReferenceStage.checkBlindSpacing(c, observed).contains("C1 · PDF 第 1 页"));
         passage.put("text", "A different statement");
         ReferenceStage.checkInitialSpacing(c, initial);
         ReferenceStage.checkBlindSpacing(c, observed);

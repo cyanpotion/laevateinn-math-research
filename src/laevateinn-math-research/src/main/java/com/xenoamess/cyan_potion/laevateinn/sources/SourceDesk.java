@@ -166,7 +166,8 @@ public final class SourceDesk {
 
     /** A locator alone establishes a match. Signed one-based code point positions advise on
      * spaces in an already submitted public quote. Positive inserts after, negative removes after. */
-    public record QuoteCheck(Optional<String> locator, List<Integer> spaces) {
+    public record QuoteCheck(Optional<String> locator, List<Integer> spaces, boolean clipped) {
+        public QuoteCheck(Optional<String> locator, List<Integer> spaces) { this(locator, spaces, false); }
         private static final QuoteCheck EMPTY = new QuoteCheck(Optional.empty(), List.of());
         public QuoteCheck { spaces = List.copyOf(spaces); }
     }
@@ -306,7 +307,7 @@ public final class SourceDesk {
             throw new UnregisteredPage();
         }
         if (search.matchedPage() <= 0 || physicalPage > 0 && physicalPage != search.matchedPage()) {
-            return new Lookup(Availability.READY, new QuoteCheck(Optional.empty(), search.spaces()));
+            return new Lookup(Availability.READY, new QuoteCheck(Optional.empty(), search.spaces(), search.clipped()));
         }
         String locator = "sha256:" + selected.sha256 + "#page=" + search.matchedPage();
         return new Lookup(Availability.READY, new QuoteCheck(Optional.of(locator), List.of()));
