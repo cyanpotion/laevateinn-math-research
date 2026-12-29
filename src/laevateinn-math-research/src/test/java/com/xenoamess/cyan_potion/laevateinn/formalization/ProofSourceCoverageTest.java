@@ -237,10 +237,30 @@ class ProofSourceCoverageTest {
         assertThrows(IOException.class, () -> NativeProofInputs.freeze(legacy));
     }
 
+    @Test void mixedLineEndingsCompareByLineButSignTheOriginalChallenge() throws Exception {
+        var lf = WRAPPED.replace("\r\n", "\n");
+        for (String header : List.of(WRAPPED, lf, WRAPPED.replaceFirst("\r\n", "\n"))) {
+            byte[] challenge = (header + " := by sorry\n").getBytes(UTF_8);
+            var signed = Map.of("Trial.last", sha256(header.getBytes(UTF_8)));
+            assertEquals(signed, LocalProofVerifier.challengeHeaders(challenge));
+            for (String other : List.of(lf, WRAPPED)) {
+                byte[] solution = (other + " := by rfl\n").getBytes(UTF_8);
+                assertEquals(signed, LocalProofVerifier.reviewHeaders(challenge, solution));
+                assertEquals(signed, ProofSource.matchingHeaders(challenge, solution, false));
+                for (String changed : List.of(other.replace("    n", "  n"), other.replace("n = n", "n = 1"),
+                        other.replaceFirst("\\R", " "))) {
+                    byte[] bad = (changed + " := by rfl\n").getBytes(UTF_8);
+                    assertThrows(IOException.class, () -> LocalProofVerifier.reviewHeaders(challenge, bad));
+                    assertThrows(IOException.class, () -> ProofSource.matchingHeaders(challenge, bad, false));
+                }
+            }
+        }
+    }
+
     @Test void reviewRejectsMissingOrInjectedDeclarationsAndEveryHeaderChange() {
         byte[] challenge = (WRAPPED + " := by sorry\n").getBytes(UTF_8);
         String solution = WRAPPED + " := by\n  rfl\n";
-        for (String bad : List.of(solution.replace("\r\n", "\n"), solution.replace("    n", "  n"),
+        for (String bad : List.of(solution.replace("\r\n", "\r"), solution.replace("    n", "  n"),
                 solution.replace("n = n", "n = 1"), solution.replace("Trial.last", "Trial.other"),
                 solution + solution, solution + FIRST + " := by trivial\n", WRAPPED, WRAPPED + " :=",
                 WRAPPED + " :=\n  by\n  -- no proof\n", WRAPPED + " :=\n  by sorry\n", WRAPPED + " := rfl",

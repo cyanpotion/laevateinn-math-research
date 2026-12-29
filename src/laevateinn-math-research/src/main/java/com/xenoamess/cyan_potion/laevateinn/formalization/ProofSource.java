@@ -82,7 +82,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
         MORE(COVERAGE, "起与 Challenge 对不上，声明总数较多。请检查额外的顶层声明。"),
         TARGET(COVERAGE, "声明名与 Challenge 不符。请逐项核对两份文件和 claims 中的 target。"),
         ORDER(MISMATCH, "声明顺序与 Challenge 不符。请按 claims 顺序排列两份文件。"),
-        HEADER(MISMATCH, "声明头与 Challenge 不一致。请逐字对齐参数、类型、空格和换行，保留各自的证明。"),
+        HEADER(MISMATCH, "声明头与 Challenge 不一致。请逐字对齐参数、类型、空格和分行位置，保留各自的证明。CRLF 和 LF 都算一次换行。"),
         MISSING_TARGET(COVERAGE, "起与 claims 对不上，声明总数较少。请补齐目标，不要删减清单。"),
         EXTRA_TARGET(COVERAGE, "起与 claims 对不上，声明总数较多。请核对清单漏项和额外的顶层声明。"),
         CLAIM_NAME(MISMATCH, "声明名与 claims 的 target 不符。请逐项对齐名称。"),
@@ -197,6 +197,13 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
         boolean prelude = challengeBody.length != challenge.length;
         var expected = headers(challengeBody, true, prelude);
         var actual = headers(solutionBody, false, prelude);
+        // Keep the original Challenge digests for the inventory. On mismatch only,
+        // compare declarations by line, preserving every space and line boundary.
+        var signed = expected;
+        if (!expected.equals(actual)) {
+            expected = headers(challengeBody, true, prelude, true);
+            actual = headers(solutionBody, false, prelude, true);
+        }
         if (sameOrder) {
             requireTargets(List.copyOf(expected.keySet()), actual.keySet(), false);
             int item = 0;
@@ -208,7 +215,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
             require(expected.keySet().equals(actual.keySet()), COVERAGE);
             require(expected.equals(actual), MISMATCH);
         }
-        return expected;
+        return signed;
     }
 
     static void requireTargets(List<String> expected, Set<String> names, boolean claims) throws IOException {
@@ -257,6 +264,11 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
 
     // Slice the original text so internal line breaks, indentation and spaces all count toward the digest.
     private static Map<String, String> headers(byte[] bytes, boolean challenge, boolean prelude) throws IOException {
+        return headers(bytes, challenge, prelude, false);
+    }
+
+    private static Map<String, String> headers(byte[] bytes, boolean challenge, boolean prelude,
+                                               boolean compareLines) throws IOException {
         String source = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         var result = new LinkedHashMap<String, String>();
         Part part = Part.DECLARATION;
@@ -301,7 +313,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
                     continue;
                 }
                 String header = source.substring(start, lines.start() + separator).stripTrailing();
-                addHeader(result, header, declaration);
+                addHeader(result, compareLines ? header.replace("\r\n", "\n") : header, declaration);
                 proof = raw.substring(separator + 2).strip();
                 if (proof.isEmpty()) {
                     part = Part.BY;
