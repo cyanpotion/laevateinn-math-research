@@ -67,16 +67,6 @@ final class TextSearch {
         partial |= scanPdf(bytes, 0, (content, page) -> lines(content, page, false));
     }
 
-    static String readPage(byte[] bytes, int wanted) throws IOException {
-        if (wanted < 1) throw new IOException();
-        var selected = new StringBuilder();
-        scanPdf(bytes, wanted, (content, page) -> {
-            selected.append(content);
-            return false;
-        });
-        return selected.toString();
-    }
-
     // Reuse the search layout for an exact result, extracting only its page after validating the book.
     static List<String> readRows(byte[] bytes, int page, int first, int last) throws IOException {
         if (page < 1 || first < 1 || last < first) throw new IOException();

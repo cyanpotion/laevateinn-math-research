@@ -12,6 +12,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.IntStream;
@@ -128,21 +129,24 @@ public final class ShelfResults {
             if (first < 1 || last < first || !store.open(paper.id()).equals(paper)) throw new IOException();
             String source = store.readVersion(paper.id(), edition, Formalization.readBudget());
             SearchDesk.checkCancelled();
+            Iterator<String> rows;
+            int line = 0;
             if (page == 0) {
                 if (!stamp.equals(digest(source.getBytes(UTF_8)))) throw new IOException();
+                rows = source.lines().iterator();
             } else {
                 if (!source.startsWith("% Read-only PDF import.")) throw new IOException();
                 byte[] pdf = store.readPdf(paper.id(), edition, PaperPdf.bookByteBudget());
                 if (!stamp.equals(digest(pdf))) throw new IOException();
-                source = TextSearch.readPage(pdf, page);
+                rows = TextSearch.readRows(pdf, page, first, last).iterator();
+                line = first - 1;
             }
-            var rows = source.lines().iterator();
             var out = new StringBuilder(page == 0 ? "存档源码" : "导入 PDF 的文字层");
-            for (int line = 0; line < last; line++) {
+            while (line < last) {
                 SearchDesk.checkCancelled();
                 if (!rows.hasNext()) throw new IOException();
                 String row = rows.next();
-                if (line + 1 >= first) out.append('\n').append(line + 1).append("　").append(row);
+                if (++line >= first) out.append('\n').append(line).append("　").append(row);
             }
             return out.toString();
         };
