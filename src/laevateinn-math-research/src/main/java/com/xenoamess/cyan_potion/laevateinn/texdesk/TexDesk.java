@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.texdesk;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight.Kind;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight.Report;
@@ -13,11 +14,12 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -26,9 +28,7 @@ import static java.nio.file.StandardOpenOption.WRITE;
 
 /** Append-only, anonymous TeX attachments to a saved desk edition. Does not invoke a typesetter. */
 public final class TexDesk {
-    private static final int MAX_BYTES = 2 * 1024 * 1024;
-    private static final int MAX_COPIES = 9999;
-    private static final Pattern NAME = Pattern.compile("r[0-9]{4}-[0-9a-f]{64}\\.tex");
+    private static final Pattern NAME = Pattern.compile("r([0-9]{4}|[1-9][0-9]{4,})-[0-9a-f]{64}\\.tex");
     private static final Pattern PRIVATE = Pattern.compile(
             "(?i)\\\\author\\b(?!\\s*\\{\\s*(?:anonymous\\s*)?})"
             + "|\\\\(?:email|address|affil|affiliation|institute|orcid|orcidlink|thanks|authornote)\\b"
@@ -47,17 +47,17 @@ public final class TexDesk {
 
     private TexDesk() { }
 
-    private record Snapshot(String base, Path directory, String folder, int count, String previous, String latest,
+    private record Snapshot(String base, Path directory, String folder, long count, String previous, String latest,
                             String text, String archived) {
         String marker() {
             // A copy moved to a different collection keeps the same paper id and source digest.
             return "% 保留首行，在下方粘贴匿名英文 TeX。首行不写入文件。  " + folder + "  "
                     + (count == 0 ? "笔记源码" : "手写稿第 " + count + " 份") + "  "
-                    + digest(directory + "\n" + base + "\n" + latest);
+                    + digest(directory + "\n" + base + "\n", latest.getBytes(UTF_8));
         }
 
-        String name(int index, String source) {
-            return String.format(Locale.ROOT, "r%04d-", index) + digest(base + "\n" + index + "\n" + source) + ".tex";
+        String name(long index, byte[] source) {
+            return String.format(Locale.ROOT, "r%04d-", index) + digest(base + "\n" + index + "\n", source) + ".tex";
         }
 
         @Override public String toString() { return "TeX snapshot"; }
@@ -157,13 +157,13 @@ public final class TexDesk {
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile, String form)
             throws IOException {
         if (edition < 1) return MISSING;
-        if (form == null || form.length() > MAX_BYTES + 512) return "未保存。请提供不超过 2 MiB 的英文 TeX 源码。";
-        int newline = form.indexOf('\n');
+        int newline = form == null ? -1 : form.indexOf('\n');
         if (newline < 0) return "未保存。请保留编辑框首行，在下一行粘贴源码。";
         String source = form.substring(newline + 1);
-        if (source.isBlank() || source.getBytes(UTF_8).length > MAX_BYTES || !UTF_8.newEncoder().canEncode(source)
-                || source.chars().anyMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t')) {
-            return "未保存。请提供不超过 2 MiB 的非空 UTF-8 文本并移除特殊控制字符。";
+        // A surrogate that remains after code point decoding is unpaired and cannot be encoded as UTF-8.
+        if (source.isBlank() || source.codePoints().anyMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE
+                || Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t')) {
+            return "未保存。请提供非空 UTF-8 文本并移除特殊控制字符。";
         }
         if (PRIVATE.matcher(source).find()) {
             return "未保存。检测到可能的署名、联系方式、私有路径或凭据。请先去除这些内容，另在身份卡中管理署名。";
@@ -191,9 +191,9 @@ public final class TexDesk {
                     if (notebook.kind(paperId) != Notebook.Kind.NOTES || notebook.run(paperId).isEmpty()) return READ_ONLY;
                     if (s.text.equals(source)) return "内容没有变化，未新增手写稿。\n"
                             + report(notebook, paperId, edition, gameHome, profile);
-                    if (s.count >= MAX_COPIES) return "本版手写稿已达到上限，请另存新版笔记。";
-                    String relative = s.folder + s.name(s.count + 1, source);
-                    notebook.store().saveEvidence(paperId, relative, Optional.empty(), source.getBytes(UTF_8));
+                    byte[] bytes = source.getBytes(UTF_8);
+                    String relative = s.folder + s.name(s.count + 1, bytes);
+                    notebook.store().saveEvidence(paperId, relative, Optional.empty(), bytes);
                     return "已记入本篇本地 Git。\n" + describe(edition, s.count + 1, relative,
                             history(s.latest, s.text, source), source, check) + workingCopy(notebook, paperId, edition, s);
                 }
@@ -218,8 +218,8 @@ public final class TexDesk {
             var store = notebook.store();
             var paper = store.open(id);
             if (edition > paper.versions().size()) throw new IOException();
-            String original = store.readVersion(id, edition, MAX_BYTES);
-            String base = digest(id + "\n" + edition + "\n" + original);
+            String original = store.readVersion(id, edition);
+            String base = digest(id + "\n" + edition + "\n", original.getBytes(UTF_8));
             String folder = String.format(Locale.ROOT, "research/texdesk/v%03d/", edition);
             Path dir = paper.directory();
             var initial = new Snapshot(base, dir, folder, 0, "", "", original, original);
@@ -228,23 +228,32 @@ public final class TexDesk {
                 if (Files.notExists(dir, NOFOLLOW_LINKS)) return initial;
                 if (!regular(dir, true)) throw new IOException();
             }
+            // r10000 follows r9999 numerically. Only the last two names are needed for the report.
+            var numbers = new HashSet<Long>();
+            long count = 0;
+            String latest = "", previous = "";
             try (var files = Files.list(dir)) {
-                var copies = files.limit(MAX_COPIES + 1L).sorted().toList();
-                if (copies.isEmpty()) return initial;
-                if (copies.size() > MAX_COPIES) throw new IOException();
-                int count = 0;
-                for (Path copy : copies) {
-                    String name = copy.getFileName().toString();
-                    if (!NAME.matcher(name).matches() || Integer.parseInt(name.substring(1, 5)) != ++count) {
-                        throw new IOException();
+                var copies = files.iterator();
+                while (copies.hasNext()) {
+                    String name = copies.next().getFileName().toString();
+                    var match = NAME.matcher(name);
+                    if (!match.matches()) throw new IOException();
+                    long number = Long.parseLong(match.group(1));
+                    if (number == 0 || !numbers.add(number)) throw new IOException();
+                    if (number > count) {
+                        previous = latest;
+                        latest = name;
+                        count = number;
+                    } else if (number == count - 1) {
+                        previous = name;
                     }
                 }
-                String latest = copies.getLast().getFileName().toString();
-                String text = readCopy(notebook, id, initial, latest, count);
-                String previous = count > 1 ? copies.get(count - 2).getFileName().toString() : "";
-                return new Snapshot(base, paper.directory(), folder, count, previous, latest, text, original);
             }
-        } catch (IOException | java.io.UncheckedIOException | SecurityException failure) {
+            if (count == 0) return initial;
+            if (count != numbers.size()) throw new IOException(); // a gap in the sequence
+            String text = readCopy(notebook, id, initial, latest, count);
+            return new Snapshot(base, paper.directory(), folder, count, previous, latest, text, original);
+        } catch (IOException | java.io.UncheckedIOException | NumberFormatException | SecurityException failure) {
             throw new IOException(UNAVAILABLE);
         }
     }
@@ -254,17 +263,9 @@ public final class TexDesk {
         try {
             var paper = notebook.store().open(id);
             if (paper.versions().size() != edition) return "\n历史版未与当前工作稿对比。";
-            Path folder = snapshot.directory.resolve("manuscript");
-            Path file = folder.resolve("main.tex");
-            if (!paper.directory().equals(snapshot.directory) || !regular(folder, true) || !regular(file, false)) {
-                throw new IOException();
-            }
-            String working;
-            try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
-                byte[] bytes = input.readNBytes(MAX_BYTES + 1);
-                if (bytes.length > MAX_BYTES) throw new IOException();
-                working = UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
-            }
+            if (!paper.directory().equals(snapshot.directory)) throw new IOException();
+            byte[] bytes = RecoveryFiles.read(snapshot.directory.resolve("manuscript/main.tex"));
+            String working = UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
             if (!notebook.store().open(id).equals(paper)) throw new IOException();
             String heading = "\n主稿对照 · 工作稿与第 " + edition + " 版归档源码";
             return heading + (snapshot.archived.equals(working) ? "一致。"
@@ -281,14 +282,13 @@ public final class TexDesk {
                 && !a.isSymbolicLink() && path.toRealPath().equals(path);
     }
 
-    private static String readCopy(Notebook notebook, String id, Snapshot snapshot, String name, int number)
+    private static String readCopy(Notebook notebook, String id, Snapshot snapshot, String name, long number)
             throws IOException {
         Path file = snapshot.directory.resolve(snapshot.folder).resolve(name);
         if (!regular(file, false)) throw new IOException();
-        byte[] bytes = notebook.store().readEvidence(id, snapshot.folder + name, MAX_BYTES).orElseThrow(IOException::new);
-        String text = UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
-        if (!name.equals(snapshot.name(number, text))) throw new IOException();
-        return text;
+        byte[] bytes = notebook.store().readEvidence(id, snapshot.folder + name).orElseThrow(IOException::new);
+        if (!name.equals(snapshot.name(number, bytes))) throw new IOException();
+        return UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
     }
 
     private static String history(String name, String old, String current) {
@@ -296,7 +296,7 @@ public final class TexDesk {
         return "上一份手写稿仍在同一目录下 " + name + "\n" + TexReview.changes(old, current);
     }
 
-    private static String describe(int edition, int count, String file, String history, String source, Report check) {
+    private static String describe(int edition, long count, String file, String history, String source, Report check) {
         return "英文原稿  ·  笔记第 " + edition + " 版  ·  第 " + count + " 份手写稿\n"
                 + "在「打开目录」中查找\n" + file + "\n"
                 + (history.isEmpty() ? "首次手写前的笔记源码仍保留在本版存档中。" : history)
@@ -315,8 +315,9 @@ public final class TexDesk {
         var text = new StringBuilder("预检只查看这一份源码。未展开宏或核对书目，无法保证执行安全。");
         if (check.issues().isEmpty()) return text.append("\n暂未发现可定位的问题。").toString();
         text.append("\n需核对 ").append(check.issues().size()).append(" 处。");
-        for (var issue : check.issues().stream()
-                .sorted(Comparator.comparing(TexDesk::blocking).reversed()).limit(10).toList()) {
+        var blocking = check.issues().stream().filter(TexDesk::blocking);
+        var warnings = check.issues().stream().filter(issue -> !blocking(issue));
+        for (var issue : Stream.concat(blocking, warnings).limit(10).toList()) {
             text.append("\n第 ").append(issue.line()).append(" 行  ");
             text.append(excerpt ? switch (issue.kind()) {
                 case EXTERNAL_ACTION -> "可能访问外部文件或程序";
@@ -334,9 +335,11 @@ public final class TexDesk {
         return text.toString();
     }
 
-    private static String digest(String text) {
+    private static String digest(String prefix, byte[] content) {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(UTF_8)));
+            var hash = MessageDigest.getInstance("SHA-256");
+            hash.update(prefix.getBytes(UTF_8));
+            return HexFormat.of().formatHex(hash.digest(content));
         } catch (NoSuchAlgorithmException unavailable) {
             throw new AssertionError(unavailable);
         }

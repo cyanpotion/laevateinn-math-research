@@ -12,22 +12,23 @@ import java.util.stream.Collectors;
 
 /** Diagnostics for a handwritten attachment, separate from the shelf's generated main.tex. */
 final class TexReview {
-    private static final int MAX_LINES = 100_000;
-
     private TexReview() { }
 
     // Report the extent, not a count of modified lines. Internal lines can be unchanged.
     static String changes(String previous, String current) {
-        String[] old = previous.lines().limit(MAX_LINES + 1).toArray(String[]::new);
-        String[] next = current.lines().limit(MAX_LINES + 1).toArray(String[]::new);
-        if (old.length > MAX_LINES || next.length > MAX_LINES) {
-            return "行数超出对比上限，请在论文目录核对前后两份手写稿。";
-        }
-        int first = 0, left = old.length, right = next.length;
-        while (first < left && first < right && old[first].equals(next[first])) first++;
-        while (first < left && first < right && old[left - 1].equals(next[right - 1])) {
-            left--;
-            right--;
+        long first = 0, left = previous.lines().count(), right = current.lines().count();
+        var old = previous.lines().iterator();
+        var next = current.lines().iterator();
+        while (old.hasNext() && next.hasNext() && old.next().equals(next.next())) first++;
+        // Align the ends after an insertion or deletion. Keep only the last run of equal lines.
+        long remaining = Math.min(left, right) - first;
+        if (remaining > 0) {
+            old = previous.lines().skip(left - remaining).iterator();
+            next = current.lines().skip(right - remaining).iterator();
+            long suffix = 0;
+            while (old.hasNext() && next.hasNext()) suffix = old.next().equals(next.next()) ? suffix + 1 : 0;
+            left -= suffix;
+            right -= suffix;
         }
         if (first == left && first == right) return "与上一份逐行相同，仅换行方式或末尾换行不同。";
         String difference;
@@ -38,7 +39,7 @@ final class TexReview {
         return difference + "。如改动结论、证明或引文，请复查相应证据。";
     }
 
-    private static String range(int first, int end) {
+    private static String range(long first, long end) {
         return "第 " + (first + 1) + (first + 1 == end ? "" : " 至 " + end) + " 行";
     }
 

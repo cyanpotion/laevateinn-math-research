@@ -8,8 +8,12 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TexDeskTest {
@@ -54,7 +58,7 @@ class TexDeskTest {
     private static String receipt(String report) {
         String name = report.lines().filter(line -> line.startsWith("research/texdesk/"))
                 .findFirst().orElseThrow(() -> new AssertionError(report));
-        assertTrue(name.matches("research/texdesk/v[0-9]{3}/r[0-9]{4}-[0-9a-f]{64}\\.tex"));
+        assertTrue(name.matches("research/texdesk/v[0-9]{3,}/r[0-9]{4,}-[0-9a-f]{64}\\.tex"));
         return name;
     }
 
@@ -99,6 +103,75 @@ class TexDeskTest {
         assertArrayEquals(preview, Files.readAllBytes(pdf));
         assertEquals(1, notebook.store().open(id).versions().size());
         assertEquals(run, notebook.run(id));
+    }
+
+    @Test
+    void longArchiveAndHandwrittenCopiesKeepTheirTailAndStillRejectUnsafeEdits() throws Exception {
+        start();
+        String prefix = "% Long anonymous proof.\n".repeat(100_001);
+        String archived = prefix + TEX;
+        notebook.store().saveDraft(id, archived, null);
+        assertTrue(TexDesk.template(notebook, id, 1, home, profile).endsWith(archived));
+        assertTrue(show(1).contains("工作稿与第 1 版归档源码一致"));
+        String next = archived.replace("The secret", "The revised") + "% 𝔸\n";
+        String result = save(1, form(1, next));
+        String first = receipt(result);
+        assertTrue(Files.size(paper.resolve(first)) > 2L * 1024 * 1024);
+        assertEquals(next, Files.readString(paper.resolve(first)));
+
+        notebook = new Notebook(home, profile);
+        String edit = TexDesk.template(notebook, id, 1, home, profile);
+        assertTrue(edit.endsWith(next));
+        String before = head();
+        assertTrue(save(1, edit + "% API_KEY=Private\n").contains("凭据"));
+        String blocked = save(1, edit.replace("The revised", "\\input{../Private}"));
+        assertTrue(blocked.contains("未保存") && blocked.contains("第 100004 行"), blocked);
+        assertEquals(before, head());
+        String changed = save(1, edit.replace("The revised", "\\cite{Private}"));
+        assertTrue(changed.contains("上一份第 100004 行、本份第 100004 行"), changed);
+        assertTrue(changed.contains("正文引文键出现 1 次"), changed);
+        assertFalse(changed.contains("Private"));
+        assertEquals(archived, notebook.store().readVersion(id, 1));
+        Files.writeString(paper.resolve("manuscript/main.tex"), archived.replace("The secret", "\\cite{Private}"));
+        String report = show(1);
+        assertTrue(report.contains("仅工作稿有 1 个，仅归档有 0 个"), report);
+        assertFalse(report.contains("Private"));
+    }
+
+    @Test
+    void fourDigitCopiesRollOverNumericallyAndMalformedSequencesStayUnreadable() throws Exception {
+        draft();
+        Path folder = Files.createDirectories(paper.resolve("research/texdesk/v001"));
+        var sha = MessageDigest.getInstance("SHA-256");
+        String base = HexFormat.of().formatHex(sha.digest((id + "\n1\n"
+                + notebook.store().readVersion(id, 1)).getBytes(UTF_8)));
+        // Reproduce the existing on-disk layout without creating thousands of Git commits.
+        for (int i = 1; i <= 9999; i++) {
+            String text = TEX + "% " + i + "\n";
+            String digest = HexFormat.of().formatHex(sha.digest((base + "\n" + i + "\n" + text).getBytes(UTF_8)));
+            Files.writeString(folder.resolve(String.format(Locale.ROOT, "r%04d-%s.tex", i, digest)), text);
+        }
+        String edit = form(1, TEX);
+        assertTrue(edit.contains("手写稿第 9999 份"));
+        String file = receipt(save(1, edit));
+        assertTrue(file.contains("v001/r10000-"));
+        notebook = new Notebook(home, profile);
+        String report = show(1);
+        assertEquals(file, receipt(report));
+        assertTrue(report.contains("上一份手写稿仍在同一目录下 r9999-"), report);
+        assertTrue(save(1, edit).contains("已变化"));
+        String next = receipt(save(1, form(1, TEX + "% next")));
+        assertTrue(next.contains("v001/r10001-"));
+        String before = head();
+        Path last = paper.resolve(next);
+        for (String number : List.of("10000", "10002", "010001", "0", "9".repeat(24))) {
+            Path invalid = folder.resolve("r" + number + "-" + "0".repeat(64) + ".tex");
+            Files.move(last, invalid);
+            assertThrows(IOException.class, () -> TexDesk.template(notebook, id, 1, home, profile));
+            Files.move(invalid, last);
+        }
+        assertEquals(before, head());
+        assertEquals(next, receipt(show(1)));
     }
 
     @Test
@@ -182,7 +255,7 @@ class TexDeskTest {
         draft();
         String before = head();
         for (String source : List.of("\\author{Private}", "\\affil{Private}", "% name@example.invalid",
-                "% 0000-0000-0000-000X", "% API_KEY=Private", "\u0000", "\uD800", "  ", "x".repeat(2097153))) {
+                "% 0000-0000-0000-000X", "% API_KEY=Private", "\u0000", "\uD800", "  ")) {
             String result = save(1, form(1, source));
             assertTrue(result.contains("未保存"));
             assertFalse(result.contains("Private"));
@@ -335,7 +408,26 @@ class TexDeskTest {
         assertTrue(TexReview.changes(TEX, added).contains("本份新增第 3 行"));
         assertTrue(TexReview.changes(added, TEX).contains("删除了上一份的第 3 行"));
         assertTrue(TexReview.changes(TEX, TEX.replace("\n", "\r\n")).contains("仅换行方式"));
-        assertTrue(TexReview.changes(TEX, "\n".repeat(100_001)).contains("超出对比上限"));
+        String longTail = "\n".repeat(100_001);
+        assertTrue(TexReview.changes(TEX + longTail, added + longTail).contains("本份新增第 3 行"));
+        assertTrue(TexReview.changes(longTail + added, longTail + TEX).contains("删除了上一份的第 100004 行"));
+    }
+
+    @Test
+    void linkedWorkingFileAndLinkedManualSourceAreNotTrustedAsPrivateCopies() throws Exception {
+        draft();
+        String file = receipt(save(1, form(1, TEX)));
+        String before = head();
+        Path alias = home.resolve("other.tex");
+        Files.createLink(alias, paper.resolve("manuscript/main.tex"));
+        assertTrue(show(1).contains("无法核对工作稿"));
+        Files.delete(alias);
+        Files.createLink(alias, paper.resolve(file));
+        assertThrows(IOException.class, () -> TexDesk.template(notebook, id, 1, home, profile));
+        assertEquals("", TexDesk.excerpt(notebook, id, 1, home, profile));
+        assertEquals(before, head());
+        Files.delete(alias);
+        assertEquals(file, receipt(show(1)));
     }
 
     @Test
