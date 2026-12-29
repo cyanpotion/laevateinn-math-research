@@ -3,6 +3,9 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Receipt;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamCause;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamStop;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,6 +14,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -34,6 +38,91 @@ final class StudioBudgetTest {
 
     private StudioBudget.Ticket begin(StudioBudget room, String paper) throws IOException {
         return room.begin(registration, paper, 5, false, "test-model", UUID.randomUUID());
+    }
+
+    private void stop(UUID id, StreamCause cause, boolean allowed) throws IOException {
+        BudgetLog.checkpointResponse(profile, new Receipt(id, "req_private", "resp_private", 218),
+                new StreamStop(id, cause, allowed));
+    }
+
+    @Test void onlyTheActualReconnectGetsAnotherNumberAndItFollowsTheReportScope() throws Exception {
+        var room = new StudioBudget(profile, clock);
+        var first = UUID.randomUUID();
+        var second = UUID.randomUUID();
+        room.save("one", room.template("one").replace("本篇累计请求=不限", "本篇累计请求=2"));
+        try (var initial = room.begin(registration, "one", 4, false, "test-model", first)) {
+            stop(first, StreamCause.TRUNCATED_EVENT, true);
+            assertFalse(room.report(null).contains("直连中断"));
+            initial.finish(Outcome.FAILED);
+            try (var other = begin(room, "two")) {
+                other.finish(Outcome.COMPLETED);
+            }
+            try (var retry = initial.reconnect(second)) {
+                stop(second, StreamCause.MISSING_COMPLETION, true);
+                retry.finish(Outcome.UNKNOWN);
+                assertThrows(IOException.class, () -> retry.reconnect(UUID.randomUUID()));
+            }
+        }
+        var ledger = profile.resolve("research-budget/requests.bin");
+        var saved = Files.readAllBytes(ledger);
+        var reopened = new StudioBudget(profile, clock);
+        var report = reopened.report("one");
+        assertTrue(report.contains("第 2 笔 · 第 1 笔的重连"));
+        assertTrue(report.contains("直连中断 · 回复流在事件中途结束 · 当时允许自动接续 · 重连见第 2 笔"));
+        assertTrue(report.contains("直连中断 · 未收到成功完成事件 · 当时允许自动接续 · 未见重连记录"));
+        assertFalse(reopened.report("two").contains("直连中断"));
+        var all = reopened.report(null);
+        assertTrue(all.contains("第 3 笔 · 第 1 笔的重连"));
+        assertTrue(all.contains("回复流在事件中途结束 · 当时允许自动接续 · 重连见第 3 笔"));
+        for (String hidden : List.of("private", first.toString(), second.toString(), registration.toString(),
+                "TRUNCATED_EVENT", "MISSING_COMPLETION")) assertFalse(all.contains(hidden));
+        assertArrayEquals(saved, Files.readAllBytes(ledger));
+    }
+
+    @Test void serviceStopsKeepTheirRecordedDecisionWithoutInferringCurrentRetryPolicy() throws Exception {
+        var room = new StudioBudget(profile, clock);
+        for (var cause : List.of(StreamCause.STREAM_TEMPORARY, StreamCause.STREAM_UNKNOWN_ERROR,
+                StreamCause.SEARCH_UNVERIFIED, StreamCause.TRAILING_EVENT)) {
+            var id = UUID.randomUUID();
+            try (var ticket = room.begin(registration, "one", 6, true, "test-model", id)) {
+                stop(id, cause, false);
+                ticket.finish(Outcome.FAILED);
+            }
+        }
+        var report = new StudioBudget(profile, clock).report("one");
+        for (var cause : List.of("回复流报告临时服务异常", "回复流报告未识别的错误", "未确认检索完成", "结束标记后仍有残缺事件")) {
+            assertTrue(report.contains("直连中断 · " + cause + " · 当时不允许自动接续 · 未见重连记录"));
+        }
+    }
+
+    @Test void legacyOrCorruptDiagnosticsAndUnrelatedOutcomesCannotInventResearchFailures() throws Exception {
+        var room = new StudioBudget(profile, clock);
+        var legacy = UUID.randomUUID();
+        var damaged = UUID.randomUUID();
+        try (var ticket = room.begin(registration, "one", 4, false, "test-model", legacy)) {
+            BudgetLog.checkpointResponse(profile, new Receipt(legacy, "", "resp_private", 5));
+            ticket.finish(Outcome.FAILED);
+        }
+        try (var ticket = room.begin(registration, "one", 4, false, "test-model", damaged)) {
+            stop(damaged, StreamCause.TRUNCATED_EVENT, true);
+            ticket.finish(Outcome.FAILED);
+        }
+        var file = profile.resolve("research-session-receipts").resolve(damaged.toString());
+        Files.writeString(file, "private invalid diagnostic");
+        for (var outcome : List.of(Outcome.COMPLETED, Outcome.REJECTED, Outcome.FAILED)) {
+            var id = UUID.randomUUID();
+            int step = outcome == Outcome.FAILED ? 0 : 4;
+            try (var ticket = room.begin(registration, "one", step, false, "test-model", id)) {
+                stop(id, StreamCause.TRUNCATED_EVENT, true);
+                ticket.finish(outcome);
+            }
+        }
+        var report = new StudioBudget(profile, clock).report(null);
+        assertTrue(report.contains("失败或拒绝 4 次"));
+        assertFalse(report.contains("直连中断"));
+        assertFalse(report.contains("private"));
+        assertEquals("private invalid diagnostic", Files.readString(file));
+        assertTrue(BudgetLog.responseStop(profile, legacy).isEmpty());
     }
 
     @Test void reservationsAreDurableBeforeTransportAndNeverContainMessagesOrAccountLabels() throws Exception {

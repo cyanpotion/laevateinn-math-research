@@ -489,6 +489,9 @@ final class StudioBudget {
         if (!numbers.isEmpty()) {
             for (int i = 0; i < rows.size(); i++) numbers.replace(rows.get(i).request().requestId(), i + 1);
         }
+        // A reconnect always follows its predecessor, even with equal timestamps. An eligible
+        // stream stop alone cannot prove a new request passed the grant and budget checks.
+        var reconnects = new HashMap<String, Integer>();
         for (int i = rows.size() - 1; i >= first; i--) {
             var receipt = rows.get(i);
             var r = receipt.request();
@@ -501,6 +504,7 @@ final class StudioBudget {
             };
             out.append("第 ").append(i + 1).append(" 笔 · ");
             if (receipt.reconnectOf() != null) {
+                reconnects.put(receipt.reconnectOf().toString(), i + 1);
                 out.append("第 ").append(numbers.get(receipt.reconnectOf().toString())).append(" 笔的重连 · ");
             }
             if (r.step() == 0) out.append("中文伴读 · ");
@@ -511,7 +515,32 @@ final class StudioBudget {
                     .append(!running && receipt.usage().outcome() == Outcome.UNKNOWN ? " 记录至 " : " 至 ")
                     .append(running ? "现在" : receipt.ended().truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
                     .append("\n");
+            if (!running && r.step() > 0 && (receipt.usage().outcome() == Outcome.FAILED
+                    || receipt.usage().outcome() == Outcome.UNKNOWN)) {
+                appendStreamStop(out, r.requestId(), reconnects.get(r.requestId()));
+            }
         }
         return out.toString();
+    }
+
+    private void appendStreamStop(StringBuilder out, String request, Integer reconnect) {
+        try {
+            var stop = BudgetLog.responseStop(profile, UUID.fromString(request)).orElse(null);
+            if (stop == null) return;
+            String cause = switch (stop.cause()) {
+                case STREAM_TEMPORARY -> "回复流报告临时服务异常";
+                case STREAM_UNKNOWN_ERROR -> "回复流报告未识别的错误";
+                case SEARCH_UNVERIFIED -> "未确认检索完成";
+                case MISSING_COMPLETION -> "未收到成功完成事件";
+                case TRUNCATED_EVENT -> "回复流在事件中途结束";
+                case TRAILING_EVENT -> "结束标记后仍有残缺事件";
+            };
+            out.append("直连中断 · ").append(cause)
+                    .append(stop.reconnectAllowed() ? " · 当时允许自动接续" : " · 当时不允许自动接续")
+                    .append(reconnect == null ? " · 未见重连记录" : " · 重连见第 " + reconnect + " 笔")
+                    .append('\n');
+        } catch (IOException | RuntimeException unavailable) {
+            // A missing or invalid diagnostic must never hide the ledger or disclose local data.
+        }
     }
 }
