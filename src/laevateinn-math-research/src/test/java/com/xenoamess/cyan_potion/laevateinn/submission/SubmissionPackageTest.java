@@ -3,9 +3,12 @@ package com.xenoamess.cyan_potion.laevateinn.submission;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle;
+import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Material;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.apache.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification;
 import org.apache.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile;
 import org.junit.jupiter.api.Test;
@@ -15,8 +18,10 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.zip.ZipFile;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -94,6 +99,82 @@ class SubmissionPackageTest {
         assertTrue(failure.getMessage().contains("匿名"));
         assertFalse(failure.getMessage().contains("Example"));
         assertNull(failure.getCause());
+        assertFalse(Files.exists(home.resolve("drafts")));
+    }
+
+    @Test void theSameLongEditionSurvivesSnapshotExportDraftPackagingAndAttachmentApproval() throws Exception {
+        var book = new Notebook(home, home.resolve("profile"));
+        String id = book.store().create("paths", "Paths").id();
+        String source = ("A finite path. ".repeat(18) + "\n").repeat(16_384) + "Last edge.";
+        assertTrue(source.getBytes(UTF_8).length > (4 << 20));
+        Path pdf = home.resolve("long.pdf");
+        try (var doc = Loader.loadPDF(PaperPdf.draft("Paths", "An edge joins two vertices."))) {
+            var page = doc.getPage(0);
+            var streams = new ArrayList<PDStream>();
+            page.getContentStreams().forEachRemaining(streams::add);
+            var padding = new PDStream(doc);
+            try (var out = padding.createOutputStream()) {
+                byte[] spaces = " ".repeat(8192).getBytes(UTF_8);
+                for (int i = 0; i < 45 * 128; i++) out.write(spaces);
+            }
+            streams.add(padding);
+            page.setContents(streams);
+            doc.save(pdf.toFile());
+        }
+        assertTrue(Files.size(pdf) > (32 << 20));
+        book.store().saveDraft(id, source, Files.readAllBytes(pdf));
+        Path archived = home.resolve("snapshot.zip");
+        var preview = ReproductionBundle.preview(book.store(), id, 1, Set.of(Material.SOURCE, Material.PDF));
+        var digest = preview.receipt().archiveSha256();
+        preview.export(archived, new ReproductionBundle.Approval(digest, true));
+        assertEquals(1, preview.receipt().manifest().schema());
+        assertEquals(preview.receipt(), ReproductionBundle.verify(archived, digest));
+        Files.write(archived, new byte[]{1}, StandardOpenOption.APPEND);
+        assertThrows(IOException.class, () -> ReproductionBundle.verify(archived));
+
+        var editor = preview(book, id, 1, "源码和PDF", false);
+        editor.export(preview(book, id, 1, "源码和PDF", false), editor.confirmation());
+        Path pack = home.resolve("drafts/editor.zip");
+        assertTrue(Files.size(pack) > (48 << 20));
+        try (var zip = new ZipFile(pack.toFile());
+             var tex = zip.getInputStream(zip.getEntry("main.tex"));
+             var document = zip.getInputStream(zip.getEntry("main.pdf"))) {
+            assertArrayEquals(source.getBytes(UTF_8), tex.readAllBytes());
+            Path packed = home.resolve("packed.pdf");
+            Files.copy(document, packed);
+            assertEquals(-1, Files.mismatch(pdf, packed));
+        }
+        Path profile = home.resolve("profile");
+        var attachment = SubmissionPackage.attachments(pack.toString(), profile, book.collection());
+        assertTrue(attachment.confirmation().contains(Files.size(pack) + " 字节"));
+        assertTrue(editor.confirmation().contains(attachment.digest()));
+        Files.write(pack, new byte[]{1}, StandardOpenOption.APPEND);
+        assertNotEquals(attachment.digest(), SubmissionPackage.attachments(pack.toString(), profile, book.collection()).digest());
+    }
+
+    @Test void scansToTheEndOfLongEditorialTextAndSourceWithoutQuotingRejectedContent() throws IOException {
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        String id = book.store().create("trees", "Trees").id();
+        book.store().saveDraft(id, "Every tree is connected.", null);
+        String letter = "A note about the revisions.\n".repeat(10_000) + "Final note.";
+        String form = SubmissionPackage.template(false, false)
+                .replace("新目录=\n", "新目录=" + home.resolve("drafts") + "\n")
+                .replace("必交=投稿附信、英文亮点、作者声明", "必交=投稿附信")
+                .replace("[投稿附信]\n", "[投稿附信]\n" + letter + "\n");
+        var prepared = SubmissionPackage.preview(book, profile, id, 1, "Example", "Note", form);
+        assertTrue(prepared.confirmation().contains(letter));
+        String privateText = "api_key=" + "x".repeat(32);
+        var refused = assertThrows(SubmissionPackage.Notice.class, () -> SubmissionPackage.preview(book, profile, id,
+                1, "Example", "Note", form.replace("Final note.", privateText)));
+        assertFalse(refused.getMessage().contains(privateText));
+
+        String source = "A path in the tree.\n".repeat(220_000) + "% " + privateText;
+        assertTrue(source.getBytes(UTF_8).length > (4 << 20));
+        book.store().saveDraft(id, source, null);
+        var suspect = assertThrows(IOException.class, () -> preview(book, id, 2, "仅源码", false));
+        assertTrue(suspect.getMessage().contains("凭据"));
+        assertFalse(suspect.getMessage().contains(privateText));
         assertFalse(Files.exists(home.resolve("drafts")));
     }
 

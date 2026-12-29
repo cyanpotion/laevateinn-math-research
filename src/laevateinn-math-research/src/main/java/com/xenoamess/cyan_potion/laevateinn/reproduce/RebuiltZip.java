@@ -11,28 +11,20 @@ import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Materia
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
-import java.nio.channels.Channels;
-import java.nio.channels.FileChannel;
 import java.nio.file.Path;
-import java.security.DigestInputStream;
 import java.security.DigestOutputStream;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 import static com.xenoamess.cyan_potion.laevateinn.reproduce.SnapshotZip.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
-import static java.nio.file.StandardOpenOption.READ;
 
 /** Schema 2 accepts four exact, stored entries. No path from a ZIP ever reaches the file system. */
 final class RebuiltZip {
     private static final JsonMapper JSON = new JsonMapper();
-    private static final int DOC_LIMIT = 16 * 1024;
     private static final String INSTRUCTIONS = """
             # Anonymous manuscript rebuild
 
@@ -142,34 +134,17 @@ final class RebuiltZip {
 
     static RebuiltZip read(Path file, String expected) throws IOException {
         if (!fileDigest(file).equals(expected)) throw new IOException();
-        var before = RecoveryFiles.inspect(file);
-        long size = before.attributes().size();
-        int budget = PaperPdf.bookByteBudget();
-        if (!before.attributes().isRegularFile() || size > budget) throw new IOException();
-        var consumed = sha256();
-        try (var channel = FileChannel.open(file, READ, NOFOLLOW_LINKS);
-             var input = new DigestInputStream(Channels.newInputStream(channel), consumed);
-             var zip = new ZipInputStream(input, UTF_8)) {
-            if (channel.size() != size) throw new IOException();
-            var metadata = JSON.readTree(entry(zip, channel, size, "manifest.json", DOC_LIMIT));
+        try {
+            var archive = StoredArchive.read(file, PaperPdf.bookByteBudget());
+            if (!archive.digest().equals(expected) || archive.materials().size() != 2) throw new IOException();
+            var metadata = JSON.readTree(archive.manifest());
+            if (metadata == null) throw new IOException();
             // Earlier schema 2 packages always included the plain command, even for currency.
-            boolean legacy = Arrays.equals(entry(zip, channel, size, "README.md", DOC_LIMIT), README);
-            byte[] tex = entry(zip, channel, size, Material.SOURCE.path, budget);
+            boolean legacy = Arrays.equals(archive.readme(), README);
+            byte[] tex = archive.materials().get(Material.SOURCE);
             String source = UTF_8.newDecoder().decode(ByteBuffer.wrap(tex)).toString();
             var draft = ArticleSource.read(source).orElseThrow(IOException::new);
-            byte[] pdf = entry(zip, channel, size, Material.PDF.path, budget);
-            if (zip.getNextEntry() != null || metadata == null) throw new IOException();
-            // ZipInputStream stops at the central directory. Include its remaining bytes in
-            // the same digest, without letting a growing file extend the authorized read.
-            byte[] block = new byte[8192];
-            while (channel.position() < size) {
-                if (input.read(block) < 0) throw new IOException();
-            }
-            var after = RecoveryFiles.inspect(file);
-            if (channel.position() != size || input.read() != -1 || !after.key().equals(before.key())
-                    || after.attributes().size() != size
-                    || !after.attributes().lastModifiedTime().equals(before.attributes().lastModifiedTime())
-                    || !HexFormat.of().formatHex(consumed.digest()).equals(expected)) throw new IOException();
+            byte[] pdf = archive.materials().get(Material.PDF);
             var rebuilt = new RebuiltZip(metadata.path("edition").asInt(), metadata.path("rulesSha256").asText(),
                     metadata.path("engine").asText(), draft, pdf, source, legacy);
             // Reject alternate local/central names, appended payloads and even harmless-looking extra fields.
@@ -182,20 +157,5 @@ final class RebuiltZip {
         } catch (OutOfMemoryError | StackOverflowError unavailable) {
             throw new IOException("复现包结构过深或可用内存不足，无法完整核对。");
         }
-    }
-
-    private static byte[] entry(ZipInputStream zip, FileChannel channel, long size, String name, int limit)
-            throws IOException {
-        var entry = zip.getNextEntry();
-        // Require a stored payload that actually fits in the remainder of this file
-        // before allocating anything based on an untrusted header.
-        if (entry == null || !name.equals(entry.getName()) || entry.getMethod() != ZipEntry.STORED
-                || entry.getSize() != entry.getCompressedSize() || entry.getSize() < 1
-                || entry.getSize() > limit || channel.size() != size || entry.getSize() > size - channel.position()) {
-            throw new IOException();
-        }
-        byte[] data = new byte[(int) entry.getSize()];
-        if (zip.readNBytes(data, 0, data.length) != data.length || zip.read() != -1) throw new IOException();
-        return data;
     }
 }

@@ -40,7 +40,6 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 public final class SubmissionPackage {
     private static final List<String> SECTIONS = List.of("投稿附信", "英文亮点", "作者声明");
     private static final List<String> HEADERS = List.of("新目录", "主稿", "主稿去向", "匿名已核对", "必交");
-    private static final int MAX_BYTES = 48 * 1024 * 1024;
     private static final Pattern ATTACHMENT = Pattern.compile("(?i).+\\.(?:zip|tex|pdf|txt|docx|bib|png|jpg|jpeg)");
     private static final Pattern PRIVATE = Pattern.compile(
             "(?iu)-----BEGIN [A-Z ]*PRIVATE KEY|\\b(?:sk-|ghp_|github_pat_|bearer\\h+)\\S{8,}"
@@ -78,11 +77,12 @@ public final class SubmissionPackage {
     }
 
     private static Map<String, String> fields(String text) throws Notice {
-        check(text != null && text.length() <= 256 * 1024, "请保留分包表单，正文总长最多 256 Ki 字符。");
+        check(text != null, "请保留分包表单。");
         Map<String, String> fields = new LinkedHashMap<>();
         StringBuilder body = new StringBuilder();
         int section = 0;
-        for (String line : text.lines().toList()) {
+        for (var lines = text.lines().iterator(); lines.hasNext();) {
+            String line = lines.next();
             String clean = line.strip();
             if (section < SECTIONS.size() && clean.equals("[" + SECTIONS.get(section) + "]")) {
                 if (section > 0) fields.put(SECTIONS.get(section - 1), body.toString().strip());
@@ -161,6 +161,15 @@ public final class SubmissionPackage {
 
     public static SubmissionPackage preview(Notebook book, Path profile, String id, int edition,
                                             String journal, String type, String text) throws IOException {
+        try {
+            return prepare(book, profile, id, edition, journal, type, text);
+        } catch (OutOfMemoryError | StackOverflowError unavailable) {
+            throw new Notice("材料结构过深或可用内存不足，无法完整核对分包。");
+        }
+    }
+
+    private static SubmissionPackage prepare(Notebook book, Path profile, String id, int edition,
+                                             String journal, String type, String text) throws IOException {
         var f = fields(text);
         Path target = local(f.get("新目录"), profile, book.collection());
         Object key = destination(target);
@@ -295,7 +304,7 @@ public final class SubmissionPackage {
             for (var item : owned.entrySet()) {
                 Path file = item.getKey();
                 if (!item.getValue().equals(RecoveryFiles.fileKey(file))
-                        || !expected.get(file.getFileName().toString()).equals(hash(RecoveryFiles.read(file, MAX_BYTES))))
+                        || !expected.get(file.getFileName().toString()).equals(RecoveryFiles.digest(file)))
                     throw new IOException();
             }
             if (Thread.currentThread().isInterrupted() || !stage.equals(RecoveryFiles.fileKey(temp))
@@ -357,17 +366,24 @@ public final class SubmissionPackage {
             }
             check(paths.add(path), item + "与前面的附件路径重复。");
             check(ATTACHMENT.matcher(path.getFileName().toString()).matches(), item + "的文件类型不受支持。");
-            byte[] bytes;
+            long size;
+            String hash;
             try {
-                bytes = RecoveryFiles.read(path, MAX_BYTES);
+                var before = RecoveryFiles.inspect(path);
+                size = before.attributes().size();
+                hash = RecoveryFiles.digest(path);
+                var after = RecoveryFiles.inspect(path);
+                if (!before.key().equals(after.key()) || after.attributes().size() != size
+                        || !before.attributes().lastModifiedTime().equals(after.attributes().lastModifiedTime())) {
+                    throw new IOException();
+                }
             } catch (NoSuchFileException missing) {
                 throw new Notice(item + "不存在，请核对路径。");
             } catch (IOException unreadable) {
                 throw new Notice(item + "无法读取，请核对文件大小、权限及链接。");
             }
-            check(bytes.length > 0, item + "为空，请核对文件。");
-            String hash = hash(bytes);
-            lines.append(path).append("  ").append(bytes.length).append(" 字节\n").append(hash).append('\n');
+            check(size > 0, item + "为空，请核对文件。");
+            lines.append(path).append("  ").append(size).append(" 字节\n").append(hash).append('\n');
             hashes.add(hash);
         }
         hashes.sort(String::compareTo);

@@ -3,15 +3,14 @@ package com.xenoamess.cyan_potion.laevateinn.reproduce;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Entry;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Manifest;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Material;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Receipt;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
@@ -19,12 +18,9 @@ import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.HexFormat;
-import java.util.Map;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -33,11 +29,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class SnapshotZip {
     private static final String MANIFEST = "manifest.json";
     private static final String README = "README.md";
-    private static final int DOC_LIMIT = 16 * 1024;
-    private static final int ARCHIVE_LIMIT = Material.SOURCE.limit + Material.PDF.limit + 3 * DOC_LIMIT;
-    private static final Map<String, Integer> LIMITS = Map.of(
-            README, DOC_LIMIT, MANIFEST, DOC_LIMIT, Material.SOURCE.path, Material.SOURCE.limit,
-            Material.PDF.path, Material.PDF.limit);
     private static final ObjectMapper JSON = new ObjectMapper();
 
     final EnumMap<Material, byte[]> materials;
@@ -80,10 +71,7 @@ final class SnapshotZip {
         for (var item : materials.entrySet()) {
             byte[] bytes = item.getValue();
             if (item.getKey() == Material.SOURCE) {
-                String text = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-                if (text.isBlank() || text.indexOf('\0') >= 0) {
-                    throw new IOException("未找到有效的 UTF-8 源稿");
-                }
+                checkSource(bytes);
             } else if (bytes.length < 5 || !new String(bytes, 0, 5, UTF_8).equals("%PDF-")) {
                 throw new IOException("缺少 PDF 文件头");
             }
@@ -94,6 +82,20 @@ final class SnapshotZip {
         var digest = sha256();
         write(new DigestOutputStream(OutputStream.nullOutputStream(), digest));
         receipt = new Receipt(manifest, HexFormat.of().formatHex(digest.digest()));
+    }
+
+    private static void checkSource(byte[] bytes) throws IOException {
+        boolean nonblank = false;
+        try (var reader = new InputStreamReader(new ByteArrayInputStream(bytes), UTF_8.newDecoder())) {
+            char[] block = new char[8192];
+            for (int count; (count = reader.read(block)) >= 0;) {
+                for (int i = 0; i < count; i++) {
+                    if (block[i] == '\0') throw new IOException("未找到有效的 UTF-8 源稿");
+                    if (!nonblank && !Character.isWhitespace(block[i])) nonblank = true;
+                }
+            }
+        }
+        if (!nonblank) throw new IOException("未找到有效的 UTF-8 源稿");
     }
 
     void write(OutputStream output) throws IOException {
@@ -120,48 +122,30 @@ final class SnapshotZip {
     }
 
     static Receipt verify(Path archive) throws IOException {
-        // As for schema 2, check the whole local path and read one stable, single-link file.
-        byte[] snapshot = RecoveryFiles.read(archive.toAbsolutePath(), ARCHIVE_LIMIT);
-        var contents = new HashMap<String, byte[]>();
-        try (var zip = new ZipInputStream(new ByteArrayInputStream(snapshot), UTF_8)) {
-            for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
-                String name = entry.getName();
-                Integer limit = LIMITS.get(name);
-                if (limit == null || contents.containsKey(name) || entry.getMethod() != ZipEntry.STORED
-                        || entry.getSize() < 1 || entry.getSize() > limit || entry.getCompressedSize() != entry.getSize()) {
-                    throw new IOException("不支持的、重复的或过大的复现包条目");
-                }
-                byte[] bytes = new byte[(int) entry.getSize()];
-                if (zip.readNBytes(bytes, 0, bytes.length) != bytes.length || zip.read() != -1) {
-                    throw new IOException("复现包条目大小不符");
-                }
-                contents.put(name, bytes);
-            }
-        } catch (IllegalArgumentException malformedZip) {
-            throw new IOException("复现包编码无效", malformedZip);
+        try {
+            // The verifier holds the checked payloads once, without parsing or rendering the PDF.
+            // Reject impossible sizes up front and let the VM reclaim temporary preview data.
+            return verify(StoredArchive.read(archive.toAbsolutePath(), Runtime.getRuntime().maxMemory()));
+        } catch (OutOfMemoryError | StackOverflowError unavailable) {
+            throw new IOException("复现包结构过深或可用内存不足，无法完整核对。");
         }
-        if (!contents.containsKey(MANIFEST) || !contents.containsKey(README)) {
-            throw new IOException("复现包缺少清单或说明");
-        }
+    }
+
+    private static Receipt verify(StoredArchive archive) throws IOException {
         JsonNode metadata;
         try {
-            metadata = JSON.readTree(contents.get(MANIFEST));
+            metadata = JSON.readTree(archive.manifest());
         } catch (JsonProcessingException invalidJson) {
             throw new IOException("复现包清单格式无效");
         }
         if (metadata == null || !metadata.path("paperId").isTextual() || !metadata.path("version").isInt()) {
             throw new IOException("复现包清单无效");
         }
-        var materials = new EnumMap<Material, byte[]>(Material.class);
-        for (var item : Material.values()) {
-            if (contents.containsKey(item.path)) {
-                materials.put(item, contents.get(item.path));
-            }
-        }
-        var rebuilt = new SnapshotZip(metadata.path("paperId").textValue(), metadata.path("version").intValue(), materials);
+        var rebuilt = new SnapshotZip(metadata.path("paperId").textValue(), metadata.path("version").intValue(),
+                archive.materials());
         // Recreating the canonical archive also detects mismatched local/central names, extra metadata,
         // changed manifest digests or gaps, missing records, trailing data and alternate ZIP interpretations.
-        if (!rebuilt.receipt.archiveSha256().equals(HexFormat.of().formatHex(sha256().digest(snapshot)))) {
+        if (!rebuilt.receipt.archiveSha256().equals(archive.digest())) {
             throw new IOException("复现包结构、清单或文件摘要不符");
         }
         return rebuilt.receipt;

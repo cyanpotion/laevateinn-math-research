@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
+import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -232,6 +233,21 @@ class ReproductionBundleTest {
     }
 
     @Test
+    void streamedSourceCheckRejectsBlankMalformedAndNulTailsAcrossBufferBoundaries() {
+        var materials = new EnumMap<Material, byte[]>(Material.class);
+        String blanks = " ".repeat(8191);
+        byte[] source = (blanks + "树").getBytes(UTF_8);
+        materials.put(Material.SOURCE, source);
+        assertDoesNotThrow(() -> new SnapshotZip("trees", 1, materials));
+        source[source.length - 1] = (byte) 0xff;
+        assertThrows(IOException.class, () -> new SnapshotZip("trees", 1, materials));
+        materials.put(Material.SOURCE, (blanks + "A\0").getBytes(UTF_8));
+        assertThrows(IOException.class, () -> new SnapshotZip("trees", 1, materials));
+        materials.put(Material.SOURCE, (blanks + "\u2003").getBytes(UTF_8));
+        assertThrows(IOException.class, () -> new SnapshotZip("trees", 1, materials));
+    }
+
+    @Test
     void rejectsUpdatedCrcWithStaleManifestAndMisleadingReadme(@TempDir Path output) throws IOException {
         Path zip = output.resolve("test.zip");
         var entries = readEntries(exported);
@@ -248,8 +264,8 @@ class ReproductionBundleTest {
         String raw = new String(oversized, ISO_8859_1);
         int header = raw.indexOf("paper/main.pdf", raw.indexOf("old input"));
         ByteBuffer sizes = ByteBuffer.wrap(oversized).order(ByteOrder.LITTLE_ENDIAN);
-        sizes.putInt(header - 12, Material.PDF.limit + 1);
-        sizes.putInt(header - 8, Material.PDF.limit + 1);
+        sizes.putInt(header - 12, oversized.length);
+        sizes.putInt(header - 8, oversized.length);
         Files.write(zip, oversized);
         assertThrows(IOException.class, () -> ReproductionBundle.verify(zip));
     }

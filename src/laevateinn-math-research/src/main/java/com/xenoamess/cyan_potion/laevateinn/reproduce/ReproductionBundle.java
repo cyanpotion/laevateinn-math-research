@@ -26,17 +26,15 @@ public final class ReproductionBundle {
 
     /** Select only the materials authorized for this particular export. */
     public enum Material {
-        SOURCE("paper/main.tex", "application/x-latex", 4 * 1024 * 1024),
-        PDF("paper/main.pdf", "application/pdf", 32 * 1024 * 1024);
+        SOURCE("paper/main.tex", "application/x-latex"),
+        PDF("paper/main.pdf", "application/pdf");
 
         final String path;
         final String type;
-        final int limit;
 
-        Material(String path, String type, int limit) {
+        Material(String path, String type) {
             this.path = path;
             this.type = type;
-            this.limit = limit;
         }
     }
 
@@ -73,9 +71,18 @@ public final class ReproductionBundle {
 
     /**
      * Freeze verified files from a numbered PaperStore edition. Requesting a missing material fails,
-     * so a partial export requires a separate selection. Limits are 4 MiB of LaTeX and 32 MiB of PDF.
+     * so a partial export requires a separate selection. PaperStore checks actual size and contents.
      */
     public static ReproductionBundle preview(PaperStore store, String id, int version, Set<Material> selected)
+            throws IOException {
+        try {
+            return freeze(store, id, version, selected);
+        } catch (OutOfMemoryError | StackOverflowError unavailable) {
+            throw new IOException("原稿结构过深或可用内存不足，无法完整核对。");
+        }
+    }
+
+    private static ReproductionBundle freeze(PaperStore store, String id, int version, Set<Material> selected)
             throws IOException {
         var paper = store.open(id);
         if (version < 1 || version > paper.versions().size() || selected.isEmpty()) {
@@ -91,8 +98,8 @@ public final class ReproductionBundle {
             // Freeze the bytes checked by PaperStore. Verifying a separately reopened path could
             // approve a different file from the one displayed in this preview.
             materials.put(item, switch (item) {
-                case SOURCE -> store.readVersion(id, version, item.limit).getBytes(UTF_8);
-                case PDF -> store.readPdf(id, version, item.limit);
+                case SOURCE -> store.readVersion(id, version).getBytes(UTF_8);
+                case PDF -> store.readPdf(id, version);
             });
         }
         String disclosure = ExportChecks.disclosure(materials);
@@ -178,12 +185,7 @@ public final class ReproductionBundle {
             throw new IOException("请选择论文集合外尚不存在的 ZIP 文件");
         }
         checkArchiveName(file);
-        Manifest manifest = receipt().manifest();
-        var current = preview(store, manifest.paperId(), manifest.version(), snapshot.materials.keySet());
-        if (!current.receipt().equals(receipt()) || !current.collection.equals(collection)
-                || !disclosure.equals(current.disclosure)) {
-            throw new IOException("论文内容已变化，请重新核对导出授权");
-        }
+        recheckPreview();
         Path temp = Files.createTempFile(parent, ".reproduction-", ".tmp");
         try {
             try (var output = Files.newOutputStream(temp, NOFOLLOW_LINKS)) {
@@ -195,6 +197,16 @@ public final class ReproductionBundle {
             return checked;
         } finally {
             Files.deleteIfExists(temp);
+        }
+    }
+
+    // Release the second preview before reading back the staged archive.
+    private void recheckPreview() throws IOException {
+        Manifest manifest = receipt().manifest();
+        var current = preview(store, manifest.paperId(), manifest.version(), snapshot.materials.keySet());
+        if (!current.receipt().equals(receipt()) || !current.collection.equals(collection)
+                || !disclosure.equals(current.disclosure)) {
+            throw new IOException("论文内容已变化，请重新核对导出授权");
         }
     }
 
