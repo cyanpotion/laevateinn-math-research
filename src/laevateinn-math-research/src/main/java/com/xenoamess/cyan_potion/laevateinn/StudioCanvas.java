@@ -348,6 +348,13 @@ final class StudioCanvas {
 
     private void reply(ResearchSession s) {
         boolean report = s.screen == ResearchSession.Screen.REPORT;
+        if (s.calendarOpen()) {
+            if (!s.calendar.summary()) {
+                StudioCalendarView.paint(this, s.calendar);
+                return;
+            }
+            button("calendar_back", "返回月历", 508, 122, 154, 42, true, false);
+        }
         if (s.preprintOpen()) {
             s.preprint.paint(this);
             return;

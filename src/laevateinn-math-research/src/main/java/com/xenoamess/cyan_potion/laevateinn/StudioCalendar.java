@@ -37,17 +37,43 @@ final class StudioCalendar {
             # 请保留下方绑定行。只在本机保存，不会自动启动研究或修改期刊截止时间。
             """;
     private static final int MAX_LENGTH = 65_536;
-    private static final MonthDay BIRTHDAY = MonthDay.of(3, 14);
+    static final MonthDay BIRTHDAY = MonthDay.of(3, 14);
 
     private StudioCalendar() { }
 
-    private record Reminder(LocalDate date, String when, boolean done, String note) {
+    record Reminder(LocalDate date, String when, boolean done, String note) {
         String line() {
             return when + (done ? " | 完成 | " : " | 待办 | ") + note;
+        }
+
+        String time() { return when.substring(10).strip(); }
+
+        Reminder toggle() { return new Reminder(date, when, !done, note); }
+
+        static Reminder fromEditor(LocalDate selected, boolean done, String input) {
+            var parts = input.lines().map(String::strip).toList();
+            if (parts.isEmpty() || parts.size() > 2 || parts.getFirst().isBlank()) throw new IllegalArgumentException();
+            String schedule = parts.size() == 1 ? "" : parts.getLast().replace('：', ':');
+            if (schedule.isEmpty()) schedule = selected.toString();
+            else if (schedule.matches("[0-9]{2}:[0-9]{2}")) schedule = selected + " " + schedule;
+            return checked(schedule, done, parts.getFirst());
+        }
+
+        static Reminder checked(String when, boolean done, String note) {
+            if (!when.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?")
+                    || note.isBlank() || note.codePoints().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException();
+            }
+            LocalDate day = LocalDate.parse(when.substring(0, 10));
+            if (when.length() > 10) LocalTime.parse(when.substring(11));
+            if (day.getYear() == 0) throw new IllegalArgumentException();
+            return new Reminder(day, when, done, note);
         }
     }
 
     private record Snapshot(String revision, List<Reminder> reminders) {
+        Snapshot { reminders = List.copyOf(reminders); }
+
         String binding(Path file, LocalDate date) {
             String key = file + "\n" + date + "\n" + revision + "\n" + body();
             return "绑定=" + UUID.nameUUIDFromBytes(key.getBytes(UTF_8));
@@ -60,23 +86,68 @@ final class StudioCalendar {
         }
     }
 
-    static String report(Path profile, LocalDate date) throws IOException {
+    /** One read supplies the grid, agenda, original text report and optimistic edit token. */
+    record Book(Path file, LocalDate opened, Snapshot personal, List<Timeline> revisions) {
+        Book atDate(LocalDate date) { return new Book(file, date, personal, revisions); }
+
+        boolean editable() { return personal != null; }
+
+        List<Reminder> reminders() { return personal == null ? List.of() : personal.reminders(); }
+
+        String replace(LocalDate today, Reminder original, Reminder replacement) throws IOException {
+            if (personal == null) return "未保存。请先核对本机日历档案。";
+            var next = new ArrayList<>(reminders());
+            if (original != null && !next.remove(original)) return "未保存。请重新打开日历。";
+            if (replacement != null) {
+                if (next.contains(replacement)) return "未保存。已有相同提醒。";
+                next.add(replacement);
+            }
+            return save(file.getParent(), today, personal.binding(file, opened) + "\n" + new Snapshot("", next).body());
+        }
+
+        String report() { return StudioCalendar.report(this); }
+    }
+
+    static Book load(Path profile, LocalDate date) throws IOException {
         Path personal = file(profile);
+        Snapshot state;
+        List<Timeline> revisions;
+        try {
+            state = read(personal);
+        } catch (IOException unavailable) {
+            state = null;
+        }
+        try {
+            revisions = new SubmissionLedger(profile).timelines().stream()
+                    .filter(t -> t.status() == Type.MAJOR_REVISION || t.status() == Type.MINOR_REVISION)
+                    .sorted(Comparator.comparing(Timeline::deadline,
+                            Comparator.nullsLast(Comparator.comparing(ZonedDateTime::toInstant))))
+                    .toList();
+        } catch (IOException unavailable) {
+            revisions = null;
+        }
+        return new Book(personal, date, state, revisions);
+    }
+
+    static String report(Path profile, LocalDate date) throws IOException {
+        return load(profile, date).report();
+    }
+
+    private static String report(Book book) {
+        LocalDate date = book.opened();
         StringBuilder out = new StringBuilder("研究日历  ·  ").append(date).append("  ·  本地日期\n");
         if (BIRTHDAY.equals(MonthDay.from(date))) {
             out.append("\nπ  圆周率日，也是莱雯婷的生日。有空去「私人信箱」看看吧。\n");
         }
-        try {
-            appendDeadlines(out, date, new SubmissionLedger(profile).timelines());
-        } catch (IOException unavailable) {
+        if (book.revisions() != null) {
+            appendDeadlines(out, date, book.revisions());
+        } else {
             out.append("\n返修截止时间暂时无法读取，请核对投稿档案。\n");
         }
-        List<Reminder> entries;
-        try {
-            entries = read(personal).reminders();
-        } catch (IOException unavailable) {
+        if (book.personal() == null) {
             return out.append("\n个人提醒暂时无法读取，请核对本机日历档案。").toString();
         }
+        List<Reminder> entries = book.reminders();
         int done = 0;
         for (Reminder item : entries) {
             if (item.done()) {
@@ -87,7 +158,7 @@ final class StudioCalendar {
             out.append('\n').append(kind).append("    ").append(item.when()).append("    ")
                     .append(caption(item.note(), "全文见编辑框"));
         }
-        if (done == entries.size()) out.append("\n个人提醒暂无待办。打开编辑框可添加。");
+        if (done == entries.size()) out.append("\n个人提醒暂无待办。点选日期即可添加。");
         out.append("\n\n个人提醒    待办 ").append(entries.size() - done).append(" 项    已完成 ").append(done).append(" 项");
         return out.toString();
     }
@@ -99,13 +170,8 @@ final class StudioCalendar {
                 + value.substring(value.offsetByCodePoints(value.length(), -16)) + "（" + detail + "）";
     }
 
-    private static void appendDeadlines(StringBuilder out, LocalDate today, List<Timeline> submissions) {
+    private static void appendDeadlines(StringBuilder out, LocalDate today, List<Timeline> revisions) {
         ZoneId zone = ZoneId.systemDefault();
-        var revisions = submissions.stream()
-                .filter(t -> t.status() == Type.MAJOR_REVISION || t.status() == Type.MINOR_REVISION)
-                .sorted(Comparator.comparing(Timeline::deadline,
-                        Comparator.nullsLast(Comparator.comparing(ZonedDateTime::toInstant))))
-                .toList();
         for (var revision : revisions) {
             var paper = revision.registration();
             out.append("\n返修截止（只读）    ").append(caption(paper.journal(), "全名见投稿记录"))
@@ -182,14 +248,8 @@ final class StudioCalendar {
             String[] fields = line.split("[|｜]", 3);
             if (fields.length != 3) throw new IllegalArgumentException();
             String when = fields[0].strip(), state = fields[1].strip(), note = fields[2].strip();
-            if (!when.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?")
-                    || !(state.equals("待办") || state.equals("完成"))
-                    || note.isBlank() || note.codePoints().anyMatch(Character::isISOControl)) {
-                throw new IllegalArgumentException();
-            }
-            LocalDate day = LocalDate.parse(when.substring(0, 10));
-            if (when.length() > 10) LocalTime.parse(when.substring(11));
-            if (day.getYear() == 0 || !unique.add(new Reminder(day, when, state.equals("完成"), note))) {
+            if (!(state.equals("待办") || state.equals("完成"))
+                    || !unique.add(Reminder.checked(when, state.equals("完成"), note))) {
                 throw new IllegalArgumentException();
             }
         }

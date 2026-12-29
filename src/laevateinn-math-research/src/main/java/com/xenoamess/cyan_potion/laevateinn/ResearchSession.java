@@ -152,6 +152,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     int helperPage;
     private Screen reportOrigin = Screen.PAPER_TOOLS;
     String report = "", reportTitle = "本机检查";
+    StudioCalendarPage calendar;
+    boolean calendarOpen() { return screen == Screen.REPORT && calendar != null; }
     StudioCareer career;
     final StudioStory story;
     final StudioConsent consent;
@@ -479,10 +481,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (currentMinute == minute) return;
         minute = currentMinute;
         if (screen == Screen.ROOM && message.equals(lastGreeting)) message = welcome();
-        if (screen == Screen.STORY) {
+        if (screen == Screen.STORY || calendarOpen()) {
             var today = java.time.Instant.ofEpochSecond(currentMinute * 60)
                     .atZone(java.time.ZoneId.systemDefault()).toLocalDate();
-            if (story.refreshBirthday(today)) revision++;
+            if (calendarOpen() ? calendar.clock(this, today) : story.refreshBirthday(today)) revision++;
         }
         if (screen == Screen.ROOM || screen == Screen.DAILY || screen == Screen.ACCOUNTS
                 || screen == Screen.RESOURCES || screen == Screen.SETTINGS) revision++;
@@ -702,7 +704,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             reportPage = 0;
             reportTitle = "本机检查";
         }
-        if (next != Screen.REPORT) knowledge.clear();
+        if (next != Screen.REPORT) {
+            knowledge.clear();
+            calendar = null;
+        }
         accounts.cancelDrag();
         reaction = StudioTouch.Expression.LISTENING;
         tour.reset();
@@ -1048,7 +1053,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         else if (picker.showing()) picker.scroll(offset);
         else if (form.showing()) form.scroll(offset);
         else if (reading != null && !modal() && progress.isEmpty()) reading.scroll(offset);
-        else if ((submissionOpen() || preprintOpen()) && !modal()) reportPage += offset > 0 ? -1 : 1;
+        else if (calendarOpen() && !modal()) {
+            if (calendar.summary()) reportPage += offset > 0 ? -1 : 1;
+            else calendar.scroll(offset > 0 ? -1 : 1);
+        } else if ((submissionOpen() || preprintOpen()) && !modal()) reportPage += offset > 0 ? -1 : 1;
         else if (chatOpen() && !modal()) chat.scroll(offset);
         else return;
         revision++;
@@ -1093,6 +1101,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     .put("matchingPages", readTools.hitCount());
         }
         if (chatOpen()) chat.state(result);
+        if (calendarOpen()) calendar.state(result);
         if (screen == Screen.STORY) result.set("story", JSON.valueToTree(story.state()));
         if (screen == Screen.CARD_SKINS) {
             result.put("skinPreview", gallery.choice().key()).put("skinView", gallery.view());
@@ -1356,6 +1365,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
         }
         if (acceptsNavigation() && navigation(keymap.action(key))) return;
+        if (calendarOpen() && calendar.key(key)) return;
         String id = switch (key) {
             case "ESCAPE" -> screen == Screen.READER ? "reader_close" : screen == Screen.REPLY ? "back" : screen == Screen.DESK ? "library" : "room";
             case "LEFT" -> "previous";
@@ -1538,6 +1548,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             external(id);
             return;
         }
+        if (calendarOpen() && id.startsWith("calendar_")) {
+            calendar.press(this, id);
+            return;
+        }
         if (navigation(id)) return;
         switch (id) {
             case "resource_refresh" -> navigate(Screen.RESOURCES);
@@ -1579,11 +1593,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "post_next" -> postPage++;
             case "post_prev" -> postPage--;
-            case "calendar" -> {
-                reportFromHere(StudioCalendar.report(profile, java.time.LocalDate.now()));
-                reportTitle = "研究日历";
-                message = "想添一条提醒的话，回到窗边点「编辑提醒」就好。";
-            }
+            case "calendar" -> StudioCalendarPage.open(this, false);
             case "moment" -> {
                 reportFromHere(StudioMoment.next(java.time.LocalDate.now(), moment++, affection));
                 reportTitle = "窗边书签";
@@ -1955,6 +1965,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             exitRequest.run();
             return;
         }
+        if (calendarOpen() && id.startsWith("calendar_")) {
+            calendar.press(this, id);
+            return;
+        }
         if (id.startsWith("rule_")) {
             if (!nativeMode) throw new IllegalStateException();
             StudioRuleLibrary.handle(this, home, id);
@@ -2101,11 +2115,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
             }
             case "room_options" -> changeRoomOptions();
-            case "calendar_edit" -> {
-                var date = java.time.LocalDate.now();
-                edit("研究日历  ·  仅保存在本机", StudioCalendar.template(profile, date), value ->
-                        message = StudioCalendar.save(profile, java.time.LocalDate.now(), value));
-            }
+            case "calendar_edit" -> StudioCalendarPage.open(this, true);
             case "excerpt" -> prepareExcerpt();
             case "export_zip" -> StudioExport.request(this);
             case "rebuild_zip" -> StudioExport.rebuild(this, home);
@@ -2336,6 +2346,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     void reportFromHere(String result) {
         leaveReading();
+        calendar = null;
         zenodoSettingsVisit = null;
         reportOrigin = screen;
         activeHelper = null;

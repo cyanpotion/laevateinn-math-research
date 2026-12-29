@@ -82,6 +82,7 @@ final class StudioCalendarStoryLayoutTest {
         try (var room = new ResearchSession(home, profile, false)) {
             press(room, "daily");
             press(room, "calendar");
+            press(room, "calendar_summary");
             int visibleRows = 0;
             for (int page = 0; page < 3; page++) {
                 if (page > 0) press(room, "report_next");

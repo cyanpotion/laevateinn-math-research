@@ -42,9 +42,9 @@ final class StudioClockwork {
         LocalDate today = now.toLocalDate();
         calendar(c, today);
         c.title(DATE.format(today), 584, 245, 22, GOLD);
-        c.text("看看近几天的安排。", 584, 280, 18, INK);
+        c.text("查阅月历和返修日程。", 584, 280, 18, INK);
         c.button("calendar", "研究日历", 498, 311, 153, 51, false, false);
-        c.button("calendar_edit", "编辑提醒", 667, 311, 153, 51, false, true);
+        c.button("calendar_edit", "今天加提醒", 667, 311, 153, 51, false, true);
 
         c.title("黑板与书页", 82, 442, 24, GOLD);
         c.g.setColor(EDGE);

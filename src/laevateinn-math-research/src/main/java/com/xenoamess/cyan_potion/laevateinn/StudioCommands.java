@@ -34,12 +34,18 @@ final class StudioCommands {
                     + "In ROOM, RIGHT and LEFT cycle available face, clip, greenbook and bookmark controls. "
                     + "ENTER taps the focused spot, ESCAPE clears focus. TAB opens the pool. "
                     + "In CARD_SKINS arrows select, TAB or SPACE cycles samples, ENTER applies and ESCAPE cancels. "
+                    + "On the research calendar LEFT/RIGHT change months and UP/DOWN page through the agenda. "
                     + "In CHAT, ESCAPE closes the history panel first, then returns to the previous screen. UP and DOWN scroll the conversation. "
                     + "Chat text entry, clipboard access and sending are desktop-only. CTRL+V cannot open desktop editors remotely. "
                     + "Use add_topic or save_draft for local topics or drafts.",
                     new Field("key", type("string").set("enum", JSON.valueToTree(KEYS)),
                             value -> value.isTextual() && KEYS.contains(value.textValue()))),
             new Spec("press", "Use an exact id from state.controls with nativeOnly set to false. "
+                    + "In DAILY, calendar opens REPORT. calendar_prev, calendar_next and calendar_today navigate. "
+                    + "calendar_cell_0..41 count from state.calendarFirst (Monday). Check state.calendarDate, "
+                    + "calendarView (day/all/summary), calendarPage and calendarPages. calendar_day, calendar_all, "
+                    + "calendar_up, calendar_down and calendar_jump_<row> browse the agenda. calendar_summary opens "
+                    + "the text report, calendar_back restores the grid, report_close returns. Reminder edits are desktop-only. "
                     + "In ROOM when signed out, press chat for an offline preview. Reading attachments are private. "
                     + "In state.screen=CHAT, chat_input focuses the editor, chat_new starts an empty session, "
                     + "chat_history opens history and chat_close returns. Check state.chatSessions (only conversations with messages or nonblank drafts), state.chatTurns, "
