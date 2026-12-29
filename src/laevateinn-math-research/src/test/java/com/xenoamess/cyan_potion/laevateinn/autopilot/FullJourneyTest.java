@@ -196,6 +196,10 @@ final class FullJourneyTest {
                 throws IOException, InterruptedException {
             return channel.reviewObserved(request, message, step, review);
         }
+        @Override public ResearchPilot.Response blindReferences(UUID request, Message message, String revision)
+                throws IOException, InterruptedException {
+            return channel.blindReferences(request, message, revision);
+        }
         @Override public ResearchPilot.Response coordinateReview(UUID request, Message message, boolean search,
                                                                  int step, String revision, ReviewMaterials review)
                 throws IOException, InterruptedException {

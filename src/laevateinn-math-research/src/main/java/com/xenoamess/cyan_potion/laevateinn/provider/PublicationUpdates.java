@@ -3,7 +3,9 @@ package com.xenoamess.cyan_potion.laevateinn.provider;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.xenoamess.cyan_potion.laevateinn.tracking.LiteratureWatch;
 import com.xenoamess.cyan_potion.laevateinn.tracking.PublicLiteratureService;
+import com.xenoamess.cyan_potion.laevateinn.tracking.WatchTarget;
 
 import java.io.IOException;
 import java.util.LinkedHashSet;
@@ -11,7 +13,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 
-/** Only successful DOI lookups from this coordinator request can be cited in its dispositions. */
+/** Record successful DOI lookups for one coordinator or independent citation review request. */
 public final class PublicationUpdates {
     static final String NAME = "publication_updates";
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -45,25 +47,51 @@ public final class PublicationUpdates {
     }
 
     String call(JsonNode args) throws IOException, InterruptedException {
-        check();
-        if (args.size() != 1 || !args.path("doi").isTextual())
+        return call(args, () -> true);
+    }
+
+    boolean available(BooleanSupplier review) {
+        try {
+            return review.getAsBoolean() && active.getAsBoolean();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    String call(JsonNode args, BooleanSupplier review) throws IOException, InterruptedException {
+        BooleanSupplier permitted = () -> available(review);
+        check(permitted);
+        String doi = journalDoi(args);
+        if (doi == null) {
+            check(permitted);
             return "仅填写一个来自公开文献的期刊或更正通知 DOI，不含网址。";
+        }
         String result;
         String page;
         try {
-            result = lookup.get(args.get("doi").textValue(), active);
+            result = lookup.get(doi, permitted);
             page = JSON.readTree(result).path("url").textValue();
             if (page == null || !page.startsWith("https://api.crossref.org/v1/works/"))
                 throw new IOException("Missing record URL");
         } catch (IOException unavailable) {
-            check();
+            check(permitted);
             return "未取得对应的 Crossref 记录。核对公开 DOI 或改查其他公开来源，不得据此判断更正或撤稿状态。";
         }
-        check();
+        check(permitted);
         synchronized (pages) {
             pages.add(page);
         }
         return result;
+    }
+
+    private static String journalDoi(JsonNode args) {
+        if (args.size() != 1 || !args.path("doi").isTextual()) return null;
+        try {
+            // Reuse the public index's validation and normalization without registering a watch.
+            return WatchTarget.validatedTerm(LiteratureWatch.Kind.PUBLISHED, args.get("doi").textValue());
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
     }
 
     public List<String> includeIn(List<String> sources) {
@@ -75,8 +103,8 @@ public final class PublicationUpdates {
         }
     }
 
-    private void check() throws IOException, InterruptedException {
+    private static void check(BooleanSupplier permitted) throws IOException, InterruptedException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        if (!active.getAsBoolean()) throw new IOException("审稿授权或网络设置已变更。");
+        if (!permitted.getAsBoolean()) throw new IOException("审稿授权或网络设置已变更。");
     }
 }

@@ -251,7 +251,8 @@ final class StudioBudget {
 
         boolean permitsTools() {
             if (grant == null || !grant.readOnlyReview()) return "coordinator".equals(entry.role());
-            return "independent".equals(entry.role()) && search && (entry.step() == 5 || entry.step() == 6)
+            return "independent".equals(entry.role()) && search
+                    && (entry.step() == 6 || entry.step() == 5 && !grant.citationReview())
                     && grant.reviewActive();
         }
 

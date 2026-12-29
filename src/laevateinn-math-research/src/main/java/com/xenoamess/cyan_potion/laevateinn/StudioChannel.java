@@ -36,6 +36,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.function.BooleanSupplier;
 
 /** Pin a player's delegation to the approved registration, live login, model and manuscript. */
 final class StudioChannel implements ResearchPilot.Channel {
@@ -292,6 +293,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                 text.append("第 6 步补审主笔。可不检索，检索来源保存在本篇本机记录中。")
                         .append("\n审稿和引用核验时，主笔可向 Crossref 匿名查询公开期刊 DOI 的更正和撤稿记录，结果发回模型。");
             }
+            text.append("\n第 6 步独立盲核可单独向 Crossref 查询公开期刊 DOI，结果发回该复核人。");
             text.append("\n不启用 web_search　").append(coordinator).append("　");
             text.append(firstStep <= 4 ? "第 4 步形式化、" : "修稿后按需回到第 4 步形式化、");
             if (!routes.coordinatorCanSearch()) {
@@ -636,15 +638,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                             () -> approvedRoute.equals(network.setting()) &&
                                     canUseMaterials(revision, review != null && review.hasProof(), step, request, false));
                     tools = tools.withPublicationUpdates(updates);
-                    instructions = new Message(instructions.instructions() + """
-
-                            查证更正和撤稿时，可用 research_tools.publication_updates 查询 Crossref。
-                            只填从公开来源核实过的期刊 DOI。根据题名核对版本，按 updated-by 找通知，
-                            再查通知 DOI 的 update-to 核实对应关系。结合原文判断影响，记录来源和查证范围。
-                            查不到更新只表示该索引未列出。
-                            这些记录不能代替引用原文或第 6 步的独立核验。
-                            """ + (citation ? "本轮仍须使用 web_search 检索并打开相关公开来源。请在 basis 中说明证据和局限。"
-                                    : "返回的 url 可原样用于 sourceUrls。"), instructions.input());
+                    instructions = withPublicationLookup(instructions, citation);
                 }
                 sending = true;
                     response = sendObserved(request, instructions, search, false, step, tools);
@@ -738,6 +732,31 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     @Override public void clearReview(int step, String basis, UUID request) throws IOException {
         ReviewCheckpoint.clear(profile, id, owner.id().toString(), mode.name(), step, basis, request);
+    }
+
+    private static Message withPublicationLookup(Message message, boolean citation) {
+        return new Message(message.instructions() + """
+
+                查证更正和撤稿时，可用 research_tools.publication_updates 查询 Crossref。
+                只填从公开来源核实过的期刊 DOI。根据题名核对版本，按 updated-by 找通知，
+                再查通知 DOI 的 update-to 核实对应关系。结合原文判断影响，记录来源和查证范围。
+                查不到更新只表示该索引未列出。
+                这些记录不能代替引用原文或第 6 步的独立核验。
+                """ + (citation ? "本轮仍须使用 web_search 检索并打开相关公开来源。请在 basis 中说明证据和局限。"
+                        : "返回的 url 可原样用于 sourceUrls。"), message.input());
+    }
+
+    @Override public ResearchPilot.Response blindReferences(UUID request, Message message, String revision)
+            throws IOException, InterruptedException {
+        BooleanSupplier activeReview = () -> firstStep <= 6 && canUseMaterials(revision, false, 6, request, true);
+        if (!activeReview.getAsBoolean()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+        // Neither the writer's documents nor their prior lookups belong to this independent request.
+        var updates = new PublicationUpdates(new PublicLiteratureService(network),
+                () -> approvedRoute.equals(network.setting()));
+        var tools = ResearchTools.citationReview(updates, activeReview);
+        var reply = sendObserved(request, withPublicationLookup(message, true), true, true, 6, tools);
+        // deliver() already required search evidence from this reviewer before any DOI URLs are appended.
+        return new ResearchPilot.Response(reply.text(), updates.includeIn(reply.searchSources()));
     }
 
     @Override public ResearchPilot.Response reviewObserved(UUID request, Message message, int step,

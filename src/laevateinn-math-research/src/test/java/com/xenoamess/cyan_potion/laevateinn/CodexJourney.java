@@ -65,7 +65,7 @@ public final class CodexJourney {
         accounts.select(owner);
     }
 
-    private static String page(String url) {
+    static String page(String url) {
         return """
                 {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"w"}}}
                 {"method":"rawResponseItem/completed","params":{"threadId":"T","turnId":"A","item":{"type":"web_search_call","id":"w","status":"completed","action":{"type":"open_page","url":"%1$s"}}}}
@@ -74,8 +74,13 @@ public final class CodexJourney {
     }
 
     private List<Call> calls(Request request, int step, ProofSources files, int attempt, boolean evidence) {
-        assertEquals(!request.independent() || evidence, request.tools() != null);
-        if (request.tools() != null) assertEquals(request.independent(), request.tools().readOnlyReview());
+        boolean blind = request.independent()
+                && ResponsesJourney.citationAudit(step, request.search(), request.message().instructions());
+        assertEquals(!request.independent() || evidence || blind, request.tools() != null);
+        if (request.tools() != null) {
+            assertEquals(request.independent(), request.tools().readOnlyReview());
+            assertEquals(blind, request.tools().citationReview());
+        }
         if (request.independent()) {
             assertNull(files);
             return evidence ? List.of(ResponsesJourney.readEvidence(solution)) : List.of();
@@ -127,7 +132,7 @@ public final class CodexJourney {
                 id, room.notebook.rules(), "chosen", "high", search, ignored -> {});
     }
 
-    private static String toolEvent(int index, Call call) throws IOException {
+    static String toolEvent(int index, Call call) throws IOException {
         var params = Map.of("threadId", "T", "turnId", "A", "namespace", "research_tools",
                 "callId", "call_" + index, "tool", call.name(), "arguments", call.arguments());
         return JSON.writeValueAsString(Map.of("method", "item/tool/call", "id", index, "params", params)) + "\n";
@@ -145,7 +150,7 @@ public final class CodexJourney {
         assertEquals("turn/start", turn.path("method").textValue());
         assertEquals(input, turn.at("/params/input/0/text").textValue());
         var tools = thread.at("/params/dynamicTools");
-        if (calls.isEmpty()) assertTrue(tools.isMissingNode());
+        if (calls.isEmpty() && !(independent && citation)) assertTrue(tools.isMissingNode());
         else {
             assertEquals(1, tools.size());
             assertEquals("namespace", tools.at("/0/type").asText());
@@ -250,7 +255,8 @@ public final class CodexJourney {
             assertEquals("chosen", request.model());
             assertEquals("high", request.effort());
             assertEquals(request.message().instructions(),
-                    checkWire(turn.server(), request.message().input(), request.search(), request.independent(), turn.calls(), turn.step() == 6));
+                    checkWire(turn.server(), request.message().input(), request.search(), request.independent(), turn.calls(),
+                            ResponsesJourney.citationAudit(turn.step(), request.search(), request.message().instructions())));
             var expected = BudgetLog.request(owner, id, turn.step(), request.independent(), request.model(), request.id());
             var receipt = receipts.stream().filter(r -> r.request().equals(expected)).findFirst().orElseThrow();
             assertEquals(new ResearchBudget.Usage(ResearchBudget.Outcome.COMPLETED, 40, 12), receipt.usage());

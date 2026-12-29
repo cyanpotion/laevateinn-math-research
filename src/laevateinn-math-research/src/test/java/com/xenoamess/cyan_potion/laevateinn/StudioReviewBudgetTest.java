@@ -7,7 +7,9 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
+import com.xenoamess.cyan_potion.laevateinn.provider.PublicationUpdates;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import com.xenoamess.cyan_potion.laevateinn.tracking.PublicLiteratureService;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import java.io.IOException;
@@ -147,6 +149,23 @@ final class StudioReviewBudgetTest {
         assertFalse(restored.reviewPaid(owner, "one", step == 5 ? 6 : 5, "model", first));
         var tail = BudgetLog.load(profile).receipts().getLast();
         assertFalse(restored.reviewPaid(owner, "one", step, "model", UUID.fromString(tail.request().requestId())));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"5,true,true,false", "6,false,true,false", "6,true,false,false", "6,true,true,true"})
+    void onlyAnIndependentSearchInStepSixMayUseTheBlindDoiLookup(int step, boolean independent,
+                                                                boolean search, boolean allowed) throws Exception {
+        var budget = new StudioBudget(profile);
+        var permit = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var updates = new PublicationUpdates(new PublicLiteratureService(java.net.ProxySelector.of(null)), () -> true);
+        var grant = ResearchTools.citationReview(updates, permit::get);
+        try (var ticket = budget.begin(owner, "one", step, independent, search, "model", UUID.randomUUID())) {
+            ticket.bindTools(grant);
+            assertEquals(allowed, ticket.permitsTools());
+            permit.set(false);
+            assertFalse(ticket.permitsTools());
+            ticket.finish(Outcome.REJECTED);
+        }
     }
 
     private ResearchTools evidence() {

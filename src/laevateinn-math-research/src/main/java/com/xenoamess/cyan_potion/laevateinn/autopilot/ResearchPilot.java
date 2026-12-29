@@ -366,7 +366,12 @@ public final class ResearchPilot implements AutoCloseable {
         default void clearReview(int step, String basis, UUID request) throws IOException {
             if (step == 5) clearReview(basis, request);
         }
-        /** Only a scoring review can receive a frozen proof. Citation checks and format fixes use sendObserved. */
+        /** Citation review may consult the public DOI registry, without access to the writer's files. */
+        default Response blindReferences(UUID request, Message message, String revision)
+                throws IOException, InterruptedException {
+            return sendObserved(request, message, true, true, 6);
+        }
+        /** Only a scoring review can receive a frozen proof. */
         default Response reviewObserved(UUID request, Message message, int step, ReviewMaterials review)
                 throws IOException, InterruptedException {
             return sendObserved(request, message, true, true, step);
@@ -1008,9 +1013,10 @@ public final class ResearchPilot implements AutoCloseable {
                     // Independent reviewers need their own sourced search, even when the coordinator uses Codex.
                     Response raw;
                     try {
-                        raw = scorecard
-                                ? grant.channel.reviewObserved(request, blind, run.step(), reviewMaterials)
-                                : grant.channel.sendObserved(request, blind, true, true, run.step());
+                        if (scorecard) raw = grant.channel.reviewObserved(request, blind, run.step(), reviewMaterials);
+                        else if (stage instanceof ReferenceStage)
+                            raw = grant.channel.blindReferences(request, blind, ctx.revision());
+                        else raw = grant.channel.sendObserved(request, blind, true, true, run.step());
                     } catch (Unavailable failure) {
                         if (!missingSource(failure)) throw failure;
                         sending = false;

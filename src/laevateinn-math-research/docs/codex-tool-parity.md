@@ -14,6 +14,8 @@
 
 **当前实现与对照基线的差别。** 下文[工具差距矩阵](#工具差距矩阵)的游戏配置取自 `c7593978e`。后续代码用 `research_tools` 注册 `list_files`、`search_files`、`read_file`、`read_files`、`write_file`、`apply_patch` 和 `run_shell`，由游戏管理每篇论文的工作目录和本轮进程。第 4 步同时具备结论清单和试编条件时，另有 `apply_patch_and_check`。整批补丁成功后，它才会在本篇工作目录中试编 `lean/Solution.lean` 一次。若已返回 `patched`，即使试编失败也要从修改后的文件继续。试编结果不能代替正式验收。Responses 直连通过函数调用提供相同的研究工具，回传结果的 POST 单独计入本机预算。这里的实现说明不代表已用真实订阅完成验证。
 
+第 6 步引用盲核的独立请求只登记一项游戏动态工具 [`research_tools.publication_updates`](delivery/05-review.md#查证更正与撤稿)，可按公开期刊 DOI 查询 Crossref。该请求仍须自行使用 `web_search` 并核实原文，不读取初核表、主笔查询记录或工作区，也没有 Shell。
+
 ## 主笔的进程工具
 
 **资料按篇保留，命令会话按请求回收。** 游戏安装目录的 `research-workspaces/` 下每篇论文直接对应一个 `paper-<标识>/` 子目录。重启、切换步骤或换账号后，获授权的主笔仍能看到这里留下的文件。请勿放入密码、访问令牌、私钥等凭据。

@@ -23,6 +23,7 @@ public final class ResearchTools {
     private final ChatMaterials materials;
     private final boolean proofInventory;
     private final ReviewEvidence review;
+    private final BooleanSupplier citation;
     private final Set<String> seen;
 
     // Codex 0.180.0 forwards descriptions but drops numeric bounds from dynamic tools.
@@ -68,16 +69,28 @@ public final class ResearchTools {
         this.proofInventory = proofInventory;
         this.seen = seen;
         this.review = null;
+        this.citation = null;
         if (this.definitions.isEmpty() || this.definitions.stream().map(Definition::name).distinct().count()
                 != this.definitions.size()) throw new IllegalArgumentException("Expected distinct research tools");
     }
 
-    // The only grant admitted for an independent review has no caller-provided handler.
+    // Independent grants bind a specific reader. Neither accepts a caller-provided handler.
     private ResearchTools(ReviewEvidence review) {
         this.review = review;
+        this.citation = null;
         this.materials = null;
         definitions = List.of(review.definition());
         handler = review::read;
+        proofInventory = false;
+        seen = new HashSet<>();
+    }
+
+    private ResearchTools(PublicationUpdates updates, BooleanSupplier active) {
+        this.review = null;
+        this.citation = () -> updates.available(active);
+        this.materials = null;
+        definitions = List.of(PublicationUpdates.definition());
+        handler = (_, args) -> updates.call(args, active);
         proofInventory = false;
         seen = new HashSet<>();
     }
@@ -89,6 +102,7 @@ public final class ResearchTools {
         this.handler = null;
         this.proofInventory = false;
         this.review = null;
+        this.citation = null;
         this.seen = new HashSet<>();
     }
 
@@ -108,15 +122,25 @@ public final class ResearchTools {
         return new ResearchTools(new ReviewEvidence(documents, active));
     }
 
+    /** A blind citation reviewer may look up public corrections without access to the workspace or peer evidence. */
+    public static ResearchTools citationReview(PublicationUpdates updates, BooleanSupplier active) {
+        return new ResearchTools(Objects.requireNonNull(updates), Objects.requireNonNull(active));
+    }
+
     /** Grant provenance stays fixed when authorization expires. A name or schema cannot confer it. */
-    public boolean readOnlyReview() { return review != null; }
+    public boolean readOnlyReview() { return review != null || citationReview(); }
+
+    public boolean citationReview() { return citation != null; }
 
     /** Recheck the independent grant before sending or resuming a request. */
-    public boolean reviewActive() { return review != null && review.active(); }
+    public boolean reviewActive() {
+        return citationReview() ? citation.getAsBoolean() : review != null && review.active();
+    }
 
     /** Attach approved evidence to the current coordinator grant, preserving its call-ID history. */
     public ResearchTools withEvidence(Map<String, String> documents, BooleanSupplier active) {
-        if (chatAttachments()) throw new IllegalStateException("Chat cannot read review evidence");
+        if (chatAttachments() || citationReview())
+            throw new IllegalStateException("Cannot add review evidence to this grant");
         var evidence = new ReviewEvidence(documents, active);
         var tools = new ArrayList<>(definitions);
         tools.add(evidence.definition());
@@ -125,7 +149,8 @@ public final class ResearchTools {
     }
 
     public ResearchTools withPublicationUpdates(PublicationUpdates updates) {
-        if (chatAttachments() || readOnlyReview()) throw new IllegalStateException("Independent review has no local network tools");
+        if (chatAttachments() || readOnlyReview())
+            throw new IllegalStateException("Only coordinator tools can be extended");
         Objects.requireNonNull(updates);
         var tools = new ArrayList<>(definitions);
         tools.add(PublicationUpdates.definition());

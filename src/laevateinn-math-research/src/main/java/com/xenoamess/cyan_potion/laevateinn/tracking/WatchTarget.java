@@ -52,7 +52,7 @@ public record WatchTarget(LiteratureWatch.Kind kind, String paperId, String term
                 && !UNSAFE_SEGMENT.matcher(value).find();
     }
 
-    static String validatedTerm(LiteratureWatch.Kind kind, String term) {
+    public static String validatedTerm(LiteratureWatch.Kind kind, String term) {
         if (kind == null || !validText(term)) {
             throw new IllegalArgumentException("请用一行填写公开检索词或期刊 DOI，最多 256 个字符。");
         }

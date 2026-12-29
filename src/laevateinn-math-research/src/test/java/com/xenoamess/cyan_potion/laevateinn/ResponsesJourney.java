@@ -178,6 +178,10 @@ public final class ResponsesJourney implements AutoCloseable {
         return current;
     }
 
+    static boolean citationAudit(int step, boolean search, String instructions) {
+        return step == 6 && search && !instructions.contains("仅补审");
+    }
+
     static Call readEvidence(String solution) {
         assertNotNull(solution);
         return new Call("read_evidence", Map.of("path", "Solution.lean", "offset", 0, "length", solution.length()),
@@ -191,12 +195,13 @@ public final class ResponsesJourney implements AutoCloseable {
                 "run_shell", "search_files", "write_file", "exec_command", "write_stdin", "stop_command"));
         if (proofTrial) expected.add("apply_patch_and_check");
         if (evidence) expected.add("read_evidence");
-        if ((evidence || citation) && !independent) {
+        if (citation || evidence && !independent) {
             expected.add("publication_updates");
             var update = definitions.valueStream().filter(d -> "publication_updates".equals(d.path("name").asText()))
                     .findFirst().orElseThrow().path(schema);
             assertFalse(update.path("additionalProperties").asBoolean(true));
             assertEquals(List.of("doi"), update.path("required").valueStream().map(JsonNode::asText).toList());
+            assertEquals(1, update.path("properties").size());
             assertEquals("string", update.at("/properties/doi/type").asText());
         }
         assertEquals(expected.stream().sorted().toList(),
@@ -259,11 +264,13 @@ public final class ResponsesJourney implements AutoCloseable {
                 trialPolls++;
             }
         }
-        assertEquals(!independent || evidence, tools.isPresent());
+        boolean citation = citationAudit(step, search, body.path("instructions").asText());
+        assertEquals(!independent || evidence || citation, tools.isPresent());
+        assertEquals((search ? 1 : 0) + (tools.isPresent() ? 1 : 0), body.path("tools").size());
         boolean typeset = evidence && room.notebook.store().readBuildRecord(id,
                 room.notebook.store().open(id).versions().size(), 64 * 1024).isPresent();
         tools.ifPresent(namespace -> checkTools(namespace.path("tools"), "parameters", independent, evidence,
-                typeset, step == 4 && !independent, step == 6));
+                typeset, step == 4 && !independent, citation));
         assertEquals(step <= 3 || step == 5 || step == 6 && !referenceOpinion, search);
         if (step == 5) assertEquals(independent, "required".equals(body.path("tool_choice").asText()));
         posts.add(new Post(request, step, independent));
