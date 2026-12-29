@@ -281,6 +281,68 @@ class StudioReviewTest {
         assertTrue(StudioReview.guidance(stopped).stream().noneMatch(s -> s.contains(tool.label())));
     }
 
+    @Test void repeatedBudgetUsesOnlyTheExactNextTransportRecord() {
+        var first = ResearchRun.start(SENSITIVE, 5, 2).dispatch("v", SENSITIVE);
+        var previous = first.reject(first.pending().id(), BUDGET);
+        var pending = previous.recover().dispatch("v", SENSITIVE);
+        var id = pending.pending().id();
+        var rejected = pending.reject(id, BUDGET + "（记录 2）");
+        var interrupted = pending.interrupted(id, BUDGET + "（记录 2）");
+        var next = rejected.recover().dispatch("v", SENSITIVE);
+        var quoted = blocked(5, 2, 0, BUDGET).recover().dispatch("v", SENSITIVE);
+        for (var run : List.of(rejected, interrupted, next.interrupted(next.pending().id(), BUDGET + "（记录 3）"),
+                quoted.reject(quoted.pending().id(), BUDGET + "（记录 2）"))) {
+            assertTrue(StudioReview.budgetPause(run));
+            assertTrue(StudioReview.transportNotice(run).contains("本机预算暂停"));
+            for (var view : both(run)) {
+                assertTrue(view.contains("研究状态 → 研究预算"));
+                assertFalse(view.contains("（记录 "));
+            }
+        }
+        assertEquals(0, rejected.used());
+        assertEquals(1, interrupted.used());
+        for (var run : List.of(first.reject(first.pending().id(), BUDGET + "（记录 2）"),
+                pending.interrupted(id, BUDGET + "（记录 3）"), pending.reject(id, BUDGET + "（记录 2）" + SENSITIVE),
+                quoted.interrupted(quoted.pending().id(), BUDGET), next.reject(next.pending().id(), BUDGET))) {
+            assertFalse(StudioReview.budgetPause(run));
+            assertFalse(StudioReview.transportNotice(run).contains("预算"));
+            for (var view : both(run)) assertFalse(view.contains("研究状态 → 研究预算"));
+        }
+    }
+
+    @Test void legacyReviewIdentifiesTheOnlyDeduplicableStopAcrossThreeGroups() throws Exception {
+        var first = ResearchRun.start(SENSITIVE, 5, 1).dispatch("v", SENSITIVE, ResearchRun.CallIds.random());
+        var refused = first.reject(first.pending().id(), BUDGET);
+        var retry = refused.recover().dispatch("v", SENSITIVE, ResearchRun.CallIds.random());
+        var tool = retry.interrupted(retry.pending().id(), Issue.INVALID_TOOL_CALL.acceptedGap(retry.gaps()));
+        var second = tool.recover().extend(1).dispatch("v", SENSITIVE, ResearchRun.CallIds.random());
+        var unknown = second.interrupted(second.pending().id(), Issue.UNKNOWN.acceptedGap(second.gaps()));
+        var ready = unknown.recover().extend(1);
+        var third = ready.dispatch("v", SENSITIVE, ResearchRun.CallIds.random());
+        var interrupted = third.interrupted(third.pending().id(), BUDGET);
+        assertEquals(3, interrupted.group());
+        assertEquals(3, interrupted.gaps().size());
+        assertEquals(third.gaps(), interrupted.gaps());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var restored = mapper.readValue(mapper.writeValueAsBytes(interrupted), ResearchRun.class);
+        for (var run : List.of(restored, restored.instruct("note", SENSITIVE), restored.stop().resume())) {
+            assertTrue(StudioReview.budgetPause(run));
+            assertTrue(StudioReview.transportNotice(run).contains("本轮中断 · 本机预算暂停 · 保留 3 条先前记录"));
+            for (var view : both(run)) assertTrue(view.contains("研究状态 → 研究预算"));
+        }
+        assertEquals(Status.LIMIT, choose(restored, "已解除").status());
+        var old = ready.dispatch("v", SENSITIVE);
+        var unrelated = third.interrupted(third.pending().id(), SENSITIVE);
+        var another = unrelated.recover().extend(1).dispatch("v", SENSITIVE, ResearchRun.CallIds.random());
+        for (var run : List.of(tool, unknown, restored.pause(), restored.recover(), restored.recover().extend(1),
+                old.interrupted(old.pending().id(), Issue.UNKNOWN.acceptedGap()),
+                third.interrupted(third.pending().id(), Issue.UNKNOWN.acceptedGap(third.gaps())),
+                unrelated, another.interrupted(another.pending().id(), SENSITIVE))) {
+            assertFalse(StudioReview.budgetPause(run));
+            if (run.status() == Status.BLOCKED) assertFalse(StudioReview.transportNotice(run).contains("预算"));
+        }
+    }
+
     @Test void budgetPauseDoesNotConfuseRejectedAndPartlyExecutedRounds() {
         var pending = ResearchRun.start(SENSITIVE, 5, 2).dispatch("v", SENSITIVE);
         var refused = pending.reject(pending.pending().id(), BUDGET);

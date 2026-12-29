@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReviewStage;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -26,7 +27,7 @@ import java.util.stream.Collectors;
 /** A local decision form. The caller owns checkpoint persistence and any later dispatch. */
 final class StudioReview {
     private static final String FIELD = "选择=";
-    private static final String BUDGET = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
+    private static final String BUDGET = ResearchPilot.budgetGap(List.of());
     private static final String REFUSAL = "本轮未受理，请核对账号、模型、订阅和可用额度。";
     static final String HELD_REPLY = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
     static final String REQUEST_ID_HINT = "原请求编号仅供核对，不能凭编号续接回复。";
@@ -162,14 +163,47 @@ final class StudioReview {
         }
     }
 
-    // reject() and interrupted() carry earlier gaps forward. Only a newly appended,
-    // recognized reason may be attributed to this particular transport attempt.
+    private static boolean transportSettlement(ResearchRun.Event previous, ResearchRun.Event event) {
+        return (event.action() == ResearchRun.Action.REJECT || event.action() == ResearchRun.Action.INTERRUPT)
+                && event.report() == null && previous.report() == null
+                && event.attempt() != null && event.attempt().equals(previous.attempt())
+                && event.step() == event.attempt().step() && event.group() == event.attempt().group()
+                && event.step() == previous.step() && event.group() == previous.group();
+    }
+
+    // Older saves deduplicated a repeated budget stop. With persisted review call IDs,
+    // accepted issues already had distinct record numbers and could not have been deduplicated.
+    // Trace every carried gap back to its settlement. A report or a second possible cause is ambiguous.
+    private static boolean repeatedBudget(List<ResearchRun.Event> history, int index) {
+        var current = history.get(index);
+        if (!current.gaps().contains(BUDGET)) return false;
+        boolean budget = false;
+        for (int i = index - 1; i > 0; i--) {
+            var event = history.get(i);
+            if (event.step() != current.step() || event.report() != null || event.action() == ResearchRun.Action.DERIVE)
+                return false;
+            var previous = history.get(i - 1);
+            var before = previous.gaps();
+            var after = event.gaps();
+            if (after.equals(before)) continue;
+            if (!transportSettlement(previous, event) || after.size() != before.size() + 1
+                    || !after.subList(0, before.size()).equals(before)) return false;
+            if (BUDGET.equals(after.getLast())) budget = true;
+            else if (current.attempt().calls() == null || acceptedIssue(history, i, after.getLast()) == null) return false;
+            if (before.isEmpty()) return budget;
+        }
+        return false;
+    }
+
     private static String transportGap(List<ResearchRun.Event> history, int index) {
-        if (index == 0) return "";
+        if (index == 0 || !transportSettlement(history.get(index - 1), history.get(index))) return "";
         var before = history.get(index - 1).gaps();
         var after = history.get(index).gaps();
+        if (after.equals(before)) return repeatedBudget(history, index) ? BUDGET : "";
         if (after.size() != before.size() + 1 || !after.subList(0, before.size()).equals(before)) return "";
-        return after.getLast();
+        String reason = after.getLast();
+        if (!reason.startsWith(BUDGET)) return reason;
+        return reason.equals(ResearchPilot.budgetGap(before)) ? BUDGET : "";
     }
 
     // A model can quote a diagnosis in an earlier report. Only the exact next record on
@@ -178,8 +212,7 @@ final class StudioReview {
         if (index == 0 || reason.isEmpty()) return null;
         var event = history.get(index);
         var previous = history.get(index - 1);
-        if (event.action() != ResearchRun.Action.INTERRUPT || event.report() != null
-                || event.attempt() == null || !event.attempt().equals(previous.attempt())) return null;
+        if (event.action() != ResearchRun.Action.INTERRUPT) return null;
         for (var issue : Issue.values()) {
             if (reason.startsWith(issue.acceptedGap()) && reason.equals(issue.acceptedGap(previous.gaps()))) return issue;
         }
@@ -188,11 +221,11 @@ final class StudioReview {
 
     static String transportReason(List<ResearchRun.Event> history, int index) {
         String reason = transportGap(history, index);
+        if (reason.equals(BUDGET)) return " · 本机预算暂停";
         var issue = acceptedIssue(history, index, reason);
         if (issue == Issue.UNKNOWN) return " · 缺完整答复或检索凭据，请核对授权和检索能力";
         if (issue != null) return " · " + issue.label();
         return switch (reason) {
-            case BUDGET -> " · 本机预算暂停";
             case "暂停前尚未发出请求", "停机前尚未发出请求" -> " · 尚未发出请求";
             case "授权问题" -> " · 请核对授权问题";
             case REFUSAL -> " · 请核对模型、方案授权及可用额度";
@@ -307,8 +340,9 @@ final class StudioReview {
                     String reason = transportReason(history, i);
                     int prior = previous.gaps().size();
                     if (reason.isEmpty() && prior == 0) return "";
+                    String retained = prior == event.gaps().size() ? " · 保留 " : " · 另有 ";
                     return (event.action() == ResearchRun.Action.REJECT ? "本轮未受理" : "本轮中断")
-                            + reason + (prior == 0 ? "" : " · 另有 " + prior + " 条先前记录");
+                            + reason + (prior == 0 ? "" : retained + prior + " 条先前记录");
                 }
                 default -> { return ""; }
             }
@@ -324,11 +358,7 @@ final class StudioReview {
     static boolean budgetPause(ResearchRun run) {
         if (run.status() != ResearchRun.Status.BLOCKED || run.step() == 0) return false;
         int i = lastResult(run);
-        if (i < 0) return false;
-        return switch (run.history().get(i).action()) {
-            case REJECT, INTERRUPT -> BUDGET.equals(transportGap(run.history(), i));
-            default -> false;
-        };
+        return i >= 0 && run.history().get(i).gaps().equals(run.gaps()) && BUDGET.equals(transportGap(run.history(), i));
     }
 
     static List<String> guidance(ResearchRun run) {
