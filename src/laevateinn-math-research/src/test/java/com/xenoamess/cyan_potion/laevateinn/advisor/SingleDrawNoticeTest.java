@@ -134,8 +134,12 @@ class SingleDrawNoticeTest {
                 arguments(NO_ANSWER, """
                         {"type":"response.completed","response":{"status":"completed","output":[{"type":"web_search_call","status":"completed"}]}}""",
                         PARTIAL, 1),
-                arguments(UNKNOWN, """
+                // A statusless notification leaves the stream open. The subsequent EOF triggers recovery.
+                arguments(MISSING_COMPLETION, """
                         {"type":"error","error":{"code":"server_error","message":"private"}}""",
+                        INTERRUPTED, 6),
+                arguments(UNKNOWN, """
+                        {"type":"error","status":500,"error":{"code":"server_error","message":"private"}}""",
                         "服务暂时不可用，请稍后重试。", 1),
                 arguments(UNKNOWN, """
                         {"error":{"code":"server_error","message":"private"}}""",
@@ -157,7 +161,7 @@ class SingleDrawNoticeTest {
                         "服务暂时不可用，请稍后重试。", 6),
                 arguments(UNKNOWN, """
                         {"type":"response.failed","response":{"error":{"code":"missing_completion","message":"private"}}}""",
-                        "服务未完成请求，请核对设置后重试。", 6));
+                        "本轮自动接续后服务仍返回失败。", 6));
     }
 
     @ParameterizedTest(name = "{index} {0} · {3} POST")

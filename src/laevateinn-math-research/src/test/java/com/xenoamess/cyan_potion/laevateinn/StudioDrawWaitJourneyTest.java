@@ -44,7 +44,8 @@ final class StudioDrawWaitJourneyTest {
     private static final String FOCUS = "随机路径的顶点个数";
     private static final String SOURCE = "https://example.invalid/paths";
     private enum Ending {
-        COMPLETE, OPENED_SOURCE, CANCEL, EOF, DONE_ONLY, SERVICE_ERROR, UNKNOWN_FAILURE, TOP_LEVEL_ERROR, RATE_LIMIT, CONFLICT
+        COMPLETE, OPENED_SOURCE, CANCEL, EOF, DONE_ONLY, SERVICE_ERROR, UNKNOWN_FAILURE,
+        STATUSLESS_NOTICE, NOTICE_THEN_COMPLETE, ERROR_WITH_STATUS, RATE_LIMIT, CONFLICT
     }
     private enum Stream { NORMAL, TRUNCATED, INTERRUPTED_CALL }
     private enum FinishesFirst { CHAT, DRAW }
@@ -175,11 +176,12 @@ final class StudioDrawWaitJourneyTest {
                     exchange.getResponseBody().flush();
                     return;
                 }
-                case TOP_LEVEL_ERROR -> {
+                case STATUSLESS_NOTICE, NOTICE_THEN_COMPLETE, ERROR_WITH_STATUS -> {
                     var error = JSON.createObjectNode().put("type", "error");
-                    error.putObject("error").put("code", "server_error");
+                    if (ending == Ending.ERROR_WITH_STATUS) error.put("status", 500);
+                    error.putObject("error").put("code", "server_error").put("message", "fixture_private_failure");
                     event(exchange, error);
-                    return;
+                    if (ending != Ending.NOTICE_THEN_COMPLETE) return;
                 }
                 case SERVICE_ERROR, UNKNOWN_FAILURE, RATE_LIMIT -> {
                     var failed = JSON.createObjectNode().put("type", "response.failed");
@@ -636,9 +638,9 @@ final class StudioDrawWaitJourneyTest {
         recoverSingleDraw(lost, Ending.EOF);
     }
 
-    @ParameterizedTest @EnumSource(value = Ending.class, names = {"SERVICE_ERROR", "UNKNOWN_FAILURE"})
+    @ParameterizedTest @EnumSource(value = Ending.class, names = {"SERVICE_ERROR", "UNKNOWN_FAILURE", "STATUSLESS_NOTICE"})
     void singleDrawContinuesAfterAnInStreamFailureAndReopensWithOnlyTheFinalBatch(Ending ending) throws Exception {
-        var lost = new Reply(topics(101, 102), ending == Ending.SERVICE_ERROR ? Stream.TRUNCATED : Stream.NORMAL);
+        var lost = new Reply(topics(101, 102), ending == Ending.UNKNOWN_FAILURE ? Stream.NORMAL : Stream.TRUNCATED);
         recoverSingleDraw(lost, ending);
         assertFalse(calls.getLast().body().toString().contains("fixture_private_failure"));
         assertFalse(room.state().toString().contains("fixture_private_failure"));
@@ -734,7 +736,7 @@ final class StudioDrawWaitJourneyTest {
     }
 
     @ParameterizedTest @EnumSource(value = Ending.class,
-            names = {"TOP_LEVEL_ERROR", "RATE_LIMIT", "CONFLICT", "COMPLETE", "DONE_ONLY"})
+            names = {"ERROR_WITH_STATUS", "RATE_LIMIT", "CONFLICT", "COMPLETE", "NOTICE_THEN_COMPLETE", "DONE_ONLY"})
     void aLaterSocketCutCannotReopenAnErrorOrATerminalFrame(Ending ending) throws Exception {
         var reply = new Reply(topics(1, 1), Stream.TRUNCATED);
         var id = confirmDraw(1, reply);
@@ -743,8 +745,9 @@ final class StudioDrawWaitJourneyTest {
         finish(reply, ending);
         assertEquals(1, calls.size());
         var pool = room.notebook.topics();
-        assertEquals(ending == Ending.COMPLETE, room.state().path("revealing").asBoolean(), () -> room.message);
-        if (ending == Ending.COMPLETE) {
+        boolean completed = ending == Ending.COMPLETE || ending == Ending.NOTICE_THEN_COMPLETE;
+        assertEquals(completed, room.state().path("revealing").asBoolean(), () -> room.message);
+        if (completed) {
             assertEquals(1, pool.batches().size());
             assertEquals(id, pool.latestReveal().orElseThrow().id());
             assertEquals(1, pool.cards().size());
