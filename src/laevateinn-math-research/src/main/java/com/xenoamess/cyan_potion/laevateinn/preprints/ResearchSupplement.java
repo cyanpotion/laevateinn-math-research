@@ -131,7 +131,7 @@ public final class ResearchSupplement {
                     + (proof.isEmpty() ? "\n缺少可核对的同版 Lean 证明、依赖及公理检查。"
                     : "\n已含同版 Lean 题面、解答、依赖及公理检查。")
                     + (count == 0 ? "\n未附支撑数据。" : "\n已选公开数据 " + count + " 份，请人工核对与本版的对应关系及二进制内容。");
-            files.put("README.md", readme(edition, pdf, manuscript, !proof.isEmpty(), count).getBytes(UTF_8));
+            files.put("README.md", readme(edition, pdf, manuscript ? tex : "", !proof.isEmpty(), count).getBytes(UTF_8));
             return new ResearchSupplement(files, status);
         } catch (OutOfMemoryError | StackOverflowError unavailable) {
             throw new IOException("可用内存不足或材料结构过深，无法完整核对研究附件。");
@@ -274,7 +274,29 @@ public final class ResearchSupplement {
             throw new IOException();
     }
 
-    private static String readme(int edition, String pdf, boolean source, boolean proof, int data) {
+    private static String manuscriptInstructions(String source) {
+        if (source.isEmpty()) return "No manuscript source was supplied.";
+        // Match TexCompiler's OT1 startup without changing the archived source or copying build logs.
+        String input = source.contains("\\$") ? "\"\\DeclareTextSymbol{\\textdollar}{OT1}{36}\\input{main.tex}\"" : "main.tex";
+        return """
+                Inspect paper/main.tex as UTF-8. The article template uses pdfLaTeX, article,
+                amsmath, amssymb, AMS fonts, a prepared format and a font map. Use a clean
+                offline directory with automatic package installation disabled. After review,
+                copy only main.tex there and run the command for your installation once.
+
+                MiKTeX
+
+                    pdflatex --disable-installer --disable-write18 --dont-parse-first-line -halt-on-error -interaction=nonstopmode %1$s
+
+                TeX Live
+
+                    pdflatex -no-shell-escape -no-parse-first-line -halt-on-error -interaction=nonstopmode %1$s
+
+                Compare the rendered pages to the separate PDF. File IDs and metadata may differ.
+                Check for additional dependencies before compiling a custom manuscript.""".formatted(input);
+    }
+
+    private static String readme(int edition, String pdf, String source, boolean proof, int data) {
         return """
                 # Research supplement
 
@@ -293,8 +315,7 @@ public final class ResearchSupplement {
                 %s
                 """.formatted(Integer.toString(edition), pdf.isEmpty() ? "Main PDF unavailable."
                 : "The separate main PDF has SHA-256 " + pdf + ".",
-                source ? "Inspect paper/main.tex as UTF-8. Use an isolated pdfLaTeX with shell escape and automatic installation disabled."
-                        : "No manuscript source was supplied.",
+                manuscriptInstructions(source),
                 proof ? """
                         Use the toolchain pinned in lean/lean-toolchain. No external Lake packages are required.
                         In lean/, check Solution.lean with "lean Solution.lean" and run "lean Audit.lean"
@@ -302,7 +323,11 @@ public final class ResearchSupplement {
                         Locations such as L3 refer to lines of the manuscript body before typesetting.
                         Audit.lean repeats the solution and adds one #print axioms per declaration.
                         Challenge.lean is a statement template with intentional placeholders.
-                        Use "lake comparator" with comparator.json on a compatible Lake installation.
+                        For the sandboxed comparison use Linux with bubblewrap and the matching Lake
+                        as an unprivileged user. In a fresh copy of lean/ without a .lake directory,
+                        review the project files and run "lake comparator" with comparator.json.
+                        Native Windows lacks this Linux sandbox. The two lean commands alone do
+                        not compare the solution against the challenge.
                         The checks recorded for this edition were local.""" : "No matching verified Lean inputs or axiom checks available.",
                 data == 0 ? "No supporting data supplied."
                         : "data/ contains explicitly selected files. Their correspondence to the article requires manual review.");

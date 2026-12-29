@@ -34,7 +34,7 @@ final class ResearchSupplementTest {
     @Test void archiveIsPortableImmutableAndBoundToTheSelectedEdition() throws IOException {
         var book = new Notebook(home, home.resolve("profile"));
         var paper = book.store().create("test", "private title");
-        String source = ArticleSource.write("Paths", "The first article.");
+        String source = ArticleSource.write("Paths", "The first article costs \\$1.");
         byte[] pdf = "%PDF-test".getBytes(UTF_8);
         book.store().saveDraft("test", source, pdf);
         book.store().saveDraft("test", "different edition", null);
@@ -46,7 +46,12 @@ final class ResearchSupplementTest {
         var files = files(snapshot);
         assertEquals(Set.of("README.md", "SHA256SUMS", "paper/main.tex"), files.keySet());
         assertArrayEquals(source.getBytes(UTF_8), files.get("paper/main.tex"));
-        assertTrue(new String(files.get("README.md"), UTF_8).contains(hash(pdf)));
+        String readme = new String(files.get("README.md"), UTF_8);
+        assertTrue(readme.contains(hash(pdf)));
+        assertTrue(readme.contains("MiKTeX") && readme.contains("--disable-write18"));
+        assertTrue(readme.contains("TeX Live") && readme.contains("-no-shell-escape"));
+        assertEquals(2, readme.lines().filter(line -> line.endsWith(
+                "\"\\DeclareTextSymbol{\\textdollar}{OT1}{36}\\input{main.tex}\"")).count());
         assertTrue(snapshot.description().contains("缺少可核对的同版 Lean"));
         assertTrue(snapshot.description().contains("未附支撑数据"));
         assertFalse(new String(snapshot.zip(), UTF_8).contains("private"));
@@ -124,6 +129,10 @@ final class ResearchSupplementTest {
         saveSyntheticReport(book, id, proof);
         var archive = ResearchSupplement.build(book, id, 1);
         var files = files(archive);
+        String readme = new String(files.get("README.md"), UTF_8);
+        assertTrue(readme.contains("Linux with bubblewrap") && readme.contains("Native Windows"));
+        assertTrue(readme.contains("lake comparator") && readme.contains("lean Audit.lean"));
+        assertTrue(readme.contains("-interaction=nonstopmode main.tex"));
         proof.forEach((path, bytes) -> assertArrayEquals(bytes, files.get(path), path));
         assertEquals("leanprover/lean4:v4.29.0\n", new String(files.get("lean/lean-toolchain"), UTF_8));
         assertTrue(new String(files.get("lean/Audit.lean"), UTF_8).endsWith("#print axioms Result.self\n"));
