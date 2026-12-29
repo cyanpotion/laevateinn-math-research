@@ -40,7 +40,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Local reconciliation context. Never store a transport message in the workflow or its gaps. */
     public enum TransportIssue {
         TIMEOUT, CONNECTION, DISCONNECTED, PROCESS_EXIT, LOCAL_CHANNEL, INVALID_REPLY,
-        SERVICE, CANCELLED, LOCAL_IO, LOCAL_FAILURE
+        SERVICE, CANCELLED, LOCAL_IO, LOCAL_FAILURE, CODEX_TURN_FAILED, CODEX_INTERRUPTED
     }
 
     /** Durable action names for audit and recovery. */

@@ -967,6 +967,8 @@ final class StudioReview {
             case DISCONNECTED -> "连接中断";
             case PROCESS_EXIT -> "本机进程已退出";
             case LOCAL_CHANNEL -> "本机通信中断";
+            case CODEX_TURN_FAILED -> "Codex 报告本轮失败，具体原因不明";
+            case CODEX_INTERRUPTED -> "Codex 本轮调用中断";
             case INVALID_REPLY -> "回复格式异常";
             case SERVICE -> "服务异常";
             case CANCELLED -> "本机已取消等待";

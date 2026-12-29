@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -353,16 +354,19 @@ final class ResearchPilotFormatTest {
         assertEquals(List.of(BLOCKED), channel.retained);
     }
 
-    @Test void cancellationWithUnknownDeliveryKeepsTheSingleOriginalReservation() throws Exception {
+    @ParameterizedTest
+    @EnumSource(value = ResearchPilot.Unavailable.Issue.class, names = {"CANCELLED", "CODEX_TURN_FAILED", "CODEX_INTERRUPTED"})
+    void unknownDeliveryRetainsItsCauseAndSingleOriginalReservation(ResearchPilot.Unavailable.Issue cause)
+            throws Exception {
         var channel = new LocalChannel() {
             @Override String repair(int attempt) throws IOException {
-                throw ResearchPilot.Unavailable.unconfirmed(ResearchPilot.Unavailable.Issue.CANCELLED);
+                throw ResearchPilot.Unavailable.unconfirmed(cause);
             }
         };
         var result = run(new LocalStage(), channel, ignored -> {});
         assertEquals(Status.UNKNOWN, result.status());
         assertEquals(channel.reservation.pending(), result.pending());
-        assertEquals(ResearchRun.TransportIssue.CANCELLED, result.pendingIssue());
+        assertEquals(ResearchRun.TransportIssue.valueOf(cause.name()), result.pendingIssue());
         assertEquals(channel.reservation.gaps(), result.gaps());
         assertEquals(0, result.total());
         assertEquals(1, channel.corrections);

@@ -135,6 +135,8 @@ public final class ResearchPilot implements AutoCloseable {
                             INTERRUPTED_AFTER_DONE, INTERRUPTED_DONE_ONLY -> TransportIssue.DISCONNECTED;
                     case CODEX_PROCESS_EXITED -> TransportIssue.PROCESS_EXIT;
                     case CODEX_CHANNEL -> TransportIssue.LOCAL_CHANNEL;
+                    case CODEX_TURN_FAILED -> TransportIssue.CODEX_TURN_FAILED;
+                    case CODEX_INTERRUPTED -> TransportIssue.CODEX_INTERRUPTED;
                     case PROTOCOL, MALFORMED_JSON, CONFLICTING_EVENT, MISSING_EVENT_DATA, CONFLICTING_RESPONSE,
                             SEQUENCE_MISSING, SEQUENCE_INVALID, SEQUENCE_REPEATED, SEQUENCE_REVERSED, SEQUENCE_GAP,
                             INVALID_DELTA, INVALID_MESSAGE, INVALID_TEXT_PART, INVALID_COMPLETION, INVALID_TOOL_CALL,

@@ -9,11 +9,9 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.TransportIssue;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.EnumSource;
 
 import java.awt.Color;
 import java.nio.file.Files;
@@ -29,6 +27,7 @@ class StudioUnknownCitationTest {
 
     @ParameterizedTest
     @CsvSource({"TIMEOUT,等待回复超时", "CONNECTION,连接失败", "DISCONNECTED,连接中断", "PROCESS_EXIT,本机进程已退出",
+            "CODEX_TURN_FAILED,Codex 报告本轮失败，具体原因不明", "CODEX_INTERRUPTED,Codex 本轮调用中断",
             "LOCAL_CHANNEL,本机通信中断", "INVALID_REPLY,回复格式异常", "SERVICE,服务异常", "CANCELLED,本机已取消等待",
             "LOCAL_IO,本机读写出错", "LOCAL_FAILURE,本机处理出错"})
     void interruptionIsDiagnosticOnlyAndCannotFollowAnotherReservation(TransportIssue issue, String label) {
@@ -52,25 +51,28 @@ class StudioUnknownCitationTest {
         assertFalse(StudioReview.receiptTemplate(next.uncertain(next.pending().id())).contains("本轮中断原因"));
     }
 
-    @Test void reopenedRecordShowsTheSavedCauseWithoutReplacingLiveDetails() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"DISCONNECTED,连接中断", "CODEX_TURN_FAILED,Codex 报告本轮失败，具体原因不明",
+            "CODEX_INTERRUPTED,Codex 本轮调用中断"})
+    void reopenedRecordShowsTheSavedCauseWithoutReplacingLiveDetails(TransportIssue issue, String label) throws Exception {
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var card = book.topics().add("Trees", "How many leaves does a tree have?");
         String id = book.startReviewed(card, "", 3).id();
         var sent = book.run(id).orElseThrow().dispatch("private-version", "private-rules");
-        var unknown = sent.uncertain(sent.pending().id(), TransportIssue.DISCONNECTED);
+        var unknown = sent.uncertain(sent.pending().id(), issue);
         book.saveRun(id, unknown);
         try (var room = new ResearchSession(home, profile, false)) {
             for (String control : List.of("library", "book_0", "research_record")) {
                 assertTrue(room.execute("press", JSON.createObjectNode().put("id", control)).path("ok").asBoolean());
             }
             assertEquals(unknown, room.run);
-            String notice = "本轮中断原因 · 连接中断。受理情况仍须核对。";
+            String notice = "本轮中断原因 · " + label + "。受理情况仍须核对。";
             var sheet = new StringBuilder();
             StudioDecisions.handle(room, profile, "reconcile", (title, initial, confirm) -> sheet.append(initial));
             assertTrue(sheet.toString().contains(notice));
             assertProgress(room, "", notice);
-            String live = "连接中断，请求状态不明，本轮自动接续另计 2 次请求，请核对。";
+            String live = label + "，请求状态不明，本轮自动接续另计 2 次请求，请核对。";
             assertProgress(room, live, live);
             assertEquals(unknown, book.run(id).orElseThrow());
         }
@@ -95,8 +97,10 @@ class StudioUnknownCitationTest {
         }
     }
 
-    @ParameterizedTest @EnumSource(Notebook.Harness.class)
-    void earlierCitationGapsCannotSettleAnUnknownCoordinatorAfterReopening(Notebook.Harness harness) throws Exception {
+    @ParameterizedTest
+    @CsvSource({"DIRECT,", "CODEX,", "CODEX,CODEX_TURN_FAILED", "CODEX,CODEX_INTERRUPTED"})
+    void earlierCitationGapsCannotSettleAnUnknownCoordinatorAfterReopening(Notebook.Harness harness,
+            TransportIssue issue) throws Exception {
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var card = book.topics().add("Finite paths", "How many paths pass through a vertex?");
@@ -129,17 +133,21 @@ class StudioUnknownCitationTest {
         try (var ticket = budget.begin(owner, id, 6, false, "private-model", calls.coordinator())) {
             ticket.finish(Outcome.UNKNOWN);
         }
-        book.saveRun(id, sent.uncertain(sent.pending().id()));
+        book.saveRun(id, sent.uncertain(sent.pending().id(), issue));
         var reopened = new Notebook(home, profile);
         assertEquals(harness, reopened.harness(id).orElseThrow());
         var unknown = reopened.run(id).orElseThrow();
         assertEquals(ResearchRun.Status.UNKNOWN, unknown.status());
+        assertEquals(issue, unknown.pendingIssue());
+        assertEquals(sent.pending(), unknown.pending());
+        assertEquals(sent.used(), unknown.used());
         assertEquals(prior.gaps(), unknown.gaps());
         assertTrue(StudioReview.awaitingReceipt(unknown));
         var status = StudioReceiptStatus.read(profile, unknown);
         var sheet = StudioReview.receiptTemplate(unknown, status);
         assertTrue(sheet.contains("协调请求 受理未知") && sheet.contains("不能证明未受理"));
-        assertFalse(sheet.contains("本轮中断原因"));
+        if (issue == null) assertFalse(sheet.contains("本轮中断原因"));
+        else assertTrue(sheet.contains(StudioReview.interruptionNotice(unknown)));
         var held = StudioReview.reconcile(unknown, sheet.replaceFirst("选择=", "选择=保持未知"), status);
         assertEquals(unknown, held);
         var lost = StudioReview.reconcile(unknown, sheet.replaceFirst("选择=", "选择=确认结果丢失"), status);
