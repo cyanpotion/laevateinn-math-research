@@ -54,7 +54,7 @@
 | [交接确认与重启](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioTransferRecoveryTest.java) | 无窗口下核对本机确认、取消、双方未结请求、过期预览以及新进程重开第 2 版和第 2 步。保留插话和已用轮次，接手后由本机零预算拦截。用量状态与模型刷新另做离屏测试 | 使用合成材料。不能据此推断玩家订阅余量或承诺某个账号可以接手 |
 | [Codex 限流回执](../src/test/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchStreamFailureProbeTest.java) | 明确报告用量限制时暂停原账号。合成的 `subscription_sharing_usage_limit_exceeded` 经该版本转为普通 429 时，仅提示先核对。玩家手动禁用原账号后可预览交接。未结请求仍需核对 | 用的是合成错误响应。实际服务可能返回不同结构。玩家授权、应用限制和方案用量以官方记录为准 |
 | [批量委托](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioQueueJourneyTest.java) | 合成账号和本机回环服务。并行上限设为 1，首篇到限后第二篇才建库。另测授权后切账号、规则变化、建库途中暂停与重启不续发 | 真实订阅下并行运行的吞吐和用量 |
-| [单抽到同篇上架，第 0 至 7 步](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java#L217) | `119e5ccd1` 在 Windows 无窗口联测中点击单抽，确认后向本机回环服务发出一次检索请求。Python 评分器收录一张 B 级卡。用原卡开题，实际调用 Git、MiKTeX、Lean 4.37.1 和本机 Comparator。两版均编译通过，完成[两项声明核对](local-proof-checks.md#游戏第-4-步实测)、两轮审稿、引用初核与盲核、经验归档，全程无跳步。上架后重开第二版，核对原卡、各步回执和书架记录 | 账号、输入与确认操作、检索结果、模型答复和论文材料均为合成样例。未验证真实窗口、真实订阅下的完整流程、检索完整性、论文质量或录用率 |
+| [单抽到同篇上架，第 0 至 7 步](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java#L575) | `119e5ccd1` 在 Windows 无窗口联测中点击单抽，确认后向本机回环服务发出一次检索请求。Python 评分器收录一张 B 级卡。用原卡开题，实际调用 Git、MiKTeX、Lean 4.37.1 和本机 Comparator。两版均编译通过，完成[两项声明核对](local-proof-checks.md#游戏第-4-步实测)、两轮审稿、引用初核与盲核、经验归档，全程无跳步。上架后重开第二版，核对原卡、各步回执和书架记录 | 账号、输入与确认操作、检索结果、模型答复和论文材料均为合成样例。未验证真实窗口、真实订阅下的完整流程、检索完整性、论文质量或录用率 |
 | [原版 Codex 0.180.0](agent-runtime.md) | `a5c3d7b6f` 的[回环测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRoundProbeTest.java)启动真实本机进程，在流式回复期间连续插话两次。最后一次请求包含两条补充指令，最终答复未混入旧预览，用量与回环服务的报告一致。另用模拟会话验证超时和进程清理 | 回环服务提供合成回复，未调用真实模型或使用 ChatGPT 订阅额度。没有赋予任意 Shell 权限 |
 | [第 4 步本机形式化](local-proof-checks.md#游戏第-4-步实测) | 旧版人工核定样例模拟玩家确认两项声明，再用 Windows 原生 Lean 4.37.1 与 Comparator 重放和比对。两个目标均通过，重开可回读同版回执。另测修改证明或回执后原记录失效，十轮到限后人工跳过的项目没有通过回执 | 本次原生运行未隔离，本机通过回执有效，无需 WSL。未用真实论文或 Palomar 官方服务核验。当前[自动研究](automatic-research.md#第-4-步需要你做什么)可自动启用符合条件的候选 |
 | [发布预检](preprints-desktop.md)与[回执恢复](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioPreprintRecoveryJourneyTest.java) | 检查文件、版本、令牌作用域和发布状态。`d46680804` 模拟发布响应丢失后，重开书架只读核对原记录，找回 DOI 并阻止重复提交。另测[沙盒回执](../src/test/java/com/xenoamess/cyan_potion/laevateinn/SandboxCareerFlowTest.java)不会计入期刊录用或解锁成就 | 本机模拟服务，未向 Zenodo 沙盒或生产环境实发 |
@@ -315,6 +315,20 @@ Windows 真窗和无窗口各用新档案执行打包启动器，随包 Codex �
 
 Windows 启动器真窗口和无窗口各通过首次 35 条事件与重开 6 条事件。公共规范页显示 12 份文档与 2 份清单或配置。另用含中文、空格、括号、𠀋 和 😀 的路径无窗口启动 4 次，核对 20 条事件与 4 张阅读截图。原册、恢复的备份及导出后重开均读取同一提交。导出包与首版 TeX、PDF 逐字节相同，重名时保留旧文件。用模拟的 Windows 原生选择器结果验证长路径回填、取消重选和只读副本。未操作系统模态窗口。Linux 只核对文件。
 
+### 12 月 29 日随包 OTF 字体和源码附包
+
+`fcfe83e0d` 的 Windows x64 和 Linux x64 候选共用游戏 JAR，SHA-256 为 `3886813399003842d2d1aa14cb1698bed792322f155bf159df36688bb73c63b7`。两包的 26 份公开规范一致。各有 96 项通用依赖和 26 项平台原生库，均附[思源黑体 SC Normal 原版 OTF 和许可](../packaging/licenses/font/source-han-sans/SOURCES.md)、Temurin 25.0.5.1+2 运行时及独立原版 Codex 0.180.0。
+
+| 校验范围 | `SHA256SUMS` 文件的 SHA-256 |
+| --- | --- |
+| Windows 的 643 项文件 | `7508e2de6b6157046dee4a7913dbd4ab3efb7b9400e16be8e1ab95e68395acd7` |
+| Linux 的 517 项文件 | `23c6e89d5c3ab498ee082f57c563f7905e1ec94d09ddf397288053d379359daf` |
+| 外层来源索引、三份源码 ZIP 和两份平台清单 | `d10e70f6da30c25093577f754470f51b2fe3f2ae033be4a0a1785e549304a666` |
+
+Windows 用正式入口 `Laevateinn.cmd` 分别在真实窗口和无窗口下离线验收。两种模式各核对首次启动 35 条 MCP 事件和重开 6 条事件，重开后可读第一版合成稿。无窗口测试从系统搜索路径中排除了 Python、Java 和 Codex。另见[整包升级与回滚](#windows-整包升级与回滚)。Linux 已检查文件、启动脚本语法和 9 个关键程序及库的架构，未在 Linux 实机运行。
+
+外层 `SOURCE-MATERIALS.md` 列出两平台共用的 [Temurin 源码](../packaging/temurin-sources.md)和 [Codex 语音库源码](../packaging/codex-sources.md)，另附 Linux 专用的 [bwrap 源码与重链接脚本](../packaging/bwrap-sources.md)。补入 `277bee9c8` 制作的 bwrap 附包后，两份平台清单和主包内容均未改变。已核对源码附包摘要、bwrap 的离线依赖解析和脚本语法，尚未在 Linux 编译或实测替换重链接。公开分发前仍需复核 [Windows CRT 和其他随包组件](../packaging/licenses/codex/SOURCES.md)的再发行条件、第三方声明及收件人能否取得对应源码。
+
 ## Windows 验收清单
 
 首版游戏的规则测试、脚本测试、真实引擎窗口测试与人工验收都在 Windows 开展。按运行方式分别留证。打包阶段可以检查发行文件清单，不能据此填写 Linux 运行结果。下列清单包含上表尚未覆盖的人工验收场景。
@@ -337,3 +351,5 @@ Windows x64 无窗口下，用 `779d9be99` 和 `67147acf6` 的 `Laevateinn.cmd` 
 12 月 29 日 03:44 在 `67147acf6` 到 `8238d856a` 的升级上重做上述八次启动，70 条事件和 16 张截图通过。写入失败后旧版直接重开、还原备份均停在第 2 版（`3de47643ac`）。再次正常升级并保存后只增一个提交（`5536367891`），双向冷重开均可读到第 3 版，前两版原文及 PDF 的摘要不变。此处提交号来自隔离的合成论文库。
 
 12 月 29 日从 `8238d856a` 升至 `9c964b78d`，同一组 8 次无窗口冷启动、70 条事件和 16 张阅读截图通过。模拟锁定 Git 分支时，新稿留在暂存区，旧版直接回退和恢复备份都能打开第 2 版 `3b271b1168`。正常升级仅增加 `0b94130d09` 一个提交，双向冷重开可读第 3 版。两版原稿和 PDF 未变。
+
+12 月 29 日从 `9c964b78d` 升至 `fcfe83e0d`，Windows x64 无窗口下完成 8 次冷启动与退出，核对 70 条 MCP 事件和 16 张阅读截图，同一版的截图一致。模拟提交失败时，第 3 版留在暂存区，合成论文库的 HEAD 仍为 `d7f3386c67`，旧包回退后可读第 2 版。再次正常升级仅增加一次提交 `93a377d7f0`，前两版的 TeX 和 PDF 逐字节不变。
