@@ -106,6 +106,24 @@ final class StageReplyTest {
         }
     }
 
+    @Test void repairTreatsBareTeXOutsideJsonAsText() throws IOException {
+        StageReply.checkForRepair("正文 $\\frac{1}{2}$，再核对 $\\forall x, x=x$。");
+        StageReply.checkForRepair("\\begin{aligned}\n  \\beta &= \\binom{n}{2}\n\\end{aligned}");
+        StageReply.checkForRepair("草稿 $f:\\mathbb{R}\\to\\mathbb{R}$");
+        assertThrows(StageReply.Invalid.class, () -> StageReply.checkForRepair("Bearer\\tordinary-example"));
+    }
+
+    @Test void repairStillRejectsHiddenControlsAndEscapedPathsInBrokenJson() {
+        for (String value : List.of("\\bprivate-example", "\\fprivate-example", "\\u000Bprivate-example",
+                "\\uD800private-example", "\\u005cu200Bprivate-example", "\\u0044\\u003a\\u005cprivate-example",
+                "D:\\\\mathbb{R}\\\\to\\\\mathbb{R}\\\\private-example.pdf", "password\\u003a private-example")) {
+            String reply = "{broken \"formula\":\"$\\\\frac{1}{2}$\",\"note\":\"" + value + "\"}";
+            var failure = assertThrows(StageReply.Invalid.class, () -> StageReply.checkForRepair(reply));
+            assertFalse(failure.toString().contains("private-example"));
+            assertNull(failure.getCause());
+        }
+    }
+
     @Test void allStepsAndRolesAcceptLargeEnvelopesAndKeepTheFinalGap() throws IOException {
         String longBody = "p".repeat((1 << 20) + 1);
         String quote = "乙".repeat(1025);

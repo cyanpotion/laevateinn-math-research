@@ -246,9 +246,24 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
     static void checkForRepair(String previous) throws Invalid {
         String raw = checkedText(previous);
         // Inspect escapes even after a syntax error. A JSON parser would stop at the first broken field.
-        String decoded = ESCAPE.matcher(raw).replaceAll(match -> {
+        // A plain TeX answer can itself be the format error. Outside a JSON string,
+        // \frac and \begin are commands, not form feed and backspace. Inspect all
+        // Unicode escapes and ordinary separators even in malformed envelopes.
+        boolean quoted = false;
+        int cursor = 0;
+        Matcher match = ESCAPE.matcher(raw);
+        var inspected = new StringBuilder(raw.length());
+        while (match.find()) {
+            for (int i = cursor; i < match.start(); i++) {
+                if (raw.charAt(i) == '"') quoted = !quoted;
+            }
+            cursor = match.end();
             String escape = match.group(1);
-            return Matcher.quoteReplacement(switch (escape.charAt(0)) {
+            if (!quoted && (escape.equals("f") || escape.equals("b"))
+                    && cursor < raw.length() && Character.isLetter(raw.charAt(cursor))) continue;
+            if (!quoted && (texCommand(raw, match.start(), "\\to")
+                    || texCommand(raw, match.start(), "\\rightarrow"))) continue;
+            match.appendReplacement(inspected, Matcher.quoteReplacement(switch (escape.charAt(0)) {
                 case 'u' -> Character.toString(Integer.parseInt(escape, 1, 5, 16));
                 case 'b' -> "\b";
                 case 'f' -> "\f";
@@ -256,8 +271,9 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
                 case 'r' -> "\r";
                 case 't' -> "\t";
                 default -> escape;
-            });
-        });
+            }));
+        }
+        String decoded = match.appendTail(inspected).toString();
         if (NESTED_UNICODE.matcher(decoded).find()) throw new Invalid("含多层转义，请直接填写原文。");
         checkedText(decoded);
         try {
@@ -266,6 +282,12 @@ public record StageReply(StepReport.Meaning meaning, String summary, String quot
         } catch (IOException privateData) {
             throw new Invalid("上轮内容未通过匿名材料检查。");
         }
+    }
+
+    private static boolean texCommand(String text, int start, String command) {
+        int end = start + command.length();
+        return text.startsWith(command, start)
+                && (end == text.length() || !Character.isLetter(text.charAt(end)));
     }
 
     /** Append the caller's live step and role requirements without interpreting their text as a format string. */

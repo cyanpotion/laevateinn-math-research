@@ -1,10 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -63,7 +66,7 @@ class FormatRepairTest {
     }
 
     @Test void verdictCorrectionKeepsItsOwnSchemaEvenWhenTheRejectedTextIsHidden() throws Exception {
-        for (String answer : java.util.List.of("unfinished opinion", "Author: Private Person")) {
+        for (String answer : List.of("unfinished opinion", "Author: Private Person")) {
             var result = FormatRepair.readVerdict(ORIGINAL, answer, text -> {
                 if (text.equals(answer)) throw new StageReply.Invalid("缺少证据摘要。");
                 return text;
@@ -78,6 +81,59 @@ class FormatRepairTest {
                 return "corrected";
             });
             assertEquals("corrected", result.value());
+        }
+    }
+
+    private static String missingQuote(String body) {
+        var reply = JsonNodeFactory.instance.objectNode().put("status", "INCOMPLETE").put("summary", "初稿待核。");
+        reply.putArray("gaps").add("补查前作。");
+        reply.putObject("data").put("body", body);
+        return reply.toString();
+    }
+
+    private static void expectOriginal(String answer) throws Exception {
+        var fixed = FormatRepair.read(ORIGINAL, answer, StageReply::parse, (id, message, attempt) -> {
+            assertTrue(message.input().startsWith(ORIGINAL.input()));
+            assertTrue(message.input().endsWith(answer));
+            assertFalse(message.instructions().contains("原文已隐藏"));
+            return DONE;
+        });
+        assertEquals(1, fixed.corrections());
+        assertEquals(DONE, fixed.text());
+    }
+
+    // The same complete TeX maps as in ResearchInstructionsTest, now inside a serialized delivery.
+    @ParameterizedTest
+    @ValueSource(strings = {"$f:\\mathbb{R}\\to\\mathbb{R}$", "\\(T:\\mathcal{H} \\rightarrow \\mathcal{K}\\)",
+            "g:\\mathbb{R}^n \\to X", "A:\\mathbb{Q}\\longrightarrow\\mathbb{R}."})
+    void authorCorrectionPreservesAnonymousMathInSerializedDrafts(String formula) throws Exception {
+        String answer = missingQuote(formula);
+        var problem = assertThrows(StageReply.Invalid.class, () -> StageReply.parse(answer));
+        assertTrue(problem.getMessage().contains("quote"));
+        expectOriginal(answer);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"待核 $\\frac{1}{2}$", "草稿\n\\begin{aligned} a &= b \\end{aligned}",
+            "待核 $\\forall x, x = x$"})
+    void authorCorrectionKeepsUnquotedTeXAsLiteralText(String answer) throws Exception {
+        expectOriginal(answer);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"D:\\private-example\\notes", "D:\\mathbb{R}\\to\\mathbb{R}\\private-example.pdf",
+            "D:\\mathbb{R}\\to\\mathbb{R}.pdf", "Ｄ：＼private-example", "/tmp/private-example",
+            "Author: Private Example", "password: private-example"})
+    void mixedPrivateMaterialIsNeverAttached(String privatePart) throws Exception {
+        String math = "synthetic-draft $f:\\mathbb{R}\\to\\mathbb{R}$";
+        String mixed = math + "\n" + privatePart;
+        for (var answer : List.of(mixed, missingQuote(mixed))) {
+            FormatRepair.read(ORIGINAL, answer, StageReply::parse, (id, message, attempt) -> {
+                assertEquals(ORIGINAL.input(), message.input());
+                assertFalse(message.instructions().contains("synthetic-draft"));
+                assertFalse(message.instructions().contains(privatePart));
+                return DONE;
+            });
         }
     }
 

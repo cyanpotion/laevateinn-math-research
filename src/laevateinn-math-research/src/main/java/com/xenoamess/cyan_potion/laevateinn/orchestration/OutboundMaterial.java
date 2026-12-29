@@ -14,11 +14,21 @@ import java.util.regex.Pattern;
 public final class OutboundMaterial {
     // A TeX function such as f:\mathbb{R}\to\mathbb{R} begins like a Windows drive.
     // Allow only complete mappings with a mathematical terminator. A macro alone may be a folder.
-    private static final String TEX_SPACE = "\\\\(?:mathbb|mathcal|mathbf|mathrm|mathfrak)\\\\?\\{[a-zA-Z]\\\\?}"
-            + "(?:(?:\\^|\\\\textasciicircum\\{\\})[a-zA-Z0-9])?";
     private static final Pattern DRIVE = Pattern.compile("(?<![a-zA-Z])[a-zA-Z]:(?!"
-            + TEX_SPACE + "\\s*+\\\\(?:to|rightarrow|longrightarrow)\\s*+(?:" + TEX_SPACE + "|[a-zA-Z])"
-            + "(?=$|\\s|[$,;)]|\\\\[$)\\]]|\\.(?=\\s|$)))[/\\\\]");
+            + mapping(false) + "|" + mapping(true) + ")[/\\\\]");
+
+    // The same approved formula may occur inside a serialized draft in the next turn's history.
+    // Match one consistent level of escaping for the entire map, never a prefix of a path.
+    private static String mapping(boolean json) {
+        String slash = json ? "\\\\\\\\" : "\\\\";
+        String end = json ? "(?=$|\\s|\")" : "(?=$|\\s)";
+        String space = slash + "(?:mathbb|mathcal|mathbf|mathrm|mathfrak)"
+                + "(?:" + slash + ")?\\{[a-zA-Z](?:" + slash + ")?}"
+                + "(?:(?:\\^|" + slash + "textasciicircum\\{\\})[a-zA-Z0-9])?";
+        return space + "\\s*+" + slash + "(?:to|rightarrow|longrightarrow)\\s*+(?:" + space + "|[a-zA-Z])"
+                + "(?=" + end + "|[$,;)]|" + slash + "[$)\\]]|\\." + end + ")";
+    }
+
     private static final Pattern PRIVATE = Pattern.compile(
             "(?i)file:/|(?:^|[\\s(])(?:~?/|\\\\\\\\)(?:home|users|root|mnt|var|tmp)[/\\\\]|"
                     + "[\\w.+-]@[\\w-]+\\.[\\w-]+|\\b(?:bearer\\s+|sk-[a-z\\d_-]{10,}|github_pat_|ghp_)|"
