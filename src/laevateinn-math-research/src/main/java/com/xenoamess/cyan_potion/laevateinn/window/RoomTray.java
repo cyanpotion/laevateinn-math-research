@@ -82,8 +82,11 @@ final class RoomTray implements AutoCloseable {
 
     void park(BooleanSupplier install) {
         if (closed) return;
-        parking = !returnToEditor() && window.isShowing();
-        if (!parking) return;
+        if (returnToEditor() || !window.isShowing()) {
+            cancelParking();
+            return;
+        }
+        parking = true;
         restoring = false;
         if (state == IconState.NEW) {
             state = IconState.INSTALLING;
@@ -102,8 +105,7 @@ final class RoomTray implements AutoCloseable {
         if (restoring && !editing.getAsBoolean() && window.isShowing()) finishRestore();
         if (!parking) return;
         if (returnToEditor() || !window.isShowing()) {
-            parking = false;
-            reminder = null;
+            cancelParking();
             return;
         }
         if (state == IconState.INSTALLING) return;
@@ -205,9 +207,17 @@ final class RoomTray implements AutoCloseable {
         }
     }
 
+    // A collision can arrive during icon installation. If we stay visible, that reminder
+    // must not be carried over to the next stay. Keep reminders for an already hidden room.
+    private void cancelParking() {
+        if (!parking) return;
+        parking = false;
+        reminder = null;
+    }
+
     void quit() {
         if (closed || state != IconState.READY) return;
-        parking = false;
+        cancelParking();
         if (!returnToEditor()) requestExit.run();
     }
 
@@ -217,9 +227,9 @@ final class RoomTray implements AutoCloseable {
 
     private void restore() {
         if (closed || state != IconState.READY) return;
-        parking = false;
-        if (returnToEditor()) return;
         var pending = reminder;
+        cancelParking();
+        if (returnToEditor()) return;
         showRoom(this::unminimize);
         if (pending != null) pending.review().run();
     }
@@ -235,7 +245,7 @@ final class RoomTray implements AutoCloseable {
     // A second launch also works without a tray icon. Leave a visible room in the background.
     void reopen(Runnable unminimize) {
         // A launch can arrive while AWT is still installing the icon for a close request.
-        parking = false;
+        cancelParking();
         if (closed || returnToEditor()) return;
         reminder = null;
         if (!window.isShowing() || window.isIconified()) showRoom(unminimize);

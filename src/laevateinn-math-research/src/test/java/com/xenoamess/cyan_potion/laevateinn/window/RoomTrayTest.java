@@ -141,6 +141,38 @@ final class RoomTrayTest {
         }
     }
 
+    @Test void cancellingExitBeforeFirstHideCannotCarryAnOldReminderIntoTheNextStay() throws Exception {
+        var window = new TestWindow();
+        var notices = new ConcurrentLinkedQueue<String>();
+        var reviews = new ConcurrentLinkedQueue<String>();
+        try (var tray = window.tray) {
+            var ready = new CompletableFuture<Boolean>();
+            try {
+                tray.park(ready::join);
+                tray.collision(() -> reviews.add("old"), (title, text) -> notices.add("old"));
+                window.frame();
+            } finally {
+                ready.complete(true);
+            }
+            window.drain();
+            // The menu can be used before the next frame hides the room. Continue running.
+            tray.quit();
+            window.frame();
+            assertEquals(1, window.exitRequests);
+            assertTrue(window.isShowing());
+            assertTrue(notices.isEmpty());
+
+            tray.park();
+            window.frame();
+            tray.collision(() -> reviews.add("new"), (title, text) -> notices.add("new"));
+            window.drain();
+            assertArrayEquals(new String[]{"new"}, notices.toArray());
+            tray.quit();
+            tray.openReminder();
+            assertArrayEquals(new String[]{"new"}, reviews.toArray());
+        }
+    }
+
     @Test void fallbackToTheTaskbarDiscardsAnyPendingReminder() throws Exception {
         var window = new TestWindow();
         var notices = new AtomicInteger();
