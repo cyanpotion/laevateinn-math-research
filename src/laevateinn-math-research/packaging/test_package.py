@@ -185,6 +185,69 @@ class PackageTest(unittest.TestCase):
                 self.assertEqual((package.codex.PACKAGES[platform + "-x64"], archive), install.call_args.args[1:])
                 self.assertEqual([archive], list(self.root.iterdir()))
 
+    def test_both_launch_paths_use_bundled_java_without_python(self):
+        # Exercise the emitted scripts and the real JRE copy filter. The public
+        # scoring references are data and are deliberately outside these paths.
+        for platform in ("windows", "linux"):
+            stage = self.root / platform
+            (stage / "app").mkdir(parents=True)
+            args = SimpleNamespace(platform=platform, game_jar=None, classpath=None, codex_archive="fixture",
+                                   jre=self.runtime_fixture(platform))
+            with (
+                self.subTest(platform=platform),
+                patch.object(package, "game_jar", return_value=("app/fixture.jar", "1")),
+                patch.object(package, "public_assets"),
+                patch.object(package, "dependencies", return_value=["lib/base.jar"]),
+                patch.object(package.codex, "install"),
+                patch.object(package, "codex_notices"),
+            ):
+                package.build(stage, args)
+                windows = platform == "windows"
+                launcher = stage / ("Laevateinn.cmd" if windows else "Laevateinn.sh")
+                entry = launcher.read_text("utf-8")
+                if windows:
+                    self.assertIn(r"%~dp0app\launch.ps1", entry)
+                    entry = (stage / "app/launch.ps1").read_text("utf-8")
+                java = "runtime/java/bin/java.exe" if windows else "runtime/java/bin/java"
+                self.assertTrue((stage / java).is_file())
+                self.assertIn("./" + java, entry.replace("\\", "/"))
+                self.assertIn("@app/classpath.args", entry)
+                classpath = (stage / "app/classpath.args").read_text("ascii").splitlines()
+                self.assertEqual(package.MAIN, classpath[-1])
+                self.assertEqual("app/fixture.jar" + (";" if windows else ":") + "lib/base.jar", classpath[-2])
+                python = r"(?i)\b(?:py[wc]?|pythonw?\d*|pypy\d*)\b"
+                for path in (launcher, *(stage / "app").rglob("*"), *(stage / "runtime").rglob("*")):
+                    relative = path.relative_to(stage).as_posix()
+                    self.assertNotRegex(relative, python)
+                    if path.suffix.lower() in {".cmd", ".bat", ".ps1", ".sh", ".args"}:
+                        for line in path.read_text("utf-8").splitlines():
+                            if not line.lstrip().lower().startswith(("# ", "rem ", "::")):
+                                self.assertNotRegex(line, python, relative)
+
+    def runtime_fixture(self, platform):
+        root = self.root / (platform + "-jre")
+        root.mkdir()
+        fields = dict.fromkeys(("SOURCE", "SOURCE_REPO", "BUILD_SOURCE", "BUILD_SOURCE_REPO"), "fixture")
+        fields.update(IMPLEMENTOR="Eclipse Adoptium", JAVA_VERSION="25", OS_NAME=platform,
+                      OS_ARCH="x86_64", MODULES=" ".join(sorted(package.JAVA_MODULES)))
+        (root / "release").write_text("".join(f'{k}="{v}"\n' for k, v in fields.items()), encoding="ascii")
+        files = ["NOTICE", "conf/security/java.security", "lib/security/cacerts", "lib/jvm.cfg",
+                 "bin/python.exe", "bin/py.exe", "bin/python3", "lib/python3.13/site.py", "bin/bootstrap.py"]
+        for module in package.JAVA_MODULES:
+            files.extend(f"legal/{module}/{n}" for n in ("LICENSE", "ASSEMBLY_EXCEPTION", "ADDITIONAL_LICENSE_INFO"))
+        if platform == "windows":
+            files.extend(("bin/java.exe", "bin/server/jvm.dll", "bin/awt.dll", "bin/java.dll"))
+            header = b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0\x64\x86"
+        else:
+            files.extend(("bin/java", "lib/server/libjvm.so", "lib/libawt.so", "lib/jspawnhelper"))
+            header = b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\0"
+        for name in files:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(header)
+        (root / "lib/modules").write_bytes(b"\xda\xda\xfe\xca")
+        return root
+
     def test_rejects_old_jar_and_removes_incomplete_staging_area(self):
         output = self.root / "Windows 研究室 Læ"
         old = self.root / "old.jar"
