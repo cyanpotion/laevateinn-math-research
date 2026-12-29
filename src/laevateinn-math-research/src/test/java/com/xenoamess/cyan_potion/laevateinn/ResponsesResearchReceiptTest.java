@@ -107,6 +107,15 @@ final class ResponsesResearchReceiptTest {
                 Files.createDirectory(home.resolve("done")));
     }
 
+    @Test void beforeTheFirstCursorAStopIsDiagnosticOnlyEvenAcrossReconnects(@TempDir Path home) throws Exception {
+        verify(1, false, false, StreamCause.MISSING_COMPLETION, "data: [DONE]\n\n",
+                Files.createDirectory(home.resolve("done")), StreamCause.MISSING_COMPLETION, true);
+        verify(2, true, false, StreamCause.TRUNCATED_EVENT, "data: {\"private\":\"PRIVATE_PREVIEW\"",
+                Files.createDirectory(home.resolve("retry")), StreamCause.TRUNCATED_EVENT, true);
+        verify(1, false, true, StreamCause.MISSING_COMPLETION, "data: [DONE]\n\n",
+                Files.createDirectory(home.resolve("blocked")), StreamCause.MISSING_COMPLETION, true);
+    }
+
     private static void verify(int attempts, boolean complete, boolean blocked, StreamCause cause,
                                String interrupted, Path home) throws Exception {
         verify(attempts, complete, blocked, cause, interrupted, home, cause);
@@ -114,6 +123,11 @@ final class ResponsesResearchReceiptTest {
 
     private static void verify(int attempts, boolean complete, boolean blocked, StreamCause cause,
                                String interrupted, Path home, StreamCause last) throws Exception {
+        verify(attempts, complete, blocked, cause, interrupted, home, last, false);
+    }
+
+    private static void verify(int attempts, boolean complete, boolean blocked, StreamCause cause,
+                               String interrupted, Path home, StreamCause last, boolean beforeCursor) throws Exception {
         Path profile = Files.createDirectory(home.resolve("profile"));
         Path records = profile.resolve("research-session-receipts");
         if (blocked) Files.writeString(records, "unrelated");
@@ -125,8 +139,8 @@ final class ResponsesResearchReceiptTest {
                 posts.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " "
                         + exchange.getRequestHeaders().getFirst("X-Client-Request-Id"));
                 exchange.getRequestBody().readAllBytes();
-                String tail = complete && posts.size() == attempts ? END : interrupted;
-                byte[] bytes = (START + tail).replace("resp_research", "resp_research_" + posts.size()).getBytes(UTF_8);
+                String body = complete && posts.size() == attempts ? START + END : (beforeCursor ? "" : START) + interrupted;
+                byte[] bytes = body.replace("resp_research", "resp_research_" + posts.size()).getBytes(UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 exchange.getResponseHeaders().set("x-request-id", "req_PRIVATE_HEADER");
                 exchange.sendResponseHeaders(200, bytes.length);
@@ -152,7 +166,8 @@ final class ResponsesResearchReceiptTest {
                 } else {
                     var error = assertThrows(ResearchPilot.Unavailable.class,
                             () -> channel.send(request, message, true, false, 2));
-                    assertEquals(ResearchPilot.Delivery.ACCEPTED, error.delivery());
+                    assertEquals(beforeCursor ? ResearchPilot.Delivery.UNKNOWN : ResearchPilot.Delivery.ACCEPTED,
+                            error.delivery());
                     assertEquals(ResearchPilot.Unavailable.Issue.valueOf(last.name()), error.issue());
                 }
             }
@@ -165,12 +180,22 @@ final class ResponsesResearchReceiptTest {
         var ledger = BudgetLog.load(profile);
         assertEquals(attempts, ledger.receipts().size());
         if (blocked) assertEquals("unrelated", Files.readString(records));
+        if (beforeCursor && !blocked) {
+            String report = new StudioBudget(profile).report(null);
+            assertTrue(report.contains("结果未知 1 次"));
+            assertTrue(report.contains(complete
+                    ? "直连中断 · 回复流在事件中途结束 · 当时允许自动接续 · 重连见第 2 笔"
+                    : "直连中断 · 未收到成功完成事件 · 当时不允许自动接续 · 未见重连记录"));
+            assertFalse(report.contains(request.toString()));
+            assertEquals(ledger, BudgetLog.load(profile));
+        }
         for (int i = 0; i < attempts; i++) {
             var settled = ledger.receipts().get(i);
             var id = UUID.fromString(settled.request().requestId());
             assertEquals("POST /v1/responses " + id, posts.get(i));
             boolean answered = complete && i == attempts - 1;
-            assertEquals(answered ? Outcome.COMPLETED : Outcome.FAILED, settled.usage().outcome());
+            var unfinished = beforeCursor ? Outcome.UNKNOWN : Outcome.FAILED;
+            assertEquals(answered ? Outcome.COMPLETED : unfinished, settled.usage().outcome());
             assertEquals(answered ? 10 : -1, settled.usage().inputTokens());
             assertEquals(answered ? 2 : -1, settled.usage().outputTokens());
             assertEquals(i == 0 ? null : UUID.fromString(ledger.receipts().get(i - 1).request().requestId()),
@@ -179,13 +204,17 @@ final class ResponsesResearchReceiptTest {
             var stop = BudgetLog.responseStop(profile, id);
             if (answered) assertTrue(stop.isEmpty());
             else assertEquals(new StreamStop(id, i + 1 < attempts ? cause : last, i + 1 < attempts), stop.orElseThrow());
-            var value = BudgetLog.response(profile, id).orElseThrow();
-            assertEquals(new Receipt(id, "", "resp_research_" + (i + 1), answered ? 3 : 2), value);
+            if (beforeCursor && !answered) {
+                assertTrue(BudgetLog.response(profile, id).isEmpty());
+            } else {
+                var value = BudgetLog.response(profile, id).orElseThrow();
+                assertEquals(new Receipt(id, "", "resp_research_" + (i + 1), answered ? 3 : 2), value);
+                assertFalse(value.toString().contains("resp_research"));
+            }
             String row = Files.readString(records.resolve(id.toString()));
             assertFalse(row.contains("PRIVATE"));
             assertFalse(row.contains("synthetic-"));
             assertFalse(row.contains("example.test"));
-            assertFalse(value.toString().contains("resp_research"));
         }
     }
 }

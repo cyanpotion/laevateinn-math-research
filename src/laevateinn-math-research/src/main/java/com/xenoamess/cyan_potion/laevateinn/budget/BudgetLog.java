@@ -147,22 +147,37 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
                 if (record.stop() != null && !MessageDigest.isEqual(current.get(), encoded))
                     throw new IOException(BAD_RESPONSE);
                 var previous = record.position();
-                if (!previous.responseId().equals(next.responseId())
+                if (previous == null || !previous.responseId().equals(next.responseId())
                         || previous.sequenceNumber() > next.sequenceNumber()) throw new IOException(BAD_RESPONSE);
             }
             return encoded;
         });
     }
 
+    /** A stream may stop before its first verified position. Keep any position already on disk. */
+    public static void checkpointResponseStop(Path profile, StreamStop stop) throws IOException {
+        UUID request = stop.request();
+        if (INITIAL.equals(request)) throw new IOException(BAD_RESPONSE);
+        ProfileFiles.update(profile, RESPONSES, request.toString(), current -> {
+            if (current.isEmpty()) return encodeResponse(null, stop);
+            var record = decodeResponse(request, current.get());
+            if (record.stop() != null && !record.stop().equals(stop)) throw new IOException(BAD_RESPONSE);
+            return encodeResponse(record.position(), stop);
+        });
+    }
+
     // The v1 envelope is also recognized by the migration scanner after a file is renamed.
     // Legacy and ongoing records have a two-part cursor. Stopped streams append only fixed labels.
     private static byte[] encodeResponse(ResponseActivity.Receipt value, StreamStop stop) throws IOException {
-        if (INITIAL.equals(value.clientRequestId()) || value.responseId().isEmpty()
-                || SECRET.matcher(value.responseId()).find()
-                || stop != null && !value.clientRequestId().equals(stop.request())) throw new IOException(BAD_RESPONSE);
+        UUID request = value == null ? stop.request() : value.clientRequestId();
+        if (INITIAL.equals(request) || stop != null && !request.equals(stop.request())) throw new IOException(BAD_RESPONSE);
+        String cursor = "NO_CURSOR";
+        if (value != null) {
+            if (value.responseId().isEmpty() || SECRET.matcher(value.responseId()).find()) throw new IOException(BAD_RESPONSE);
+            cursor = value.responseId() + ":" + value.sequenceNumber();
+        }
         String suffix = stop == null ? "" : ":" + stop.cause().name() + (stop.reconnectAllowed() ? ":ELIGIBLE" : ":STOP");
-        String prefix = "v1\t" + value.clientRequestId() + "\t" + value.responseId() + ":" + value.sequenceNumber()
-                + suffix + "\t";
+        String prefix = "v1\t" + request + "\t" + cursor + suffix + "\t";
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(prefix.getBytes(UTF_8));
             return (prefix + HexFormat.of().formatHex(digest)).getBytes(UTF_8);
@@ -176,11 +191,13 @@ public record BudgetLog(UUID revision, Limits room, Map<String, Limits> papers, 
         String[] fields = new String(bytes, UTF_8).split("\t", -1);
         if (fields.length != 4) throw new IOException(BAD_RESPONSE);
         String[] position = fields[2].split(":", -1);
-        if (position.length != 2 && position.length != 4) throw new IOException(BAD_RESPONSE);
+        boolean noCursor = position.length == 3 && position[0].equals("NO_CURSOR");
+        if (!noCursor && position.length != 2 && position.length != 4) throw new IOException(BAD_RESPONSE);
         try {
-            var value = new ResponseActivity.Receipt(request, "", position[0], Long.parseLong(position[1]));
+            var value = noCursor ? null : new ResponseActivity.Receipt(request, "", position[0], Long.parseLong(position[1]));
             StreamStop stop = position.length == 2 ? null
-                    : new StreamStop(request, StreamCause.valueOf(position[2]), position[3].equals("ELIGIBLE"));
+                    : new StreamStop(request, StreamCause.valueOf(position[position.length - 2]),
+                            position[position.length - 1].equals("ELIGIBLE"));
             if (!MessageDigest.isEqual(bytes, encodeResponse(value, stop))) throw new IOException(BAD_RESPONSE);
             return new ResponseRecord(value, stop);
         } catch (IllegalArgumentException invalid) {

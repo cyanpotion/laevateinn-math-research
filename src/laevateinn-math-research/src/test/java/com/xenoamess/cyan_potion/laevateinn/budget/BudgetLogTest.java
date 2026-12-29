@@ -50,6 +50,34 @@ final class BudgetLogTest {
         assertThrows(IOException.class, () -> BudgetLog.response(profile, request));
     }
 
+    @Test void aStopWithoutAPositionStaysBoundToItsPostAndCannotBecomeAReceipt() throws Exception {
+        var stop = new StreamStop(request, StreamCause.TRUNCATED_EVENT, true);
+        BudgetLog.checkpointResponseStop(profile, stop);
+        BudgetLog.checkpointResponseStop(profile, stop);
+        assertEquals(stop, BudgetLog.responseStop(profile, request).orElseThrow());
+        assertTrue(BudgetLog.response(profile, request).isEmpty());
+        assertTrue(BudgetLog.load(profile).empty());
+        assertThrows(IOException.class, () -> BudgetLog.checkpointResponseStop(profile,
+                new StreamStop(request, StreamCause.MISSING_COMPLETION, false)));
+        assertThrows(IOException.class, () -> BudgetLog.checkpointResponse(profile,
+                new Receipt(request, "", "resp_late", 0), stop));
+        var other = UUID.randomUUID();
+        Files.copy(file(request), file(other));
+        assertThrows(IOException.class, () -> BudgetLog.responseStop(profile, other));
+        Files.writeString(file(request), Files.readString(file(request)).replace("ELIGIBLE", "STOP"));
+        assertThrows(IOException.class, () -> BudgetLog.checkpointResponseStop(profile, stop));
+        assertThrows(IOException.class, () -> BudgetLog.responseStop(profile, request));
+    }
+
+    @Test void aStopWithoutANewPositionPreservesTheLastVerifiedPosition() throws Exception {
+        var position = new Receipt(request, "", "resp_saved", 8);
+        BudgetLog.checkpointResponse(profile, position);
+        var stop = new StreamStop(request, StreamCause.MISSING_COMPLETION, false);
+        BudgetLog.checkpointResponseStop(profile, stop);
+        assertEquals(position, BudgetLog.response(profile, request).orElseThrow());
+        assertEquals(stop, BudgetLog.responseStop(profile, request).orElseThrow());
+    }
+
     @Test void optionalPositionNeverRewritesOrInvalidatesTheBudget() throws Exception {
         var initial = BudgetLog.load(profile);
         var saved = new BudgetLog(UUID.randomUUID(), initial.room(), Map.of(), List.of());
@@ -107,6 +135,9 @@ final class BudgetLogTest {
         var paper = Files.createDirectories(old.resolve("papers/Entry"));
         Files.writeString(paper.resolve("main.tex"), "A short note.");
         Files.writeString(paper.resolve("table.tsv"), "x".repeat(8190) + Files.readString(file(request)));
+        var other = UUID.randomUUID();
+        BudgetLog.checkpointResponseStop(profile, new StreamStop(other, StreamCause.MISSING_COMPLETION, false));
+        Files.copy(file(other), paper.resolve("notes.tsv"));
         var candidate = LegacyPreview.scan(old).papers().getFirst();
         assertTrue(candidate.issues().contains(LegacyPreview.Issue.PRIVATE_OMITTED));
         assertEquals(List.of("main.tex"), candidate.items().stream().map(LegacyPreview.Item::path).toList());

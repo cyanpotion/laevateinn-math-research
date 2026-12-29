@@ -127,15 +127,19 @@ final class ResponsesResearchProvider implements ResearchProvider {
         }
 
         @Override public void stopped(StreamStop value) {
-            if (latest == null || !id.equals(value.request())) return;
+            if (profile == null || !id.equals(value.request())) return;
             stop = value;
             dirty = true;
         }
 
         private void save() {
-            attempted = latest.sequenceNumber();
             try {
-                BudgetLog.checkpointResponse(profile, latest, stop);
+                if (latest == null) {
+                    BudgetLog.checkpointResponseStop(profile, stop);
+                } else {
+                    attempted = latest.sequenceNumber();
+                    BudgetLog.checkpointResponse(profile, latest, stop);
+                }
                 dirty = false;
             } catch (IOException | RuntimeException unavailable) {
                 // Never change admission, usage or the result because a diagnostic is unavailable.
