@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.AuditJourneyTest.PREPRINT;
@@ -46,7 +48,8 @@ final class CitationReentryJourneyTest {
         correctAuthor(false);
     }
 
-    @Test void authorCorrectionAfterAutomaticAcquisitionReusesTheSameVersionWithoutAnotherDownload() throws Exception {
+    @Test @Timeout(600)
+    void authorCorrectionAfterAutomaticAcquisitionReusesTheSameVersionWithoutAnotherDownload() throws Exception {
         correctAuthor(true);
     }
 
@@ -141,10 +144,20 @@ final class CitationReentryJourneyTest {
                 }
             };
             ResearchRun done;
+            // Both paths replay Lean twice. Editing after acquisition also audits the first edition
+            // and runs its independent reader before the correction. Leave 120s for setup and reopening.
+            int seconds = afterInitial ? 480 : 360;
+            var latest = new AtomicReference<ResearchPilot.Progress>();
             try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(4, new ProofStage(), 5, new ReviewStage(),
-                    6, new ReferenceStage(), 7, new LessonsStage()), ignored -> {})) {
+                    6, new ReferenceStage(), 7, new LessonsStage()), latest::set)) {
                 done = pilot.start(ready, 70, Stage.revisionOf(book, id), channel)
-                        .toCompletableFuture().get(360, TimeUnit.SECONDS);
+                        .toCompletableFuture().get(seconds, TimeUnit.SECONDS);
+            } catch (TimeoutException timeout) {
+                var last = latest.get();
+                String checkpoint = last == null ? "no progress" : "step=" + last.step()
+                        + " group=" + last.group() + " attempt=" + last.attempt();
+                throw new AssertionError("Citation reentry timed out after " + seconds
+                        + "s (afterInitial=" + afterInitial + "), last progress: " + checkpoint, timeout);
             }
             sources.verify();
             assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
