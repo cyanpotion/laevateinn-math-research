@@ -2092,7 +2092,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 StudioProofSettings.open(this, profile);
             }
             case "copy_collection" -> StudioTransfer.request(this, home, profile);
-            case "collection" -> edit("输入现有论文集合的绝对路径  ·  仅切换，不搬移文件",
+            case "collection" -> edit("切换论文目录 · 输入现有论文库的绝对路径。仅切换，不搬移文件。\n" + StudioTransfer.SWITCH_NOTE,
                     collection.toString(), value -> beginCollectionSwitch(Path.of(value.strip()), null));
             case "identity" -> {
                 var identity = new com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook(profile);

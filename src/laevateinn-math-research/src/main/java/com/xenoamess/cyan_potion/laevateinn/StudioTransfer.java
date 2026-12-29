@@ -12,6 +12,8 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /** A verified local copy and a subsequent switch are independent, user-confirmed actions. */
 final class StudioTransfer {
+    static final String SWITCH_NOTE = "论文库换到新路径后，主笔使用独立的工作目录。原主笔工作目录保留，切回原库可继续使用。";
+
     private StudioTransfer() { }
 
     // Reject network paths before DesktopPaths resolves any existing ancestor.
@@ -37,7 +39,7 @@ final class StudioTransfer {
             }
             return null;
         } catch (IOException | SecurityException unavailable) {
-            return "无法核对目录或档案。请检查权限，并避开源码、构建输出和公共规范包。";
+            return "无法核对目录或档案。请检查权限，并避开源码、构建输出、公共规范包和主笔工作目录。";
         }
     }
 
@@ -64,7 +66,7 @@ final class StudioTransfer {
                     if (!idle(room, source)) return;
                     String prompt = preview.report() + "\n\n原库　" + source + "\n新库　" + target
                             + "\n\n确认后复制以上材料。原目录保持不变。";
-                    room.edit("核对后复制到本机新目录", prompt, answer -> {
+                    room.edit("核对后复制到本机新目录 · 主笔工作目录 research-workspaces 留在游戏目录下，请另行备份。", prompt, answer -> {
                         if (!idle(room, source) || !answer.equals(prompt)) return;
                         copy(room, home, profile, source, target, preview);
                     });
@@ -89,7 +91,7 @@ final class StudioTransfer {
                 if (!idle(room, source)) return;
                 String prompt = copy.report() + "\n\n新库　" + target
                         + "\n\n原样确认后改用新库，并尝试带上阅读位置。取消则保留原设置。";
-                room.edit("切换到新论文库 · 不删除原库", prompt, answer -> {
+                room.edit("切换到新论文库 · 原库保留。\n" + SWITCH_NOTE, prompt, answer -> {
                     if (!answer.equals(prompt) || !idle(room, source)) return;
                     room.beginCollectionSwitch(target, copy);
                 });

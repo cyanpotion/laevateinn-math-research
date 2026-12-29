@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class StudioTransferTest {
     @TempDir Path root;
-    private record Input(String text, Consumer<String> callback) {
+    private record Input(String title, String text, Consumer<String> callback) {
         void confirm() { callback.accept(text); }
     }
     private final ArrayDeque<Input> dialogs = new ArrayDeque<>();
@@ -52,12 +52,19 @@ class StudioTransferTest {
         assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", args));
         assertTrue(dialogs.isEmpty());
         assertTrue(s.input("ui_click", args).path("ok").asBoolean());
-        dialog(s).callback().accept(destination.toString());
+        var form = dialog(s);
+        if (action.equals("collection")) assertWorkspaceNotice(form);
+        form.callback().accept(destination.toString());
+    }
+
+    private static void assertWorkspaceNotice(Input form) {
+        assertTrue(form.title.contains("主笔工作目录") && form.title.contains("路径")
+                && form.title.contains("切回原库"), form.title);
     }
 
     private ResearchSession setup() throws IOException {
         var room = new ResearchSession(root.resolve("installation"), root.resolve("player"), true);
-        room.editor = (title, prompt, accept) -> dialogs.add(new Input(prompt, accept));
+        room.editor = (title, prompt, accept) -> dialogs.add(new Input(title, prompt, accept));
         press(room, "pool");
         room.execute("add_topic", JSON.createObjectNode().put("title", "Example").put("question", "Single vertex"));
         press(room, "start");
@@ -73,23 +80,31 @@ class StudioTransferTest {
             Path original = room.collection;
             id = room.paper.id();
             var directory = room.paper.directory().getFileName();
+            Path work = Files.createDirectories(root.resolve("installation/research-workspaces/paper-" + id));
+            Path notes = Files.writeString(work.resolve("notes.txt"), "local scratch");
             choose(room, destination);
             var first = dialog(room);
+            assertTrue(first.title.contains("research-workspaces") && first.title.contains("另行备份"), first.title);
             assertFalse(Files.exists(destination));
             first.callback.accept(first.text + "changed");
             assertFalse(Files.exists(destination));
             choose(room, destination);
             dialog(room).confirm();
             var second = dialog(room);
+            assertWorkspaceNotice(second);
             assertEquals(original, room.collection);
             assertTrue(Files.isDirectory(destination.resolve(directory).resolve(".git")));
+            assertFalse(Files.exists(destination.resolve("research-workspaces")));
+            assertFalse(Files.exists(destination.resolve(directory).resolve("notes.txt")));
             second.confirm();
             await(room);
             assertEquals(destination, room.collection, () -> room.message);
             assertNull(room.paper);
             assertTrue(Files.isDirectory(original.resolve(directory).resolve(".git")));
+            assertEquals("local scratch", Files.readString(notes));
         }
         try (var room = new ResearchSession(root.resolve("installation"), root.resolve("player"), false)) {
+            room.editor = (title, prompt, accept) -> dialogs.add(new Input(title, prompt, accept));
             assertEquals(destination, room.collection);
             press(room, "last_page");
             assertEquals(id, room.paper.id());
@@ -97,6 +112,33 @@ class StudioTransferTest {
             press(room, "pool");
             press(room, "start");
             assertEquals(id, room.paper.id());
+            press(room, "settings");
+            Path original = root.resolve("installation/researches");
+            choose(room, "collection", original);
+            await(room);
+            assertEquals(original, room.collection, () -> room.message);
+            assertEquals("local scratch", Files.readString(original.resolveSibling("research-workspaces")
+                    .resolve("paper-" + id).resolve("notes.txt")));
+        }
+    }
+
+    @Test void copyingOrSwitchingIntoAnAuthorDirectoryLeavesBothLocationsUntouched() throws Exception {
+        try (var room = setup()) {
+            Path source = room.collection;
+            Path work = Files.createDirectories(root.resolve("installation/research-workspaces/paper-" + room.paper.id()));
+            Path notes = Files.writeString(work.resolve("notes.txt"), "private");
+            Path target = work.resolve("copy");
+            choose(room, target);
+            await(room);
+            assertTrue(dialogs.isEmpty(), "No copy approval should be offered");
+            assertTrue(room.message.contains("主笔工作目录"), room.message);
+            assertFalse(room.message.contains(root.toString()));
+            choose(room, "collection", work);
+            await(room);
+            assertEquals(source, room.collection);
+            assertFalse(Files.exists(root.resolve("player/collection.txt")));
+            assertFalse(Files.exists(target));
+            assertEquals("private", Files.readString(notes));
         }
     }
 

@@ -120,13 +120,14 @@ public final class DesktopPaths implements AutoCloseable {
 
     private static void checkPackage(Path base, Path path) throws IOException {
         if (reserved(base, path) || reserved(real(base), real(path))) {
-            throw new IOException("请将个人资料和论文放在源码、构建输出和公共规范包以外。");
+            throw new IOException("请将个人资料和论文放在源码、构建输出、公共规范包和主笔工作目录以外。");
         }
     }
 
     private static boolean reserved(Path base, Path path) {
         return path.startsWith(base.resolve("src")) || path.startsWith(base.resolve("target"))
-                || path.startsWith(base.resolve("math_research_public"));
+                || path.startsWith(base.resolve("math_research_public"))
+                || path.startsWith(base.resolve("research-workspaces"));
     }
 
     // A descriptor's parent can also contain the normal desktop installation or player profile.

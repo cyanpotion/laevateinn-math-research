@@ -105,6 +105,28 @@ final class DesktopPathsTest {
         }
     }
 
+    @Test void authorFilesCannotBeSelectedAsAShelfEvenThroughAnAlias() throws Exception {
+        Path game = root.resolve("game");
+        Path player = Files.createDirectory(root.resolve("profile"));
+        Path base = game.resolve("research-workspaces");
+        Path paper = Files.createDirectories(base.resolve("paper-A"));
+        Path notes = Files.writeString(paper.resolve("notes.txt"), "local");
+        Path setting = Files.writeString(player.resolve("collection.txt"), paper.toString());
+        assertThrows(IOException.class, () -> DesktopPaths.open(game, player, null));
+        assertEquals(paper.toString(), Files.readString(setting));
+        assertThrows(IOException.class, () -> DesktopPaths.checkCollection(game, player, base));
+        Path redirect = root.resolve("alias");
+        linkDirectory(redirect, paper);
+        try {
+            assertThrows(IOException.class, () -> DesktopPaths.checkCollection(game, player, redirect.resolve("new")));
+        } finally {
+            Files.delete(redirect);
+        }
+        assertEquals("local", Files.readString(notes));
+        DesktopPaths.checkCollection(game, player, game.resolve("researches"));
+        DesktopPaths.checkCollection(game, player, root.resolve("external/research-workspaces"));
+    }
+
     @Test void redirectedAncestorsAndLinkedPreferencesAreRejected() throws Exception {
         Path run = Files.createDirectories(root.resolve("run"));
         Path outside = Files.createDirectory(root.resolve("other"));
