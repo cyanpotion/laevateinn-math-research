@@ -72,6 +72,19 @@ class ReferenceStageIssuesTest {
             assertFalse(advice.contains(secret));
     }
 
+    @Test void onlySignedCodePointPositionsCanEnterThePublicSpacingHint() {
+        var packet = JSON.createObjectNode().put("gap", "C4 缺原文");
+        packet.putObject("manuscriptSites").put("C4", "P42");
+        var repair = packet.putObject("sourceRepair").put("kind", "QUOTE").put("id", "C4").put("position", 0);
+        var edits = repair.putArray("spaces").add(-3).add(6);
+        assertTrue(hint(packet).contains("第 3 个字符后删一个空格，第 6 个字符后加一个空格"));
+        edits.add("untrusted");
+        assertFalse(hint(packet).contains("删一个空格"));
+        assertFalse(hint(packet).contains("untrusted"));
+        repair.putArray("spaces").add(3).add(-3);
+        assertFalse(hint(packet).contains("删一个空格"));
+    }
+
     @Test void ambiguousTextWrongPageAndRegistrationFailuresStayDistinct() throws Exception {
         var packet = JSON.createObjectNode().put("gap", "C4 缺原文");
         packet.putObject("manuscriptSites").put("C4", "P42");

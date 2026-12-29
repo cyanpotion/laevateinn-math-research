@@ -99,6 +99,21 @@ class PublicSourceTest {
         assertTrue(save(remove + "\n" + code).contains("已移除"));
     }
 
+    @Test void publicMathSpacingIsOnlyAnEditHintAndRequiresAnUnchangedCopy() throws IOException {
+        book.saveDraft(paper, "Original", PINNED);
+        pdf = PublicPreprintTest.stamped(VERSION, "Case (n+ 1)st.");
+        assertTrue(attach(1, ALIAS));
+        var mismatch = SourceDesk.checkQuote(book, paper, 1, profile, ALIAS, "(n + 1)st", 1);
+        assertTrue(mismatch.locator().isEmpty());
+        assertEquals(List.of(-2), mismatch.spaces());
+        assertTrue(SourceDesk.checkQuote(book, paper, 1, profile, ALIAS, "(n - 1)st", 1).spaces().isEmpty());
+        var exact = SourceDesk.checkQuote(book, paper, 1, profile, ALIAS, "(n+ 1)st", 1);
+        assertTrue(exact.locator().isPresent());
+        assertTrue(exact.spaces().isEmpty());
+        Files.write(cache(), original(2));
+        assertTrue(SourceDesk.checkQuote(book, paper, 1, profile, ALIAS, "(n + 1)st", 1).spaces().isEmpty());
+    }
+
     @Test void verifiedCopyCoversAllPagesAndCarriesOnlyToTheUnchangedReference() throws IOException {
         book.saveDraft(paper, "Original", BODY);
         Path head = book.store().open(paper).directory().resolve(".git/refs/heads/master");

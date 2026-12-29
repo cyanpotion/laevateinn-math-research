@@ -84,10 +84,12 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
     private static String locate(Context c, String origin, String id, ReferenceSubmission.Passage passage, int part)
             throws IOException {
         var mismatch = Kind.QUOTE;
+        List<Integer> spaces = List.of();
         try {
-            var page = SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(),
+            var check = SourceDesk.checkQuote(c.notebook(), c.id(), c.edition(), c.profile(),
                     origin, passage.text(), passage.page());
-            if (page.isPresent()) return page.orElseThrow();
+            if (check.locator().isPresent()) return check.locator().orElseThrow();
+            spaces = check.spaces();
             // Diagnose a wrong page within the same registered ranges. A match elsewhere can
             // never satisfy this submission. Explicitly unregistered pages take the catch below.
             if (passage.page() != 0 && SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(),
@@ -99,7 +101,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         } catch (IOException | SecurityException unreadable) {
             // Recheck the current registration without copying sensitive errors into the audit.
         }
-        throw new SourceMismatch(id, mismatch, part, passage.page());
+        throw new SourceMismatch(id, mismatch, part, passage.page(), mismatch == Kind.QUOTE ? spaces : List.of());
     }
 
     static ReferenceStageTable read(Context c, ReferenceStageInventory index, Freeze freeze,

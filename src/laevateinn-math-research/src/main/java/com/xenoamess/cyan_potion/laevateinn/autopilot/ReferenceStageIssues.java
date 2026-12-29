@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -43,13 +44,19 @@ final class ReferenceStageIssues {
         private final Kind kind;
         private final int position; // Expected R number for ref, or one-based quote part (zero for a string).
         private final int page;
+        private final List<Integer> spaces;
 
         SourceMismatch(String id, Kind kind, int position) {
             this(id, kind, position, 0);
         }
 
         SourceMismatch(String id, Kind kind, int position, int page) {
+            this(id, kind, position, page, List.of());
+        }
+
+        SourceMismatch(String id, Kind kind, int position, int page, List<Integer> spaces) {
             super(id + " " + kind.reason);
+            this.spaces = List.copyOf(spaces);
             this.id = id;
             this.kind = kind;
             this.position = position;
@@ -59,6 +66,22 @@ final class ReferenceStageIssues {
         void record(ObjectNode packet) {
             var repair = packet.putObject("sourceRepair").put("id", id).put("kind", kind.name()).put("position", position);
             if (page > 0) repair.put("page", page);
+            if (!spaces.isEmpty()) spaces.forEach(repair.putArray("spaces")::add);
+        }
+
+        private static String spacingHint(JsonNode edits) {
+            if (!edits.isArray() || edits.isEmpty()) return "";
+            int previous = 0;
+            var changes = new java.util.StringJoiner("，");
+            for (var edit : edits) {
+                if (!edit.isInt()) return "";
+                int at = Math.abs(edit.intValue());
+                if (at <= previous) return "";
+                previous = at;
+                changes.add("第 " + at + " 个字符后" + (edit.intValue() > 0 ? "加一个空格" : "删一个空格"));
+            }
+            return "请核对公共原文的空格。按上次该段引文从 1 起算的 Unicode 码点位置，建议在"
+                    + changes + "。仅供核对，须按原文重新提交并通过逐字定位。";
         }
 
         static String hint(JsonNode packet, String gap) {
@@ -81,6 +104,7 @@ final class ReferenceStageIssues {
                     case REF -> id.startsWith("C") && sites.has("R" + position)
                             ? "请按正文标记核对该行，ref 应填 R" + position + "。" : "";
                     case QUOTE -> "。" + part + " 未能在登记页内唯一定位。" + submitted
+                            + spacingHint(repair.path("spaces"))
                             + "请在本轮授权范围内重新打开同版公开 PDF，对照原页和提取文本，逐字摘录同页连续原文。"
                             + "核对大小写、标点和公式中括号、运算符两侧有无空格，勿自行改写公式。"
                             + (page.isInt() ? "请核对所填页序和该页文字。" : "可能未命中或命中多页。"

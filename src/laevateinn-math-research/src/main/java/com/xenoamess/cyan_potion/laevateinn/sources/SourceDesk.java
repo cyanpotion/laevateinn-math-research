@@ -164,8 +164,15 @@ public final class SourceDesk {
         AMBIGUOUS
     }
 
-    private record Lookup(Availability availability, Optional<String> locator) {
-        Lookup(Availability availability) { this(availability, Optional.empty()); }
+    /** A locator alone establishes a match. Signed one-based code point positions advise on
+     * spaces in an already submitted public quote. Positive inserts after, negative removes after. */
+    public record QuoteCheck(Optional<String> locator, List<Integer> spaces) {
+        private static final QuoteCheck EMPTY = new QuoteCheck(Optional.empty(), List.of());
+        public QuoteCheck { spaces = List.copyOf(spaces); }
+    }
+
+    private record Lookup(Availability availability, QuoteCheck result) {
+        Lookup(Availability availability) { this(availability, QuoteCheck.EMPTY); }
     }
 
     /**
@@ -235,11 +242,16 @@ public final class SourceDesk {
      */
     public static Optional<String> matchQuote(Notebook notebook, String paperId, int edition, Path profile,
                                               String origin, String shortQuote, int physicalPage) throws IOException {
+        return checkQuote(notebook, paperId, edition, profile, origin, shortQuote, physicalPage).locator();
+    }
+
+    /** As matchQuote, with spacing diagnostics restricted to automatically registered public copies. */
+    public static QuoteCheck checkQuote(Notebook notebook, String paperId, int edition, Path profile,
+                                       String origin, String shortQuote, int physicalPage) throws IOException {
         checkCancelled();
-        if (physicalPage < 0 || shortQuote == null || edition < 1) return Optional.empty();
-        String quote = SourcePages.normalize(shortQuote);
-        if (!hasQuoteContent(quote)) return Optional.empty();
-        return lookup(notebook, paperId, edition, profile, origin, quote, physicalPage).locator();
+        if (physicalPage < 0 || shortQuote == null || edition < 1
+                || !hasQuoteContent(SourcePages.normalize(shortQuote))) return QuoteCheck.EMPTY;
+        return lookup(notebook, paperId, edition, profile, origin, shortQuote, physicalPage).result();
     }
 
     private static Lookup lookup(Notebook notebook, String paperId, int edition, Path profile, String origin,
@@ -273,7 +285,9 @@ public final class SourceDesk {
             if (bytes == null) return new Lookup(Availability.STALE);
             int count = selected.count;
             var storage = selected.storage();
-            search = storage.parse(bytes, document -> SourcePages.inspect(document, count, pages, quote, physicalPage));
+            String normalized = quote == null ? null : SourcePages.normalize(quote);
+            search = storage.parse(bytes, document -> SourcePages.inspect(document, count, pages, normalized,
+                    physicalPage, storage == Storage.CACHE ? quote : null));
             if (!selected.identity.equals(storage.identity(selected.file(file)))) return new Lookup(Availability.STALE);
         } catch (AccessDeniedException | SecurityException denied) {
             checkCancelled();
@@ -292,9 +306,10 @@ public final class SourceDesk {
             throw new UnregisteredPage();
         }
         if (search.matchedPage() <= 0 || physicalPage > 0 && physicalPage != search.matchedPage()) {
-            return new Lookup(Availability.READY);
+            return new Lookup(Availability.READY, new QuoteCheck(Optional.empty(), search.spaces()));
         }
-        return new Lookup(Availability.READY, Optional.of("sha256:" + selected.sha256 + "#page=" + search.matchedPage()));
+        String locator = "sha256:" + selected.sha256 + "#page=" + search.matchedPage();
+        return new Lookup(Availability.READY, new QuoteCheck(Optional.of(locator), List.of()));
     }
 
     private static void checkCancelled() throws InterruptedIOException {

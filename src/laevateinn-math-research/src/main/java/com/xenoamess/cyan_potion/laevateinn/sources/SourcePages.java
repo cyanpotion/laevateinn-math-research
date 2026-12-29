@@ -13,13 +13,14 @@ import java.util.StringJoiner;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
-/** Search one verified snapshot in memory. Only page numbers leave this reader. */
+/** Search one verified snapshot in memory. No page text leaves this reader. */
 final class SourcePages extends PDFTextStripper {
     private static final Pattern SPACE = Pattern.compile("(?U)\\s+");
     private static final Pattern PAGE_NUMBER = Pattern.compile(
             "(?iU)(?:pdf\\h++)?(?:page\\h++|p\\.\\h*+|第\\h*+)?\\d++(?:\\h*+(?:of|/)\\h*+\\d++)?(?:\\h*+页)?\\.?");
     private final Pattern term;
     private final Ranges quotePages;
+    private SourceSpacing spacing;
     private final StringWriter page = new StringWriter();
     private final StringJoiner hits = new StringJoiner("、");
     private int extracted, matchedPage;
@@ -65,7 +66,7 @@ final class SourcePages extends PDFTextStripper {
         return Pattern.compile(left + Pattern.quote(text) + right, Pattern.UNICODE_CHARACTER_CLASS);
     }
 
-    record Search(boolean searchable, int matchedPage) { }
+    record Search(boolean searchable, int matchedPage, java.util.List<Integer> spaces) { }
 
     // Index the union by the number of registrations, never by a page number from the archive.
     static final class Ranges {
@@ -88,6 +89,11 @@ final class SourcePages extends PDFTextStripper {
 
     // A null quote probes the same authorized pages without returning or retaining any text.
     static Search inspect(PDDocument document, int count, Ranges pages, String quote, int physicalPage) throws IOException {
+        return inspect(document, count, pages, quote, physicalPage, null);
+    }
+
+    static Search inspect(PDDocument document, int count, Ranges pages, String quote, int physicalPage,
+                          String publicQuote) throws IOException {
         int first = pages.ends.firstKey();
         int last = pages.ends.lastEntry().getValue();
         if (count != document.getNumberOfPages() || last > count) throw new IOException();
@@ -100,8 +106,11 @@ final class SourcePages extends PDFTextStripper {
             }
         }
         var reader = new SourcePages(first, last, quote, pages);
+        if (quote != null && publicQuote != null) reader.spacing = new SourceSpacing(publicQuote);
         reader.writeText(document, reader.page);
-        return new Search(reader.searchable, reader.matchedPage);
+        var spaces = reader.matchedPage != 0 || reader.spacing == null ? java.util.List.<Integer>of()
+                : reader.spacing.suggestions().stream().map(edit -> edit.insert() ? edit.after() : -edit.after()).toList();
+        return new Search(reader.searchable, reader.matchedPage, spaces);
     }
 
     static String locate(PDDocument document, int count, int first, int last, String term) throws IOException {
@@ -146,6 +155,8 @@ final class SourcePages extends PDFTextStripper {
         }
         if (!hasContent(line)) return;
         searchable = true;
+        // Compare the same single-page text as the exact check. PDFBox wraps long lines.
+        if (spacing != null && matchedPage == 0) spacing.accept(line);
         if (term != null && term.matcher(line).find()) matchedPage = matchedPage == 0 ? getCurrentPageNo() : -1;
     }
 }
