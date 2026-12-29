@@ -205,6 +205,18 @@ public final class ResponsesClient implements AutoCloseable {
         /** This request or its continuation already produced output or began a tool call. */
         public boolean outputStarted() { return outputStarted; }
 
+        /** An input-size error before output. Admission of a prior attempt is tracked separately. */
+        public boolean inputTooLong() {
+            if (outputStarted() || kind() != Kind.INCOMPLETE
+                    || protocolIssue() != ProtocolIssue.UNKNOWN) return false;
+            return switch (status()) {
+                case 0 -> "local".equals(shape()) && "input_too_long".equals(code());
+                case 413 -> "input_too_long".equals(code());
+                case 200, 400, 422 -> "context_length_exceeded".equals(code());
+                default -> false;
+            };
+        }
+
         private Failure afterOutput() {
             outputStarted = true;
             return this;

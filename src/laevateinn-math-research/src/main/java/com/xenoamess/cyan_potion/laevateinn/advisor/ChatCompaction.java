@@ -2,8 +2,6 @@ package com.xenoamess.cyan_potion.laevateinn.advisor;
 
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
-import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
-import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -86,7 +84,7 @@ final class ChatCompaction {
         } catch (Failure failure) {
             // Estimates can miss the actual window. Only a rejected oversized input
             // permits one more answer request, and only with a strictly smaller history.
-            if (!overflow(failure) || context.covered == count) throw failure;
+            if (!failure.inputTooLong() || context.covered == count) throw failure;
             context.compact(count);
             checkActive();
             return answer.answer(context.input(count));
@@ -105,7 +103,7 @@ final class ChatCompaction {
                 text = summarize.summarize(INSTRUCTIONS, input(next), PROMPT);
             } catch (Failure failure) {
                 // Retry from the same first unprocessed pair. Never discard or split a turn.
-                if (!overflow(failure) || next == covered + 1) throw failure;
+                if (!failure.inputTooLong() || next == covered + 1) throw failure;
                 batchLimit = size(covered, next) / 2;
                 continue;
             }
@@ -135,17 +133,6 @@ final class ChatCompaction {
     // Codex's rough UTF-8 estimate. The transport still checks the actual encoded body.
     private static long tokens(String text) { return (text.getBytes(UTF_8).length + 3L) / 4; }
     private static long tokens(Turn turn) { return tokens(turn.question()) + tokens(turn.answer()); }
-
-    private static boolean overflow(Failure failure) {
-        if (failure.outputStarted() || failure.kind() != Kind.INCOMPLETE
-                || failure.protocolIssue() != ProtocolIssue.UNKNOWN) return false;
-        return switch (failure.status()) {
-            case 0 -> "local".equals(failure.shape()) && "input_too_long".equals(failure.code());
-            case 413 -> "input_too_long".equals(failure.code());
-            case 200, 400, 422 -> "context_length_exceeded".equals(failure.code());
-            default -> false;
-        };
-    }
 
     private static void checkActive() throws InterruptedException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();

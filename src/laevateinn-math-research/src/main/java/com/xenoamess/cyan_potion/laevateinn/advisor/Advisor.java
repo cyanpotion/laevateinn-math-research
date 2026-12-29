@@ -895,7 +895,7 @@ public final class Advisor implements AutoCloseable {
 
     /** No server-provided text, credentials, addresses or request identifiers leave the transport. */
     public enum Diagnostic {
-        UNKNOWN, DEADLINE, DISCONNECTED("传输中断。"), PROTOCOL, SERVICE, CANCELLED,
+        UNKNOWN, INPUT_TOO_LONG, DEADLINE, DISCONNECTED("传输中断。"), PROTOCOL, SERVICE, CANCELLED,
         SEARCH_UNVERIFIED, NO_SOURCE, INCOMPLETE, STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR,
         ERROR_EVENT("收到单独的错误通知，缺少可接续的失败回执。"),
         INVALID_FAILURE("失败回执缺少错误对象或字段类型不符。"),
@@ -1161,7 +1161,9 @@ public final class Advisor implements AutoCloseable {
             rateLimited = failure.kind() == ResponsesClient.Kind.RATE_LIMIT;
             budgetLimited = failure.kind() == ResponsesClient.Kind.BUDGET;
             // A refusal cannot settle another POST that may already have reached the service.
-            if (delivery != Delivery.UNKNOWN || priorUnconfirmed) return;
+            if (priorUnconfirmed || delivery == Delivery.ACCEPTED) return;
+            if (failure.inputTooLong()) diagnostic = Diagnostic.INPUT_TOO_LONG;
+            if (delivery != Delivery.UNKNOWN) return;
             boolean refused = switch (failure.status()) {
                 case 400, 401, 402, 403, 404, 405, 413, 415, 422, 429 -> true;
                 case 200 -> switch (failure.kind()) {

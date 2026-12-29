@@ -220,7 +220,8 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 throw switch (delivery) {
                     case UNKNOWN -> Unavailable.unconfirmed(issue);
                     case ACCEPTED -> Unavailable.accepted(issue);
-                    case REJECTED -> new Unavailable(delivery);
+                    case REJECTED -> issue == Issue.INPUT_TOO_LONG
+                            ? Unavailable.rejected(issue) : new Unavailable(delivery);
                 };
             } finally {
                 synchronized (this) {

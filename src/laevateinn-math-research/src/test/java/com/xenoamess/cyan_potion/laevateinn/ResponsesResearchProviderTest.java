@@ -607,6 +607,35 @@ class ResponsesResearchProviderTest {
         assertEquals(7, calls.get());
     }
 
+    @Test void aRefusedOversizedResearchRequestKeepsItsCauseButNeverReplaysItself() {
+        for (int code : List.of(400, 413, 422, 200)) {
+            status = code;
+            String error = "{\"code\":\"context_length_exceeded\",\"message\":\"PRIVATE\"}";
+            answer = code == 200 ? "data: {\"type\":\"response.failed\",\"response\":{\"error\":" + error + "}}\n\n"
+                    : "{\"error\":" + error + "}";
+            var refused = assertThrows(Unavailable.class, () -> open().execute(READY));
+            assertEquals(Delivery.REJECTED, refused.delivery());
+            assertEquals(Unavailable.Issue.INPUT_TOO_LONG, refused.issue(), "HTTP " + code);
+            assertFalse(refused.getMessage().contains("PRIVATE"));
+        }
+        assertEquals(4, calls.get());
+
+        status = 400;
+        answer = "{\"error\":{\"code\":\"other\",\"message\":\"context_length_exceeded\"}}";
+        assertEquals(Unavailable.Issue.UNKNOWN, assertThrows(Unavailable.class, () -> open().execute(READY)).issue());
+        status = 200;
+        answer = """
+                data: {"type":"response.created","response":{"status":"in_progress"}}
+
+                data: {"type":"response.failed","response":{"error":{"code":"context_length_exceeded"}}}
+
+                """;
+        var admitted = assertThrows(Unavailable.class, () -> open().execute(READY));
+        assertEquals(Delivery.ACCEPTED, admitted.delivery());
+        assertNotEquals(Unavailable.Issue.INPUT_TOO_LONG, admitted.issue());
+        assertEquals(6, calls.get());
+    }
+
     @Test void throttlingPreservesDeliveryWithoutPausingTheAccountOrRetrying() {
         status = 429;
         answer = "{}";
