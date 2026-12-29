@@ -29,7 +29,7 @@ import java.util.Optional;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Step three. Archive the verified edit or same-edition review before considering either exit. */
+/** Step three. Resolve the coordinator's decision and check the proposed exit before changing editions. */
 public final class OptimizeStage implements Stage {
     private static final ObjectMapper JSON = new ObjectMapper(JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build()).build());
@@ -39,7 +39,8 @@ public final class OptimizeStage implements Stage {
                          @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean estimateWithdrawn) {
         Estimate baseline() {
             if (previous != null) return previous.estimate();
-            if (estimateWithdrawn || firstChoice == null || firstChoice.low() < 0) return null;
+            if (estimateWithdrawn || firstChoice == null || firstChoice.low() < 0
+                    || !revision.equals(firstChoice.revision())) return null;
             return new Estimate(firstChoice.low(), firstChoice.high(), firstChoice.basis(), firstChoice.uncertainty());
         }
 
@@ -86,9 +87,11 @@ public final class OptimizeStage implements Stage {
                 需要继续优化时，若本轮确有可采纳的完整修订，用 INCOMPLETE 和 stop=continue。
                 此时也要交齐修订字段和 data.selfCheck，argument 与 impact 均通过、stopping 为 false 时可保存中间版。
                 仍有论证漏洞或无法确认修订价值时只保留工作区草稿和具体缺口，不将它作为正式新版。
-                argument 核对全文的假设、结论与证明是否相符，论证是否完整，摘录能否支持所述结论。
-                impact 对照原稿和本版，区分已解决的旧问题、暂缓的旁支和当前主线缺口，判断实改或同版复核的依据是否成立。
-                stopping 核对同刊同路线的本稿估计、数值变化及不确定性是否有依据，判断达标或主线收束的理由是否充分。
+                argument 核对全文的假设、结论与证明是否相符，论证是否完整，摘录能否支持所述结论，明确决定能否采纳本稿。
+                impact 对照原稿和本版，区分已解决的旧问题、暂缓的旁支和当前主线缺口，核实改动效果或同版复核依据。
+                同时按本版和同刊同路线的个案证据判断估计能否采用、沿用或撤回，说明数值变化和不确定性。
+                仅有总体录用率或评分不能确认本稿估计。若依据不足，撤回数字并如实说明未知后再判断 impact。
+                stopping 单独判断达标或主线收束的理由是否充分，达标看本稿估计下界。
                 不把检索不到的全刊数据当成本稿证据，不靠调整数字达标。未知时如实保留未知。
                 exhausted 时如实记录未达目标，估计未知时写入 assessment 和 closure.risks，无可靠估计本身不阻止主线收束。
                 若当前稿已经满足结束条件，无需改稿时逐字保留当前 title 和 body，说明复核依据，不得虚构改动。
@@ -151,10 +154,12 @@ public final class OptimizeStage implements Stage {
                 || run.pending().instructionCount() != run.instructions().size()
                 || independent != null || coordinator == null || coordinator.blindReadOnly()
                 || coordinator.requestId() == null || coordinator.requestId().isBlank()
-                || coordinator.coordinatorApproved() && !coordinator.searched()
                 || (coordinator.meaning() != StepReport.Meaning.COMPLETE
                 && coordinator.meaning() != StepReport.Meaning.INCOMPLETE)) {
             return Evidence.missing(context, "请核对第 3 步的研究请求、当前稿件和最新指令。");
+        }
+        if (!coordinator.coordinatorApproved() || !coordinator.searched()) {
+            return Evidence.missing(context, "本版未替换。请完成本轮检索，并逐项确认正文、修订效果与本稿估计。");
         }
 
         Input input = input(context);
@@ -166,15 +171,11 @@ public final class OptimizeStage implements Stage {
         boolean replay;
         boolean initialReview;
         try {
-            proposal = OptimizeStageProposal.read(coordinator.data(), input.binding(), choice, context.targetPercent(),
-                    coordinator.coordinatorApproved());
+            proposal = OptimizeStageProposal.read(coordinator.data(), input.binding(), choice, context.targetPercent());
             replay = proposal.draft().equals(current.get());
             initialReview = replay && input.previous() == null;
             if (initialReview) {
-                if (!coordinator.searched() || coordinator.meaning() != StepReport.Meaning.COMPLETE)
-                    return Evidence.missing(context, "同版复核须完成本轮检索并确认本步确无缺口。");
-                var estimate = choice != null && context.revision().equals(choice.revision()) ? input.baseline() : null;
-                proposal.verifyReview(estimate, context.targetPercent());
+                proposal.verifyReview(input.baseline(), context.targetPercent());
             } else {
                 var original = replay ? notebook.draft(context.id(), context.edition() - 1) : current;
                 if (original.isEmpty()) return Evidence.missing(context, "缺少修订前的英文稿。");
@@ -184,6 +185,14 @@ public final class OptimizeStage implements Stage {
             return Evidence.missing(context, rejected.getMessage());
         }
 
+        // A failed request to finish is not permission to promote an intermediate draft.
+        Check ending = proposal.ending(context.targetPercent());
+        boolean progress = coordinator.meaning() == StepReport.Meaning.INCOMPLETE
+                && "continue".equals(proposal.comparison().stop()) && !replay;
+        if (!progress && (coordinator.meaning() != StepReport.Meaning.COMPLETE || ending == null)) {
+            return Evidence.missing(context, "本版未替换。请核对同刊估计下界与目标，或补齐主线收束依据。"
+                    + "仍需继续时，请明确提交可采用的中间修订。");
+        }
         checkCurrent(context, choice);
         if (!replay) {
             var paper = notebook.saveArticle(context.id(), context.edition(), proposal.draft().title(), proposal.draft().body());
@@ -231,8 +240,7 @@ public final class OptimizeStage implements Stage {
         receipts.add(new Receipt(Check.REVISIONS, saved.revision(), source, location));
         receipts.add(new Receipt(Check.BUILD, saved.revision(), source,
                 String.format(Locale.ROOT, "editions/v%03d/build.json", edition)));
-        Check ending = proposal.ending(saved.targetPercent());
-        if (ending != null && coordinator.meaning() == StepReport.Meaning.COMPLETE) {
+        if (ending != null) {
             receipts.add(new Receipt(ending, saved.revision(), source, location));
             return new Evidence(saved.revision(), receipts, List.of());
         }
