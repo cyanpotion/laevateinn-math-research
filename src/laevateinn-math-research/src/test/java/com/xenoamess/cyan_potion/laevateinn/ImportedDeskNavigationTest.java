@@ -30,6 +30,14 @@ final class ImportedDeskNavigationTest {
             assertTrue(control(room, "reader").isObject());
             key(room, "RIGHT");
             assertEquals(1, room.page);
+            local(room, "chat");
+            var attachments = room.chat.attachments();
+            await(room, attachments);
+            assertEquals(1, attachments.count());
+            assertEquals(2, attachments.documents().getFirst().page());
+            assertTrue(room.chat.examples().getFirst().contains("第 2 页"));
+            local(room, "chat_close");
+            assertEquals(1, room.page);
             key(room, "LEFT");
             assertEquals(0, room.page);
             press(room, "paper_tools");
@@ -52,6 +60,11 @@ final class ImportedDeskNavigationTest {
             noRecord(room, ResearchSession.Screen.READER);
             local(room, "chat");
             assertTrue(room.chatOpen());
+            await(room, attachments);
+            assertEquals(1, attachments.count());
+            assertEquals(1, attachments.documents().getFirst().page());
+            assertEquals(3, room.chat.examples().size());
+            assertFalse(room.state().toString().contains("reader.pdf"));
             key(room, "ESCAPE");
             noRecord(room, ResearchSession.Screen.READER);
             key(room, "ESCAPE");
@@ -62,6 +75,16 @@ final class ImportedDeskNavigationTest {
             assertTrue(dialogs.getFirst().contains("后续问题"));
             assertTrue(room.notebook.run(id).isEmpty());
         }
+    }
+
+    private static void await(ResearchSession room, StudioChatAttachments files) throws Exception {
+        long start = System.nanoTime();
+        while (files.busy()) {
+            assertTrue(System.nanoTime() - start < 30_000_000_000L);
+            room.tick();
+            Thread.sleep(5);
+        }
+        assertEquals("", files.notice());
     }
 
     private static void noRecord(ResearchSession room, ResearchSession.Screen expected) {

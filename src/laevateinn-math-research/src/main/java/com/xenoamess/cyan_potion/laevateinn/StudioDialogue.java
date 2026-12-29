@@ -109,6 +109,7 @@ final class StudioDialogue {
     }
 
     private final class Conversation {
+        final StudioChatAttachments attachments = new StudioChatAttachments();
         final int id;
         Instant startedAt = Instant.now();
         boolean temporary;
@@ -314,6 +315,7 @@ final class StudioDialogue {
         return true;
     }
 
+    StudioChatAttachments attachments() { return current.attachments; }
     int current() { return current.id; }
 
     /** Save the old viewport only if its conversation survived the switch. -1 follows the latest reply. */
@@ -347,7 +349,7 @@ final class StudioDialogue {
 
     /** The history picker exposes titles even when the selected conversation is blank. */
     boolean hasPrivateContent() {
-        return threads.size() > 1 || !current.draft.isEmpty() || !current.turns.isEmpty();
+        return current.attachments.privateContent() || threads.size() > 1 || !current.draft.isEmpty() || !current.turns.isEmpty();
     }
 
     boolean includeHistory() { return current.includeHistory; }

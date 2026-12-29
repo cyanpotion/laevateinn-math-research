@@ -40,11 +40,11 @@ final class StudioCommands {
                     new Field("key", type("string").set("enum", JSON.valueToTree(KEYS)),
                             value -> value.isTextual() && KEYS.contains(value.textValue()))),
             new Spec("press", "Use an exact id from state.controls with nativeOnly set to false. "
-                    + "Only in ROOM when signed out without plan authorization, press chat for an offline preview. "
+                    + "In ROOM when signed out, press chat for an offline preview. Reading attachments are private. "
                     + "In state.screen=CHAT, chat_input focuses the editor, chat_new starts an empty session, "
                     + "chat_history opens history and chat_close returns. Check state.chatSessions (only conversations with messages or nonblank drafts), state.chatTurns, "
                     + "state.chatContext and state.chatHistory. Desktop-only chat_temporary toggles state.chatTemporary before the first reply. "
-                    + "Desktop-only chat_search toggles state.chatAutoSearch per conversation. "
+                    + "Desktop-only chat_attachments manages local files and bookshelf selections. Desktop-only chat_search toggles state.chatAutoSearch per conversation. "
                     + "state.chatSearching reports an active search. Source links require desktop input. No message text is exposed. Model and effort pickers, private chat history, editable forms, login, sending, copying "
                     + "and deletion require desktop input. "
                     + "In STORY, state.story reports unlocked reading progress. In READER use reader_hit_next, "

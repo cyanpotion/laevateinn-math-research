@@ -7,6 +7,8 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.MeteredRound;
 
+import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
+import com.xenoamess.cyan_potion.laevateinn.provider.ChatMaterials;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
@@ -17,7 +19,7 @@ import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.laevateinn.StudioExecution.Feature.CHAT;
 
-/** Each turn has a fresh approval. The only optional tool is provider-hosted web search. */
+/** Each turn has a fresh approval. Search and attachments are authorized separately. */
 final class StudioChatTransport {
     private StudioChatTransport() { }
 
@@ -28,7 +30,12 @@ final class StudioChatTransport {
     }
 
     /** Captured on the game thread before handing the request to a worker. */
-    record Approval(Profile account, StudioExecution.Mode mode, boolean autoSearch, int thread) {
+    record Approval(Profile account, StudioExecution.Mode mode, boolean autoSearch, int thread,
+                    List<ChatDocument> documents) {
+        Approval { documents = List.copyOf(documents); }
+        Approval(Profile account, StudioExecution.Mode mode, boolean autoSearch, int thread) {
+            this(account, mode, autoSearch, thread, List.of());
+        }
         Approval(Profile account, StudioExecution.Mode mode, boolean autoSearch) {
             this(account, mode, autoSearch, 0);
         }
@@ -82,13 +89,15 @@ final class StudioChatTransport {
                 throw new CancellationException();
             }
         };
+        var materials = approved.documents().isEmpty() ? null : new ChatMaterials(approved.documents(), verify);
+        String prompt = materials == null ? question : materials.prompt(question);
         if (!approved.codex()) {
             room.chat.conversation.close();
-            return room.advisor.chat(owner, turns, question, choice, approved.autoSearch(), delta,
-                    StudioDialogue::safe, verify);
+            return room.advisor.chat(owner, turns, prompt, choice, approved.autoSearch(), delta,
+                    StudioDialogue::safe, verify, materials);
         }
         try {
-            return room.chat.conversation.execute(room, approved, choice, turns, question, delta, codex, verify);
+            return room.chat.conversation.execute(room, approved, choice, turns, prompt, delta, codex, verify, materials);
         } catch (ResearchAgent.RoundFailure failure) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             if (failure.usageLimited()) throw new Unavailable("用量已受限，请在账号管理中核对。");
@@ -128,7 +137,7 @@ final class StudioChatTransport {
         }
 
         MeteredRound execute(ResearchSession room, Approval grant, Advisor.Choice choice, List<Turn> turns,
-                             String question, Consumer<String> delta, Codex codex, Runnable verify)
+                             String question, Consumer<String> delta, Codex codex, Runnable verify, ChatMaterials materials)
                 throws IOException, InterruptedException {
             var owner = grant.account().id();
             var route = room.network.setting();
@@ -136,7 +145,7 @@ final class StudioChatTransport {
                     .map(model -> new Window(model.contextWindow(), model.autoCompactTokenLimit()))
                     .orElse(new Window(0, 0));
             var old = idle.getAndSet(null);
-            boolean resume = old != null && old.matches(grant, choice, route, window, turns);
+            boolean resume = materials == null && old != null && old.matches(grant, choice, route, window, turns);
             if (old != null && !resume) old.agent().close();
             var agent = resume ? old.agent() : codex.open(owner, room.profile.resolve("chat"),
                     UUID.randomUUID(), choice, grant.autoSearch());
@@ -147,13 +156,13 @@ final class StudioChatTransport {
                     agent.useChatContext(window.context(), window.autoCompact());
                     if (grant.autoSearch()) agent.enableChatCitations();
                 }
-                var message = new ResearchInstructions.Message(grant.autoSearch() ? Advisor.CHAT_SEARCH : Advisor.CHAT,
+                var message = new ResearchInstructions.Message(Advisor.chatInstructions(grant.autoSearch(), materials != null),
                         question);
                 var reply = agent.executeChatTurn(message, ResearchAgent.UNTIL_COMPLETION, delta, () -> {
                     verify.run();
                     if (!route.equals(room.network.setting()) || room.network.damaged()) throw new CancellationException();
-                }, resume ? List.of() : turns);
-                if (StudioDialogue.safe(reply.text()) && agent.canContinueChat()) {
+                }, resume ? List.of() : turns, materials);
+                if (materials == null && StudioDialogue.safe(reply.text()) && agent.canContinueChat()) {
                     var next = new Idle(agent, grant, choice, route, window, turns, new Turn(question, reply.text()));
                     parked = idle.compareAndSet(null, next);
                     if (parked && room.chat.approved != grant && idle.compareAndSet(next, null)) parked = false;

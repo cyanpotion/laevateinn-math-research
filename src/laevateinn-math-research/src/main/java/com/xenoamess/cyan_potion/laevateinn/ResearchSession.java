@@ -971,6 +971,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
 
+    void postChatUpdate(Runnable action) {
+        updates.add(() -> {
+            action.run();
+            if (chatOpen()) revision++;
+        });
+    }
+
     /** The game window routes committed text only while this page is visible. */
     public boolean chatOpen() { return screen == Screen.CHAT; }
 
@@ -1005,7 +1012,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     public void cancelChatDrag() { chat.cancelDrag(); accounts.alias.cancelDrag(); form.cancelDrag(); }
 
     /** Identify the editor that owned a queued key, including changes inside the history panel. */
-    public int chatInputScope() { return chatOpen() && !chat.history && !chat.sources.open() ? chat.dialogue.current() : 0; }
+    public int chatInputScope() { return chatOpen() && !chat.history && !chat.sources.open() && !chat.attachments().open() ? chat.dialogue.current() : 0; }
 
     /** Desktop text never passes through the automation event log. */
     public void chatCodePoint(int codePoint) {
@@ -1189,7 +1196,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return JSON.createObjectNode().put("ok", true);
         } catch (IOException | RuntimeException error) {
             if (!local) throw new IllegalArgumentException("Research room action unavailable");
-            message = error instanceof Notebook.DuplicateTopic || error instanceof StudioConsent.Unavailable ? error.getMessage()
+            message = error instanceof Notebook.DuplicateTopic || error instanceof StudioConsent.Unavailable || error instanceof PaperPdf.ImageUnavailable ? error.getMessage()
                     : "这次操作没有完成。请核对当前页面、输入、重复题目、Git 和目录权限。";
             return JSON.createObjectNode().put("ok", false);
         } finally {
@@ -1460,7 +1467,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         if (chatOpen()) {
-            if (!local && (advisor.signedIn() || id.equals("chat_temporary"))) throw new IllegalStateException();
+            if (!local && (advisor.signedIn() || id.equals("chat_temporary") || id.startsWith("chat_attach"))) throw new IllegalStateException();
             if (id.equals("chat_login") || id.equals("chat_settings")) {
                 chat.deselect();
                 navigate(id.equals("chat_login") ? Screen.ACCOUNTS : Screen.SETTINGS);
@@ -1468,7 +1475,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             else chat.press(this, id);
             return;
         }
-        if (id.equals("chat") && (screen == Screen.ROOM || screen == Screen.READER && canvas.compactReader
+        if (id.equals("chat") && (screen == Screen.ROOM || screen == Screen.READER || screen == Screen.DESK
                 || advisor.planEnabled() || chat.busy())) {
             leaveReading();
             chat.open(this);

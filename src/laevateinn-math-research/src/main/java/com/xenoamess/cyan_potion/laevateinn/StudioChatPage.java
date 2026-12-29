@@ -36,7 +36,8 @@ final class StudioChatPage {
     static void paint(StudioCanvas c, ResearchSession s, StudioChat chat, String hover) {
         var page = new StudioChatPage(c, chat, hover);
         page.sheet();
-        if (chat.history) page.history();
+        if (chat.attachments().open()) page.attachments();
+        else if (chat.history) page.history();
         else {
             if (chat.dialogue.turns().isEmpty() && chat.question.isEmpty()) page.welcome();
             else chat.transcript.paint(c, chat.dialogue.turns(), chat.question, chat.partial.toString(),
@@ -70,6 +71,14 @@ final class StudioChatPage {
         g.setColor(GOLD);
         g.setFont(new Font("Serif", Font.ITALIC, 17));
         g.drawString("Dr. Lævateinn", 124, 102);
+        var attachments = chat.attachments();
+        if (attachments.open()) {
+            g.drawLine(258, 53, 258, 102);
+            c.title("聊天附件", 285, 88, 28, LIGHT);
+            String status = (attachments.busy() ? "正在读取…  ·  " : "") + "已选 " + attachments.count() + " 项";
+            c.text(status, 812 - c.width(status, 19), 85, 19, GOLD);
+            return;
+        }
         if (!chat.history) {
             String mode = chat.dialogue.temporary() ? "临时对话" : "本机保存";
             if (!chat.busy() && chat.dialogue.turns().isEmpty()) {
@@ -125,13 +134,15 @@ final class StudioChatPage {
     }
 
     private void welcome() {
-        emblem(252);
-        String greeting = "今天，我们从哪里开始？";
-        c.title(greeting, 444 - greeting.length() * 17, 370, 34, INK);
-        String sub = "写下一个猜想，或是刚才没想通的那一步。";
-        c.text(sub, 444 - c.width(sub, 20) / 2, 413, 20, MUTE);
-        for (int i = 0; i < StudioChat.EXAMPLES.size(); i++) {
-            int y = 463 + i * 70;
+        var examples = chat.examples();
+        boolean reading = examples.size() > 2;
+        emblem(reading ? 214 : 252);
+        String greeting = reading ? "想从附件的哪一部分聊起？" : "今天，我们从哪里开始？";
+        c.title(greeting, 444 - greeting.length() * 17, reading ? 315 : 370, 34, INK);
+        String sub = reading ? "点选一个问题，或写下你想弄懂的地方。" : "写下一个猜想，或是刚才没想通的那一步。";
+        c.text(sub, 444 - c.width(sub, 20) / 2, reading ? 354 : 413, 20, MUTE);
+        for (int i = 0; i < examples.size(); i++) {
+            int y = (reading ? 388 : 463) + i * 70;
             String id = "chat_example_" + i;
             c.area(id, 150, y, 588, 56, true);
             g.setColor(hover.equals(id) ? MINT : LIGHT);
@@ -140,13 +151,88 @@ final class StudioChatPage {
             g.drawRoundRect(150, y, 588, 56, 23, 23);
             g.setColor(WARM);
             star(180, y + 28, 8);
-            c.text(StudioChat.EXAMPLES.get(i), 202, y + 36, 20, INK);
+            StudioPool.excerpt(g, examples.get(i), 202, y + 36, 480, 20, 1, INK, true);
             c.text("↗", 693, y + 35, 23, MUTE);
         }
         String storage = chat.dialogue.temporary()
                 ? "临时对话和草稿只保留到退出游戏。点「临时对话」可改为本机保存。"
                 : "本机只保存已完成的问答，退出游戏后草稿会清除。点「本机保存」可改为临时对话。";
         c.text(storage, 444 - c.width(storage, 17) / 2, 624, 17, WARM);
+    }
+
+    private void attachments() {
+        var files = chat.attachments();
+        boolean shelf = files.shelf(), busy = files.busy();
+        attachmentTab("chat_selected", "已选附件", 75, !shelf, busy);
+        attachmentTab("chat_shelf", "论文书架", 227, shelf, busy);
+        if (busy) c.disabledButton("正在读取…", 604, 153, 207, 48);
+        else c.button("chat_files", "＋ 选择本机文件", 604, 153, 207, 48, true, true);
+        c.text(shelf ? "勾选论文后点「完成」。翻页时会保留选择。"
+                : "可一次选择多个文件。点「移除」只会取消选择。", 80, 239, 18, MUTE);
+        var rows = files.rows();
+        if (rows.isEmpty()) {
+            emblem(395);
+            String title = busy ? "正在读取附件…" : shelf ? "书架里暂无论文" : "还没选择附件";
+            c.title(title, 444 - title.length() * 15, 508, 30, INK);
+            String hint = busy ? "读完就会显示在这里。" : shelf ? "也可以从本机选择文件。" : "从本机添加文件，或到论文书架勾选。";
+            c.text(hint, 444 - c.width(hint, 19) / 2, 550, 19, MUTE);
+        }
+        for (int row = 0; row < rows.size(); row++) {
+            attachmentRow(row, rows.get(row), shelf, shelf && files.checked(row), busy);
+        }
+        if (files.pages() > 1) {
+            int page = files.page();
+            if (!busy && page > 0) chip("chat_attach_prev", "上一页", 251, 673, 91, 38, false, true);
+            String counter = (page + 1) + " / " + files.pages();
+            c.text(counter, 444 - c.width(counter, 16) / 2, 698, 16, MUTE);
+            if (!busy && page + 1 < files.pages()) chip("chat_attach_next", "下一页", 546, 673, 91, 38, false, true);
+        }
+        StudioPool.excerpt(g, files.notice(), 80, 731, 732, 16, 2, WARM, false);
+        g.setColor(RULE);
+        g.drawLine(77, 766, 811, 766);
+        c.text("本机仅在本次运行期间保留附件，退出游戏后需重新选择。", 80, 802, 18, INK);
+        c.text("发送后，模型可以读取所选附件的内容和页面。", 80, 836, 18, MUTE);
+        // A second click on Done must miss both the send button and the attachment entry.
+        c.button("chat_attach_done", "完成", 697, 790, 114, 52, false, true);
+    }
+
+    private void attachmentTab(String id, String label, int x, boolean active, boolean busy) {
+        if (active) {
+            g.setColor(INK);
+            g.fillRoundRect(x, 153, 140, 48, 20, 20);
+            c.text(label, x + (140 - c.width(label, 20)) / 2, 184, 20, LIGHT);
+        } else if (busy) c.disabledButton(label, x, 153, 140, 48);
+        else chip(id, label, x, 153, 140, 48, false, true);
+    }
+
+    private void attachmentRow(int row, String title, boolean shelf, boolean checked, boolean busy) {
+        String id = "chat_attach_" + row;
+        int y = 259 + row * 67;
+        boolean hot = !busy && id.equals(hover);
+        g.setColor(checked ? MINT : hot ? Color.WHITE : LIGHT);
+        g.fillRoundRect(75, y, 736, 57, 18, 18);
+        g.setColor(hot ? INK : checked ? MUTE : RULE);
+        g.drawRoundRect(75, y, 736, 57, 18, 18);
+        if (shelf) {
+            if (!busy) c.area(id, 75, y, 736, 57, true);
+            g.setColor(INK);
+            if (checked) {
+                g.fillRoundRect(95, y + 17, 23, 23, 7, 7);
+                g.setColor(LIGHT);
+                var stroke = g.getStroke();
+                g.setStroke(new BasicStroke(2.5f));
+                g.drawPolyline(new int[]{100, 105, 114}, new int[]{y + 28, y + 33, y + 23}, 3);
+                g.setStroke(stroke);
+            } else g.drawRoundRect(95, y + 17, 23, 23, 7, 7);
+            String action = checked ? "已勾选" : "勾选";
+            c.text(action, 777 - c.width(action, 17), y + 35, 17, checked ? INK : MUTE);
+        } else {
+            g.setColor(WARM);
+            star(106, y + 29, 9);
+            if (busy) c.disabledButton("移除", 715, y + 10, 80, 37);
+            else chip(id, "移除", 715, y + 10, 80, 37, false, true);
+        }
+        StudioPool.excerpt(g, title, 137, y + 36, 559, 19, 1, INK, true);
     }
 
     private void history() {
@@ -238,6 +324,31 @@ final class StudioChatPage {
         c.text(enabled ? "开" : "关", enabled ? 341 : 361, 670, 14, LIGHT);
     }
 
+    private void composerNotice(boolean autoSearch, int width) {
+        var files = chat.attachments();
+        String note = files.notice();
+        if (files.busy() && note.isEmpty()) note = "正在读取附件，读完后即可发送";
+        if (!note.isEmpty() && !chat.hint.isEmpty()) {
+            StudioPool.excerpt(g, note, 409, 659, width, 16, 1, WARM, false);
+            StudioPool.excerpt(g, chat.hint, 409, 683, width, 16, 1, WARM, false);
+            return;
+        }
+        if (note.isEmpty()) note = chat.hint;
+        Color color = note.isEmpty() ? MUTE : WARM;
+        if (note.isEmpty()) {
+            if (chat.transcript.hasSelection()) note = "按 Ctrl+C 复制所选回复";
+            else if (hover.equals("chat_temporary")) note = "首轮问答完成后，这段对话的保存方式将固定";
+            else if (!chat.busy() && hover.equals("chat_search")) {
+                note = autoSearch ? "关闭搜索，仅影响本段对话" : "开启后按需搜索公开资料";
+            } else if (files.count() > 0) {
+                StudioPool.excerpt(g, files.summary(), 409, 671, width, 17, 1, INK, true);
+                return;
+            } else note = "不会自动附上论文，模型不能操作本机";
+        }
+        if (c.width(note, 17) <= width) c.text(note, 409, 671, 17, color);
+        else StudioPool.excerpt(g, note, 409, 659, width, 16, 2, color, false);
+    }
+
     private void composer(ResearchSession s) {
         int count = chat.dialogue.context().size();
         String label = chat.dialogue.includeHistory() && count > 0 ? "带上前文 · " + count + " 轮" : "仅发本条";
@@ -246,17 +357,7 @@ final class StudioChatPage {
         boolean autoSearch = chat.dialogue.autoSearch();
         searchMode(autoSearch);
         boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.blankDraft();
-        String note = "不会自动附上论文，模型不能操作本机";
-        if (!chat.hint.isEmpty()) note = chat.hint;
-        else if (chat.transcript.hasSelection()) note = "按 Ctrl+C 复制所选回复";
-        else if (hover.equals("chat_temporary")) note = "首轮问答完成后，这段对话的保存方式将固定";
-        else if (!chat.busy() && hover.equals("chat_search")) {
-            note = autoSearch ? "关闭搜索，仅影响本段对话" : "开启后按需搜索公开资料";
-        }
-        int width = retry ? 288 : 414;
-        Color color = chat.hint.isEmpty() ? MUTE : WARM;
-        if (c.width(note, 17) <= width) c.text(note, 409, 671, 17, color);
-        else StudioPool.excerpt(g, note, 409, 659, width, 16, 2, color, false);
+        composerNotice(autoSearch, retry ? 288 : 414);
         if (retry) {
             chip("chat_retry", "取回问题", 711, 647, 112, 36, false, true);
         }
@@ -271,12 +372,16 @@ final class StudioChatPage {
             c.text(chat.busy() ? "可以先写下一个问题…" : "给莱雯婷发消息…", 91, 737, 20, MUTE);
         }
         chat.input.paint(c, 87, 714, 598, 91, true, chat.caret);
+        var files = chat.attachments();
+        String entry = files.count() > 0 ? "附件 · " + files.count() : files.busy() ? "读取中…" : "＋ 附件";
+        if (chat.busy()) c.text(entry, 756 - c.width(entry, 16) / 2, 724, 16, MUTE);
+        else chip("chat_attachments", entry, 704, 703, 104, 27, false, true);
         String block = StudioChat.sendBlock(s);
         if (chat.busy()) chip("chat_stop", "停止", 704, 735, 104, 46, false, true);
         else if (s.execution.damaged()) c.disabledButton("发送 ↑", 704, 735, 104, 46);
         else if (!block.isEmpty()) c.button("chat_login", "账号管理", 698, 735, 110, 46, true, true);
         else {
-            boolean enabled = !chat.blankDraft();
+            boolean enabled = !files.busy() && !chat.blankDraft();
             if (enabled) c.area("chat_send", 704, 735, 104, 46, true);
             g.setColor(enabled ? hover.equals("chat_send") ? new Color(0x286458) : INK : MINT);
             g.fillRoundRect(704, 735, 104, 46, 28, 28);

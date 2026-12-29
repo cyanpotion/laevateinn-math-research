@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 
 import java.awt.Toolkit;
@@ -45,12 +46,18 @@ final class StudioChat {
         input = new StudioChatInput(clipboard);
     }
 
+    StudioChatAttachments attachments() { return dialogue.attachments(); }
+    List<String> examples() { return attachments().examples(); }
+
     void open(ResearchSession s) {
         deselect();
         origin = s.screen;
         s.screen = ResearchSession.Screen.CHAT;
         sync(s);
         history = confirm = false;
+        attachments().close();
+        if (!busy() && (origin == ResearchSession.Screen.DESK || origin == ResearchSession.Screen.READER))
+            attachments().reading(s);
         wake();
     }
 
@@ -130,7 +137,7 @@ final class StudioChat {
             lastStorageNotice = storageNotice();
             return true;
         }
-        if (!active || history || sources.open() || System.nanoTime() < blink) return false;
+        if (!active || history || attachments().open() || sources.open() || System.nanoTime() < blink) return false;
         blink = System.nanoTime() + 550_000_000L;
         caret = !caret;
         return true;
@@ -143,12 +150,14 @@ final class StudioChat {
 
     void escape(ResearchSession s) {
         deselect();
-        if (sources.open()) sources.close();
+        if (attachments().open()) attachments().close();
+        else if (sources.open()) sources.close();
         else if (history) history = confirm = false;
         else s.returnFromOverlay(origin);
     }
 
     void scroll(double offset) {
+        if (attachments().open()) { attachments().scroll(offset); return; }
         if (sources.open()) { sources.scroll(offset); return; }
         if (history) {
             if (Double.isFinite(offset) && offset != 0) moveHistory(offset > 0 ? GLFW_KEY_PAGE_UP : GLFW_KEY_PAGE_DOWN);
@@ -159,7 +168,7 @@ final class StudioChat {
     }
 
     void click(boolean draft, int x, int y) {
-        if (history || sources.open()) return;
+        if (history || sources.open() || attachments().open()) return;
         deselect();
         pointerX = x;
         pointerY = y;
@@ -199,7 +208,7 @@ final class StudioChat {
     }
 
     private boolean editingDraft() {
-        return !history && !sources.open() && thread == dialogue.current();
+        return !history && !sources.open() && !attachments().open() && thread == dialogue.current();
     }
 
     private void localEdit(ResearchSession s) {
@@ -227,6 +236,11 @@ final class StudioChat {
             return;
         }
         if (sync(s)) return;
+        if (attachments().open()) {
+            if (key == GLFW_KEY_UP || key == GLFW_KEY_PAGE_UP) scroll(1);
+            if (key == GLFW_KEY_DOWN || key == GLFW_KEY_PAGE_DOWN) scroll(-1);
+            return;
+        }
         if (sources.open()) {
             if (key == GLFW_KEY_UP || key == GLFW_KEY_PAGE_UP) sources.scroll(1);
             if (key == GLFW_KEY_DOWN || key == GLFW_KEY_PAGE_DOWN) sources.scroll(-1);
@@ -268,6 +282,10 @@ final class StudioChat {
         if (sync(s)) return;
         deselect();
         if (sources.open()) { sources.press(id); return; }
+        if (attachments().open() || id.equals("chat_attachments")) {
+            if (!busy() && !history) attachments().press(s, id);
+            return;
+        }
         switch (id) {
             case "chat_input" -> wake();
             case "chat_bottom" -> transcript.bottom();
@@ -291,7 +309,7 @@ final class StudioChat {
             default -> {
                 int index = Integer.parseInt(id.substring(id.lastIndexOf('_') + 1));
                 if (id.startsWith("chat_pick_")) select(index);
-                else if (id.startsWith("chat_example_")) replace(EXAMPLES.get(index));
+                else if (id.startsWith("chat_example_")) replace(examples().get(index));
                 else if (id.startsWith("chat_edit_")) replace(dialogue.turns().get(index).question());
                 else if (id.startsWith("chat_sources_")) sources.show(dialogue.sources(index), dialogue.openedPages(index));
                 else if (id.startsWith("chat_copy_")) copy(dialogue.turns().get(index).answer(), "已复制这条回复。");
@@ -336,7 +354,7 @@ final class StudioChat {
     }
 
     private void send(ResearchSession s) {
-        if (busy() || !s.progress.isEmpty() || blankDraft()) return;
+        if (busy() || attachments().busy() || !s.progress.isEmpty() || blankDraft()) return;
         if (s.accounts.saving()) {
             hint = "正在保存账号设置，请稍候。";
             return;
@@ -363,25 +381,36 @@ final class StudioChat {
             dialogue.choice(model);
             var account = StudioConsent.previewAccount(s.advisor.profiles());
             var approval = new StudioChatTransport.Approval(account, s.execution.mode(StudioExecution.Feature.CHAT),
-                    dialogue.autoSearch(), dialogue.current());
-            if (dialogue.needsConsent(s)) {
-                var history = dialogue.context();
+                    dialogue.autoSearch(), dialogue.current(), attachments().documents());
+            boolean confirmHistory = dialogue.needsConsent(s);
+            if (confirmHistory || !approval.documents().isEmpty()) {
+                boolean include = dialogue.includeHistory();
+                var history = include ? dialogue.context() : List.<Turn>of();
                 int original = thread;
-                var preview = new StringBuilder("本次将把以下 ").append(history.size()).append(dialogue.restored()
+                var preview = new StringBuilder();
+                if (!approval.documents().isEmpty()) {
+                    preview.append("本轮附件 · ").append(approval.documents().size()).append(" 份\n");
+                    for (var doc : approval.documents()) preview.append(StudioChatAttachments.label(doc)).append('\n');
+                    preview.append("将发送文字、图片和 PDF 当前页，博士可按页查阅整份 PDF。不会发送本机路径。\n")
+                            .append("如需移除材料，请取消并打开「附件」。\n\n");
+                }
+                if (confirmHistory) preview.append("本次将把以下 ").append(history.size()).append(dialogue.restored()
                         ? " 轮聊天和新消息发给当前账号。" : " 轮聊天和新消息发给新账号。")
                         .append(approval.autoSearch() ? "本段允许按需搜索公开资料。" : "本段已关闭搜索。")
                         .append("\n如只想发新消息，请取消并关闭「带上前文」。\n");
-                for (var turn : history) {
+                else preview.append(approval.autoSearch() ? "允许按需搜索公开资料。\n" : "本段已关闭搜索。\n");
+                if (confirmHistory) for (var turn : history) {
                     preview.append("\n你\n").append(turn.question()).append("\n莱雯婷\n").append(turn.answer()).append('\n');
                 }
                 preview.append("\n本条消息\n").append(text);
-                s.approval.review(dialogue.restored() ? "恢复后续聊" : "换号后续聊", "账号「" + account.alias() + "」  ·  " + model.slug() + "  ·  "
+                s.approval.review(!confirmHistory ? "确认发送附件" : dialogue.restored() ? "恢复后续聊" : "换号后续聊", "账号「" + account.alias() + "」  ·  " + model.slug() + "  ·  "
                         + model.effort() + "  ·  " + (approval.codex() ? "原版 Codex" : "Responses 直连")
                         + "  ·  可能消耗 ChatGPT 方案用量", preview.toString(), true, ignored -> {
                     try {
                         if (!s.chatOpen() || original != dialogue.current() || !text.equals(input.text())
                                 || approval.autoSearch() != dialogue.autoSearch()
-                                || !dialogue.includeHistory() || !history.equals(dialogue.context())
+                                || include != dialogue.includeHistory() || include && !history.equals(dialogue.context())
+                                || attachments().busy() || !approval.documents().equals(attachments().documents())
                                 || approval.mode() != s.execution.mode(StudioExecution.Feature.CHAT) || !s.execution.current()
                                 || !StudioAccountActions.sameProfile(account, StudioConsent.previewAccount(s.advisor.profiles()))
                                 || !model.equals(s.advisor.resolveChoice(dialogue.choice())) || s.accounts.saving()
