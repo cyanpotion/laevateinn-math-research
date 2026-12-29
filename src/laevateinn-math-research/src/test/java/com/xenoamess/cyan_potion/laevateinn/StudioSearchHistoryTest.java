@@ -402,6 +402,41 @@ class StudioSearchHistoryTest {
         assertTrue(VenueDesk.save(book, id, 1, HOME, profile, form).startsWith("已保存"));
     }
 
+    @Test void rejectedComparisonsKeepTheirSourcesWithoutBecomingFallbacks() throws Exception {
+        var data = sample();
+        var routes = data.withArray("routes");
+        for (int i : List.of(1, 2)) {
+            ((ObjectNode) routes.get(i)).put("匹配", "否").put("条款支持", "否").put("可预留", "否")
+                    .put("理由", "本轮只作对照");
+        }
+        ObjectNode alternative = routes.get(0).deepCopy();
+        routes.add(alternative.put("期刊", "Example 4").put("级别", "备选").put("理由", "曾经暂停收稿，现已复收"));
+        String view = StudioSearchHistory.report(book, journal(List.of(), data));
+        assertTrue(view.contains("第 1 条【当时首投】主投"));
+        assertTrue(view.contains("第 2 条【仅作比较，暂不推荐】冲刺"));
+        assertTrue(view.contains("第 3 条【仅作比较，暂不推荐】备选"));
+        assertTrue(view.contains("第 4 条【其他候选】备选"));
+        assertEquals(1, view.lines().filter(line -> line.contains("【其他候选】")).count());
+        assertTrue(view.contains("共 44 栏"));
+        assertFalse(view.contains("曾经暂停收稿"));
+    }
+
+    @Test void anExplicitNoOutweighsMissingJudgmentsAndUnknownValuesNeverConfirmARoute() {
+        for (String key : List.of("匹配", "条款支持", "费用有据", "可预留")) {
+            var route = (ObjectNode) sample().at("/routes/1");
+            route.remove(key);
+            assertEquals("【待核实】", StudioSearchHistory.comparisonLabel(route));
+            route.put(key, "未查明");
+            assertEquals("【待核实】", StudioSearchHistory.comparisonLabel(route));
+            route.put(key, " 是 ");
+            assertEquals("【其他候选】", StudioSearchHistory.comparisonLabel(route));
+            route.put(key, " 否 ");
+            assertEquals("【仅作比较，暂不推荐】", StudioSearchHistory.comparisonLabel(route));
+            assertEquals("【仅作比较，暂不推荐】",
+                    StudioSearchHistory.comparisonLabel(JSON.createObjectNode().put(key, "否")));
+        }
+    }
+
     @Test void historicalChoiceSurvivesAReorderedTableAndManualSwitch() throws Exception {
         var saved = journal(List.of());
         var context = new Stage.Context(book, HOME, profile, saved, 1, 70, Stage.revisionOf(book, id));

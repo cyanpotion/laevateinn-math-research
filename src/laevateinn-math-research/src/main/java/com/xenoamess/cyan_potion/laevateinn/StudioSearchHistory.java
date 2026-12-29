@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStage;
@@ -300,7 +301,7 @@ final class StudioSearchHistory {
             // Both names can contain parentheses. Keep the decision outside quoted, untrusted labels.
             String tier = route.path("级别").asText().strip();
             require(List.of("主投", "冲刺", "备选").contains(tier));
-            rows.append("\n\n第 ").append(i + 1).append(" 条").append(chosen ? "【当时首投】" : "【其他候选】")
+            rows.append("\n\n第 ").append(i + 1).append(" 条").append(chosen ? "【当时首投】" : comparisonLabel(route))
                     .append(tier).append(" · 期刊「").append(text(journal)).append("」 · 路线「").append(text(name)).append("」");
             for (String code : route.path("ISSN").asText().split("\\|")) {
                 if (code.strip().matches("[0-9]{4}-?[0-9]{3}[0-9Xx]")) rows.append(" · ISSN ").append(code.strip());
@@ -341,6 +342,17 @@ final class StudioSearchHistory {
         if (uncomparable > 0) out.append("\n另有 ").append(uncomparable).append(" 栏网址不可比对，未计入页数。");
         if (pending.length() > 0) out.append("\n投稿前请核对当时首投的").append(pending).append("，确认原文和适用范围。");
         return out.append("\n同一网址只计一页。页数不能说明搜索次数，未匹配也不能断定未检索。").append(rows).toString();
+    }
+
+    // Use only the survey's recorded judgments. Older surveys may lack the three review fields.
+    static String comparisonLabel(JsonNode route) {
+        boolean confirmed = true;
+        for (String key : List.of("匹配", "条款支持", "费用有据", "可预留")) {
+            String answer = route.path(key).asText("").strip();
+            if (answer.equals("否")) return "【仅作比较，暂不推荐】";
+            if (!answer.equals("是")) confirmed = false;
+        }
+        return confirmed ? "【其他候选】" : "【待核实】";
     }
 
     private static String coverage(String label, Set<String> registered, Set<String> listed, boolean hasPages) {
