@@ -13,6 +13,7 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -81,7 +82,8 @@ public final class ReviewStage implements Stage {
 
     public static boolean revisionNotice(String gap) {
         return switch (gap) {
-            case REVISION_FAILED, TYPESETTING_FAILED, FILE_FAILED, DRAFT_AVAILABLE, DRAFT_LOST -> true;
+            case REVISION_FAILED, TYPESETTING_FAILED, TexCompiler.Unavailable.NOTICE,
+                    FILE_FAILED, DRAFT_AVAILABLE, DRAFT_LOST -> true;
             case null -> false;
             default -> correctionNotice(gap);
         };
@@ -91,6 +93,7 @@ public final class ReviewStage implements Stage {
     static List<String> revisionGaps(Exception failure, boolean recovered) {
         String recovery = recovered ? DRAFT_AVAILABLE : DRAFT_LOST;
         String detail = switch (failure) {
+            case TexCompiler.Unavailable ignored -> TexCompiler.Unavailable.NOTICE;
             case ArticleSource.LineError ignored -> TYPESETTING_FAILED;
             case PaperPdf.PageLimitExceeded ignored -> PAGE_LIMIT;
             case FileSystemException ignored -> FILE_FAILED;

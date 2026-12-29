@@ -43,7 +43,7 @@ record TexInstallation(Path executable, Path tree, Path format, Path fontMap, bo
                 }
             }
         }
-        throw new IOException("请在本机配置 pdfLaTeX、article、amsmath 和 amssymb，准备格式与字体映射。");
+        throw new TexCompiler.Unavailable();
     }
 
     private static TexInstallation live(Path bin, Path tree, Path data) {

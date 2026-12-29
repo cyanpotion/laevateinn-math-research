@@ -10,9 +10,11 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.RevisionRecovery;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -252,6 +254,33 @@ class ReviewStageTest {
         String source = ArticleSource.write(edit.path("title").textValue(), edit.path("body").textValue());
         assertTrue(TexPreflight.inspect(source).issues().isEmpty());
         assertEquals(new Notebook.Draft(TITLE, body), ArticleSource.read(source).orElseThrow());
+    }
+
+    @Test void missingTypesetterPausesAfterTheReviewAndPreservesTheActualRevision() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(TexCompiler.available(), "Requires an unprovisioned TeX environment");
+        var c = start();
+        var blind = review(c, SENTENCE).put("noAdvice", false).put("exhausted", false);
+        blind.withArray("issues").add(ISSUE);
+        String updated = "Consider a finite tree with two leaves.\n" + SECOND;
+        var main = coordination(SENTENCE).put("clear", false);
+        main.putObject("replacement").put("title", TITLE).put("body", updated);
+
+        var blocked = submit(c, blind, main);
+        assertTrue(blocked.requiresPlayer());
+        assertEquals(ResearchRun.Status.BLOCKED, finish(c, blocked).status());
+        assertEquals(Set.of(Check.REVIEW), checks(blocked));
+        var gaps = blocked.gaps();
+        assertTrue(gaps.stream().allMatch(ReviewStage::revisionNotice));
+        assertTrue(gaps.getFirst().contains("不会自动重发"));
+        assertEquals("未找到可用的本机排版工具 pdfLaTeX 或所需依赖。恢复排版环境后可重试。", gaps.get(1));
+        assertTrue(gaps.getLast().contains("载入待修稿"));
+        assertFalse(ReviewStage.revisionNotice(gaps.get(1) + root));
+        assertFalse(ReviewStage.revisionGaps(new IOException(gaps.get(1)), true).contains(gaps.get(1)));
+        assertEquals(c.revision(), c.currentRevision());
+        var reopened = new Notebook(root, root);
+        assertEquals(BODY, reopened.draft(c.id()).orElseThrow().body());
+        assertEquals(new Notebook.Draft(TITLE, updated),
+                RevisionRecovery.load(reopened, c.id(), c.edition(), root).orElseThrow());
     }
 
     @Test void anUnsupportedReplacementCommandRetriesWithoutArchivingAReviewOrAlteringTheDraft() throws Exception {

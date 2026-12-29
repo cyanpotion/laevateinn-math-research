@@ -278,6 +278,7 @@ class TexCompilerTest {
         String invalid = "Hidden text before an invalid double exponent $x^2^3$.";
         String source = ArticleSource.write(TITLE, invalid);
         IOException error = assertThrows(IOException.class, () -> TexCompiler.compile(TITLE, invalid, source));
+        assertFalse(error instanceof TexCompiler.Unavailable);
         assertTrue(error.getMessage().contains("本机排版"));
         assertFalse(error.getMessage().contains("Hidden text"));
         assertFalse(error.getMessage().contains(System.getProperty("java.io.tmpdir")));

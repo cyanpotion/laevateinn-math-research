@@ -44,6 +44,15 @@ public final class TexCompiler {
 
     private TexCompiler() { }
 
+    /** No supported local installation was found. Never infer this from compiler output. */
+    public static final class Unavailable extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+
+        public static final String NOTICE = "未找到可用的本机排版工具 pdfLaTeX 或所需依赖。恢复排版环境后可重试。";
+
+        Unavailable() { super(NOTICE); }
+    }
+
     /**
      * A validated output snapshot. The log contains no manuscript content or installation paths.
      * @param pdf compiled document
@@ -176,6 +185,7 @@ public final class TexCompiler {
             throw known;
         } catch (IOException | RuntimeException | OutOfMemoryError | StackOverflowError failure) {
             if (Thread.interrupted()) throw new InterruptedException();
+            if (failure instanceof Unavailable unavailable) throw unavailable;
             // Native diagnostics may contain local identity, absolute paths or manuscript content.
             throw new IOException(FAILED);
         }
