@@ -157,15 +157,16 @@ final class StudioTimeline {
                 ? Integer.parseInt(revision, 1, revision.indexOf('-'), 10) : 0;
     }
 
-    record ProofHistory(int passed, int revised) { }
+    record ProofHistory(int passed, int revised, int revisionStep) { }
 
     static ProofHistory proofHistory(ResearchRun run) {
-        if (run.step() != 4 && run.step() != 5 || run.phase() == ResearchRun.Status.COLLISION
+        if (run.step() < 4 || run.step() > 6 || run.phase() == ResearchRun.Status.COLLISION
                 || run.phase() == ResearchRun.Status.FAILED || run.phase() == ResearchRun.Status.PAUSED
                 || run.skipped().contains(4)) return null;
         var target = currentTarget(run.history());
         int i = target.size() - 1;
-        while (i >= 0 && target.get(i).action() != ResearchRun.Action.PASS) i--;
+        // The completed review of the same edition can lie between proof and a citation edit.
+        while (i >= 0 && (target.get(i).action() != ResearchRun.Action.PASS || target.get(i).step() == 5)) i--;
         if (i < 0) return null;
         var pass = target.get(i);
         var proof = pass.report();
@@ -178,19 +179,23 @@ final class StudioTimeline {
         if (passed == 0) return null;
 
         // The latest proof can be older than the visible event list. Follow the actual edit, never a quoted gap.
-        int revised = 0;
+        int revised = 0, revisionStep = 0;
         for (var event : target.subList(i + 1, target.size())) {
             if (event.action() == ResearchRun.Action.QUARANTINE || event.action() == ResearchRun.Action.UNKNOWN
-                    || event.step() != 4 && event.step() != 5) return null;
+                    || event.step() < 4 || event.step() > 6) return null;
             if (event.attempt() != null && !revision.equals(event.attempt().revision())) return null;
             if (event.report() == null || revision.equals(event.report().revision())) continue;
-            if (revised != 0 || event.step() != 5 || !ResearchRun.requiresRevisionProof(event)) return null;
+            if (revised != 0 || !ResearchRun.requiresRevisionProof(event)) return null;
+            revisionStep = event.step();
             revision = event.report().revision();
             revised = edition(revision);
             if (revised <= passed) return null;
         }
         if (run.pending() != null && !revision.equals(run.pending().revision())) return null;
-        return new ProofHistory(passed, revised);
+        // Ready and capped runs have no pending request. Once dispatched the workflow must agree.
+        if (run.step() == 4 && run.status() == ResearchRun.Status.PENDING
+                && run.proofRevisionStep() != revisionStep) return null;
+        return new ProofHistory(passed, revised, revisionStep);
     }
 
     private static void appendProofHistory(StringBuilder text, ResearchRun run) {
@@ -198,7 +203,8 @@ final class StudioTimeline {
         if (proof == null) return;
         String previous = "\n按研究记录，第 " + proof.passed() + " 版已通过第 4 步全文核验。";
         if (proof.revised() != 0) {
-            text.append(previous).append("第 5 步修稿后，第 ").append(proof.revised()).append(" 版待补验。");
+            text.append(previous).append("第 ").append(proof.revisionStep()).append(" 步修稿后，第 ")
+                    .append(proof.revised()).append(" 版待补验。");
         } else if (run.step() == 5) {
             text.append(previous).append("当前为第 5 步审稿。");
         }

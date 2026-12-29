@@ -238,6 +238,73 @@ final class StudioResearchTest {
         }
     }
 
+    @Test void auditAndSupplementaryReviewEditsBothReturnToProofFromStepSix() throws IOException {
+        String eighth = "v8-" + "8".repeat(64), ninth = "v9-" + "9".repeat(64), tenth = "v10-" + "a".repeat(64);
+        var proof = ResearchRun.start("p", 4, 2).dispatch(eighth, "rules");
+        var review = proof.finish(proof.pending().id(), checkedProof(eighth));
+        for (String reader : List.of("first", "second")) {
+            var sent = review.dispatch(eighth, "rules");
+            var checks = StepReport.required(5).stream()
+                    .map(check -> new StepReport.Receipt(check, eighth, reader, reader + check.name())).toList();
+            review = sent.finish(sent.pending().id(), new StepReport(eighth, "已完成。", StepReport.Meaning.COMPLETE,
+                    "已完成。", List.of(), checks));
+        }
+        assertEquals(6, review.step());
+        var audit = review.dispatch(eighth, "rules");
+        var reference = new StepReport.Receipt(StepReport.Check.COMMIT, ninth, "reference-audit-git",
+                "sha256:" + "b".repeat(64));
+        var edit = new StepReport(ninth, "private", StepReport.Meaning.INCOMPLETE, "private",
+                List.of(ResearchRun.REVISION_PROOF_GAP), List.of(reference), 1);
+        var check = audit.finish(audit.pending().id(), ninth, edit);
+        assertEquals("第 6 步修订为第 9 版，回到第 4 步补证。", StudioResearch.proofCaption(check, 9));
+        var checking = check.dispatch(ninth, "rules");
+        var supplementary = checking.finish(checking.pending().id(), checkedProof(ninth));
+        assertEquals(6, supplementary.step());
+        assertEquals("", StudioResearch.proofCaption(supplementary, 9));
+
+        // Supplementary review uses the step-five rubric but settles a step-six reservation.
+        // The saved revision carries local gaps, without a citation commit or a passing review.
+        var sent = supplementary.dispatch(ninth, "rules");
+        var gaps = List.of("private 第 5 步", ResearchRun.REVISION_PROOF_GAP);
+        var revised = new StepReport(tenth, "private", StepReport.Meaning.INCOMPLETE, "private", gaps, List.of(), 2);
+        var capped = sent.finish(sent.pending().id(), tenth, revised);
+        assertEquals(ResearchRun.Status.LIMIT, capped.status());
+        String link = "第 9 版已通过第 4 步全文核验。第 6 步修稿后，第 10 版待补验。";
+        assertTrue(StudioTimeline.report(capped).contains(link));
+        var proofLimit = capped.extend();
+        assertEquals(4, proofLimit.step());
+        assertEquals(ResearchRun.Status.LIMIT, proofLimit.status());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var ready = mapper.readValue(mapper.writeValueAsBytes(proofLimit.extend()), ResearchRun.class);
+        var pending = ready.dispatch(tenth, "rules");
+        var retry = pending.finish(pending.pending().id(), StepReport.unverified(tenth, "private"));
+        var again = retry.dispatch(tenth, "rules");
+        assertEquals(6, again.proofRevisionStep());
+        String caption = "第 6 步修订为第 10 版，回到第 4 步补证。";
+        for (var run : List.of(ready, pending, retry, again)) {
+            assertEquals(caption, StudioResearch.proofCaption(run, 10));
+            assertEquals("", StudioResearch.proofCaption(run, 9));
+            String history = StudioTimeline.report(run);
+            assertTrue(history.contains(link));
+            assertFalse(history.contains("第 5 步修稿后") || history.contains("private") || history.contains(tenth));
+        }
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var editions = new ArrayList<Version>();
+            for (int n = 1; n <= 10; n++) editions.add(new Version(n, home.resolve(n + ".tex"), Optional.empty()));
+            s.paper = new Paper("p", "稿件", home, editions);
+            s.kind = Notebook.Kind.NOTES;
+            s.edition = 10;
+            s.run = pending;
+            assertProofProgress(s, caption, "第 4 步 · 第 2 组 · 第 1 轮 · 独立复核全文、证明和本机执行结果");
+        }
+        var returned = again.finish(again.pending().id(), checkedProof(tenth));
+        assertEquals(6, returned.step());
+        assertFalse(StudioTimeline.report(returned).contains(link));
+        assertEquals("", StudioResearch.proofCaption(ready.dispatch("v10-" + "d".repeat(64), "rules"), 10));
+        var quoted = new StepReport(tenth, "private", StepReport.Meaning.INCOMPLETE, "private", gaps, List.of());
+        assertFalse(StudioTimeline.report(sent.finish(sent.pending().id(), tenth, quoted)).contains(link));
+    }
+
     private static StepReport checkedProof(String revision) {
         String done = "本版全文所有数学结论均已完成形式化证明。";
         var checks = StepReport.required(4).stream()

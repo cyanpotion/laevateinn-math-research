@@ -170,7 +170,7 @@ final class StudioResearch {
         }
         if (lastProof == null) return "";
         if (run.step() == 4 && edition == lastProof.revised())
-            return "第 5 步修订为第 " + edition + " 版，回到第 4 步补证。";
+            return "第 " + lastProof.revisionStep() + " 步修订为第 " + edition + " 版，回到第 4 步补证。";
         // A pass establishes the edition under review, not whether the last compile was reused.
         if (run.step() == 5 && lastProof.revised() == 0 && edition == lastProof.passed())
             return "第 " + edition + " 版已通过第 4 步，第 5 步同版审稿。";
