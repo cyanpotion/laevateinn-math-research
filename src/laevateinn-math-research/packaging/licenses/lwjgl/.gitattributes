@@ -1,0 +1,5 @@
+# Preserve upstream notices, including whitespace in comment blocks.
+* text eol=lf
+*.txt whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+COPYING whitespace=-blank-at-eol
+openal/gsl/LICENSE whitespace=-blank-at-eol

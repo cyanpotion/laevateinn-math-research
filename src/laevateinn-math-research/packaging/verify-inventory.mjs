@@ -11,6 +11,21 @@ const codexVersion = '0.180.0';
 const codexRoot = `runtime/codex/${codexVersion}`;
 const codexBinary = `${codexRoot}/bin/codex.exe`;
 const proggyNotices = ['licenses/font/ProggyClean-LICENSE.txt', 'licenses/font/ProggyClean-SOURCES.md'];
+// Pin this checkout's catalog. A release cannot supply its own policy.
+const lwjglIndex = 'licenses/lwjgl/SOURCES.json';
+const lwjglSha256 = 'ef2a96a826b34ce8b9217f5dbd7d42130772dd82ff4a4a4929282bfdd2c235e7';
+const lwjglBytes = await readFile(new URL(lwjglIndex, import.meta.url));
+assert.equal(createHash('sha256').update(lwjglBytes).digest('hex'), lwjglSha256, 'Unexpected LWJGL source catalog');
+const lwjgl = JSON.parse(lwjglBytes);
+const lwjglFiles = new Map([[lwjglIndex, lwjglSha256]]);
+for (const group of Object.values(lwjgl.notices)) {
+  for (const [path, record] of Object.entries(group)) lwjglFiles.set(path, record.sha256);
+}
+// Only the old side of an upgrade may use one of these previously verified Windows inventories.
+const priorWindows = new Set([
+  '1c0f05206e0f62a6490ff11edf6be24be18066214fcff5b6bf7a294d71841d89', // 0ecdfafdd
+  'f328d8d4a9136fa5d73c7ebc8cb175e456e4a3454a341cf1d75afdf0403c1c3c', // 61d8bbdc2
+]);
 const sourceHan = 'engine/cyan_potion/resources/www/fonts/SourceHanSansSC-Normal.otf';
 const sourceHanNotices = 'licenses/font/source-han-sans';
 const steamJava = 'lib/steamworks4j-1.10.0-java.jar';
@@ -125,7 +140,7 @@ function privateName(part) {
     || /(?:^|[._+-])(?:accounts|roster|send[-_.]?accounts|auth\.json|oauth2?|chatgpt[-_.]?registration|renewal|(?:access|refresh|id)[-_.]?token|credentials?)(?:[._+-]|$)/i.test(part);
 }
 
-function parseInventory(text, platform) {
+function parseInventory(text, platform, legacy) {
   assert.ok(platform === 'windows' || platform === 'linux', 'Expected windows or linux');
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
@@ -140,7 +155,7 @@ function parseInventory(text, platform) {
       assert.ok(part && !part.startsWith('.') && !part.endsWith('.')
         && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part), 'Invalid release path segment');
     }
-    assert.ok(required.has(name) || (optionalFile(name, platform) && !parts.some(privateName)),
+    assert.ok(required.has(name) || lwjglFiles.has(name) || (optionalFile(name, platform) && !parts.some(privateName)),
       'Unexpected release path at SHA256SUMS line ' + (index + 1));
     const key = name.toLowerCase();
     assert.ok(!seen.has(key), 'Duplicate release path');
@@ -161,6 +176,21 @@ function parseInventory(text, platform) {
     assert.ok(hashes.has(name), 'Missing required release file: ' + name);
     assert.notEqual(hashes.get(name), empty, 'Empty required release file: ' + name);
   }
+  if (!legacy && [...hashes.keys()].some(name => /^lib\/(?:lwjgl|base)-|^licenses\/lwjgl\//i.test(name))) {
+    for (const name of hashes.keys()) {
+      if (!/^lib\/lwjgl-/i.test(name)) continue;
+      assert.ok(Object.hasOwn(lwjgl.jars, name.slice(4))
+        && (!name.includes('-natives-') || name.endsWith('-natives-' + platform + '.jar')),
+        'Unreviewed LWJGL dependency: ' + name);
+    }
+    for (const [jar, expected] of Object.entries(lwjgl.jars)) {
+      if (jar.includes('-natives-') && !jar.endsWith('-natives-' + platform + '.jar')) continue;
+      assert.equal(hashes.get('lib/' + jar), expected, 'Missing or changed LWJGL dependency: ' + jar);
+    }
+    for (const [path, expected] of lwjglFiles) {
+      assert.equal(hashes.get(path), expected, 'Missing or changed LWJGL notice or source: ' + path);
+    }
+  }
   return hashes;
 }
 
@@ -170,7 +200,7 @@ const embeddedLicense = /^jar!\/META-INF\/licenses\/[\w+-][\w.+-]*$/i;
 
 // A file and its checksum can both be missing. Cross-check the independent
 // dependency index before launching the JVM, without following paths from it.
-export function checkDependencyInventory(index, inventory) {
+export function checkDependencyInventory(index, inventory, legacy = false) {
   const rows = index.trimEnd().split(/\r?\n/);
   assert.equal(rows.shift(), 'jar\tlicense or notice');
   const jars = new Set([...inventory].filter(name => name.startsWith('lib/') && name.endsWith('.jar')));
@@ -187,6 +217,15 @@ export function checkDependencyInventory(index, inventory) {
     if (fields[0].startsWith('lib/lwjgl-nuklear-') && fields[0].includes('-natives-')) {
       for (const notice of ['licenses/script/LWJGL3/LICENSE.md', ...proggyNotices]) {
         assert.ok(locations.includes(notice), 'Missing Nuklear dependency notice: ' + notice);
+      }
+    }
+    if (!legacy && /^lib\/lwjgl-/i.test(fields[0])) {
+      const jar = fields[0].slice(4);
+      assert.ok(Object.hasOwn(lwjgl.jars, jar), 'Unreviewed LWJGL dependency: ' + jar);
+      const artifact = jar.split('-' + lwjgl.version)[0];
+      const required = [lwjglIndex, ...Object.keys(lwjgl.notices.common), ...Object.keys(lwjgl.notices[artifact] ?? {})];
+      for (const name of required) {
+        assert.ok(locations.includes(name), 'Missing LWJGL dependency notice: ' + name);
       }
     }
     for (const location of locations) {
@@ -296,34 +335,36 @@ export async function verifySourceHan(directory) {
   }
 }
 
-async function inspectRelease(source, platform) {
+async function inspectRelease(source, platform, previous) {
   const manifest = join(source, 'SHA256SUMS');
   await checkFile(manifest);
   const inventory = await readFile(manifest, 'utf8');
-  const hashes = parseInventory(inventory, platform);
+  const legacy = previous && platform === 'windows'
+    && priorWindows.has(createHash('sha256').update(inventory).digest('hex'));
+  const hashes = parseInventory(inventory, platform, legacy);
   const remaining = new Set(hashes.keys());
   const bytes = await checkContents(source, remaining);
   assert.equal(remaining.size, 0, 'Missing release file or mismatched path spelling');
-  return { hashes, inventory, bytes };
+  return { hashes, inventory, bytes, legacy };
 }
 
 // A clean candidate must contain only distribution files. Unlike the smoke copy,
 // reject even unlisted top-level player directories without entering them.
-export async function verifyContents(source, platform) {
+export async function verifyContents(source, platform, previous = false) {
   source = await realpath(source);
-  const { hashes } = await inspectRelease(source, platform);
+  const { hashes, legacy } = await inspectRelease(source, platform, previous);
   for (const name of await readdir(source)) {
     assert.ok(name === 'SHA256SUMS' || roots.includes(name) || hashes.has(name), 'Unexpected release root entry');
   }
   for (const [name, hash] of hashes) assert.equal(await digest(join(source, name)), hash, name);
   const inventory = new Set(hashes.keys());
-  checkDependencyInventory(await readFile(join(source, 'licenses/dependencies.tsv'), 'utf8'), inventory);
+  checkDependencyInventory(await readFile(join(source, 'licenses/dependencies.tsv'), 'utf8'), inventory, legacy);
   return inventory;
 }
 
-export async function verifyInventory(source, platform) {
+export async function verifyInventory(source, platform, previous = false) {
   const directory = await realpath(source);
-  const inventory = await verifyContents(directory, platform);
+  const inventory = await verifyContents(directory, platform, previous);
   await verifySourceHan(directory);
   return inventory;
 }
@@ -334,9 +375,9 @@ if (import.meta.main) {
   console.log('Verified', files.size, process.argv[2], 'release files.');
 }
 
-async function copyRelease(source, destination, directories, files, signal) {
+async function copyRelease(source, destination, directories, files, signal, previous) {
   source = await realpath(source);
-  const { hashes, inventory, bytes } = await inspectRelease(source, 'windows');
+  const { hashes, inventory, bytes } = await inspectRelease(source, 'windows', previous);
   assert.ok(await space(dirname(destination)) >= bytes + BigInt(Buffer.byteLength(inventory)),
     'Insufficient space for the verification copy');
 
@@ -412,11 +453,11 @@ async function reclaim(destination, directories, files) {
 }
 
 export async function withVerifiedRelease(source, destination, verify,
-    { keepCopy = false, inUse = () => false, signal } = {}) {
+    { keepCopy = false, inUse = () => false, signal, previous = false } = {}) {
   destination = resolve(destination);
   const directories = new Map(), files = new Map();
   try {
-    const inventory = await copyRelease(source, destination, directories, files, signal);
+    const inventory = await copyRelease(source, destination, directories, files, signal, previous);
     signal?.throwIfAborted();
     const result = await verify(inventory);
     signal?.throwIfAborted();

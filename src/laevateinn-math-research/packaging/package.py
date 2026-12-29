@@ -2,6 +2,7 @@
 import argparse
 from binascii import crc32
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -84,6 +85,44 @@ def steam_java(source, destination):
 def digest(file):
     with file.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+LWJGL_INDEX = "licenses/lwjgl/SOURCES.json"
+LWJGL_SHA256 = "ef2a96a826b34ce8b9217f5dbd7d42130772dd82ff4a4a4929282bfdd2c235e7"
+OPENAL_SOURCE = "OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz"
+OPENAL_CACHE = prepare_font.ROOT / "runtimes/openal-soft-1.25.2" / OPENAL_SOURCE
+
+
+def lwjgl_catalog():
+    """Only the reviewed repository catalog can add files to the release."""
+    data = codex.checked_path(HERE / LWJGL_INDEX, directory=False).read_bytes()
+    if hashlib.sha256(data).hexdigest() != LWJGL_SHA256:
+        raise ValueError("Unexpected LWJGL source catalog.")
+    return json.loads(data)
+
+
+LWJGL = lwjgl_catalog()
+
+
+def lwjgl_notices(stage, archive):
+    """Copy upstream texts and the exact LWJGL-CI source snapshot without unpacking it."""
+    if digest(copy(HERE / LWJGL_INDEX, stage / LWJGL_INDEX)) != LWJGL_SHA256:
+        raise ValueError("Unexpected LWJGL source catalog.")
+    for files in LWJGL["notices"].values():
+        for relative, record in files.items():
+            if relative == "licenses/script/LWJGL3/LICENSE.md":
+                notice = copy(ENGINE / relative, stage / relative)
+                notice.write_bytes(notice.read_bytes().replace(b"\r\n", b"\n"))
+            elif relative == "licenses/lwjgl/openal/" + OPENAL_SOURCE:
+                try:
+                    notice = copy(archive, stage / relative)
+                except FileNotFoundError:
+                    raise ValueError("Missing OpenAL Soft source archive. Run prepare_openal.py first "
+                                     "or supply --openal-sources.") from None
+            else:
+                notice = copy(HERE / relative, stage / relative)
+            if digest(notice) != record["sha256"]:
+                raise ValueError(f"LWJGL notice or source SHA-256 mismatch: {relative}")
 
 
 # Keep notices versioned with the verified release. Never copy arbitrary local files.
@@ -179,7 +218,7 @@ def public_assets(stage, source_han_font):
     copy(ENGINE / "LICENSE", stage / "licenses/cyan_potion/LICENSE")
     proggy_notices(stage)
     for path in ("font/source-han-sans/url.txt",
-                 "script/LWJGL3/LICENSE.md", "script/LWJGL3/url.txt", "script/JOML/LICENSE",
+                 "script/LWJGL3/url.txt", "script/JOML/LICENSE",
                  "script/JXINPUT/LICENSE", "script/log4j/LICENSE", "script/slf4j/LICENSE"):
         copy(ENGINE / "licenses" / path, stage / "licenses" / path)
 
@@ -278,7 +317,12 @@ def check_binary(stream, platform, name):
 def license_locations(source, names):
     """Preserve notices inside jars and index them without exposing local repository paths."""
     notices = []
-    for prefix, path in (("lwjgl-", "script/LWJGL3/LICENSE.md"), (("engine-mcp-", "base-"), "cyan_potion/LICENSE"),
+    if source.name.lower().startswith("lwjgl-"):
+        if source.name not in LWJGL["jars"]:
+            raise ValueError(f"Unreviewed LWJGL dependency: {source.name}")
+        artifact = source.name.split("-" + LWJGL["version"])[0]
+        notices.extend([LWJGL_INDEX, *LWJGL["notices"]["common"], *LWJGL["notices"].get(artifact, {})])
+    for prefix, path in ((("engine-mcp-", "base-"), "cyan_potion/LICENSE"),
                          ("joml-", "script/JOML/LICENSE"), ("JXInput-", "script/JXINPUT/LICENSE")):
         if source.name.startswith(prefix):
             notices.append("licenses/" + path)
@@ -326,7 +370,7 @@ def dependency_notices(stage, artifacts):
     return locations
 
 
-def dependencies(manifest, stage, platform, version):
+def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE):
     lines = codex.checked_path(manifest, directory=False).read_text("utf-8-sig").strip()
     entries = lines.split(os.pathsep)
     classpath = []
@@ -386,6 +430,12 @@ def dependencies(manifest, stage, platform, version):
     for artifact in ("base", "engine-mcp"):
         if f"{artifact}-{version}.jar".lower() not in seen:
             raise ValueError("Game and Cyan Potion jars must come from the same build version.")
+    for name, sha256 in LWJGL["jars"].items():
+        if "-natives-" in name and not name.endswith(f"-natives-{platform}.jar"):
+            continue
+        if name not in licenses or digest(stage / "lib" / name) != sha256:
+            raise ValueError(f"Missing LWJGL dependency or SHA-256 mismatch: {name}")
+    lwjgl_notices(stage, openal_sources)
     licenses.update(dependency_notices(stage, supplemental))
     rows = [f"{relative}\t{licenses[Path(relative).name]}" for relative in classpath]
     (stage / "licenses/dependencies.tsv").write_text("jar\tlicense or notice\n" + "\n".join(rows) + "\n",
@@ -488,7 +538,7 @@ def build(stage, args):
         raise ValueError(f"A local --codex-archive for Codex {codex.VERSION} is required.")
     game, version = game_jar(args.game_jar, stage, args.platform)
     public_assets(stage, args.source_han_font)
-    dependencies_cp = dependencies(args.classpath, stage, args.platform, version)
+    dependencies_cp = dependencies(args.classpath, stage, args.platform, version, args.openal_sources)
     java_version = runtime(args.jre, stage / "runtime/java", args.platform)
     # install() checks the exact archive digest, layout, extracted paths and binary digest.
     codex.install(stage, codex.PACKAGES[args.platform + "-x64"], args.codex_archive)
@@ -533,11 +583,13 @@ def main():
                         help=f"Official local Codex {codex.VERSION} package (.tar.gz) for the target platform")
     parser.add_argument("--source-han-font", type=Path, default=prepare_font.CACHE,
                         help="Local Adobe Source Han Sans SC Normal 2.000R OTF (defaults to prepare_font.py cache)")
+    parser.add_argument("--openal-sources", type=Path, default=OPENAL_CACHE,
+                        help="Local LWJGL-CI OpenAL Soft b874cc3 source archive (.tar.gz)")
     args = parser.parse_args()
     if sys.version_info < (3, 11):
         parser.error("Python 3.11 or newer is required.")
     if any(in_paper_workspace(path) for path in (args.codex_archive, args.game_jar, args.classpath, args.jre,
-                                                args.source_han_font) if path is not None):
+                                                args.source_han_font, args.openal_sources) if path is not None):
         parser.error("Use release inputs outside research-workspaces.")
     args.codex_archive = codex.checked_path(args.codex_archive, directory=False)
     if args.game_jar is None:

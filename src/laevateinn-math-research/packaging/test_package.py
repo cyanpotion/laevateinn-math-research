@@ -15,6 +15,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import package
+import prepare_openal
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows packaging checks only")
@@ -78,10 +79,67 @@ class PackageTest(unittest.TestCase):
         for platform in ("windows", "linux"):
             native = f"lwjgl-nuklear-3.4.3-natives-{platform}.jar"
             self.assertIn(f"lib/{native}!/{platform}/x64/", index)
-            self.assertCountEqual([lwjgl, license_file, source_file],
-                                  package.license_locations(Path(native), []).split(", "))
+            indexed = package.license_locations(Path(native), []).split(", ")
+            self.assertTrue({lwjgl, license_file, source_file, "licenses/lwjgl/nuklear/nuklear-4.13.3-LICENSE.txt"}
+                            .issubset(indexed))
         for name in ("lwjgl-nuklear-3.4.3.jar", "lwjgl-stb-3.4.3-natives-linux.jar"):
-            self.assertEqual(lwjgl, package.license_locations(Path(name), []))
+            indexed = package.license_locations(Path(name), []).split(", ")
+            self.assertIn(lwjgl, indexed)
+            self.assertNotIn(license_file, indexed)
+            self.assertNotIn(source_file, indexed)
+
+    def test_lwjgl_sources_and_notices_are_pinned_and_staged_offline(self):
+        archive = self.root / "test.tar.gz"
+        with self.assertRaisesRegex(ValueError, "--openal-sources"):
+            package.lwjgl_notices(self.root / "missing", archive)
+        archive.write_bytes(b"synthetic archive")
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            package.lwjgl_notices(self.root / "changed", archive)
+        record = package.LWJGL["notices"]["lwjgl-openal"]["licenses/lwjgl/openal/" + package.OPENAL_SOURCE]
+        self.assertIn("b874cc37a1ea0c094e7d369d892d37d2cda29239", record["url"])
+        stage = self.root / "release"
+        with patch.dict(record, sha256=package.digest(archive)):
+            package.lwjgl_notices(stage, archive)
+        self.assertEqual(package.LWJGL_SHA256, package.digest(stage / package.LWJGL_INDEX))
+        self.assertEqual(83, len(package.LWJGL["jars"]))
+        indexed = set()
+        for jar in package.LWJGL["jars"]:
+            indexed.update(package.license_locations(Path(jar), []).split(", "))
+        self.assertEqual(indexed - package.PROGGY_NOTICES.keys(),
+                         {file.relative_to(stage).as_posix() for file in stage.rglob("*") if file.is_file()})
+        with self.assertRaisesRegex(ValueError, "Unreviewed LWJGL"):
+            package.license_locations(Path("lwjgl-openal-3.4.4-natives-linux.jar"), [])
+        # Substituting both an original and its packaged catalog cannot change the pinned inputs.
+        with patch.object(package, "HERE", stage):
+            (stage / "licenses/lwjgl/lz4/lz4-1.10.0-LICENSE.txt").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch: .*lz4-1.10.0"):
+                package.lwjgl_notices(self.root / "replaced", archive)
+            (stage / package.LWJGL_INDEX).write_bytes(b"{}")
+            with self.assertRaisesRegex(ValueError, "Unexpected LWJGL source catalog"):
+                package.lwjgl_catalog()
+
+    def test_openal_preparation_verifies_both_inputs_and_reuses_cache_offline(self):
+        source = self.root / "local.tar.gz"
+        source.write_bytes(b"synthetic source")
+        cache = self.root / "inputs/openal" / package.OPENAL_SOURCE
+        with (patch.object(package, "OPENAL_CACHE", cache),
+              patch.object(prepare_openal, "SIZE", source.stat().st_size),
+              patch.dict(prepare_openal.SOURCE, sha256=package.digest(source)),
+              patch.object(prepare_openal, "build_opener") as opener):
+            opener.return_value.open.return_value = io.BytesIO(source.read_bytes() + b"!")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                prepare_openal.prepare()
+            self.assertFalse(cache.parent.exists())
+            self.assertEqual(cache, prepare_openal.prepare(source))
+            self.assertEqual(cache, prepare_openal.prepare())
+            self.assertEqual(source.read_bytes(), cache.read_bytes())
+            cache.write_bytes(b"invalid")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                prepare_openal.prepare()
+            self.assertEqual(b"invalid", cache.read_bytes())
+            opener.return_value.open.assert_called_once_with(prepare_openal.SOURCE["url"], timeout=90)
+            with self.assertRaisesRegex(ValueError, "redirect"):
+                opener.call_args.args[0].redirect_request(None, None, 302, "", {}, "https://example.invalid")
 
     def test_missing_or_replaced_proggyclean_notices_block_staging(self):
         original = self.root / "input"
@@ -371,7 +429,7 @@ class PackageTest(unittest.TestCase):
             stage = self.root / platform
             (stage / "app").mkdir(parents=True)
             args = SimpleNamespace(platform=platform, game_jar=None, classpath=None, codex_archive="fixture",
-                                   source_han_font=None, jre=self.runtime_fixture(platform))
+                                   source_han_font=None, openal_sources=None, jre=self.runtime_fixture(platform))
             with (
                 self.subTest(platform=platform),
                 patch.object(package, "game_jar", return_value=("app/fixture.jar", "1")),

@@ -50,7 +50,7 @@ const options = { signal: cancellation.signal, inUse: () => running };
 for (const signal of signals) process.on(signal, cancel);
 try {
   await withVerifiedRelease(sources[0], older, () =>
-    withVerifiedRelease(sources[1], newer, exercise, options), options);
+    withVerifiedRelease(sources[1], newer, exercise, options), { ...options, previous: true });
   for (const game of [older, newer]) assert.deepEqual(await readdir(game), ['SHA256SUMS']);
   await writeFile(join(run, 'result.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
   console.log('Verified', report.events, 'events and', report.screenshots, 'reader screenshots');
@@ -109,7 +109,7 @@ async function snapshot(root) {
 
 async function exercise() {
   for (const [label, game] of [['old', older], ['new', newer]]) {
-    const inventory = await verifyInventory(game, 'windows');
+    const inventory = await verifyInventory(game, 'windows', label === 'old');
     report.releases[label] = { files: inventory.size, manifest: sha(await readFile(join(game, 'SHA256SUMS'))),
       jar: sha(await readFile(join(game, 'app/laevateinn.jar'))) };
   }

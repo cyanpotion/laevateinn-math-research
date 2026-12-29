@@ -4,13 +4,16 @@
 
 在 Windows 仓库根目录运行。打包需要 Python 3.11 或更新版本及 `py` 启动器。先备好同一次构建的游戏和引擎 jar、运行时依赖及许可、干净的 Temurin 25 x64 运行时。**正式发行目录必须包含原版 Codex 0.180.0。** 从[官方发行页](https://github.com/openai/codex/releases/tag/rust-v0.180.0)取得目标平台的原始压缩包，按实际存放位置调整下方示例。打包阶段不运行 Maven，不下载依赖，也不会启动游戏或 Codex。
 
-两平台共用 [Adobe 思源黑体简体中文 Normal 2.000R](licenses/font/source-han-sans/SOURCES.md)。首次打包前准备一次。运行下列命令会先核对缓存，缺少缓存时才从 Adobe 的固定版本下载原始 OTF。
+两个平台均需准备 [LWJGL-CI 的 OpenAL Soft 源码快照](https://codeload.github.com/LWJGL-CI/openal-soft/tar.gz/b874cc37a1ea0c094e7d369d892d37d2cda29239)，本地文件名为 `OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz`。可放入 `runtimes\openal-soft-1.25.2` 缓存，或通过 `-OpenALSources` 指定其他位置。下载和核验在打包前完成，原件为 1,409,699 字节，SHA-256 为 `85435a0804ed6c27ef3dcb5064944749087c592641f2296a48997bee66dfa9ac`。打包只读取本地原件，不解压。归档和[许可、构建及替换说明](licenses/lwjgl/openal/NOTICE.md)放在发行目录的 `licenses/lwjgl/openal/` 下。缺失或内容改变时停止。
+
+两平台共用上述归档和 [Adobe 思源黑体简体中文 Normal 2.000R](licenses/font/source-han-sans/SOURCES.md)。首次打包前执行以下准备命令。各命令先核对缓存，缺少缓存时才下载对应的固定版本。已有原件时，可在相应准备命令后加 `--source '本地文件路径'` 离线写入缓存。
 
 ```powershell
 py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_font.py
+py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_openal.py
 ```
 
-已有原件时，在准备命令后加 `--source '本地路径\SourceHanSansSC-Normal.otf'` 即可离线写入缓存。也可跳过准备步骤，直接把原件路径传给打包命令的 `-SourceHanFont`。缓存损坏时保留原文件并报错。以下示例使用已准备好的缓存。
+也可跳过准备步骤，直接把本地原件路径传给打包命令的 `-SourceHanFont` 和 `-OpenALSources`。缓存损坏时保留原文件并报错。以下示例使用已准备好的缓存。
 
 ```powershell
 .\scripts\package-laevateinn.ps1 -Platform windows `
@@ -29,6 +32,7 @@ py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_font.py
 | `-JreDir` | 指向匹配目标系统的 Temurin 25 x64 JRE 或 JDK 根目录，默认用仓库 `.jdk/temurin-25`。 |
 | `-CodexArchive` | 必填。对应 Python 参数 `--codex-archive`。脚本按[安装器](../tools/install_codex.py)记录核对目标平台的压缩包和原版程序，缺失或校验失败时停止。 |
 | `-SourceHanFont` | 可选。对应 Python 参数 `--source-han-font`。默认读取上述主目录下的 `runtimes\source-han-sans-2.000R\SourceHanSansSC-Normal.otf`。 |
+| `-OpenALSources` | 可选。对应 Python 参数 `--openal-sources`。默认从上述主目录下的 `runtimes\openal-soft-1.25.2` 读取上文所列源码归档。 |
 
 源码版或需要修复缺失组件的安装仍可按[安装说明](../docs/getting-started.md)手动补装。打包脚本只接受本机原始压缩包，不复制已有安装目录或登录数据。
 
@@ -86,7 +90,7 @@ node "$packaging\verify-windows.mjs" $release --headless
 
 ### Windows 离线升级与回滚
 
-在上述测试环境中，将 `$oldRelease` 和 `$release` 分别指向未游玩、可信、游戏 JAR 不同的旧版和新版 Windows 发行目录。两份清单都需通过当前校验。临时目录应位于两份发行目录之外，并能同时容纳两份副本。
+在上述测试环境中，将 `$oldRelease` 和 `$release` 分别指向未游玩、可信、游戏 JAR 不同的旧版和新版 Windows 发行目录。只有旧端可使用已核验的 `0ecdfafdd` 或 `61d8bbdc2` 原始 Windows 清单，摘要须完全相同。其他旧端和全部新端均按当前规则核验。临时目录应位于两份发行目录之外，并能同时容纳两份副本。
 
 ```powershell
 node "$packaging\verify-upgrade.mjs" $oldRelease $release
@@ -107,9 +111,8 @@ node "$packaging\verify-upgrade.mjs" $oldRelease $release
 - 按 `LICENSE`、`licenses/dependencies.tsv`、Java 的 `release`、`NOTICE` 及 `legal/` 核对来源和随附声明。Windows 验收检查每个运行库是否列入许可索引、索引引用的外部文件是否在清单内。正式分发前仍须复核原生库的再发行条件和第三方源码交付，尤其是 Temurin 和 Codex 随附组件。
 - 只分发尚未游玩、核对过摘要的发行目录。个人档案、旧安装、桌面设置、日志、论文及研究经验均不作为打包输入。维护公开规范时，先审查具体文件再增补白名单。
 
-### 原生库待核项
+### LWJGL 许可和来源
 
-候选 `61d8bbdc2` 两平台的 `licenses/dependencies.tsv` 各列 57 个 LWJGL 3.4.3 JAR，含 26 个平台原生 JAR。该索引列出了框架许可及 Nuklear 字体声明，尚缺部分原生组件与声明的对应关系。发布前按[对应版本的模块目录](https://github.com/LWJGL/lwjgl3/tree/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl)逐项核对。
+两平台各有 57 个 LWJGL 3.4.3 JAR，含 26 个平台原生 JAR。打包和验收分别按仓库中的[固定来源表](licenses/lwjgl/SOURCES.json)核对运行库、许可原文、源码归档及依赖表。升级库时，复核 [Maven Central 摘要及模块许可](licenses/lwjgl/SOURCES.md)，同步更新来源表和 `package.py`、`verify-inventory.mjs` 中的来源表摘要。跨平台使用相同原件和 LF 字节。
 
-- 两平台音频库均带有 `1.1 ALSOFT 1.25.2` 标记。按 [OpenAL Soft 1.25.2 许可第 4、6 节](https://github.com/kcat/openal-soft/blob/1.25.2/COPYING#L187-L269)核对许可告知、对应源码、构建材料和实际链接方式。该候选的源码附包清单中尚未列出 OpenAL Soft。
-- [LZ4 1.10.0 的许可](https://github.com/lz4/lz4/blob/v1.10.0/lib/LICENSE)版权年份截至 2020 年，[LWJGL 3.4.3 所附版本](https://github.com/LWJGL/lwjgl3/blob/3.4.3/modules/lwjgl/lz4/lz4_license.txt)截至 2016 年。请按实际组件版本核对原件，并补查 [Zstandard 1.5.7 的许可](https://github.com/facebook/zstd/blob/v1.5.7/LICENSE)与原生库的对应关系。
+`61d8bbdc2` 旧候选缺少上述原生库材料，应重新打包后再验收。公开发行前仍应复核 Assimp 构建来源和传递依赖，按 [OpenAL Soft 许可](licenses/lwjgl/openal/COPYING)复核链接及源码交付，并分别在 Windows 和 Linux 实测修改后库的构建、替换和音频输出。

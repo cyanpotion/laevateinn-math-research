@@ -1,0 +1,10 @@
+file	origin	bytes	sha256
+COPYING	https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/COPYING	23330	d808ce217e5b611854da622b57ec29fe545584c48bc5352fae72a4b6e5074a15
+BSD-3Clause	https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/BSD-3Clause	1652	b5a08cf98996dd83aa906a72c163600f6cb17a65ce546a553815a1267abd43ff
+LICENSE-pffft	https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/LICENSE-pffft	1669	64056328b3e7bc104e24ef96accc1a7abead156f0c02d1b87c97e3f3a28030de
+gsl/LICENSE	https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/gsl/LICENSE	1157	4c21dc82a1c7186ea754fd59d504c00947953a3401fe8e24eaa44109ef8e2555
+gsl/ThirdPartyNotices.txt	https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/gsl/ThirdPartyNotices.txt	2022	691d94413053d5bda219c05f57739192b30c171db0925f3722604fe06f865d3b
+fmt-11.2.0/LICENSE	https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/fmt-11.2.0/LICENSE	1431	07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8
+KEMAR-README.txt	https://sound.media.mit.edu/resources/KEMAR/README	1316	5224ad7d89784de0bb8a4fee0cdd9b530071180ed3371a0109378e966fa12733
+Apache-2.0.txt	https://www.apache.org/licenses/LICENSE-2.0.txt	11358	cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+SOURCE-NOTICES.txt	https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/ (source comments, paths and lines in file)	17054	823540ca1e549b5824ecc0c9a9d8dc89e80b186a4ba29da48fd7a0f42ed50e6d

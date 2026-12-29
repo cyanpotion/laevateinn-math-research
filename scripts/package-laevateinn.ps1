@@ -7,7 +7,8 @@ param(
     [Alias('JavaHome')][string]$JreDir,
     [string]$ClassPathFile,
     [string]$CodexArchive,
-    [string]$SourceHanFont
+    [string]$SourceHanFont,
+    [string]$OpenALSources
 )
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($CodexArchive)) {
@@ -41,6 +42,7 @@ try {
         '--jre' = $JreDir
         '--classpath' = $ClassPathFile
         '--source-han-font' = $SourceHanFont
+        '--openal-sources' = $OpenALSources
     }.GetEnumerator()) {
         if ($inputOption.Value) {
             $arguments += @($inputOption.Key, $paths.GetUnresolvedProviderPathFromPSPath($inputOption.Value))

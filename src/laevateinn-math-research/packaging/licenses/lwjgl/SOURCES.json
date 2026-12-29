@@ -1,0 +1,375 @@
+{
+  "jars": {
+    "lwjgl-3.4.3-natives-linux.jar": "d719e545a6db4ea87eb64d55630ba628755572bb5b56d51a1548347b5354cadb",
+    "lwjgl-3.4.3-natives-windows.jar": "19949bca7b780f55e5d2db12ac061a7657a4c1b7c860c30607f5406e7017aa2b",
+    "lwjgl-3.4.3.jar": "46eeca5471833c3cf5da3c1da015b41e3bb3eb16dd3da03f366886da10096751",
+    "lwjgl-assimp-3.4.3-natives-linux.jar": "ff98e95ad6b881278a716bc26db90876f7abe941fe442d36d40bf7391698582f",
+    "lwjgl-assimp-3.4.3-natives-windows.jar": "459c624bb6947469e7081acdec6089580b9c8f42c357adeb1ae83bc76267a0e4",
+    "lwjgl-assimp-3.4.3.jar": "6e42be582e5215a0d94a7fe098076426a988cc1c039287ba4eed8a73c4a78a5c",
+    "lwjgl-bgfx-3.4.3-natives-linux.jar": "6aa00e8b07d3f6d0c15abafba54df2fe492b52f3cf411d7365ab8432027cd52d",
+    "lwjgl-bgfx-3.4.3-natives-windows.jar": "b44c0baa766716f6fab5839783c887b2db991ce934b2bb4e92dc827153f04679",
+    "lwjgl-bgfx-3.4.3.jar": "dc6f1df4d8d4310f31b89cdb073c1bfcdb83fe81ec7ec66e80f57453bdc948e5",
+    "lwjgl-egl-3.4.3.jar": "a5736907eaae84cca2a20881bc81c32463538dbb1ba5a0d0161a24f3d8399213",
+    "lwjgl-glfw-3.4.3-natives-linux.jar": "aa25296d8fc96355acf0b69eb39083e98c881a204950a708a0c47ab1be34a5d4",
+    "lwjgl-glfw-3.4.3-natives-windows.jar": "de2826d6bc8e73127b42250a282cbfcf91b3c3435edf7f9fd16afcabc25e88ec",
+    "lwjgl-glfw-3.4.3.jar": "2a60dbe93711632129a2ce6aa7e073aa58fa5450a88cde48a6af0a4dfeed606d",
+    "lwjgl-jawt-3.4.3.jar": "b8f2d00ecb2793881240cd911cf3253814ebe3488d8c159813202bdbd73cd264",
+    "lwjgl-jemalloc-3.4.3-natives-linux.jar": "1c7fc271f132e3d606d3044b2520fcb663481e55e5783c6ef4272e3bae73a7d9",
+    "lwjgl-jemalloc-3.4.3-natives-windows.jar": "612eb52b8780c9307908fb535a581cc49914c3cdc328e49002857a2962bd7501",
+    "lwjgl-jemalloc-3.4.3.jar": "f34062b6489454f7e2c3bf5979e37667e62c7c85cd00f73760f441557cb1978a",
+    "lwjgl-llvm-3.4.3-natives-linux.jar": "2e8ac67d01c7c807d7019af093181e286466a618a09a1277dbdabe3338733371",
+    "lwjgl-llvm-3.4.3-natives-windows.jar": "daed35e2e1b6125beb0433e04577cbcf99d173c8f29a7fe7f2600116f660e012",
+    "lwjgl-llvm-3.4.3.jar": "4c4dd700eadbfd5c5077fe33603f092c03020595393461267ae92fcee2dda761",
+    "lwjgl-lmdb-3.4.3-natives-linux.jar": "9f75c1a5d0dc4422bc64faef015c4136c25bdf9071cff2e6362f563610e5b378",
+    "lwjgl-lmdb-3.4.3-natives-windows.jar": "92554ce62406d89f85ca3518bac268fa5e905a9f5d5789c5cebfebe8a59fb799",
+    "lwjgl-lmdb-3.4.3.jar": "33f2bb6b415bbbda2f3b3af4941f887b768e195113212cf5041f75bce1893b32",
+    "lwjgl-lz4-3.4.3-natives-linux.jar": "7666b2163f7833f65440240ed149f6ea7ce12c4ced7d7f3e2fa01e98b440e02d",
+    "lwjgl-lz4-3.4.3-natives-windows.jar": "4980edf40520be80a7753bc791283edf303b936466dd47b633138b05887f0edc",
+    "lwjgl-lz4-3.4.3.jar": "fd81606cbfdd7084cdbf576f6260087a2ae68bcfb53ca1ccbec0707ae603f876",
+    "lwjgl-nanovg-3.4.3-natives-linux.jar": "937d445517ad2bae802d2f68f5ef9b1f38b52f23bb1089e3bce2a14eb598b8ce",
+    "lwjgl-nanovg-3.4.3-natives-windows.jar": "3d3d8e7a00364b5c63a917c35e2ce512bca934cdf7c4c4d43f08dd81063230a8",
+    "lwjgl-nanovg-3.4.3.jar": "ee560986daef10003c6e2b01738f1489c033897d47949aabf39802a0ecf87c9a",
+    "lwjgl-nfd-3.4.3-natives-linux.jar": "43c88c8a762f5f42db51315ad7e471de6352f3f43bc8d60cbd1e7804aadeea5d",
+    "lwjgl-nfd-3.4.3-natives-windows.jar": "b413e58163e74d7eefff829575b75fd832d6ba8bd6c4721a9a64872ac99767d3",
+    "lwjgl-nfd-3.4.3.jar": "37df42d40a814eaa97cb60f44a82d5a7c20e183620fe939954040c37670acbbe",
+    "lwjgl-nuklear-3.4.3-natives-linux.jar": "3cd8c661387a84fa534343a422cbcdc5dff3aec4ee71d7fa797447733fb71132",
+    "lwjgl-nuklear-3.4.3-natives-windows.jar": "bfe496d92ccbe17b956a35fb689923dd872bb78a0cf8c590e13a3195817db04e",
+    "lwjgl-nuklear-3.4.3.jar": "60aeb5fdd50d3738b2d071d9e26e02b301f10a3ca085eada74111026e6dfbdd3",
+    "lwjgl-odbc-3.4.3.jar": "d54a6a85a00ff858bbbd7d7c151beeef986f76e2e29c7c378dd1527127ed4aff",
+    "lwjgl-openal-3.4.3-natives-linux.jar": "433cbf19b16b177dd12897ef24c37117d9ffff48736b6c81616efc72ad4691f9",
+    "lwjgl-openal-3.4.3-natives-windows.jar": "2d48d9ab49badd70a2af9a5299f7b337f4813def20d4216f456a8b49dbe00824",
+    "lwjgl-openal-3.4.3.jar": "4a0049c8554d6890718fee76507572f2f9f8f3f6144d25d7d2ea76bccc2d9605",
+    "lwjgl-opencl-3.4.3.jar": "8bedba5271e475ade06324938d8c020eced3659392a648dd16b22b7a7f33b399",
+    "lwjgl-opengl-3.4.3-natives-linux.jar": "4056e81c1174201f63e980f76b9955746c0f13d712e4d30ee02c38ae6bccd4ce",
+    "lwjgl-opengl-3.4.3-natives-windows.jar": "0e082b9203ca4112c740735789cc4dd9dcaf2032212b64ba9089ac7dca035a40",
+    "lwjgl-opengl-3.4.3.jar": "a92cf30f25b6fb6066f3508511f83c5c4fe2a0cff14fc2e7373bc1f6c726374f",
+    "lwjgl-opengles-3.4.3-natives-linux.jar": "90430b8e22535f24744bad907c9dbaa86ac1122daa43d642c7bcb32e18ea8255",
+    "lwjgl-opengles-3.4.3-natives-windows.jar": "84fa0ea73084f8b06db39632019f0a382dec36926caec1aaf0dfc467799445bb",
+    "lwjgl-opengles-3.4.3.jar": "b04d19ca16c17f9a9083294a398aef904e69ca9fc41ffaa1087f5d1b2c5e4318",
+    "lwjgl-opus-3.4.3-natives-linux.jar": "91ac132870748ce3ce78f4f4d9706937c5ae3958bf9bc3f437cfd7513341e564",
+    "lwjgl-opus-3.4.3-natives-windows.jar": "fc0e9d025c768912326799f0c3735cfd17ee0626507dbbb0e72bb6131e2baecc",
+    "lwjgl-opus-3.4.3.jar": "11d1975a613b14374d157d698adf43a93f2ee618a3d526d3c0e1e9df697a0663",
+    "lwjgl-par-3.4.3-natives-linux.jar": "2d3537dbe48c8cd91cfb9e39738710ba2d5a9d43fda8592bc3d732f91b1186e1",
+    "lwjgl-par-3.4.3-natives-windows.jar": "3c4489a7aa21d5a1b075515fd0ef860acf5c151d018ea8c64a5725ba3639516d",
+    "lwjgl-par-3.4.3.jar": "360c92cc760e7d1cd228539a426c33835334370e5455c9c35507d11bda07391d",
+    "lwjgl-remotery-3.4.3-natives-linux.jar": "57ed4cdab9013623a009179984a13694ae1eefacc8e460aeb6d6dc0e478bbf7c",
+    "lwjgl-remotery-3.4.3-natives-windows.jar": "e27a2314a621e65d6f84b37a1793969c85c7220f8dd12b9232a016e139d00bed",
+    "lwjgl-remotery-3.4.3.jar": "2dae0997ad0f678d437eaaf77283f3a01812901e7d6dc41e06f25ad2a1324439",
+    "lwjgl-rpmalloc-3.4.3-natives-linux.jar": "6ea650f9ee01fffe5d6d597404591cb0bc017414c67bc2a82965f904ea80713a",
+    "lwjgl-rpmalloc-3.4.3-natives-windows.jar": "15110e6da49dfff42276809004611546e03c44e4d1b6abb6d52005edb31724b2",
+    "lwjgl-rpmalloc-3.4.3.jar": "e8dc39b0172ced5786e1f101a5b6914e7821a8a43583fcda3e4fcecd281f9d60",
+    "lwjgl-shaderc-3.4.3-natives-linux.jar": "0dced6d3362cbcd68d8ac9a07f2ce045c604a9abce371e1f66c77cfb837f7fd7",
+    "lwjgl-shaderc-3.4.3-natives-windows.jar": "e8e631d007b36edf1440cb4d42654a9b5c03bcb91b9c333c6a81ec6a3911f8bc",
+    "lwjgl-shaderc-3.4.3.jar": "82c7b5270d2c78458f5720c639459710c8f086ca050eea9ab0c44256fee7a626",
+    "lwjgl-stb-3.4.3-natives-linux.jar": "5c66a2f11b18062b62ef9c6433f753720f7bdad44b18ab4078a0a6404a64a720",
+    "lwjgl-stb-3.4.3-natives-windows.jar": "28dc585f78f577c9773078bd7545d3e97700dfaa2f440c2e31f286321e26063d",
+    "lwjgl-stb-3.4.3.jar": "544753f5e49c53580949b9f1fc341f0e434991303c93d5a428fbaafaacc2cd69",
+    "lwjgl-tinyexr-3.4.3-natives-linux.jar": "d9e5689e5ad00cf19bdf51e5f67075b9293cf38e575f3b529db15a0e6f5978a3",
+    "lwjgl-tinyexr-3.4.3-natives-windows.jar": "a7eb815e5ac770541582087da415fb3303e243e70ac048708cfaa2df2548c856",
+    "lwjgl-tinyexr-3.4.3.jar": "c6c8fe931c92fe84325c17bc18669f40fc19e2d27478ed5676e2dc322c1c09b1",
+    "lwjgl-tinyfd-3.4.3-natives-linux.jar": "69f5798f990c3bd66e70191d3bb1a277bf8a20213e8fb0167783cda41c7b8ecf",
+    "lwjgl-tinyfd-3.4.3-natives-windows.jar": "b2ad12b1492e60b1842cfa8dfd558d6d620be69a1ccb038cec3c96db0f338895",
+    "lwjgl-tinyfd-3.4.3.jar": "c05382c17c2e107eecd2b11f65d84b7cd7061ed89f33226d7223db66785f3ced",
+    "lwjgl-vma-3.4.3-natives-linux.jar": "f8690711c842de5aa15759459b8294fd682e452441b063bd7f902710db801804",
+    "lwjgl-vma-3.4.3-natives-windows.jar": "e57995e6d7c2c6f6a3451aa626085aa344ffd161d2c6bd406de92c9df7260cff",
+    "lwjgl-vma-3.4.3.jar": "254162ef94bd213663a417368902ea916d51e0e0fa3054d07ea0ce9a8b7ac9e6",
+    "lwjgl-vulkan-3.4.3.jar": "acdb40767775ed1223dc3b2a8c9d3ce740c9e3c4af074444ce2dfe2ea9ba62e0",
+    "lwjgl-xxhash-3.4.3-natives-linux.jar": "9646c87e1f3f693766fe6c59160329fab8f1a050c0972b861108bc14fe725331",
+    "lwjgl-xxhash-3.4.3-natives-windows.jar": "c5c3e0d5e5c0de32f5937c3e2833850de44365c2bc81da2f0ab8116fe5754047",
+    "lwjgl-xxhash-3.4.3.jar": "1a17d33ce58fc24f38ea67b395b1df1710ca40f2b842acbc0a4a5aa060d319aa",
+    "lwjgl-yoga-3.4.3-natives-linux.jar": "42c4c436b17d96372a96fb12992a1b4a6941a6d951f58147a1033d9433337ccf",
+    "lwjgl-yoga-3.4.3-natives-windows.jar": "c9e5db0610dab610574f29170fad7a3773c817b06fddb4bbdeaf7bb9715f366b",
+    "lwjgl-yoga-3.4.3.jar": "9ce4ebe6a27ad14662a381329109656692780efc8d1357cfcec59467e70e153c",
+    "lwjgl-zstd-3.4.3-natives-linux.jar": "085d0b0ef6c4f716e4908b84ee95e3fe2d8ca1d996848f58e640a52e19c84e7e",
+    "lwjgl-zstd-3.4.3-natives-windows.jar": "6e9f212638f044e589a13d26fbe4c14bab3719767670a124cdaa0b69cd004596",
+    "lwjgl-zstd-3.4.3.jar": "2a1f9e86761a6c493dfd205ae2c603ca1bd0376e35c1da1c75a9c2aedb27641b"
+  },
+  "notices": {
+    "common": {
+      "licenses/lwjgl/SOURCES.md": {
+        "sha256": "d0f35526874ce13ded0a750f819c2026cad42b935271427cde200ae591f3118c"
+      },
+      "licenses/lwjgl/headers.tsv": {
+        "sha256": "7b31f9847188e68859f8b8288a1cc1fa0bb8adcbae3df57cb28b1857e337bf75"
+      },
+      "licenses/script/LWJGL3/LICENSE.md": {
+        "sha256": "4c2f770897d0cfda4d9a65bb4d6d6983dccfd57d4c7eb74ea5ded0762cbc0e75",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/LICENSE.md"
+      }
+    },
+    "lwjgl": {
+      "licenses/lwjgl/core/libffi_license.txt": {
+        "sha256": "d66f6a020ebb611afe64b93270d447aa32a9345d2d3a43d296493e9806b944f8",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/core/libffi_license.txt"
+      },
+      "licenses/lwjgl/core/liburing_license.txt": {
+        "sha256": "1ec30e534aecb8eef3439fe3e36b20be20461bb758ca85107602fdaa3e23d274",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/core/liburing_license.txt"
+      }
+    },
+    "lwjgl-assimp": {
+      "licenses/lwjgl/assimp/assimp-6.0.5-LICENSE.txt": {
+        "sha256": "21195d410708b82757d3e34c3a40c427f6e59339da862e9480d4fcdc79b7a1bd",
+        "url": "https://raw.githubusercontent.com/assimp/assimp/392a658f9c271be965271f45e7521a1b80ea4392/LICENSE"
+      },
+      "licenses/lwjgl/assimp/assimp-LWJGL-CI-02087824-LICENSE.txt": {
+        "sha256": "a3c13c9cf64f844f4e1694a61e047116bc70d3109673141cdaff8ccf34abc839",
+        "url": "https://raw.githubusercontent.com/LWJGL-CI/assimp/02087824e6e7ac4f22e7e5ad0c1a3d2e79f749fa/LICENSE"
+      },
+      "licenses/lwjgl/assimp/assimp_license.txt": {
+        "sha256": "a26ccc3dbf2f58ea99c100945a8a126fa0f9f4d7fd2b49aa8bdb8e09355864d8",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/assimp/assimp_license.txt"
+      },
+      "licenses/lwjgl/assimp/draco-1.5.7-AUTHORS.txt": {
+        "sha256": "7399754545fa82fbf402e3e91d50de0b63772870fd807c48dd9af25c042efb10",
+        "url": "https://raw.githubusercontent.com/assimp/assimp/392a658f9c271be965271f45e7521a1b80ea4392/contrib/draco/AUTHORS"
+      },
+      "licenses/lwjgl/assimp/draco-1.5.7-LICENSE.txt": {
+        "sha256": "d3709b0fb4b8a94bbb1d02b8a2e484f258b0d9c5c5a01f940391f3fe662cd1a4",
+        "url": "https://raw.githubusercontent.com/google/draco/8786740086a9f4d83f44aa83badfbea4dce7a1b5/LICENSE"
+      },
+      "licenses/lwjgl/assimp/zlib-LWJGL-CI-02087824-LICENSE.txt": {
+        "sha256": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243",
+        "url": "https://raw.githubusercontent.com/LWJGL-CI/assimp/02087824e6e7ac4f22e7e5ad0c1a3d2e79f749fa/contrib/zlib/LICENSE"
+      }
+    },
+    "lwjgl-bgfx": {
+      "licenses/lwjgl/bgfx/bgfx_license.txt": {
+        "sha256": "4af46a1c7e83fdd8799dd8d7c9dd6a1ce99eaf1188a082c31ad86130e1f781b6",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/bgfx/bgfx_license.txt"
+      }
+    },
+    "lwjgl-egl": {
+      "licenses/lwjgl/egl/khronos_license.txt": {
+        "sha256": "f3857759226191860119a14e6cc0420df506c10a5c1b6b2ff8abc8f8d31920fb",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/egl/khronos_license.txt"
+      }
+    },
+    "lwjgl-glfw": {
+      "licenses/lwjgl/glfw/glfw_license.txt": {
+        "sha256": "12db5bb3f12c0793117746211cfa360a4c5067173b85f330d89552424c56be91",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/glfw/glfw_license.txt"
+      }
+    },
+    "lwjgl-jemalloc": {
+      "licenses/lwjgl/jemalloc/jemalloc_license.txt": {
+        "sha256": "9daf68c8419f148737e4be0aaf4a9e97b4c2346836bfe2ac57f741cbf94cc3a1",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/jemalloc/jemalloc_license.txt"
+      }
+    },
+    "lwjgl-llvm": {
+      "licenses/lwjgl/llvm/llvm_license.txt": {
+        "sha256": "3340babe8ac7bc6ae294d93aa01c310a250d43d5b760e5c12954882d4e5c83c7",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/llvm/llvm_license.txt"
+      }
+    },
+    "lwjgl-lmdb": {
+      "licenses/lwjgl/lmdb/lmdb_license.txt": {
+        "sha256": "3bbb1a49c318982a054416eeeee1c15c10666b44d7fcfa7455200836e2a0ee4f",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/lmdb/lmdb_license.txt"
+      }
+    },
+    "lwjgl-lz4": {
+      "licenses/lwjgl/lz4/lz4-1.10.0-LICENSE.txt": {
+        "sha256": "8b58c446121a109ccf32edc094bba3010a3d85e4ee3702950db55e4d3e87736c",
+        "url": "https://raw.githubusercontent.com/lz4/lz4/ebb370ca83af193212df4dcbadcc5d87bc0de2f0/lib/LICENSE"
+      },
+      "licenses/lwjgl/lz4/lz4_license.txt": {
+        "sha256": "81186e0b1ba15e62f4286ebcc694bf16e0ccfde894a7f9d4d670a0a24072a1f1",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/lz4/lz4_license.txt"
+      }
+    },
+    "lwjgl-nanovg": {
+      "licenses/lwjgl/nanovg/nanosvg_license.txt": {
+        "sha256": "05013ed6643293c88110521dd5cdd4700d5a9f74f58fd168ed604e9aa90a9157",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/nanovg/nanosvg_license.txt"
+      },
+      "licenses/lwjgl/nanovg/nanovg_license.txt": {
+        "sha256": "d1c46d70e4e62e6324ff845bc8f4831912e33a940a5e7949298250be74ef47aa",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/nanovg/nanovg_license.txt"
+      }
+    },
+    "lwjgl-nfd": {
+      "licenses/lwjgl/nfd/nfd_license.txt": {
+        "sha256": "b332d6f507142c66a0e904838b6437e6273734589c22a16b57392b89bfdccb2a",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/nfd/nfd_license.txt"
+      }
+    },
+    "lwjgl-nuklear": {
+      "licenses/lwjgl/nuklear/nuklear-4.13.3-LICENSE.txt": {
+        "sha256": "e7315972a81b1883b33877e7c90b78e0e93ad67d1e5f9b723fd13c9ad3e2ec94",
+        "url": "https://raw.githubusercontent.com/Immediate-Mode-UI/Nuklear/a53ad2c658151071501372a5e0e5e978153835aa/LICENSE"
+      },
+      "licenses/lwjgl/nuklear/nuklear-4.13.3-header-LICENSE.txt": {
+        "sha256": "ab8fbd2020474640afddf8d7eadb4d7ad9a1ae0ce44cd06414baef73b0206ec3",
+        "source_lines": "30853-30894",
+        "source_sha256": "2e3b7c3f6528cd8e43aeae87e343fe9ca529b6f7380a99ebb63a41cf1d4a1552",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/nuklear/src/main/c/nuklear.h"
+      }
+    },
+    "lwjgl-openal": {
+      "licenses/lwjgl/openal/Apache-2.0.txt": {
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+      },
+      "licenses/lwjgl/openal/BSD-3Clause": {
+        "sha256": "b5a08cf98996dd83aa906a72c163600f6cb17a65ce546a553815a1267abd43ff",
+        "url": "https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/BSD-3Clause"
+      },
+      "licenses/lwjgl/openal/COPYING": {
+        "sha256": "d808ce217e5b611854da622b57ec29fe545584c48bc5352fae72a4b6e5074a15",
+        "url": "https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/COPYING"
+      },
+      "licenses/lwjgl/openal/KEMAR-README.txt": {
+        "sha256": "5224ad7d89784de0bb8a4fee0cdd9b530071180ed3371a0109378e966fa12733",
+        "url": "https://sound.media.mit.edu/resources/KEMAR/README"
+      },
+      "licenses/lwjgl/openal/LICENSE-pffft": {
+        "sha256": "64056328b3e7bc104e24ef96accc1a7abead156f0c02d1b87c97e3f3a28030de",
+        "url": "https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/LICENSE-pffft"
+      },
+      "licenses/lwjgl/openal/NOTICE.md": {
+        "sha256": "137d16a84d15b757b7bc743c6db1dc1802fad53f256afbc248f6d5726ebd21d3"
+      },
+      "licenses/lwjgl/openal/OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz": {
+        "sha256": "85435a0804ed6c27ef3dcb5064944749087c592641f2296a48997bee66dfa9ac",
+        "url": "https://codeload.github.com/LWJGL-CI/openal-soft/tar.gz/b874cc37a1ea0c094e7d369d892d37d2cda29239"
+      },
+      "licenses/lwjgl/openal/SOURCE-NOTICES.txt": {
+        "sha256": "823540ca1e549b5824ecc0c9a9d8dc89e80b186a4ba29da48fd7a0f42ed50e6d",
+        "url": "https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/"
+      },
+      "licenses/lwjgl/openal/SOURCES.tsv": {
+        "sha256": "37215712fe26324361c2d7fd7bc2613a738cc1578d4a550e3a0103285aebb451"
+      },
+      "licenses/lwjgl/openal/fmt-11.2.0/LICENSE": {
+        "sha256": "07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8",
+        "url": "https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/fmt-11.2.0/LICENSE"
+      },
+      "licenses/lwjgl/openal/gsl/LICENSE": {
+        "sha256": "4c21dc82a1c7186ea754fd59d504c00947953a3401fe8e24eaa44109ef8e2555",
+        "url": "https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/gsl/LICENSE"
+      },
+      "licenses/lwjgl/openal/gsl/ThirdPartyNotices.txt": {
+        "sha256": "691d94413053d5bda219c05f57739192b30c171db0925f3722604fe06f865d3b",
+        "url": "https://raw.githubusercontent.com/LWJGL-CI/openal-soft/b874cc37a1ea0c094e7d369d892d37d2cda29239/gsl/ThirdPartyNotices.txt"
+      },
+      "licenses/lwjgl/openal/openal_soft_license.txt": {
+        "sha256": "b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/openal/openal_soft_license.txt"
+      }
+    },
+    "lwjgl-opencl": {
+      "licenses/lwjgl/opencl/khronos_license.txt": {
+        "sha256": "f3857759226191860119a14e6cc0420df506c10a5c1b6b2ff8abc8f8d31920fb",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/opencl/khronos_license.txt"
+      }
+    },
+    "lwjgl-opengl": {
+      "licenses/lwjgl/opengl/khronos_license.txt": {
+        "sha256": "f3857759226191860119a14e6cc0420df506c10a5c1b6b2ff8abc8f8d31920fb",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/opengl/khronos_license.txt"
+      }
+    },
+    "lwjgl-opengles": {
+      "licenses/lwjgl/opengles/khronos_license.txt": {
+        "sha256": "f3857759226191860119a14e6cc0420df506c10a5c1b6b2ff8abc8f8d31920fb",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/opengles/khronos_license.txt"
+      }
+    },
+    "lwjgl-opus": {
+      "licenses/lwjgl/opus/opus_license.txt": {
+        "sha256": "5ba7a10bc91e31968235a65925010c76f06c3ce276c905b7a785f42ec8f054b6",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/opus/opus_license.txt"
+      }
+    },
+    "lwjgl-par": {
+      "licenses/lwjgl/par/par_octasphere-LICENSE.txt": {
+        "sha256": "79938587045983c5f4f4af68a3804100e7bc95b51309e41382be3296786e23d5",
+        "source_lines": "557-577",
+        "source_sha256": "fca77aab0c7ebfde2e1e3cdce72d70441afc4fc15618a9af7ff10f630d40bad7",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/par/src/main/c/par_octasphere.h"
+      },
+      "licenses/lwjgl/par/par_shapes-LICENSE.txt": {
+        "sha256": "c55980fc41c8e715c805f1fac70aaaf759b2ba44aee1a8c0832c503539a3bf7c",
+        "source_lines": "2152-2172",
+        "source_sha256": "27be509fe849c208f591282139dcdd2ea64b169afee0c2185edf7a89eff4bb1f",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/par/src/main/c/par_shapes.h"
+      },
+      "licenses/lwjgl/par/par_streamlines-LICENSE.txt": {
+        "sha256": "f3628e3dec4374826c46a6bc2b2dc5e30e19ad7e18f0beb3466af7b19cf8ca04",
+        "source_lines": "1244-1264",
+        "source_sha256": "cb546ea2a1fddb620552ddb2d43b911c40ff89beee6ff1aef7f82b599246d777",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/par/src/main/c/par_streamlines.h"
+      }
+    },
+    "lwjgl-remotery": {
+      "licenses/lwjgl/remotery/remotery_license.txt": {
+        "sha256": "09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/remotery/remotery_license.txt"
+      }
+    },
+    "lwjgl-rpmalloc": {
+      "licenses/lwjgl/rpmalloc/rpmalloc_license.txt": {
+        "sha256": "79d0fc44716007dddc375601bca8879ad45bc1165bf9342b7a16572b4f41abe8",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/rpmalloc/rpmalloc_license.txt"
+      }
+    },
+    "lwjgl-shaderc": {
+      "licenses/lwjgl/shaderc/shaderc_license.txt": {
+        "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/shaderc/shaderc_license.txt"
+      }
+    },
+    "lwjgl-stb": {
+      "licenses/lwjgl/stb/stb-LICENSE.txt": {
+        "sha256": "bebfe904b14301657e4e5d655c811d51fd31b97c455b9cc2d8600d6bac6cff63",
+        "url": "https://raw.githubusercontent.com/nothings/stb/0e9206afd9752c8c0826b671b16b702ec7d175cd/LICENSE"
+      }
+    },
+    "lwjgl-tinyexr": {
+      "licenses/lwjgl/tinyexr/tinyexr_license.txt": {
+        "sha256": "d4020b9d0a023b65146f07c3146e3cf129d215c215c5816701e1ef9af2658960",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/tinyexr/tinyexr_license.txt"
+      }
+    },
+    "lwjgl-tinyfd": {
+      "licenses/lwjgl/tinyfd/tinyfd_license.txt": {
+        "sha256": "43eedc0b74269e842aebc6d28286bcd3f4a464aed058687dc6a1b3835e3593f4",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/tinyfd/tinyfd_license.txt"
+      }
+    },
+    "lwjgl-vma": {
+      "licenses/lwjgl/vma/vma_license.txt": {
+        "sha256": "0146642a102ded4cf932cdc99d5b97d971a56c797877bcc335c8b1f03d222e24",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/vma/vma_license.txt"
+      }
+    },
+    "lwjgl-vulkan": {
+      "licenses/lwjgl/vulkan/khronos_license.txt": {
+        "sha256": "f3857759226191860119a14e6cc0420df506c10a5c1b6b2ff8abc8f8d31920fb",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/vulkan/khronos_license.txt"
+      }
+    },
+    "lwjgl-xxhash": {
+      "licenses/lwjgl/xxhash/xxhash_license.txt": {
+        "sha256": "86ec6953794503942b70fcd4f35b565d44f63f703b7037ce44dad965c4aaae91",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/xxhash/xxhash_license.txt"
+      }
+    },
+    "lwjgl-yoga": {
+      "licenses/lwjgl/yoga/yoga_license.txt": {
+        "sha256": "9d7695fdad1a4dfa13d5afa8d49722c1be25783945d20f3a3b818dd9c28f2130",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/yoga/yoga_license.txt"
+      }
+    },
+    "lwjgl-zstd": {
+      "licenses/lwjgl/zstd/zstd_license.txt": {
+        "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
+        "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/30fac9b95f99cda97312232be25ba55297bf9951/modules/lwjgl/zstd/zstd_license.txt",
+        "zstd_1_5_7_url": "https://raw.githubusercontent.com/facebook/zstd/f8745da6ff1ad1e7bab384bd1f9d742439278e99/LICENSE"
+      }
+    }
+  },
+  "version": "3.4.3"
+}

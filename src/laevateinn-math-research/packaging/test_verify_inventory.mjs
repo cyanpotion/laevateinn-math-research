@@ -31,6 +31,9 @@ test('requires the indexed license and sources even when omitted from disk and S
   assert.throws(() => checkDependencyInventory(index, inventory), /Missing dependency index/);
 });
 
+const lwjglIndex = 'licenses/lwjgl/SOURCES.json';
+const catalogBytes = await readFile(new URL(lwjglIndex, import.meta.url));
+const lwjgl = JSON.parse(catalogBytes);
 const extra = 'lib/sample.jar';
 const journalRules = ['math_research_public/docs/research/JOURNAL_POOL.md',
   'math_research_public/docs/research/TOPIC_SELECTION.md'];
@@ -170,15 +173,61 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     const { source } = await fixture(t, [], []);
     await mkdir(source);
     const jar = 'lib/lwjgl-nuklear-3.4.3-natives-' + platform + '.jar';
-    const notices = ['licenses/script/LWJGL3/LICENSE.md', ...proggyNotices];
+    const notices = [lwjglIndex, ...Object.keys(lwjgl.notices.common),
+      ...Object.keys(lwjgl.notices['lwjgl-nuklear']), ...proggyNotices];
     const inventory = new Set([jar, ...notices]);
     const index = listed => 'jar\tlicense or notice\n' + jar + '\t' + listed.join(', ') + '\n';
     checkDependencyInventory(index(notices), inventory);
-    for (const missing of notices) {
+    for (const missing of ['licenses/script/LWJGL3/LICENSE.md', ...proggyNotices]) {
       await writeFile(join(source, 'SHA256SUMS'), sums.replace(row(missing) + '\n', ''));
       await assert.rejects(verifyInventory(source, platform), { message: 'Missing required release file: ' + missing });
       assert.throws(() => checkDependencyInventory(index(notices.filter(name => name !== missing)), inventory),
         { message: 'Missing Nuklear dependency notice: ' + missing });
+    }
+  });
+
+  test(platform + ' pins LWJGL binaries, native notices and OpenAL sources independently', async t => {
+    const { source } = await fixture(t, [], []);
+    await mkdir(source);
+    const expected = new Map(names.map(name => [name, row(name).slice(0, 64)]));
+    expected.set(lwjglIndex, createHash('sha256').update(catalogBytes).digest('hex'));
+    for (const group of Object.values(lwjgl.notices)) {
+      for (const [name, record] of Object.entries(group)) expected.set(name, record.sha256);
+    }
+    let count = 0;
+    for (const [jar, hash] of Object.entries(lwjgl.jars)) {
+      if (jar.includes('-natives-') && !jar.endsWith('-natives-' + platform + '.jar')) continue;
+      expected.set('lib/' + jar, hash);
+      count++;
+    }
+    assert.equal(count, 57);
+    const check = async (map, error) => {
+      await writeFile(join(source, 'SHA256SUMS'), [...map].map(([path, hash]) => hash + '  ' + path).join('\n'));
+      await assert.rejects(verifyInventory(source, platform), error);
+    };
+    // The complete catalog reaches the file check. This fixture has no binaries on disk.
+    await check(expected, /Missing release file/);
+    for (const name of [lwjglIndex, 'licenses/lwjgl/lz4/lz4-1.10.0-LICENSE.txt', 'licenses/lwjgl/zstd/zstd_license.txt',
+      'licenses/lwjgl/assimp/draco-1.5.7-LICENSE.txt', 'licenses/lwjgl/assimp/assimp-LWJGL-CI-02087824-LICENSE.txt',
+      'licenses/lwjgl/openal/COPYING',
+      'licenses/lwjgl/openal/OpenAL-Soft-1.25.2-LWJGL-b874cc3-sources.tar.gz',
+      'lib/lwjgl-openal-3.4.3-natives-' + platform + '.jar']) {
+      const altered = new Map(expected);
+      assert.ok(altered.delete(name));
+      await check(altered, /Missing or changed LWJGL/);
+      await assert.rejects(verifyInventory(source, platform, true), /Missing or changed LWJGL/);
+      altered.set(name, 'f'.repeat(64));
+      await check(altered, /Missing or changed LWJGL/);
+    }
+    await check(new Map(expected).set('lib/lwjgl-openal-3.4.4.jar', 'f'.repeat(64)), /Unreviewed LWJGL/);
+    const jar = 'lib/lwjgl-openal-3.4.3-natives-' + platform + '.jar';
+    const locations = [lwjglIndex, ...Object.keys(lwjgl.notices.common), ...Object.keys(lwjgl.notices['lwjgl-openal'])];
+    const index = files => 'jar\tlicense or notice\n' + jar + '\t' + files.join(', ') + '\n';
+    checkDependencyInventory(index(locations), new Set([jar, ...locations]));
+    for (const missing of locations) {
+      const remaining = locations.filter(name => name !== missing);
+      assert.throws(() => checkDependencyInventory(index(remaining), new Set([jar, ...remaining])),
+        { message: 'Missing LWJGL dependency notice: ' + missing });
     }
   });
 
