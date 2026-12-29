@@ -127,6 +127,12 @@ final class StudioConversationContinuityTest {
             assertEquals("paper-a", room.paper.id());
             int thread = room.chatInputScope();
             room.chatText("原题");
+            var files = room.chat.attachments();
+            await(() -> !files.busy());
+            assertEquals(1, files.count(), files.notice());
+            assertEquals("PRIVATE first draft", files.automatic().text(1));
+            click("chat_attachments", "chat_attach_0", "chat_attach_done");
+            assertTrue(files.documents().isEmpty());
             click("chat_send");
             await(() -> !room.chat.partial.isEmpty() || !room.chat.busy());
             assertEquals("临时预览", room.chat.partial.toString());
@@ -138,10 +144,14 @@ final class StudioConversationContinuityTest {
             assertEquals(1, room.state().required("edition").asInt());
             assertEquals(thread, room.chatInputScope());
             assertTrue(room.chat.busy());
+            // Reopening a conversation during a reply must not attach the newly visited paper.
+            assertFalse(room.chat.attachments().busy());
+            assertTrue(room.chat.attachments().documents().isEmpty());
             check(1, a, "gpt-6-astra", "xhigh", "原题");
             release.complete(null);
             await(() -> !room.chat.busy());
             assertEquals("切换后继续", room.chat.input.text());
+            assertTrue(room.chat.attachments().documents().isEmpty());
             click("chat_send");
             await(() -> !room.chat.busy());
             check(2, a, "discussion", "medium", "原题", "答复1", "切换后继续");

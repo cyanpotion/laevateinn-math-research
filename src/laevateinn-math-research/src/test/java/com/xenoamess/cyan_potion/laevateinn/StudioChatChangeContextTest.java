@@ -80,6 +80,18 @@ final class StudioChatChangeContextTest {
         }
     }
 
+    private void assertAttachedEdition(String expected) throws IOException, InterruptedException {
+        var files = room.chat.attachments();
+        await(() -> !files.busy());
+        assertEquals(1, files.count(), files.notice());
+        assertEquals(expected, files.automatic().text(1));
+    }
+
+    private void removeEdition() {
+        click("chat_attachments", "chat_attach_0", "chat_attach_done");
+        assertTrue(room.chat.attachments().documents().isEmpty());
+    }
+
     private void received(UUID account, String model, String effort, boolean search, String... text) throws Exception {
         await(() -> !room.chat.busy());
         assertEquals((text.length + 1) / 2, sent.size(), room.chat.hint);
@@ -124,13 +136,17 @@ final class StudioChatChangeContextTest {
             assertEquals("paper-a", room.paper.id());
             int thread = room.chatInputScope();
             room.chatText("原题");
+            assertAttachedEdition("PRIVATE first draft");
+            removeEdition();
             click("chat_send");
             received(first, "discussion", "medium", true, "原题");
             assertEquals(List.of("https://example.test/source1"), room.chat.dialogue.sources(0));
 
             click("chat_search");
             room.chatText("沿用前文");
-            click("chat_close", "library", "book_1", "older", "chat", "chat_login", "account_up_1");
+            click("chat_close", "library", "book_1", "older", "chat");
+            assertAttachedEdition("PRIVATE original");
+            click("chat_login", "account_up_1");
             await(() -> !room.accounts.saving() && second.equals(room.advisor.selectedAccount().orElse(null))
                     && !room.advisor.listModels().isEmpty());
             var discussion = room.advisor.listModels().stream().filter(m -> m.slug().equals("discussion"))
@@ -146,7 +162,10 @@ final class StudioChatChangeContextTest {
             assertEquals(1, sent.size());
 
             click("chat_model", "choice_0", "chat_effort", "choice_1", "chat_send", "approval_cancel");
+            assertAttachedEdition("PRIVATE original");
             click("chat_close", "desk", "newer", "chat");
+            assertAttachedEdition("PRIVATE revision");
+            removeEdition();
             assertEquals(2, room.edition);
             assertEquals(thread, room.chatInputScope());
             assertEquals("沿用前文", room.chat.input.text());
