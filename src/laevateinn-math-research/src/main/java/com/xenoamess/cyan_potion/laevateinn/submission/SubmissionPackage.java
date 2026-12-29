@@ -11,6 +11,8 @@ import com.xenoamess.cyan_potion.laevateinn.sources.ReadingPassages;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
@@ -22,7 +24,6 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -40,6 +41,7 @@ public final class SubmissionPackage {
     private static final List<String> SECTIONS = List.of("投稿附信", "英文亮点", "作者声明");
     private static final List<String> HEADERS = List.of("新目录", "主稿", "主稿去向", "匿名已核对", "必交");
     private static final int MAX_BYTES = 48 * 1024 * 1024;
+    private static final Pattern ATTACHMENT = Pattern.compile("(?i).+\\.(?:zip|tex|pdf|txt|docx|bib|png|jpg|jpeg)");
     private static final Pattern PRIVATE = Pattern.compile(
             "(?iu)-----BEGIN [A-Z ]*PRIVATE KEY|\\b(?:sk-|ghp_|github_pat_|bearer\\h+)\\S{8,}"
             + "|\\b(?:token|secret|cookie|authorization|password|api[_-]?key)[\"']?\\h*[:=]"
@@ -342,17 +344,28 @@ public final class SubmissionPackage {
 
     /** Bind actual bytes only. For multiple files, hash the sorted, LF-terminated hex digests. */
     public static Attachments attachments(String text, Path profile, Path collection) throws IOException {
-        String[] files = text.split("\\|", -1);
-        check(files.length <= 16, "一次最多核对 16 份附件。");
         var paths = new HashSet<Path>();
         var hashes = new ArrayList<String>();
         var lines = new StringBuilder("请逐件确认实际递交文件，路径不会写入档案。\n");
-        for (String file : files) {
-            Path path = local(file.strip(), profile, collection);
-            check(paths.add(path) && path.getFileName().toString().toLowerCase(Locale.ROOT)
-                    .matches(".+\\.(?:zip|tex|pdf|txt|docx|bib|png|jpg|jpeg)"), "请检查附件格式，勿重复填写同一路径。");
-            byte[] bytes = RecoveryFiles.read(path, MAX_BYTES);
-            check(bytes.length > 0, "附件为空，请核对文件。");
+        for (String file : text.split("\\|", -1)) {
+            String item = "第 " + (hashes.size() + 1) + " 份附件";
+            Path path;
+            try {
+                path = local(file.strip(), profile, collection);
+            } catch (Notice | InvalidPathException invalid) {
+                throw new Notice(item + "的路径无效，请使用论文库、玩家档案以外的本机绝对路径。");
+            }
+            check(paths.add(path), item + "与前面的附件路径重复。");
+            check(ATTACHMENT.matcher(path.getFileName().toString()).matches(), item + "的文件类型不受支持。");
+            byte[] bytes;
+            try {
+                bytes = RecoveryFiles.read(path, MAX_BYTES);
+            } catch (NoSuchFileException missing) {
+                throw new Notice(item + "不存在，请核对路径。");
+            } catch (IOException unreadable) {
+                throw new Notice(item + "无法读取，请核对文件大小、权限及链接。");
+            }
+            check(bytes.length > 0, item + "为空，请核对文件。");
             String hash = hash(bytes);
             lines.append(path).append("  ").append(bytes.length).append(" 字节\n").append(hash).append('\n');
             hashes.add(hash);

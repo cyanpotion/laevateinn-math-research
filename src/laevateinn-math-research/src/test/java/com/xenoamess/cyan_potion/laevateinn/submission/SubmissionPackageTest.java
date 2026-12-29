@@ -15,6 +15,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipFile;
 
@@ -23,6 +24,53 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SubmissionPackageTest {
     @TempDir Path home;
+
+    private List<String> attachments(int count) throws IOException {
+        var paths = new ArrayList<String>();
+        for (int i = 1; i <= count; i++) {
+            paths.add(Files.writeString(home.resolve("supplement-" + i + ".txt"), "Item " + i).toString());
+        }
+        return paths;
+    }
+
+    @Test void approvalAndDigestIncludeEveryAttachmentBeyondSixteen() throws Exception {
+        Path profile = home.resolve("profile"), library = home.resolve("books");
+        var paths = attachments(18);
+        String input = String.join("|", paths);
+        var preview = SubmissionPackage.attachments(input, profile, library);
+        for (var path : paths) assertTrue(preview.confirmation().contains(path + "  "));
+        assertEquals(preview.digest(), SubmissionPackage.attachments(String.join("|", paths.reversed()),
+                profile, library).digest());
+        Files.writeString(Path.of(paths.get(16)), "Revised supplement");
+        var revised = SubmissionPackage.attachments(input, profile, library);
+        assertNotEquals(preview.digest(), revised.digest());
+        assertNotEquals(preview.confirmation(), revised.confirmation());
+    }
+
+    @Test void badSeventeenthAttachmentStopsTheCheckWithoutExposingItsPath() throws Exception {
+        Path profile = home.resolve("profile"), library = home.resolve("books");
+        var paths = attachments(16);
+        String prefix = String.join("|", paths) + "|";
+        Path last = Files.createFile(home.resolve("private-name.txt"));
+        var empty = assertThrows(SubmissionPackage.Notice.class,
+                () -> SubmissionPackage.attachments(prefix + last, profile, library));
+        assertEquals("第 17 份附件为空，请核对文件。", empty.getMessage());
+        Files.delete(last);
+        var missing = assertThrows(SubmissionPackage.Notice.class,
+                () -> SubmissionPackage.attachments(prefix + last, profile, library));
+        assertEquals("第 17 份附件不存在，请核对路径。", missing.getMessage());
+        assertNull(missing.getCause());
+        var duplicate = assertThrows(SubmissionPackage.Notice.class,
+                () -> SubmissionPackage.attachments(prefix + paths.getFirst(), profile, library));
+        assertEquals("第 17 份附件与前面的附件路径重复。", duplicate.getMessage());
+        for (Path folder : List.of(profile, library)) {
+            var file = Files.writeString(Files.createDirectory(folder).resolve("private.txt"), "Private notes");
+            var refused = assertThrows(SubmissionPackage.Notice.class,
+                    () -> SubmissionPackage.attachments(prefix + file, profile, library));
+            assertTrue(refused.getMessage().contains("第 17 份附件的路径无效"));
+            assertFalse(refused.getMessage().contains(file.getFileName().toString()));
+        }
+    }
 
     private SubmissionPackage preview(Notebook book, String id, int edition, String material, boolean blind)
             throws IOException {
