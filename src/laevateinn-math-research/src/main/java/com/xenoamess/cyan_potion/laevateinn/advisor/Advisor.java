@@ -905,6 +905,9 @@ public final class Advisor implements AutoCloseable {
         INVALID_TEXT_PART("正文片段格式异常。"),
         INVALID_COMPLETION("完成事件格式异常。"),
         INVALID_TOOL_CALL("工具调用记录异常。"),
+        SEARCH_STATUS_MISSING("缺少网页工具的完成状态。"),
+        SEARCH_ACTION_FAILED("网页操作未成功或回执有误。"),
+        SEARCH_PAGES_ONLY("已打开网页，但缺少独立检索记录。"),
         TOOL_FAILED("本机工具调用未取得结果，未发送后续请求。");
 
         private final String interruption;

@@ -693,15 +693,18 @@ final class ResearchPilotFlowTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {5, 6})
-    void completedBlindSearchWithoutSourcesRequiresANewReaderBeforeCoordination(int step) throws Exception {
+    @org.junit.jupiter.params.provider.CsvSource({
+            "5, NO_SOURCE", "6, NO_SOURCE", "5, SEARCH_PAGES_ONLY", "6, SEARCH_PAGES_ONLY"
+    })
+    void completedBlindSearchWithoutSourcesRequiresANewReaderBeforeCoordination(
+            int step, ResearchPilot.Unavailable.Issue missing) throws Exception {
         notebook.saveRun(id, ResearchRun.start(id, step).instruct("review", STEER));
         var channel = new LocalChannel() {
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int task)
                     throws IOException {
                 String result = super.send(request, message, search, independent, task);
                 if (independent && blind.size() == 1)
-                    throw ResearchPilot.Unavailable.accepted(ResearchPilot.Unavailable.Issue.NO_SOURCE);
+                    throw ResearchPilot.Unavailable.accepted(missing);
                 return result;
             }
             @Override String answer(int task, Message message) throws IOException {

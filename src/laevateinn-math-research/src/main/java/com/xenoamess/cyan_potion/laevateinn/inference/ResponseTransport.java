@@ -850,6 +850,7 @@ final class ResponseTransport implements AutoCloseable {
         private final Map<Integer, Identity> started = new HashMap<>();
         private final Map<Integer, JsonNode> finished = new HashMap<>();
         private final Map<String, Integer> searches = new HashMap<>();
+        private final Set<String> completedSearches = new HashSet<>();
         private final Set<String> ids = new HashSet<>();
         private boolean usable = true;
         private boolean hasTool;
@@ -870,6 +871,8 @@ final class ResponseTransport implements AutoCloseable {
             int previous = searches.getOrDefault(id, -1);
             int current = index < 0 ? previous : index;
             searches.put(id, current);
+            if ("response.web_search_call.completed".equals(event.path("type").textValue())
+                    && !invalidItem(event)) completedSearches.add(id);
             usable = previous < 0 || previous == current;
         }
 
@@ -926,6 +929,12 @@ final class ResponseTransport implements AutoCloseable {
                 if ("web_search_call".equals(item.path("type").textValue())) {
                     Integer expected = searches.remove(item.path("id").textValue());
                     if (expected != null && expected >= 0 && expected != i) return;
+                    // A sparse terminal response may give the status only in the matching
+                    // SSE event. The item itself still supplies the action and all sources.
+                    if (!item.has("status") && completedSearches.contains(item.path("id").textValue())) {
+                        item = ((com.fasterxml.jackson.databind.node.ObjectNode) item).deepCopy()
+                                .put("status", "completed");
+                    }
                 }
                 recovered.add(item);
             }

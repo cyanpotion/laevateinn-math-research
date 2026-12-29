@@ -83,6 +83,9 @@ public final class ResearchPilot implements AutoCloseable {
             INVALID_TEXT_PART("正文片段格式异常"),
             INVALID_COMPLETION("完成事件格式异常"),
             INVALID_TOOL_CALL("工具调用记录异常"),
+            SEARCH_STATUS_MISSING("缺少网页工具的完成状态"),
+            SEARCH_ACTION_FAILED("网页操作未成功或回执有误"),
+            SEARCH_PAGES_ONLY("已打开网页，但缺少独立检索记录"),
             TOOL_FAILED("本机工具调用未取得结果，未发送后续请求"),
             SERVICE("服务异常"),
             CANCELLED("等待已取消"),
@@ -1266,7 +1269,8 @@ public final class ResearchPilot implements AutoCloseable {
     // A completed search without usable sources leaves an evidence gap. Uncertain deliveries,
     // interrupted searches and budget refusals must not trigger another paid review.
     private static boolean missingSource(Unavailable failure) {
-        return failure.delivery == Delivery.ACCEPTED && failure.issue == Unavailable.Issue.NO_SOURCE;
+        return failure.delivery == Delivery.ACCEPTED && (failure.issue == Unavailable.Issue.NO_SOURCE
+                || failure.issue == Unavailable.Issue.SEARCH_PAGES_ONLY);
     }
 
     private static Response repaired(Response original, String text) {

@@ -267,6 +267,9 @@ final class StudioReview {
 
     private static String acceptedCheck(Issue issue) {
         return switch (issue) {
+            case SEARCH_STATUS_MISSING -> "缺少与网页工具对应的完成事件。请核对本轮请求记录。";
+            case SEARCH_ACTION_FAILED -> "网页操作未成功，未采用本次检索。请核对本轮请求记录。";
+            case SEARCH_PAGES_ONLY -> "本轮打开了网页，还需独立检索并核对来源。";
             case SEARCH_UNVERIFIED -> "请核对本篇所用模型和通道能否完成联网检索。";
             case NO_SOURCE -> "请核对检索工具能否返回实际查阅的网页来源。";
             case DISCONNECTED -> "记录未说明断开的具体原因。" + CHECK_CONNECTION;

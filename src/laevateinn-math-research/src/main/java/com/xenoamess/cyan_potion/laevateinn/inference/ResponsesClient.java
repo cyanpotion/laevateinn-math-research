@@ -103,7 +103,8 @@ public final class ResponsesClient implements AutoCloseable {
     public enum ProtocolIssue {
         UNKNOWN, MALFORMED_JSON, CONFLICTING_EVENT, MISSING_EVENT_DATA, CONFLICTING_RESPONSE,
         SEQUENCE_MISSING, SEQUENCE_INVALID, SEQUENCE_REPEATED, SEQUENCE_REVERSED, SEQUENCE_GAP,
-        INVALID_DELTA, INVALID_MESSAGE, INVALID_TEXT_PART, INVALID_COMPLETION, INVALID_TOOL_CALL
+        INVALID_DELTA, INVALID_MESSAGE, INVALID_TEXT_PART, INVALID_COMPLETION, INVALID_TOOL_CALL,
+        SEARCH_STATUS_MISSING, SEARCH_ACTION_FAILED, SEARCH_PAGES_ONLY
     }
 
     /** Safe diagnostics. Deliberately excludes raw server messages, request data and tokens. */
@@ -489,6 +490,7 @@ public final class ResponsesClient implements AutoCloseable {
         Set<String> calls = new HashSet<>();
         var sources = new LinkedHashSet<String>();
         boolean priorSearch = false;
+        boolean visitedPage = false;
         // A completed page action can supplement the list but cannot satisfy a required search.
         boolean hasSearchResultOrCitation = false;
         long in = 0;
@@ -584,7 +586,9 @@ public final class ResponsesClient implements AutoCloseable {
                         JsonNode action = item.path("action");
                         if (!item.has("status") || ResponseTransport.invalidItem(item)
                                 || (search == Search.CHAT || grant != null) && ResponseTransport.invalidItem(action)) {
-                            throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
+                            throw new Failure(Kind.INCOMPLETE, "web_search_unverified",
+                                    !item.has("status") ? ProtocolIssue.SEARCH_STATUS_MISSING
+                                            : ProtocolIssue.SEARCH_ACTION_FAILED);
                         }
                         if ((opened != null || collectSources)
                                 && text.isEmpty() && !ResponseTransport.invalidItem(action)) {
@@ -592,7 +596,9 @@ public final class ResponsesClient implements AutoCloseable {
                             var destinations = opened == null ? sources : opened;
                             if ("open_page".equals(type) || "find_in_page".equals(type)) {
                                 String url = action.path("url").textValue();
-                                publicPage(url).ifPresent(page -> {
+                                var destination = publicPage(url);
+                                visitedPage |= destination.isPresent();
+                                destination.ifPresent(page -> {
                                     destinations.add(page);
                                     // A stripped query may point to an entirely different document.
                                     if (chatOpened != null && URI.create(url).getRawQuery() == null) chatOpened.add(page);
@@ -622,7 +628,8 @@ public final class ResponsesClient implements AutoCloseable {
             if (search == Search.CHAT && !searched) sources.clear();
             if (pending.isEmpty() && toolCalls.isEmpty()) {
                 if ((search == Search.REQUIRED || search == Search.SOURCED) && !searched && !priorSearch) {
-                    throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
+                    throw new Failure(Kind.INCOMPLETE, "web_search_unverified",
+                            visitedPage ? ProtocolIssue.SEARCH_PAGES_ONLY : ProtocolIssue.UNKNOWN);
                 }
                 if (search == Search.SOURCED && !hasSearchResultOrCitation) {
                     throw new Failure(Kind.INCOMPLETE, "web_search_no_source");
