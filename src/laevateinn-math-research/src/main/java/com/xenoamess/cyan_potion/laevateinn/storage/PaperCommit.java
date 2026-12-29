@@ -5,14 +5,18 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -25,10 +29,12 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
  */
 final class PaperCommit {
     private static final HexFormat HEX = HexFormat.of();
+    private static final int METADATA_BUDGET = 8 << 20;
+    private static final int BLOCK = 64 * 1024;
     private final Path root;
     private final String tip, current, previous;
     private final Map<String, byte[]> trees = new HashMap<>();
-    private int remaining = 8 << 20;
+    private int remaining = METADATA_BUDGET;
 
     PaperCommit(Path root, String subject) throws IOException {
         this.root = root;
@@ -75,23 +81,37 @@ final class PaperCommit {
 
     /** The desk writes linear history. Once a workflow appears it must never disappear. */
     void history(String path, byte[] expected, PaperStore.WorkflowHistory check) throws IOException {
-        // Bound a one-time migration check separately from the much smaller tip-only checks.
-        remaining = 512 << 20;
         String revision = tip;
+        String anchor = tip;
+        String previousTree = null;
         String previousBlob = null;
         boolean beforeOpening = false;
-        for (int depth = 0; depth < 8192; depth++) {
+        for (long depth = 0; ; depth++) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            // Brent's cycle check retains one ID instead of a set of every commit visited.
+            if (depth != 0) {
+                require(!revision.equals(anchor));
+                if (Long.bitCount(depth) == 1) anchor = revision;
+            }
+            // Account only for the current commit and its tree path. Never retain older trees.
+            remaining = METADATA_BUDGET;
             String[] lines = new String(object(revision, "commit"), UTF_8).split("\n", 4);
             require(lines.length == 4 && lines[0].matches("tree [0-9a-f]{40}"));
-            String checkpoint = blob(lines[0].substring(5), path);
+            String tree = lines[0].substring(5);
+            if (!tree.equals(previousTree)) trees.clear();
+            previousTree = tree;
+            String checkpoint = blob(tree, path);
             if (checkpoint == null) {
                 require(depth != 0 || expected == null);
                 beforeOpening = true;
-            } else if (beforeOpening || !checkpoint.equals(previousBlob)) {
+            } else {
                 require(!beforeOpening);
-                byte[] bytes = object(checkpoint, "blob");
-                if (depth == 0) require(Arrays.equals(expected, bytes));
-                else check.earlier(bytes);
+                if (depth == 0) {
+                    require(expected != null);
+                    readCheckpoint(checkpoint, expected);
+                } else if (!checkpoint.equals(previousBlob)) {
+                    check.earlier(readCheckpoint(checkpoint, null));
+                }
                 previousBlob = checkpoint;
             }
             if (lines[1].startsWith("author ")) {
@@ -100,9 +120,7 @@ final class PaperCommit {
             }
             require(lines[1].matches("parent [0-9a-f]{40}") && lines[2].startsWith("author "));
             revision = lines[1].substring(7);
-            if (trees.size() > 64) trees.clear();
         }
-        throw new IOException("本篇提交过多，无法完整核对执行通道。");
     }
 
     private static MessageDigest hash(String algorithm) {
@@ -119,12 +137,8 @@ final class PaperCommit {
 
     private byte[] object(String id, String type) throws IOException {
         Path file = objectPath(id);
-        int max = Math.min(remaining, switch (type) {
-            case "commit" -> 16384;
-            case "blob" -> (64 << 20) + 64;
-            default -> 2 << 20;
-        });
-        var data = RecoveryFiles.read(file, max + (type.equals("blob") ? 65536 : 4096));
+        int max = Math.min(remaining, type.equals("commit") ? 16384 : 2 << 20);
+        var data = RecoveryFiles.read(file, max + 4096);
         try (var input = new InflaterInputStream(new ByteArrayInputStream(data))) {
             byte[] raw = input.readNBytes(max + 1);
             require(raw.length <= max && HEX.formatHex(hash("SHA-1").digest(raw)).equals(id));
@@ -132,6 +146,61 @@ final class PaperCommit {
             int split = end(raw, 0, 0);
             require(new String(raw, 0, split, UTF_8).equals(type + " " + (raw.length - split - 1)));
             return Arrays.copyOfRange(raw, split + 1, raw.length);
+        }
+    }
+
+    // Parse the canonical Git blob header without allocating from an untrusted declaration.
+    private static int blobSize(InputStream input) throws IOException {
+        require(Arrays.equals("blob ".getBytes(UTF_8), input.readNBytes(5)));
+        int digit = input.read();
+        require(digit >= '0' && digit <= '9');
+        long size = digit - '0';
+        while ((digit = input.read()) != 0) {
+            require(size != 0 && digit >= '0' && digit <= '9');
+            size = size * 10 + digit - '0';
+            require(size <= Integer.MAX_VALUE);
+        }
+        return (int) size;
+    }
+
+    // Match the tip in blocks. For a large historical blob, verify the expanded size and hash
+    // before allocating a single result array. Verify the second pass too, before exposing bytes.
+    private byte[] readCheckpoint(String id, byte[] expected) throws IOException {
+        Path file = objectPath(id);
+        var before = RecoveryFiles.inspect(file);
+        require(before.attributes().isRegularFile());
+        byte[] bytes = expected;
+        while (true) {
+            var digest = hash("SHA-1");
+            try (var inflater = new Inflater();
+                 var raw = Files.newInputStream(file, NOFOLLOW_LINKS);
+                 var input = new DigestInputStream(new InflaterInputStream(raw, inflater, BLOCK), digest)) {
+                int length = blobSize(input);
+                require(before.attributes().size() <= length + Math.max(1L << 20, length >>> 6));
+                if (bytes != null) require(length == bytes.length);
+                if (bytes == null && length <= BLOCK) bytes = new byte[length];
+                if (expected == null && bytes != null) {
+                    require(input.readNBytes(bytes, 0, length) == length);
+                } else {
+                    require(length <= Runtime.getRuntime().maxMemory());
+                    byte[] block = new byte[Math.min(length, BLOCK)];
+                    for (int at = 0; at < length;) {
+                        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+                        int n = input.read(block, 0, Math.min(length - at, block.length));
+                        require(n > 0 && (expected == null || Arrays.equals(expected, at, at + n, block, 0, n)));
+                        at += n;
+                    }
+                }
+                require(input.read() == -1 && inflater.finished() && inflater.getBytesRead() == before.attributes().size()
+                        && HEX.formatHex(digest.digest()).equals(id));
+                var after = RecoveryFiles.inspect(file);
+                require(before.key().equals(after.key()) && before.attributes().size() == after.attributes().size()
+                        && before.attributes().lastModifiedTime().equals(after.attributes().lastModifiedTime()));
+                if (bytes != null) return bytes;
+                bytes = new byte[length];
+            } catch (OutOfMemoryError unavailable) {
+                throw new IOException("本机内存不足，无法完整核对历史研究记录。", unavailable);
+            }
         }
     }
 
