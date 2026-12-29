@@ -179,13 +179,15 @@ class StudioQuotaCrashTest {
                 click(room, "research_record");
                 click(room, "auto_start");
                 click(room, "approval_confirm");
-                while (room.researchInProgress()) {
+                // The pilot releases its grant before the completion callback queues the desktop refresh.
+                while (room.researchInProgress() || room.run.status() == Status.READY
+                        || room.run.status() == Status.PENDING) {
                     room.tick();
                     Thread.sleep(10);
                 }
-                room.tick();
                 assertTrue(room.advisor.profiles().getFirst().usageLimited(), room.message);
                 assertEquals(Action.REJECT, room.run.history().getLast().action());
+                assertEquals(room.run, room.notebook.run(room.run.id()).orElseThrow());
                 var a = room.advisor.profiles().getFirst().id();
                 room.advisor.followPriority();
                 seed(room);
