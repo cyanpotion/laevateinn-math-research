@@ -126,7 +126,7 @@ python3 -I -B src/laevateinn-math-research/tools/install_codex.py
 
 | 入口 | 操作和结果 |
 | --- | --- |
-| 研究桌 → 工具 → 查找研究工具 | 查看 Git、Python、C++、LaTeX、BibTeX、Biber、Lean、Lake 和 Comparator 的本机文件线索。仅盘点，不运行或安装工具 |
+| 研究桌 → 工具 → 查找研究工具 | 查看 Git、C++、LaTeX、BibTeX、Biber、Lean、Lake、Comparator 和 leanexport 的本机文件线索。仅盘点，不运行或安装工具 |
 | 研究设置 → 选择版本、联网核对 | 新论文默认使用 `stable`。主动联网核对最新正式版，排除 RC 和 nightly。也可填写确切版本。离线未核定时保留待配置状态 |
 | 研究桌 → 研究记录 → 固定 Lean | 打开可编辑的开题笔记或最新版。输入确切版本或已联网核对的 `stable`，核对确认框并原样确认。写入本篇 `lean/lean-toolchain` 并保存在本地 Git。未使用的版本锁可再次打开更正 |
 | 研究设置 → 证明环境 | 前台和所有自动研究都空闲时可见。Windows 可选填专用 WSL 2 发行版和工具链根目录。保存只校验格式，不安装工具，也不改变论文版本锁。原生工具链选择和 Linux 说明见[运行环境与 JVM 覆盖](local-proof-checks.md#选择版本和运行环境) |
