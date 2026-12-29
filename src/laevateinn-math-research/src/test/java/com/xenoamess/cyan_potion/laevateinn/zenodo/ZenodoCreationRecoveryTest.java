@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import org.apache.commons.logging.LogFactory;
 import org.apache.fontbox.FontBoxFont;
+import org.apache.log4j.Logger;
 import org.apache.pdfbox.io.RandomAccessRead;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.slf4j.LoggerFactory;
+import org.slf4j.reload4j.Reload4jServiceProvider;
 
 import java.io.File;
 import java.io.IOException;
@@ -142,9 +145,10 @@ class ZenodoCreationRecoveryTest {
 
     private static Process start(Path home, int port) throws Exception {
         var paths = new LinkedHashSet<String>();
+        // The packaged PDFBox may resolve Commons Logging through jcl-over-slf4j.
         for (Class<?> type : List.of(ZenodoCreationRecoveryTest.class, ZenodoClient.class, PublicationJournal.class,
                 ObjectMapper.class, JsonParser.class, JsonProperty.class, PDDocument.class, RandomAccessRead.class,
-                FontBoxFont.class, LogFactory.class)) {
+                FontBoxFont.class, LogFactory.class, LoggerFactory.class, Reload4jServiceProvider.class, Logger.class)) {
             paths.add(Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
         }
         var command = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
