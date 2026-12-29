@@ -54,15 +54,16 @@ final class StudioCollectionSwitch {
         checkCancelled();
         var pool = replacement.topics().inventory();
         var queue = StudioQueue.readSelection(profile, path);
-        // Perform the complete two-shelf check after slow preparation, as close to the write as possible.
+        // Bind the requested paths now. The room may wait before committing the prepared switch.
         Object sourceKey = copy == null ? null : RecoveryFiles.fileKey(source.collection());
-        if (copy != null && !path.equals(copy.verifyForSwitch(source.collection()))) throw new IOException("副本目录已变化。");
+        if (copy != null && !copy.matches(source.collection(), path)) throw new IOException("副本目录已变化。");
         checkCancelled();
-        return new Prepared(home, profile, source, replacement, sourceKey, targetKey, shelf, pool, queue, exclusions);
+        return new Prepared(home, profile, source, replacement, sourceKey, targetKey, shelf, pool, queue, exclusions, copy);
     }
 
     record Prepared(Path home, Path profile, Notebook source, Notebook replacement, Object sourceKey, Object targetKey,
-                    Shelf shelf, TopicPool.Inventory pool, StudioQueue.Selection queue, Collection<String> exclusions) {
+                    Shelf shelf, TopicPool.Inventory pool, StudioQueue.Selection queue, Collection<String> exclusions,
+                    CollectionMigration.Verified verified) {
         /** Enter only after the room has rechecked the current selection and accepted the switch. */
         Result commit(boolean verifiedCopy) throws IOException {
             checkCancelled();
@@ -74,6 +75,10 @@ final class StudioCollectionSwitch {
                 } catch (IOException unavailable) {
                     indexed = false;
                 }
+            }
+            // Rehash both shelves once, after the room and scheduler handoff, outside the profile lock.
+            if (verified != null && !path.equals(verified.verifyForSwitch(source.collection()))) {
+                throw new IOException("副本目录已变化。");
             }
             // Waiting for another window's profile lock can outlast a drive disconnect or a selection change.
             Preference.COLLECTION.saveChecked(profile, path.toString(), current -> {
@@ -89,7 +94,8 @@ final class StudioCollectionSwitch {
 
             // The preference is durable. Optional refreshes cannot send the room back to the old shelf.
             String message = "已切换论文集合，旧目录和思维池中的关联保持不变。";
-            if (verifiedCopy) {
+            boolean transfer = verifiedCopy && verified != null;
+            if (transfer) {
                 try {
                     var mark = StudioLibraryMark.load(profile, source.collection()).orElse(null);
                     if (mark != null) {
@@ -106,7 +112,7 @@ final class StudioCollectionSwitch {
             if (!indexed) message = "已切换论文集合。未能补记原集合的查重信息，请核对原稿和本机档案。";
             // A manual switch, including an old caller passing true without a verified copy,
             // must never transfer drafts. This runs on the worker, outside the preference lock.
-            if (verifiedCopy && sourceKey != null) {
+            if (transfer) {
                 int copied = 0, failed = 0;
                 for (int i = 0; i < shelf.papers.size(); i++) {
                     var paper = shelf.papers.get(i);
