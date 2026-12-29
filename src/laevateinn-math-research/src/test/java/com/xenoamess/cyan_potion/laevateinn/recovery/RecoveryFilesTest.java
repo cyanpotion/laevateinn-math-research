@@ -1,10 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn.recovery;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
@@ -58,6 +61,24 @@ class RecoveryFilesTest {
         assertThrows(IOException.class, () -> RecoveryFiles.inspect(second));
         Files.delete(second);
         assertEquals(first.key(), RecoveryFiles.inspect(original).key());
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void aMissingDescendantCannotHideAnAliasInTheExistingPrefix(@TempDir Path root) throws IOException {
+        Path folder = Files.createDirectory(root.resolve("研究稿件"));
+        Path file = Files.writeString(Files.createDirectories(folder.resolve("paper/notes")).resolve("body"), "draft");
+        assertEquals("draft", new String(RecoveryFiles.read(file), java.nio.charset.StandardCharsets.UTF_8));
+        Path absent = folder.resolve("missing/notes/body");
+        assertThrows(NoSuchFileException.class, () -> RecoveryFiles.attributes(absent));
+        assertFalse(RecoveryFiles.present(absent));
+
+        // Windows normally accepts this alternative spelling, but toRealPath strips the trailing dot.
+        Path alias = root.resolve("研究稿件.");
+        if (Files.isDirectory(alias)) {
+            assertNotEquals(alias, alias.toRealPath());
+            assertThrows(RecoveryFiles.UnsafePath.class, () -> RecoveryFiles.present(alias.resolve("missing/notes/body")));
+            assertThrows(RecoveryFiles.UnsafePath.class, () -> RecoveryFiles.inspect(alias.resolve("paper/notes/body")));
+        }
     }
 
     @Test void aBatchChecksEachLeafAgainIncludingIdentityAndLinkCount(@TempDir Path root) throws IOException {
@@ -116,6 +137,9 @@ class RecoveryFilesTest {
             Files.createSymbolicLink(source, target);
         }
         try {
+            assertThrows(RecoveryFiles.UnsafePath.class, () -> RecoveryFiles.inspect(file));
+            assertThrows(RecoveryFiles.UnsafePath.class,
+                    () -> RecoveryFiles.present(source.resolve("missing/notes/body")));
             assertThrows(IOException.class, () -> batch.inspectFile(file));
             assertThrows(IOException.class, batch::verifyUnchanged);
         } finally {

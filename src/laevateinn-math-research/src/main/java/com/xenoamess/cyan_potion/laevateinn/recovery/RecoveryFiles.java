@@ -64,20 +64,41 @@ public final class RecoveryFiles {
             throw new UnsafePath();
         }
         Path cursor = path.getRoot();
+        Path parent = path.getParent();
         for (Path part : path) {
             cursor = cursor.resolve(part);
-            var attrs = component(cursor);
-            if (cursor.equals(path)) return attrs;
+            if (cursor.equals(path)) return component(cursor);
+            // Windows toRealPath walks from the volume root on every call. Check each directory's
+            // type and reparse flags before descending, then resolve all names together at the
+            // immediate parent. The leaf independently resolves the entire path once more.
+            BasicFileAttributes attrs;
+            try {
+                attrs = metadata(cursor);
+            } catch (NoSuchFileException missing) {
+                // A missing descendant must not hide an alias in the existing prefix.
+                if (WINDOWS && cursor.getNameCount() > 1) requireRealPath(cursor.getParent());
+                throw missing;
+            }
+            if (!WINDOWS || cursor.equals(parent) || !attrs.isDirectory()) requireRealPath(cursor);
             if (!attrs.isDirectory()) throw new IOException();
         }
         throw new UnsafePath();
     }
 
     private static BasicFileAttributes component(Path path) throws IOException {
+        var attrs = metadata(path);
+        requireRealPath(path);
+        return attrs;
+    }
+
+    private static void requireRealPath(Path path) throws IOException {
+        if (!path.equals(path.toRealPath())) throw new UnsafePath();
+    }
+
+    private static BasicFileAttributes metadata(Path path) throws IOException {
         var attrs = Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW_LINKS);
         if (attrs.isSymbolicLink() || attrs.isOther()
-                || WINDOWS && ((int) Files.getAttribute(path, "dos:attributes", NOFOLLOW_LINKS) & 0x400) != 0
-                || !path.equals(path.toRealPath())) {
+                || WINDOWS && ((int) Files.getAttribute(path, "dos:attributes", NOFOLLOW_LINKS) & 0x400) != 0) {
             throw new UnsafePath();
         }
         return attrs;
