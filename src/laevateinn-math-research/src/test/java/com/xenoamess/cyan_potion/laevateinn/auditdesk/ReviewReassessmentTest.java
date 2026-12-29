@@ -79,6 +79,37 @@ class ReviewReassessmentTest {
         assertTrue(history.snapshot().reassessments().isEmpty());
     }
 
+    @Test void longReassessmentSurvivesReopenWithoutEnteringTheNextBlindSheetOrDiscussion() throws IOException {
+        start();
+        saveMain(2, "now", "新稿逐边检验");
+        var history = new ReviewHistory(profile, id);
+        var before = history.snapshot();
+        String excerpt = ReviewDesk.excerpt(book, id, 2, home, profile);
+        String raw = ReviewDesk.previousTemplate(book, id, 2, home, profile);
+        String note = "逐边复查两端距离。".repeat(8_000) + "末项核实了单点树。";
+        String form = fill(raw, "paired-check", "前版独立核对")
+                .replace("本轮复核=前版独立核对", "本轮复核=" + note);
+        assertTrue(note.length() > 65_536);
+        String invalid = form.replace("依据·基础·研究效率=前版独立核对", "依据·基础·研究效率=同上");
+        assertNotEquals(form, invalid);
+        assertThrows(ReviewDesk.Unavailable.class, () -> ReviewDesk.savePrevious(book, id, 2, home, profile, invalid));
+        assertEquals(before, history.snapshot());
+
+        String saved = ReviewDesk.savePrevious(book, id, 2, home, profile, form.replace("\n", "\r\n"));
+        var reopened = new Notebook(home, profile);
+        var after = new ReviewHistory(profile, id).snapshot();
+        assertEquals(before.entries(), after.entries());
+        assertEquals(1, after.reassessments().size());
+        assertEquals(form, after.reassessments().getFirst().form());
+        assertFalse(ReviewDesk.canReassess(reopened, id, 2, home, profile));
+        assertEquals(excerpt, ReviewDesk.excerpt(reopened, id, 2, home, profile));
+        String report = ReviewDesk.report(reopened, id, 2, home, profile);
+        assertTrue(report.contains("手录前版重评"));
+        for (String visible : List.of(saved, report, ReviewDesk.template(reopened, id, 2, home, profile))) {
+            assertFalse(visible.contains("逐边复查") || visible.contains("末项核实") || visible.contains("paired-check"));
+        }
+    }
+
     @Test void changedRulesInvalidateBothEditorsAndAChangedArchiveCannotBeCompared() throws IOException {
         start();
         var memory = home.resolve("math_research_public/MEMORY.md");

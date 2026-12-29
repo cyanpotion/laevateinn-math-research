@@ -159,12 +159,21 @@ class ReviewReassessmentHistoryTest {
     }
 
     @Test
-    void oversizedReassessmentCannotReplaceEarlierRounds() throws Exception {
+    void largeReassessmentPreservesEarlierRoundsAndStillRequiresAnExactSnapshot() throws Exception {
         var history = history();
         var before = history.snapshot();
-        var oversized = new Reassessment(1, 2, sheet(1, 2, "x").result(), "字".repeat(5_600_000));
-        assertThrows(IOException.class, () -> history.reassess(before, oversized));
+        var longForm = "字".repeat(5_600_000) + "最后的复核依据";
+        var invalid = new Reassessment(1, 2, sheet(1, 2, "b").result(), longForm);
+        assertThrows(IOException.class, () -> history.reassess(before, invalid));
         assertEquals(before, history.snapshot());
+        var large = new Reassessment(1, 2, sheet(1, 2, "x").result(), longForm);
+        history.reassess(before, large);
+        var reopened = new ReviewHistory(profile, "P").snapshot();
+        assertEquals(before.entries(), reopened.entries());
+        assertEquals(List.of(large), reopened.reassessments());
+        assertNotEquals(before.digest(), reopened.digest());
+        assertThrows(IOException.class, () -> history.append(before, entry(2, "c")));
+        assertEquals(reopened, history.snapshot());
     }
 
     @Test

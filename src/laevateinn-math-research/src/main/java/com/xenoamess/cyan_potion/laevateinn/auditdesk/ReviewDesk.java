@@ -442,7 +442,6 @@ public final class ReviewDesk {
             if (decision != null && !decision.reviewer().equals(id)) throw ReviewDecision.invalid();
         }
 
-        static final int REASSESSMENT_CHARS = 65_536;
         // A score row starts with the reviewer's own location, not a manuscript quote.
         private static final Pattern SCORE_SEPARATOR = Pattern.compile(" · (?:缺口 |把握度 )?");
         // Check the archived explanations too. The top-level summary may contradict them.
@@ -494,7 +493,7 @@ public final class ReviewDesk {
         }
 
         static Sheet scoresOnly(String form) {
-            if (form == null || form.length() > REASSESSMENT_CHARS) throw new IllegalArgumentException("请核对前版重评表。");
+            if (form == null) throw new IllegalArgumentException("请核对前版重评表。");
             return read(form + DIVIDER);
         }
     }

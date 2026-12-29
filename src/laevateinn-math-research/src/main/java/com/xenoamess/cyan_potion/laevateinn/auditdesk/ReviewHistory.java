@@ -130,8 +130,7 @@ final class ReviewHistory {
             if (value == null || value.currentRound != entries.size()) {
                 throw new IOException("请按最新审稿轮次复评前版。");
             }
-            if (value.form == null || value.form.length() > ReviewDesk.Sheet.REASSESSMENT_CHARS)
-                throw new IOException("请核对前版重评表。");
+            if (value.form == null) throw new IOException("请核对前版重评表。");
             reassessments.add(value);
         });
     }
