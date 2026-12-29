@@ -179,7 +179,7 @@ final class StudioFormTest {
         assertEquals(List.of(source), answers);
     }
 
-    @Test void invalidCharactersCanBeCorrectedButBlankAndOversizedPastesCannotBeSubmitted() throws Exception {
+    @Test void invalidCharactersCanBeCorrectedButBlankPastesCannotBeSubmitted() throws Exception {
         form.request("输入", "", answers::add);
         for (String blank : List.of("", "\u3000\u00a0\u200b\ufeff", " \n\t")) {
             ctrl(GLFW_KEY_A);
@@ -192,29 +192,23 @@ final class StudioFormTest {
         ctrl(GLFW_KEY_V);
         ctrl(GLFW_KEY_ENTER);
         form.type("补");
-        clipboard.setContents(new StringSelection("x".repeat(5_000_001)), null);
-        ctrl(GLFW_KEY_A);
-        ctrl(GLFW_KEY_V);
-        ctrl(GLFW_KEY_ENTER);
-        assertTrue(answers.isEmpty());
-        assertNull(paint().find("form_confirm"));
         ctrl(GLFW_KEY_END);
         form.type("。");
         ctrl(GLFW_KEY_ENTER);
         assertEquals(List.of("前文\n证补明。"), answers);
     }
 
-    @Test void aProofCanGrowPastTheRegularLimitAndReopenAtItsLastDeclaration() throws Exception {
+    @Test void largeFormsCanBePastedAndReopenedAtTheLastDeclaration() throws Exception {
         String rows = ("theorem item : True := by trivial -- " + "x".repeat(470) + "\n").repeat(10_000);
         assertTrue(rows.length() > 5_000_000);
         String source = rows + "theorem last : True := by trivial";
-        form.proof("整理结论", "", answers::add);
+        form.request("整理结论", "", answers::add);
         clipboard.setContents(new StringSelection(source), null);
         ctrl(GLFW_KEY_V);
         click("form_confirm");
         assertEquals(source, answers.getFirst());
 
-        form.proof("整理结论", source, answers::add);
+        form.request("整理结论", source, answers::add);
         click("form_jump");
         form.type("10001");
         click("form_go");
@@ -223,21 +217,19 @@ final class StudioFormTest {
         click("form_redo");
         click("form_confirm");
         assertEquals(rows + "-- theorem last : True := by trivial", answers.getLast());
-        form.request("整理结论", source, answers::add);
-        assertNull(paint().find("form_input"));
-        click("form_cancel");
-        assertEquals(2, answers.size());
     }
 
-    @Test void oversizedOriginalCanOnlyBeDismissed() throws Exception {
-        form.request("原稿", "a".repeat(5_000_001), answers::add);
-        form.type("短文本");
-        ctrl(GLFW_KEY_ENTER);
-        assertNull(paint().find("form_confirm"));
-        assertNull(canvas.find("form_input"));
-        click("form_cancel");
+    @Test void ordinaryFormsCanEditAndUndoBeyondFiveMillionCharacters() throws Exception {
+        String original = "a".repeat(5_000_001);
+        form.request("原稿", original, answers::add);
+        assertNotNull(paint().find("form_input"));
+        ctrl(GLFW_KEY_END);
+        form.type("𠀀");
+        click("form_undo");
+        click("form_redo");
+        click("form_confirm");
+        assertEquals(List.of(original + "𠀀"), answers);
         assertFalse(form.showing());
-        assertTrue(answers.isEmpty());
     }
 
     @Test void doubleClickCannotApproveASecondRequestAfterEditing() throws Exception {

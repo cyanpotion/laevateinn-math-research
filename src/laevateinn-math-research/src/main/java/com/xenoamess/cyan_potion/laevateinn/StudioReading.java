@@ -186,7 +186,7 @@ final class StudioReading {
         var old = entries[index];
         String initial = old == null ? "" : old.revision().isEmpty() ? old.translation() : old.revision();
         // Use the full-document editor so the entire translation is available for correction.
-        s.editProof("我的译文 · 仅在本机保存，保留自动译文", initial, text -> {
+        s.edit("我的译文 · 仅在本机保存，保留自动译文", initial, text -> {
             if (!stillReading(s, selected) || !s.progress.isEmpty() || entries[selected] != old) return;
             if (text.isBlank()) {
                 s.message = "译文不能为空。";

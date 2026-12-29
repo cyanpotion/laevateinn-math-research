@@ -181,7 +181,7 @@ final class StudioProofCorrection {
 
     private void confirmTrial(String shown, String guidance, String progress, Trial action) {
         long beforePreview = room.revision();
-        room.editProof("试编暂存  ·  " + guidance
+        room.edit("试编暂存  ·  " + guidance
                 + "只试编，不核定、不改稿、不外发。\n请核对完整的 Solution.lean，保持原样后确认。"
                 + "若不信任本机环境，请取消。", shown, input -> {
             if (!room.renderedAfter(beforePreview) || !selected() || !available(room) || !shown.equals(input)) {
@@ -216,7 +216,7 @@ final class StudioProofCorrection {
                 + "请复查命题与原文结论是否等价，核对后续证明的依赖。仅本机暂存，不核定、不外发。"
                 : "校对第 " + number + " 项  ·  " + warning
                         + "从第三行起修改证明。确认后仅在本机暂存，不验证、不外发。";
-        room.editProof(title, text, input -> {
+        room.edit(title, text, input -> {
             if (!selected() || !available(room)) {
                 copyOnly(input);
                 return;
@@ -239,7 +239,7 @@ final class StudioProofCorrection {
     }
 
     private void copyOnly(String input) {
-        if (selected()) room.editProof("仅供复制  ·  " + REOPEN + "请先复制本次输入，关闭此框不会保存。", input,
+        if (selected()) room.edit("仅供复制  ·  " + REOPEN + "请先复制本次输入，关闭此框不会保存。", input,
                 ignored -> room.message = REOPEN);
     }
 }

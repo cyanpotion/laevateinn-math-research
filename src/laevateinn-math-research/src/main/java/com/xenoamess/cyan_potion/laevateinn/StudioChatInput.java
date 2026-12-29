@@ -241,7 +241,8 @@ final class StudioChatInput {
                 return;
             }
             part = value.replace("\r\n", "\n").replace('\r', '\n');
-            if (part.codePointCount(0, part.length()) > remaining) {
+            if (part.length() > Integer.MAX_VALUE - (text.length() - (end - start))
+                    || part.codePointCount(0, part.length()) > remaining) {
                 overflowed = true;
                 return;
             }

@@ -108,10 +108,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     interface Prompt {
         void request(String title, String initial, Consumer<String> accept);
 
-        default void proof(String title, String initial, Consumer<String> accept) {
-            request(title, initial, accept);
-        }
-
         default void review(String heading, String title, String payload, boolean rebind, Consumer<String> accept) {
             request(title, payload, accept);
         }
@@ -1742,10 +1738,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         editor.request(title, initial, checkedInput(edit));
     }
 
-    void editProof(String title, String initial, Edit edit) {
-        editor.proof(title, initial, checkedInput(edit));
-    }
-
     private Consumer<String> checkedInput(Edit edit) {
         var origin = screen;
         var book = paper;
@@ -2353,8 +2345,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         };
                     });
                 };
-                if (key.equals("claims") || key.equals("leandesk")) editProof(label, form, save);
-                else edit(label, form, save);
+                edit(label, form, save);
             };
         });
     }

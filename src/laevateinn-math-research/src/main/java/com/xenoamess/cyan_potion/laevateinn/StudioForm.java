@@ -13,7 +13,7 @@ import static org.lwjgl.glfw.GLFW.*;
 
 /** One local, editable form. Captions and line numbers never become part of the answer. */
 final class StudioForm implements ResearchSession.Prompt {
-    private static final int LIMIT = 5_000_000, LEFT = 78, WIDTH = 766, LINE_HEIGHT = 30, TITLE_ROWS = 4;
+    private static final int LEFT = 78, WIDTH = 766, LINE_HEIGHT = 30, TITLE_ROWS = 4;
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x8A541B),
             MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), ALERT = new Color(0x963F2A);
     private final Clipboard clipboard;
@@ -27,7 +27,7 @@ final class StudioForm implements ResearchSession.Prompt {
     private String heading, instructions, original, hint;
     private List<String> notes;
     private int generation, page;
-    private boolean expanded, skip, jumping, discard, oversized;
+    private boolean expanded, skip, jumping, discard;
 
     StudioForm() { this(null); }
 
@@ -37,15 +37,6 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     @Override public void request(String title, String initial, Consumer<String> accept) {
-        open(title, initial, accept, LIMIT);
-    }
-
-    @Override public void proof(String title, String initial, Consumer<String> accept) {
-        // The full checklist and both Lean files can share a single editable document.
-        open(title, initial, accept, Integer.MAX_VALUE);
-    }
-
-    private void open(String title, String initial, Consumer<String> accept, int limit) {
         // A delayed preflight can finish while another draft is open. Preserve the active draft.
         if (showing()) return;
         Objects.requireNonNull(initial);
@@ -60,9 +51,8 @@ final class StudioForm implements ResearchSession.Prompt {
             heading = "编辑内容";
             instructions = title;
         }
-        body = new StudioChatInput(clipboard, limit);
-        oversized = initial.length() > limit && initial.codePointCount(0, initial.length()) > limit;
-        original = oversized ? "" : initial;
+        body = new StudioChatInput(clipboard, Integer.MAX_VALUE);
+        original = initial;
         body.replace(original);
         body.start();
         hint = "";
@@ -88,19 +78,19 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     void declarationChoice(DeclarationChoice choice) {
-        if (showing() && !oversized && pdfPicker == null && articleLine == 0) declaration = choice;
+        if (showing() && pdfPicker == null && articleLine == 0) declaration = choice;
     }
 
     /** Only the local PDF import form opts in, independently of its caption. */
     void pdfPicker(Consumer<PdfFilePicker.Reply> picker) {
-        if (!showing() || oversized) return;
+        if (!showing()) return;
         pdfPicker = picker;
         pendingPick = 0;
     }
 
     /** The failed manuscript is restored verbatim. Any later edit invalidates its line number. */
     void articleError(Consumer<String> owner, int editorLine) {
-        if (!showing() || submit != owner || oversized || pdfPicker != null || !body.jump(editorLine)) return;
+        if (!showing() || submit != owner || pdfPicker != null || !body.jump(editorLine)) return;
         articleLine = editorLine;
         skip = true;
         focusLineNumber(false);
@@ -148,7 +138,7 @@ final class StudioForm implements ResearchSession.Prompt {
         heading = instructions = original = hint = "";
         notes = null;
         page = 0;
-        expanded = skip = jumping = discard = oversized = false;
+        expanded = skip = jumping = discard = false;
     }
 
     private void cancel() {
@@ -159,7 +149,7 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     private void confirm() {
-        if (oversized || pendingPick != 0 || body.overflowed()) return;
+        if (pendingPick != 0 || body.overflowed()) return;
         String value = body.text();
         boolean blank = true;
         for (int i = 0; i < value.length();) {
@@ -224,7 +214,6 @@ final class StudioForm implements ResearchSession.Prompt {
             else if (!discard) cancel();
             return;
         }
-        if (oversized) return;
         boolean ctrl = (mods & GLFW_MOD_CONTROL) != 0;
         if (ctrl && key == GLFW_KEY_G) {
             startJump();
@@ -245,14 +234,14 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     void type(String committed) {
-        if (!showing() || oversized) return;
+        if (!showing()) return;
         String before = focused().text();
         focused().type(committed);
         edited(before);
     }
 
     void scroll(double dy) {
-        if (showing() && !oversized) body.scroll(dy);
+        if (showing()) body.scroll(dy);
     }
 
     void click(String id, int x, int y) {
@@ -266,7 +255,6 @@ final class StudioForm implements ResearchSession.Prompt {
             page = Math.clamp(page + (id.equals("form_back") ? -1 : 1), 0, pages() - 1);
             return;
         }
-        if (oversized) return;
         switch (id) {
             case "form_input", "form_line" -> {
                 focusLineNumber(id.equals("form_line"));
@@ -320,12 +308,8 @@ final class StudioForm implements ResearchSession.Prompt {
         g.drawRoundRect(42, top + 7, 838, height - 14, 20, 20);
         header(c, top);
         int fieldTop = top + 88 + caption;
-        if (oversized) {
-            c.text("原稿超过 500 万字符，无法在此编辑。原文已保留。", LEFT, fieldTop + 50, 20, ALERT);
-        } else {
-            field(c, fieldTop, fieldHeight, rows);
-            tools(c, fieldTop + fieldHeight + 14);
-        }
+        field(c, fieldTop, fieldHeight, rows);
+        tools(c, fieldTop + fieldHeight + 14);
         footer(c, top + height - 76);
     }
 
@@ -407,18 +391,14 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     private void footer(StudioCanvas c, int y) {
-        String warning = body.overflowed() ? "输入超过 500 万字符。本次未插入，请缩短后重试。" : hint;
-        if (!oversized) {
-            String guide = jumping ? "Enter 跳转　Esc 返回正文" : "Enter 换行　Ctrl+Enter 确认　Esc 取消";
-            c.text(warning.isEmpty() ? guide : warning, LEFT, y + 30, 17, warning.isEmpty() ? MUTED : ALERT);
-        }
+        String warning = body.overflowed() ? "文本超出编辑器的可用空间，本次未插入。" : hint;
+        String guide = jumping ? "Enter 跳转　Esc 返回正文" : "Enter 换行　Ctrl+Enter 确认　Esc 取消";
+        c.text(warning.isEmpty() ? guide : warning, LEFT, y + 30, 17, warning.isEmpty() ? MUTED : ALERT);
         c.button("form_cancel", discard ? "放弃修改" : "取消", 554, y, 134, 46, false, true);
-        if (!oversized) {
-            if (jumping || pendingPick != 0 || body.overflowed() || body.text().isEmpty() && original.isEmpty()) {
-                c.disabledButton("确认", 704, y, 140, 46);
-            } else {
-                c.button("form_confirm", body.text().isEmpty() ? "确认清空" : "确认", 704, y, 140, 46, true, true);
-            }
+        if (jumping || pendingPick != 0 || body.overflowed() || body.text().isEmpty() && original.isEmpty()) {
+            c.disabledButton("确认", 704, y, 140, 46);
+        } else {
+            c.button("form_confirm", body.text().isEmpty() ? "确认清空" : "确认", 704, y, 140, 46, true, true);
         }
     }
 }

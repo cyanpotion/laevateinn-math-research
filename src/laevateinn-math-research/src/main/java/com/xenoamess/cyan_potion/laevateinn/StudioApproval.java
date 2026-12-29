@@ -35,10 +35,6 @@ final class StudioApproval implements ResearchSession.Prompt {
         input.request(title, initial, accept);
     }
 
-    @Override public void proof(String title, String initial, Consumer<String> accept) {
-        input.proof(title, initial, accept);
-    }
-
     @Override public void review(String heading, String title, String payload, boolean rebind, Consumer<String> accept) {
         if (showing()) throw new IllegalStateException();
         panel = new StudioApprovalPanel(heading, title, payload, rebind);
