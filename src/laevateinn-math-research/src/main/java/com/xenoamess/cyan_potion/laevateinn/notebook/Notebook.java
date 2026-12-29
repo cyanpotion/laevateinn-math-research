@@ -151,7 +151,7 @@ public final class Notebook {
             // Legacy single-group checkpoints can predate full replay. Unlimited runs always
             // carry their complete history, including the count when an edit returns to proof.
             if (run.limit() != ResearchRun.UNLIMITED && run.group() == 1 && run.phase() != ResearchRun.Status.SHELVED
-                    && history.stream().noneMatch(e -> e.group() != 1 || e.action() == Action.EXTEND)) return true;
+                    && history.stream().noneMatch(e -> e.group() != 1 || e.action() == Action.EXTEND || e.action() == Action.REPROVE)) return true;
             // A standalone checkpoint can begin at any paper step. Track grants, not the old
             // semantic pass rules, which may have changed since these answers were received.
             Group[] groups = new Group[8];
@@ -160,6 +160,7 @@ public final class Notebook {
             int returnTo = 0;
             boolean held = false, late = false, blocked = false;
             boolean proofSkipped = false, needsProof = false;
+            String proved = null;
             ResearchRun.Attempt pending = null;
             for (var event : history) {
                 if (step < 1 || step > 7 || event.step() != step) return false;
@@ -197,7 +198,16 @@ public final class Notebook {
                     case RECOVER -> blocked = false;
                     case BLOCK -> blocked = current.hasRoom();
                     case RECHECK -> { late = false; blocked = current.hasRoom(); }
-                    case PASS -> { late = held; advance = !held; }
+                    case PASS -> {
+                        late = held;
+                        advance = !held;
+                        if (step == 4) proved = event.report().revision();
+                    }
+                    case REPROVE -> {
+                        if (proved == null || proved.equals(event.proofRevision()) || proofSkipped
+                                || pending != null || held || late || blocked || !current.hasRoom()) return false;
+                        needsProof = true;
+                    }
                     case RETRY -> needsProof = !proofSkipped && ResearchRun.requiresRevisionProof(event);
                     case EXTEND, SKIP -> {
                         if (pending != null || held || late || blocked || current.hasRoom()) return false;
@@ -213,6 +223,7 @@ public final class Notebook {
                         step = 1;
                         returnTo = 0;
                         blocked = proofSkipped = needsProof = false;
+                        proved = null;
                     }
                     case REAUDIT -> {
                         if (step != 7) return false;
@@ -1167,6 +1178,7 @@ public final class Notebook {
                     receipt.putNull("resumedReview");
                 // Old EXTEND events and all other actions have no override. Keep the original default.
                 if (!entry.has("nextLimit")) entry.putNull("nextLimit");
+                if (!entry.has("proofRevision")) entry.putNull("proofRevision");
             }
             // Pre-attribution reports have no trusted local gaps.
             if (event.path("report") instanceof ObjectNode report

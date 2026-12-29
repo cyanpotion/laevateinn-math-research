@@ -34,6 +34,7 @@ final class StudioReview {
     private static final String REFUSAL = "本轮未受理，请核对账号、模型、订阅和可用额度。";
     static final String HELD_REPLY = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
     static final String REQUEST_ID_HINT = "原请求编号仅供核对，不能凭编号续接回复。";
+    static final String LOCAL_REPROOF = "本机发现稿件版本已变，返回第 4 步补验。返回时未发请求，不计轮次";
     private static final String CHECK_CONNECTION = "请核对网络连接和服务状态。" + REQUEST_ID_HINT;
     private static final String CHECK_ACCOUNT = "到「研究设置 → 账号管理」核对原账号。若显示用量暂停，请先查「管理用量」，"
             + "确认可用后选原账号点「核对后恢复」。";
@@ -125,6 +126,7 @@ final class StudioReview {
                 case PAUSE -> "暂停";
                 case RESUME -> "恢复";
                 case RECOVER -> "解除阻碍";
+                case REPROVE -> LOCAL_REPROOF;
                 case REAUDIT -> "重核引用";
                 case DERIVE -> "A · 寻找衍生问题";
                 case ABANDON -> "C · 结束研究";
@@ -135,7 +137,8 @@ final class StudioReview {
                     text.append("# 更早决定见研究历程。\n");
                     break;
                 }
-                text.append("# 先前决定 · 第 ").append(event.step()).append(" 步第 ")
+                text.append(event.action() == ResearchRun.Action.REPROVE ? "# 本机记录 · 第 " : "# 先前决定 · 第 ")
+                        .append(event.step()).append(" 步第 ")
                         .append(event.group()).append(" 组 · ").append(decision).append('\n');
             }
             if (event.action() == ResearchRun.Action.DERIVE) break;
@@ -307,15 +310,16 @@ final class StudioReview {
     }
 
     // A revision returns from another step. A model quoting the same gap cannot establish that transition.
-    private static boolean backForProof(ResearchRun run) {
-        if (run.step() != 4 || !run.gaps().equals(List.of(ResearchRun.REVISION_PROOF_GAP))) return false;
+    private static ResearchRun.Event backForProof(ResearchRun run) {
+        if (run.step() != 4 || !run.gaps().equals(List.of(ResearchRun.REVISION_PROOF_GAP))) return null;
         for (var event : run.history().reversed()) {
             switch (event.action()) {
                 case STOP, PAUSE, RESUME, INSTRUCT, EXTEND, SKIP -> { continue; }
-                default -> { return ResearchRun.requiresRevisionProof(event); }
+                case REPROVE -> { return event; }
+                default -> { return ResearchRun.requiresRevisionProof(event) ? event : null; }
             }
         }
-        return false;
+        return null;
     }
 
     private static int lastResult(ResearchRun run) {
@@ -411,7 +415,12 @@ final class StudioReview {
         if (!betweenBatches && run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT)
             return List.of();
         if (betweenBatches && run.gaps().isEmpty()) return List.of(StudioLean.AUTOMATIC_PROOF);
-        if (backForProof(run)) {
+        var change = backForProof(run);
+        if (change != null) {
+            if (change.action() == ResearchRun.Action.REPROVE) {
+                return List.of("旧版的核验记录只适用于当时的稿件。第 4 步须重新核验新版全文证明，"
+                        + "取得独立复核意见后再继续第 " + change.step() + " 步。");
+            }
             return List.of("修订稿已返回第 4 步。自动研究将重新核验新版全文证明，并由独立模型复核后继续研究。");
         }
         var history = run.history();

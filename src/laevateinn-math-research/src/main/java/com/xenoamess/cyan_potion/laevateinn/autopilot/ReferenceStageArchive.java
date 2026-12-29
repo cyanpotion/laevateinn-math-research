@@ -204,6 +204,13 @@ final class ReferenceStageArchive {
                 continue;
             }
             if (event.step() != 6) break;
+            if (event.action() == ResearchRun.Action.REPROVE) {
+                // A manual save has no audit packet. Multiple editions can pass through proof
+                // before the next citation commit. Carry only the earlier unresolved IDs.
+                fresh = false;
+                crossingProof = false;
+                continue;
+            }
             if (crossingProof) {
                 // An edit on the final attempt may have been extended before proof started.
                 switch (event.action()) {

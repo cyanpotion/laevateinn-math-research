@@ -486,6 +486,45 @@ final class ResearchPilotFlowTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(ints = {5, 6})
+    void recoveryOfAnEditedDraftCommissionsProofBeforeAnyFurtherReview(int editedAt) throws Exception {
+        try (var pilot = pilot(ignored -> { })) {
+            var blocked = run(pilot, new LocalChannel() {
+                @Override String answer(int step, Message message) throws IOException {
+                    if (step == editedAt) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+                    return super.answer(step, message);
+                }
+            });
+            assertEquals(Status.BLOCKED, blocked.status());
+            assertEquals(editedAt, blocked.step());
+            notebook.saveDraft(id, 1, TITLE, BODY + " In particular, its edge set is empty.");
+            revision = Stage.revisionOf(notebook, id);
+            notebook.saveRun(id, blocked.recover());
+        }
+        notebook = new Notebook(home, profile);
+        int before = notebook.run(id).orElseThrow().history().size();
+        try (var pilot = pilot(ignored -> { })) {
+            var channel = new LocalChannel() {
+                @Override public String send(UUID request, Message message, boolean search,
+                                             boolean independent, int step) throws IOException {
+                    if (independent) {
+                        blind.add(step);
+                        throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+                    }
+                    return super.send(request, message, search, false, step);
+                }
+            };
+            var after = run(pilot, channel);
+            assertEquals(List.of(4), channel.main);
+            assertEquals(List.of(editedAt), channel.blind);
+            assertEquals(Action.REPROVE, after.history().get(before).action());
+            assertEquals(Action.DISPATCH, after.history().get(before + 1).action());
+            assertEquals(4, after.history().get(before + 1).step());
+            assertEquals(revision, after.history().get(before + 1).attempt().revision());
+            assertEquals(editedAt, after.step());
+        }
+    }
+
     @Test void sevenStepsUseTwoDistinctReviewRoundsAndBlindInputsThenWriteTheActualLesson() throws Exception {
         try (var pilot = pilot(ignored -> { })) {
             pilot.instruct(id, STEER);

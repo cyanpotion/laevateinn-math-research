@@ -21,6 +21,7 @@ final class StudioStepChecklist {
         boolean derivative = false;
         boolean priorAudit = false;
         int revisedAt = 0;
+        boolean localChange = false;
         var passed = new boolean[STEPS.length];
         var lastDecision = new ResearchRun.Event[STEPS.length];
         var skips = new ResearchRun.Event[STEPS.length];
@@ -35,6 +36,13 @@ final class StudioStepChecklist {
             if (step < 0 || step >= STEPS.length) continue;
             if (event.action() == ResearchRun.Action.SKIP) skips[step] = event;
             if (lastDecision[step] != null) continue;
+            if (event.action() == ResearchRun.Action.REPROVE && run.step() == 4 && revisedAt == 0) {
+                revisedAt = step;
+                localChange = true;
+                continue;
+            }
+            // Earlier proof decisions belong to the previous edition.
+            if (localChange && step == 4) continue;
             if (event.action() == ResearchRun.Action.RECHECK) {
                 lastDecision[step] = event;
                 continue;
@@ -69,7 +77,8 @@ final class StudioStepChecklist {
                 // Collision gaps can be a private supporting quote. Ordinary work is suspended or finished.
                 if (run.phase() == ResearchRun.Status.COLLISION || run.phase() == ResearchRun.Status.FAILED) continue;
                 if (step == 4 && revisedAt != 0 && !passed[4])
-                    out.append("  ·  第 ").append(revisedAt).append(" 步修稿后补验新版");
+                    out.append("  ·  第 ").append(revisedAt)
+                            .append(localChange ? " 步发现稿件已换版，补验新版" : " 步修稿后补验新版");
             } else if (step == 0) {
                 out.append("抽题批次另记");
             } else if (step == 4 && revisedAt != 0) {
@@ -78,7 +87,8 @@ final class StudioStepChecklist {
                 if (passed[5]) out.append("旧版已验收，");
                 out.append("新版待第 6 步补审");
             } else if (step == revisedAt) {
-                out.append(step == 5 ? "已修稿，第 4 步后重新审阅新版" : "已修稿，第 4 步后重新核验引用");
+                out.append(localChange ? "稿件已换版，" : "已修稿，")
+                        .append(step == 5 ? "第 4 步后重新审阅新版" : "第 4 步后重新核验引用");
             } else if (step == 6 && revisedAt == 5 && skipped.contains(5)) {
                 out.append("新版证明通过后进入");
             } else if (step < run.step()) {

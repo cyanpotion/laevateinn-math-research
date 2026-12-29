@@ -2548,6 +2548,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         String continuation = switch (expected.step()) {
             case 1 -> channel.previewOpening(expected, Stage.revisionOf(source, id));
             case 4 -> channel.previewPriorProof(home, Stage.revisionOf(source, id));
+            case 5, 6 -> {
+                String revision = Stage.revisionOf(source, id);
+                yield expected.reproveIfChanged(revision).step() == 4
+                        ? "\n本版稿件已变更。先回第 4 步核验新版全文，再回第 " + expected.step()
+                                + " 步继续。旧版证明只供参考。" + channel.previewPriorProof(home, revision)
+                        : "";
+            }
             default -> "";
         };
         return """

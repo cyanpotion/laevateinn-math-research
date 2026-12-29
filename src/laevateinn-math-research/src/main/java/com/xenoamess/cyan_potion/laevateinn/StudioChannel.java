@@ -215,7 +215,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                     + (draft.solution().isEmpty() ? "" : "lean/Solution.lean\n" + draft.solution() + "\n")
                     + (draft.claims().isEmpty() ? "" : "lean/claims.json\n" + draft.claims() + "\n");
         }
-        if (firstStep != 4) return "";
+        if (firstStep != 4 && firstStep != 5 && firstStep != 6) return "";
         boolean started = scratch(revision).load().isPresent();
         var files = started ? Optional.<ProofSources>empty()
                 : ProofStage.priorSources(room.notebook, home, profile, id, revision);

@@ -480,11 +480,19 @@ public final class ResearchPilot implements AutoCloseable {
         Grant grant = new Grant(expected, target, channel, revision);
         if (grants.putIfAbsent(id, grant) != null) throw new IOException("本篇已经开始研究。");
         try {
+            // A recovered TeX build or a manual save can advance the paper without a model round.
+            // Pin the return step before reserving any review or verification request.
+            var routed = expected.reproveIfChanged(revision);
+            if (routed != expected) {
+                if (routed.status() == ResearchRun.Status.LIMIT && channel.continueVerification())
+                    routed = routed.extend();
+                notebook.saveRun(id, routed);
+            }
             return scheduler.schedule(id).whenComplete((run, failure) -> {
                 grants.remove(id, grant);
                 grant.channel.close();
             });
-        } catch (RuntimeException failure) {
+        } catch (IOException | RuntimeException failure) {
             grants.remove(id, grant);
             grant.channel.close();
             throw failure;

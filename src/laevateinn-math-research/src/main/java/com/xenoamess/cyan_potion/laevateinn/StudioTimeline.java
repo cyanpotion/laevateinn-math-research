@@ -165,7 +165,7 @@ final class StudioTimeline {
                 ? Integer.parseInt(revision, 1, revision.indexOf('-'), 10) : 0;
     }
 
-    record ProofHistory(int passed, int revised, int revisionStep) { }
+    record ProofHistory(int passed, int revised, int revisionStep, boolean localChange) { }
 
     static ProofHistory proofHistory(ResearchRun run) {
         if (run.step() < 4 || run.step() > 6 || run.phase() == ResearchRun.Status.COLLISION
@@ -173,8 +173,12 @@ final class StudioTimeline {
                 || run.skipped().contains(4)) return null;
         var target = currentTarget(run.history());
         int i = target.size() - 1;
+        int local = -1;
         // The completed review of the same edition can lie between proof and a citation edit.
-        while (i >= 0 && (target.get(i).action() != ResearchRun.Action.PASS || target.get(i).step() == 5)) i--;
+        while (i >= 0 && (target.get(i).action() != ResearchRun.Action.PASS || target.get(i).step() == 5)) {
+            if (target.get(i).action() == ResearchRun.Action.REPROVE && local < 0) local = i;
+            i--;
+        }
         if (i < 0) return null;
         var pass = target.get(i);
         var proof = pass.report();
@@ -188,6 +192,16 @@ final class StudioTimeline {
 
         // The latest proof can be older than the visible event list. Follow the actual edit, never a quoted gap.
         int revised = 0, revisionStep = 0;
+        // A saved draft can already have been reviewed before the local version check ran.
+        // Only the check identifies which revision now needs proof, not those earlier replies.
+        if (local >= 0) {
+            var change = target.get(local);
+            revision = change.proofRevision();
+            revisionStep = change.step();
+            revised = edition(revision);
+            if (revised <= passed) return null;
+            i = local;
+        }
         for (var event : target.subList(i + 1, target.size())) {
             if (event.action() == ResearchRun.Action.QUARANTINE || event.action() == ResearchRun.Action.UNKNOWN
                     || event.step() < 4 || event.step() > 6) return null;
@@ -203,7 +217,7 @@ final class StudioTimeline {
         // Ready and capped runs have no pending request. Once dispatched the workflow must agree.
         if (run.step() == 4 && run.status() == ResearchRun.Status.PENDING
                 && run.proofRevisionStep() != revisionStep) return null;
-        return new ProofHistory(passed, revised, revisionStep);
+        return new ProofHistory(passed, revised, revisionStep, local >= 0);
     }
 
     private static void appendProofHistory(StringBuilder text, ResearchRun run) {
@@ -211,10 +225,13 @@ final class StudioTimeline {
         if (proof == null) return;
         String previous = "\n按研究记录，第 " + proof.passed() + " 版已通过第 4 步全文核验。";
         if (proof.revised() != 0) {
-            text.append(previous).append("第 ").append(proof.revisionStep()).append(" 步修稿后，第 ")
+            text.append(previous).append("第 ").append(proof.revisionStep())
+                    .append(proof.localChange() ? " 步发现稿件已换版，第 " : " 步修稿后，第 ")
                     .append(proof.revised()).append(" 版待补验。");
         } else if (run.step() == 5) {
             text.append(previous).append("当前为第 5 步审稿。");
+        } else if (run.step() == 6) {
+            text.append(previous).append("当前为第 6 步。");
         }
     }
 
@@ -362,6 +379,7 @@ final class StudioTimeline {
             case STOP -> "停止研究";
             case RESUME -> event.attempt() == null ? "恢复研究" : "恢复研究，保留原请求，未重发";
             case RECOVER -> "已解除阻碍，保留本组计数";
+            case REPROVE -> StudioReview.LOCAL_REPROOF;
             case EXTEND -> "本组已达上限，人工同意续至第 " + (event.group() + 1) + " 组";
             case SKIP -> "本组已达上限，人工跳过，保留 "
                     + summary(event.gaps(), history.subList(0, index)).count() + " 项缺口";

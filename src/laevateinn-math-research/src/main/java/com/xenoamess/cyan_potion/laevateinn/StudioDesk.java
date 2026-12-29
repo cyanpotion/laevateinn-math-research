@@ -265,6 +265,11 @@ final class StudioDesk {
                 && run.status() != ResearchRun.Status.READY) return "";
         if (!lastReview.refersTo(run) || edition != reviewEdition) {
             String proof = StudioResearch.proofCaption(run, edition);
+            if (run.step() == 6) {
+                var history = StudioTimeline.proofHistory(run);
+                if (history != null && history.revised() == 0 && history.passed() == edition)
+                    proof = "第 " + edition + " 版已通过第 4 步，当前为第 6 步。";
+            }
             String caption = proof.isEmpty() ? "当前稿件 · 第 " + edition + " 版" : proof;
             reviewText = caption + previousReview(run, edition);
             lastReview = new WeakReference<>(run);
@@ -334,14 +339,22 @@ final class StudioDesk {
                 && run.status() != ResearchRun.Status.READY) return "";
         if (!lastProof.refersTo(run)) {
             lastProgress = previousProof(run);
-            lastStatus = switch (run.proofRevisionStep()) {
-                case 5 -> "审稿改版后补证中";
-                case 6 -> "引用修订后补证中";
-                default -> "本轮进行中";
-            };
+            lastStatus = pendingProofStatus(run);
             lastProof = new WeakReference<>(run);
         }
         return lastProgress;
+    }
+
+    private static String pendingProofStatus(ResearchRun run) {
+        int step = run.proofRevisionStep();
+        if (step == 0) return "本轮进行中";
+        // A local check only knows that the version changed, not who edited it or why.
+        for (var event : run.history().reversed()) {
+            if (event.step() == 4) continue;
+            if (event.action() == ResearchRun.Action.REPROVE) return "换版后补证中";
+            break;
+        }
+        return step == 5 ? "审稿改版后补证中" : "引用修订后补证中";
     }
 
     private static String previousProof(ResearchRun run) {
@@ -355,6 +368,11 @@ final class StudioDesk {
                 default -> false;
             };
             if (intervening) continue;
+            if (revised && event.action() == ResearchRun.Action.REPROVE) {
+                if (run.pending() != null && !event.proofRevision().equals(run.pending().revision())) return "";
+                return "第 " + event.step() + " 步发现稿件已换版，"
+                        + (run.pending() == null ? "新版待补证。" : "正在为新版补证。");
+            }
             var report = event.report();
             if (event.action() != ResearchRun.Action.RETRY || report == null || event.attempt() == null
                     || run.pending() != null && !report.revision().equals(run.pending().revision())) return "";

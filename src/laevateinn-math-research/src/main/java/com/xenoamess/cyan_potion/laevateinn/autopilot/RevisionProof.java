@@ -55,23 +55,31 @@ public final class RevisionProof {
 
     private static Optional<StepReport> previousReport(Notebook book, String id, String revision, Path profile,
                                                         String account, String harness) throws IOException {
-        var run = book.run(id).orElse(null);
+        if (revision == null || revision.isBlank()) return Optional.empty();
+        // Approval previews use the same transition as dispatch, without recording it.
+        var run = book.run(id).map(saved -> saved.reproveIfChanged(revision)).orElse(null);
         if (run == null || run.step() != 4
                 || run.pending() != null && !run.pending().revision().equals(revision)) return Optional.empty();
 
         // Pauses, group decisions and further proof attempts can follow the original editing event.
         // Never look past a newer revision, a different proof pass or a change of research question.
-        String prior = null;
+        ResearchRun.Event edit = null;
         for (var event : run.history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE) break;
-            if (ResearchRun.requiresRevisionProof(event)) {
-                if (prior != null || !event.report().revision().equals(revision)) break;
-                prior = event.attempt().revision();
+            if (event.action() == ResearchRun.Action.REPROVE || ResearchRun.requiresRevisionProof(event)) {
+                String target = event.action() == ResearchRun.Action.REPROVE
+                        ? event.proofRevision() : event.report().revision();
+                if (edit != null || !target.equals(revision)) break;
+                edit = event;
             }
             if (event.step() != 4 || event.action() != ResearchRun.Action.PASS) continue;
+            // A local save has no editing request. The preceding proof pass identifies its
+            // candidate, which must still be the immediately preceding archived edition.
+            if (edit == null || event.attempt() == null) break;
+            String prior = event.attempt().revision();
+            if (edit.attempt() != null && !edit.attempt().revision().equals(prior)) break;
             var report = event.report();
-            if (prior == null || event.attempt() == null || !prior.equals(event.attempt().revision())
-                    || report == null || !prior.equals(report.revision()) || !report.gaps(4).isEmpty()) break;
+            if (report == null || !prior.equals(report.revision()) || !report.gaps(4).isEmpty()) break;
             // withOpinion records the independent request last. Legacy passes may lack this binding.
             var opinion = report.receipts().getLast();
             if (opinion.check() != StepReport.Check.MODEL_OPINION) break;

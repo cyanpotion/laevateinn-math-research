@@ -40,7 +40,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Durable action names for audit and recovery. */
     public enum Action {
         DISPATCH, UNKNOWN, REJECT, INTERRUPT, INSTRUCT, QUARANTINE, RETRY, BLOCK, PASS,
-        PAUSE, STOP, RESUME, RECOVER, EXTEND, SKIP, COLLISION, DERIVE, ABANDON, REAUDIT, RECHECK
+        PAUSE, STOP, RESUME, RECOVER, EXTEND, SKIP, COLLISION, DERIVE, ABANDON, REAUDIT, RECHECK, REPROVE
     }
 
     /** Potential role calls for one reservation. Only the local budget records actual starts. */
@@ -105,7 +105,13 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     public record Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
                         StepReport report, List<String> gaps,
                         @JsonInclude(JsonInclude.Include.NON_NULL) InstructionReceipt instructionReceipt,
-                        @JsonInclude(JsonInclude.Include.NON_NULL) Integer nextLimit) {
+                        @JsonInclude(JsonInclude.Include.NON_NULL) Integer nextLimit,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) String proofRevision) {
+        public Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
+                     StepReport report, List<String> gaps, InstructionReceipt receipt, Integer nextLimit) {
+            this(action, step, group, attempt, instruction, report, gaps, receipt, nextLimit, null);
+        }
+
         public Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
                      StepReport report, List<String> gaps, InstructionReceipt instructionReceipt) {
             this(action, step, group, attempt, instruction, report, gaps, instructionReceipt, null);
@@ -118,6 +124,10 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
 
         public Event {
             Objects.requireNonNull(action);
+            if (action == Action.REPROVE ? proofRevision == null || proofRevision.isBlank()
+                    || step != 5 && step != 6 || attempt != null || report != null || instruction != null
+                    || instructionReceipt != null || !List.of(REVISION_PROOF_GAP).equals(gaps)
+                    : proofRevision != null) throw new IllegalArgumentException("补验事件与稿件不符");
             if (nextLimit != null && (action != Action.EXTEND || step < 1 || step > 7 || group < 1
                     || attempt != null || report != null || instruction != null || instructionReceipt != null
                     || nextLimit < 1)) {
@@ -472,14 +482,29 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 && event.report.localGaps().contains(REVISION_PROOF_GAP);
     }
 
-    private record Continuation(int step, int group, int used, Event edit) {}
+    /** Manuscript saves outside a model round have no associated request or review score. */
+    public ResearchRun reproveIfChanged(String revision) {
+        if (status() != Status.READY || step != 5 && step != 6 || skipped().contains(4)) return this;
+        for (var event : history.reversed()) {
+            if (event.action == Action.DERIVE) break;
+            if (event.step != 4 || event.action != Action.PASS) continue;
+            if (event.report == null || event.attempt == null || event.report.revision().equals(revision)) break;
+            var events = new ArrayList<>(history);
+            events.add(new Event(Action.REPROVE, step, group, null, null, null,
+                    List.of(REVISION_PROOF_GAP), null, null, revision));
+            return new ResearchRun(id, limit, step, group, used, phase, hold, null, gaps, events).routeRevision();
+        }
+        return this;
+    }
+
+    private record Continuation(int step, int group, int used, String revision, int editStep) {}
 
     /** The step that changed the manuscript under verification, even after several proof retries. */
     public int proofRevisionStep() {
         if (step != 4 || status() != Status.PENDING || pending == null) return 0;
         var continuation = revisionContinuation();
-        if (continuation == null || !pending.revision.equals(continuation.edit.report.revision())) return 0;
-        return continuation.edit.step;
+        if (continuation == null || !pending.revision.equals(continuation.revision)) return 0;
+        return continuation.editStep;
     }
 
     // Recover the editing step from its settled request, including a later decision at the limit.
@@ -499,12 +524,25 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 if (event.action == Action.PAUSE || event.action == Action.STOP
                         || event.action == Action.RESUME || event.action == Action.INSTRUCT) continue;
             }
+            if (decision == null && event.action == Action.REPROVE) {
+                // Recover the last settled ordinal, including interrupted calls but not pre-send rejects.
+                int spent = 0;
+                for (var past : history.reversed()) {
+                    if (past.action == Action.DERIVE) break;
+                    if (past.step != event.step || past.group != event.group || past.attempt == null) continue;
+                    if (past.report != null || past.action == Action.INTERRUPT) {
+                        spent = past.attempt.number;
+                        break;
+                    }
+                }
+                return new Continuation(event.step, event.group, spent, event.proofRevision, event.step);
+            }
             if (!requiresRevisionProof(event)) return null;
-            if (decision == null) return new Continuation(event.step, event.group, event.attempt.number, event);
+            if (decision == null) return new Continuation(event.step, event.group, event.attempt.number, event.report.revision(), event.step);
             if (event.attempt.number != groupLimit(event.step, event.group)) return null;
             // Extending the editing step grants its next group. Skipping review still requires proof.
-            return decision.action == Action.EXTEND ? new Continuation(event.step, event.group + 1, 0, event)
-                    : new Continuation(6, 1, 0, event);
+            return decision.action == Action.EXTEND ? new Continuation(event.step, event.group + 1, 0, event.report.revision(), event.step)
+                    : new Continuation(6, 1, 0, event.report.revision(), event.step);
         }
         return null;
     }

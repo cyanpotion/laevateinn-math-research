@@ -87,6 +87,8 @@ final class StudioDecisions {
                         + " 步，未自动发送请求。";
             };
             case RECHECK -> "未上架。请在「处理研究」中选择「重核引用」，原记录和本组次数已保留。";
+            case REPROVE -> StudioReview.LOCAL_REPROOF + "。"
+                    + (next.phase() == ResearchRun.Status.LIMIT ? "第 4 步本组次数已用完，请点「处理研究」。" : "");
             case REAUDIT -> "已回到第 6 步，从初核重新开始。原记录已保留。请重新授权自动研究。";
             case DERIVE -> "已选 A，保留原稿，回到第 1 步。衍生目标仍需另存并重新查重，未自动发送请求。";
             case ABANDON -> "已选 C，本次研究记为失败。保留原稿和证据，未上架。";
