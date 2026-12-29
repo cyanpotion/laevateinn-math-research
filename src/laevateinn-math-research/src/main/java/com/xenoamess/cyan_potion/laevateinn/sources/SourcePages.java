@@ -23,7 +23,7 @@ final class SourcePages extends PDFTextStripper {
     private final StringWriter page = new StringWriter();
     private final StringJoiner hits = new StringJoiner("、");
     private int extracted, matchedPage;
-    private long characters, capacity = 500_000;
+    private long characters, capacity;
     private boolean searchable;
 
     private SourcePages(int first, int last, String term, Ranges quotePages) {
@@ -110,14 +110,12 @@ final class SourcePages extends PDFTextStripper {
 
     @Override public void processPage(PDPage current) throws IOException {
         if (Thread.currentThread().isInterrupted()) throw new IOException();
-        if (quotePages != null) {
-            if (!quotePages.contains(getCurrentPageNo())) return;
-            // PDFBox holds glyph positions for the current page. Reserve space for the positions,
-            // their text and the document without charging later pages for earlier ones.
-            var vm = Runtime.getRuntime();
-            capacity = (vm.maxMemory() - vm.totalMemory() + vm.freeMemory()) / 512;
-            characters = 0;
-        }
+        if (quotePages != null && !quotePages.contains(getCurrentPageNo())) return;
+        // Both keyword search and quote checks retain PDFBox glyph positions for one page.
+        // Reserve room for its layout and text using the heap still available on this page.
+        var vm = Runtime.getRuntime();
+        capacity = (vm.maxMemory() - vm.totalMemory() + vm.freeMemory()) / 512;
+        characters = 0;
         super.processPage(current);
     }
 

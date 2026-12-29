@@ -146,6 +146,21 @@ class SourceDeskTest {
         assertTrue(save(query + "path").contains("登记页未提取到文字"));
     }
 
+    @Test void locatesTheFinalPageAfterHalfAMillionRegisteredCharacters() throws Exception {
+        String[] pages = new String[1001];
+        Arrays.fill(pages, ("x".repeat(64) + "\n").repeat(8));
+        pages[0] = "Unregistered final theorem";
+        pages[1000] = "The final theorem covers private cases.";
+        writeTextPdf(pages);
+        save(form().replace("页码=2-3", "页码=2-1001"));
+
+        // The 999 intervening pages contain 511,488 visible glyphs in the authorized range.
+        String result = save("操作=定位\n编号=S1\n关键词=FINAL theorem");
+        assertTrue(result.contains("仅查登记的第 2-1001 页"), result);
+        assertTrue(result.contains("文字匹配 PDF 第 1001 页。"), result);
+        assertFalse(result.contains("private") || result.contains("theorem") || result.contains(pdf.toString()));
+    }
+
     private void writeTextPdf(String... lines) throws IOException {
         try (var doc = new PDDocument()) {
             var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
