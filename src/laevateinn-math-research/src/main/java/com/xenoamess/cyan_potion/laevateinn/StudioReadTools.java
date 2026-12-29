@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.sources.ReadingPassages.Passage;
+
 import java.awt.Color;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -18,6 +20,7 @@ final class StudioReadTools {
     private record Snapshot(Path collection, String paper, int edition, String hash) {}
 
     private Snapshot current;
+    private Passage passage;
     private List<Integer> marks = List.of();
     private boolean marksReady;
     private StudioReaderIndex.Result result;
@@ -27,6 +30,15 @@ final class StudioReadTools {
     int markCount() { return marks.size(); }
     boolean marked(int page) { return marks.contains(page); }
     boolean matches(String hash) { return current != null && current.hash().equals(hash); }
+    void locate(Passage selected, String hash) {
+        passage = matches(hash) ? selected : null;
+    }
+
+    Passage passage(ResearchSession s) {
+        return passage != null && current != null && s.paper != null && current.paper().equals(s.paper.id())
+                && current.edition() == s.edition && current.collection().equals(s.collection)
+                && passage.page() == s.page + 1 ? passage : null;
+    }
 
     static String hash(byte[] bytes) {
         try {
@@ -37,6 +49,7 @@ final class StudioReadTools {
     }
 
     void opened(ResearchSession s, String hash) {
+        passage = null;
         var next = s.paper == null || s.pdf == null || hash == null ? null
                 : new Snapshot(s.collection, s.paper.id(), s.edition, hash);
         if (current != null && current.equals(next)) return;

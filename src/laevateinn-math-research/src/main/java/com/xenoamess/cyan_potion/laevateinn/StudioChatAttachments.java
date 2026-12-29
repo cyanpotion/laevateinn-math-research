@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
+import com.xenoamess.cyan_potion.laevateinn.sources.ReadingPassages.Passage;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.window.ChatFilePicker;
 import java.io.IOException;
@@ -12,16 +13,23 @@ import java.util.function.Consumer;
 
 /** Per-conversation snapshots. Only the game thread mutates the selection. */
 final class StudioChatAttachments {
+    enum Origin { NONE, TOPIC, MANUSCRIPT, IMPORTED }
+    private record Reading(String key, Notebook library, Origin origin, Passage passage) {}
+
     private static final int ROWS = 6;
     private final LinkedHashMap<String, ChatDocument> selected = new LinkedHashMap<>();
     private List<Paper> choices = List.of();
     private boolean panel, shelf, busy;
-    private String notice = "", automatic;
+    private String notice = "";
+    private Reading reading;
     private int page, request;
     private Notebook library;
     Consumer<ChatFilePicker.Reply> chooser = ChatFilePicker::choose;
 
     List<ChatDocument> documents() { return List.copyOf(selected.values()); }
+    ChatDocument automatic() { return reading == null ? null : selected.get(reading.key()); }
+    Origin origin() { return reading == null ? Origin.NONE : reading.origin(); }
+    Passage passage() { return reading == null ? null : reading.passage(); }
     boolean open() { return panel; }
     boolean busy() { return busy; }
     boolean shelf() { return shelf; }
@@ -65,14 +73,6 @@ final class StudioChatAttachments {
             selected.put(document.digest(), document);
     }
 
-    List<String> examples() {
-        ChatDocument pdf = selected.values().stream().filter(d -> d.kind() == ChatDocument.Kind.PDF).findFirst().orElse(null);
-        if (pdf != null) return List.of("请解读第 " + pdf.page() + " 页，解释关键概念。", "请梳理这份 PDF 的结构和核心论点。",
-                "请总结全文，并标出关键内容的页码。");
-        if (selected.isEmpty()) return StudioChat.EXAMPLES;
-        return List.of("请概括附件的主要内容。", "请解释材料中的关键概念。", "有哪些值得进一步核对的结论？");
-    }
-
     private int start(String message) {
         notice = message;
         busy = true;
@@ -92,13 +92,47 @@ final class StudioChatAttachments {
 
     void reading(ResearchSession s) {
         var paper = s.paper;
-        if (paper == null || s.edition < 1 || s.edition > paper.versions().size() || s.pages <= 0
-                || paper.versions().get(s.edition - 1).pdf().isEmpty()) return;
-        String key = key(paper, s.edition);
-        if (key.equals(automatic) && library == s.notebook && selected.get(key).page() == s.page + 1) return;
-        if (automatic != null) selected.remove(automatic);
-        automatic = null;
-        load(s, paper, s.edition, s.page + 1, true);
+        int version = s.edition;
+        boolean valid = paper != null && version >= 0 && version <= paper.versions().size()
+                && (version > 0 || paper.versions().isEmpty());
+        boolean pdf = valid && version > 0 && paper.versions().get(version - 1).pdf().isPresent();
+        int at = pdf ? s.page + 1 : 1;
+        if (reading != null) {
+            if (pdf && reading.library() == s.notebook && reading.key().equals(key(paper, version))
+                    && automatic().page() == at && s.readTools.matches(automatic().digest())) {
+                reading = new Reading(reading.key(), reading.library(), reading.origin(), s.readTools.passage(s));
+                return;
+            }
+            selected.remove(reading.key());
+            reading = null;
+        }
+        if (valid) load(s, paper, version, at, true);
+    }
+
+    private static ChatDocument material(Notebook notebook, Paper paper, int version, int at, Origin origin)
+            throws IOException {
+        String id = paper.id();
+        if (version == 0) {
+            if (origin != Origin.TOPIC) throw new IOException();
+            var topic = notebook.origin(id).orElseThrow(IOException::new);
+            return ChatDocument.text(paper.title() + " · 开题题面（尚无已保存稿件）", topic.question());
+        }
+        String title = title(paper, version);
+        if (paper.versions().get(version - 1).pdf().isPresent())
+            return ChatDocument.pdf(title, notebook.readingPdf(id, version).bytes(), at);
+
+        // The editor buffer, working copy and repair proposals are outside this edition.
+        String text;
+        if (origin == Origin.IMPORTED) {
+            if (version != 1) throw new IOException();
+            text = notebook.legacySource(id).orElseThrow(IOException::new);
+        } else {
+            var draft = notebook.draft(id, version);
+            text = draft.isPresent() ? draft.get().title() + "\n\n" + draft.get().body()
+                    : notebook.store().readVersion(id, version);
+        }
+        if (text.isBlank()) throw new IOException();
+        return ChatDocument.text(title + " · 已存档正文", text);
     }
 
     private void load(ResearchSession s, Paper paper, int version, int at, boolean fromDesk) {
@@ -107,14 +141,19 @@ final class StudioChatAttachments {
         int job = start("正在读取「" + paper.title() + "」…");
         Thread.startVirtualThread(() -> {
             try {
-                var title = title(paper, version);
-                var doc = paper.versions().get(version - 1).pdf().isPresent()
-                        ? ChatDocument.pdf(title, notebook.readingPdf(paper.id(), version).bytes(), at)
-                        : ChatDocument.text(title, notebook.store().readVersion(paper.id(), version));
+                var origin = notebook.kind(paper.id()) == Notebook.Kind.IMPORTED ? Origin.IMPORTED
+                        : version == 0 ? Origin.TOPIC : Origin.MANUSCRIPT;
+                var doc = material(notebook, paper, version, at, origin);
                 finish(s, job, notebook, () -> {
+                    if (fromDesk && (s.paper != paper || s.edition != version
+                            || doc.kind() == ChatDocument.Kind.PDF && (s.page + 1 != at || !s.readTools.matches(doc.digest())))) {
+                        notice = "阅读位置或稿件已变化，请重新打开本篇核对。";
+                        return;
+                    }
                     selected.remove(doc.digest());
                     if (fromDesk) {
-                        automatic = key;
+                        reading = new Reading(key, notebook, origin,
+                                doc.kind() == ChatDocument.Kind.PDF ? s.readTools.passage(s) : null);
                         selected.putFirst(key, doc);
                     } else selected.put(key, doc);
                     library = notebook;
@@ -197,7 +236,7 @@ final class StudioChatAttachments {
                     if (!checked(row)) { load(s, book, version, 1, false); return; }
                     key = key(book, version);
                 } else key = List.copyOf(selected.keySet()).get(index);
-                if (key.equals(automatic)) automatic = null;
+                if (reading != null && key.equals(reading.key())) reading = null;
                 selected.remove(key);
                 page = Math.min(page, pages() - 1);
             }

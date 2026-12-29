@@ -137,9 +137,14 @@ final class StudioChatPage {
         var examples = chat.examples();
         boolean reading = examples.size() > 2;
         emblem(reading ? 214 : 252);
-        String greeting = reading ? "想从附件的哪一部分聊起？" : "今天，我们从哪里开始？";
+        String greeting = switch (chat.attachments().origin()) {
+            case TOPIC -> "我们从题目的哪一步聊起？";
+            case MANUSCRIPT -> "这版论文，想先看哪里？";
+            case IMPORTED -> "想怎么读这份 PDF？";
+            default -> reading ? "想从附件的哪一部分聊起？" : "今天，我们从哪里开始？";
+        };
         c.title(greeting, 444 - greeting.length() * 17, reading ? 315 : 370, 34, INK);
-        String sub = reading ? "点选一个问题，或写下你想弄懂的地方。" : "写下一个猜想，或是刚才没想通的那一步。";
+        String sub = reading ? "点选后可修改问题，确认发送后才会交给模型。" : "写下一个猜想，或是刚才没想通的那一步。";
         c.text(sub, 444 - c.width(sub, 20) / 2, reading ? 354 : 413, 20, MUTE);
         for (int i = 0; i < examples.size(); i++) {
             int y = (reading ? 388 : 463) + i * 70;
@@ -151,7 +156,17 @@ final class StudioChatPage {
             g.drawRoundRect(150, y, 588, 56, 23, 23);
             g.setColor(WARM);
             star(180, y + 28, 8);
-            StudioPool.excerpt(g, examples.get(i), 202, y + 36, 480, 20, 1, INK, true);
+            if (reading) {
+                String mode = switch (i) {
+                    case 0 -> "直观解释";
+                    case 1 -> "逐步推导";
+                    default -> "梳理要点";
+                };
+                c.text(mode, 202, y + 35, 20, WARM);
+                g.setColor(RULE);
+                g.drawLine(298, y + 16, 298, y + 40);
+                StudioPool.excerpt(g, examples.get(i), 314, y + 35, 366, 18, 1, INK, true);
+            } else StudioPool.excerpt(g, examples.get(i), 202, y + 36, 480, 20, 1, INK, true);
             c.text("↗", 693, y + 35, 23, MUTE);
         }
         String storage = chat.dialogue.temporary()
@@ -405,6 +420,11 @@ final class StudioChatPage {
             int noticeWidth = c.width(notice, 16);
             if (noticeWidth <= 268) c.text(notice, 823 - noticeWidth, 849, 16, WARM);
             else StudioPool.excerpt(g, notice, 555, 837, 268, 16, 2, WARM, false);
+            return;
+        }
+        if (!chat.busy() && !files.busy() && files.count() > 0 && !chat.dialogue.turns().isEmpty()) {
+            chip("chat_example_0", "直观解释", 555, 823, 128, 40, false, true);
+            chip("chat_example_1", "逐步推导", 695, 823, 128, 40, false, true);
             return;
         }
         String hint = chat.busy() ? "所选模型和推理强度用于下一条消息" : "Enter 发送   Shift+Enter 换行   Esc 收起";

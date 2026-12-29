@@ -115,6 +115,29 @@ final class StudioChatAttachmentLayoutTest {
         assertNotNull(canvas.find("chat_effort"));
     }
 
+    @Test void existingConversationCanAskAboutTheCurrentPageWithoutLosingAnEditedDraft() throws Exception {
+        var dialogue = room.chat.dialogue;
+        var ticket = dialogue.begin(room, "先聊另一个问题");
+        assertTrue(dialogue.completed(room, ticket, "好的。"));
+        room.chat.attachments().add(ChatDocument.pdf("paper.pdf", book(), 2));
+        paint();
+        click("chat_example_0");
+        assertTrue(room.chat.input.text().contains("直观解释第 2 页"));
+        click("chat_example_1");
+        assertTrue(room.chat.input.text().contains("逐步推导"));
+        room.chatText("请特别解释引理一。");
+        String edited = room.chat.input.text();
+        click("chat_example_0");
+        assertEquals(edited, room.chat.input.text());
+        assertEquals(1, dialogue.turns().size());
+        assertFalse(room.chat.busy());
+        click("chat_attachments");
+        click("chat_attach_0");
+        click("chat_attach_done");
+        assertNull(canvas.find("chat_example_0"));
+        assertEquals(edited, room.chat.input.text());
+    }
+
     @Test void attachmentPagesOwnAllControlsAndDoneCannotDoubleClickSend() throws Exception {
         room.chatText("请对比结论");
         var files = room.chat.attachments();

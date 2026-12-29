@@ -1488,6 +1488,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         if (id.equals("chat") && (screen == Screen.ROOM || screen == Screen.READER || screen == Screen.DESK
                 || advisor.planEnabled() || chat.busy())) {
+            if (reading != null) reading.locateForChat(this);
             leaveReading();
             chat.open(this);
             return;

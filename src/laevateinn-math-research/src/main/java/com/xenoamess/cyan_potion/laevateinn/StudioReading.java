@@ -131,6 +131,14 @@ final class StudioReading {
 
     private Passage current() { return parts.get(index); }
 
+    /** Keep only the displayed original passage. Translation and local notes stay in the reader. */
+    void locateForChat(ResearchSession s) throws IOException {
+        if (!stillReading(s, index) || active != null || !s.progress.isEmpty()) return;
+        var selected = current();
+        if (s.page != selected.page() - 1) s.showPage(selected.page() - 1);
+        s.readTools.locate(selected, visit.digest());
+    }
+
     void paint(StudioCanvas c, ResearchSession s) {
         page.paint(c, current(), entries[index], mode, index, parts.size(), completed,
                 document.unreadablePages(), s.progress.isEmpty());
@@ -148,10 +156,9 @@ final class StudioReading {
             case "reading_source", "reading_chinese", "reading_parallel", "reading_notes" ->
                     select(index, id.substring("reading_".length()));
             case "reading_pdf" -> {
-                int target = current().page() - 1;
-                if (s.page != target) s.showPage(target);
+                locateForChat(s);
                 s.reading = null;
-                s.message = "已回到第 " + (target + 1) + " 页。伴读译注只保存在本机。";
+                s.message = "已回到第 " + (s.page + 1) + " 页。伴读译注只保存在本机。";
             }
             case "reading_jump" -> s.edit("跳到原文页 · 输入 1 至 " + document.pageCount(), "" + current().page(), value -> {
                 if (s.reading != this) return;
