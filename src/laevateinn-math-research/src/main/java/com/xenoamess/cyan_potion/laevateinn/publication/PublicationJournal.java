@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Confirmation;
@@ -35,7 +36,7 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * Durable release checkpoints for one player's edition. A new account or changed PDF cannot
+ * Durable release checkpoints for one player's edition. A new account or changed file cannot
  * bypass an existing reservation on the same site. Opening a journal never performs a request.
  */
 public final class PublicationJournal {
@@ -61,11 +62,22 @@ public final class PublicationJournal {
      * A local checkpoint.
      * @param recordedAt local observation time
      * @param receipt corresponding progress or verified record
+     * @param supplementSha256 digest of this attempt's research.zip, empty for PDF-only attempts
      */
-    public record Checkpoint(Instant recordedAt, Receipt receipt) {
+    public record Checkpoint(Instant recordedAt, Receipt receipt, String supplementSha256) {
+        /** A checkpoint from a PDF-only publication. */
+        public Checkpoint(Instant recordedAt, Receipt receipt) {
+            this(recordedAt, receipt, "");
+        }
+
+        private void checkSupplement(String digest) throws IOException {
+            if (!supplementSha256.equals(digest)) {
+                throw new IOException("research.zip 与本版发布记录不符，请核对原附件，勿重复提交。");
+            }
+        }
     }
 
-    // Only this narrow representation reaches disk. Never serialize a client, raw identifier or exception.
+    // Format 2 adds only the archive digest to these fields. Never serialize a client or raw identifier.
     private record Entry(int format, long millis, String binding, Stage stage, long depositId,
                          String doi, String conceptDoi) {
     }
@@ -82,7 +94,7 @@ public final class PublicationJournal {
             .build();
     private static final String CHECK_ORIGINAL = "发布日志无法核对。请保留日志，在原账号核查草稿与公开记录，勿重复提交。";
     private static final int MAX_BYTES = 16 * 1024;
-    // Format 1 has six rows of at most 300 bytes even with 19-digit IDs and both DOIs.
+    // Even in format 2, five progress rows under 300 bytes and one verified row under 360 fit.
     private static final int RELEASE_BYTES = 2 * 1024;
     private final Path file;
     private final Object directoryKey;
@@ -90,7 +102,7 @@ public final class PublicationJournal {
     private final String paperId;
     private final String version;
     private final String sha256;
-    private final String binding;
+    private final String pdfBinding;
     // A disappearing log is an unresolved release even if the next filesystem read reports "absent".
     private volatile boolean observed;
 
@@ -114,7 +126,7 @@ public final class PublicationJournal {
         }
         this.sha256 = sha256;
         String edition = hash(site.name(), this.paperId, this.version);
-        binding = hash(edition, identifier(accountId), sha256);
+        pdfBinding = hash(edition, identifier(accountId), sha256);
         Path root = directory.toAbsolutePath().normalize();
         try {
             // Check existing ancestors before creating the first missing component.
@@ -150,6 +162,16 @@ public final class PublicationJournal {
      */
     public Recovery recovery() throws IOException {
         return recovery(history());
+    }
+
+    /**
+     * Reads the active reservation or published edition without contacting Zenodo.
+     * @return the reviewed research.zip SHA-256, empty for PDF-only or no active attempt
+     * @throws IOException if the journal cannot be validated
+     */
+    public String supplementSha256() throws IOException {
+        var records = history();
+        return recovery(records) == Recovery.CONFIRM_NEW ? "" : records.getLast().supplementSha256;
     }
 
     private static Recovery recovery(List<Checkpoint> records) {
@@ -206,7 +228,8 @@ public final class PublicationJournal {
     }
 
     /**
-     * Rejects an outdated consent form even when a different attempt has since been explicitly denied.
+     * A fresh confirmation following explicit denial can select a new archive. Its history must
+     * still include the exact files of every previously denied attempt.
      * @param client session for the selected account and site
      * @param plan reviewed preview
      * @param review evidence for the confirmed edition
@@ -218,7 +241,7 @@ public final class PublicationJournal {
     public Receipt publish(ZenodoClient client, Plan plan, Review review, Confirmation confirmation,
                            List<Checkpoint> confirmedHistory) throws IOException {
         client.checkPreview(plan, site, paperId, version);
-        return publish(plan.sha256(), save -> client.publish(plan, review, confirmation, save),
+        return publish(plan.sha256(), plan.supplementSha256(), save -> client.publish(plan, review, confirmation, save),
                 List.copyOf(confirmedHistory));
     }
 
@@ -228,12 +251,15 @@ public final class PublicationJournal {
     }
 
     Receipt publish(String planDigest, Release release) throws IOException {
-        return publish(planDigest, release, null);
+        return publish(planDigest, "", release, null);
     }
 
-    private Receipt publish(String planDigest, Release release, List<Checkpoint> confirmed) throws IOException {
+    private Receipt publish(String planDigest, String supplement, Release release, List<Checkpoint> confirmed)
+            throws IOException {
         var observedHistory = new ArrayList<>(history());
-        switch (recovery(observedHistory)) {
+        var action = recovery(observedHistory);
+        if (action != Recovery.CONFIRM_NEW) observedHistory.getLast().checkSupplement(supplement);
+        switch (action) {
             case LOCATE_DRAFT -> throw new IOException("创建结果未知。请在原账号查找草稿，勿重复创建。");
             case INSPECT_DRAFT, INSPECT_UPLOAD -> throw new IOException("本版已有原草稿。请核对草稿编号、文件及元数据。");
             case CHECK_PUBLICATION -> throw new IOException("发布结果未知。请只查询原编号的公开记录，勿重复发布。");
@@ -249,7 +275,7 @@ public final class PublicationJournal {
         try {
             Receipt result = release.send(receipt -> {
                 try {
-                    Checkpoint saved = checkpoint(receipt, observedHistory);
+                    Checkpoint saved = checkpoint(receipt, supplement, observedHistory);
                     if (observedHistory.isEmpty() || !saved.equals(observedHistory.getLast())) {
                         observedHistory.add(saved);
                     }
@@ -298,7 +324,8 @@ public final class PublicationJournal {
         client.checkPreview(plan, site, paperId, version);
         var confirmed = List.copyOf(confirmedHistory);
         if (!confirmed.equals(history())) throw new IOException("发布记录已有变化，请重新核对。");
-        Receipt receipt = verifyPublic(plan.sha256(), id -> client.verifyPublic(plan, id), confirmed);
+        Receipt receipt = verifyPublic(plan.sha256(), plan.supplementSha256(), id -> client.verifyPublic(plan, id),
+                confirmed);
         // A cached VERIFIED receipt bypasses the client's public lookup after a restart.
         client.rememberDeposit(plan, receipt.depositId());
         return receipt;
@@ -310,13 +337,15 @@ public final class PublicationJournal {
     }
 
     Receipt verifyPublic(String planDigest, PublicLookup lookup) throws IOException {
-        return verifyPublic(planDigest, lookup, history());
+        return verifyPublic(planDigest, "", lookup, history());
     }
 
-    private Receipt verifyPublic(String planDigest, PublicLookup lookup, List<Checkpoint> records) throws IOException {
+    private Receipt verifyPublic(String planDigest, String supplement, PublicLookup lookup, List<Checkpoint> records)
+            throws IOException {
         if (!sha256.equals(planDigest) || records.isEmpty() || records.getLast().receipt.depositId() == 0) {
             throw new IOException("请先确认稿件版本和原 Zenodo 记录编号。");
         }
+        records.getLast().checkSupplement(supplement);
         Receipt prior = records.getLast().receipt;
         if (prior.stage() == Stage.VERIFIED) {
             return prior;
@@ -330,7 +359,7 @@ public final class PublicationJournal {
         if (result.stage() == Stage.PENDING) {
             return latestSince(records, history());
         }
-        checkpoint(result, records);
+        checkpoint(result, supplement, records);
         return result;
     }
 
@@ -345,11 +374,12 @@ public final class PublicationJournal {
     }
 
     void checkpoint(Receipt receipt) throws IOException {
-        checkpoint(receipt, List.of());
+        checkpoint(receipt, "", List.of());
     }
 
-    private Checkpoint checkpoint(Receipt receipt, List<Checkpoint> prior) throws IOException {
+    private Checkpoint checkpoint(Receipt receipt, String supplement, List<Checkpoint> prior) throws IOException {
         validate(receipt);
+        String attemptBinding = binding(supplement);
         boolean first = receipt.stage() == Stage.CREATING && prior.isEmpty();
         if (first && observed) throw new IOException(CHECK_ORIGINAL);
         checkStorage(!first);
@@ -369,6 +399,7 @@ public final class PublicationJournal {
                 if ((receipt.stage() == Stage.CREATING || receipt.stage() == Stage.CREATE_REJECTED)
                         && !saved.equals(prior)) throw new IOException(CHECK_ORIGINAL);
                 Receipt last = latestSince(prior, saved);
+                if (receipt.stage() != Stage.CREATING) saved.getLast().checkSupplement(supplement);
                 // The public record can be visible to a reader before the POST acknowledgement arrives.
                 if (receipt.stage() == Stage.VERIFIED && receipt.equals(last)
                         || !prior.isEmpty() && prior.getLast().receipt.stage() == Stage.PUBLISHING
@@ -377,9 +408,11 @@ public final class PublicationJournal {
                 }
                 transition(last, receipt);
             }
-            Entry entry = new Entry(1, System.currentTimeMillis(), binding, receipt.stage(),
-                    receipt.depositId(), receipt.doi(), receipt.conceptDoi());
-            ByteBuffer line = StandardCharsets.UTF_8.encode(JSON.writeValueAsString(entry) + "\n");
+            Entry entry = new Entry(supplement.isEmpty() ? 1 : 2, System.currentTimeMillis(), attemptBinding,
+                    receipt.stage(), receipt.depositId(), receipt.doi(), receipt.conceptDoi());
+            ObjectNode row = JSON.valueToTree(entry);
+            if (!supplement.isEmpty()) row.put("supplementSha256", supplement);
+            ByteBuffer line = StandardCharsets.UTF_8.encode(JSON.writeValueAsString(row) + "\n");
             long size = channel.size();
             // A reservation that cannot be replayed must never authorize the next network write.
             if (receipt.stage() == Stage.CREATING && size > MAX_BYTES - RELEASE_BYTES) {
@@ -392,7 +425,7 @@ public final class PublicationJournal {
             }
             channel.force(true);
             checkStorage(true);
-            return new Checkpoint(Instant.ofEpochMilli(entry.millis), receipt);
+            return new Checkpoint(Instant.ofEpochMilli(entry.millis), receipt, supplement);
         } catch (FileAlreadyExistsException | OverlappingFileLockException conflict) {
             throw new IOException("本版发布操作已登记或正在执行。请先核对原记录。");
         } catch (IOException | SecurityException failed) {
@@ -418,21 +451,35 @@ public final class PublicationJournal {
         List<Checkpoint> records = new ArrayList<>();
         for (String line : text.substring(0, text.length() - 1).split("\n", -1)) {
             Entry entry;
+            String supplement;
             try {
-                entry = JSON.readValue(line, Entry.class);
+                if (!(JSON.readTree(line) instanceof ObjectNode row)) throw new IOException();
+                var digest = row.remove("supplementSha256");
+                entry = JSON.treeToValue(row, Entry.class);
+                if (entry.format == 1 && digest == null) supplement = "";
+                else if (entry.format == 2 && digest != null && digest.isTextual() && !digest.textValue().isEmpty()) {
+                    supplement = digest.textValue();
+                } else throw new IOException();
             } catch (IOException | RuntimeException failed) {
                 throw new IOException("无法识别发布日志。请核查原记录。");
             }
-            if (entry == null || entry.format != 1 || !binding.equals(entry.binding) || entry.millis <= 0) {
-                throw new IOException("发布日志与账号、站点、论文版本或 PDF 摘要不符。");
+            if (!binding(supplement).equals(entry.binding) || entry.millis <= 0) {
+                throw new IOException("发布日志与账号、站点、论文版本或文件摘要不符。");
             }
             Receipt receipt = new Receipt(site, paperId, version, sha256, entry.stage, entry.depositId,
                     entry.doi, entry.conceptDoi);
             validate(receipt);
             transition(records.isEmpty() ? null : records.getLast().receipt, receipt);
-            records.add(new Checkpoint(Instant.ofEpochMilli(entry.millis), receipt));
+            if (receipt.stage() != Stage.CREATING) records.getLast().checkSupplement(supplement);
+            records.add(new Checkpoint(Instant.ofEpochMilli(entry.millis), receipt, supplement));
         }
         return List.copyOf(records);
+    }
+
+    private String binding(String supplement) throws IOException {
+        if (supplement.isEmpty()) return pdfBinding;
+        if (!supplement.matches("[0-9a-f]{64}")) throw new IOException(CHECK_ORIGINAL);
+        return hash(pdfBinding, supplement);
     }
 
     private void validate(Receipt receipt) throws IOException {

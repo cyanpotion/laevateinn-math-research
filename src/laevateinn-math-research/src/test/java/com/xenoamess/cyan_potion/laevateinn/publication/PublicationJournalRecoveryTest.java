@@ -36,6 +36,22 @@ class PublicationJournalRecoveryTest {
         }
     }
 
+    @Test void aLegacyPdfOnlyDraftCanStillBeVerifiedWithoutRewritingItsHistory() throws IOException {
+        // Fixed format 1 fixture, independent of today's writer and account binding calculation.
+        var file = directory.resolve("cf7999b3f89d47ac7011b9430101cab26e1a9c5632e4bc7c6675ebb5b3b6e568.jsonl");
+        String binding = "78a8ca67a6778a1a3247d5cb43c978f206f95192e7d79ad9f52dfdbca754b479";
+        String draft = """
+                {"format":1,"millis":1000,"binding":"%s","stage":"CREATING","depositId":0,"doi":"","conceptDoi":""}
+                {"format":1,"millis":1001,"binding":"%s","stage":"DRAFT","depositId":71,"doi":"","conceptDoi":""}
+                """.formatted(binding, binding);
+        Files.writeString(file, draft);
+        assertEquals("", open().supplementSha256());
+        assertEquals(receipt(Stage.VERIFIED), open().verifyPublic(HASH, id -> receipt(Stage.VERIFIED)));
+        assertEquals(PublicationJournal.Recovery.OPEN_RECORD, open().recovery());
+        assertTrue(Files.readString(file).startsWith(draft));
+        assertFalse(Files.readString(file).contains("supplementSha256"));
+    }
+
     @ParameterizedTest
     @EnumSource(value = Stage.class, names = { "PENDING", "VERIFIED" })
     void publicVerificationCanFinishBeforeThePublishAcknowledgement(Stage response) throws IOException {
