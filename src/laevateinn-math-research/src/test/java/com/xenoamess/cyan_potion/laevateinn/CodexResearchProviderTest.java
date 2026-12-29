@@ -3,9 +3,13 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Capability;
@@ -441,6 +445,61 @@ class CodexResearchProviderTest {
             assertNull(failure.getCause());
             assertFalse(failure.getMessage().contains("private"));
             assertEquals(1, bindings);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"interrupted,UNKNOWN,CODEX_INTERRUPTED", "completed,ACCEPTED,CODEX_NO_ANSWER",
+            "failed,UNKNOWN,UNKNOWN"})
+    void terminalStatusDoesNotInferDeliveryOrEchoServiceText(String status, Delivery delivery,
+                                                              Unavailable.Issue issue) throws Exception {
+        server.events = """
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"%s","items":[]%s}}}
+                """.formatted(status, status.equals("failed")
+                ? ",\"error\":{\"message\":\"private: Codex process exited, connection failed\"}" : "");
+        try (var session = provider.open(request(false, false))) {
+            var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(delivery, failure.delivery());
+            assertEquals(issue, failure.issue());
+            assertEquals(-1, failure.inputTokens());
+            assertEquals(-1, failure.outputTokens());
+            assertNull(failure.getCause());
+            assertFalse(failure.getMessage().contains("private"));
+            assertEquals(1, bindings);
+        }
+    }
+
+    @Test void nativeExitAfterStartReachesTheGameButCannotReleaseOrReplayTheRequest() throws Exception {
+        server.events = """
+                {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":20,"windowDurationMins":300}}}}
+                """;
+        var advisor = SyntheticAdvisor.remembered(home, home, 0);
+        try (var room = new ResearchSession(home, home, false, advisor)) {
+            room.accounts.refresh.close();
+            assertTrue(advisor.followPriority());
+            advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("chosen", "Test", List.of("high"))));
+            advisor.select("chosen", "high");
+            var routes = new ResearchRoutes(List.of(new CodexResearchProvider(binding, room.network, true)));
+            try (var channel = new StudioChannel(room, "trees", home, 70, 5, routes)) {
+                assertEquals(StudioExecution.Mode.CODEX, channel.mode());
+                var request = UUID.randomUUID();
+                var message = new Message("Independent review", "private paper");
+                var pending = new FutureTask<>(() -> channel.sendObserved(request, message, true, true, 5));
+                Thread.startVirtualThread(pending);
+                assertTrue(running.await(10, TimeUnit.SECONDS));
+                server.pipe.destroy();
+                var stopped = assertThrows(ExecutionException.class, () -> pending.get(10, TimeUnit.SECONDS));
+                var failure = assertInstanceOf(Unavailable.class, stopped.getCause());
+                assertEquals(Delivery.UNKNOWN, failure.delivery());
+                assertEquals(Unavailable.Issue.CODEX_PROCESS_EXITED, failure.issue());
+                assertEquals("本机 Codex 进程已退出，请求状态不明，未自动重发，请核对。", channel.unconfirmedNotice());
+                assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class,
+                        () -> channel.sendObserved(request, message, true, true, 5)).delivery());
+                assertEquals(1, bindings);
+                var log = BudgetLog.load(home).receipts();
+                assertEquals(1, log.size());
+                assertEquals(Outcome.UNKNOWN, log.getFirst().usage().outcome());
+            }
         }
     }
 

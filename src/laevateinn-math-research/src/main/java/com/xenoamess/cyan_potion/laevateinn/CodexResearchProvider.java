@@ -119,8 +119,8 @@ final class CodexResearchProvider implements ResearchProvider {
             };
             case ResearchAgent.FailureDiagnostic.Exchange rpc -> switch (rpc.reason()) {
                 case DEADLINE -> Issue.DEADLINE;
-                case DISCONNECTED, CLOSED -> Issue.DISCONNECTED;
-                case WRITE_FAILED -> Issue.CONNECTION;
+                case PROCESS_EXITED -> Issue.CODEX_PROCESS_EXITED;
+                case DISCONNECTED, CLOSED, WRITE_FAILED -> Issue.CODEX_CHANNEL;
                 case MISMATCH, OVERFLOW, MALFORMED -> Issue.PROTOCOL;
                 case REJECTED -> rpc.inputTooLong() ? Issue.INPUT_TOO_LONG : Issue.UNKNOWN;
             };
@@ -128,7 +128,12 @@ final class CodexResearchProvider implements ResearchProvider {
                 case STREAM_DISCONNECTED -> Issue.DISCONNECTED;
                 case HTTP_CONNECTION, STREAM_CONNECTION -> Issue.CONNECTION;
                 case ATTEMPTS_EXHAUSTED -> Issue.SERVICE;
-                case NONE -> turn.kind() == CodexAppServer.FailureKind.TEMPORARY ? Issue.SERVICE : Issue.UNKNOWN;
+                case NONE -> switch (turn.kind()) {
+                    case TEMPORARY -> Issue.SERVICE;
+                    case INTERRUPTED -> Issue.CODEX_INTERRUPTED;
+                    case NO_FINAL_ANSWER -> Issue.CODEX_NO_ANSWER;
+                    default -> Issue.UNKNOWN;
+                };
             };
         };
     }

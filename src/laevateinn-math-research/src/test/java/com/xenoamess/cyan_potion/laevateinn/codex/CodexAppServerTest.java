@@ -790,7 +790,7 @@ class CodexAppServerTest {
             var lost = assertThrows(CodexExchangeException.class,
                     () -> server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}));
             assertEquals(Stage.COMPLETION, lost.stage());
-            assertEquals(Reason.DISCONNECTED, lost.reason());
+            assertEquals(Reason.PROCESS_EXITED, lost.reason());
             assertEquals("decline", wire.reply("file").at("/result/decision").textValue());
         }
     }
@@ -838,7 +838,7 @@ class CodexAppServerTest {
         try (var rpc = new CodexStdio(beforeReply)) {
             var lost = replyFailure(beforeReply, rpc, null);
             assertEquals(Stage.REPLY, lost.stage());
-            assertEquals(Reason.DISCONNECTED, lost.reason());
+            assertEquals(Reason.PROCESS_EXITED, lost.reason());
         }
         var unknown = new FakeProcess();
         try (var server = unknown.openTurn(root)) {
@@ -897,6 +897,40 @@ class CodexAppServerTest {
                 }
                 assertThrows(IllegalStateException.class, () -> server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}));
                 assertFalse(wire.isAlive());
+            }
+        }
+    }
+
+    @Test
+    void closingOnlyStdoutDoesNotProveThatTheChildExited() throws IOException {
+        var wire = new FakeProcess();
+        try (var rpc = new CodexStdio(wire)) {
+            wire.messages.close();
+            var lost = assertThrows(CodexExchangeException.class, () -> rpc.event(TimeUnit.SECONDS.toNanos(2)));
+            assertEquals(Reason.DISCONNECTED, lost.reason());
+            assertEquals(Reason.DISCONNECTED, assertThrows(CodexExchangeException.class, rpc::requireConnected).reason());
+        }
+    }
+
+    @Test
+    void failedWriteReportsOnlyAConfirmedChildExit() throws IOException {
+        for (boolean exited : List.of(false, true)) {
+            var wire = new FakeProcess() {
+                @Override public OutputStream getOutputStream() {
+                    return new OutputStream() {
+                        @Override public void write(int value) throws IOException {
+                            if (exited) destroy();
+                            throw new IOException("private failure");
+                        }
+                    };
+                }
+            };
+            try (var rpc = new CodexStdio(wire)) {
+                var lost = assertThrows(CodexExchangeException.class, () -> rpc.send(Map.of("method", "initialized")));
+                assertEquals(Stage.WRITE, lost.stage());
+                assertEquals(exited ? Reason.PROCESS_EXITED : Reason.WRITE_FAILED, lost.reason());
+                assertFalse(lost.toString().contains("private"));
+                assertEquals(null, lost.getCause());
             }
         }
     }

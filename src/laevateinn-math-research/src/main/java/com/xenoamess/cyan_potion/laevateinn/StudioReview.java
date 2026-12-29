@@ -277,6 +277,8 @@ final class StudioReview {
             case SEARCH_UNVERIFIED -> "请核对本篇所用模型和通道能否完成联网检索。";
             case NO_SOURCE -> "请核对检索工具能否返回实际查阅的网页来源。";
             case DISCONNECTED -> "记录未说明断开的具体原因。" + CHECK_CONNECTION;
+            case CODEX_PROCESS_EXITED, CODEX_CHANNEL -> "请检查本机 Codex 能否正常启动和通信。" + REQUEST_ID_HINT;
+            case CODEX_INTERRUPTED, CODEX_NO_ANSWER -> "请核对本轮请求记录，不能用回复片段代替最终答复。" + REQUEST_ID_HINT;
             case CONNECTION, DEADLINE, HEADERS_TIMEOUT, HEADERS_IO, STREAM_READ_TIMEOUT,
                     STREAM_PROGRESS_TIMEOUT, STREAM_SILENCE_TIMEOUT, SOCKET_INTERRUPTED,
                     SOCKET_RESET, SOCKET_CLOSED -> CHECK_CONNECTION;

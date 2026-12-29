@@ -14,7 +14,9 @@ public final class CodexExchangeException extends IOException {
     public enum Stage { WRITE, REPLY, COMPLETION }
 
     /** Only a matching JSON-RPC error is an explicit rejection. No server text is retained. */
-    public enum Reason { CLOSED, DISCONNECTED, DEADLINE, WRITE_FAILED, MALFORMED, OVERFLOW, MISMATCH, REJECTED }
+    public enum Reason {
+        CLOSED, DISCONNECTED, PROCESS_EXITED, DEADLINE, WRITE_FAILED, MALFORMED, OVERFLOW, MISMATCH, REJECTED
+    }
 
     private final Stage stage;
     private final Reason reason;

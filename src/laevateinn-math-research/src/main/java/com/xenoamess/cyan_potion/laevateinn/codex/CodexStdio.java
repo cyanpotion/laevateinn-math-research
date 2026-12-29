@@ -100,6 +100,13 @@ final class CodexStdio implements AutoCloseable {
         return disconnected == null && process.isAlive();
     }
 
+    void requireConnected() throws CodexExchangeException {
+        if (connected()) return;
+        // If shutdown already started, its recorded cause takes precedence over our own process cleanup.
+        var reason = disconnected;
+        throw new CodexExchangeException(Stage.COMPLETION, reason == null ? Reason.PROCESS_EXITED : reason);
+    }
+
     // This optional 0.180.0 notification has only a rateLimits payload and an optional envelope timestamp.
     private boolean rateUpdate(String method, JsonNode message) {
         if (!watchRateLimits || !RATE_LIMITS.equals(method)) return false;
@@ -196,7 +203,7 @@ final class CodexStdio implements AutoCloseable {
             if (disconnected != null) throw new CodexExchangeException(Stage.WRITE, disconnected);
             Reason reason = failure instanceof TimeoutException ? Reason.DEADLINE : Reason.WRITE_FAILED;
             close(reason);
-            throw new CodexExchangeException(Stage.WRITE, reason);
+            throw new CodexExchangeException(Stage.WRITE, disconnected);
         }
     }
 
@@ -267,7 +274,9 @@ final class CodexStdio implements AutoCloseable {
         // Do not wait for a request that is blocked writing to the child.
         synchronized (shutdown) {
             if (disconnected != null) return;
-            disconnected = reason;
+            // EOF alone cannot prove an exit. Check before stop() can terminate a live child.
+            disconnected = (reason == Reason.DISCONNECTED || reason == Reason.WRITE_FAILED) && !process.isAlive()
+                    ? Reason.PROCESS_EXITED : reason;
             if (researchTools != null) researchTools.cancel();
             pending.values().forEach(reply -> reply.receiver.offer(EOF));
             pending.clear();

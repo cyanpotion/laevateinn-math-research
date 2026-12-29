@@ -81,7 +81,7 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
                 case CANCELLED, OTHER -> DrawProblem.UNKNOWN;
             };
             case FailureDiagnostic.Exchange rpc -> switch (rpc.reason()) {
-                case CLOSED, DISCONNECTED, WRITE_FAILED -> DrawProblem.CODEX_RPC;
+                case CLOSED, DISCONNECTED, PROCESS_EXITED, WRITE_FAILED -> DrawProblem.CODEX_RPC;
                 case DEADLINE -> DrawProblem.CODEX_RPC_TIMEOUT;
                 case MISMATCH, OVERFLOW, MALFORMED -> DrawProblem.INVALID_STREAM;
                 case REJECTED -> DrawProblem.CODEX_REJECTED;

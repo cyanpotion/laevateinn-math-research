@@ -78,7 +78,7 @@ final class CodexResearchTools {
                 || !registered(params, "callId")) return false;
         FutureTask<String> job;
         synchronized (this) {
-            if (!rpc.connected()) throw new CodexExchangeException(Stage.COMPLETION, Reason.DISCONNECTED);
+            rpc.requireConnected();
             if (cancelled) return true;
             if (deadline - System.nanoTime() <= 0) throw new CodexExchangeException(Stage.COMPLETION, Reason.DEADLINE);
             var current = grant;

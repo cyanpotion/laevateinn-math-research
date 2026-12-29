@@ -502,6 +502,21 @@ class StudioReviewTest {
         }
     }
 
+    @Test void codexGuidanceDistinguishesLocalCommunicationFromAnIncompleteAnswer() {
+        var pending = ResearchRun.start(SENSITIVE, 2, 1).dispatch("v", SENSITIVE);
+        for (var issue : List.of(Issue.CODEX_PROCESS_EXITED, Issue.CODEX_CHANNEL, Issue.CODEX_INTERRUPTED,
+                Issue.CODEX_NO_ANSWER)) {
+            var failed = pending.interrupted(pending.pending().id(), issue.acceptedGap());
+            for (String view : both(failed)) {
+                assertTrue(view.contains(issue.acceptedGap()) && view.contains("不能凭编号续接回复"), issue.name());
+                assertFalse(view.contains("请核对网络连接"));
+                assertTrue(view.contains(issue == Issue.CODEX_PROCESS_EXITED || issue == Issue.CODEX_CHANNEL
+                        ? "检查本机 Codex" : "不能用回复片段代替最终答复"));
+            }
+            assertIgnoresForgedIssue(pending, issue);
+        }
+    }
+
     @Test void streamGuidanceDistinguishesMissingCompletionFromAnUnverifiedEnd() {
         var pending = ResearchRun.start(SENSITIVE, 2, 1).dispatch("v", SENSITIVE);
         String id = pending.pending().id();
