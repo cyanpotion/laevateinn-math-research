@@ -38,9 +38,24 @@ import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
 import static java.nio.file.StandardOpenOption.WRITE;
 
-/** Private local submission dialogue and actions, separate from manuscripts and submission packages. */
+/** Separate private logs for journal submissions and preprints, outside the manuscript and export packages. */
 public final class SubmissionHistory {
-    private static final String UNAVAILABLE = "无法安全读写本篇投稿历史，请核对工作目录或关闭占用本篇的窗口。";
+    private enum Channel {
+        JOURNAL("submissions", "投稿"), PREPRINT("preprints", "预印本");
+
+        final String folder;
+        final String label;
+
+        Channel(String folder, String label) {
+            this.folder = folder;
+            this.label = label;
+        }
+
+        IOException unavailable() {
+            return new IOException("无法安全读写本篇" + label + "历史，请核对工作目录或关闭占用本篇的窗口。");
+        }
+    }
+
     private static final Pattern KIND = Pattern.compile("[A-Z_]+");
     private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build())
@@ -83,9 +98,11 @@ public final class SubmissionHistory {
     private final Path file;
     private final RecoveryFiles.Entry original;
 
-    private SubmissionHistory(PaperDirectory paper) throws IOException {
-        workspace = paper.root().getFileName().toString();
-        directory = paper.state().resolve("submissions");
+    private SubmissionHistory(PaperDirectory paper, Channel channel) throws IOException {
+        // Preserve the v1 journal key. Bind preprints to a distinct key even for the same paper.
+        String key = paper.root().getFileName().toString();
+        workspace = channel == Channel.JOURNAL ? key : key + "/" + channel.folder;
+        directory = paper.state().resolve(channel.folder);
         try {
             Files.createDirectory(directory);
         } catch (FileAlreadyExistsException existing) {
@@ -100,18 +117,37 @@ public final class SubmissionHistory {
     }
 
     public static Log read(Path installation, Path collection, String paper) throws IOException {
+        return read(Channel.JOURNAL, installation, collection, paper);
+    }
+
+    public static Log readPreprints(Path installation, Path collection, String paper) throws IOException {
+        return read(Channel.PREPRINT, installation, collection, paper);
+    }
+
+    private static Log read(Channel channel, Path installation, Path collection, String paper) throws IOException {
         try (var lock = PaperDirectory.acquire(installation, collection, paper)) {
-            return new SubmissionHistory(lock).load();
+            return new SubmissionHistory(lock, channel).load();
         } catch (IOException | RuntimeException unavailable) {
-            throw new IOException(UNAVAILABLE);
+            throw channel.unavailable();
         }
     }
 
     /** A null expected head is valid only when no previous entry exists. */
     public static Log append(Path installation, Path collection, String paper, UUID expectedHead,
                              int edition, String kind, String text) throws IOException {
+        return append(Channel.JOURNAL, installation, collection, paper, expectedHead, edition, kind, text);
+    }
+
+    /** The expected head belongs to this paper's preprint log, independent of its journal activity. */
+    public static Log appendPreprint(Path installation, Path collection, String paper, UUID expectedHead,
+                                     int edition, String kind, String text) throws IOException {
+        return append(Channel.PREPRINT, installation, collection, paper, expectedHead, edition, kind, text);
+    }
+
+    private static Log append(Channel channel, Path installation, Path collection, String paper, UUID expectedHead,
+                              int edition, String kind, String text) throws IOException {
         try (var lock = PaperDirectory.acquire(installation, collection, paper)) {
-            var history = new SubmissionHistory(lock);
+            var history = new SubmissionHistory(lock, channel);
             var previous = history.load();
             if (Objects.equals(expectedHead, previous.head())) {
                 var entries = new ArrayList<>(previous.entries());
@@ -121,9 +157,9 @@ public final class SubmissionHistory {
                 return next;
             }
         } catch (IOException | RuntimeException unavailable) {
-            throw new IOException(UNAVAILABLE);
+            throw channel.unavailable();
         }
-        throw new IOException("本篇投稿历史已变化，请重新打开后再操作。");
+        throw new IOException("本篇" + channel.label + "历史已变化，请重新打开后再操作。");
     }
 
     private void verifyOriginal() throws IOException {

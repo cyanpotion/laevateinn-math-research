@@ -53,12 +53,15 @@ class SubmissionHistoryTest {
         var second = append(home, shelf, PAPER, first.head(), 1, "CODEX", "Proposal");
         assertEquals(1, first.size());
         assertNotEquals(first.head(), second.head());
+        var preprint = appendPreprint(home, shelf, PAPER, null, 1, "DRAFT", PRIVATE);
+        assertTrue(preprint.directory().endsWith(".workspace-state/preprints"));
 
         String cp = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
         var java = Path.of(System.getProperty("java.home"), "bin", File.separatorChar == '\\' ? "java.exe" : "java");
         var builder = new ProcessBuilder(java.toString(), "--enable-native-access=ALL-UNNAMED",
                 "-Djava.io.tmpdir=" + temp, "-Duser.home=" + temp, "-Djava.awt.headless=true",
-                Writer.class.getName(), home.toUri().toASCIIString(), second.head().toString());
+                Writer.class.getName(), home.toUri().toASCIIString(),
+                second.head().toString(), preprint.head().toString());
         builder.environment().put("CLASSPATH", cp);
         for (var variable : List.of("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR"))
             builder.environment().put(variable, temp.toString());
@@ -79,6 +82,11 @@ class SubmissionHistoryTest {
         assertEquals(PRIVATE, result.entries().getFirst().text());
         assertEquals(result, read(home, shelf, PAPER));
         assertTrue(Files.readString(result.directory().resolve("history.json")).contains("私人回信"));
+        var resumed = readPreprints(home, shelf, PAPER);
+        assertEquals(2, resumed.size());
+        assertEquals(preprint.entries().getFirst(), resumed.entries().getFirst());
+        assertEquals("APPROVED", resumed.entries().getLast().kind());
+        assertEquals(2, resumed.entries().getLast().edition());
     }
 
     public static class Writer {
@@ -88,7 +96,55 @@ class SubmissionHistoryTest {
             var old = read(game, shelf, PAPER);
             if (!PRIVATE.equals(old.entries().getFirst().text())) throw new IOException();
             append(game, shelf, PAPER, UUID.fromString(args[1]), 2, "ACTION_READY", "Ready");
+            appendPreprint(game, shelf, PAPER, UUID.fromString(args[2]), 2, "APPROVED", "Approved");
         }
+    }
+
+    @Test void steeringAndPublicationEventsKeepIndependentHeadsAndVerbatimText() throws IOException {
+        var journal = read(home, shelf, PAPER);
+        var preprint = readPreprints(home, shelf, PAPER);
+        var steering = List.of("PLAYER", "STEERING", "STEERED", "STEERING", "STEER_FAILED", "INTERRUPTED", "CODEX");
+        for (String kind : steering) {
+            journal = append(home, shelf, PAPER, journal.head(), 1, kind, "journal " + PRIVATE);
+            preprint = appendPreprint(home, shelf, PAPER, preprint.head(), 1, kind, PRIVATE);
+        }
+        var stale = preprint.head();
+        var publication = List.of("DRAFT", "APPROVED", "PUBLISH", "RESULT");
+        for (String kind : publication)
+            preprint = appendPreprint(home, shelf, PAPER, preprint.head(), 2, kind, PRIVATE);
+        var journalHead = journal.head();
+        for (var head : List.of(stale, journalHead))
+            assertThrows(IOException.class, () -> appendPreprint(home, shelf, PAPER, head, 2, "PUBLISH", "late"));
+        assertEquals(steering, journal.entries().stream().map(Entry::kind).toList());
+        var kinds = preprint.entries().stream().map(Entry::kind).toList();
+        assertEquals(steering, kinds.subList(0, steering.size()));
+        assertEquals(publication, kinds.subList(steering.size(), kinds.size()));
+        assertTrue(preprint.entries().stream().allMatch(entry -> PRIVATE.equals(entry.text())));
+        assertEquals(journal, read(home, shelf, PAPER));
+        assertEquals(preprint, readPreprints(home, shelf, PAPER));
+    }
+
+    @Test void archivesCannotMoveBetweenPreprintsAndJournalsOrBetweenPapers() throws IOException {
+        var preprint = appendPreprint(home, shelf, PAPER, null, 1, "PLAYER", PRIVATE);
+        var preprintFile = preprint.directory().resolve("history.json");
+        var journal = read(home, shelf, PAPER);
+        var other = readPreprints(home, shelf, "other");
+        assertNull(journal.head());
+        assertNull(other.head());
+        var journalFile = Files.copy(preprintFile, journal.directory().resolve("history.json"));
+        Files.copy(preprintFile, other.directory().resolve("history.json"));
+        assertThrows(IOException.class, () -> read(home, shelf, PAPER));
+        assertThrows(IOException.class, () -> readPreprints(home, shelf, "other"));
+        assertThrows(IOException.class, () -> append(home, shelf, PAPER, preprint.head(), 1, "PLAYER", "late"));
+        assertEquals(-1, Files.mismatch(preprintFile, journalFile));
+        Files.delete(journalFile);
+
+        var submitted = append(home, shelf, PAPER, null, 1, "PLAYER", "Journal");
+        Files.copy(journalFile, preprintFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertThrows(IOException.class, () -> readPreprints(home, shelf, PAPER));
+        assertThrows(IOException.class, () -> appendPreprint(home, shelf, PAPER, submitted.head(), 1, "PUBLISH", PRIVATE));
+        assertEquals(-1, Files.mismatch(preprintFile, journalFile));
+        assertEquals(submitted, read(home, shelf, PAPER));
     }
 
     @Test void aLargeMessageAndAnUnknownActionKindRemainIntact() throws IOException {
@@ -104,6 +160,8 @@ class SubmissionHistoryTest {
         try (var lock = PaperDirectory.acquire(home, shelf, PAPER)) {
             assertThrows(IOException.class, () -> read(home, shelf, PAPER));
             assertThrows(IOException.class, () -> append(home, shelf, PAPER, old.head(), 1, "CODEX", "late"));
+            assertThrows(IOException.class, () -> readPreprints(home, shelf, PAPER));
+            assertThrows(IOException.class, () -> appendPreprint(home, shelf, PAPER, null, 1, "CODEX", "late"));
             assertEquals(lock.state().resolve("submissions"), old.directory());
         }
         var start = new CyclicBarrier(2);
@@ -197,6 +255,7 @@ class SubmissionHistoryTest {
             Files.writeString(manuscript, "Unfinished draft");
         }
         append(home, book.collection(), id, null, 1, "PLAYER", PRIVATE);
+        appendPreprint(home, book.collection(), id, null, 1, "DRAFT", PRIVATE);
         assertEquals("Unfinished draft", Files.readString(manuscript));
         var after = SubmissionPackage.preview(book, profile, id, 1, "Example", "Note", form);
         assertEquals(before.confirmation(), after.confirmation());
