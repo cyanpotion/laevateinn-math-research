@@ -87,6 +87,36 @@ final class LessonDraftTest {
         assertFalse(Files.readString(record()).contains("检查非空"));
     }
 
+    @Test void aLongManualLessonSurvivesRestartAndOnlySharesAfterFreshConsent() throws Exception {
+        String note = "先核对退化情形。".repeat(2_000) + "再检查单点树。";
+        String preview = LessonDesk.template(notebook, "one", 1, game, profile)
+                .replace("【下次先查什么】", "【下次先查什么】" + note);
+        String draft = preview.substring(0, preview.length() - 1) + "暂存";
+        assertTrue(LessonDesk.save(notebook, "one", 1, game, profile, draft).contains("已暂存"));
+        assertTrue(Files.size(record()) > 40 * 1024);
+        notebook = new Notebook(game, profile, collection);
+        assertEquals(List.of("", "", "", "", note), open().fields());
+        String restored = LessonDesk.template(notebook, "one", 1, game, profile);
+        assertTrue(restored.endsWith("否"));
+        assertTrue(restored.contains("【下次先查什么】" + note));
+        String complete = restored.substring(0, restored.length() - 1)
+                .replace("【当时判断】", "【当时判断】树都有边")
+                .replace("【后来发现】", "【后来发现】单点树没有边")
+                .replace("【证据位置】", "【证据位置】引理二")
+                .replace("【适用边界】", "【适用边界】有限树") + "是";
+        String unsafe = complete.replace(note, note + "owner@example.test");
+        String rejected = LessonDesk.save(notebook, "one", 1, game, profile, unsafe);
+        assertTrue(rejected.contains("未保存"));
+        assertFalse(rejected.contains("owner"));
+        assertFalse(Files.exists(game.resolve("paper_lessons_learned/one.md")));
+        assertEquals(restored, LessonDesk.template(notebook, "one", 1, game, profile));
+        assertTrue(LessonDesk.save(notebook, "one", 1, game, profile, complete).contains("已回读"));
+        assertTrue(open().fields().isEmpty());
+        var saved = new LessonBook(game).inspect(notebook.store(), "one", 1);
+        assertEquals(note, saved.lessons().getFirst().nextCheck());
+        assertTrue(saved.indexed() && saved.checklistReady());
+    }
+
     @Test void concurrentWindowsCannotOverwriteEachOtherOrClearAReplacement() throws Exception {
         var barrier = new CyclicBarrier(2);
         var a = open();
@@ -135,7 +165,8 @@ final class LessonDraftTest {
     @Test void malformedFieldsAndAlteredRecordsCannotOverwriteOrLeakContent() throws Exception {
         var draft = open();
         for (var fields : List.of(List.of("", "", "", "", ""), List.of("one"),
-                List.of("owner@example.test", "", "", "", ""), List.of("两行\n文本", "", "", "", ""))) {
+                List.of("owner@example.test", "", "", "", ""), List.of("两行\n文本", "", "", "", ""),
+                List.of("1 ".repeat(16_000), "", "", "", ""))) {
             assertThrows(IOException.class, () -> draft.save(draft.version(), fields));
         }
         assertFalse(Files.exists(profile.resolve("lesson-drafts")));

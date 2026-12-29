@@ -30,7 +30,8 @@ public record Lesson(String judgment, String discovery, String evidence, String 
             + "(?:homepath|appdata|userprofile|user\\.home|file:|mailto:|[a-z]:[a-z0-9_-]+\\.)|"
             + "(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]{6,}|"
             + "eyJ[a-z0-9_-]+\\.[a-z0-9_-]+\\.[a-z0-9_-]+|[a-z0-9_-]{36,}|"
-            + "(?:\\d[ -]?){10,}\\d|(?:\\d{1,3}\\.){3}\\d{1,3}", Pattern.CASE_INSENSITIVE);
+            // find() needs only the first eleven digits, even for a much longer sequence.
+            + "(?:\\d[ -]?){10}\\d|(?:\\d{1,3}\\.){3}\\d{1,3}", Pattern.CASE_INSENSITIVE);
 
     /** Reject ambiguous or unsafe content before it reaches any shared artifact. */
     public Lesson {

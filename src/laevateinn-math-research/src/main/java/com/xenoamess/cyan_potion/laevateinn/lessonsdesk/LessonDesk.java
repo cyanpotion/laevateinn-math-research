@@ -268,9 +268,10 @@ public final class LessonDesk {
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile, String form)
             throws IOException {
         if (edition < 1) return MISSING;
-        if (form == null || form.length() > 12_000) return BAD_FORM;
-        var rows = form.lines().toList();
-        if (rows.size() != LABELS.length + 3
+        if (form == null) return BAD_FORM;
+        int expectedRows = LABELS.length + 3;
+        var rows = form.lines().limit(expectedRows + 1L).toList();
+        if (rows.size() != expectedRows
                 || !List.of(NOTICE, NOTICE + LOST, NOTICE + UNAVAILABLE).contains(rows.get(1))) return BAD_FORM;
         boolean onlyDraft = rows.getLast().equals(CONSENT + "暂存");
         if (!onlyDraft && !rows.getLast().equals(CONSENT + "是")) {
