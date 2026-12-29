@@ -4,6 +4,14 @@
 
 在 Windows 仓库根目录运行。打包需要 Python 3.11 或更新版本及 `py` 启动器。先备好同一次构建的游戏和引擎 jar、运行时依赖及许可、干净的 Temurin 25 x64 运行时。**正式发行目录必须包含原版 Codex 0.180.0。** 从[官方发行页](https://github.com/openai/codex/releases/tag/rust-v0.180.0)取得目标平台的原始压缩包，按实际存放位置调整下方示例。打包阶段不运行 Maven，不下载依赖，也不会启动游戏或 Codex。
 
+两平台共用 [Adobe 思源黑体简体中文 Normal 2.000R](licenses/font/source-han-sans/SOURCES.md)。首次打包前准备一次。运行下列命令会先核对缓存，缺少缓存时才从 Adobe 的固定版本下载原始 OTF。
+
+```powershell
+py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_font.py
+```
+
+已有原件时，在准备命令后加 `--source '本地路径\SourceHanSansSC-Normal.otf'` 即可离线写入缓存。也可跳过准备步骤，直接把原件路径传给打包命令的 `-SourceHanFont`。缓存损坏时保留原文件并报错。以下示例使用已准备好的缓存。
+
 ```powershell
 .\scripts\package-laevateinn.ps1 -Platform windows `
     -CodexArchive 'Z:\cyan_potion\runtimes\codex-0.180.0\codex-package-x86_64-pc-windows-msvc.tar.gz'
@@ -20,10 +28,13 @@
 | `-ClassPathFile` | 默认为本模块 `target/runtime-classpath.txt`，内容为 Windows 上用分号分隔的绝对路径。保留 Maven 仓库目录结构和下文所列的同版源码包。 |
 | `-JreDir` | 指向匹配目标系统的 Temurin 25 x64 JRE 或 JDK 根目录，默认用仓库 `.jdk/temurin-25`。 |
 | `-CodexArchive` | 必填。对应 Python 参数 `--codex-archive`。脚本按[安装器](../tools/install_codex.py)记录核对目标平台的压缩包和原版程序，缺失或校验失败时停止。 |
+| `-SourceHanFont` | 可选。对应 Python 参数 `--source-han-font`。默认读取上述主目录下的 `runtimes\source-han-sans-2.000R\SourceHanSansSC-Normal.otf`。 |
 
 源码版或需要修复缺失组件的安装仍可按[安装说明](../docs/getting-started.md)手动补装。打包脚本只接受本机原始压缩包，不复制已有安装目录或登录数据。
 
 ## 准备依赖源码和许可
+
+打包时只修改暂存副本里的默认字体路径，保留工作区设置和引擎原件。两平台的发行目录都附带官方 OTF 及 `licenses/font/source-han-sans/` 下的许可和来源。打包和发行验收都会核对字体路径、原件及许可摘要。发行包无需引擎仓库中的 TTC 文件。
 
 [来源表](licenses/dependencies/SOURCES.tsv)列出了 10 个需要另附许可的 Java 依赖。请先按表中 `source_url` 准备同版 `-sources.jar`，放在本地 Maven 仓库相应运行库旁边。例如，`commonx-0.13.1.jar` 旁应有 `commonx-0.13.1-sources.jar`。源码包无需加入 `runtime-classpath.txt`。
 

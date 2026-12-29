@@ -11,6 +11,8 @@ const codexVersion = '0.180.0';
 const codexRoot = `runtime/codex/${codexVersion}`;
 const codexBinary = `${codexRoot}/bin/codex.exe`;
 const proggyNotices = ['licenses/font/ProggyClean-LICENSE.txt', 'licenses/font/ProggyClean-SOURCES.md'];
+const sourceHan = 'engine/cyan_potion/resources/www/fonts/SourceHanSansSC-Normal.otf';
+const sourceHanNotices = 'licenses/font/source-han-sans';
 const steamJava = 'lib/steamworks4j-1.10.0-java.jar';
 const steamNotices = ['licenses/dependencies/steamworks4j-LICENSE.txt',
   'licenses/dependencies/steamworks4j-1.10.0-sources.jar',
@@ -45,7 +47,7 @@ const commonFiles = [
   'LICENSE', 'README.txt', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
   ...steamNotices,
   'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE', ...proggyNotices,
-  'licenses/font/source-han-sans/url.txt', 'licenses/script/LWJGL3/url.txt',
+  'licenses/font/source-han-sans/url.txt', 'licenses/font/source-han-sans/SOURCES.md', 'licenses/script/LWJGL3/url.txt',
   'licenses/script/log4j/LICENSE', 'licenses/script/slf4j/LICENSE',
   'licenses/script/LWJGL3/LICENSE.md', 'licenses/script/JOML/LICENSE', 'licenses/script/JXINPUT/LICENSE',
   'runtime/java/release', 'runtime/java/NOTICE', ...minimumModules.flatMap(javaNotices),
@@ -54,7 +56,7 @@ const commonFiles = [
   ...publicRules.map(name => 'math_research_public/' + name),
   ...['gui.vs', 'gui.fs', 'shader.vs', 'shader.fs'].map(name => 'resources/shaders/' + name),
   'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',
-  'resources/www/icon/icon.png', 'engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc',
+  'resources/www/icon/icon.png', sourceHan,
   'runtime/java/lib/modules', `${codexRoot}/codex-package.json`,
 ];
 export const LINUX_REQUIRED_FILES = Object.freeze([
@@ -261,6 +263,27 @@ export async function verifiedCodex(directory) {
   return binary;
 }
 
+// Authenticate the files independently of the supplied SHA256SUMS, including the Windows smoke copy.
+export async function verifySourceHan(directory) {
+  const settings = join(directory, 'settings/LaevateinnSettings.x8l');
+  await checkFile(settings);
+  const text = await readFile(settings, 'utf8');
+  const descriptors = text.split(/\r?\n/).map(line => line.trim()).filter(line => line.includes('defaultFontResourceURI'));
+  assert.deepEqual(descriptors, [
+    'defaultFontResourceURI=["com.xenoamess.cyan_potion.base.visual.Font","ttfFile","' + sourceHan + '"]',
+  ], 'Expected the Adobe Source Han Sans SC Normal descriptor');
+  assert.ok(!text.includes('SourceHanSans-Normal.ttc'), 'Unexpected old font collection reference');
+  for (const [name, sha] of [
+    [sourceHan, 'c06f2a5873c8ddbc18aff8cdfe99acefbb4bef5b40a8aa8033f2ea5707327b9a'],
+    [sourceHanNotices + '/LICENSE', '9d30aaa9b7278806d2cacbf272b748a84d1bfd97efcc53bba1be4eb0be20c1c4'],
+    [sourceHanNotices + '/SOURCES.md', '38e21f2e230ca5820efd8899ac6b0c28fec0e3ca83ef850d65acaba32a8eb790'],
+  ]) {
+    const path = join(directory, name);
+    await checkFile(path);
+    assert.equal(await digest(path), sha, 'Unexpected Adobe Source Han Sans 2.000R file: ' + name);
+  }
+}
+
 async function inspectRelease(source, platform) {
   const manifest = join(source, 'SHA256SUMS');
   await checkFile(manifest);
@@ -274,7 +297,7 @@ async function inspectRelease(source, platform) {
 
 // A clean candidate must contain only distribution files. Unlike the smoke copy,
 // reject even unlisted top-level player directories without entering them.
-export async function verifyInventory(source, platform) {
+export async function verifyContents(source, platform) {
   source = await realpath(source);
   const { hashes } = await inspectRelease(source, platform);
   for (const name of await readdir(source)) {
@@ -283,6 +306,13 @@ export async function verifyInventory(source, platform) {
   for (const [name, hash] of hashes) assert.equal(await digest(join(source, name)), hash, name);
   const inventory = new Set(hashes.keys());
   checkDependencyInventory(await readFile(join(source, 'licenses/dependencies.tsv'), 'utf8'), inventory);
+  return inventory;
+}
+
+export async function verifyInventory(source, platform) {
+  const directory = await realpath(source);
+  const inventory = await verifyContents(directory, platform);
+  await verifySourceHan(directory);
   return inventory;
 }
 

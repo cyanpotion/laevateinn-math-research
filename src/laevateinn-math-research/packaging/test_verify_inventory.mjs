@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { checkDependencyInventory, copyVerifiedRelease, LINUX_REQUIRED_FILES, REQUIRED_FILES,
-  verifiedCodex, verifyInventory } from './verify-inventory.mjs';
+  verifiedCodex, verifyContents, verifyInventory } from './verify-inventory.mjs';
 
 test('requires the indexed license and sources even when omitted from disk and SHA256SUMS', () => {
   const files = ['licenses/dependencies/example.txt', 'licenses/dependencies/example-sources.jar',
@@ -166,14 +166,46 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     }
   });
 
-  test(platform + ' verifies a clean candidate offline and refuses unlisted player directories', async t => {
+  test(platform + ' requires the Adobe font with its source and license and rejects the old collection', async t => {
+    const { source } = await fixture(t, [], []);
+    await mkdir(source);
+    const font = 'engine/cyan_potion/resources/www/fonts/SourceHanSansSC-Normal.otf';
+    const old = 'engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc';
+    for (const missing of [font, 'licenses/font/source-han-sans/LICENSE', 'licenses/font/source-han-sans/SOURCES.md']) {
+      await writeFile(join(source, 'SHA256SUMS'), sums.replace(row(missing) + '\n', ''));
+      await assert.rejects(verifyInventory(source, platform), { message: 'Missing required release file: ' + missing });
+    }
+    await writeFile(join(source, 'SHA256SUMS'), sums + row(old) + '\n');
+    await assert.rejects(verifyInventory(source, platform), /Unexpected release path/);
+  });
+
+  test(platform + ' rejects a self-consistent substitute for the Adobe font or settings', async t => {
+    const { source } = await fixture(t, names, []);
+    const table = 'licenses/dependencies.tsv';
+    const index = 'jar\tlicense or notice\nlib/java-jwt-4.5.0.jar\tjar!/META-INF/LICENSE\n';
+    await writeFile(join(source, table), index);
+    const manifest = sums.replace(row(table), createHash('sha256').update(index).digest('hex') + '  ' + table);
+    const settings = 'settings/LaevateinnSettings.x8l';
+    const expected = 'defaultFontResourceURI=["com.xenoamess.cyan_potion.base.visual.Font","ttfFile",'
+      + '"engine/cyan_potion/resources/www/fonts/SourceHanSansSC-Normal.otf"]';
+    for (const config of [expected.replace('SourceHanSansSC-Normal.otf', 'SourceHanSans-Normal.ttc'),
+      expected + '\n' + expected, expected]) {
+      await writeFile(join(source, settings), config);
+      const digest = createHash('sha256').update(config).digest('hex');
+      await writeFile(join(source, 'SHA256SUMS'), manifest.replace(row(settings), digest + '  ' + settings));
+      await assert.rejects(verifyInventory(source, platform),
+        config === expected ? /Unexpected Adobe Source Han Sans 2.000R file/ : /Adobe Source Han Sans SC Normal descriptor/);
+    }
+  });
+
+  test(platform + ' verifies content hashes offline and refuses unlisted player directories', async t => {
     const { source } = await fixture(t, names, []);
     const index = 'jar\tlicense or notice\nlib/java-jwt-4.5.0.jar\tjar!/META-INF/LICENSE\n';
     const table = 'licenses/dependencies.tsv';
     const manifest = sums.replace(row(table), createHash('sha256').update(index).digest('hex') + '  ' + table);
     await writeFile(join(source, table), index);
     await writeFile(join(source, 'SHA256SUMS'), manifest);
-    assert.deepEqual(await verifyInventory(source, platform), new Set(names));
+    assert.deepEqual(await verifyContents(source, platform), new Set(names));
     await assert.rejects(verifyInventory(source, platform === 'linux' ? 'windows' : 'linux'), /Unexpected release path/);
     await writeFile(join(source, extra), extra);
     await writeFile(join(source, 'SHA256SUMS'), manifest + row(extra) + '\n');

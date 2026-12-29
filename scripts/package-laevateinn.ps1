@@ -6,7 +6,8 @@ param(
     [string]$GameJar,
     [Alias('JavaHome')][string]$JreDir,
     [string]$ClassPathFile,
-    [string]$CodexArchive
+    [string]$CodexArchive,
+    [string]$SourceHanFont
 )
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($CodexArchive)) {
@@ -39,6 +40,7 @@ try {
         '--game-jar' = $GameJar
         '--jre' = $JreDir
         '--classpath' = $ClassPathFile
+        '--source-han-font' = $SourceHanFont
     }.GetEnumerator()) {
         if ($inputOption.Value) {
             $arguments += @($inputOption.Key, $paths.GetUnresolvedProviderPathFromPSPath($inputOption.Value))

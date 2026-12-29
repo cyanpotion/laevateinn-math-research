@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { withEngineLog } from '../../../scripts/laevateinn-engine-log.mjs';
 import { EngineMcpClient, waitForEngineReady } from '../../../scripts/mcp-client.mjs';
 import { sampleScreenshotColors } from '../../../scripts/screenshot-pixels.mjs';
-import { checkDependencyInventory, verifiedCodex, withVerifiedRelease } from './verify-inventory.mjs';
+import { checkDependencyInventory, verifiedCodex, verifySourceHan, withVerifiedRelease } from './verify-inventory.mjs';
 import { verifyPaperCommand } from './verify-paper-command.mjs';
 
 assert.equal(process.platform, 'win32');
@@ -50,6 +50,7 @@ try {
 
 async function verify(inventory) {
   checkDependencyInventory(await readFile(join(game, 'licenses/dependencies.tsv'), 'utf8'), inventory);
+  await verifySourceHan(game);
   // Check the actual launcher argument file before starting the JVM. Reject overrides and app arguments.
   const jvmArgs = (await readFile(join(game, 'app', 'classpath.args'), 'utf8')).split(/\r?\n/).map(line => line.trim());
   const systemProxies = '-Djava.net.useSystemProxies=true';

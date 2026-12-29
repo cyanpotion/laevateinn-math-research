@@ -98,6 +98,103 @@ class PackageTest(unittest.TestCase):
                     package.proggy_notices(self.root / ("changed-" + path.name))
                 path.write_bytes(data)
 
+    def font_fixture(self):
+        data = b"OTTO synthetic Adobe test input"
+        font = self.root / "font.otf"
+        font.write_bytes(data)
+        self.enterContext(patch.multiple(package.prepare_font, SIZE=len(data), SHA256=package.digest(font)))
+        return font
+
+    def test_source_han_pins_and_offline_cached_or_explicit_staging_on_both_platforms(self):
+        adobe = package.prepare_font
+        index = (package.HERE / "licenses/font/source-han-sans/SOURCES.md").read_text("utf-8")
+        self.assertIn(adobe.URL, index)
+        self.assertIn(adobe.SHA256, index)
+        self.assertIn(f"{adobe.SIZE:,} bytes", index)
+        font = self.font_fixture()
+        cached = self.root / "inputs/2.000R" / adobe.NAME
+        settings = package.ROOT / package.SETTINGS
+        original = settings.read_bytes()
+
+        def game_jar(source, stage, platform):
+            (stage / "app").mkdir()
+            return "app/fixture.jar", "1"
+
+        with (patch.object(adobe, "CACHE", cached), patch.object(adobe, "build_opener", side_effect=AssertionError),
+              patch.object(package, "game_jar", side_effect=game_jar),
+              patch.object(package, "dependencies", return_value=[]),
+              patch.object(package, "runtime", return_value="25"), patch.object(package.codex, "install")):
+            for platform in ("windows", "linux"):
+                output = self.root / platform
+                argv = ["package.py", "--output", str(output), "--platform", platform,
+                        "--game-jar", "fixture.jar", "--codex-archive", str(font)]
+                if platform == "windows":
+                    argv.extend(["--source-han-font", str(font)])
+                else:
+                    with patch.object(sys, "argv", argv), self.assertRaisesRegex(ValueError, "prepare_font.py"):
+                        package.main()
+                    self.assertFalse(output.exists())
+                    self.assertEqual(cached, adobe.prepare(font))
+                with patch.object(sys, "argv", argv):
+                    package.main()
+                self.assertEqual(original, settings.read_bytes())
+                self.assertEqual(original.replace(b"SourceHanSans-Normal.ttc", adobe.NAME.encode("ascii")),
+                                 (output / package.SETTINGS).read_bytes())
+                self.assertFalse((output / package.WORKSPACE_FONT).exists())
+                self.assertEqual(font.read_bytes(), (output / package.FONT).read_bytes())
+                sums = (output / "SHA256SUMS").read_text("utf-8")
+                self.assertNotIn(".ttc", sums)
+                for relative in (package.FONT, "licenses/font/source-han-sans/LICENSE",
+                                 "licenses/font/source-han-sans/SOURCES.md"):
+                    self.assertIn(f"{package.digest(output / relative)}  {relative}\n", sums)
+                self.assertIn(package.digest(output / "licenses/font/source-han-sans/LICENSE"), index)
+
+    def test_font_preparation_uses_fixed_url_once_and_preserves_invalid_cache(self):
+        adobe = package.prepare_font
+        font = self.font_fixture()
+        cache = self.root / "runtimes/2.000R" / adobe.NAME
+        with patch.object(adobe, "CACHE", cache), patch.object(adobe, "build_opener") as factory:
+            opener = factory.return_value
+            opener.open.return_value = io.BytesIO(b"OTTO short")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                adobe.prepare()
+            self.assertFalse(cache.parent.exists())
+            opener.open.reset_mock()
+            opener.open.return_value = io.BytesIO(font.read_bytes())
+            self.assertEqual(cache, adobe.prepare())
+            self.assertEqual(cache, adobe.prepare())
+            self.assertEqual(font.read_bytes(), cache.read_bytes())
+            cache.write_bytes(b"bad")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                adobe.prepare()
+            self.assertEqual(b"bad", cache.read_bytes())
+            opener.open.assert_called_once_with(adobe.URL, timeout=90)
+            with self.assertRaisesRegex(ValueError, "redirect"):
+                factory.call_args.args[0].redirect_request(None, None, 302, "", {}, "https://example.invalid")
+
+    def test_changed_linked_or_truncated_font_and_ambiguous_settings_block_staging(self):
+        adobe = package.prepare_font
+        font = self.font_fixture()
+        data = font.read_bytes()
+        with patch.object(adobe, "build_opener", side_effect=AssertionError):
+            for invalid in (data[:-1], data + b"x", b"ttcf" + data[4:], data[:-1] + b"!", b"version https://git-lfs"):
+                font.write_bytes(invalid)
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    adobe.read_local(font)
+            font.write_bytes(data)
+            (self.root / "duplicate.otf").hardlink_to(font)
+            with self.assertRaisesRegex(ValueError, "links"):
+                adobe.read_local(font)
+        original = (package.ROOT / package.SETTINGS).read_bytes()
+        settings = self.root / package.SETTINGS
+        settings.parent.mkdir()
+        for i, invalid in enumerate((original * 2, original.replace(b"ttfFile", b"other"),
+                                     original.replace(b"runWithSteam=0", b"runWithSteam=1"))):
+            settings.write_bytes(invalid)
+            with patch.object(package, "ROOT", self.root), self.assertRaisesRegex(ValueError, "settings"):
+                package.stage_source_han(self.root / str(i), font)
+            self.assertEqual(invalid, settings.read_bytes())
+
     def test_public_list_excludes_extra_files_and_does_not_expand_on_manifest_change(self):
         public = self.root / "public"
         for name in package.PUBLIC:
@@ -107,7 +204,8 @@ class PackageTest(unittest.TestCase):
         (public / "papers/private-draft.md").write_text("Synthetic draft.", encoding="utf-8")
         with patch.object(package.rules, "PUBLIC", public):
             stage = self.root / "clean"
-            package.public_assets(stage)
+            font = self.font_fixture()
+            package.public_assets(stage, font)
             for name in ("ProggyClean-LICENSE.txt", "ProggyClean-SOURCES.md"):
                 self.assertTrue((stage / "licenses/font" / name).is_file())
             copied = stage / "math_research_public"
@@ -117,7 +215,7 @@ class PackageTest(unittest.TestCase):
             policy["common"].append("papers/private-draft.md")
             config.write_text(json.dumps(policy), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "public rule paths"):
-                package.public_assets(self.root / "changed")
+                package.public_assets(self.root / "changed", font)
 
     def test_public_bytes_match_across_checkouts_without_editing_either_source(self):
         expected = {name: (package.rules.PUBLIC / name).read_bytes().replace(b"\r\n", b"\n")
@@ -196,7 +294,7 @@ class PackageTest(unittest.TestCase):
                 with (patch.object(package.rules, "check_package", side_effect=tamper),
                       patch.object(package, "copy", side_effect=AssertionError("Unchecked rules reached the next asset")),
                       self.assertRaises(ValueError) as error):
-                    package.public_assets(stage)
+                    package.public_assets(stage, None)
                 self.assertNotIn(marker, str(error.exception))
                 self.assertNotIn(str(stage), str(error.exception))
 
@@ -243,7 +341,7 @@ class PackageTest(unittest.TestCase):
             stage = self.root / platform
             (stage / "app").mkdir(parents=True)
             args = SimpleNamespace(platform=platform, game_jar=None, classpath=None, codex_archive="fixture",
-                                   jre=self.runtime_fixture(platform))
+                                   source_han_font=None, jre=self.runtime_fixture(platform))
             with (
                 self.subTest(platform=platform),
                 patch.object(package, "game_jar", return_value=("app/fixture.jar", "1")),

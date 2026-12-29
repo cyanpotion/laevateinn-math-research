@@ -178,7 +178,8 @@ SHA256SUMS 列出初始文件摘要，licenses/dependencies.tsv 索引随包依�
 同目录下的 SOURCES.tsv 列出各版本的源码地址、运行库与源码包的 SHA-256。
 本游戏许可见 LICENSE，Cyan Potion 许可见 licenses/cyan_potion。
 游戏源码 https://github.com/xenoamess-s-civilization/xenoamess-s-civilization
-窗口与音频使用 LWJGL 原生库。引擎字体 Source Han Sans 的许可见 licenses/font。
+窗口与音频使用 LWJGL 原生库。默认字体为 Adobe Source Han Sans SC Normal 2.000R。
+字体许可和来源见 licenses/font/source-han-sans 下的 LICENSE 和 SOURCES.md。
 app/laevateinn.jar 内的 art/ 包含研究室插画 studio.png 和两张表情图
 studio-laugh.png、studio-puzzle.png。序章位于 story/prologue.json。
 laevateinn/music/ 中的 theme.wav、question.wav、study.wav、draw.wav、gold.wav 和傍晚钟声 bells.wav

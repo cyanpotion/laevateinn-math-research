@@ -17,8 +17,10 @@ HERE = Path(__file__).absolute().parent
 GAME = HERE.parent
 ROOT = GAME.parents[1]
 ENGINE = ROOT / "engine/cyan_potion"
+sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(GAME / "tools"))
 import install_codex as codex
+import prepare_font
 import sync_public_rules as rules
 
 MODULE = "laevateinn-math-research"
@@ -26,7 +28,8 @@ STEAM_CLIENT = "steamworks4j-1.10.0.jar"
 STEAM_CLIENT_SHA256 = "2da3d053f0405b6aeb68f94ab281f8eb827e7a9fc66230b7efb077be8aec2d64"
 STEAM_JAVA = "steamworks4j-1.10.0-java.jar"
 MAIN = "com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays"
-FONT = "engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"
+FONT = "engine/cyan_potion/resources/www/fonts/" + prepare_font.NAME
+WORKSPACE_FONT = "engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"
 SETTINGS = "settings/LaevateinnSettings.x8l"
 PINS = f"codex-{codex.VERSION}.properties"
 MUSIC = {f"laevateinn/music/{track}.wav" for track in ("theme", "question", "study", "draw", "gold", "bells")}
@@ -132,23 +135,45 @@ def stage_public_rules(public):
         raise ValueError("Check the staged public rule paths, documents, templates and tools.") from None
 
 
-def public_assets(stage):
+def stage_source_han(stage, source):
+    # Change just the path in the staged descriptor. Keep the checkout and engine assets untouched.
+    settings = copy(ROOT / SETTINGS, stage / SETTINGS)
+    original = settings.read_bytes()
+    descriptor = ('defaultFontResourceURI=["com.xenoamess.cyan_potion.base.visual.Font",'
+                  f'"ttfFile","{WORKSPACE_FONT}"]').encode("ascii")
+    lines = [line.strip() for line in original.splitlines()]
+    if (original.count(b"defaultFontResourceURI") != 1 or descriptor not in lines
+            or original.count(WORKSPACE_FONT.encode("ascii")) != 1 or b"runWithSteam=0" not in lines):
+        raise ValueError("Check the game settings and the release font before packaging.")
+    settings.write_bytes(original.replace(WORKSPACE_FONT.encode("ascii"), FONT.encode("ascii")))
+    data = prepare_font.read_local(source)
+    destination = stage / FONT
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.open("xb") as writer:
+        writer.write(data)
+
+    notices = "licenses/font/source-han-sans"
+    # The engine copy of Adobe's license omits the final LF. Restore the exact upstream bytes.
+    license_file = copy(ENGINE / notices / "LICENSE", stage / notices / "LICENSE")
+    license_file.write_bytes(license_file.read_bytes().replace(b"\r\n", b"\n").rstrip(b"\n") + b"\n")
+    if digest(license_file) != "9d30aaa9b7278806d2cacbf272b748a84d1bfd97efcc53bba1be4eb0be20c1c4":
+        raise ValueError("Unexpected Adobe Source Han Sans 2.000R license.")
+    sources = copy(HERE / notices / "SOURCES.md", stage / notices / "SOURCES.md")
+    if digest(sources) != "38e21f2e230ca5820efd8899ac6b0c28fec0e3ca83ef850d65acaba32a8eb790":
+        raise ValueError("Unexpected Adobe Source Han Sans source index.")
+
+
+def public_assets(stage, source_han_font):
     stage_public_rules(stage / "math_research_public")
-    settings = copy(ROOT / SETTINGS, stage / SETTINGS).read_text("utf-8")
+    stage_source_han(stage, source_han_font)
     copy(HERE / "text.x8l", stage / "resources/text/text.x8l")
     copy(ROOT / "resources/www/icon/icon.png", stage / "resources/www/icon/icon.png")
     for shader in ("gui.vs", "gui.fs", "shader.vs", "shader.fs"):
         copy(ROOT / "resources/shaders" / shader, stage / "resources/shaders" / shader)
-    if FONT not in settings or "runWithSteam=0" not in settings:
-        raise ValueError("Check the game settings and the release font before packaging.")
-    with copy(ROOT / FONT, stage / FONT).open("rb") as font:
-        header = font.read(4)
-    if header != b"ttcf":
-        raise ValueError("Expected the Source Han Sans font collection, not a Git LFS pointer.")
     copy(ROOT / "LICENSE", stage / "LICENSE")
     copy(ENGINE / "LICENSE", stage / "licenses/cyan_potion/LICENSE")
     proggy_notices(stage)
-    for path in ("font/source-han-sans/LICENSE", "font/source-han-sans/url.txt",
+    for path in ("font/source-han-sans/url.txt",
                  "script/LWJGL3/LICENSE.md", "script/LWJGL3/url.txt", "script/JOML/LICENSE",
                  "script/JXINPUT/LICENSE", "script/log4j/LICENSE", "script/slf4j/LICENSE"):
         copy(ENGINE / "licenses" / path, stage / "licenses" / path)
@@ -436,7 +461,7 @@ def build(stage, args):
     if args.codex_archive is None:
         raise ValueError(f"A local --codex-archive for Codex {codex.VERSION} is required.")
     game, version = game_jar(args.game_jar, stage, args.platform)
-    public_assets(stage)
+    public_assets(stage, args.source_han_font)
     dependencies_cp = dependencies(args.classpath, stage, args.platform, version)
     java_version = runtime(args.jre, stage / "runtime/java", args.platform)
     # install() checks the exact archive digest, layout, extracted paths and binary digest.
@@ -480,6 +505,8 @@ def main():
     parser.add_argument("--classpath", type=Path, default=GAME / "target/runtime-classpath.txt")
     parser.add_argument("--codex-archive", type=Path, required=True,
                         help=f"Official local Codex {codex.VERSION} package (.tar.gz) for the target platform")
+    parser.add_argument("--source-han-font", type=Path, default=prepare_font.CACHE,
+                        help="Local Adobe Source Han Sans SC Normal 2.000R OTF (defaults to prepare_font.py cache)")
     args = parser.parse_args()
     if sys.version_info < (3, 11):
         parser.error("Python 3.11 or newer is required.")
