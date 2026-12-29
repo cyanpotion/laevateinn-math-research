@@ -45,7 +45,7 @@ class ResearchRunTest {
     }
 
     private static ResearchRun after(int step, int count) {
-        var run = ResearchRun.start("甲", step);
+        var run = ResearchRun.start("甲", step, 10);
         for (int i = 0; i < count; i++) {
             run = send(run, UNVERIFIED);
         }
@@ -79,6 +79,31 @@ class ResearchRunTest {
         assertEquals(4, ready.step());
         var pending = ready.dispatch(revision, "proof-rules");
         return pending.finish(pending.pending().id(), proved(revision));
+    }
+
+    @Test
+    void ordinaryPapersKeepWorkingThroughRoundBoundariesWithoutNewGrants() throws Exception {
+        for (int step = 1; step <= 7; step++) {
+            var run = ResearchRun.start("paper", step);
+            assertTrue(run.unlimited());
+            assertEquals("不限", run.groupLimitText());
+            assertEquals("不限", run.limitText());
+            for (int count = 0; count < 21; count++) run = send(run, UNVERIFIED);
+            var active = reload(run.pause()).resume();
+            assertEquals(Status.READY, active.status());
+            assertEquals(21, active.used());
+            assertEquals(1, active.group());
+            assertEquals(step, active.step());
+            assertThrows(IllegalStateException.class, active::skip);
+            var dispatched = active.dispatch("v1", "rules");
+            var interrupted = dispatched.interrupted(dispatched.pending().id(), "network");
+            assertEquals(Status.BLOCKED, interrupted.status());
+            assertEquals(Status.READY, reload(interrupted).recover().status());
+        }
+        for (int invalid : List.of(-2, 0)) {
+            assertThrows(IllegalArgumentException.class, () -> ResearchRun.start("paper", 1, invalid));
+        }
+        assertThrows(IllegalArgumentException.class, () -> ResearchRun.start("draw", 0, -1));
     }
 
     @Test
@@ -119,7 +144,8 @@ class ResearchRunTest {
         assertThrows(IllegalStateException.class, () -> ready.extend(1));
         var capped = send(send(ready, UNVERIFIED), UNVERIFIED);
         assertThrows(IllegalArgumentException.class, () -> capped.extend(0));
-        assertThrows(IllegalArgumentException.class, () -> capped.extend(1000));
+        assertThrows(IllegalArgumentException.class, () -> capped.extend(-1));
+        assertEquals(1000, reload(capped.extend(1000)).groupLimit());
         assertThrows(IllegalStateException.class, () -> capped.pause().extend(1));
         var draw = send(ResearchRun.start("draw", 0, 1), UNVERIFIED);
         assertThrows(IllegalArgumentException.class, () -> draw.extend(1));

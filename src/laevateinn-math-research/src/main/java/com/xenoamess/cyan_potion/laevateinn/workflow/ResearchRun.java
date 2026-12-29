@@ -18,6 +18,19 @@ import java.util.UUID;
 public record ResearchRun(String id, int limit, int step, int group, int used, Status phase, Hold hold,
                           Attempt pending, List<String> gaps, List<Event> history) {
 
+    /** An unbounded paper still records every attempt. Step zero has a separate draw contract. */
+    public static final int UNLIMITED = -1;
+
+    public boolean unlimited() { return groupLimit() == UNLIMITED; }
+
+    public static String limitText(int rounds) {
+        return rounds == UNLIMITED ? "不限" : Integer.toString(rounds);
+    }
+
+    public String limitText() { return limitText(limit); }
+
+    public String groupLimitText() { return limitText(groupLimit()); }
+
     /** Scheduler view. A hold temporarily masks the underlying phase. */
     public enum Status { READY, PENDING, UNKNOWN, BLOCKED, PAUSED, STOPPED, LIMIT, COLLISION, SHELVED, POOL, FAILED }
 
@@ -107,8 +120,8 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
             Objects.requireNonNull(action);
             if (nextLimit != null && (action != Action.EXTEND || step < 1 || step > 7 || group < 1
                     || attempt != null || report != null || instruction != null || instructionReceipt != null
-                    || nextLimit < 1 || nextLimit > 999)) {
-                throw new IllegalArgumentException("只有论文续组可指定 1 至 999 轮");
+                    || nextLimit < 1)) {
+                throw new IllegalArgumentException("只有论文续组可指定正整数轮次");
             }
             gaps = List.copyOf(gaps);
         }
@@ -132,11 +145,13 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         gaps = List.copyOf(gaps);
         history = List.copyOf(history);
         int rounds = groupLimit(history, limit, step, group);
-        if (id.isBlank() || limit < 1 || step < 0 || step > 7 || group < 1 || used < 0 || used > rounds
+        boolean bounded = rounds != UNLIMITED;
+        if (id.isBlank() || limit < 1 && (limit != UNLIMITED || step == 0)
+                || step < 0 || step > 7 || group < 1 || used < 0 || bounded && used > rounds
                 || phase == Status.PAUSED && hold == Hold.NONE || phase == Status.STOPPED
-                || phase == Status.READY && used >= rounds || phase == Status.LIMIT && used != rounds
+                || phase == Status.READY && bounded && used >= rounds || phase == Status.LIMIT && used != rounds
                 || (phase == Status.PENDING || phase == Status.UNKNOWN) != (pending != null)
-                || pending != null && (pending.step != step || pending.group != group || used >= rounds
+                || pending != null && (pending.step != step || pending.group != group || bounded && used >= rounds
                 || pending.number != used + 1)
                 || !matchesDispatch(id, phase, pending, history) || !distinctCalls(history)) {
             throw new IllegalArgumentException("研究进度与请求记录不符");
@@ -202,9 +217,9 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         return pending == null;
     }
 
-    /** Start with the default group of ten attempts. */
+    /** Only legacy draws have a finite default. Papers run until completion or an actual hold. */
     public static ResearchRun start(String id, int step) {
-        return start(id, step, 10);
+        return start(id, step, step == 0 ? 10 : UNLIMITED);
     }
 
     /** Step zero is a batch. Imported papers start without credit for earlier steps. */
