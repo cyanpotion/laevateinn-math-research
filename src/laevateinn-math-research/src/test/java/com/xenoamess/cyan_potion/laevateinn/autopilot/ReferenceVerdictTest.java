@@ -135,6 +135,30 @@ public final class ReferenceVerdictTest {
         assertThrowsExactly(IOException.class, () -> ReferenceVerdict.read(pass(prompt), pending));
     }
 
+    @Test void renumberingRequiresReviewOfTheSourceAndTheReasonForEachReassignedClaim() throws Exception {
+        String evidence = """
+                {"coverage":{"priorIssues":["I8-C4-EDIT"],"sameSourceCandidates":{
+                "workByIssue":{"I8-C4-EDIT":"R1"},"citationsByWork":{"R1":["C7"]}}},
+                "initial":{"rows":[{"id":"C4","ref":"R2"},{"id":"C7","ref":"R1"}]},
+                "comparison":{"rechecks":[{"id":"I8-C4-EDIT","now":"C7","basis":"原文仍支持第一项"},
+                {"id":"I8-C4-EDIT","now":"C4","basis":"编号未变，因此沿用原来源"}]}}
+                """;
+        String prompt = ReferenceVerdict.prompt("本版 C4 引用 R2。", "已完成。", "已核对。", evidence);
+        String instructions = prompt.substring(0, prompt.lastIndexOf('\n'));
+        for (String term : List.of("coverage.sameSourceCandidates", "workByIssue", "citationsByWork", "同号异源",
+                "合理换源", "不同 now", "冒充原来源", "UNKNOWN")) assertTrue(instructions.contains(term), term);
+        String problem = "I8-C4-EDIT 的第二项复查指向 R2，却声称沿用 R1。";
+        var failed = ReferenceVerdict.read(reject(prompt, "outstandingIssues", "FAIL", problem), evidence);
+        assertFalse(failed.passed());
+        assertTrue(failed.summary().contains(problem));
+
+        String revised = evidence.replace("编号未变，因此沿用原来源", "第二项原文未覆盖，改由 R2 第 3 页定理直接支持");
+        String fresh = ReferenceVerdict.prompt("本版 C4 引用 R2。", "已说明换源。", "已核对。", revised);
+        String accepted = pass(fresh);
+        assertTrue(ReferenceVerdict.read(accepted, revised).passed());
+        assertThrowsExactly(IOException.class, () -> ReferenceVerdict.read(accepted, evidence));
+    }
+
     @Test void aCompletedBlindAuditCanReportAnErrorThatStillBlocksFinalApproval() throws Exception {
         String prompt = ReferenceVerdict.prompt("文中声称对一切整数成立。", "已对照，待补全正数前提。",
                 "已查完所有条目。原作只讨论正整数，正文漏掉前提。", EVIDENCE);

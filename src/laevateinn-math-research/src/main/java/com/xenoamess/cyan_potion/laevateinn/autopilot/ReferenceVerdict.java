@@ -90,6 +90,14 @@ final class ReferenceVerdict {
                 所附材料缺少判断所必需的原文或上下文时填 UNKNOWN。
                 outstandingIssues 逐项追踪 coverage.priorIssues 中的旧问题、待核项和漏引。改号、合并或同一处多项问题
                 须逐项对应原编号与现位置，检查是否已逐项复查。
+                coverage.sameSourceCandidates 是本机按原版完整来源网址查得的候选。workByIssue 按旧问题号给出本版同址 R，
+                citationsByWork 按本版 R 列出同址 C。未列出表示无法唯一对应，不能据此认定问题已解决或来源一定变更。
+                用 comparison.rechecks 中每行的 now 查本版书目或 C 行的 ref，再对照旧问题的同址候选。重排后可能同号异源，
+                不得只凭编号相同认定同源，也不得凭网址相同认定同一主张。若以不同来源冒充原来源，相关项填 FAIL。
+                确实换源、删除、合并或重新归属时，逐项审查 basis 对改动理由和旧问题去向的说明，并核对本版原文支持。
+                合理换源且证据充分可以通过。依据不足填 UNKNOWN，不得只因不是同址候选而否决。
+                同一旧问题拆分到多个位置时，须逐行检查相同 id 下不同 now 各自的 quote、locator、result 和 basis。
+                同一段原文可能支持多个主张，仍须逐项核实。若遗漏拆分主张或某一项缺乏支持，相关项不得通过。
                 disagreements 核对 rulings 和 rechecks 中对指标以及未披露转引、伪造或错归、实质错误分歧的裁决依据。
                 repairs 核实修正确实落在本版，复查结果有原文支持，未靠删引、缩减主张或沿用旧版核验掩盖问题。
                 如盲核已查出真实错误，本版仍有错误就不能最终通过。若裁决为误报须有充分的同版证据。

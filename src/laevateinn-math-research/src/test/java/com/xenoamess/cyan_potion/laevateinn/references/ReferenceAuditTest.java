@@ -66,6 +66,28 @@ class ReferenceAuditTest {
     private final Table blind = sheet(true, findings());
     private final Comparison comparison = compare(Map.of(), Map.of());
 
+    @Test void aSplitRecheckNeedsEvidenceAndAPassAtEveryNewPosition() {
+        String issue = "I1-C1-EDIT";
+        var revised = new Inventory(CURRENT, true, inventory.references(), inventory.citations(), Map.of(), Set.of(issue));
+        var second = new Recheck(issue, "C003");
+        var pending = new Finding(Verdict.PENDING, GOOD.evidenceSha256(), GOOD.locator());
+        var recycled = new Finding(Verdict.PASS, initial.tableSha256(), GOOD.locator());
+        var cases = Map.of(GOOD, Verdict.PASS, BAD, Verdict.FAIL, pending, Verdict.PENDING, recycled, Verdict.PENDING);
+        for (var entry : cases.entrySet()) {
+            var split = new Comparison(CURRENT, "checker", comparison.recordSha256(), comparison.completed(),
+                    initial.tableSha256(), blind.tableSha256(), Map.of(), Map.of(issue, GOOD), List.of(),
+                    Map.of(second, entry.getKey()));
+            var result = verify(revised, initial, blind, split, LOCAL);
+            assertEquals(entry.getValue(), result.verdict());
+            if (!result.passed()) assertTrue(result.gaps().stream().anyMatch(g -> g.contains(issue) && g.contains("C003")));
+        }
+        for (var wrong : List.of(new Recheck(issue, "C099"), new Recheck("I1-C1-PENDING", "C003"))) {
+            var split = new Comparison(CURRENT, "checker", comparison.recordSha256(), comparison.completed(),
+                    initial.tableSha256(), blind.tableSha256(), Map.of(), Map.of(issue, GOOD), List.of(), Map.of(wrong, GOOD));
+            assertFalse(verify(revised, initial, blind, split, LOCAL).passed());
+        }
+    }
+
     @Test void exactSevenDenominatorsAndStepSixReceipts() {
         var result = verify(inventory, initial, blind, comparison, LOCAL);
         assertTrue(result.passed(), result.gaps().toString());

@@ -11,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Fault;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Finding;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Freeze;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Metric;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Recheck;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Table;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Use;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Verdict;
@@ -210,6 +211,8 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
                 "请逐项对照两份核验表，标明已核对的全部编号、分歧裁决和旧问题复核。");
         var rulings = new HashMap<Cell, Finding>();
         var rechecks = new HashMap<String, Finding>();
+        var seen = new HashSet<Recheck>();
+        var additional = new HashMap<Recheck, Finding>();
         for (var ruling : data.path("rulings")) {
             String id = field(ruling, "id");
             Metric metric = member(Metric.class, field(ruling, "metric"));
@@ -220,11 +223,13 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             String issue = field(prior, "id");
             String now = field(prior, "now");
             require(ReferenceStageIssues.matches(c.edition(), issue, now), "同版问题须复查原书目或引文。");
-            require(rechecks.put(issue, decide(c, index, prior, now)) == null,
-                    "同一旧问题存在重复复核。");
+            var target = new Recheck(issue, now);
+            require(seen.add(target), "同一旧问题在本版同一位置存在重复复核。");
+            var finding = decide(c, index, prior, now);
+            if (rechecks.putIfAbsent(issue, finding) != null) additional.put(target, finding);
         }
         return new Comparison(table.freeze(), coordinator.requestId(), digest, coordinator.submitted(), table.tableSha256(),
-                blind.table.tableSha256(), rulings, rechecks, List.copyOf(ids(data.path("pending"))));
+                blind.table.tableSha256(), rulings, rechecks, List.copyOf(ids(data.path("pending"))), additional);
     }
 
     private Finding decide(Context c, ReferenceStageInventory index, JsonNode row, String id) throws IOException {

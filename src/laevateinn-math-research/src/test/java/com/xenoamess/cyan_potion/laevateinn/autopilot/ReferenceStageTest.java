@@ -1403,6 +1403,51 @@ class ReferenceStageTest {
                 .put("basis", "已按旧问题与本版原文逐项复查。");
     }
 
+    @Test void splitCitationRechecksEachRegisteredPageAndCarriesAllPositionsToTheVerdict() throws Exception {
+        String combined = BODY.replace(QUOTE, QUOTE + " and has a path between every two vertices");
+        var ready = ready(true, combined);
+        var old = pending(ready.notebook(), ready.profile(), ready.run());
+        var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
+                .put("body", BODY.replace("[1].", "[1].\n" + PATH_CLAIM + " [1]."))
+                .put("reason", "把连通性定义和路径结论分到两处，各自核对原文。");
+        edit.putArray("issues").add("C1");
+        edit.putArray("pending").add("C1");
+        var changed = stage.apply(old, answer(edit, "edit", 1, false), null);
+        var current = pending(old.notebook(), old.profile(), finish(old, changed));
+        assertEquals(2, current.edition());
+        var pdf = register(current, "S1", ORIGIN, QUOTE + "\n" + "Background\n".repeat(56) + PATH_CLAIM, "1-2");
+        assertEquals(2, PaperPdf.pageCount(pdf));
+        var full = table();
+        full.withArray("rows").add(((ObjectNode) full.at("/rows/1").deepCopy()).put("id", "C2")
+                .put("claim", PATH_CLAIM).put("quote", PATH_CLAIM).put("locator", "PDF p.2"));
+        var compare = compare();
+        compare.withArray("compared").add("C2");
+        for (String issue : List.of("I1-C1-EDIT", "I1-C1-PENDING")) {
+            recheck(compare, issue, "C1");
+            compare.withArray("rechecks").addObject().put("id", issue).put("now", "C2")
+                    .put("quote", PATH_CLAIM).put("locator", "PDF p.2").put("result", "PASS")
+                    .put("basis", "路径结论单独见第二页。");
+        }
+        ReferenceSubmission.validate(compare, false);
+        var seal = stage.apply(current, answer(full, "initial", 3, false), null);
+        var next = pending(old.notebook(), old.profile(), finish(current, seal));
+        var wrongPage = compare.deepCopy();
+        ((ObjectNode) wrongPage.at("/rechecks/1")).put("locator", "PDF p.1");
+        var blocked = stage.apply(next, answer(wrongPage, "wrong-page", 7, false), answer(full, "blind", 5, true));
+        assertTrue(blocked.gaps().contains("C2 缺原文"), blocked.gaps()::toString);
+        var again = pending(old.notebook(), old.profile(), finish(next, blocked));
+        var resealed = stage.apply(again, answer(full, "second-initial", 9, false), null);
+        var last = pending(old.notebook(), old.profile(), finish(again, resealed));
+        var passed = stage.apply(last, answer(compare, "fixed", 13, false), answer(full, "fresh", 11, true));
+        assertTrue(passed.gaps().isEmpty(), passed.gaps()::toString);
+        var material = JSON.readTree(ReferenceStage.materialForCheck(last, passed.receipts()));
+        assertEquals(compare.path("rechecks"), material.at("/comparison/rechecks"));
+        var candidates = material.at("/coverage/sameSourceCandidates");
+        assertEquals("R1", candidates.at("/workByIssue/I1-C1-EDIT").asText());
+        assertEquals("R1", candidates.at("/workByIssue/I1-C1-PENDING").asText());
+        assertEquals(JSON.valueToTree(List.of("C1", "C2")), candidates.at("/citationsByWork/R1"));
+    }
+
     @Test void passRationalesReachIndependentReviewVerbatimWithoutDecidingTheirMeaningLocally() throws Exception {
         var first = start();
         register(first);

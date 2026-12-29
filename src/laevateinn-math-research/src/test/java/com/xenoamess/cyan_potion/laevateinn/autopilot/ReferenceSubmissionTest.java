@@ -178,6 +178,12 @@ class ReferenceSubmissionTest {
         invalid(data, true, "data.mode");
         rechecks.add(rechecks.get(0).deepCopy());
         invalid(data, false, "data.rechecks[3].id");
+        rechecks.set(3, ((ObjectNode) rechecks.get(1).deepCopy()).put("now", "C2"));
+        ReferenceSubmission.validate(data, false);
+        ((ObjectNode) rechecks.get(3)).put("quote", " ");
+        invalid(data, false, "data.rechecks[3].quote");
+        ((ObjectNode) rechecks.get(3)).put("quote", "Another passage").put("now", " C1 ");
+        invalid(data, false, "data.rechecks[3].id");
         ((ObjectNode) data.at("/rulings/0")).put("metric", "PrivateOnly");
         invalid(data, false, "data.rulings[0].metric");
     }

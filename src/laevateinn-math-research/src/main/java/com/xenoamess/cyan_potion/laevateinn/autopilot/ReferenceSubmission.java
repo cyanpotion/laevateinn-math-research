@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Fault;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Metric;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Recheck;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Use;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Verdict;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
@@ -119,15 +120,16 @@ final class ReferenceSubmission {
             decision(row, path);
         }
         var rechecks = array(data, "rechecks", "data");
-        var issues = new HashSet<String>();
+        var issues = new HashSet<Recheck>();
         for (int i = 0; i < rechecks.size(); i++) {
             String path = "data.rechecks[" + i + "]";
             var row = rechecks.get(i);
             String issue = field(row, "id", path);
             require(ReferenceStageIssues.issue(issue), path + ".id",
                     "请照抄原问题号，例如 I2-C1-MATHEMATICS 或 I2-L5-OMISSION1。当前编号填在 now。");
-            require(issues.add(issue), path + ".id", "同一原问题号只能复查一次。");
-            subject(row, "now", path);
+            String now = subject(row, "now", path);
+            require(issues.add(new Recheck(issue, now)), path + ".id",
+                    "同一原问题号与本版 now 的组合只能填写一次。拆分后每个不同位置各填一行完整证据。");
             location(row, path);
             decision(row, path);
         }

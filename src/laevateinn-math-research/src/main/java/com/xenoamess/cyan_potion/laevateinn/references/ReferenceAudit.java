@@ -113,14 +113,26 @@ public final class ReferenceAudit {
         }
     }
 
+    /** An issue can span several positions after the manuscript changes. */
+    public record Recheck(String id, String now) { }
+
     /** A comparison refers to the two exact sealed tables, not just to their shared manuscript. */
     public record Comparison(Freeze freeze, String session, String recordSha256, Instant completed,
                              String initialSha256, String blindSha256, Map<Cell, Finding> rulings,
-                             Map<String, Finding> issueRechecks, List<String> pending) {
+                             Map<String, Finding> issueRechecks, List<String> pending,
+                             Map<Recheck, Finding> additionalRechecks) {
+        public Comparison(Freeze freeze, String session, String recordSha256, Instant completed,
+                          String initialSha256, String blindSha256, Map<Cell, Finding> rulings,
+                          Map<String, Finding> issueRechecks, List<String> pending) {
+            this(freeze, session, recordSha256, completed, initialSha256, blindSha256, rulings,
+                    issueRechecks, pending, Map.of());
+        }
+
         public Comparison {
             rulings = Map.copyOf(rulings);
             issueRechecks = Map.copyOf(issueRechecks);
             pending = List.copyOf(pending);
+            additionalRechecks = Map.copyOf(additionalRechecks);
         }
     }
 
@@ -416,15 +428,27 @@ public final class ReferenceAudit {
         if (comparison == null) return failed;
         if (!required.equals(comparison.issueRechecks.keySet())) gaps.add("旧问题与本轮分歧未逐项对应复查");
         for (String id : required) {
-            Finding finding = comparison.issueRechecks.get(id);
-            if (!present(id) || finding == null || !finding.documented(summaries) || finding.verdict == Verdict.PENDING) {
-                gaps.add("问题 " + id + " · 缺少本版复查证据");
-            } else if (finding.verdict == Verdict.FAIL) {
-                gaps.add("问题 " + id + " · 仍未解决");
-                failed = true;
+            failed |= failedRecheck(id, comparison.issueRechecks.get(id), summaries, gaps);
+        }
+        for (var entry : comparison.additionalRechecks.entrySet()) {
+            var target = entry.getKey();
+            if (!inventory.priorIssues.contains(target.id)
+                    || !initial.findings.containsKey(new Cell(Metric.CORRESPONDENCE, target.now))) {
+                gaps.add("拆分复查须对应旧问题和本版书目或引文");
             }
+            failed |= failedRecheck(target.id + " → " + target.now, entry.getValue(), summaries, gaps);
         }
         return failed;
+    }
+
+    private static boolean failedRecheck(String id, Finding finding, Set<String> summaries, Set<String> gaps) {
+        if (!present(id) || finding == null || !finding.documented(summaries) || finding.verdict == Verdict.PENDING) {
+            gaps.add("问题 " + id + " · 缺少本版复查证据");
+        } else if (finding.verdict == Verdict.FAIL) {
+            gaps.add("问题 " + id + " · 仍未解决");
+            return true;
+        }
+        return false;
     }
 
     private static Receipt receipt(Check check, Freeze freeze, String session, String sha256) {
