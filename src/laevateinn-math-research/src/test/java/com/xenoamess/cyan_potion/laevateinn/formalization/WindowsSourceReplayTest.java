@@ -47,13 +47,12 @@ class WindowsSourceReplayTest {
     @TempDir Path root;
 
     Formalization.Inventory reviewed(boolean correct) throws IOException {
-        return reviewed(correct, "");
+        return reviewed(correct ? PROOF : PROOF.replace("Nat.zero_add n", "True.intro"), "");
     }
 
-    private Formalization.Inventory reviewed(boolean correct, String preamble) throws IOException {
+    private Formalization.Inventory reviewed(String proof, String preamble) throws IOException {
         LeanToolchains.lock(root, System.getProperty("laevateinn.test.nativeVersion", "4.37.1"));
         var challenge = (preamble + HEADER + " := by sorry\n").getBytes(UTF_8);
-        String proof = correct ? PROOF : PROOF.replace("Nat.zero_add n", "True.intro");
         var solution = (preamble + HEADER + " := by\n" + proof).getBytes(UTF_8);
         Files.write(root.resolve("lean/Challenge.lean"), challenge);
         Files.write(root.resolve("lean/Solution.lean"), solution);
@@ -135,7 +134,7 @@ class WindowsSourceReplayTest {
         Path tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
         org.junit.jupiter.api.Assumptions.assumeTrue(Files.isRegularFile(
                 tools.resolve("lib/lean/Init/Data/Iterators/Lemmas/Basic.ir.sig")), "Needs the full Init IR signatures");
-        var inventory = reviewed(true, "module\npublic import Init\npublic section\n");
+        var inventory = reviewed(PROOF, "module\npublic import Init\npublic section\n");
         var source = Files.readString(root.resolve("lean/Solution.lean"));
         var profile = root.resolve("test-profile");
         String previous = System.setProperty(NativeProofReplay.ROOT, tools.toString());
@@ -203,6 +202,41 @@ class WindowsSourceReplayTest {
             assertTrue(placeholder.result().feedback().contains("exit=0"), placeholder.result()::feedback);
             assertTrue(placeholder.result().feedback().contains("sorry"), placeholder.result()::feedback);
             assertEquals(source, Files.readString(root.resolve("lean/Solution.lean")));
+        } finally {
+            if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
+            else System.setProperty(NativeProofReplay.ROOT, previous);
+        }
+    }
+
+    @Test void generatedAxiomInALocalLemmaFailsFormalVerificationAfterACleanTrial() throws Exception {
+        // Lean 4.37.1 generates a private axiom for the native decision. The final equality uses it via bridge.
+        var inventory = reviewed("""
+                  have bridge : (0 : Nat) = 0 := by decide +native
+                  exact (congrArg (fun a => (a + n) + 0) bridge).trans ((Nat.add_zero _).trans (Nat.zero_add n))
+                """, "");
+        var source = Files.readString(root.resolve("lean/Solution.lean"));
+        assertFalse(source.contains("sorry") || source.contains("axiom"));
+        var profile = root.resolve("test-profile");
+        String previous = System.setProperty(NativeProofReplay.ROOT, System.getProperty("laevateinn.test.nativeLean"));
+        try {
+            var built = AutomaticLeanTrial.prepare(profile, root, source);
+            assertTrue(built.result().clean(), built.result()::feedback);
+            assertNotNull(built.start);
+            var outcome = LocalProofVerifier.verifyForProfile(profile, root, inventory, built);
+            var result = outcome.result();
+            assertTrue(result.inventoryVerified(), result::report);
+            assertFalse(result.passed(), result::report);
+            assertEquals(List.of(StepReport.Check.INVENTORY),
+                    result.receipts().stream().map(StepReport.Receipt::check).toList());
+            var log = JSON.readTree(outcome.replayBytes()).path("nativeAudit");
+            assertTrue(log.path("failure").asText().contains("公理审计"), result::report);
+            assertEquals("solution", log.at("/commands/2/name").textValue());
+            assertEquals("audit", log.at("/commands/4/name").textValue());
+            for (int i : List.of(2, 4)) {
+                assertEquals(0, log.at("/commands/" + i + "/exitCode").asInt(-1));
+                assertFalse(log.at("/commands/" + i + "/timedOut").asBoolean(true));
+            }
+            assertThrows(IOException.class, () -> ProofExecution.evidence(outcome.inventoryBytes(), outcome.replayBytes()));
         } finally {
             if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
             else System.setProperty(NativeProofReplay.ROOT, previous);
