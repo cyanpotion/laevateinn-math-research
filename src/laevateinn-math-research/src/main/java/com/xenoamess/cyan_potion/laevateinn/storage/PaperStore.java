@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /** A directory of independent local papers. Browsing works without Git or a writable collection. */
@@ -469,6 +470,7 @@ public final class PaperStore {
     }
 
     private <T> List<T> scan(String id, int limit, ShelfReader<T> reader, boolean cancellable) throws IOException {
+        if (limit < 0) throw new IOException("书架读取篇数不能为负数");
         if (limit == 0 || Files.notExists(collection)) {
             return List.of();
         }
@@ -777,15 +779,20 @@ public final class PaperStore {
     }
 
     /**
-     * Read up to 1,000 recognized papers in one collection scan, without consulting mutable drafts.
+     * Read up to the requested number of recognized papers in one scan, without consulting mutable drafts.
      * Each workflow or manuscript is capped at 4 MiB and the combined payload at 32 MiB.
      * Missing optional inputs are empty. Other read failures mark the item incomplete.
      */
     public List<ShelfItem> readShelf(int limit) throws IOException {
-        if (limit < 0 || limit > 1000) {
-            throw new IOException("书架读取篇数须在 0 至 1000 之间");
-        }
-        return scan(null, limit, new ShelfBatch()::read);
+        return scan(null, limit, new ShelfBatch()::read, true);
+    }
+
+    /**
+     * Extract compact comparison fields one paper at a time. Do not retain the raw inputs in the result.
+     * Each paper gets its own read budget because earlier sources and checkpoints can be released.
+     */
+    public <T> List<T> readShelf(int limit, Function<ShelfItem, T> extract) throws IOException {
+        return scan(null, limit, (root, manifest) -> extract.apply(new ShelfBatch().read(root, manifest)), true);
     }
 
     private static final class ShelfBatch {

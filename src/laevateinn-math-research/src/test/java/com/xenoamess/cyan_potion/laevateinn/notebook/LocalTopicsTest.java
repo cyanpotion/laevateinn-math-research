@@ -49,9 +49,8 @@ class LocalTopicsTest {
 
         assertTrue(book.localTopics(0).isEmpty());
         assertEquals(1, book.localTopics(1).size());
-        assertThrows(IOException.class, () -> book.localTopics(1001));
         assertThrows(IOException.class, () -> book.localTopics(-1));
-        var topics = book.localTopics(1000).stream()
+        var topics = book.localTopics(1001).stream()
                 .collect(Collectors.toMap(Notebook.LocalTopic::id, Function.identity()));
         assertEquals(3, topics.size());
         assertEquals(new Notebook.LocalTopic(id, card.title(), card.question(), "Latest & final", false, "Latest topic."),
@@ -59,6 +58,25 @@ class LocalTopicsTest {
         assertFalse(topics.get(id).toString().contains("Latest topic."));
         assertEquals(new Notebook.LocalTopic("bare", "Unwritten", "", "", false), topics.get("bare"));
         assertEquals(new Notebook.LocalTopic(imported.id(), "Other", "", "", false), topics.get(imported.id()));
+    }
+
+    @Test void earlierSourcesDoNotConsumeTheReadBudgetForLaterTopicFields() throws Exception {
+        var book = new Notebook(home, home.resolve("profile"));
+        var card = book.topics().add("Latest title", "How many leaves?");
+        var paper = book.start(card.id(), "");
+        book.saveDraft(paper.id(), 0, "Last notebook", "Abstract: Counting leaves.");
+        byte[] payload = "a".repeat(4 * 1024 * 1024 - 64).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(payload));
+        for (int i = 0; i < 9; i++) {
+            Path folder = book.collection().resolve("earlier-" + i);
+            Files.write(Files.createDirectories(folder.resolve("editions/v001")).resolve("main.tex"), payload);
+            Files.writeString(folder.resolve("paper.json"), """
+                    {"schema":1,"paper_id":"earlier-%d","title":"Previous","versions":[{"number":1,"sourceSha256":"%s"}]}
+                    """.formatted(i, digest));
+        }
+        assertTrue(book.store().readShelf(10).getLast().incomplete());
+        assertEquals(new Notebook.LocalTopic(paper.id(), card.title(), card.question(), "Last notebook", false,
+                "Counting leaves."), book.localTopics(10).getLast());
     }
 
     @Test

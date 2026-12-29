@@ -11,11 +11,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 
-/** Compares archived wording and opening questions. The shelf is read in one bounded pass. */
+/** Compares archived wording and opening questions from one pass over the shelf. */
 final class PriorShelf {
-    private static final int LIMIT = 500;
     private static final int THRESHOLD = 45;
-    private static final int SHOWN = 8;
 
     private PriorShelf() { }
 
@@ -46,7 +44,7 @@ final class PriorShelf {
         String question = notebook.origin(id).map(c -> c.question()).orElse("");
         var current = new LocalTopic(id, paper.title(), question, manuscript, false,
                 draft.map(Notebook.Draft::abstractText).orElse(""));
-        return compare(current, notebook.localTopics(LIMIT + 1));
+        return compare(current, notebook.localTopics(Integer.MAX_VALUE));
     }
 
     static String compare(LocalTopic current, List<LocalTopic> rows) throws IOException {
@@ -54,7 +52,7 @@ final class PriorShelf {
         int directories = 0;
         var query = keys(current);
         var abstractTerms = PriorSimilarity.abstractTerms(prefix(current.abstractText()));
-        for (LocalTopic other : rows.subList(0, Math.min(LIMIT, rows.size()))) {
+        for (LocalTopic other : rows) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("前作比对已中断");
             if (other.id().equals(current.id())) continue;
             directories++;
@@ -95,7 +93,6 @@ final class PriorShelf {
         hits.sort(Comparator.comparingInt(Hit::points).reversed().thenComparing(Hit::title));
         var out = new StringBuilder("本机书架  ·  排除本篇后比对 ").append(papers.size()).append(" 项，近似线索 ")
                 .append(hits.size()).append(" 项。");
-        if (rows.size() > LIMIT) out.append("\n本次只检查书架前 ").append(LIMIT).append(" 项，超出部分未检查。");
         if (directories > papers.size()) out.append("\n同一论文编号有多个副本，按篇计数并保留最高分线索。请核对工作副本。");
         if (incomplete > 0) out.append("\n有 ").append(incomplete).append(" 项材料损坏、缺失或超出读取限额。");
         if (lacking > 0) out.append("\n有 ").append(lacking).append(" 项仅用书架题名比对。");
@@ -103,12 +100,11 @@ final class PriorShelf {
         if (current.question().isBlank()) out.append("\n本篇没有关联题卡问题。");
         if (abstractTerms.isEmpty()) out.append("\n本版没有可比对的明确摘要。");
         else out.append("\n另比对 ").append(abstracts).append(" 份笔记摘要，至少共有两个主题词或汉字词组才列为线索。");
-        for (Hit hit : hits.stream().limit(SHOWN).toList()) {
+        for (Hit hit : hits) {
             out.append("\n").append(hit.left() == 3 ? "摘要" : hit.left() == 2 || hit.right() == 2 ? "问题" : "题名")
                     .append("接近度 ").append(hit.points()).append(" / 100  ·  ")
                     .append(PriorComparison.summary(hit.title())).append("\n").append(hit.explanation());
         }
-        if (hits.size() > SHOWN) out.append("\n仅显示前 ").append(SHOWN).append(" 项，请继续核对书架。");
         return out.append("\n比对本版和其他论文最新笔记的标题、摘要、书架题名及题卡问题，各取前 1024 字符。")
                 .append("\n合并常见别名和词形后取最接近的一组字段。仅有通用修饰词相同不计分。")
                 .append("达到 ").append(THRESHOLD).append(" 分提示复查，分数只反映措辞。")

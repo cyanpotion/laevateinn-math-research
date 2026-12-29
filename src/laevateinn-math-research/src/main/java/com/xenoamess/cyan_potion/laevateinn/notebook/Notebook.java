@@ -319,9 +319,9 @@ public final class Notebook {
         };
     }
 
-    /** Scan up to 1,000 papers in directory order, using only the latest verified archive of each paper. */
+    /** Extract local comparison fields in directory order, using only each paper's latest verified archive. */
     public List<LocalTopic> localTopics(int limit) throws IOException {
-        return store.readShelf(limit).stream().map(Notebook::localTopic).toList();
+        return store.readShelf(limit, Notebook::localTopic);
     }
 
     private static LocalTopic localTopic(PaperStore.ShelfItem item) {

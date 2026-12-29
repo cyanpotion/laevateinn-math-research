@@ -189,13 +189,17 @@ class PriorDeskTest {
         assertFalse(report.contains("Matrix eigenvalues"));
     }
 
-    @Test void reportsScanLimitsAndIncompleteRecordsAndMasksSensitiveTitles() throws IOException {
+    @Test void reportsEveryMatchBeyondTheFormerScanAndDisplayLimitsWhileMaskingSensitiveTitles() throws IOException {
         var current = new LocalTopic("current", "Trees", "planar graph", "Trees", false);
         var rows = new ArrayList<LocalTopic>();
         rows.add(new LocalTopic("A", "F:\\private\\secret.txt", "planar graph", "", true));
         for (int i = 0; i < 500; i++) rows.add(new LocalTopic("paper" + i, "Orbit", "", "", false));
+        for (int i = 0; i < 10; i++) rows.add(new LocalTopic("late" + i, "Study " + i, "planar graph", "", false));
         var report = PriorShelf.compare(current, rows);
-        assertTrue(report.contains("超出部分未检查"));
+        assertTrue(report.contains("排除本篇后比对 511 项"), report);
+        assertEquals(11, report.lines().filter(line -> line.startsWith("问题接近度 100")).count());
+        assertTrue(report.contains("Study 9"));
+        assertFalse(report.contains("超出部分未检查") || report.contains("仅显示前"));
         assertTrue(report.contains("有 1 项材料损坏"));
         assertTrue(report.contains("仅用书架题名"));
         assertTrue(report.contains("问题接近度 100"));

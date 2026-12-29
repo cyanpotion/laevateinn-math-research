@@ -13,6 +13,30 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PriorShelfCopiesTest {
+    @Test void comparisonAndDrawExclusionsReachRealTopicsAfterAThousandOtherPapers(@TempDir Path home)
+            throws IOException {
+        var notebook = new Notebook(home, home.resolve("profile"));
+        var original = notebook.topics().add("Earlier study", "What happens at a leaf?");
+        var prior = notebook.start(original.id(), "");
+        notebook.saveDraft(prior.id(), 0, "Random walks on trees", "First proof.");
+        var card = notebook.topics().add("Further work", "Is averaging sufficient?");
+        var current = notebook.start(card.id(), "");
+        notebook.saveDraft(current.id(), 0, "Random walks on trees", "Independent proof.");
+        for (int i = 0; i < 1_000; i++) {
+            Path folder = Files.createDirectory(notebook.collection().resolve("earlier-" + i));
+            Files.writeString(folder.resolve("paper.json"), """
+                    {"schema":1,"paper_id":"earlier-%d","title":"Orbit","versions":[]}
+                    """.formatted(i));
+        }
+        var exclusions = notebook.topicShelf().localExclusions();
+        assertTrue(exclusions.contains(original.question()));
+        assertTrue(notebook.topics().knownOnShelf(original, exclusions));
+        var report = PriorShelf.report(notebook, current.id(), 1);
+        assertTrue(report.contains("排除本篇后比对 1001 项"), report);
+        assertTrue(report.contains("题名接近度 100 / 100  ·  Earlier study"), report);
+        assertFalse(report.contains(original.question()));
+    }
+
     @Test void copiesCannotCrowdOutOtherPapersOrMergeDifferentIdsWithTheSameTitle(@TempDir Path home)
             throws IOException {
         var notebook = new Notebook(home, home.resolve("profile"));
@@ -25,7 +49,7 @@ class PriorShelfCopiesTest {
                     {"schema":1,"paper_id":"%s","title":"%s","versions":[]}
                     """.formatted(id, title));
         }
-        String report = PriorShelf.compare(current, notebook.localTopics(501));
+        String report = PriorShelf.compare(current, notebook.localTopics(Integer.MAX_VALUE));
         assertTrue(report.contains("排除本篇后比对 3 项，近似线索 3 项"), report);
         assertTrue(report.contains("有 3 项仅用书架题名比对"));
         assertTrue(report.contains("副本"));

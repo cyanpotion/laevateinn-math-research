@@ -261,7 +261,7 @@ class PaperStoreTest {
         var store = new PaperStore(temp);
         assertTrue(store.readShelf(0).isEmpty());
         assertThrows(IOException.class, () -> store.readShelf(-1));
-        assertThrows(IOException.class, () -> store.readShelf(1001));
+        assertTrue(store.readShelf(Integer.MAX_VALUE).isEmpty());
         Path root = store.create("a", TITLE).directory();
         byte[] state = "{\"step\":2}".getBytes(StandardCharsets.UTF_8);
         store.saveEvidence("a", WORKFLOW, state);
