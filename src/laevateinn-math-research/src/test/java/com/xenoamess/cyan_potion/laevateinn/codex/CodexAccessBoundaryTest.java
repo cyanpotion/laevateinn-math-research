@@ -46,6 +46,27 @@ final class CodexAccessBoundaryTest {
         }
     }
 
+    @Test void refusesRedirectedProbeParentBeforeCreatingAnyExternalState() throws Exception {
+        Path external = Files.createDirectory(root.resolve("personal"));
+        Path probes = state.resolve("probes");
+        if (java.io.File.separatorChar == '\\') {
+            var command = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J", "request\\probes", "personal");
+            assertEquals(0, command.directory(root.toFile()).start().waitFor());
+        } else {
+            Files.createSymbolicLink(probes, external);
+        }
+        try {
+            assertTrue(Files.isSameFile(probes, external));
+            assertThrows(IOException.class, () -> CodexProcess.prepare(executable,
+                    probes.resolve("new-request"), "synthetic-grant"));
+            try (var files = Files.list(external)) {
+                assertTrue(files.findAny().isEmpty());
+            }
+        } finally {
+            Files.delete(probes);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"auth.json", "AGENTS.md", "AGENTS.override.md", "hooks.json"})
     void refusesExistingLoginInstructionsOrHooksWithoutModifyingThem(String name) throws IOException {

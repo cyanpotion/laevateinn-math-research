@@ -1,11 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -54,7 +56,15 @@ final class CodexProcess {
         if (token == null || token.isBlank() || token.chars().anyMatch(c -> c <= 32 || c >= 127)) {
             throw new IllegalArgumentException("Invalid Codex access token");
         }
-        Path state = Files.createDirectories(root).toRealPath();
+        // A desktop probe may be the first call to create this request under a restored profile.
+        // Check existing ancestors before any writes, including when the request itself is absent.
+        Path state = root.toAbsolutePath().normalize();
+        try {
+            RecoveryFiles.attributes(state);
+        } catch (NoSuchFileException missing) {
+            Files.createDirectories(state);
+        }
+        if (!RecoveryFiles.attributes(state).isDirectory()) throw new IOException("Invalid Codex state directory");
         Path home = directory(state, "codex-home");
         for (String entry : List.of("config.toml", "auth.json", "AGENTS.md", "AGENTS.override.md", "hooks.json")) {
             if (Files.exists(home.resolve(entry), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
