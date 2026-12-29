@@ -133,9 +133,14 @@ final class ReferenceStageIssues {
                             + (page.isInt() ? "请核对所填页序和该页文字。" : "可能未命中或命中多页。"
                             + "若多页重复，请补入能区分页面的相邻原文，或核实并填写来源 PDF 的实际页序。")
                             + "跨页时拆段，证据不足时列为待核。";
-                    case PAGE -> "。" + part + " 可唯一定位，但与所填页序不符。" + submitted
-                            + "请在本轮授权范围内重新打开同版公开 PDF，核对从 1 起算的实际页序，"
-                            + "更正" + (position == 0 ? " locator" : "该段 page") + "，勿用印刷页码或本稿页序。";
+                    case PAGE -> {
+                        String spacing = page.isInt() ? spacingHint(repair.path("spaces")) : "";
+                        yield "。" + part + " 可唯一定位，但与所填页序不符。" + submitted
+                                + "请在本轮授权范围内重新打开同版公开 PDF，核对从 1 起算的实际页序，"
+                                + (spacing.isEmpty() ? "" : "若页序有误请")
+                                + "更正" + (position == 0 ? " locator" : "该段 page") + "，勿用印刷页码或本稿页序。"
+                                + (spacing.isEmpty() ? "" : "若所填页无误，" + spacing);
+                    }
                 };
             }
             return "";

@@ -101,6 +101,27 @@ class ReferenceStageIssuesTest {
         assertFalse(hint(packet).contains("封存初核表中的摘录"));
     }
 
+    @Test void blindPageMismatchOnlyAddsValidSpacingHintsForTheSubmittedPage() {
+        var packet = JSON.createObjectNode().put("gap", "C2 缺原文");
+        packet.putObject("manuscriptSites").put("C2", "private-site");
+        packet.putObject("blind");
+        packet.putObject("coordinator").putObject("data").put("mode", "compare");
+        var repair = packet.putObject("sourceRepair").put("kind", "PAGE").put("id", "C2")
+                .put("position", 0).put("sheet", "BLIND").put("page", 5);
+        String legacy = hint(packet);
+        assertTrue(legacy.contains("独立盲核表") && legacy.contains("更正 locator"));
+        var spaces = repair.putArray("spaces").add(-13);
+        String advice = hint(packet);
+        assertTrue(advice.contains("独立盲核表") && advice.contains("第 13 个字符后删一个空格"));
+        assertTrue(advice.contains("来源 PDF 第 5 页") && advice.contains("若页序有误请更正 locator"));
+        assertFalse(advice.contains("private-site"));
+        spaces.add("untrusted");
+        assertEquals(legacy, hint(packet));
+        repair.remove("page");
+        repair.putArray("spaces").add(-13);
+        assertFalse(hint(packet).contains("删一个空格"));
+    }
+
     @Test void ambiguousTextWrongPageAndRegistrationFailuresStayDistinct() throws Exception {
         var packet = JSON.createObjectNode().put("gap", "C4 缺原文");
         packet.putObject("manuscriptSites").put("C4", "P42");

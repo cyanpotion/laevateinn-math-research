@@ -101,7 +101,8 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         } catch (IOException | SecurityException unreadable) {
             // Recheck the current registration without copying sensitive errors into the audit.
         }
-        throw new SourceMismatch(id, mismatch, part, passage.page(), mismatch == Kind.QUOTE ? spaces : List.of());
+        // Another page can repeat the passage with different spacing. Keep the submitted page's hint.
+        throw new SourceMismatch(id, mismatch, part, passage.page(), spaces);
     }
 
     static ReferenceStageTable read(Context c, ReferenceStageInventory index, Freeze freeze,

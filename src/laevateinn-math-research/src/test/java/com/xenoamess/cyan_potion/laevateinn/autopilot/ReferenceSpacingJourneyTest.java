@@ -8,10 +8,12 @@ import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprintTest;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.apache.pdfbox.Loader;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -59,11 +61,22 @@ class ReferenceSpacingJourneyTest {
         return ReferenceStageTable.read(c, index, freeze, answer, ReferenceStageArchive.digest(answer.data()));
     }
 
+    private static byte[] withSecondPage(byte[] first, String text) throws IOException {
+        try (var document = Loader.loadPDF(first);
+             var second = Loader.loadPDF(PublicPreprintTest.stamped(VERSION, text))) {
+            document.importPage(second.getPage(0));
+            var output = new ByteArrayOutputStream();
+            document.save(output);
+            return output.toByteArray();
+        }
+    }
+
     @ParameterizedTest
-    @CsvSource({"'(n + 1)st entry', '(n+ 1)st entry', -2, 第 2 个字符后删一个空格",
-            "'(t,u) pair', '(t, u) pair', 3, 第 3 个字符后加一个空格"})
+    @CsvSource({"'(n + 1)st entry', '(n+ 1)st entry', -2, 第 2 个字符后删一个空格, QUOTE",
+            "'(t,u) pair', '(t, u) pair', 3, 第 3 个字符后加一个空格, QUOTE",
+            "'Claim x + y = z', 'Claim x+ y = z', -7, 第 7 个字符后删一个空格, PAGE"})
     void onlyAnExactResubmissionAfterReopeningCanLocateTheCitation(String draft, String printed,
-                                                                  int offset, String hint, @TempDir Path root)
+                                                                  int offset, String hint, String kind, @TempDir Path root)
             throws Exception {
         var profile = root.resolve("profile");
         var book = new Notebook(root, profile);
@@ -74,8 +87,10 @@ class ReferenceSpacingJourneyTest {
         String supplied = draft + tail.replace('\n', ' ');
         String exact = printed + tail.replace('\n', ' ');
         var pdf = PublicPreprintTest.stamped(VERSION, TITLE + "\nIndexing convention\n" + printed + tail);
+        if (kind.equals("PAGE")) pdf = withSecondPage(pdf, draft + tail);
         assertTrue(SourceDesk.registerPublic(book, id, 1, profile, ORIGIN, VERSION, pdf));
         assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, supplied, 1).isEmpty());
+        if (kind.equals("PAGE")) assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, supplied, 2).isPresent());
 
         String revision = Stage.revisionOf(book, id);
         var rules = RuleLoader.selected(HOME, profile).snapshot(6, RuleLoader.Role.COORDINATOR).digest();
@@ -102,10 +117,15 @@ class ReferenceSpacingJourneyTest {
         assertEquals(ResearchRun.Action.RETRY, event.action());
         var saved = ReferenceStageArchive.committed(reopened, id, event);
         assertEquals(JSON.readTree("""
-                {"id":"C1","kind":"QUOTE","position":2,"page":1,"spaces":[%d]}
-                """.formatted(offset)), saved.path("sourceRepair"));
+                {"id":"C1","kind":"%s","position":2,"page":1,"spaces":[%d]}
+                """.formatted(kind, offset)), saved.path("sourceRepair"));
         var advice = ReferenceStageIssues.followUp(saved, event.report());
         assertTrue(advice.contains("C1 缺原文。quote 第 2 段") && advice.contains(hint));
+        if (kind.equals("PAGE")) {
+            assertTrue(advice.contains("若页序有误") && advice.contains("更正该段 page") && advice.contains("若所填页无误"));
+            assertTrue(advice.contains("来源 PDF 第 1 页"));
+            assertFalse(advice.contains("第 2 页"));
+        }
         for (var secret : List.of(draft, printed, "Indexing convention", "fixed total weight", ORIGIN, "sha256:"))
             assertFalse(advice.contains(secret));
 
