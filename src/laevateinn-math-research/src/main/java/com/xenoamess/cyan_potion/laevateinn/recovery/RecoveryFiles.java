@@ -64,31 +64,30 @@ public final class RecoveryFiles {
             throw new UnsafePath();
         }
         Path cursor = path.getRoot();
-        Path parent = path.getParent();
         for (Path part : path) {
             cursor = cursor.resolve(part);
-            if (cursor.equals(path)) return component(cursor);
-            // Windows toRealPath walks from the volume root on every call. Check each directory's
-            // type and reparse flags before descending, then resolve all names together at the
-            // immediate parent. The leaf independently resolves the entire path once more.
-            BasicFileAttributes attrs;
-            try {
-                attrs = metadata(cursor);
-            } catch (NoSuchFileException missing) {
-                // A missing descendant must not hide an alias in the existing prefix.
-                if (WINDOWS && cursor.getNameCount() > 1) requireRealPath(cursor.getParent());
-                throw missing;
-            }
-            if (!WINDOWS || cursor.equals(parent) || !attrs.isDirectory()) requireRealPath(cursor);
+            boolean leaf = cursor.equals(path);
+            var attrs = component(cursor, leaf);
+            if (leaf) return attrs;
             if (!attrs.isDirectory()) throw new IOException();
         }
         throw new UnsafePath();
     }
 
-    private static BasicFileAttributes component(Path path) throws IOException {
-        var attrs = metadata(path);
-        requireRealPath(path);
-        return attrs;
+    private static BasicFileAttributes component(Path path, boolean leaf) throws IOException {
+        try {
+            // Windows toRealPath enumerates every name from the volume root, including
+            // the parent. Check each directory for reparse points before descending,
+            // then do that full walk once, before accepting the leaf.
+            var attrs = metadata(path);
+            if (leaf || !WINDOWS || !attrs.isDirectory()) requireRealPath(path);
+            return attrs;
+        } catch (NoSuchFileException missing) {
+            // Even a missing leaf must not hide an alias or an inaccessible directory
+            // in the existing prefix. present() treats only a genuine absence as false.
+            if (WINDOWS && path.getNameCount() > 1) requireRealPath(path.getParent());
+            throw missing;
+        }
     }
 
     private static void requireRealPath(Path path) throws IOException {
@@ -154,16 +153,16 @@ public final class RecoveryFiles {
                     || !directory.equals(file.getParent()) || !file.normalize().equals(file)) {
                 throw new UnsafePath();
             }
-            // Keep checking every ancestor for Windows reparse points, even those which
-            // need not change the final path. Resolve the entire parent and leaf each time.
+            // Check all reparse flags and the current directory identity on every call.
+            // The leaf resolves all names, including its parent, before returning.
             if (WINDOWS) {
                 for (var parent : ancestors) {
                     int flags = (int) Files.getAttribute(parent, "dos:attributes", NOFOLLOW_LINKS);
                     if ((flags & 0x410) != 0x10) throw new UnsafePath();
                 }
-                verify(component(directory));
+                verify(component(directory, false));
             } else verify(attributes(directory));
-            var attrs = component(file);
+            var attrs = component(file, true);
             if (!attrs.isRegularFile()) throw new UnsafePath();
             return new Entry(attrs, identity(file, attrs));
         }

@@ -6,13 +6,20 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HexFormat;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class RecoveryFilesTest {
     @Test void digestStreamsPastTheFormerArchiveLimitAndStillRejectsAliases(@TempDir Path root) throws Exception {
@@ -76,9 +83,37 @@ class RecoveryFilesTest {
         Path alias = root.resolve("研究稿件.");
         if (Files.isDirectory(alias)) {
             assertNotEquals(alias, alias.toRealPath());
+            assertThrows(RecoveryFiles.UnsafePath.class, () -> RecoveryFiles.present(alias.resolve("missing")));
+            assertThrows(RecoveryFiles.UnsafePath.class, () -> RecoveryFiles.present(alias.resolve("paper/notes/missing")));
             assertThrows(RecoveryFiles.UnsafePath.class, () -> RecoveryFiles.present(alias.resolve("missing/notes/body")));
             assertThrows(RecoveryFiles.UnsafePath.class, () -> RecoveryFiles.inspect(alias.resolve("paper/notes/body")));
         }
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void aKnownLeafStillRequiresDirectoryListingPermissionOnItsAncestors(@TempDir Path root) throws IOException {
+        Path ancestor = Files.createDirectory(root.resolve("private"));
+        Path directory = Files.createDirectories(ancestor.resolve("paper/notes"));
+        Path file = Files.writeString(directory.resolve("正文-🧮.tex"), "draft");
+        var batch = new RecoveryFiles.SourceDirectory(directory);
+        var original = batch.inspectFile(file);
+        var view = Files.getFileAttributeView(ancestor, AclFileAttributeView.class);
+        assumeTrue(view != null);
+        var saved = view.getAcl();
+        var denied = new ArrayList<>(saved);
+        denied.addFirst(AclEntry.newBuilder().setType(AclEntryType.DENY).setPrincipal(view.getOwner())
+                .setPermissions(AclEntryPermission.LIST_DIRECTORY).build());
+        try {
+            view.setAcl(denied);
+            assertThrows(AccessDeniedException.class, file::toRealPath);
+            assertThrows(AccessDeniedException.class, () -> RecoveryFiles.read(file));
+            assertThrows(AccessDeniedException.class, () -> RecoveryFiles.present(file.resolveSibling("absent")));
+            assertThrows(AccessDeniedException.class, () -> batch.inspectFile(file));
+        } finally {
+            view.setAcl(saved);
+        }
+        assertEquals(original.key(), batch.inspectFile(file).key());
+        assertFalse(RecoveryFiles.present(file.resolveSibling("absent")));
     }
 
     @Test void aBatchChecksEachLeafAgainIncludingIdentityAndLinkCount(@TempDir Path root) throws IOException {
