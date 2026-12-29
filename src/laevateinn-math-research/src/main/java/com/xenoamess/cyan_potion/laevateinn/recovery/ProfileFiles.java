@@ -168,6 +168,35 @@ public final class ProfileFiles {
         return file(profile, "topic-queues", "queue-" + scope + ".txt");
     }
 
+    /** Read the existing topic history in full, leaving an absent profile untouched. */
+    public static Optional<byte[]> readPastShelves(Path profile) throws IOException {
+        return readComplete(pastShelvesFile(profile));
+    }
+
+    /** Keep all previous topic fingerprints under the original category lock. */
+    public static void updatePastShelves(Path profile, Edit edit) throws IOException {
+        updateFile(pastShelvesFile(profile), edit, true);
+    }
+
+    private static Path pastShelvesFile(Path profile) throws IOException {
+        return file(profile, "topic-history", "known-v1.sha256");
+    }
+
+    /** Read one edition's private lesson draft. Its codec verifies the binding and all five answers. */
+    public static Optional<byte[]> readLessonDraft(Path profile, String filename) throws IOException {
+        return readComplete(lessonDraftFile(profile, filename));
+    }
+
+    /** Apply a version-checked draft edit under the existing lock with atomic replacement. */
+    public static void updateLessonDraft(Path profile, String filename, Edit edit) throws IOException {
+        updateFile(lessonDraftFile(profile, filename), edit, true);
+    }
+
+    private static Path lessonDraftFile(Path profile, String filename) throws IOException {
+        if (filename == null || !filename.matches("[0-9a-f]{64}\\.txt")) throw new IOException("经验草稿标识无效。");
+        return file(profile, "lesson-drafts", filename);
+    }
+
     /** Read the complete private chat archive without creating a directory or lock in an older profile. */
     public static Optional<byte[]> readChats(Path profile) throws IOException {
         return readComplete(chatFile(profile));

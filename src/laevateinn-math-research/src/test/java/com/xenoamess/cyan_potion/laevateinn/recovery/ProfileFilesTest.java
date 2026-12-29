@@ -95,6 +95,47 @@ class ProfileFilesTest {
         }
     }
 
+    @Test void completeLessonDraftsKeepTheExistingNamesAndOrdinaryProfileLimit() throws IOException {
+        String digest = "ab".repeat(32);
+        String file = digest + ".txt";
+        assertTrue(ProfileFiles.readLessonDraft(profile(), file).isEmpty());
+        for (String bad : List.of("", digest, digest + ".json", "A".repeat(64) + ".txt", "../" + file)) {
+            assertThrows(IOException.class, () -> ProfileFiles.readLessonDraft(profile(), bad));
+            assertThrows(IOException.class, () -> ProfileFiles.updateLessonDraft(profile(), bad, old -> fail()));
+        }
+        assertTrue(Files.notExists(profile()));
+        ProfileFiles.write(profile(), "lesson-drafts", file, new byte[]{1});
+        int ordinary = 16 * 1024 * 1024;
+        byte[] draft = new byte[ordinary + 1];
+        draft[ordinary] = 7;
+        ProfileFiles.updateLessonDraft(profile(), file, old -> {
+            assertArrayEquals(new byte[]{1}, old.orElseThrow());
+            return draft;
+        });
+        assertArrayEquals(draft, ProfileFiles.readLessonDraft(profile(), file).orElseThrow());
+        assertThrows(IOException.class, () -> ProfileFiles.read(profile(), "lesson-drafts", file, ordinary));
+        assertThrows(IOException.class, () -> ProfileFiles.readFormalization(profile(), "lesson-drafts", file));
+        Files.createLink(temp.resolve("alias"), profile().resolve("lesson-drafts").resolve(file));
+        assertThrows(IOException.class, () -> ProfileFiles.readLessonDraft(profile(), file));
+        assertThrows(IOException.class, () -> ProfileFiles.updateLessonDraft(profile(), file, old -> fail()));
+    }
+
+    @Test void completeTopicHistoryUsesOnlyTheOriginalRecordAndRejectsLinks() throws IOException {
+        assertTrue(ProfileFiles.readPastShelves(profile()).isEmpty());
+        assertTrue(Files.notExists(profile()));
+        ProfileFiles.write(profile(), "topic-history", "known-v1.sha256", new byte[]{1});
+        ProfileFiles.updatePastShelves(profile(), old -> {
+            assertArrayEquals(new byte[]{1}, old.orElseThrow());
+            return new byte[]{1, 2};
+        });
+        assertArrayEquals(new byte[]{1, 2}, ProfileFiles.readPastShelves(profile()).orElseThrow());
+        Path file = profile().resolve("topic-history/known-v1.sha256");
+        Files.createLink(temp.resolve("alias"), file);
+        assertThrows(IOException.class, () -> ProfileFiles.readPastShelves(profile()));
+        assertThrows(IOException.class, () -> ProfileFiles.updatePastShelves(profile(), old -> fail()));
+        assertArrayEquals(new byte[]{1, 2}, Files.readAllBytes(file));
+    }
+
     @Test void completeCitationTablesUseOnlyTheExistingReferenceDeskNames() throws IOException {
         String digest = "ab".repeat(32);
         String file = digest + ".txt";
