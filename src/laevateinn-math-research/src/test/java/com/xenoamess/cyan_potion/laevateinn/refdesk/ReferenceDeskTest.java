@@ -25,6 +25,41 @@ final class ReferenceDeskTest {
         book = new Notebook(home, profile);
     }
 
+    @Test void largeTablesKeepTheLastCitationAndRecheckThePreviousEditionWithoutCopyingNotes() throws IOException {
+        String key = "Example".repeat(10);
+        String source = ("\\cite{" + key + "}\n").repeat(4097) + "\\bibitem{" + key + "} Example.";
+        book.store().create("long", "Long article");
+        book.store().saveDraft("long", source, null);
+        String blank = ReferenceDesk.template(book, "long", 1, home, profile);
+        assertTrue(blank.length() > 250_000);
+        assertTrue(blank.endsWith("L4097:7 | " + key + " |  |  |\n"));
+
+        String note = "Private note ".repeat(14).strip();
+        String filled = blank.replace(" |  |  |\n", " | 10.1234/item | p. 3 | " + note + "\n");
+        String form = filled.substring(0, filled.lastIndexOf(note)).stripTrailing() + "\n";
+        assertTrue(form.length() > 1024 * 1024);
+        String report = ReferenceDesk.save(book, "long", 1, home, profile, form.replace("\n", "\r\n"));
+        assertTrue(report.contains("已登记 4097 项") && report.contains("L4097:7  缺证据摘记"), report);
+        assertTrue(report.contains("正文引文键出现 4097 次"), report);
+        assertFalse(report.contains(note));
+
+        var reopened = new Notebook(home, profile);
+        String saved = ReferenceDesk.template(reopened, "long", 1, home, profile);
+        assertEquals(form.substring(form.indexOf('\n')), saved.substring(saved.indexOf('\n')));
+        String invalid = saved.stripTrailing() + " secret=private";
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> ReferenceDesk.save(reopened, "long", 1, home, profile, invalid));
+        assertTrue(error.getMessage().contains("疑似凭据"));
+        assertFalse(error.getMessage().contains("private"));
+        assertEquals(saved, ReferenceDesk.template(reopened, "long", 1, home, profile));
+
+        book.store().saveDraft("long", "\\cite{" + key + "}", null);
+        String revised = ReferenceDesk.report(reopened, "long", 2, home, profile);
+        assertTrue(revised.contains("前版登记 4097 项") && revised.contains("已登记 0 项"), revised);
+        assertFalse(revised.contains(note));
+        assertEquals(saved, ReferenceDesk.template(reopened, "long", 1, home, profile));
+    }
+
     @Test void archivedBodySuppliesPositionsAndRetainsOnlyItsOwnNotes() throws IOException {
         var card = book.topics().add("Trees", "Which trees are paths?");
         String id = book.start(card.id(), "stable").id();

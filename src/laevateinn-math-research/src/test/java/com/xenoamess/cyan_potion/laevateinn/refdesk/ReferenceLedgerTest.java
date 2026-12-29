@@ -9,6 +9,8 @@ import java.nio.file.Path;
 import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -16,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.laevateinn.refdesk.ReferenceLedger.read;
 import static com.xenoamess.cyan_potion.laevateinn.refdesk.ReferenceLedger.save;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ReferenceLedgerTest {
@@ -37,13 +40,22 @@ class ReferenceLedgerTest {
         assertEquals("已订正", read(profile, "A", 1, DIGEST));
     }
 
-    @Test void enforcesByteBudgetAndStrictEncoding() throws IOException {
-        String limit = "文".repeat(174762) + "ab";
-        save(temp, "A", 1, DIGEST, "", limit);
-        assertEquals(limit, read(temp, "A", 1, DIGEST));
-        assertThrows(IOException.class, () -> save(temp, "A", 1, DIGEST, limit, limit + "!"));
-        assertThrows(IOException.class, () -> save(temp, "A", 1, DIGEST, limit, "\ud800"));
-        assertEquals(limit, read(temp, "A", 1, DIGEST));
+    @Test void growsPastTheOldByteLimitAndStillRejectsMalformedUtf8AtTheEnd() throws IOException {
+        String previous = "文".repeat(174762) + "ab";
+        save(temp, "A", 1, DIGEST, "", previous);
+        assertEquals(previous, read(temp, "A", 1, DIGEST));
+        String next = previous + "末行𐐀";
+        save(temp, "A", 1, DIGEST, previous, next);
+        assertThrows(IOException.class, () -> save(temp, "A", 1, DIGEST, next, next + "\ud800"));
+        assertEquals(next, read(temp, "A", 1, DIGEST));
+    }
+
+    @Test void readsAndReplacesTablesBeyondTheOrdinaryProfileQuota() throws IOException {
+        String table = "x".repeat(16 * 1024 * 1024) + "tail";
+        save(temp, "A", 1, DIGEST, "", table);
+        assertEquals(table, read(temp, "A", 1, DIGEST));
+        save(temp, "A", 1, DIGEST, table, "updated");
+        assertEquals("updated", read(temp, "A", 1, DIGEST));
     }
 
     @Test void onlyOneRacingEditCanUseTheSameBaseline() throws Exception {
@@ -103,12 +115,14 @@ class ReferenceLedgerTest {
         assertEquals(openWindow, read(temp, "A", 1, DIGEST));
     }
 
-    @Test void legacyFileRemainsReadableAndGetsPrivatePermissionsOnReplacement() throws IOException {
-        save(temp, "A", 1, DIGEST, "", "old");
-        Path file = onlyRecord();
-        Path original = Files.move(file, temp.resolve("old.txt"));
+    @Test void legacyFileRemainsReadableAndGetsPrivatePermissionsOnReplacement() throws Exception {
         // Older releases wrote the same header under directory-inherited permissions.
-        Files.write(file, Files.readAllBytes(original));
+        var hash = MessageDigest.getInstance("SHA-256");
+        var hex = HexFormat.of();
+        String name = hex.formatHex(hash.digest(("A\n1\n" + DIGEST).getBytes(UTF_8))) + ".txt";
+        Path file = Files.createDirectory(temp.resolve("reference-desk")).resolve(name);
+        String checksum = hex.formatHex(hash.digest("old".getBytes(UTF_8)));
+        Files.writeString(file, name + "\t" + checksum + "\nold");
         String opened = read(temp, "A", 1, DIGEST);
         assertEquals("old", opened);
         save(temp, "A", 1, DIGEST, opened, "new");

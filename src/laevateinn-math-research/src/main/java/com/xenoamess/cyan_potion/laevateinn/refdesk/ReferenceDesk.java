@@ -8,8 +8,12 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Inventory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.nio.file.Path;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
@@ -114,14 +118,14 @@ public final class ReferenceDesk {
      */
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile, String form)
             throws IOException {
-        if (form == null || form.length() > 1024 * 1024) throw new IOException("请检查表单长度。");
+        if (form == null) throw new IOException("请提供引用证据表。");
         var current = selected(notebook, paperId, edition);
         String previous = ReferenceLedger.read(profile, paperId, edition, current.digest);
         var policy = editableRules(gameHome, profile);
-        String marker = heading(profile, paperId, edition, current.digest, policy, previous) + "\n";
-        String input = form.replace("\r\n", "\n");
-        if (!input.startsWith(marker)) throw new IOException("稿件、规范或证据已变化，请重开表单。");
-        String updated = SourceEvidence.parse(current.index, input.substring(marker.length()));
+        String marker = heading(profile, paperId, edition, current.digest, policy, previous);
+        var lines = form.lines().iterator();
+        if (!lines.hasNext() || !marker.equals(lines.next())) throw new IOException("稿件、规范或证据已变化，请重开表单。");
+        String updated = SourceEvidence.parseRows(current.index, lines);
         if (updated.isBlank()) throw new IOException("没有可登记的证据。原有记录已保留。");
         String preview = render(notebook, paperId, edition, profile, policy.digest, current, updated);
         // A later edition leaves the old archive and its form marker valid. Recheck after building the preview.
@@ -178,14 +182,20 @@ public final class ReferenceDesk {
         return policy;
     }
 
-    private static String heading(Path profile, String paperId, int edition, String digest, Policy rules, String data) {
+    private static String heading(Path profile, String paperId, int edition, String digest, Policy rules, String data)
+            throws IOException {
         return "# 请保留本行  第 " + edition + " 版  绑定=" + hash(profile.toAbsolutePath().normalize() + "\0"
-                + paperId + "\0" + edition + "\0" + digest + "\0" + rules.digest + "\0" + rules.revision + "\0" + data);
+                + paperId + "\0" + edition + "\0" + digest + "\0" + rules.digest + "\0" + rules.revision + "\0", data);
     }
 
-    private static String hash(String value) {
+    private static String hash(String... values) throws IOException {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(UTF_8)));
+            var digest = MessageDigest.getInstance("SHA-256");
+            try (var writer = new BufferedWriter(new OutputStreamWriter(
+                    new DigestOutputStream(OutputStream.nullOutputStream(), digest), UTF_8.newEncoder()))) {
+                for (String value : values) writer.write(value);
+            }
+            return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException unsupported) {
             throw new AssertionError(unsupported);
         }

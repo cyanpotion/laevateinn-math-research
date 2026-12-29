@@ -197,6 +197,21 @@ public final class ProfileFiles {
         return file(profile, "reading-archive", key + ".tsv");
     }
 
+    /** Read all of one edition's citation notes. The ledger verifies the original header and checksum. */
+    public static Optional<byte[]> readReferenceDesk(Path profile, String filename) throws IOException {
+        return readComplete(referenceFile(profile, filename));
+    }
+
+    /** Keep the existing category lock and atomic replacement for large citation tables. */
+    public static void updateReferenceDesk(Path profile, String filename, Edit edit) throws IOException {
+        updateFile(referenceFile(profile, filename), edit, true);
+    }
+
+    private static Path referenceFile(Path profile, String filename) throws IOException {
+        if (filename == null || !filename.matches("[0-9a-f]{64}\\.txt")) throw new IOException("引用记录标识无效。");
+        return file(profile, "reference-desk", filename);
+    }
+
     private static Optional<byte[]> readComplete(Path target) throws IOException {
         synchronized (guard(target)) {
             return loadComplete(target);

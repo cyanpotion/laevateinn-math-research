@@ -95,6 +95,20 @@ class ProfileFilesTest {
         }
     }
 
+    @Test void completeCitationTablesUseOnlyTheExistingReferenceDeskNames() throws IOException {
+        String digest = "ab".repeat(32);
+        String file = digest + ".txt";
+        for (String invalid : List.of("", digest, digest + ".json", "A".repeat(64) + ".txt", "../" + file, "." + file)) {
+            assertThrows(IOException.class, () -> ProfileFiles.readReferenceDesk(profile(), invalid));
+            assertThrows(IOException.class, () -> ProfileFiles.updateReferenceDesk(profile(), invalid, old -> fail()));
+        }
+        assertTrue(ProfileFiles.readReferenceDesk(profile(), file).isEmpty());
+        assertTrue(Files.notExists(profile()));
+        ProfileFiles.write(profile(), "reference-desk", file, new byte[]{1});
+        ProfileFiles.updateReferenceDesk(profile(), file, old -> new byte[]{old.orElseThrow()[0], 2});
+        assertArrayEquals(new byte[]{1, 2}, ProfileFiles.read(profile(), "reference-desk", file, 2).orElseThrow());
+    }
+
     @Test void queueAccessUsesOnlyTheExactLegacyFilenameAndTheSameSafeRecordChecks() throws IOException {
         String scope = "1a".repeat(32);
         for (String invalid : List.of("", "a", "A".repeat(64), "a".repeat(65), "../" + scope, scope + ".txt")) {

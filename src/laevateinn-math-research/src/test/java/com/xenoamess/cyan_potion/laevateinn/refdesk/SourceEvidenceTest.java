@@ -9,6 +9,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class SourceEvidenceTest {
     @Test
+    void recognizesTheLegacyContinuationLineAndStillChecksRowsAfterIt() throws IOException {
+        var index = BibliographyIndex.scanText("\\cite{Euler}\n\\cite{Other}");
+        String old = "L1:7 | Euler | 10.1234/example | p. 9 | first\n"
+                + "# 未列完全部空行，可追加五列，保存再打开会继续列出未填位置。\n";
+        String restored = SourceEvidence.template(index, SourceEvidence.parse(index, old));
+        assertTrue(restored.contains("p. 9 | first\nL2:7 | Other |  |  |"));
+        assertFalse(restored.contains("未列完"));
+        var extra = assertThrows(IllegalArgumentException.class,
+                () -> SourceEvidence.parse(index, old + "L2:7 | Other |  |  |  |"));
+        assertTrue(extra.getMessage().contains("第 3 行"));
+    }
+
+    @Test
     void tracksKeysAtTheirActualPositionsAndKeepsPartiallyFilledRows() throws IOException {
         var index = BibliographyIndex.scanText("\\cite{Euler,Euler}\n\\nocite{ignored}\n\\cite{Other}");
         String blank = SourceEvidence.template(index, "");

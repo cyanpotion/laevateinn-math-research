@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Repor
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -23,14 +24,13 @@ final class SourceEvidence {
             # 不要粘贴凭据、私人路径或受限全文。保存仅登记线索，仍需逐处查原文并独立盲核。
             """;
     private static final List<String> HEADERS = HELP.lines().toList();
-    private static final String MORE = "# 未列完全部空行，可追加五列，保存再打开会继续列出未填位置。";
+    private static final String LEGACY_MORE = "# 未列完全部空行，可追加五列，保存再打开会继续列出未填位置。";
     private static final Pattern KEY = Pattern.compile("[\\p{L}\\p{M}\\p{N}_:.+!?-]{1,120}");
     private static final Pattern EXTRA_CLAIM = Pattern.compile("L[1-9][0-9]*:[1-9][0-9]*#(?:[2-9]|[1-9][0-9]{1,3})");
     private static final Pattern PRIVATE = Pattern.compile(
             "(?i)(?<![\\p{L}\\p{N}])[A-Z]:[\\\\/]|\\\\\\\\|(?:^|[|\\s])/(?:home|users|mnt|tmp)/|file:/{1,3}|"
                     + "(?<![\\p{L}\\p{N}_])(?:sk-|ghp_|github_pat_|Bearer\\s+)[\\w.-]{5,}|(?:token|api[_-]?key|password|secret)\\s*[:=]");
     private static final Pattern DOI = Pattern.compile("(?i)(?:doi:)?10\\.\\d{4,9}/\\S+");
-    private static final int MAX_LENGTH = 512 * 1024;
 
     private SourceEvidence() {}
 
@@ -93,20 +93,19 @@ final class SourceEvidence {
             form.append(note.line()).append('\n');
             keys.remove(note.site().location());
         }
-        // Always preserve saved rows. Large manuscripts can also be filled by pasting coordinates.
         for (var entry : keys.entrySet()) {
-            if (form.length() > 250_000) {
-                form.append(MORE).append('\n');
-                break;
-            }
             form.append(entry.getKey()).append(" | ").append(entry.getValue()).append(" |  |  |\n");
         }
         return form.toString();
     }
 
     static String parse(Report index, String form) {
+        return parseRows(index, rows(form));
+    }
+
+    static String parseRows(Report index, Iterator<String> lines) {
         StringBuilder output = new StringBuilder();
-        for (var note : read(keys(index), form).values()) output.append(note.line()).append('\n');
+        for (var note : read(keys(index), lines).values()) output.append(note.line()).append('\n');
         return output.toString();
     }
 
@@ -159,22 +158,30 @@ final class SourceEvidence {
         return String.join("、", locations.subList(0, 4)) + " 等 " + locations.size() + " 处";
     }
 
+    private static Iterator<String> rows(String text) {
+        if (text == null) throw new IllegalArgumentException("请提供证据表。");
+        return text.lines().iterator();
+    }
+
     private static Map<Site, Note> read(Map<String, String> keys, String text) {
-        if (text == null || text.length() > MAX_LENGTH + HELP.length()) {
-            throw new IllegalArgumentException("证据表为空或过长，请缩短摘记。");
-        }
+        return read(keys, rows(text));
+    }
+
+    private static Map<Site, Note> read(Map<String, String> keys, Iterator<String> lines) {
         var notes = new LinkedHashMap<Site, Note>();
         int number = 0;
-        for (var row : text.lines().toList()) {
+        while (lines.hasNext()) {
+            String row = lines.next();
             number++;
-            if (row.isBlank() || HEADERS.contains(row) || row.equals(MORE)) continue;
+            if (row.isBlank() || HEADERS.contains(row) || row.equals(LEGACY_MORE)) continue;
             String error = "证据表第 " + number + " 行";
             if (row.codePoints().anyMatch(c -> c != '\t' && (Character.isISOControl(c)
                     || Character.getType(c) == Character.FORMAT || c == 0x2028 || c == 0x2029))
                     || PRIVATE.matcher(row).find()) {
                 throw new IllegalArgumentException(error + "含控制符、私人路径或疑似凭据。");
             }
-            String[] f = row.split(row.contains("\t") ? "\t" : "\\|", -1);
+            // A sixth column is always invalid. Do not allocate unbounded fields for a malformed paste.
+            String[] f = row.split(row.contains("\t") ? "\t" : "\\|", 6);
             if (f.length != 5 || f[0].contains("|") || f[1].contains("|") || f[2].contains("|") || f[3].contains("|")) {
                 throw new IllegalArgumentException(error + "请用竖线或制表符分成五列。");
             }
