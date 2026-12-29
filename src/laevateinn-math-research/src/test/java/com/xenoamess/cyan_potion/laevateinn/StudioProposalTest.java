@@ -141,6 +141,23 @@ final class StudioProposalTest {
         assertFalse(Files.exists(paper.directory()));
     }
 
+    @Test void aLargeArchivedSourceCanStillBindAndAcceptOneReviewedProposal() throws IOException {
+        var desk = open();
+        String id = start(desk).id();
+        desk.saveDraft(id, "Trees", "A path.");
+        // Expand a canonical note without building thousands of irrelevant PDF preview pages.
+        String source = desk.store().readVersion(id, 1).replace("A path.", "A path. ".repeat(4_200_000));
+        assertTrue(source.length() > 32 * 1024 * 1024);
+        var edition = desk.store().saveDraft(id, 1, source, null);
+        var run = desk.run(id).orElseThrow();
+        var proposal = StudioProposal.bind(desk, edition, run, "").withReply(REPLY);
+        assertEquals(3, proposal.save(desk, proposal.template()).versions().size());
+        var reopened = open();
+        assertTrue(source.equals(reopened.store().readVersion(id, 2)));
+        assertEquals(run, reopened.run(id).orElseThrow());
+        assertThrows(IOException.class, () -> proposal.save(desk, TEXT));
+    }
+
     @Test void unchangedPathsDoNotConcealDamageToTheReviewedEdition() throws Exception {
         var desk = open();
         String id = start(desk).id();

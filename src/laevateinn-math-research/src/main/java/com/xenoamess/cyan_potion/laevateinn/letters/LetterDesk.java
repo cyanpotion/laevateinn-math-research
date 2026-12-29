@@ -16,8 +16,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Private per-edition cover letters. Only the native editor receives the draft text. */
 public final class LetterDesk {
-    private static final int PDF_LIMIT = 32 * 1024 * 1024;
-    private static final int LIMIT = 128 * 1024;
     private static final String EDITION = "请先保存并选择一个论文版本，再准备英文投稿附信。";
     private static final String TOOL = "\\b(?:AI|artificial\\s+intelligence|LLMs?|large\\s+language\\s+models?|ChatGPT|Codex)\\b";
     private static final Pattern AI = Pattern.compile("(?i)" + TOOL);
@@ -87,7 +85,7 @@ public final class LetterDesk {
     /** Save the edited body locally. A stale editor cannot replace a newer letter or another edition. */
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome,
                               Path profile, String form) throws IOException {
-        if (form == null || form.length() > LIMIT + 256) throw new IOException("请核对附信长度。");
+        if (form == null) throw new IOException("请填写英文附信。");
         Draft draft = load(notebook, paperId, edition, gameHome, profile);
         if (draft.rules.blocked()) throw new IOException(draft.rules.notice);
         String[] parts = form.split("\\R", 2);
@@ -95,10 +93,8 @@ public final class LetterDesk {
             throw new IOException("请保留附信首行。若稿件、草稿或投稿规范已变，请重新打开核对。");
         }
         String body = parts[1].strip();
-        if (body.getBytes(UTF_8).length > LIMIT || !validBody(body)) {
-            throw new IOException("请填写有效的英文附信，最多 128 KiB。");
-        }
-        ProfileFiles.update(draft.profile, "letters", draft.file, old -> {
+        if (!validBody(body)) throw new IOException("请填写有效的英文附信。");
+        ProfileFiles.updateCoverLetter(draft.profile, draft.file, old -> {
             if (draft.saved != old.isPresent()
                     || draft.saved && !java.util.Arrays.equals(old.orElseThrow(), draft.text.getBytes(UTF_8))) {
                 throw new IOException("附信已在别处更新，请重新打开核对。");
@@ -115,7 +111,7 @@ public final class LetterDesk {
         String header() {
             if (rules.blocked()) return "# 第 " + edition + " 版 · 仅供查阅 · " + rules.notice;
             return "# 第 " + edition + " 版 · 保留此行 · 下方为英文附信草稿 · 仅本机保存 · "
-                    + hash(profile + "\0" + file + "\0" + rules.binding + "\0" + text);
+                    + hash(profile + "\0" + file + "\0" + rules.binding + "\0", text);
         }
 
         String checklist(String body) {
@@ -158,12 +154,12 @@ public final class LetterDesk {
         String title = draft.map(Notebook.Draft::title)
                 .filter(t -> !t.isBlank() && !t.contains("\n") && !t.contains("\r")).orElse(null);
         String source = notebook.store().readVersion(paperId, edition);
-        String key = hash(paperId + "\0" + edition + "\0" + source);
+        String key = hash(paperId + "\0" + edition + "\0", source);
         // Imported PDFs have the same marker source. Bind those letters to the actual PDF bytes too.
         if (notebook.kind(paperId) == Notebook.Kind.IMPORTED) {
             try {
-                byte[] pdf = notebook.store().readPdf(paperId, edition, PDF_LIMIT);
-                key = hash(key + HexFormat.of().formatHex(sha256().digest(pdf)));
+                byte[] pdf = notebook.store().readPdf(paperId, edition);
+                key = hash(key, HexFormat.of().formatHex(sha256().digest(pdf)));
             } catch (IOException unavailable) {
                 throw new IOException("无法核对本版导入的 PDF。请检查存档文件及其摘要后再试。");
             }
@@ -171,7 +167,7 @@ public final class LetterDesk {
         Rules rules = rules(gameHome, profile);
         profile = profile.toAbsolutePath().normalize();
         String file = "v" + edition + "-" + key + ".txt";
-        var stored = ProfileFiles.read(profile, "letters", file, LIMIT);
+        var stored = ProfileFiles.readCoverLetter(profile, file);
         if (stored.isEmpty()) {
             return new Draft(profile, file, edition, title, rules, false,
                     LETTER.formatted(title == null ? "[Full manuscript title]" : title).strip(), manuscript);
@@ -181,6 +177,8 @@ public final class LetterDesk {
             text = UTF_8.newDecoder().decode(ByteBuffer.wrap(stored.get())).toString();
         } catch (java.nio.charset.CharacterCodingException damaged) {
             throw new IOException("已保存的附信不是有效的 UTF-8 文本。请保留原件并从备份恢复。");
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException("本机内存不足以完整载入附信，请释放内存后重试。", unavailable);
         }
         if (!validBody(text)) throw new IOException("已保存的附信为空或含无效字符。请保留原件并核对备份。");
         return new Draft(profile, file, edition, title, rules, true, text, manuscript);
@@ -218,8 +216,10 @@ public final class LetterDesk {
                         || Character.isISOControl(c) && c != '\t' && c != '\r' && c != '\n');
     }
 
-    private static String hash(String text) {
-        return HexFormat.of().formatHex(sha256().digest(text.getBytes(UTF_8)));
+    private static String hash(String prefix, String text) {
+        var digest = sha256();
+        digest.update(prefix.getBytes(UTF_8));
+        return HexFormat.of().formatHex(digest.digest(text.getBytes(UTF_8)));
     }
 
     private static MessageDigest sha256() {

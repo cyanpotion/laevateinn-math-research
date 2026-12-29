@@ -2,6 +2,9 @@ package com.xenoamess.cyan_potion.laevateinn.letters;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -102,12 +105,64 @@ class LetterDeskTest {
         String saved = LetterDesk.template(book, id, 1, GAME, profile);
         String header = saved.substring(0, saved.indexOf('\n'));
         for (String bad : new String[]{"", "Dear editor", header + "\n ", header + "\nA\0B",
-                header + "\n" + "A".repeat(131073)}) {
+                header + "\n" + "A".repeat(131073) + "\ud800"}) {
             assertThrows(IOException.class, () -> LetterDesk.save(book, id, 1, GAME, profile, bad));
         }
         assertEquals(saved, LetterDesk.template(book, id, 1, GAME, profile));
         Files.writeString(paper.versions().getFirst().source(), "Changed");
         assertThrows(IOException.class, () -> LetterDesk.save(book, id, 1, GAME, profile, saved));
+    }
+
+    @Test void longLettersKeepTheLastLineWithoutExposingItOrAcceptingStaleEdits() throws IOException {
+        Path profile = root.resolve("profile");
+        var book = new Notebook(root, profile);
+        String id = book.start(book.topics().add("Trees", "Count leaves").id(), "stable").id();
+        book.saveDraft(id, "Trees", "Theorem 1. All trees are connected.");
+        String header = LetterDesk.template(book, id, 1, GAME, profile).lines().findFirst().orElseThrow();
+        String body = "Trees\n" + "Our arguments use distinct paths.\n".repeat(4_000)
+                + "We prove Theorem 1.\nPrivate signature.";
+        assertTrue(body.length() > 128 * 1024);
+        String form = header + "\n" + body;
+        String report = LetterDesk.save(book, id, 1, GAME, profile, form);
+        assertTrue(report.contains("附信第 4002 行第 1 句，请对照正文第 1 行。"));
+        assertFalse(report.contains("Private signature"));
+        var reopened = new Notebook(root, profile);
+        String saved = LetterDesk.template(reopened, id, 1, GAME, profile);
+        assertTrue(saved.endsWith("\n" + body));
+        assertFalse(LetterDesk.excerpt(reopened, id, 1, GAME, profile).contains("Private signature"));
+        assertThrows(IOException.class, () -> LetterDesk.save(book, id, 1, GAME, profile, form + " stale"));
+        assertTrue(saved.equals(LetterDesk.template(book, id, 1, GAME, profile)));
+    }
+
+    @Test void aLargeImportedBookBindsTheLetterToTheVerifiedPdfIncludingItsTail() throws IOException {
+        Path profile = root.resolve("profile");
+        var book = new Notebook(root, profile);
+        Path source = root.resolve("Private book.pdf");
+        try (var document = new PDDocument()) {
+            document.addPage(new PDPage());
+            var stream = document.getDocument().createCOSStream();
+            try (var out = stream.createOutputStream()) {
+                byte[] block = new byte[1024 * 1024];
+                for (int i = 0; i < 32; i++) out.write(block);
+            }
+            document.getDocumentCatalog().getCOSObject().setItem(COSName.getPDFName("Padding"), stream);
+            document.save(source.toFile());
+        }
+        assertTrue(Files.size(source) > 32 * 1024 * 1024);
+        var paper = book.importPdf(source);
+        String id = paper.id();
+        String form = LetterDesk.template(book, id, 1, GAME, profile);
+        assertFalse(form.contains("Private book"));
+        LetterDesk.save(book, id, 1, GAME, profile, form + " local");
+        var reopened = new Notebook(root, profile);
+        String saved = LetterDesk.template(reopened, id, 1, GAME, profile);
+        assertTrue(saved.endsWith(" local"));
+        Path archived = paper.versions().getFirst().pdf().orElseThrow();
+        Files.writeString(archived, " ", java.nio.file.StandardOpenOption.APPEND);
+        assertThrows(IOException.class, () -> LetterDesk.save(reopened, id, 1, GAME, profile, saved + " stale"));
+        assertEquals("", LetterDesk.excerpt(reopened, id, 1, GAME, profile));
+        Files.copy(source, archived, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertEquals(saved, LetterDesk.template(reopened, id, 1, GAME, profile));
     }
 
     @Test void importedPdfNeverSuppliesAnAuthorOrTitleFromItsFileName() throws IOException {

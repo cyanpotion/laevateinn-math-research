@@ -63,8 +63,7 @@ final class StudioProposal {
     private byte[] snapshot() {
         if (paper.versions().isEmpty()) return new byte[0];
         try {
-            // Covers the maximum editable note even after escaping all characters as TeX.
-            String source = owner.store().readVersion(paper.id(), paper.versions().getLast().number(), 32 * 1024 * 1024);
+            String source = owner.store().readVersion(paper.id(), paper.versions().getLast().number());
             return MessageDigest.getInstance("SHA-256").digest(source.getBytes(StandardCharsets.UTF_8));
         } catch (IOException | SecurityException unavailable) {
             return null;

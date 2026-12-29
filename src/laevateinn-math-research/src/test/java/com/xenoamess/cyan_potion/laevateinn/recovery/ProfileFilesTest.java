@@ -145,6 +145,30 @@ class ProfileFilesTest {
         assertThrows(IOException.class, () -> ProfileFiles.updateRevisionCandidate(profile(), file, old -> fail()));
     }
 
+    @Test void coverLettersRequireCanonicalEditionAndDigestAndProtectTheSavedText() throws IOException {
+        String suffix = "-" + "ab".repeat(32) + ".txt";
+        String file = "v1" + suffix;
+        assertTrue(ProfileFiles.readCoverLetter(profile(), file).isEmpty());
+        for (String bad : List.of("v0" + suffix, "v01" + suffix, "v2147483648" + suffix,
+                "v1-abc.txt", file.toUpperCase(java.util.Locale.ROOT), "../" + file)) {
+            assertThrows(IOException.class, () -> ProfileFiles.readCoverLetter(profile(), bad));
+            assertThrows(IOException.class, () -> ProfileFiles.updateCoverLetter(profile(), bad, old -> fail()));
+        }
+        assertTrue(Files.notExists(profile()));
+        ProfileFiles.write(profile(), "letters", file, new byte[]{1});
+        byte[] body = new byte[16 * 1024 * 1024 + 1];
+        body[body.length - 1] = 'Z';
+        ProfileFiles.updateCoverLetter(profile(), file, old -> {
+            assertArrayEquals(new byte[]{1}, old.orElseThrow());
+            return body;
+        });
+        assertArrayEquals(body, ProfileFiles.readCoverLetter(profile(), file).orElseThrow());
+        assertThrows(IOException.class, () -> ProfileFiles.write(profile(), "letters", file, new byte[]{2}));
+        Files.createLink(temp.resolve("alias"), profile().resolve("letters").resolve(file));
+        assertThrows(IOException.class, () -> ProfileFiles.readCoverLetter(profile(), file));
+        assertThrows(IOException.class, () -> ProfileFiles.updateCoverLetter(profile(), file, old -> fail()));
+    }
+
     @Test void completeTopicHistoryUsesOnlyTheOriginalRecordAndRejectsLinks() throws IOException {
         assertTrue(ProfileFiles.readPastShelves(profile()).isEmpty());
         assertTrue(Files.notExists(profile()));

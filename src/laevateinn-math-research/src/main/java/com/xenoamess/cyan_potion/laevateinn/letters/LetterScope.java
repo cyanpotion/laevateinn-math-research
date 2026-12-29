@@ -10,14 +10,13 @@ import java.util.regex.Pattern;
 /** Local reading aids. Numbers are lookup hints, never evidence that a statement follows. */
 final class LetterScope {
     private static final Pattern RESULT = Pattern.compile(
-            "(?i)\\b(theorem|lemma|proposition|claim|corollary)\\h+(\\d{1,6}(?:\\.\\d{1,6}){0,4})(?!\\w|\\.\\d)");
+            "(?i)\\b(theorem|lemma|proposition|claim|corollary)\\h+(\\d++(?:\\.\\d++)*+)(?!\\w|\\.\\d)");
     private static final Pattern HEADING = Pattern.compile("^[#*_\\h]*+" + RESULT.pattern());
     private static final Pattern CONTRIBUTION = Pattern.compile(
             "(?i)\\b(?:we|I|this (?:paper|work)|the manuscript)\\s+(?:also\\s+)?"
                     + "(?:prov(?:e|es|ed)|show(?:s|ed)?|establish(?:es|ed)?|characteriz(?:e|es|ed)|solve[sd]?)\\b");
     private static final Pattern CONDITION = Pattern.compile(
             "(?i)\\b(?:if|assuming|whenever|under|provided|subject to|suppose|at least|at most)\\b|[<>≤≥]");
-    private static final int LIMIT = 12;
 
     private LetterScope() {}
 
@@ -34,7 +33,6 @@ final class LetterScope {
             } else if (checklist) {
                 number++;
                 if (line.contains("投稿信") || line.contains("投稿附信")) matches.add(Integer.toString(number));
-                if (matches.size() == 5) break;
             }
         }
         return matches.isEmpty() ? "" : "\n投稿信相关要求见公共检查表第 " + String.join("、", matches) + " 行。";
@@ -67,7 +65,6 @@ final class LetterScope {
             }
         }
         var result = new StringBuilder();
-        int shown = 0;
         var sentences = BreakIterator.getSentenceInstance(Locale.ENGLISH);
         int row = 0;
         for (var lines = letter.lines().iterator(); lines.hasNext();) {
@@ -82,7 +79,6 @@ final class LetterScope {
                 var reference = RESULT.matcher(part);
                 boolean numbered = reference.find();
                 if (!numbered && !CONTRIBUTION.matcher(part).find()) continue;
-                if (++shown > LIMIT) return result.append("\n仅列前 ").append(LIMIT).append(" 句，后文请另行核对。").toString();
                 result.append("\n附信第 ").append(row).append(" 行第 ").append(sentence).append(" 句");
                 if (!numbered) {
                     result.append("，请定位原稿中对应的结论及条件。");

@@ -34,6 +34,20 @@ class LetterScopeTest {
         assertFalse(LetterDesk.report(notebook, id, 2, game, profile).contains("第 5 行第 2 句"));
     }
 
+    @Test void laterStatementsAndChecklistLinesStayVisibleWithoutTheirContents() {
+        String label = "Theorem 1000001.2.3.4.5.6";
+        String notes = "Introduction\n" + label + ". If the graph is connected, a path exists.";
+        String letter = "We show that a path exists.\n".repeat(20) + "By " + label + ", it follows.";
+        String report = LetterScope.report(notes, letter, null);
+        assertEquals(21, report.lines().filter(line -> line.startsWith("附信第")).count());
+        assertTrue(report.contains("附信第 21 行第 1 句，请对照正文第 2 行。标题行含条件标记"));
+        assertFalse(report.contains("graph"));
+        assertFalse(report.contains("path"));
+        String checklist = "--- docs/paper_lessons_learned/paper_checklist.md ---\n"
+                + "投稿信 Private\n".repeat(7) + "--- other.md ---\n投稿信";
+        assertEquals("\n投稿信相关要求见公共检查表第 1、2、3、4、5、6、7 行。", LetterScope.guidance(checklist));
+    }
+
     @Test void duplicateMissingOrMultipleNumbersDoNotProduceAFictitiousLocation() {
         String notes = "Theorem 1. First\nTheorem 1. Second\nLemma 1. Third\n";
         String letter = "We show X by Theorem 1.\nBy Theorem 3, Y.\nBy Lemma 1 and Theorem 4, Z.\n"

@@ -212,6 +212,24 @@ public final class ProfileFiles {
         return file(profile, "revision-recovery", filename);
     }
 
+    /** Read a complete private cover letter bound to one archived edition. */
+    public static Optional<byte[]> readCoverLetter(Path profile, String filename) throws IOException {
+        return readComplete(coverLetterFile(profile, filename));
+    }
+
+    /** Check for stale edits and replace a letter under the existing category lock. */
+    public static void updateCoverLetter(Path profile, String filename, Edit edit) throws IOException {
+        updateFile(coverLetterFile(profile, filename), edit, true);
+    }
+
+    private static Path coverLetterFile(Path profile, String filename) throws IOException {
+        if (filename == null || !filename.matches("v[1-9][0-9]{0,9}-[0-9a-f]{64}\\.txt")
+                || Long.parseLong(filename, 1, filename.indexOf('-'), 10) > Integer.MAX_VALUE) {
+            throw new IOException("投稿附信标识无效。");
+        }
+        return file(profile, "letters", filename);
+    }
+
     /** Read the complete private chat archive without creating a directory or lock in an older profile. */
     public static Optional<byte[]> readChats(Path profile) throws IOException {
         return readComplete(chatFile(profile));
