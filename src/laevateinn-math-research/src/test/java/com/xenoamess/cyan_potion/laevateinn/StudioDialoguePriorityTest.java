@@ -31,7 +31,8 @@ import static org.lwjgl.glfw.GLFW.*;
 final class StudioDialoguePriorityTest {
     private record Request(String authorization, JsonNode body) {}
     private final List<Request> calls = new CopyOnWriteArrayList<>();
-    private volatile CompletableFuture<Void> previewEnd = CompletableFuture.completedFuture(null);
+    private volatile CompletableFuture<String> previewEnd =
+            CompletableFuture.completedFuture("subscription_sharing_unsupported_capability");
     private HttpServer server;
     private ResearchSession room;
     private UUID owner, other;
@@ -72,13 +73,12 @@ final class StudioDialoguePriorityTest {
                 exchange.getResponseBody().write(bytes);
                 if (preview) {
                     exchange.getResponseBody().flush();
-                    previewEnd.orTimeout(20, TimeUnit.SECONDS).join();
-                    // A connection loss would resume this same request. A terminal failure
-                    // leaves the draft and partial reply for a player-initiated retry.
+                    // A definitive rejection leaves the preview for a player-initiated retry.
+                    String failureCode = previewEnd.orTimeout(20, TimeUnit.SECONDS).join();
                     exchange.getResponseBody().write("""
-                            data: {"type":"response.failed","response":{"error":{"code":"server_error"}}}
+                            data: {"type":"response.failed","response":{"error":{"code":"%s"}}}
 
-                            """.getBytes(UTF_8));
+                            """.formatted(failureCode).getBytes(UTF_8));
                 }
             }
         });
@@ -97,7 +97,7 @@ final class StudioDialoguePriorityTest {
     }
 
     @AfterEach void close() {
-        previewEnd.complete(null);
+        previewEnd.complete("subscription_sharing_unsupported_capability");
         if (room != null) room.close();
         if (server != null) server.stop(0);
     }
@@ -205,7 +205,8 @@ final class StudioDialoguePriorityTest {
         assertEquals("半段预览", room.chat.partial.toString());
         assertEquals("尚未发出", room.chat.dialogue.draft());
 
-        previewEnd.complete(null);
+        // Even a normally recoverable failure cannot send another request after the account is disabled.
+        previewEnd.complete("server_error");
         await(() -> other.equals(room.advisor.selectedAccount().orElse(null)));
         room.chat.open(room);
         assertFalse(room.chat.busy());

@@ -705,14 +705,11 @@ final class ResponseTransport implements AutoCloseable {
                 if ("message".equals(declared)) declared = "";
                 String type = event.has("type") ? event.path("type").textValue() : declared;
                 JsonNode response = event.path("response");
+                // A bare error envelope may still revoke a grant. It is never a response.failed event.
+                if (!event.has("type") && declared.isEmpty() && (event.hasNonNull("error") || response.hasNonNull("error"))) {
+                    type = "error";
+                }
                 if (!stream.outputStarted) stream.outputStarted = generated(type, response);
-                if (response.hasNonNull("error") || event.hasNonNull("error")) {
-                    throw receipt.serviceFailure(response.hasNonNull("error") ? response : event,
-                            type == null ? "error" : type);
-                }
-                if ("error".equals(type) || "response.error".equals(type) || "response.failed".equals(type)) {
-                    throw receipt.serviceFailure(event, type);
-                }
                 if (done || completed != null || !event.isObject() || type == null || type.isBlank()
                         || !declared.isEmpty() && !declared.equals(type)) {
                     throw receipt.protocol(ProtocolIssue.CONFLICTING_EVENT);
@@ -721,6 +718,22 @@ final class ResponseTransport implements AutoCloseable {
                 // contradictory response IDs before displaying a delta or accepting any output.
                 String bound = receipt.bind(responseId, event.path("response_id"));
                 bound = receipt.bind(bound, response.path("id"));
+                if ("response.failed".equals(type) && response.hasNonNull("error")) {
+                    // A failure must belong to this POST. Never advance the last successful
+                    // checkpoint to it or use the failure itself to infer admission.
+                    receipt.nextSequence(sequence, event.path("sequence_number"));
+                    if (event.hasNonNull("error") || response.hasNonNull("incomplete_details")
+                            || response.has("status") && !"failed".equals(response.get("status").textValue())) {
+                        throw receipt.protocol(ProtocolIssue.CONFLICTING_EVENT);
+                    }
+                    Failure failure = receipt.serviceFailure(response, type);
+                    failure.retryableFailedResponse = ResponseContinuation.retryableError(failure, response.get("error"));
+                    throw failure;
+                }
+                if (response.hasNonNull("error") || event.hasNonNull("error")
+                        || "error".equals(type) || "response.error".equals(type) || "response.failed".equals(type)) {
+                    throw receipt.serviceFailure(response.hasNonNull("error") ? response : event, type);
+                }
                 // A keepalive's sequence counts connection traffic, not response events.
                 if ("keepalive".equals(type) || "ping".equals(type) && event.size() == 1 && event.has("type")) {
                     stream.signal(Phase.HEARTBEAT);

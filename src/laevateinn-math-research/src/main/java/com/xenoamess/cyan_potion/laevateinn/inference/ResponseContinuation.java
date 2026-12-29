@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
 
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Set;
 
 /** Public, provisional material belonging only to the current in-memory model request. */
@@ -34,12 +35,46 @@ final class ResponseContinuation {
     }
 
     static boolean recoverable(Failure failure, int reconnects) {
-        if (reconnects >= MAX_RECONNECTS || failure.kind() != Kind.INTERRUPTED
-                || failure.protocolIssue() != ProtocolIssue.UNKNOWN) return false;
+        if (reconnects >= MAX_RECONNECTS || failure.protocolIssue() != ProtocolIssue.UNKNOWN) return false;
+        if (failure.retryableFailedResponse) return true;
+        if (failure.kind() != Kind.INTERRUPTED) return false;
         // Explicit HTTP errors, refusals and invalid events are never connection loss.
         if (failure.status() == 0) return failure.code().equals("headers_interrupted");
         return failure.status() == 200 && switch (failure.code()) {
             case "body_interrupted", "stream_stalled", "missing_completion" -> true;
+            default -> false;
+        };
+    }
+
+    // Codex 0.180.0 parse_failed_response treats unrecognized service errors as retryable.
+    // Keep the game's explicit account, route and model rejections final as well.
+    static boolean retryableError(Failure failure, JsonNode error) {
+        if (failure.kind() != Kind.FAILED
+                && !(failure.kind() == Kind.TEMPORARY && failure.code().equals("server_error"))) return false;
+        if (!error.isObject()) return false;
+        for (String field : new String[]{"code", "type", "message", "param", "plan_type"}) {
+            if (error.hasNonNull(field) && !error.get(field).isTextual()) return false;
+        }
+        if (error.hasNonNull("resets_at") && (!error.get("resets_at").isIntegralNumber()
+                || !error.get("resets_at").canConvertToLong())) return false;
+        if (failure.code().isBlank() && error.path("message").asText("").isBlank()) return false;
+        return !terminal(failure.code()) && !terminal(error.path("type").asText(""));
+    }
+
+    private static boolean terminal(String value) {
+        String code = value.strip().toLowerCase(Locale.ROOT);
+        if (code.startsWith("subscription_sharing_") || code.startsWith("chatpass_")
+                || code.startsWith("invalid_") || code.startsWith("unsupported_")) return true;
+        return switch (code) {
+            case "insufficient_quota", "credit_balance_exhausted", "usage_not_included", "budget_reached",
+                    "api_key_spend_limit_exceeded", "project_spend_limit_exceeded", "organization_spend_limit_exceeded",
+                    "rate_limit_exceeded", "slow_down", "policy_capacity_unavailable", "server_is_overloaded",
+                    "flex_unavailable", "inference_hook_denied", "misalignment_policy_violation",
+                    "content_policy_violation", "cyber_policy", "bio_policy", "daybreak_red_strong_session_required",
+                    "access_program_not_enabled", "context_length_exceeded", "model_not_found",
+                    "audio_too_large", "audio_too_short", "missing_audio_sample_rate",
+                    "authentication_error", "permission_denied", "unauthorized", "forbidden", "refusal",
+                    "content_filter", "web_search_unverified", "max_output_tokens" -> true;
             default -> false;
         };
     }

@@ -71,6 +71,14 @@ class ChatTurnsTest {
                 + "],\"usage\":{\"input_tokens\":31,\"output_tokens\":7}}}\n\n";
     }
 
+    private static String failed(String code) {
+        return """
+                event: response.failed
+                data: {"type":"response.failed","response":{"status":"failed","error":{"code":"%s","message":"private diagnostic"}}}
+
+                """.formatted(code);
+    }
+
     private ResponsesClient.Result ask(List<Turn> history, String current, boolean search)
             throws IOException, InterruptedException {
         return client.respondOnce("fake-oauth", "selected", "xhigh", "system rules", history, current,
@@ -111,10 +119,57 @@ class ChatTurnsTest {
         }
     }
 
+    @Test void failuresBeforeAnyPreviewResendTheExactAuthorizedHistoryAndQuestion() throws Exception {
+        replies.add(failed("server_error"));
+        replies.add(failed("unknown_service_failure"));
+        replies.add(completed(MESSAGE));
+        var result = ask(List.of(new Turn("第一问", "第一答"), new Turn("第二问", "第二答")), "追问", false);
+        assertEquals("最终回答", result.text());
+        assertEquals(1, result.requests());
+        assertEquals(List.of("预览"), previews);
+        assertEquals(3, meters.size());
+        var original = requests.remove();
+        assertEquals(List.of("第一问", "第一答", "第二问", "第二答", "追问"),
+                original.required("input").valueStream().map(item -> item.required("content").textValue()).toList());
+        assertEquals(List.of(original, original), List.copyOf(requests));
+        var id = clientIds.remove();
+        assertEquals(List.of(id, id), List.copyOf(clientIds));
+    }
+
+    @Test void refusalsAndInvalidFramesCannotAuthorizeAnotherPost() {
+        String nested = failed("server_error");
+        String prefix = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_one\"},\"sequence_number\":1}\n\n";
+        for (String frame : List.of(
+                "data: {\"error\":{\"code\":\"server_error\"}}\n\n",
+                "data: {\"type\":\"error\",\"code\":\"server_error\"}\n\n",
+                "data: {\"type\":\"response.failed\",\"error\":{\"code\":\"server_error\"}}\n\n",
+                nested.replace("response.failed", "response.error"),
+                nested.replace("event: response.failed", "event: response.completed"),
+                nested.replace("\"status\":\"failed\"", "\"status\":\"completed\""),
+                nested.replace("\"status\":", "\"incomplete_details\":{},\"status\":"),
+                nested.replace("\"response\":", "\"error\":{},\"response\":"),
+                nested.replace("\"server_error\"", "123"),
+                failed("rate_limit_exceeded"), failed("slow_down"), failed("budget_reached"),
+                failed("invalid_prompt"), failed("inference_hook_denied"),
+                failed("content_policy_violation"), failed("daybreak_red_strong_session_required"),
+                failed("model_not_found"), failed("subscription_sharing_usage_unavailable"),
+                failed("chatpass_v2_scope_not_authorized"), failed("web_search_unverified"),
+                "data: [DONE]\n\n" + nested,
+                prefix + nested,
+                prefix + nested.replace("\"response\":", "\"sequence_number\":1,\"response\":"),
+                prefix + nested.replace("\"response\":", "\"response_id\":\"resp_other\",\"sequence_number\":2,\"response\":"))) {
+            replies.add(frame);
+            assertThrows(Failure.class, () -> ask(List.of(), "当前问题", false));
+            assertEquals(1, requests.size(), frame);
+            requests.remove();
+        }
+    }
+
     @Test void aFailedPreviewAndEarlierTurnsCannotFollowTheNextCallOrAnAccountChange() throws Exception {
         replies.add(DELTA);
-        replies.add("data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\"}}}\n\n");
-        assertThrows(Failure.class, () -> ask(List.of(new Turn("private", "previous")), "incomplete", false));
+        replies.add(failed("subscription_sharing_unsupported_capability"));
+        var rejection = assertThrows(Failure.class, () -> ask(List.of(new Turn("private", "previous")), "incomplete", false));
+        assertEquals(Kind.UNSUPPORTED, rejection.kind());
         assertEquals(2, requests.size());
         var firstId = clientIds.remove();
         assertEquals(firstId, clientIds.remove());

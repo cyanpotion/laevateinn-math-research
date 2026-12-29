@@ -39,9 +39,9 @@ import static org.lwjgl.glfw.GLFW.*;
 @Timeout(60)
 class StudioChatInterruptTest {
     private enum Ending {
-        EOF, DISCONNECT, FAILED, STOP;
+        EOF, DISCONNECT, SERVER_ERROR, REJECTED, STOP;
 
-        boolean recoverable() { return this == EOF || this == DISCONNECT; }
+        boolean recoverable() { return this == EOF || this == DISCONNECT || this == SERVER_ERROR; }
         String preview() { return recoverable() ? PROGRESS : PARTIAL; }
     }
 
@@ -117,10 +117,13 @@ class StudioChatInterruptTest {
             body.write(("data: {\"type\":\"response.output_text.delta\",\"delta\":\"" + LATE + "\"}\n\n").getBytes(UTF_8));
             complete(exchange, LATE);
         }
-        if (ending == Ending.FAILED) body.write(("""
-                data: {"type":"response.failed","response":{"error":{"code":"server_error","message":"%s"}}}
+        if (ending == Ending.SERVER_ERROR || ending == Ending.REJECTED) {
+            String code = ending == Ending.SERVER_ERROR ? "server_error" : "subscription_sharing_unsupported_capability";
+            body.write("""
+                    data: {"type":"response.failed","response":{"error":{"code":"%s","message":"%s"}}}
 
-                """).formatted(FAILURE).getBytes(UTF_8));
+                    """.formatted(code, FAILURE).getBytes(UTF_8));
+        }
     }
 
     private static void complete(HttpExchange exchange, String answer) throws IOException {
@@ -201,10 +204,11 @@ class StudioChatInterruptTest {
         assertEquals("user", after.get(before.size() + 1).path("role").asText());
         assertFalse(after.get(before.size() + 1).path("content").asText().isBlank());
         assertFalse(after.toString().contains(NEXT));
+        assertFalse(calls.get(original + 1).toString().contains(FAILURE));
     }
 
-    @ParameterizedTest @EnumSource(value = Ending.class, names = {"EOF", "DISCONNECT"})
-    void connectionLossResumesTheSameTurnAndPreservesTheNextDraft(Ending ending) throws Exception {
+    @ParameterizedTest @EnumSource(value = Ending.class, names = {"EOF", "DISCONNECT", "SERVER_ERROR"})
+    void recoverableFailureResumesTheSameTurnAndPreservesTheNextDraft(Ending ending) throws Exception {
         open(ending);
         type(FIRST);
         room.chatKey(GLFW_KEY_ENTER, 0);
@@ -242,14 +246,13 @@ class StudioChatInterruptTest {
         assertPrivate(room.state());
     }
 
-    @Test void serverFailure() throws Exception { verifyInterruptedReply(Ending.FAILED); }
+    @Test void explicitRejection() throws Exception { verifyInterruptedReply(Ending.REJECTED); }
     @Test void explicitStop() throws Exception { verifyInterruptedReply(Ending.STOP); }
 
     @ParameterizedTest @EnumSource(Ending.class)
     void interruptedFirstQuestionSurvivesWhitespaceAndAConversationSwitch(Ending ending) throws Exception {
-        // If the connection is lost, fail the resumed request explicitly. A service
-        // failure or a player stop must not trigger another transport attempt.
-        open(1, ending, Ending.FAILED);
+        // End any recovered request with a definitive rejection. It must stop just like a player cancellation.
+        open(1, ending, Ending.REJECTED);
         int first = room.chatInputScope();
         type(QUESTION);
         room.chatKey(GLFW_KEY_ENTER, 0);

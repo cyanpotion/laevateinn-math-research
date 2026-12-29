@@ -34,12 +34,12 @@ final class BudgetLogTest {
         assertEquals(original, Files.readString(file(id)));
     }
 
-    @Test void aStopCannotChangeTicketsBeErasedOrAuthorizeServiceRetries() throws Exception {
+    @Test void aStopCannotChangeTicketsBeErasedOrAuthorizeUnverifiedSearchRetries() throws Exception {
         var position = new Receipt(request, "", "resp_demo", 2);
         var stop = new StreamStop(request, StreamCause.STREAM_TEMPORARY, false);
         assertFalse(stop.toString().contains(request.toString()));
         assertThrows(IllegalArgumentException.class,
-                () -> new StreamStop(request, StreamCause.STREAM_UNKNOWN_ERROR, true));
+                () -> new StreamStop(request, StreamCause.SEARCH_UNVERIFIED, true));
         assertThrows(IOException.class, () -> BudgetLog.checkpointResponse(profile, position,
                 new StreamStop(UUID.randomUUID(), StreamCause.MISSING_COMPLETION, true)));
         BudgetLog.checkpointResponse(profile, position, stop);

@@ -109,9 +109,8 @@ public final class ResponsesClient implements AutoCloseable {
         public StreamStop {
             Objects.requireNonNull(request);
             Objects.requireNonNull(cause);
-            if (reconnectAllowed && cause != StreamCause.MISSING_COMPLETION && cause != StreamCause.TRUNCATED_EVENT
-                    && cause != StreamCause.TRAILING_EVENT)
-                throw new IllegalArgumentException("Explicit service failure");
+            if (reconnectAllowed && cause == StreamCause.SEARCH_UNVERIFIED)
+                throw new IllegalArgumentException("Unverified search");
         }
 
         @Override public String toString() { return "StreamStop[" + cause + ", reconnectAllowed=" + reconnectAllowed + "]"; }
@@ -141,6 +140,8 @@ public final class ResponsesClient implements AutoCloseable {
         private final String retryAfter;
         private final ProtocolIssue protocolIssue;
         private boolean outputStarted;
+        // Set only by the SSE parser after checking the envelope, identifiers and sequence.
+        boolean retryableFailedResponse;
 
         Failure(Kind kind, String code) {
             this(kind, code, "", 0, "", "local", "");

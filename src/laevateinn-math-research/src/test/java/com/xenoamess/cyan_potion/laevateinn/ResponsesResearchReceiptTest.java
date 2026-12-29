@@ -79,12 +79,12 @@ final class ResponsesResearchReceiptTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"server_error,STREAM_TEMPORARY", "missing_completion,STREAM_UNKNOWN_ERROR",
-            "https://example.test/PRIVATE_CODE,STREAM_UNKNOWN_ERROR"})
-    void failedFrameAfterSequenceTwoStopsWithoutASecondPost(String code, StreamCause cause,
-                                                            @TempDir Path home) throws Exception {
-        verify(1, false, false, cause, """
-                data: {"type":"response.failed","sequence_number":3,"response":{"error":{
+    @CsvSource({"server_error,STREAM_TEMPORARY,2,true", "missing_completion,STREAM_UNKNOWN_ERROR,2,true",
+            "https://example.test/PRIVATE_CODE,STREAM_UNKNOWN_ERROR,2,true", "server_error,STREAM_TEMPORARY,6,false"})
+    void failedFrameRetainsThePreviousPositionAndEachNewPostHasItsOwnTicket(
+            String code, StreamCause cause, int attempts, boolean complete, @TempDir Path home) throws Exception {
+        verify(attempts, complete, false, cause, """
+                data: {"type":"response.failed","sequence_number":3,"response":{"id":"resp_research","status":"failed","error":{
                 data: "code":"%s","message":"PRIVATE_MESSAGE","param":"PRIVATE_PARAM"}}}
 
                 """.formatted(code), home);
