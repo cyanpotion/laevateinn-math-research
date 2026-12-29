@@ -232,7 +232,7 @@ class NativeComparatorReportTest {
     private static final String FIRST = "sha256:" + "a".repeat(64), SECOND = "sha256:" + "b".repeat(64);
     private static final List<Observation> OBSERVATIONS = List.of(
             "Lean (version 4.37.1)", "Lake version 5.0 (Lean version 4.37.1)",
-            "", "Challenge.lean: synthetic warning\n", AUDIT, FIRST, SECOND, "", MATCH).stream()
+            "", "Challenge.lean:1:8: warning: declaration uses `sorry`\n", AUDIT, FIRST, SECOND, "", MATCH).stream()
             .map(output -> new Observation(0, false, output)).toList();
 
     @Test void missingNativeEvidenceCannotBeReplacedBySuccessfulTargetFlags(@TempDir Path root) throws IOException {
@@ -247,7 +247,9 @@ class NativeComparatorReportTest {
         assertTrue(valid.passed(), valid::report);
 
         String log = runs.getFirst().output();
+        String solution = "Solution.lean [exit=0]\n";
         for (String replacement : List.of("success", log.replace(MATCH, ""), log.replace(FIRST, ""),
+                log.replace(solution, solution + "Solution.lean:1:8: warning: declaration uses `sorry`\n"),
                 log.replace(SECOND, ""), log.replace(FIRST, SECOND), log.replace(AUDIT, ""),
                 log.replace(" [exit=0]", " [exit=1]"), log.replace("\"trial\"", "\"other\""),
                 log.replace("\"accepted\"", "\"failure\""), log.replace(MATCH, "private-marker"))) {

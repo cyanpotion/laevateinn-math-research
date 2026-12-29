@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.WindowsVerifier;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -129,6 +130,10 @@ class WindowsSourceReplayTest {
         assertTrue(saved.passed(), saved::report);
         assertEquals(result.receipts(), saved.receipts());
         assertEquals(Formalization.Isolation.YES, saved.isolation());
+
+        var altered = JSON.readTree(outcome.replayBytes());
+        ((ObjectNode) altered.at("/nativeAudit/commands/2")).put("stderrSha256", sha256("warning".getBytes(UTF_8)));
+        assertThrows(IOException.class, () -> ProofExecution.evidence(outcome.inventoryBytes(), JSON.writeValueAsBytes(altered)));
     }
 
     @Test void moduleCompilationCarriesBothExtraRegionsFromTrialThroughAuditAndBothExports() throws Exception {

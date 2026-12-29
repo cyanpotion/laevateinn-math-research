@@ -199,6 +199,7 @@ public final class Formalization {
                     column.checkVersion(run);
                     Set<String> allowed = files.checkInputs(run, claims);
                     var exports = NativeComparatorReport.checkedExports(run, inventory, allowed);
+                    if (exports.isEmpty()) ProofExecution.localDiagnostics(inventory, run);
                     for (Target target : run.targets) {
                         column.add(run, target, claims, allowed, exports, gaps);
                     }

@@ -60,6 +60,10 @@ class ProofExecutionTest {
     }
 
     private Outcome sandbox(boolean json) throws Exception {
+        return sandbox(json, json ? "all clear" : "");
+    }
+
+    private Outcome sandbox(boolean json, String solutionOutput) throws Exception {
         String kernel = "Running Lean default kernel on solution\nLean default kernel accepts the solution\n";
         return LocalProofVerifier.verify(root, inventory, (argv, bytes) -> new ProofSandbox.Observation(0, false,
                 switch (String.join(" ", argv)) {
@@ -71,14 +75,14 @@ class ProofExecutionTest {
                     case "lake check --json" -> REPORT.formatted("\"build_report\":{\"judgement\":\"success\"}");
                     case "lake comparator --json" -> REPORT.formatted("""
                             "build_challenge":{"judgement":"success","output":{"str":{"string":"%s"}}},
-                            "build_solution":{"judgement":"success","output":{"str":{"string":"all clear"}}},
+                            "build_solution":{"judgement":"success","output":{"str":{"string":"%s"}}},
                             "export_challenge":{"judgement":"success"},"export_solution":{"judgement":"success"},
                             "compare_statements":{"comparator":{"judgement":"success"}},"config":%s
-                            """.formatted(WARNING, config));
+                            """.formatted(WARNING, solutionOutput, config));
                     case "lake check" -> "Resolving dependencies\nBuilding and exporting\n" + kernel + "Uses no axioms";
                     case "lake comparator" -> "Resolving dependencies\nBuilding Challenge\n" + WARNING
                             + "\nExporting #[Trial.sum, Trial.self] from Challenge\nBuilding Solution\n"
-                            + "Exporting #[Trial.sum, Trial.self] from Solution\n" + kernel + "Your solution is okay!";
+                            + solutionOutput + "Exporting #[Trial.sum, Trial.self] from Solution\n" + kernel + "Your solution is okay!";
                     default -> throw new AssertionError(argv);
                 }));
     }
@@ -117,6 +121,16 @@ class ProofExecutionTest {
         String text = run.path("output").textValue();
         assertTrue(text.contains(from));
         ((ObjectNode) run).put("output", text.replace(from, to));
+    }
+
+    @Test void exitZeroLakeReportsWithSolutionHolesCannotEarnLocalReceipts() throws Exception {
+        for (var outcome : List.of(sandbox(true, "sorr\\u0079Ax"),
+                sandbox(false, WARNING.replace("Challenge", "Solution") + "\n"))) {
+            assertFalse(outcome.result().passed());
+            assertEquals(1, outcome.result().receipts().size());
+            assertEquals(outcome.result().known(), outcome.result().lean());
+            assertTrue(outcome.result().comparator().isEmpty());
+        }
     }
 
     @Test void lakeRequiresBothBoundCommandsFullDiagnosticsAndAllClaims() throws Exception {

@@ -78,10 +78,12 @@ final class NativeComparatorReport {
             require(block.endsWith(suffix));
             String output = block.substring(0, block.length() - suffix.length());
             if (!plan.get(i).output().isEmpty()) require(output.matches("sha256:[a-f0-9]{64}"));
+            ProofExecution.diagnostics(output, "challenge".equals(plan.get(i).name()));
             observations[i] = new Observation(0, false, output);
         }
         var versions = LocalProofVerifier.versions(observations[0], observations[1], run.inputs().toolchain());
-        require(versions.lake().equals(run.lakeVersion()));
+        require(versions.lake().equals(run.lakeVersion())
+                && (run.tool() != Tool.LEAN || versions.lean().equals(run.toolVersion())));
         int audit = plan.get(2).name().equals("audit") ? 2 : 4;
         require(LocalProofVerifier.audited(inventory, observations[audit]).equals(run.targets()));
         // The extra marker prevents pairing a standalone result with any other run's comparison.

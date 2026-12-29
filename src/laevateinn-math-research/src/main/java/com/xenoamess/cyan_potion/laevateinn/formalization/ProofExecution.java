@@ -94,7 +94,7 @@ public final class ProofExecution {
                 result.set("nativeAudit", audit);
             } else {
                 require(lean.command().size() == comparison.command().size()
-                        && sandboxEvidence(inv, lean).equals(sandboxEvidence(inv, comparison)));
+                        && sandboxEvidence(inv, lean, true).equals(sandboxEvidence(inv, comparison, true)));
             }
             String evidence = JSON.writeValueAsString(result);
             OutboundMaterial.check(evidence, true);
@@ -123,10 +123,6 @@ public final class ProofExecution {
         for (String tool : List.of("lean", "lake", "leanchecker", "leanexport")) {
             require(digest(tools.path(tool + (windows ? ".exe" : "")).textValue()));
         }
-        // checkedExports already matched the complete command boundaries and the raw comparison report.
-        String[] parts = lean.output().split(" \\[exit=0]\\n", -1);
-        require(parts[1].startsWith("Lean (version " + lean.toolVersion() + ",")
-                || parts[1].startsWith("Lean (version " + lean.toolVersion() + ")"));
         for (int i = 0; i < plan.size(); i++) {
             var step = steps.get(i);
             var time = step.path("elapsedMillis");
@@ -140,15 +136,22 @@ public final class ProofExecution {
             String compiled = step.path("oleanSha256").textValue();
             String stderr = step.path("stderrSha256").textValue();
             require(("challenge".equals(name) || "solution".equals(name) ? digest(compiled) : "".equals(compiled))
-                    && ("".equals(stderr) || digest(stderr)));
-            int suffix = i + 1 == plan.size() ? 1 : 1 + String.join(" ", plan.get(i + 1).argv()).length();
-            String part = parts[i + 1];
-            diagnostics(part.substring(0, part.length() - suffix), "challenge".equals(name));
+                    && ("".equals(stderr) || !lean.isolated() && digest(stderr)));
+        }
+    }
+
+    // Local acceptance also needs the decoded Lake diagnostics, independently of any later model review.
+    static void localDiagnostics(Inventory inv, Run run) throws IOException {
+        try {
+            if (run.output().startsWith("lean --version\n")) sandboxEvidence(inv, run, false);
+            else diagnostics(run.output(), false);
+        } catch (IOException | RuntimeException invalid) {
+            throw new LocalProofVerifier.Diagnostic("请核对本机输出、占位证明、公理审计和目标清单");
         }
     }
 
     // Return the common version probes and axiom audit verbatim. Lake did not record separate probe exit codes.
-    private static String sandboxEvidence(Inventory inv, Run run) throws IOException {
+    private static String sandboxEvidence(Inventory inv, Run run, boolean outbound) throws IOException {
         boolean json = run.command().size() == 3;
         boolean lean = run.tool() == Tool.LEAN;
         String action = lean ? "check" : "comparator";
@@ -183,7 +186,7 @@ public final class ProofExecution {
             }
             require(LocalProofVerifier.accepted(report, run.tool(), config)
                     && report.path("sandboxed").booleanValue() == run.isolated());
-            inspect(report, lean ? null : report.at("/report/build_challenge/output"), false);
+            inspect(report, lean ? null : report.at("/report/build_challenge/output"), false, outbound);
         } else {
             require(LocalProofVerifier.acceptedProgress(output, run.tool(), config)
                     && run.isolated() == !output.contains("no-sandbox"));
@@ -215,24 +218,24 @@ public final class ProofExecution {
         return values;
     }
 
-    private static void inspect(JsonNode node, JsonNode challenge, boolean problem) throws IOException {
+    private static void inspect(JsonNode node, JsonNode challenge, boolean problem, boolean outbound) throws IOException {
         if (node.isTextual()) {
-            shareable(node.textValue());
+            if (outbound) shareable(node.textValue());
             diagnostics(node.textValue(), problem);
         } else if (node.isObject()) {
             for (var entry : node.properties()) {
-                shareable(entry.getKey() + ":");
+                if (outbound) shareable(entry.getKey() + ":");
                 diagnostics(entry.getKey(), false);
-                inspect(entry.getValue(), challenge, problem || entry.getValue() == challenge);
+                inspect(entry.getValue(), challenge, problem || entry.getValue() == challenge, outbound);
             }
         } else if (node.isArray()) {
-            for (var item : node) inspect(item, challenge, problem);
+            for (var item : node) inspect(item, challenge, problem, outbound);
         }
     }
 
     static void diagnostics(String text, boolean problem) throws IOException {
         String checked = problem ? PROBLEM.matcher(text).replaceAll("") : text;
-        require(!FAILURE.matcher(checked).find());
+        LocalProofVerifier.require(!FAILURE.matcher(checked).find(), "命令输出含错误或未完成标记，请核对占位证明、未解目标和工具报告");
     }
 
     private static void shareable(String value) throws IOException {
