@@ -35,11 +35,29 @@ import static org.junit.jupiter.api.Assertions.*;
 public final class ResponsesJourney implements AutoCloseable {
     private static final JsonMapper JSON = new JsonMapper();
     private static final String MODEL = "gpt-6-astra";
-    record Call(String name, Map<String, ?> arguments, Consumer<String> check) {}
+    record Call(String name, Map<String, ?> arguments, Consumer<String> check) {
+        /** Only a running trial may insert a poll before the next planned workspace operation. */
+        Call after(String output) {
+            if (name.equals("apply_patch_and_check")) {
+                assertTrue(output.startsWith("patched\n"), output);
+                output = output.substring("patched\n".length());
+            }
+            if ((name.equals("apply_patch_and_check") || name.equals("write_stdin"))
+                    && output.startsWith("session_id=")) {
+                String id = output.lines().findFirst().orElseThrow().substring("session_id=".length());
+                assertEquals(id, UUID.fromString(id).toString());
+                if (name.equals("write_stdin")) assertEquals(arguments.get("session_id"), id);
+                return new Call("write_stdin", Map.of("session_id", id, "chars", "",
+                        "yield_time_ms", 30_000, "end_input", false), check);
+            }
+            check.accept(output);
+            return null;
+        }
+    }
     private record Post(UUID request, int step, boolean independent) {}
 
     private final HttpServer server;
-    private final ResearchSession room;
+    final ResearchSession room;
     private final String id;
     private final UUID owner;
     private final String source;
@@ -48,6 +66,7 @@ public final class ResponsesJourney implements AutoCloseable {
     private final List<Post> posts = new ArrayList<>();
     private final List<Integer> turns = new ArrayList<>();
     private final ArrayDeque<Call> calls = new ArrayDeque<>();
+    private int trialPolls;
     private volatile ResearchPilot.Channel script;
     private volatile AssertionError failure;
     private String answer;
@@ -85,12 +104,16 @@ public final class ResponsesJourney implements AutoCloseable {
     }
 
     public ResearchPilot.Channel channel(ResearchPilot.Channel script) throws IOException {
-        if (this.script != null) this.script.close();
-        this.script = script;
+        useScript(script);
         var stage = room.notebook.run(id).orElseThrow().step();
         var channel = new StudioChannel(room, id, room.profile, 35, stage);
         assertEquals(StudioExecution.Mode.DIRECT, channel.mode());
         return channel;
+    }
+
+    void useScript(ResearchPilot.Channel script) {
+        if (this.script != null) this.script.close();
+        this.script = script;
     }
 
     /** Both synthetic providers issue the same real workspace operations and inspect each tool's exact result. */
@@ -127,7 +150,7 @@ public final class ResponsesJourney implements AutoCloseable {
             String patch = "*** Begin Patch\n*** Update File: " + path + "\n@@\n " + header
                     + "\n-  rfl\n+  " + tactic + "\n*** End Patch";
             calls.add(new Call("apply_patch_and_check", Map.of("patch", patch),
-                    result -> assertEquals("patched\nexit=0", result.strip())));
+                    result -> assertEquals("exit=0", result.strip())));
             calls.add(readBack(path, files.solution()));
             return calls;
         }
@@ -228,7 +251,13 @@ public final class ResponsesJourney implements AutoCloseable {
             var previous = input.get(input.size() - 1);
             assertEquals("function_call_output", previous.path("type").textValue());
             assertEquals("call_" + (number - 1), previous.path("call_id").textValue());
-            calls.remove().check().accept(previous.path("output").textValue());
+            var poll = calls.remove().after(previous.path("output").textValue());
+            if (poll != null) {
+                assertEquals(4, step);
+                assertFalse(independent);
+                calls.addFirst(poll);
+                trialPolls++;
+            }
         }
         assertEquals(!independent || evidence, tools.isPresent());
         boolean typeset = evidence && room.notebook.store().readBuildRecord(id,
@@ -302,9 +331,9 @@ public final class ResponsesJourney implements AutoCloseable {
         assertEquals(expectedTurns(repair), turns);
         String searches = StageHistory.read(room.profile, id, 5, owner.toString(), "DIRECT");
         assertTrue(searches.contains("已检索来源\nhttps://synthetic.invalid/peer-review"));
-        assertEquals(repair ? List.of(false, false, false, false, false, false,
-                        false, false, false, false, false, false, false, true)
-                        : List.of(false, false, false, false, false, false, true), posts.stream()
+        var proof = new ArrayList<>(java.util.Collections.nCopies((repair ? 13 : 6) + trialPolls, false));
+        proof.add(true);
+        assertEquals(proof, posts.stream()
                 .filter(post -> post.step() == 4).map(Post::independent).toList());
         // Both readers request the verified solution in each review. The coordinator also reads request.txt.
         assertEquals(List.of(true, true, false, false, false, true, true, false, false, false), posts.stream()
@@ -312,8 +341,13 @@ public final class ResponsesJourney implements AutoCloseable {
         assertEquals(repair ? List.of(false, false, true, false, false, false, false, true, false, false, true)
                         : List.of(false, false, true, false, false, true), posts.stream()
                 .filter(post -> post.step() == 6).map(Post::independent).toList());
-        // Editing and trial compilation now use a single tool return.
-        assertEquals(repair ? 45 : 33, posts.size());
+        assertEquals((repair ? 45 : 33) + trialPolls, posts.size());
+        verifyLedger();
+    }
+
+    synchronized void verifyLedger() throws IOException {
+        verifyRequests();
+        assertTrue(calls.isEmpty());
         assertEquals(posts.size(), posts.stream().map(Post::request).distinct().count());
         var records = BudgetLog.load(room.profile).receipts();
         assertEquals(posts.size(), records.size());

@@ -14,6 +14,13 @@ import java.util.concurrent.TimeUnit;
 /** Drive one isolated ResearchAgent round through the real stdio reader without starting Codex. */
 public final class SyntheticCodexPipe extends CodexAppServerTest.FakeProcess implements AutoCloseable {
     private final CountDownLatch requests = new CountDownLatch(3);
+    @FunctionalInterface public interface ToolReply {
+        String next(JsonNode result) throws IOException;
+    }
+    private volatile ToolReply toolReply;
+
+    /** Resume the synthetic server only after the client has supplied a dynamic tool result. */
+    public void afterTool(ToolReply reply) { toolReply = reply; }
 
     public SyntheticCodexPipe() throws IOException { }
 
@@ -52,9 +59,19 @@ public final class SyntheticCodexPipe extends CodexAppServerTest.FakeProcess imp
 
     @Override public OutputStream getOutputStream() {
         return new FilterOutputStream(super.getOutputStream()) {
+            private int index;
+
             @Override public void write(int value) throws IOException {
                 super.write(value);
-                if (value == '\n') requests.countDown();
+                if (value == '\n') {
+                    requests.countDown();
+                    int current = index++;
+                    var handler = toolReply;
+                    if (handler != null) {
+                        var frame = sent(current);
+                        if (frame.has("id") && !frame.has("method")) send(handler.next(frame));
+                    }
+                }
             }
         };
     }

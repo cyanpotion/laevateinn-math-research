@@ -100,21 +100,37 @@ public final class CodexJourney {
         };
         String counts = """
                 {"inputTokens":40,"outputTokens":12,"cachedInputTokens":0,"reasoningOutputTokens":1,"totalTokens":52}""";
-        var events = new StringBuilder(search ? page(url) : "");
-        for (int i = 0; i < calls.size(); i++) {
-            var call = calls.get(i);
-            var params = Map.of("threadId", "T", "turnId", "A", "namespace", "research_tools",
-                    "callId", "call_" + i, "tool", call.name(), "arguments", call.arguments());
-            events.append(JSON.writeValueAsString(Map.of("method", "item/tool/call", "id", i, "params", params)))
-                    .append('\n');
-        }
-        server.events = events + """
+        String completion = """
                 {"method":"thread/tokenUsage/updated","params":{"threadId":"T","turnId":"A","tokenUsage":{"total":%1$s,"last":%1$s}}}
                 {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":%2$s}}}
                 {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
                 """.formatted(counts, JSON.writeValueAsString(answer));
+        var events = new StringBuilder(search ? page(url) : "");
+        for (int i = 0; i < calls.size(); i++) {
+            var call = calls.get(i);
+            events.append(toolEvent(i, call));
+            if (call.name().equals("apply_patch_and_check")) {
+                int trial = i;
+                server.beforeTurn = () -> server.pipe.afterTool(result -> {
+                    int index = result.required("id").asInt();
+                    if (index < trial) return "";
+                    var poll = calls.get(index).after(result.at("/result/contentItems/0/text").textValue());
+                    if (poll != null) calls.add(index + 1, poll);
+                    return index + 1 < calls.size() ? toolEvent(index + 1, calls.get(index + 1)) : completion;
+                });
+                break;
+            }
+        }
+        server.events = calls.stream().anyMatch(c -> c.name().equals("apply_patch_and_check"))
+                ? events.toString() : events + completion;
         return server.bindRequest(accounts, owner, room.profile.resolve("unused"), room.profile.resolve("codex-runs"),
                 id, room.notebook.rules(), "chosen", "high", search, ignored -> {});
+    }
+
+    private static String toolEvent(int index, Call call) throws IOException {
+        var params = Map.of("threadId", "T", "turnId", "A", "namespace", "research_tools",
+                "callId", "call_" + index, "tool", call.name(), "arguments", call.arguments());
+        return JSON.writeValueAsString(Map.of("method", "item/tool/call", "id", index, "params", params)) + "\n";
     }
 
     private static String checkWire(SyntheticCodexCheck server, String input, boolean search, boolean independent,
@@ -142,7 +158,8 @@ public final class CodexJourney {
             var result = server.pipe.sent(2 + i);
             assertEquals(i, result.path("id").asInt(-1));
             assertTrue(result.at("/result/success").asBoolean());
-            calls.get(i).check().accept(result.at("/result/contentItems/0/text").textValue());
+            var poll = calls.get(i).after(result.at("/result/contentItems/0/text").textValue());
+            if (poll != null) assertEquals(poll, calls.get(i + 1));
         }
         assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(2 + calls.size()));
         return thread.at("/params/baseInstructions").textValue();
@@ -181,7 +198,15 @@ public final class CodexJourney {
     }
 
     public ResearchPilot.Channel channel(String id, int target, int firstStep, Script script) throws IOException {
-        var provider = new CodexResearchProvider(request -> {
+        var provider = provider(id, script);
+        StudioGoal.save(room.profile, id, Integer.toString(target));
+        var channel = new StudioChannel(room, id, room.profile, target, firstStep, new ResearchRoutes(List.of(provider)));
+        assertEquals(StudioExecution.Mode.CODEX, channel.mode());
+        return channel;
+    }
+
+    CodexResearchProvider provider(String id, Script script) {
+        return new CodexResearchProvider(request -> {
             var server = new SyntheticCodexCheck();
             var run = room.notebook.run(id).orElseThrow();
             int step = run.step();
@@ -199,17 +224,12 @@ public final class CodexJourney {
             turns.add(new Turn(server, request, step, calls));
             return bind(server, request.id(), request.search(), step, answer.text(), calls);
         }, room.network, true);
-        StudioGoal.save(room.profile, id, Integer.toString(target));
-        var channel = new StudioChannel(room, id, room.profile, target, firstStep, new ResearchRoutes(List.of(provider)));
-        assertEquals(StudioExecution.Mode.CODEX, channel.mode());
-        return channel;
     }
 
     public void verifyTurns(String id, ProofSources files) throws IOException {
         boolean repair = repairSource != null;
         var scratch = new ProofScratch(room.profile, id, Stage.revisionOf(room.notebook, id), owner.toString(), "CODEX");
         assertEquals(new ProofScratch.Draft(files.challenge(), files.solution()), scratch.load().orElseThrow());
-        var receipts = BudgetLog.load(room.profile).receipts();
         assertEquals(ResponsesJourney.expectedTurns(repair), turns.stream().map(Turn::step).toList());
         assertEquals(repair ? List.of(false, false, true) : List.of(false, true), turns.stream().filter(turn -> turn.step() == 4)
                 .map(turn -> turn.request().independent()).toList());
@@ -218,6 +238,11 @@ public final class CodexJourney {
                 audit.stream().map(Request::independent).toList());
         assertEquals(repair ? List.of(true, true, true, true, true, true, false) : List.of(true, true, true, false),
                 audit.stream().map(Request::search).toList());
+        verifyLedger(id);
+    }
+
+    void verifyLedger(String id) throws IOException {
+        var receipts = BudgetLog.load(room.profile).receipts();
         assertEquals(turns.size(), turns.stream().map(turn -> turn.request().id()).distinct().count());
         assertEquals(turns.size(), receipts.size());
         for (var turn : turns) {
