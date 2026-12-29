@@ -128,16 +128,64 @@ class RevisionDeskTest {
         assertEquals("replaced", Files.readString(letter(2)));
     }
 
-    @Test void rejectsMalformedPrivateOrOversizedFieldsWithoutPersistingThem() throws Exception {
+    @Test void rejectsMalformedOrPrivateFieldsEvenAtTheEndOfALongReply() throws Exception {
         String valid = changed();
+        String prefix = "We checked the path. ".repeat(3_500);
         for (String invalid : new String[] {valid.replace("[R1.1]", "[R1]"),
                 valid + valid.substring(valid.lastIndexOf("[R1.1]")),
                 valid.replace("对照版=1", "对照版=3"), valid.replace("处理=修改", "处理=unknown"),
-                valid.replace("定位=", "位置="), valid.replace("定位=", "定位=" + "x".repeat(4100)),
+                valid.replace("定位=", "位置="), valid.replace("定位=", "定位=" + prefix + "C:\\private\\"),
+                valid.replace("回复=", "回复=" + prefix + "Bearer example "),
+                valid.replace("回复=", "回复=" + prefix + "sk-abcdefghijkl "),
+                valid.replace("回复=", "回复=" + prefix + "\ud800"),
+                valid.replace("原行=2", "原行=123456789012345"),
                 valid.replace("回复=", "回复=中文"), valid.replace("意见=", "意见=actor@example.test ")}) {
             assertTrue(save(invalid).contains("未保存"));
         }
         assertFalse(Files.exists(profile.resolve("revisiondesk")));
+    }
+
+    @Test void reopensAllLongRepliesAndShowsEveryPendingNumberWithoutDisclosingTheirText() throws IOException {
+        String reply = "We verified the path. ".repeat(15_000) + "Last private observation.";
+        var edit = new StringBuilder(changed().replace("Thank you for raising this point.", reply));
+        for (int i = 1; i <= 101; i++) {
+            edit.append("""
+                    [R1000.%d]
+                    意见=Private question %d.
+                    处理=待定
+                    回复=
+                    说明=
+                    原行=
+                    新行=
+                    定位=
+                    """.formatted(i, i));
+        }
+        String submitted = edit.toString();
+        String result = save(submitted);
+        assertTrue(result.contains("拟修改 1 条，拟保留 0 条，待处理 101 条"));
+        assertTrue(result.contains("[R1000.101]  待裁定"));
+        assertFalse(result.contains("Private question") || result.contains("private observation"));
+        assertTrue(Files.size(letter(1)) > 300_000);
+        assertTrue(Files.size(letter(1).resolveSibling("form.txt")) > 300_000);
+        String letter = Files.readString(letter(1));
+        assertTrue(letter.contains(reply) && letter.contains("Private question 101."));
+        notebook = new Notebook(home, profile);
+        assertTrue(result.endsWith(report()));
+        String current = form();
+        assertTrue(current.contains(reply) && current.contains("[R1000.101]\n意见=Private question 101."));
+        String excerpt = RevisionDesk.excerpt(notebook, id, 2, home, profile);
+        assertTrue(excerpt.contains("待处理 101 条"));
+        assertFalse(excerpt.contains("[R1000") || excerpt.contains("Private question") || excerpt.contains("private observation"));
+        assertTrue(save(submitted).startsWith("未保存"));
+        assertTrue(save(current.replace("[R1000.101]", "[R1000.1]")).contains("重复"));
+        assertTrue(save(current.replace("Private question 101.", "address@example.test")).startsWith("未保存"));
+        assertTrue(save(current.replace("新行=2", "新行=10000000")).startsWith("未保存"));
+        assertEquals(current, form());
+        assertFalse(Files.exists(letter(2)));
+        Files.writeString(letter(1), letter.replace("Private question 101.", "External change."));
+        assertThrows(IOException.class, this::report);
+        assertThrows(IOException.class, () -> save(current));
+        assertFalse(Files.exists(letter(2)));
     }
 
     @Test void checksEachLineAgainstItsOwnEditionEvenWhileTheReplyIsPending() throws Exception {

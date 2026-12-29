@@ -1,10 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn.revisiondesk;
 
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook.Draft;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -44,6 +47,10 @@ public final class RevisionDesk {
             定位=
             """;
     private static final String LETTER = "Response-to-Reviewers.txt";
+    private static final Pattern PRIVATE = Pattern.compile(
+            "(?i)@|[a-z]:[\\\\/]|/users/|/home/|sk-[a-z0-9_-]{12,}|bearer\\s+");
+    private static final Pattern ITEM_ID = Pattern.compile(
+            "\\[(?:E[1-9]\\d*+|R[1-9]\\d*+\\.[1-9]\\d*+)(?:\\.[1-9]\\d*+)?]");
     // Only author-authored fields are checked. A reviewer's question is not an author statement.
     private static final Pattern ATTACHMENT = Pattern.compile(
             "(?i)\\b(?:attachments?|(?:attach(?:ed|ing)?|enclos(?:e|ed|ing)|upload(?:ed|ing)?)\\s+"
@@ -144,7 +151,9 @@ public final class RevisionDesk {
         if (state == null) return MISSING;
         if (edition != notebook.store().open(paperId).versions().size())
             return "未保存。历史版本仅供查阅，请在最新版重新核对意见和行号。";
-        if (form == null || form.length() > 65_536 || !UTF_8.newEncoder().canEncode(form)) return "未保存。请缩短并核对表单。";
+        if (form != null && form.length() > Formalization.readBudget())
+            return "未保存。本机可用内存不足，请保留表单后重试。";
+        if (form == null || !UTF_8.newEncoder().canEncode(form)) return "未保存。请核对表单的文字编码。";
         var input = form.lines().map(String::strip).filter(s -> !s.isEmpty() && !s.startsWith("#")).toList();
         if (input.stream().skip(1).anyMatch(s -> s.startsWith("绑定="))
                 || input.stream().skip(2).anyMatch(s -> s.startsWith("对照版="))) {
@@ -285,7 +294,7 @@ public final class RevisionDesk {
             throws IOException {
         var lines = form.lines().toList();
         String base = field(lines.getFirst(), "对照版");
-        if (!base.matches("[1-9][0-9]{0,6}") || Integer.parseInt(base) > edition)
+        if (!base.matches("[1-9][0-9]*+") || Integer.parseInt(base) > edition)
             throw new FormError("对照版请填 1 至 " + edition + " 之间的投出稿版号。");
         Draft original = notebook.draft(id, Integer.parseInt(base)).orElseThrow(IllegalArgumentException::new);
         List<String> oldText = original.body().lines().toList(), newText = state.draft.body().lines().toList();
@@ -336,8 +345,7 @@ public final class RevisionDesk {
             for (Item item : related) conflicts.append("  ").append(item.id).append(item.action);
         });
         String summary = overview + conflicts
-                + (pending.isEmpty() ? "" : "\n" + String.join("\n", pending.stream().limit(12).toList()))
-                + (pending.size() > 12 ? "\n其余请打开表单核对。" : "")
+                + (pending.isEmpty() ? "" : "\n" + String.join("\n", pending))
                 + "\n仅对照本地正文。终稿定位、数学结论和引用仍需复核，本页不会登记修回。";
         // Each key is a fixed diagnostic from Item.gap; repeated issues never expand the excerpt.
         var excerpt = new StringBuilder();
@@ -354,12 +362,12 @@ public final class RevisionDesk {
     }
 
     private static List<Item> items(List<String> lines) {
-        if ((lines.size() - 1) % 8 != 0 || lines.size() > 801) throw new IllegalArgumentException();
+        if ((lines.size() - 1) % 8 != 0) throw new IllegalArgumentException();
         var entries = new ArrayList<Item>();
         var ids = new HashSet<String>();
         for (int i = 1; i < lines.size(); i += 8) {
             String id = lines.get(i);
-            if (!id.matches("\\[(?:E[1-9]\\d{0,2}|R[1-9]\\d{0,2}\\.[1-9]\\d{0,2})(?:\\.[1-9]\\d{0,2})?]"))
+            if (!ITEM_ID.matcher(id).matches())
                 throw new FormError("请核对第 " + (entries.size() + 1) + " 组的意见编号，如 [E1] 或 [R1.1]。");
             if (!ids.add(id)) throw new FormError("意见编号 " + id + " 重复。请为每条意见分配不同的编号。");
             var item = new Item(id, field(lines.get(i + 1), "意见"), field(lines.get(i + 2), "处理"),
@@ -367,7 +375,7 @@ public final class RevisionDesk {
                     field(lines.get(i + 6), "新行"), field(lines.get(i + 7), "定位"));
             if (!Set.of("修改", "保留", "待定").contains(item.action)) throw new IllegalArgumentException();
             for (var index : List.of(item.before, item.after)) {
-                if (!index.isEmpty() && !index.matches("-|[1-9][0-9]{0,6}"))
+                if (!index.isEmpty() && !index.matches("-|[1-9][0-9]*+"))
                     throw new FormError(id + " 请核对原行与新行。行号从 1 开始，纯增删在缺少的一侧填 -。");
             }
             for (var text : List.of(item.comment, item.reply, item.reason, item.location)) {
@@ -380,8 +388,7 @@ public final class RevisionDesk {
     }
 
     private static String field(String line, String label) {
-        if (!line.startsWith(label + "=") || line.length() > 4096 || line.indexOf('@') >= 0
-                || line.matches("(?i).*(?:[a-z]:[\\\\/]|/users/|/home/|sk-[a-z0-9_-]{12,}|bearer\\s+).*")
+        if (!line.startsWith(label + "=") || PRIVATE.matcher(line).find()
                 || line.codePoints().anyMatch(Character::isISOControl)) throw new IllegalArgumentException();
         return line.substring(label.length() + 1).strip();
     }
@@ -399,7 +406,7 @@ public final class RevisionDesk {
             int generation = 0;
             if (Files.exists(dir, NOFOLLOW_LINKS)) {
                 try (var folders = Files.list(dir)) {
-                    generation = folders.map(p -> p.getFileName().toString()).filter(n -> n.matches("[1-9][0-9]{0,7}"))
+                    generation = folders.map(p -> p.getFileName().toString()).filter(n -> n.matches("[1-9][0-9]*+"))
                             .mapToInt(Integer::parseInt).max().orElse(0);
                 }
             }
@@ -426,30 +433,31 @@ public final class RevisionDesk {
     }
 
     private static String read(Path path) throws IOException {
-        if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || !path.equals(path.toRealPath())) throw new IOException();
-        try (var input = Files.newInputStream(path, NOFOLLOW_LINKS)) {
-            byte[] bytes = input.readNBytes(300_001);
-            if (bytes.length > 300_000) throw new IOException();
-            return new String(bytes, UTF_8);
-        }
+        var bytes = RecoveryFiles.read(path, Formalization.readBudget());
+        return UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
     }
 
     private static void check(Path folder) throws IOException {
         while (folder != null && Files.notExists(folder, NOFOLLOW_LINKS)) folder = folder.getParent();
-        if (folder == null || !Files.isDirectory(folder, NOFOLLOW_LINKS) || !folder.equals(folder.toRealPath()))
+        if (folder == null || !RecoveryFiles.attributes(folder).isDirectory())
             throw new IOException("请核对本机目录");
     }
 
     private static void write(Snapshot state, String form, Result result, String round) throws IOException {
+        if (state.generation == Integer.MAX_VALUE) throw new IOException("未保存。返修记录序号已用尽。");
         Snapshot next = new Snapshot(state.draft, state.directory, state.generation + 1, form, result, round);
+        byte[] archive = (next.stamp() + "\n" + form).getBytes(UTF_8);
+        byte[] letter = result.letter.getBytes(UTF_8);
+        if (Math.max(archive.length, letter.length) > Formalization.readBudget())
+            throw new IOException("未保存。本机可用内存不足以完整回读返修记录。");
         try {
             check(state.directory);
             Files.createDirectories(state.directory);
             check(state.directory);
             Path temp = Files.createTempDirectory(state.directory, ".saving-");
             try {
-                Files.writeString(temp.resolve("form.txt"), next.stamp() + "\n" + form);
-                Files.writeString(temp.resolve(LETTER), result.letter);
+                Files.write(temp.resolve("form.txt"), archive);
+                Files.write(temp.resolve(LETTER), letter);
                 Files.move(temp, state.directory.resolve(Integer.toString(next.generation)), ATOMIC_MOVE);
             } finally {
                 Files.deleteIfExists(temp.resolve(LETTER));
