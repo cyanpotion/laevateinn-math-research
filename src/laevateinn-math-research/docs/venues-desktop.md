@@ -18,7 +18,11 @@
 
 ## 自动选刊怎样使用期刊表
 
-使用随游戏附送的公共规范时，第 0 步选题和第 2 步选刊都会向模型发送[整张期刊表和逐刊证据](../math_research_public/docs/research/JOURNAL_POOL.md)。表内共 136 本，按 2025 年 3 月中科院数学大类分区，一至四区分别收录 50、16、29、41 本。它覆盖游戏常用方向，不能当作所有数学期刊的名录，也不能换算成 JCR 分区。使用私人规范库时，发送范围受你核准的摘录限制。
+使用随游戏附送的公共规范时，第 0 步选题和第 2 步选刊都会向模型发送[整张期刊表和逐刊证据](../math_research_public/docs/research/JOURNAL_POOL.md)。表内 136 本期刊覆盖游戏常用方向。“历史分区”按 2025 年 3 月中科院数学大类标注，一至四区分别收录 50、16、29、41 本。使用私人规范库时，发送范围受你核准的摘录限制。
+
+要查 JCR 分区，请在逐刊证据的“作者指南及投稿提醒”栏末尾看年份、学科和 PDF 页码。按刊号查 [UEFISCDI 公布的 JCR 2025 分区表（2026 年 6 月版）](https://uefiscdi.gov.ro/resource-832709-JCR-2025.iunie-2026.site.pdf)，读取 **JIF Quartile** 一列。例如 Finite Fields and Their Applications 在[数学第 583 页](https://uefiscdi.gov.ro/resource-832709-JCR-2025.iunie-2026.site.pdf#page=583)为 Q1，在[应用数学第 596 页](https://uefiscdi.gov.ro/resource-832709-JCR-2025.iunie-2026.site.pdf#page=596)为 Q2。多学科期刊保留全部结果，比较时写明与稿件相关的学科。JIF 分区不能用相邻的 AIS 分区、JCI、SJR 或中科院分区替代。
+
+该版匹配 134 刊的 182 条学科记录。Cambridge Journal of Mathematics 和 Journal of Integer Sequences 在该版未匹配，表中仅列 [2024 年的历史分区](https://uefiscdi.gov.ro/resource-865584-JCR_2024.iunie2025.pdf)，不能据此推断 2025 年分区。
 
 模型先读完整清单，结合论文内容检索、比较和排序。优先考虑与本稿匹配且明确允许实际 AI 辅助研究与写作的二区、三区和四区期刊。尽量避开一区，列入时要解释优势。冲刺档也可以选四区。表外期刊须按相同标准核实。程序不会按领域、分区或费用事先删行。
 

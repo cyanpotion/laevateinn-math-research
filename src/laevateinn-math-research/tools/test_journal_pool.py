@@ -1,5 +1,6 @@
 """Offline integrity checks for the public journal list and its evidence table."""
 
+from collections import Counter
 from itertools import groupby
 from pathlib import Path
 import re
@@ -8,6 +9,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 
 POOL = Path(__file__).resolve().parents[1] / "math_research_public/docs/research/JOURNAL_POOL.md"
+JIF_MARKER = " · 2025 年 JIF "
 HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", re.ASCII | re.I)
 PRIVATE_PARAM = re.compile(r"token|password|secret|signature|^(?:api[-_]?key|key|sig|auth)$", re.I)
 LINK = re.compile(r"\[([^\[\]]+)\]\(([^()\s]+)\)")
@@ -87,7 +89,45 @@ class JournalPoolTest(unittest.TestCase):
                 self.assertEqual(title, name)
                 for label, cell in zip(("指南", "费用", "AI"), notes):
                     with self.subTest(column=label):
-                        self.check_evidence(label, cell)
+                        # A citation ranking cannot supply the author guidance itself.
+                        self.check_evidence(label, cell.partition(JIF_MARKER)[0] if label == "指南" else cell)
+
+    def test_jif_quartiles_keep_all_subjects_and_distinguish_historical_gaps(self):
+        text = POOL.read_text(encoding="utf-8")
+        self.assertIn("JIF Quartile", text)
+        self.assertIn("https://uefiscdi.gov.ro/resource-832709-JCR-2025.iunie-2026.site.pdf", text)
+        self.assertIn("https://uefiscdi.gov.ro/resource-865584-JCR_2024.iunie2025.pdf", text)
+        legend = next(line for line in text.splitlines() if "**JIF 学科对照**" in line)
+        subjects = set(re.findall(r"([一-鿿]+)（[A-Z ,&]+）", legend))
+        self.assertEqual(12, len(subjects))
+        current, historical = {}, {}
+        for line in text.splitlines():
+            if not re.match(r"^\| [0-9]{4}-[0-9]{3}[0-9X] \|", line):
+                continue
+            issn, _, guide, _, _ = (cell.strip() for cell in line[1:-1].split("|"))
+            with self.subTest(issn=issn):
+                self.assertEqual(1, guide.count(JIF_MARKER))
+                value = guide.partition(JIF_MARKER)[2]
+                if value.startswith("未匹配，仅列 2024 年 JIF "):
+                    historical[issn] = value.removeprefix("未匹配，仅列 2024 年 JIF ")
+                    continue
+                current[issn] = {}
+                for entry in value.split("、"):
+                    match = re.fullmatch(r"([^ ]+) (Q[1-4])（([1-9][0-9]*) 页）", entry)
+                    self.assertIsNotNone(match, entry)
+                    subject, quartile, page = match.groups()
+                    self.assertIn(subject, subjects)
+                    self.assertNotIn(subject, current[issn])
+                    self.assertLessEqual(int(page), 980)
+                    current[issn][subject] = (quartile, int(page))
+        self.assertEqual({"2168-0930": "数学 Q1（462 页）", "1530-7638": "数学 Q4（466 页）"}, historical)
+        self.assertEqual(Counter({1: 92, 2: 36, 3: 6}), Counter(map(len, current.values())))
+        self.assertEqual(subjects, {s for journal in current.values() for s in journal})
+        # The adjacent AIS column on p. 583 gives Q2 for mathematics.
+        self.assertEqual({"数学": ("Q1", 583), "应用数学": ("Q2", 596)}, current["1071-5797"])
+        self.assertEqual({"统计与概率": ("Q3", 926)}, current["2351-6046"])
+        self.assertEqual({"软件工程": ("Q4", 189), "数学": ("Q2", 590), "应用数学": ("Q3", 601)},
+                         current["1042-9832"])
 
     def test_supplemental_references_do_not_bypass_validation(self):
         source = "[费用](https://publisher.org/fees) "
