@@ -17,6 +17,37 @@ final class BibImportEdgeTest {
         return BibDesk.save(null, "", 0, home, home, text);
     }
 
+    @Test void longDoiLinksKeepDistinctSuffixesAcrossBibTeXAndRisRoundTrips() throws IOException {
+        String prefix = "10.1234/" + "chapter-".repeat(600);
+        String title = "A study of " + "finite trees and ".repeat(150) + "paths";
+        String bib = "@article{First,title={" + title + "},doi={https://doi.org/" + prefix
+                + "A},url={https://example.invalid/?token=private}}";
+        String ris = "TY  - JOUR\nTI  - Second\nDO  - https://dx.doi.org/" + prefix
+                + "B\nUR  - file:///private\nER  -\n";
+        assertTrue(save(bib).contains("新增 1 条"));
+        assertTrue(save(ris).contains("新增 1 条"));
+        var works = new LocalLibrary(home).read();
+        assertEquals(title, works.get("First").fields().get("title"));
+        assertEquals(List.of(prefix + "a", prefix + "b"),
+                works.values().stream().map(work -> work.fields().get("doi")).toList());
+        String exported = Files.readString(home.resolve("bibdesk/library.bib"));
+        assertFalse(exported.contains("private"));
+        assertEquals(List.copyOf(works.values()), new BibText(exported).parse());
+        assertTrue(save(exported).contains("重复 2 条"));
+    }
+
+    @Test void longFieldsStillRejectPrivateOrUnsafeSuffixesBeforeSavingTheBatch() throws IOException {
+        String prefix = "https://doi.org/10.1234/" + "volume-".repeat(600);
+        for (String suffix : List.of("token=private", "file:private", "C:/private", "\\input", "?q=private",
+                "#private", "https://example.invalid/")) {
+            String result = save("@book{First,title={Valid}}\n@article{Second,title={Other},doi={"
+                    + prefix + suffix + "}}");
+            assertTrue(result.contains("未保存"), result);
+            assertFalse(result.contains("private"));
+            assertFalse(Files.exists(home.resolve("bibdesk/library.bib")));
+        }
+    }
+
     @Test void escapedLiteralsAndTrailingControlSpaceSurviveReopening() throws IOException {
         String input = "@book{Tree, title=\"A \\\"{o} and \\{X\\}\r\n  in {Y}\\ \", author={Demo}}";
         String result = save(input);

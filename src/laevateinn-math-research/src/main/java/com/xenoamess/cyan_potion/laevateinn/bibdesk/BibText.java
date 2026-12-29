@@ -71,8 +71,8 @@ final class BibText {
             value = DOI_PREFIX.matcher(value).replaceFirst("").toLowerCase(Locale.ROOT);
             if (!value.matches("(?U)10\\.[0-9]{4,9}/[^\\s?#{}]+")) throw new Invalid("请核对 DOI 字段格式。");
         }
-        if (value.length() > 2048 || UNSAFE.matcher(value).find()) {
-            throw new Invalid("字段过长或疑似含本机路径、凭据、命令。请只保留公开书目信息。");
+        if (UNSAFE.matcher(value).find()) {
+            throw new Invalid("字段疑似含本机路径、凭据或命令。请只保留公开书目信息。");
         }
         return value;
     }

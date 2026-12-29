@@ -34,6 +34,18 @@ final class ZoteroEdgeTest {
         return BibDesk.save(null, "", 0, profile, profile, page);
     }
 
+    @Test void longResolverLinkSurvivesPreviewImportAndReopeningAsACanonicalDoi() throws Exception {
+        String doi = "10.1234/" + "part-".repeat(900) + "final";
+        var item = article(1, 1);
+        item.withObject("data").put("DOI", "https://doi.org/" + doi).put("url", "file:///private");
+        String preview = ZoteroMetadata.render(JSON.createArrayNode().add(item), "", "ABC23456", "", 1);
+        assertFalse(preview.contains("private"));
+        assertTrue(save(preview).contains("新增 1 条"));
+        var stored = new LocalLibrary(profile).read().values().iterator().next();
+        assertEquals(doi, stored.fields().get("doi"));
+        assertEquals(List.of(stored), new BibText(stored.bib()).parse());
+    }
+
     @Test void overlappingPagesAndAnUnchangedNewVersionKeepTheOriginalCitation() throws Exception {
         var first = JSON.createArrayNode();
         for (int i = 0; i < 10; i++) first.add(article(i, 1));
