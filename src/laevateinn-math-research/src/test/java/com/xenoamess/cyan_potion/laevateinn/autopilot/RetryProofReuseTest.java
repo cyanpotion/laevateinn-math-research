@@ -44,6 +44,7 @@ class RetryProofReuseTest {
     private final List<String> readers = new ArrayList<>();
     private final HashSet<UUID> requests = new HashSet<>();
     private int trials;
+    private final List<String> checks = new ArrayList<>();
 
     private static ProofSources sources(boolean edit) {
         return new ProofSources(HEAD + " sorry\n", HEAD + (edit ? "\n  exact rfl\n" : "\n  rfl\n"), "");
@@ -115,6 +116,8 @@ class RetryProofReuseTest {
         try (var pilot = new ResearchPilot(book, HOME, profile, 1,
                 Map.of(4, new ProofStage(this::verify), 5, new ReviewStage()), progress -> {
                     if (progress.activity().startsWith("隔离试编解答")) trials++;
+                    if (progress.activity().startsWith("本机核验第 ") || progress.activity().startsWith("沿用第 "))
+                        checks.add(progress.activity());
                 })) {
             return pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
         }
@@ -204,6 +207,8 @@ class RetryProofReuseTest {
         assertEquals(readers.getLast(), report.receipts().getLast().source());
         assertEquals(edit ? 2 : 1, sessions.size());
         assertEquals(sessions.size(), trials);
+        String fresh = "本机核验第 1 版的 1 项数学结论";
+        assertEquals(List.of(fresh, sessions.size() == 2 ? fresh : "沿用第 1 版核验记录，正在独立复核全文和证明"), checks);
         var review = new Stage.Context(reopened, HOME, profile, finished, 1, 70, revision);
         assertTrue(ProofStage.current(review));
         assertTrue(ReviewStage.proofs(review, new ArrayList<>()));

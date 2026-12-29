@@ -83,7 +83,17 @@ public final class ProofStage implements Stage {
 
     private final ConfiguredVerifier verifier;
 
-    public ProofStage() { verifier = LocalProofVerifier::verifyForProfile; }
+    public ProofStage() { this(LocalProofVerifier::verifyForProfile); }
+
+    private ProofStage(ConfiguredVerifier verifier) { this.verifier = verifier; }
+
+    // Bind the observer to this dispatch, never to the stage shared by concurrent papers.
+    ProofStage onVerification(java.util.function.IntConsumer started) {
+        return new ProofStage((profile, root, inventory, prepared) -> {
+            started.accept(inventory.claims().size());
+            return verifier.verify(profile, root, inventory, prepared);
+        });
+    }
 
     ProofStage(Verifier fixture) { verifier = (profile, root, inventory, prepared) -> fixture.verify(root, inventory); }
 

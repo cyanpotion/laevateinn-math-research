@@ -1004,7 +1004,9 @@ public final class ResearchPilot implements AutoCloseable {
                     && !response.answer().coordinatorApproved()) {
                 evidence = Stage.Evidence.missing(ctx, "本版未替换。请核对论证和修订依据，继续优化。");
             } else if (stage instanceof ProofStage proof && second == null) {
-                evidence = proof.applyAutomatic(ctx, response.answer(), prior, prepared);
+                evidence = proof.onVerification(count -> update(ctx,
+                        "本机核验第 " + ctx.edition() + " 版的 " + count + " 项数学结论"))
+                        .applyAutomatic(ctx, response.answer(), prior, prepared);
             } else {
                 evidence = stage.apply(ctx, response.answer(), second == null ? null : second.answer());
             }
@@ -1034,7 +1036,10 @@ public final class ResearchPilot implements AutoCloseable {
                     var confirm = new Message(proof
                             ? "独立复核本机形式化证据。只依据提供的材料按约定返回结果。"
                             : "独立复核全文引用与裁决。只依据提供的材料按约定返回结果。", prompt);
-                    update(ctx, proof ? "独立复核全文、证明和本机执行结果" : "独立复核全文引用、盲核与修正结果");
+                    // A fresh local verification always mints a new session ID in both receipts.
+                    boolean reused = proof && !prior.isEmpty() && prior.equals(evidence.receipts());
+                    if (reused) update(ctx, "沿用第 " + ctx.edition() + " 版核验记录，正在独立复核全文和证明");
+                    else update(ctx, proof ? "独立复核全文、证明和本机执行结果" : "独立复核全文引用、盲核与修正结果");
                     check(ctx, round, grant, policies);
                     grant.channel.remember(step, request, ctx.revision(), raw.text(), diagnostics + "\n" + material.evidence());
                     UUID opinionRequest = UUID.randomUUID();

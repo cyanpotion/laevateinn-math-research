@@ -42,6 +42,7 @@ class ProofRestartReuseTest {
     private final List<String> sessions = new ArrayList<>();
     private final List<UUID> writers = new ArrayList<>(), readers = new ArrayList<>();
     private int trials;
+    private final List<String> checks = new ArrayList<>();
 
     enum Restart { REJECTED, RECONCILED, CHANGED_SOLUTION }
 
@@ -140,6 +141,8 @@ class ProofRestartReuseTest {
         try (var pilot = new ResearchPilot(book, HOME, profile, 1,
                 Map.of(4, new ProofStage(this::verify), 5, new ReviewStage()), progress -> {
                     if (progress.activity().startsWith("隔离试编解答")) trials++;
+                    if (progress.activity().startsWith("本机核验第 ") || progress.activity().startsWith("沿用第 "))
+                        checks.add(progress.activity());
                 })) {
             return pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
         }
@@ -200,5 +203,7 @@ class ProofRestartReuseTest {
             assertArrayEquals(original, pin(finished));
         }
         assertEquals(sessions.size(), trials);
+        String fresh = "本机核验第 1 版的 1 项数学结论";
+        assertEquals(List.of(fresh, sessions.size() == 2 ? fresh : "沿用第 1 版核验记录，正在独立复核全文和证明"), checks);
     }
 }
