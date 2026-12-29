@@ -78,6 +78,7 @@ class ResearchSchedulerTest {
 
     @Test
     void earlyStopTriggersNewPlanningAndFairRequeueUpToTheManualLimit() throws Exception {
+        update("A", ignored -> ResearchRun.start("A", 6, 10));
         var sent = new CopyOnWriteArrayList<String>();
         var instructions = new CopyOnWriteArrayList<String>();
         var first = new CountDownLatch(1);

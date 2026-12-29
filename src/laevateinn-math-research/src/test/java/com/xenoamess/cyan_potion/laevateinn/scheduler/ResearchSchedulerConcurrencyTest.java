@@ -114,7 +114,7 @@ class ResearchSchedulerConcurrencyTest {
     private static void exercise(int capacity, TestReporter reporter) throws Exception {
         var ids = IntStream.range(0, PAPERS).mapToObj(i -> "synthetic-" + i).toList();
         var states = new ConcurrentHashMap<String, ResearchRun>();
-        ids.forEach(id -> states.put(id, ResearchRun.start(id, 6)));
+        ids.forEach(id -> states.put(id, ResearchRun.start(id, 6, 10)));
         ResearchScheduler.Checkpoints store = (id, change) -> states.compute(id, (key, run) -> change.apply(run));
         int expectedPeak = capacity == -1 ? PAPERS : capacity;
         var senders = new Senders(expectedPeak);
