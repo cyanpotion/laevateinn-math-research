@@ -9,6 +9,7 @@ import java.util.List;
 /** Page starts and visible line breaks for one immutable draft on a fixed-size canvas. */
 final class StudioOpeningPages {
     static final int ROWS = 16;
+    private static final int SLOTS = 256;
     private final WeakReference<String> source;
     private final int width;
     private final int[] starts;
@@ -18,10 +19,12 @@ final class StudioOpeningPages {
     StudioOpeningPages(String text, int width, FontMetrics metrics) {
         source = new WeakReference<>(text);
         this.width = width;
+        // Only the initial full scan needs a cache. Each slot holds one code point and its advance.
+        int[] advances = text.length() > SLOTS ? new int[2 * SLOTS] : null;
         int[] offsets = new int[32];
         int pages = 1;
         for (int start = 0, rows = 0; ; ) {
-            int end = lineEnd(text, start, metrics);
+            int end = lineEnd(text, start, metrics, advances);
             if (end == text.length()) break;
             start = next(text, end);
             if (++rows == ROWS) {
@@ -41,7 +44,7 @@ final class StudioOpeningPages {
         var lines = new ArrayList<String>(ROWS);
         int start = starts[page];
         for (int i = 0; i < ROWS; i++) {
-            if (visible != page) ends[i] = lineEnd(text, start, metrics);
+            if (visible != page) ends[i] = lineEnd(text, start, metrics, null);
             int end = ends[i];
             lines.add(text.substring(start, end).replace("\r", ""));
             if (end == text.length()) break;
@@ -55,14 +58,25 @@ final class StudioOpeningPages {
         return text.charAt(end) == '\n' ? end + 1 : end;
     }
 
-    private int lineEnd(String text, int start, FontMetrics metrics) {
+    private static int advance(int cp, FontMetrics metrics, int[] advances) {
+        if (cp == '\r') return 0;
+        if (advances == null) return metrics.charWidth(cp);
+        int slot = (cp & (SLOTS - 1)) * 2;
+        if (advances[slot] != cp + 1) {
+            advances[slot] = cp + 1; // Zero denotes an unused slot, even for a NUL in the text.
+            advances[slot + 1] = metrics.charWidth(cp);
+        }
+        return advances[slot + 1];
+    }
+
+    private int lineEnd(String text, int start, FontMetrics metrics, int[] advances) {
         int used = 0;
         for (int i = start; i < text.length();) {
             int cp = text.codePointAt(i);
             if (cp == '\n') return i;
             // Bound shaping work even for long sequences of zero-width characters.
             if (i - start >= 512) return i;
-            int advance = cp == '\r' ? 0 : metrics.charWidth(cp);
+            int advance = advance(cp, metrics, advances);
             if (i > start && used + advance > width) return i;
             used += advance;
             i += Character.charCount(cp);

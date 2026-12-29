@@ -32,7 +32,7 @@ final class StudioOpeningPagesTest {
         var text = "A\n".repeat(499_999) + "ZZ";
         var pages = new StudioOpeningPages(text, 80, metrics);
         assertEquals(31_250, pages.count());
-        assertEquals(500_001, metrics.calls);
+        assertEquals(2, metrics.calls);
         metrics.calls = 0;
         var last = pages.rows(text, pages.count() - 1, metrics);
         assertEquals(16, last.size());
@@ -43,6 +43,27 @@ final class StudioOpeningPagesTest {
         assertEquals(Collections.nCopies(16, "A"), pages.rows(text, 0, metrics));
         assertEquals(33, metrics.calls);
         assertFalse(pages.matches(new String(text)));
+    }
+
+    @Test void collidingCodePointsKeepTheirOwnWidthsAndPageBoundaries() {
+        var metrics = new FontMetrics(new Font(Font.DIALOG, Font.PLAIN, 19)) {
+            @Override public int charWidth(int cp) {
+                return switch (cp) {
+                    case 'B' -> 1;
+                    case 'ł' -> 2;
+                    default -> 3;
+                };
+            }
+        };
+        String supplementary = Character.toString(0x10042);
+        String text = ("\0Bł" + supplementary).repeat(160);
+        var pages = new StudioOpeningPages(text, 3, metrics);
+        assertEquals(30, pages.count());
+        var rows = new java.util.ArrayList<String>();
+        for (int i = 0; i < pages.count(); i++) rows.addAll(pages.rows(text, i, metrics));
+        assertEquals(480, rows.size());
+        for (int i = 0; i < rows.size(); i += 3)
+            assertEquals(List.of("\0", "Bł", supplementary), rows.subList(i, i + 3));
     }
 
     @Test void softBreaksKeepSupplementaryCharactersAndHardBreaksKeepEmptyRows() {
