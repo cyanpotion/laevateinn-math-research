@@ -26,19 +26,16 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Step 1. Archive the prior-work comparison before building an editable English article. */
 public final class OpeningStage implements Stage {
-    private static final Pattern PROOF = Pattern.compile("(?im)^(?:#{1,3}\\h+)?(?:\\*\\*)?proof\\b");
-    private static final Pattern RESULT = Pattern.compile(
-            "(?i)\\b(?:theorem|proposition|lemma|corollary|counterexample|main result)\\b");
-    private static final Pattern PLACEHOLDER = Pattern.compile(
-            "(?i)\\b(?:TODO|TBD|FIXME|placeholder|proof\\W+(?:is )?(?:omitted|pending|to follow)"
-            + "|left to the reader|to be (?:completed|proved))\\b"
-            + "|\\x60{3}|(?m:^#{1,3}\\h+(?:references|bibliography)\\b)|[\\p{Cf}\\p{Cc}&&[^\\n\\t]]");
+    private static final Pattern INVALID_LAYOUT = Pattern.compile(
+            "(?i)\\x60{3}|~{3}|(?m:^#{1,3}\\h+(?:references|bibliography)\\b)|[\\p{Cf}\\p{Cc}&&[^\\n\\t]]");
     private static final Pattern ENGLISH_WORD = Pattern.compile("[A-Za-z]{2,}");
     private static final String UNCONFIRMED = "本轮未确认完整初稿，保留原稿待继续。";
     private static final String BODY = "本轮缺少可用的英文正文。请让博士在正文栏写出英文段落。";
     private static final String TITLE = "英文题名未能核对。请用单行英文填写题名，去掉署名和联系方式。";
     private static final String PRIOR = "前作资料不全。请逐篇补齐书目、原文位置、适用条件和与本题的差异。";
     private static final String COVERAGE = "前作覆盖情况待核对。请先比较原文的假设和结论，再决定是否继续写稿。";
+    private static final String DECISION = "缺少协调者对本版差异、论证和引文的确认。请据实核对 selfCheck。";
+    private static final String LAYOUT = "请去掉代码围栏、控制字符和另附的书目。";
     private static final String FORMAT = "稿件格式未通过。请用普通英文段落，检查公式起止符、花括号和数学命令。";
     private static final String PRIVATE = "材料未通过隐私检查。请核对署名、联系方式、本机路径和凭据。";
     private static final String TOO_LONG = "英文稿过长。请缩短正文和公式后重试。";
@@ -69,6 +66,7 @@ public final class OpeningStage implements Stage {
                     "请核对开题资料的 assumptions 栏，须用一行实质内容填写。",
                     "请核对开题资料的 result 栏，须用一行实质内容填写。",
                     "请核对开题资料的 comparison 栏，须用一行实质内容填写。" -> PRIOR;
+            case DECISION, LAYOUT -> localGap;
             case "请核对开题资料的 url 栏，须用一行实质内容填写。", "前作文献地址格式有误。",
                     "请提供具体文献的公开 HTTPS 永久链接，去除登录信息、跟踪参数和临时授权。",
                     "请核对前作网址，仅可使用不含私人信息的公开文献链接。" ->
@@ -109,7 +107,9 @@ public final class OpeningStage implements Stage {
                 locator（原文定理号或页码）、assumptions（假设，核实原文确无额外假设时可填“无”）、result（原结论）、
                 comparison（与本题的条件、结论及剩余差异）、
                 relation（covered 已解决核心问题，partial 部分重合，different 不同）。说明和对照用中文，不得伪造文献。
-                发现核心已被覆盖时，报告 COLLISION 并指出文献位置和覆盖证据，立即停止写稿，等玩家选择 A 或 C。
+                逐篇核对原文位置、适用条件和结论。引用别人的说法、类比或相近题名本身都不能证明覆盖。
+                确认核心已被覆盖时，对相应文献填 covered，报告 COLLISION 并指出原文位置和覆盖证据，
+                填 gaps=[]，省略 selfCheck，立即停止写稿，等玩家选择 A 或 C。若尚有疑问，报 INCOMPLETE 并列出缺口。
                 初稿未写完且仍可推进时，报 INCOMPLETE。在顶层 summary 中简记仍适用的假设、失败路线及原因、
                 中间引理的结论及证明状态、剩余缺口与下一步。按实际进展更新旧线索，指出已纠正的错误，不要只写“同上”。
                 重开或上下文压缩后可能只剩最近一轮获准的摘要。不要把关键线索只留在正文、gaps 或工具输出中。
@@ -127,7 +127,7 @@ public final class OpeningStage implements Stage {
     @Override public String context(Context context) {
         return derived(context) ? "玩家已选择 A。保留原稿，另找有价值的衍生问题，用 derivative 单行写出新目标及价值。"
                 + "核对 selfCheck.novelty 时，确认新目标与原题有实质差异，仅改写措辞或符号不算新问题。"
-                + "必须针对新目标重新检索、比较并完整写作。若仍被覆盖，报告撞题并等待决定。"
+                + "必须针对新目标重新检索、比较并完整写作。若仍被覆盖，保留 derivative，报告撞题并等待决定。"
                 + "未找到可行方向时报告 BLOCKED，保留检索和前作对照资料，不写正文。"
                 : "当前研究原题。尚未获准改变目标，请勿提供 derivative 或擅自改题。";
     }
@@ -152,6 +152,32 @@ public final class OpeningStage implements Stage {
     }
 
     @Override public boolean needsIndependent(Context context) { return false; }
+
+    /** Reconcile the model's explicit decisions before a format repair can ask for a manuscript. */
+    static StageReply reconcile(StageReply reply) throws StageReply.Invalid {
+        if (reply.meaning() != Meaning.COMPLETE && reply.meaning() != Meaning.COLLISION) return reply;
+        var data = reply.data();
+        if (reply.meaning() == Meaning.COLLISION) {
+            if (reply.gaps().isEmpty() && consistentCollision(data)) {
+                try {
+                    ManuscriptSubmission.openingReferences(data);
+                } catch (IOException invalid) {
+                    throw new StageReply.Invalid(invalid.getMessage());
+                }
+                return reply;
+            }
+        } else if (!OpeningStageSearch.declaresCoverage(data)) {
+            return reply;
+        }
+        var gaps = new ArrayList<>(reply.gaps());
+        gaps.add(COVERAGE);
+        return new StageReply(Meaning.INCOMPLETE, reply.summary(), reply.quote(), gaps, data);
+    }
+
+    private static boolean consistentCollision(JsonNode data) {
+        var novelty = data.path("selfCheck").path("novelty");
+        return !data.hasNonNull("selfCheck") || novelty.isBoolean() && !novelty.booleanValue();
+    }
 
     static String priorPath(int dispatch) {
         return "research/opening/attempt-" + dispatch + "-prior.txt";
@@ -180,6 +206,7 @@ public final class OpeningStage implements Stage {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         context.ensureCurrent();
         JsonNode data = coordinator.data();
+        if (collision && !consistentCollision(data)) return Evidence.missing(context, COVERAGE);
         var proposed = data.path("derivative");
         if (!deriving && data.hasNonNull("derivative") && (!proposed.isTextual() || !proposed.textValue().isBlank())) {
             return Evidence.missing(context, "玩家尚未选择 A，不得更换研究目标。");
@@ -192,14 +219,15 @@ public final class OpeningStage implements Stage {
         String derivative = "";
         Notebook.Draft article = null;
         try {
+            if (deriving && !blocked) derivative = OpeningStageSearch.field(data, "derivative");
             search = OpeningStageSearch.parse(data, coordinator.submitted().atZone(ZoneId.systemDefault()).toLocalDate(),
-                    coordinator.searchSources());
+                    coordinator.searchSources(), collision ? derivative : "");
             if (!blocked && collision != search.covered()) {
                 return Evidence.missing(context, "核心覆盖与本轮结论矛盾，请重核前作假设、结论及原文位置。");
             }
             if (!collision && !blocked) {
-                if (deriving) derivative = OpeningStageSearch.field(data, "derivative");
-                article = manuscript(data, search.references(), coordinator.coordinatorApproved());
+                if (!coordinator.coordinatorApproved()) throw new IOException(DECISION);
+                article = manuscript(data, search.references());
             }
         } catch (IOException invalid) {
             // Only the original, still-empty opening can keep a rejected candidate. Never use this
@@ -222,7 +250,7 @@ public final class OpeningStage implements Stage {
         String goal = OpeningGoal.path(context.id(), coordinator.requestId(), target);
         byte[] goalBytes = target.getBytes(UTF_8);
         byte[] priorBytes = search.report().getBytes(UTF_8);
-        if (!derivative.isEmpty()) archive(context, goal, goalBytes);
+        if (!collision && !derivative.isEmpty()) archive(context, goal, goalBytes);
         archive(context, prior, priorBytes);
         context.ensureCurrent();
         String source = coordinator.requestId();
@@ -268,12 +296,10 @@ public final class OpeningStage implements Stage {
 
     // Explain a declined copy only. These checks cannot authorize a save, a receipt or another request.
     private static String draftFailure(JsonNode data) {
+        if (data.hasNonNull("prior") && !data.path("prior").isArray()) return PRIOR;
+        if (OpeningStageSearch.declaresCoverage(data)) return COVERAGE;
         String body = data.path("body").textValue();
         if (body == null || !english(body)) return BODY;
-        if (data.hasNonNull("prior") && !data.path("prior").isArray()) return PRIOR;
-        for (var work : data.path("prior")) {
-            if ("covered".equalsIgnoreCase(work.path("relation").asText().strip())) return COVERAGE;
-        }
         var supplied = data.path("title");
         try {
             String title = !data.hasNonNull("title") || supplied.isTextual() && supplied.textValue().isBlank()
@@ -289,36 +315,18 @@ public final class OpeningStage implements Stage {
     }
 
     static Notebook.Draft manuscript(JsonNode data, String references) throws IOException {
-        return manuscript(data, references, false);
-    }
-
-    private static final Pattern INVALID_LAYOUT = Pattern.compile(
-            "(?i)\\x60{3}|~{3}|(?m:^#{1,3}\\h+(?:references|bibliography)\\b)|[\\p{Cf}\\p{Cc}&&[^\\n\\t]]");
-
-    static Notebook.Draft manuscript(JsonNode data, String references, boolean modelChecked) throws IOException {
         String title = OpeningStageSearch.field(data, "title");
         String body = data.path("body").isTextual() ? data.path("body").textValue().strip().replace("\r\n", "\n") : "";
         if (!english(title)) throw new IOException(TITLE);
         if (!english(body)) throw new IOException(BODY);
-        var invalid = modelChecked ? INVALID_LAYOUT : PLACEHOLDER;
-        if (invalid.matcher(title).find() || invalid.matcher(body).find()) {
-            throw new IOException("请去掉占位、代码块和重复书目，补齐正文与证明。");
-        }
+        if (INVALID_LAYOUT.matcher(title).find() || INVALID_LAYOUT.matcher(body).find()) throw new IOException(LAYOUT);
         OutboundMaterial.check(body, true);
         var draft = new Notebook.Draft(title, body + "\n\n" + references);
         int intro = body.indexOf("\n# Introduction\n");
         if (!body.startsWith("# Abstract\n") || intro < 0 || !english(draft.abstractText())) {
             throw new IOException("请提供英文题名与完整英文正文，先写 # Abstract 和 # Introduction 两节。");
         }
-        if (modelChecked) {
-            if (!english(body.substring(intro + "\n# Introduction\n".length()))) throw new IOException(BODY);
-        } else {
-            var proof = PROOF.matcher(body);
-            if (!proof.find(intro) || !RESULT.matcher(body.substring(intro, proof.start())).find()
-                    || !english(body.substring(proof.end()))) {
-                throw new IOException("请在引言之后给出明确的数学结果及完整证明，Proof 单独起行。");
-            }
-        }
+        if (!english(body.substring(intro + "\n# Introduction\n".length()))) throw new IOException(BODY);
         // Check the exact assembled draft before saving anything, using the same grammar as step 6.
         ArticleSource.write(draft.title(), draft.body());
         ReferenceStageInventory.checkStructure(draft.body());

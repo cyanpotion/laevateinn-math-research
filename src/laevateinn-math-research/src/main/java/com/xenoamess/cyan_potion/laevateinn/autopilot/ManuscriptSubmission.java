@@ -18,9 +18,9 @@ final class ManuscriptSubmission {
             throw new IOException("data.title 须为单行英文标题。");
         String body = text(data, "body", "data");
         if (step == 1) {
-            String references = references(data);
+            String references = openingReferences(data);
             try {
-                OpeningStage.manuscript(data, references, true);
+                OpeningStage.manuscript(data, references);
             } catch (ArticleSource.LineError invalid) {
                 throw lineError(invalid);
             } catch (IOException invalid) {
@@ -44,7 +44,7 @@ final class ManuscriptSubmission {
         return new IOException(field + " 的排版格式有误。" + failure.getMessage());
     }
 
-    private static String references(JsonNode data) throws IOException {
+    static String openingReferences(JsonNode data) throws IOException {
         for (var field : List.of("channels", "terms", "limits")) OpeningStageSearch.searchField(data, field);
         if (data.hasNonNull("derivative")) OpeningStageSearch.field(data, "derivative");
         var prior = data.path("prior");

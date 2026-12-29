@@ -95,7 +95,7 @@ final class StudioPriorHistoryTest {
                 book.store().open(id).versions().size(), 70, revision);
         var now = Instant.now();
         var answer = new Stage.Answer(data, "synthetic-" + run.step(), true, now, now, false,
-                StepReport.Meaning.COMPLETE, pages);
+                StepReport.Meaning.COMPLETE, pages, null, null, true);
         var evidence = stage.apply(context, answer, null);
         assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
         var report = new StepReport(evidence.revision(), "已完成。", answer.meaning(), "已完成。",

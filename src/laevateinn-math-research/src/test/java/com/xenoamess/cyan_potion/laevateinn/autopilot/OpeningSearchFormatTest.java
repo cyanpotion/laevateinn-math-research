@@ -172,8 +172,9 @@ final class OpeningSearchFormatTest {
                 """;
         String question = "How many endpoints does a path have?";
         var bad = pending(home.resolve("bad"), question);
+        var now = Instant.now();
         var rejected = stage.apply(bad, new Stage.Answer(input.put("body", body.replace("[1]", "[2]")),
-                "bad-citation", true), null);
+                "bad-citation", true, now, now, false, StepReport.Meaning.COMPLETE, List.of(PAGE), null, null, true), null);
         assertTrue(rejected.receipts().isEmpty());
         assertTrue(rejected.gaps().getFirst().contains("缺少对应书目"));
         assertTrue(bad.notebook().store().open(bad.id()).versions().isEmpty());
@@ -182,9 +183,8 @@ final class OpeningSearchFormatTest {
         var reply = StageReply.parse("""
                 {"status":"COMPLETE","summary":"初稿已写好。","quote":"初稿已写好。","gaps":[],"data":%s}
                 """.formatted(input.put("body", body)));
-        var now = Instant.now();
         var evidence = stage.apply(good, new Stage.Answer(reply.data(), "candidate", true,
-                now, now, false, reply.meaning(), List.of(PAGE)), null);
+                now, now, false, reply.meaning(), List.of(PAGE), null, null, true), null);
         assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
         var report = new StepReport(evidence.revision(), reply.summary(), reply.meaning(), reply.quote(),
                 evidence.gaps(), evidence.receipts());

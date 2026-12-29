@@ -25,7 +25,19 @@ record OpeningStageSearch(String report, String references, int count, boolean c
             "(?i)[\\p{P}\\p{Z}]*(?:none|null|unknown|n\\h*/\\h*a|todo|tbd|待补|待查|未知|不详|略"
             + "|未核实|未核对|未查阅|待核|未提供|待确认)[\\p{P}\\p{Z}]*");
 
+    static boolean declaresCoverage(JsonNode data) {
+        for (var work : data.path("prior")) {
+            if ("covered".equalsIgnoreCase(work.path("relation").asText().strip())) return true;
+        }
+        return false;
+    }
+
     static OpeningStageSearch parse(JsonNode data, LocalDate date, List<String> searchSources) throws IOException {
+        return parse(data, date, searchSources, "");
+    }
+
+    static OpeningStageSearch parse(JsonNode data, LocalDate date, List<String> searchSources, String collisionTarget)
+            throws IOException {
         String channels = searchField(data, "channels");
         String terms = searchField(data, "terms");
         String limits = searchField(data, "limits");
@@ -54,6 +66,7 @@ record OpeningStageSearch(String report, String references, int count, boolean c
             String page = publication(url);
             // Keep the original locator in the bibliography, but count the underlying page only once.
             if (!seen.add(URI.create(page).normalize())) throw new IOException("同一文献请合并成一条，统一引用编号。");
+            boolean firstCoverage = !covered;
             String relation = switch (field(work, "relation")) {
                 case "covered" -> { covered = true; yield "覆盖核心问题"; }
                 case "partial" -> "部分重合";
@@ -71,7 +84,12 @@ record OpeningStageSearch(String report, String references, int count, boolean c
                     .append("\n假设 ").append(field(work, "assumptions"))
                     .append("\n结论 ").append(field(work, "result"))
                     .append("\n覆盖关系 ").append(relation)
-                    .append("\n与目标的比较 ").append(field(work, "comparison")).append('\n');
+                    .append("\n与目标的比较 ");
+            // Keep the failed derivative in the hashed comparison, never as an adopted goal.
+            if (firstCoverage && covered && !collisionTarget.isEmpty()) {
+                report.append("本轮衍生目标为「").append(collisionTarget).append("」。");
+            }
+            report.append(field(work, "comparison")).append('\n');
         }
         report.append("\n未匹配编号 ").append(unmatched).append('\n');
         return new OpeningStageSearch(report.toString(), references.toString(), number, covered);

@@ -71,7 +71,7 @@ class ReviewBasisTest {
         var request = book.saveRun(id, book.run(id).orElseThrow().dispatch(Stage.revisionOf(book, id), "rules"));
         var now = Instant.now();
         var result = new OpeningStage().apply(current(), new Stage.Answer(data, "private-request", true, now,
-                now, false, StepReport.Meaning.COMPLETE, pages), null);
+                now, false, StepReport.Meaning.COMPLETE, pages, null, null, true), null);
         String quote = "初稿已写完。";
         var report = new StepReport(result.revision(), quote, StepReport.Meaning.COMPLETE, quote,
                 result.gaps(), result.receipts());

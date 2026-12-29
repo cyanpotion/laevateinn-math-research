@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -18,6 +19,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -75,7 +79,8 @@ final class OpeningStageTest {
 
     private static Stage.Answer answer(ObjectNode data, Meaning meaning, List<String> pages) {
         var now = Instant.now();
-        return new Stage.Answer(data, "request", true, now, now, false, meaning, pages);
+        return new Stage.Answer(data, "request", true, now, now, false, meaning, pages, null, null,
+                meaning == Meaning.COMPLETE);
     }
 
     private static ResearchRun settled(Stage.Context context, Stage.Evidence result, Meaning meaning) throws IOException {
@@ -251,7 +256,7 @@ final class OpeningStageTest {
                 proposal().put("body", BODY.replace("[1]", "$a[1]$")),
                 proposal().put("body", BODY.replace("[1]", "[1]-[1]")),
                 proposal().put("body", BODY.replace("[1]", "[1] and [1,2]")),
-                proposal().put("title", "只有中文"), proposal().put("body", BODY.replace("Proof.", "Proof omitted.")),
+                proposal().put("title", "只有中文"), proposal().put("body", BODY + "\n~~~"),
                 proposal().put("body", BODY + "\n\\input{not-allowed}"), proposal().put("body", "# Abstract\nTBD"))) {
             var result = stage.apply(context, answer(data, Meaning.COMPLETE), null);
             assertTrue(result.receipts().isEmpty());
@@ -263,6 +268,77 @@ final class OpeningStageTest {
         context.notebook().saveRun(context.id(), changed);
         assertThrows(IOException.class, () -> stage.apply(context, answer(proposal(), Meaning.COMPLETE), null));
         assertEquals(changed, context.notebook().run(context.id()).orElseThrow());
+    }
+
+    @Test void theoremAndProofHeadingsCannotSubstituteForTheCoordinatorDecision() throws Exception {
+        var context = pending(false);
+        var book = context.notebook();
+        var result = stage.apply(context, new Stage.Answer(proposal(), "unconfirmed", true), null);
+        assertTrue(result.receipts().isEmpty());
+        assertTrue(OpeningStage.failureAdvice(result.gaps().getFirst()).contains("selfCheck"));
+        assertTrue(book.store().open(context.id()).versions().isEmpty());
+        assertTrue(book.store().readEvidence(context.id(), OpeningStage.priorPath(context.run().history().size())).isEmpty());
+        var run = context.run();
+        var report = new StepReport(context.revision(), "初稿已写好", Meaning.COMPLETE, "初稿已写好",
+                result.gaps(), result.receipts(), 1);
+        var retry = book.saveRun(run.id(), run.finish(run.pending().id(), report));
+        assertEquals(ResearchRun.Action.RETRY, retry.history().getLast().action());
+        assertEquals(BODY, OpeningDraft.read(book, retry, OpeningDraft.latestIndex(retry)).orElseThrow().body());
+    }
+
+    @Test void automaticOpeningUsesTheModelsDecisionOnAnAnalogyAndTheCurrentArgument() throws Exception {
+        assumeTrue(TexCompiler.available(), "A supported local TeX installation is required.");
+        var root = Path.of(".");
+        var collection = home.resolve("collection");
+        var book = new Notebook(root, home, collection);
+        var id = book.start(book.topics().add("Paths", "What is the degree sum of a finite path?").id(), "stable").id();
+        var envelope = new ObjectMapper().createObjectNode().put("status", "COMPLETE")
+                .put("summary", "前作未覆盖本题核心。「已覆盖」是对另一个计数问题的判断。")
+                .put("quote", "前作未覆盖本题核心。");
+        envelope.putArray("gaps");
+        var data = proposal();
+        ((ObjectNode) data.at("/prior/0")).put("comparison", "边数计算可供类比，前作未覆盖本题核心。");
+        var checks = data.putObject("selfCheck").put("novelty", true).put("argument", false).put("citations", true);
+        envelope.set("data", data);
+        var channel = new ResearchPilot.Channel() {
+            int count;
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean blind, int step)
+                    throws IOException {
+                if (step == 2) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+                assertEquals(1, step);
+                assertTrue(search);
+                assertFalse(blind);
+                assertTrue(book.store().open(id).versions().isEmpty());
+                if (++count == 2) {
+                    checks.put("argument", true);
+                    data.put("body", BODY.replace("Theorem 1. ", "").replace("Proof. ", ""));
+                }
+                assertTrue(count <= 2);
+                return envelope.toString();
+            }
+        };
+        try (var pilot = new ResearchPilot(book, root, home, 1,
+                Map.of(1, stage, 2, new JournalStage()), ignored -> {})) {
+            var run = pilot.start(book.run(id).orElseThrow(), 70, Stage.revisionOf(book, id), channel)
+                    .toCompletableFuture().get(150, TimeUnit.SECONDS);
+            var outcomes = run.history().stream().filter(e -> e.step() == 1 && e.report() != null).toList();
+            assertEquals(List.of(ResearchRun.Action.RETRY, ResearchRun.Action.PASS),
+                    outcomes.stream().map(ResearchRun.Event::action).toList());
+            var rejected = outcomes.getFirst().report();
+            assertTrue(rejected.receipts().isEmpty());
+            assertTrue(rejected.unresolved().stream().anyMatch(gap -> gap.contains("论证")));
+            var passed = outcomes.getLast().report();
+            assertEquals(rejected.reply(), passed.reply());
+            assertTrue(passed.positiveConclusion(1));
+            assertEquals(2, run.step());
+            var reopened = new Notebook(root, home, collection);
+            assertEquals(run, reopened.run(id).orElseThrow());
+            assertEquals(BODY, OpeningDraft.read(reopened, run, OpeningDraft.latestIndex(run)).orElseThrow().body());
+            assertEquals(1, reopened.store().open(id).versions().size());
+            assertTrue(reopened.articleBuildVerified(id, 1));
+            assertTrue(reopened.draft(id).orElseThrow().body().startsWith(data.path("body").textValue()));
+        }
     }
 
     @Test void rejectedCompleteProposalsKeepTheirOriginalGapsAndOnlyTheirEnglishText() throws Exception {
@@ -474,7 +550,7 @@ final class OpeningStageTest {
         envelope.putArray("gaps");
         envelope.set("data", data);
         var reply = StageReply.parse(envelope.toString());
-        var evidence = stage.apply(context, new Stage.Answer(reply.data(), "first", true), null);
+        var evidence = stage.apply(context, answer((ObjectNode) reply.data(), reply.meaning()), null);
         assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
         assertTrue(boundComparison(context, evidence, Check.PRIOR_WORK).contains("Vertex degrees"));
         assertEquals(StepReport.required(1), evidence.receipts().stream()
