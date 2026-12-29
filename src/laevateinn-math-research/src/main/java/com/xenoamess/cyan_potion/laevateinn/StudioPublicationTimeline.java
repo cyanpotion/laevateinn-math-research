@@ -10,6 +10,8 @@ import java.awt.FontMetrics;
 import java.io.IOException;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 
 /** The private, paged conversation shared by the journal and preprint desks. */
 final class StudioPublicationTimeline {
@@ -122,6 +124,30 @@ final class StudioPublicationTimeline {
         live = tail.isEmpty() ? null : new StudioOpeningPages(tail, WIDTH, metrics);
     }
 
+    private List<String> rows(int page, FontMetrics metrics) {
+        int firstLive = pages.count() - 1;
+        return live != null && page >= firstLive ? live.rows(tail, page - firstLive, metrics)
+                : pages.rows(history, page, metrics);
+    }
+
+    // The final answer may just have crossed a page break. Keep its question in view.
+    List<String> viewport(int page, FontMetrics metrics) {
+        var latest = rows(page, metrics);
+        if (page == 0 || page != count() - 1 || latest.size() >= StudioOpeningPages.ROWS) return latest;
+        var previous = rows(page - 1, metrics);
+        int start = Math.max(0, previous.size() + latest.size() - StudioOpeningPages.ROWS);
+        // Prefer a speaker heading to the middle of a message when available.
+        for (int i = start; i < previous.size(); i++) {
+            if (previous.get(i).contains("    ·    第 ")) {
+                start = i;
+                break;
+            }
+        }
+        var visible = new ArrayList<>(previous.subList(start, previous.size()));
+        visible.addAll(latest);
+        return visible;
+    }
+
     void paint(StudioCanvas c, ResearchSession s, Log log, String partial, boolean preprint) {
         c.g.setColor(PALE);
         c.g.fillRoundRect(74, 188, 880, 445, 20, 20);
@@ -141,9 +167,7 @@ final class StudioPublicationTimeline {
             c.text("保存草稿和公开发布，都要由你确认。", 134, 439, 22, MUTED);
             c.text("本篇预印本的对话和发布记录会留在本机，重开后可以接着聊。", 134, 547, 19, BRASS);
         } else {
-            int firstLive = pages.count() - 1;
-            var rows = live != null && page >= firstLive ? live.rows(tail, page - firstLive, metrics)
-                    : pages.rows(history, page, metrics);
+            var rows = viewport(page, metrics);
             for (int i = 0; i < rows.size(); i++) {
                 String row = rows.get(i);
                 c.text(row, 102, 220 + 26 * i, 19, row.contains("    ·    第 ") ? BRASS : INK);

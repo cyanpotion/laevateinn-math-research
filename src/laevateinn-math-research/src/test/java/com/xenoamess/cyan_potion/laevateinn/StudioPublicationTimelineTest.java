@@ -101,6 +101,15 @@ class StudioPublicationTimelineTest {
                 var saved = new Log(home, List.of(question, entry("CODEX", "{\"reply\":\"已核对。\"}")));
                 timeline.paint(canvas, room, saved, preview, false);
                 assertEquals(2, room.reportPage, "The stale preview must not follow the completed reply");
+                var turns = new Log(home, List.of(entry("PLAYER", "题名？"), entry("STEERING", "先看摘要。"),
+                        entry("STEERED", "已送达。"), entry("CODEX", "可以。"), entry("PLAYER", "还需要什么？"),
+                        entry("CODEX", "补充关键词。")));
+                timeline.paint(canvas, room, turns, "", true);
+                assertEquals(1, room.reportPage);
+                var rows = timeline.viewport(room.reportPage, canvas.metrics(19));
+                assertTrue(rows.size() <= StudioOpeningPages.ROWS);
+                assertTrue(rows.contains("还需要什么？"));
+                assertEquals("补充关键词。", rows.getLast());
             } finally {
                 canvas.g.dispose();
             }

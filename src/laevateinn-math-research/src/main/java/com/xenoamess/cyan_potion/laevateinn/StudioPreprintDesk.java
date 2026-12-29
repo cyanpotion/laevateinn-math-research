@@ -148,12 +148,12 @@ final class StudioPreprintDesk {
         c.g.setColor(new Color(0xd8c39a));
         c.g.drawLine(982, 194, 982, 704);
         c.title("Zenodo", x, 221, 28, INK);
-        c.lines("可以先和博士拟定标题、摘要和关键词。站点与署名由你核对。", x, 257, w, 19, 3, MUTED);
+        c.lines("和博士拟定题名、摘要和关键词。\n站点与署名由你核对。", x, 257, w, 19, 3, MUTED);
         if (thread.draft() != null) c.publicationButton(s, "preprint_draft", "核对博士建议", x, 326, w, 47, true);
         else c.disabledButton("暂无草稿建议", x, 326, w, 47);
         c.publicationButton(s, "preprint_edit", "填写信息", x, 385, w, 47, false);
         c.publicationButton(s, "zenodo_credentials", "配置令牌", x, 444, w, 47, false);
-        c.lines("首次发布须先填写站点与账号，再单独配置令牌。请勿把令牌发给博士。", x, 529, w, 18, 3, BRASS);
+        c.lines("先填写站点与本机账号别名。\n令牌只填在独立密码框里。", x, 529, w, 18, 3, BRASS);
         c.publicationButton(s, "zenodo_publish", "发布核对", x, 607, w, 47, true);
         c.text("核对材料并由你确认后才会发布。", x, 695, 18, MUTED);
     }
