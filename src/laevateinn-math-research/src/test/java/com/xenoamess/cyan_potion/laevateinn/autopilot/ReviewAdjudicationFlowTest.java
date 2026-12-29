@@ -199,25 +199,62 @@ class ReviewAdjudicationFlowTest {
         assertFalse(result.receipts().stream().anyMatch(r -> r.check() == Check.RECHECKED));
     }
 
+    private enum Requests { DISTINCT, REUSED_COORDINATOR, CHANGED_ROLE, LEGACY_FIRST, LEGACY_SECOND }
+
+    @ParameterizedTest @EnumSource(Requests.class)
+    void identicalEvidenceNeedsTwoIndependentPairsOfBoundRequests(Requests requests) throws Exception {
+        var stage = new ReviewStage();
+        var first = reserve(start(false));
+        var calls = first.run().pending().calls();
+        var review = review(first.notebook(), false);
+        var response = coordination(null);
+        boolean bound = requests != Requests.LEGACY_FIRST;
+        var initial = stage.apply(first, answer(response, calls.coordinator(), false, bound),
+                answer(review, calls.independent(), true, bound));
+        assertTrue(initial.receipts().stream().anyMatch(r -> r.check() == Check.REVIEW), initial.gaps()::toString);
+        var report = new StepReport(first.revision(), "核对已完成", StepReport.Meaning.COMPLETE, "核对已完成",
+                initial.gaps(), initial.receipts(), initial.gaps().size());
+        var second = reserve(first.run().finish(first.run().pending().id(), first.currentRevision(), report));
+        var next = second.run().pending().calls();
+        var writer = switch (requests) {
+            case REUSED_COORDINATOR -> calls.coordinator();
+            case CHANGED_ROLE -> calls.independent();
+            default -> next.coordinator();
+        };
+        boolean current = requests != Requests.LEGACY_SECOND;
+        var result = stage.apply(second, answer(response, writer, false, current),
+                answer(review, next.independent(), true, current));
+        var sources = result.receipts().stream().filter(r -> r.check() == Check.EQUAL_REVIEWS)
+                .map(StepReport.Receipt::source).toList();
+        var expected = requests == Requests.DISTINCT ? List.of("ReviewScorer") : List.of();
+        assertEquals(expected, sources, result.gaps()::toString);
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void independentRequestsCanAgreeVerbatimAndFinishWithoutAdjudication() throws Exception {
+        reviewPair(start(true), 1, false);
+    }
+
     @Test @Timeout(240)
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     void anEditAfterTheFifthStepRequiresANewPairWithinTheSixthStep() throws Exception {
-        var passed = reviewPair(start(true), 1);
+        var passed = reviewPair(start(true), 1, true);
         var book = open();
         book.saveArticle(id, 1, "Trees", BODY + "\nThere is no pair of distinct vertices.");
         var resumed = book.saveRun(id, passed.resume());
         var edited = new Context(book, home, profile, resumed, 2, 70, Stage.revisionOf(book, id));
         assertTrue(ReferenceStage.reviewDue(edited));
         // Two fresh reviews fill this group. They cannot also count as a citation audit.
-        var checked = reviewPair(resumed, 2);
+        var checked = reviewPair(resumed, 2, true);
         assertEquals(ResearchRun.Status.LIMIT, checked.status());
         assertEquals(6, checked.step());
     }
 
-    private ResearchRun reviewPair(ResearchRun ready, int edition) throws Exception {
+    private ResearchRun reviewPair(ResearchRun ready, int edition, boolean changedScores) throws Exception {
         var book = open();
         var revision = Stage.revisionOf(book, id);
         boolean supplementary = ready.step() == 6;
+        var requests = new ArrayList<UUID>();
         var reviewers = new ArrayList<String>();
         var replies = new ArrayList<String>();
         var channel = new ResearchPilot.Channel() {
@@ -228,17 +265,18 @@ class ReviewAdjudicationFlowTest {
                 assertEquals(ready.step(), step);
                 assertTrue(replies.size() < 4);
                 assertEquals(replies.size() % 2 == 0, independent);
+                requests.add(request);
                 ObjectNode data;
                 if (replies.size() >= 2) {
                     var prompt = message.instructions() + "\n" + message.input();
-                    assertEquals(!independent, prompt.contains(reviewers.getFirst()),
+                    assertEquals(changedScores && !independent, prompt.contains(reviewers.getFirst()),
                             "Only the second coordinator should receive the prior review ID");
                 }
                 if (independent) {
                     reviewers.add(automaticReviewer(request.toString()));
-                    data = review(book, reviewers.size() == 2);
+                    data = review(book, changedScores && reviewers.size() == 2);
                 } else {
-                    data = coordination(reviewers.size() == 2 ? reviewers.getFirst() : null);
+                    data = coordination(changedScores && reviewers.size() == 2 ? reviewers.getFirst() : null);
                 }
                 if (supplementary) {
                     var role = independent ? RuleLoader.Role.INDEPENDENT : RuleLoader.Role.COORDINATOR;
@@ -269,7 +307,11 @@ class ReviewAdjudicationFlowTest {
         assertEquals(6, done.step(), done.gaps()::toString);
         if (!supplementary) assertEquals(ResearchRun.Status.PAUSED, done.status(), done.gaps()::toString);
         assertEquals(4, replies.size());
-        assertNotEquals(reviewers.getFirst(), reviewers.getLast());
+        assertEquals(4, requests.stream().distinct().count());
+        if (!changedScores) {
+            assertEquals(replies.subList(0, 2), replies.subList(2, 4));
+            assertNotEquals(replies.getFirst(), replies.get(1));
+        }
         var reopened = open();
         assertEquals(done, reopened.run(id).orElseThrow());
         var rounds = done.history().stream().filter(e -> e.step() == ready.step() && e.report() != null).toList();
@@ -278,37 +320,48 @@ class ReviewAdjudicationFlowTest {
         var last = rounds.getLast().report();
         assertTrue(last.gaps(5).isEmpty(), last.gaps(5)::toString);
         assertFalse(last.gaps(6).isEmpty());
-        assertEquals(List.of("ReviewAdjudication"), last.receipts().stream()
+        assertEquals(List.of(changedScores ? "ReviewAdjudication" : "ReviewScorer"), last.receipts().stream()
                 .filter(r -> r.check() == Check.EQUAL_REVIEWS).map(StepReport.Receipt::source).toList());
-        var ruling = ReviewAdjudication.parse(coordination(reviewers.getFirst()).required("adjudication"));
+        var ruling = changedScores ? ReviewAdjudication.parse(coordination(reviewers.getFirst()).required("adjudication"))
+                : null;
         for (int i = 0; i < 2; i++) {
             var calls = rounds.get(i).attempt().calls();
+            assertEquals(requests.subList(2 * i, 2 * i + 2), List.of(calls.independent(), calls.coordinator()));
             assertEquals(automaticReviewer(calls.independent().toString()), reviewers.get(i));
             var location = "research/reviews/" + reviewers.get(i) + ".json";
             var git = JSON.readTree(reopened.store().readCommittedEvidence(id, location).orElseThrow());
             assertEquals(edition, git.required("edition").asInt());
+            assertEquals(reviewers.get(i), git.required("reviewer").asText());
             var scores = git.required("scores").asText().lines().toList();
-            assertTrue(scores.contains(CORRECTNESS + (i == 0 ? "=2" : "=3")));
-            assertTrue(scores.contains(BOUNDARY + (i == 0 ? "=4" : "=2")));
+            assertTrue(scores.contains(CORRECTNESS + (changedScores && i == 1 ? "=3" : "=2")));
+            assertTrue(scores.contains(BOUNDARY + (changedScores && i == 1 ? "=2" : "=4")));
             var binding = git.required("issues").asText();
-            assertTrue(binding.contains(automaticReviewer(calls.coordinator().toString())));
-            assertTrue(binding.contains(hash(replies.get(2 * i).getBytes(UTF_8))));
-            assertTrue(binding.contains(hash(replies.get(2 * i + 1).getBytes(UTF_8))));
+            var pair = String.join(" ", "# @review-decision/1 COMPLETE", reviewers.get(i),
+                    automaticReviewer(calls.coordinator().toString()), hash(replies.get(2 * i).getBytes(UTF_8)),
+                    hash(replies.get(2 * i + 1).getBytes(UTF_8)));
+            assertEquals(pair, binding.lines().findFirst().orElseThrow());
             assertEquals(i == 0 ? null : ruling, ReviewAdjudication.read(binding));
         }
         var context = new Context(reopened, home, profile, done, edition, 70, revision);
         assertTrue(ReviewStage.current(context));
         var desk = ReviewDesk.report(reopened, id, edition, home, profile);
-        assertTrue(desk.contains(ADJUDICATED), desk);
+        assertEquals(changedScores, desk.contains(ADJUDICATED), desk);
         assertFalse(desk.contains("未确认逐项同分") || desk.contains("待补同稿两轮"), desk);
-        ruling.differences().forEach((label, item) -> {
-            assertTrue(desk.contains(label + "　裁定 " + item.previous() + " → " + item.current()), desk);
-            assertTrue(desk.contains(item.excerpt()) && desk.contains(item.reason()), desk);
-        });
-        if (supplementary) {
+        if (ruling == null) {
+            assertTrue(desk.contains("满足初筛"), desk);
+            assertFalse(desk.contains("同版评分依据重复"), desk);
+            assertFalse(ReviewDesk.excerpt(reopened, id, edition, home, profile).contains("同版评分依据重复"));
+        } else {
+            ruling.differences().forEach((label, item) -> {
+                assertTrue(desk.contains(label + "　裁定 " + item.previous() + " → " + item.current()), desk);
+                assertTrue(desk.contains(item.excerpt()) && desk.contains(item.reason()), desk);
+            });
+        }
+        if (supplementary || !changedScores) {
             reopened.store().saveEvidence(id, "research/reviews/" + reviewers.getFirst() + ".json", new byte[]{0});
             assertFalse(ReviewStage.current(context));
-            assertFalse(ReviewDesk.report(reopened, id, edition, home, profile).contains(ADJUDICATED));
+            var damaged = ReviewDesk.report(reopened, id, edition, home, profile);
+            assertFalse(damaged.contains(ADJUDICATED) || damaged.contains("满足初筛"), damaged);
         }
         return done;
     }
