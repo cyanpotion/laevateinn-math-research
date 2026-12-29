@@ -23,6 +23,7 @@ import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,6 +33,7 @@ import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 public final class PublicPreprintTest {
@@ -41,6 +43,18 @@ public final class PublicPreprintTest {
     private static final String DOI = "https://doi.org/10.48550/arXiv." + ID;
     private static final Duration TIMEOUT = Duration.ofSeconds(2);
     private static final HttpHeaders PDF = HttpHeaders.of(Map.of("Content-Type", List.of("application/pdf")),
+            (_, _) -> true);
+    private static final String PIN = ID + "v2";
+    private static final String ABS = URL + "v2";
+    private static final String PAGE = """
+            <html><head><title>[2401.12345v2] Every tree is connected.</title>
+            <meta property="og:url" content="https://arxiv.org/abs/2401.12345v2" />
+            <meta name="citation_title" content="Every tree is connected." />
+            <meta name="citation_arxiv_id" content="2401.12345" />
+            <meta name="citation_pdf_url" content="https://arxiv.org/pdf/2401.12345" /></head>
+            <body><a href="/pdf/2401.12345v2" class="abs-button download-pdf">View PDF</a></body></html>
+            """;
+    private static final HttpHeaders HTML = HttpHeaders.of(Map.of("Content-Type", List.of("text/html; charset=utf-8")),
             (_, _) -> true);
 
     /** Synthetic article and first-page margin stamp. The test never opens a remote document. */
@@ -170,6 +184,143 @@ public final class PublicPreprintTest {
         }
         assertThrows(IOException.class, () -> PublicPreprint.verify(URL, document(line)));
         assertThrows(IOException.class, () -> PublicPreprint.verify(DOI, stamped("2401.12346v1", TEXT)));
+    }
+
+    private static HttpHeaders pinned(byte[] pdf) {
+        return HttpHeaders.of(Map.of("Content-Type", List.of("application/pdf"),
+                "Content-Length", List.of(String.valueOf(pdf.length)),
+                "Content-Disposition", List.of("inline; filename=\"" + PIN + ".pdf\""),
+                "Link", List.of("<https://arxiv.org/pdf/" + ID + ">; rel='canonical'")), (_, _) -> true);
+    }
+
+    private static HttpHeaders replace(HttpHeaders headers, String name, String... values) {
+        var map = new HashMap<>(headers.map());
+        if (values.length == 0) map.remove(name);
+        else map.put(name, List.of(values));
+        return HttpHeaders.of(map, (_, _) -> true);
+    }
+
+    private static PublicPreprint pinnedFetch(byte[] pdf, PublicPreprint.Sender summary) throws Exception {
+        var requests = new AtomicInteger();
+        return PublicPreprint.fetch(ABS, () -> true, (request, handler) -> {
+            assertEquals("GET", request.method());
+            assertTrue(request.bodyPublisher().isEmpty());
+            assertEquals(Set.of("Accept", "User-Agent"), request.headers().map().keySet());
+            assertEquals(TIMEOUT, request.timeout().orElseThrow());
+            if (requests.incrementAndGet() == 1) {
+                assertEquals("https://arxiv.org/pdf/" + PIN, request.uri().toString());
+                return CompletableFuture.completedFuture(new Reply(request, request.uri(), 200, pinned(pdf), pdf));
+            }
+            assertEquals(2, requests.get());
+            assertEquals(ABS, request.uri().toString());
+            assertEquals("text/html", request.headers().firstValue("Accept").orElseThrow());
+            return summary.send(request, handler);
+        }, TIMEOUT).orElseThrow();
+    }
+
+    private static PublicPreprint.Sender summaryPage(String html) {
+        return (request, _) -> CompletableFuture.completedFuture(
+                new Reply(request, request.uri(), 200, HTML, html.getBytes(UTF_8)));
+    }
+
+    static PublicPreprint unstampedDownload() throws Exception {
+        try (var paper = Loader.loadPDF(document("EVERY TREE\nIS CONNECTED."))) {
+            try (var stream = new PDPageContentStream(paper, paper.getPage(0), PDPageContentStream.AppendMode.APPEND, true)) {
+                stream.beginText();
+                stream.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 10);
+                stream.newLineAtOffset(75, 550);
+                stream.showText("A tree has no cycles.");
+                stream.endText();
+            }
+            var bytes = new ByteArrayOutputStream();
+            paper.save(bytes);
+            return pinnedFetch(bytes.toByteArray(), summaryPage(PAGE));
+        }
+    }
+
+    @Test void onlyMatchingOfficialVersionAndCompleteHeadingCanReplaceAnAbsentStamp() throws Exception {
+        var fetched = unstampedDownload();
+        assertEquals(PIN, fetched.version());
+        assertEquals(TEXT, fetched.receipt().title());
+        assertEquals(SourceDesk.hash(PAGE.getBytes(UTF_8)), fetched.receipt().abstractSha256());
+        assertTrue(PublicPreprint.verifyCached(ABS, PIN, 1, fetched.pdf(), fetched.receipt()));
+        assertThrows(IOException.class, () -> PublicPreprint.verify(ABS, fetched.pdf()));
+        assertThrows(IOException.class, () -> PublicPreprint.verifyCached(ABS, PIN, 1, fetched.pdf(), null));
+        assertFalse(PublicPreprint.verifyCached(ABS, PIN, 1, document(TEXT), fetched.receipt()));
+        assertFalse(fetched.matches(URL));
+        assertFalse(fetched.matches(DOI));
+        assertFalse(fetched.matches(URL + "v1"));
+        assertFalse(fetched.matches("https://arxiv.org/abs/2401.12346v2"));
+        assertTrue(fetched.matches("https://arxiv.org/pdf/" + PIN + ".pdf"));
+        var stamped = pinnedFetch(stamped(PIN, TEXT), (_, _) -> fail("Stamp is sufficient"));
+        assertNull(stamped.receipt());
+        for (byte[] bad : List.of(document("Every tree connected."), document(TEXT + " More."),
+                document("Different title\n" + TEXT), document(TEXT + "\nMore"))) {
+            assertThrows(IOException.class, () -> pinnedFetch(bad, summaryPage(PAGE)));
+        }
+    }
+
+    @Test void neverConsultAnAbstractForMissingPinsConflictingMarginsOrUnverifiedHeaders() throws Exception {
+        for (byte[] bad : List.of(stamped(ID + "v1", TEXT), stamped("2401.12346v2", TEXT),
+                document(TEXT, "arXiv:" + PIN), document(TEXT, true, "arXiv:" + PIN),
+                document(TEXT, "bad", "bad"), document(""))) {
+            assertThrows(IOException.class, () -> pinnedFetch(bad, (_, _) -> fail("Cannot override a conflict")));
+        }
+        byte[] pdf = document(TEXT);
+        var headers = pinned(pdf);
+        for (String origin : List.of(URL, DOI, ABS)) {
+            for (var partial : origin.equals(ABS) ? List.of(PDF, replace(headers, "Content-Length"),
+                    replace(headers, "Content-Disposition"), replace(headers, "Link"),
+                    replace(headers, "Content-Disposition", "inline; filename=\"" + ID + "v1.pdf\""),
+                    replace(headers, "Link", "<https://arxiv.org/pdf/2401.12346>; rel='canonical'"),
+                    replace(headers, "Link", "fake", headers.firstValue("Link").orElseThrow())) : List.of(headers)) {
+                assertThrows(IOException.class, () -> PublicPreprint.fetch(origin, () -> true, (request, _) -> {
+                    assertTrue(request.uri().getPath().startsWith("/pdf/"));
+                    return CompletableFuture.completedFuture(new Reply(request, request.uri(), 200, partial, pdf));
+                }, TIMEOUT));
+            }
+        }
+    }
+
+    @Test void rejectConflictingOrAmbiguousAbstractsRedirectsAndIncompleteResponses() throws Exception {
+        var pdf = document(TEXT);
+        for (String html : List.of(PAGE.replace("v2", "v1"), PAGE.replace("abs/" + PIN, "abs/" + ID),
+                PAGE.replace("[" + PIN + "]", "[" + ID + "]"), PAGE.replace("citation_title", "not_title"),
+                PAGE.replace("content=\"" + ID, "content=\"2401.12346"),
+                PAGE.replace("https://arxiv.org/pdf/", "https://private.invalid/pdf/"),
+                PAGE.replace("href=\"/pdf/" + PIN, "href=\"/pdf/" + ID + "v1"),
+                PAGE.replace("</head>", "<meta name=\"citation_title\" content=\"other\"></head>"),
+                PAGE.replace("</body>", "<a href=\"/pdf/" + ID + "v1\">conflict</a></body>"),
+                PAGE.replace(TEXT, "Different title"), PAGE.replace(TEXT, "Every tree i\u017f connected."),
+                "<!--" + PAGE + "-->", PAGE.substring(0, PAGE.indexOf("<body>")))) {
+            var failure = assertThrows(IOException.class, () -> pinnedFetch(pdf, summaryPage(html)));
+            assertNull(failure.getCause());
+            assertFalse(failure.getMessage().contains("private"));
+        }
+        for (var headers : List.of(PDF, replace(HTML, "Content-Length", "9"), replace(HTML, "Content-Encoding", "gzip"),
+                replace(HTML, "Location", ABS), replace(HTML, "Content-Range", "bytes 0-1/2"))) {
+            assertThrows(IOException.class, () -> pinnedFetch(pdf, (request, _) -> CompletableFuture.completedFuture(
+                    new Reply(request, request.uri(), 200, headers, PAGE.getBytes(UTF_8)))));
+        }
+        assertThrows(IOException.class, () -> pinnedFetch(pdf, (request, _) -> CompletableFuture.completedFuture(
+                new Reply(request, URI.create(URL), 200, HTML, PAGE.getBytes(UTF_8)))));
+        assertThrows(IOException.class, () -> pinnedFetch(pdf, (request, _) -> CompletableFuture.completedFuture(
+                new Reply(request, request.uri(), 302, HTML, PAGE.getBytes(UTF_8)))));
+        assertThrows(IOException.class, () -> pinnedFetch(pdf, summaryPage(PAGE + " ".repeat(1 << 20))));
+    }
+
+    @Test void revocationAlsoCancelsTheIndependentAbstractRequest() throws Exception {
+        var active = new AtomicBoolean(true);
+        var waiting = new CompletableFuture<HttpResponse<byte[]>>();
+        var pdf = document(TEXT);
+        assertThrows(InterruptedException.class, () -> PublicPreprint.fetch(ABS, active::get, (request, _) -> {
+            if (request.uri().getPath().startsWith("/pdf/")) {
+                return CompletableFuture.completedFuture(new Reply(request, request.uri(), 200, pinned(pdf), pdf));
+            }
+            active.set(false);
+            return waiting;
+        }, TIMEOUT));
+        assertTrue(waiting.isCancelled());
     }
 
     @Test void aLongDownloadMustStillPassVersionAndPageTreeChecks() throws Exception {

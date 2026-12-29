@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.sources;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -41,9 +44,9 @@ import static java.nio.file.StandardOpenOption.WRITE;
 public final class SourceDesk {
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
-                    DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
-                    DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            // Keep missing and null fields invalid except the optional arXiv receipt added to newer indices.
+            .defaultSetterInfo(JsonSetter.Value.forValueNulls(Nulls.FAIL))
             .build();
     private static final List<String> KEYS = List.of("操作", "编号", "题名", "来源", "版本", "用途", "页码", "PDF", "确认码", "关键词");
     private static final Pattern PAGES = Pattern.compile("([1-9][0-9]*+)(?:-([1-9][0-9]*+))?");
@@ -56,7 +59,9 @@ public final class SourceDesk {
     private SourceDesk() { }
 
     private record Source(String title, String origin, String version, String purpose, String pages, String path,
-                          int count, String sha256, String identity) {
+                          int count, String sha256, String identity,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) @JsonSetter(nulls = Nulls.SET)
+                          PublicPreprint.Receipt receipt) {
         // Managed copies persist just a generated basename. A restored index cannot fall back to
         // another profile. Player-selected paths are absolute and retain their original semantics.
         Path file(Path registry) throws IOException {
@@ -360,7 +365,14 @@ public final class SourceDesk {
             checkCancelled();
             return false;
         }
-        if (!version.equals(verified.version())) return false;
+        return version.equals(verified.version()) && registerPublic(notebook, paperId, edition, profile, origin, verified);
+    }
+
+    /** Retain the official version checks with the exact snapshot that passed them. */
+    public static synchronized boolean registerPublic(Notebook notebook, String paperId, int edition, Path profile,
+                                                       String origin, PublicPreprint verified) throws IOException {
+        checkCancelled();
+        if (verified == null || !verified.matches(origin)) return false;
         byte[] bytes = verified.pdf();
         String digest = hash(bytes);
         var slot = publicSlot(notebook, paperId, edition, profile, origin, digest);
@@ -382,8 +394,8 @@ public final class SourceDesk {
                 }
                 String stamp = identity(cache);
                 int count = verified.pages();
-                var source = new Source(slot.title, origin, version, "公开原文", count == 1 ? "1" : "1-" + count,
-                        cache.getFileName().toString(), count, digest, stamp);
+                var source = new Source(slot.title, origin, verified.version(), "公开原文", count == 1 ? "1" : "1-" + count,
+                        cache.getFileName().toString(), count, digest, stamp, verified.receipt());
                 if (!validPages(source) || !slot.file.equals(latest(notebook, paperId, edition, profile))
                         || !notebook.store().readVersion(paperId, edition).equals(notebook.store().readDraft(paperId))
                         || notebook.kind(paperId) != Notebook.Kind.NOTES
@@ -577,7 +589,7 @@ public final class SourceDesk {
             if (entry.getKey().equals(slot.id()) && verifiedPublicCopy(slot, source)) {
                 corrected.add(slot);
                 carried.put(slot.id(), new Source(next, source.origin, source.version, source.purpose,
-                        source.pages, source.path, source.count, source.sha256, source.identity));
+                        source.pages, source.path, source.count, source.sha256, source.identity, source.receipt));
             }
         }
         for (var group : groups.values()) {
@@ -612,15 +624,14 @@ public final class SourceDesk {
 
     private static boolean verifiedPublicCopy(PublicSlot slot, Source source) throws IOException {
         // Only a managed basename can point to our cached copy. A player's absolute path never can.
-        // Rechecking the version stamp needs page one, even when the player narrowed the range.
+        // Rechecking a stamp or a receipt's heading needs page one, even for a narrowed range.
         if (!source.path.equals(slot.cache().getFileName().toString()) || range(source.pages).first != 1
                 || !(source.origin.endsWith("/" + source.version) || source.origin.endsWith("/" + source.version + ".pdf"))
                 || !Files.notExists(removal(slot.file, slot.scope), NOFOLLOW_LINKS)) return false;
         try {
             byte[] bytes = verifiedBytes(slot.file, source);
             if (bytes == null) return false;
-            var pdf = PublicPreprint.verify(source.origin, bytes);
-            return pdf.version().equals(source.version) && pdf.pages() == source.count;
+            return PublicPreprint.verifyCached(source.origin, source.version, source.count, bytes, source.receipt);
         } catch (IOException | SecurityException unavailable) {
             checkCancelled();
             return false;
@@ -821,8 +832,11 @@ public final class SourceDesk {
             String stamp = identity(pdf);
             byte[] content = RecoveryFiles.read(pdf, PDF_LIMIT);
             int count = PaperPdf.readSource(content, PDDocument::getNumberOfPages);
+            String digest = hash(content);
+            var receipt = useRegistered && old.identity.equals(stamp) && old.origin.equals(origin)
+                    && old.version.equals(version) && old.sha256.equals(digest) ? old.receipt : null;
             selected = new Source(title, origin, version, purpose, pages, useRegistered ? old.path : pdf.toString(),
-                    count, hash(content), stamp);
+                    count, digest, stamp, receipt);
             if (!stamp.equals(identity(pdf))) throw new IOException();
         } catch (InterruptedIOException cancelled) {
             throw cancelled;
@@ -900,7 +914,7 @@ public final class SourceDesk {
                 + "|" + info.size()).getBytes(UTF_8));
     }
 
-    private static String hash(byte[] content) {
+    static String hash(byte[] content) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
         } catch (NoSuchAlgorithmException unavailable) {
@@ -941,6 +955,9 @@ public final class SourceDesk {
                 if (!entry.getKey().matches("[A-Za-z][A-Za-z0-9_-]{0,15}") || entry.getValue() == null
                         || !validPages(entry.getValue())
                         || !entry.getValue().sha256.matches("[0-9a-f]{64}")) throw new IOException();
+                var source = entry.getValue();
+                if (source.receipt != null && (!CACHE_NAME.matcher(source.path).matches()
+                        || !source.receipt.matches(source.origin, source.version, source.sha256))) throw new IOException();
             }
             return new TreeMap<>(saved.items);
         } catch (IOException | RuntimeException invalid) {

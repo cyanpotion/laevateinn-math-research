@@ -15,8 +15,13 @@ import org.apache.pdfbox.util.Vector;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
+import javax.swing.text.MutableAttributeSet;
+import javax.swing.text.html.HTML;
+import javax.swing.text.html.HTMLEditorKit;
+import javax.swing.text.html.parser.ParserDelegator;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.io.StringReader;
 import java.io.Writer;
 import java.net.ProxySelector;
 import java.net.URI;
@@ -24,9 +29,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -40,6 +49,7 @@ import java.util.regex.Pattern;
 /** One anonymous, on-demand lookup of an identified arXiv original. No registration or citation verdict. */
 public final class PublicPreprint {
     private static final int PDF_LIMIT = 32 << 20;
+    private static final int ABSTRACT_LIMIT = 1 << 20;
     private static final Duration TIMEOUT = Duration.ofSeconds(45);
     private static final String UNAVAILABLE = "未能取得可核对的 arXiv 原件。";
     private static final String INVALID = "无法确认 arXiv 原文及其确切版本。";
@@ -57,7 +67,9 @@ public final class PublicPreprint {
             "nlin", "nucl-ex", "nucl-th", "patt-sol", "physics", "plasm-ph", "q-alg", "q-bio", "quant-ph",
             "solv-int", "supr-con");
     private record Target(String id, String suffix) {
-        URI uri() { return URI.create("https://arxiv.org/pdf/" + id + suffix); }
+        String version() { return id + suffix; }
+        URI uri() { return URI.create("https://arxiv.org/pdf/" + version()); }
+        URI summary() { return URI.create("https://arxiv.org/abs/" + version()); }
     }
 
     private static Optional<Target> target(String origin) {
@@ -93,11 +105,29 @@ public final class PublicPreprint {
     private final String version;
     private final byte[] pdf;
     private final int pages;
+    private final Receipt receipt;
 
-    private PublicPreprint(String version, byte[] pdf, int pages) {
-        this.version = version;
-        this.pdf = pdf;
-        this.pages = pages;
+    private PublicPreprint(Inspection checked, Receipt receipt) {
+        this.version = checked.version;
+        this.pdf = checked.pdf;
+        this.pages = checked.pages;
+        this.receipt = receipt;
+    }
+
+    Receipt receipt() { return receipt; }
+
+    boolean matches(String origin) {
+        return target(origin).filter(t -> t.suffix.isEmpty() ? receipt == null && version.startsWith(t.id + "v")
+                : version.equals(t.version())).isPresent();
+    }
+
+    /** Only the fixed official routes can issue this additional check for a PDF without a margin stamp. */
+    record Receipt(String version, String title, String pdfSha256, String abstractSha256) {
+        boolean matches(String origin, String registered, String digest) {
+            return version.equals(registered) && pdfSha256.equals(digest) && !title.isBlank()
+                    && abstractSha256.matches("[0-9a-f]{64}")
+                    && target(origin).filter(t -> !t.suffix.isEmpty() && t.version().equals(version)).isPresent();
+        }
     }
 
     /** Full identifier including the actual version, even for a DOI or unversioned citation. */
@@ -110,18 +140,13 @@ public final class PublicPreprint {
     private static final ReentrantLock ACCESS = new ReentrantLock();
     private static long nextAccess = System.nanoTime();
 
-    /** Only the identifier enters the fixed PDF URL. A null proxy selects a direct connection. */
+    /** Only the identifier enters the fixed PDF and abstract URLs. A null proxy selects a direct connection. */
     public static Optional<PublicPreprint> fetch(String origin, ProxySelector proxy, BooleanSupplier active)
             throws IOException, InterruptedException {
         if (!supports(origin)) return Optional.empty();
         check(active);
         while (!ACCESS.tryLock(200, TimeUnit.MILLISECONDS)) check(active);
         try {
-            long wait;
-            while ((wait = nextAccess - System.nanoTime()) > 0) {
-                check(active);
-                TimeUnit.NANOSECONDS.sleep(Math.min(wait, TimeUnit.MILLISECONDS.toNanos(200)));
-            }
             check(active);
             var tls = SSLContext.getInstance("TLS");
             tls.init(new KeyManager[0], null, null);
@@ -129,8 +154,16 @@ public final class PublicPreprint {
                     .proxy(proxy == null ? HttpClient.Builder.NO_PROXY : proxy)
                     .followRedirects(HttpClient.Redirect.NEVER).build();
             try {
-                nextAccess = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-                return fetch(origin, active, client::sendAsync, TIMEOUT);
+                return fetch(origin, active, (request, handler) -> {
+                    long wait;
+                    while ((wait = nextAccess - System.nanoTime()) > 0) {
+                        check(active);
+                        TimeUnit.NANOSECONDS.sleep(Math.min(wait, TimeUnit.MILLISECONDS.toNanos(200)));
+                    }
+                    check(active);
+                    nextAccess = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                    return client.sendAsync(request, handler);
+                }, TIMEOUT);
             } finally {
                 client.shutdownNow();
             }
@@ -143,7 +176,8 @@ public final class PublicPreprint {
 
     @FunctionalInterface
     interface Sender {
-        CompletableFuture<HttpResponse<byte[]>> send(HttpRequest request, HttpResponse.BodyHandler<byte[]> handler);
+        CompletableFuture<HttpResponse<byte[]>> send(HttpRequest request, HttpResponse.BodyHandler<byte[]> handler)
+                throws InterruptedException;
     }
 
     private static void check(BooleanSupplier active) throws InterruptedException {
@@ -154,15 +188,33 @@ public final class PublicPreprint {
             throws IOException, InterruptedException {
         var target = target(origin);
         if (target.isEmpty()) return Optional.empty();
-        var uri = target.get().uri();
-        var request = HttpRequest.newBuilder(uri).timeout(timeout).header("Accept", "application/pdf")
+        var expected = target.get();
+        var response = get(expected.uri(), false, active, sender, timeout);
+        try {
+            boolean pinned = pinnedResponse(expected, response.headers());
+            var checked = inspect(expected, response.body(), pinned);
+            if (checked.heading == null) return Optional.of(new PublicPreprint(checked, null));
+            var summary = get(expected.summary(), true, active, sender, timeout);
+            String title = AbstractPage.confirm(expected, checked.heading, summary.body());
+            var receipt = new Receipt(expected.version(), title,
+                    SourceDesk.hash(checked.pdf), SourceDesk.hash(summary.body()));
+            return Optional.of(new PublicPreprint(checked, receipt));
+        } finally {
+            check(active);
+        }
+    }
+
+    private static HttpResponse<byte[]> get(URI uri, boolean summary, BooleanSupplier active,
+                                            Sender sender, Duration timeout) throws IOException, InterruptedException {
+        var request = HttpRequest.newBuilder(uri).timeout(timeout).header("Accept", summary ? "text/html" : "application/pdf")
                 .header("User-Agent", "Laevateinn/1.0 (arXiv citation lookup)").GET().build();
-        var limited = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), PDF_LIMIT);
+        int limit = summary ? ABSTRACT_LIMIT : PDF_LIMIT;
+        var limited = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), limit);
         check(active);
         HttpResponse<byte[]> response;
         try {
             var future = sender.send(request, info -> {
-                if (!accept(info.statusCode(), info.headers())) throw new IllegalArgumentException();
+                if (!accept(info.statusCode(), info.headers(), summary, limit)) throw new IllegalArgumentException();
                 return limited.apply(info);
             });
             try {
@@ -183,43 +235,137 @@ public final class PublicPreprint {
             }
             check(active);
             if (!uri.equals(response.uri()) || response.previousResponse().isPresent()
-                    || !accept(response.statusCode(), response.headers())
+                    || !accept(response.statusCode(), response.headers(), summary, limit)
+                    || response.body().length > limit
                     || response.headers().firstValueAsLong("Content-Length").orElse(response.body().length)
                     != response.body().length) throw new IOException(UNAVAILABLE);
         } catch (ExecutionException | RuntimeException failure) {
             check(active);
             throw new IOException(UNAVAILABLE);
         }
-        try {
-            return Optional.of(verify(origin, response.body()));
-        } finally {
-            check(active);
+        return response;
+    }
+
+    private static boolean accept(int status, HttpHeaders headers, boolean summary, int limit) {
+        var types = headers.allValues("Content-Type");
+        var sizes = headers.allValues("Content-Length");
+        String type = summary ? "text/html; charset=utf-8" : "application/pdf";
+        return status == 200 && types.size() == 1 && type.equalsIgnoreCase(types.getFirst())
+                && headers.allValues("Content-Encoding").isEmpty() && headers.allValues("Content-Range").isEmpty()
+                && headers.allValues("Location").isEmpty() && (sizes.isEmpty() || sizes.size() == 1
+                && sizes.getFirst().matches("[1-9][0-9]{0,7}") && Integer.parseInt(sizes.getFirst()) <= limit);
+    }
+
+    // A filename alone cannot establish the version. A missing, malformed or duplicate header
+    // disables only the alternate check. The ordinary stamped path needs no extra request.
+    private static boolean pinnedResponse(Target expected, HttpHeaders headers) {
+        String canonical = "<https://arxiv.org/pdf/" + expected.id + ">; rel=";
+        var links = headers.allValues("Link");
+        return !expected.suffix.isEmpty() && headers.firstValue("Content-Length").isPresent()
+                && headers.allValues("Content-Disposition").equals(List.of("inline; filename=\"" + expected.version() + ".pdf\""))
+                && (links.equals(List.of(canonical + "'canonical'")) || links.equals(List.of(canonical + "\"canonical\"")));
+    }
+
+    /** Read only arXiv metadata. No scripts, links, images or styles are executed or fetched. */
+    private static final class AbstractPage extends HTMLEditorKit.ParserCallback {
+        private final Map<String, String> fields = new HashMap<>();
+        private final String download;
+        private boolean inTitle, linked, conflict;
+
+        AbstractPage(Target expected) { download = expected.uri().getPath(); }
+
+        @Override public void handleStartTag(HTML.Tag tag, MutableAttributeSet attributes, int position) {
+            if (tag == HTML.Tag.TITLE) inTitle = true;
+            if (tag != HTML.Tag.A) return;
+            String href = String.valueOf(attributes.getAttribute(HTML.Attribute.HREF));
+            String style = String.valueOf(attributes.getAttribute(HTML.Attribute.CLASS));
+            if (href.startsWith("/pdf/") || style.contains("download-pdf") || style.equals("mobile-submission-download")) {
+                if (href.equals(download)) linked = true;
+                else conflict = true;
+            }
+        }
+
+        @Override public void handleEndTag(HTML.Tag tag, int position) {
+            if (tag == HTML.Tag.TITLE) inTitle = false;
+        }
+
+        @Override public void handleText(char[] data, int position) {
+            if (inTitle && fields.put("title", new String(data)) != null) conflict = true;
+        }
+
+        @Override public void handleSimpleTag(HTML.Tag tag, MutableAttributeSet attributes, int position) {
+            if (tag != HTML.Tag.META) return;
+            String key = "og:url".equals(attributes.getAttribute("property")) ? "og:url"
+                    : String.valueOf(attributes.getAttribute(HTML.Attribute.NAME));
+            if (!Set.of("citation_arxiv_id", "citation_pdf_url", "citation_title", "og:url").contains(key)) return;
+            Object value = attributes.getAttribute(HTML.Attribute.CONTENT);
+            if (!(value instanceof String text) || fields.put(key, text) != null) conflict = true;
+        }
+
+        static String confirm(Target expected, String heading, byte[] html) throws IOException {
+            var page = new AbstractPage(expected);
+            try {
+                var text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(html));
+                new ParserDelegator().parse(new StringReader(text.toString()), page, true);
+            } catch (IOException | RuntimeException | StackOverflowError invalid) {
+                throw new IOException(INVALID);
+            }
+            var fields = page.fields;
+            String title = fields.get("citation_title");
+            if (page.conflict || !page.linked || title == null || title.isBlank()
+                    || !expected.summary().toString().equals(fields.get("og:url"))
+                    || !expected.id.equals(fields.get("citation_arxiv_id"))
+                    || !("https://arxiv.org/pdf/" + expected.id).equals(fields.get("citation_pdf_url"))
+                    || !("[" + expected.version() + "] " + title).equals(fields.get("title"))
+                    || !sameTitle(title, heading)) throw new IOException(INVALID);
+            return title;
         }
     }
 
-    private static boolean accept(int status, HttpHeaders headers) {
-        var types = headers.allValues("Content-Type");
-        var sizes = headers.allValues("Content-Length");
-        return status == 200 && types.size() == 1 && "application/pdf".equalsIgnoreCase(types.getFirst())
-                && headers.allValues("Content-Encoding").isEmpty() && headers.allValues("Content-Range").isEmpty()
-                && headers.allValues("Location").isEmpty() && (sizes.isEmpty() || sizes.size() == 1
-                && sizes.getFirst().matches("[1-9][0-9]{0,7}") && Integer.parseInt(sizes.getFirst()) <= PDF_LIMIT);
+    private static boolean sameTitle(String title, String heading) {
+        return heading != null && normalizeTitle(title).equals(normalizeTitle(heading));
     }
 
-    /** Recheck the same immutable bytes on cache read. A response filename cannot establish version identity. */
+    private static String normalizeTitle(String value) {
+        char[] text = value.strip().replaceAll("\\s++", " ").toCharArray();
+        for (int i = 0; i < text.length; i++) {
+            if (text[i] >= 'A' && text[i] <= 'Z') text[i] += 'a' - 'A';
+        }
+        return new String(text);
+    }
+
+    /** Raw bytes have no trusted HTTP context and must contain an unambiguous visible stamp. */
     public static PublicPreprint verify(String origin, byte[] pdf) throws IOException {
         var expected = target(origin).orElseThrow(() -> new IOException(INVALID));
+        return new PublicPreprint(inspect(expected, pdf, false), null);
+    }
+
+    /** Recheck a managed snapshot with its persisted receipt. Never mints a fresh download. */
+    static boolean verifyCached(String origin, String version, int pages, byte[] pdf, Receipt receipt) throws IOException {
+        var expected = target(origin).orElseThrow(() -> new IOException(INVALID));
+        var checked = inspect(expected, pdf, receipt != null);
+        return pages == checked.pages && version.equals(checked.version) && (receipt == null
+                || receipt.matches(origin, version, SourceDesk.hash(checked.pdf)) && sameTitle(receipt.title, checked.heading));
+    }
+
+    private record Inspection(String version, byte[] pdf, int pages, String heading) { }
+
+    private static Inspection inspect(Target expected, byte[] pdf, boolean pinned) throws IOException {
         if (pdf == null || pdf.length > PDF_LIMIT) throw new IOException(INVALID);
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException(CANCELLED);
         byte[] snapshot = pdf.clone();
         try {
             return PaperPdf.readSource(snapshot, document -> {
-                var reader = new Stamp();
+                var reader = new Stamp(pinned);
                 reader.writeText(document, Writer.nullWriter());
+                if (!reader.body) throw new IOException();
+                if (pinned && reader.margin.isEmpty() && !reader.hidden && !reader.heading.isEmpty()) {
+                    return new Inspection(expected.version(), snapshot, document.getNumberOfPages(), reader.heading.toString());
+                }
                 var stamp = Stamp.FORMAT.matcher(reader.margin.toString().strip());
-                if (!reader.body || !stamp.matches() || !expected.id.equals(stamp.group(1))
+                if (!stamp.matches() || !expected.id.equals(stamp.group(1))
                         || !expected.suffix.isEmpty() && !expected.suffix.equals(stamp.group(2))) throw new IOException();
-                return new PublicPreprint(expected.id + stamp.group(2), snapshot, document.getNumberOfPages());
+                return new Inspection(expected.id + stamp.group(2), snapshot, document.getNumberOfPages(), null);
             });
         } catch (IOException | RuntimeException invalid) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException(CANCELLED);
@@ -228,15 +374,20 @@ public final class PublicPreprint {
         }
     }
 
-    /** Inspect the vertical first-page stamp only. Horizontal citations in the paper are not its identity. */
+    /** Horizontal citations never establish the version. A conflicting or malformed margin always fails. */
     private static final class Stamp extends PDFTextStripper {
         static final Pattern FORMAT = Pattern.compile("arXiv:([a-z0-9./-]+)(v[1-9][0-9]{0,8})"
                 + "(?:\\h*\\[[A-Za-z.-]+]\\h*|\\h+)(?:0?[1-9]|[12][0-9]|3[01])\\h*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
                 + "\\h*(?:19|20)[0-9]{2}");
         final StringBuilder margin = new StringBuilder();
+        final StringBuilder heading = new StringBuilder();
+        private boolean collect;
+        private float size, line;
         private PDRectangle crop;
         private int operators;
-        boolean body;
+        boolean body, hidden;
+
+        Stamp(boolean pinned) { collect = pinned; }
 
         @Override public void processPage(PDPage page) throws IOException {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
@@ -256,11 +407,12 @@ public final class PublicPreprint {
         }
 
         @Override protected void showGlyph(Matrix matrix, PDFont font, int code, Vector displacement) throws IOException {
-            if (!crop.contains(matrix.getTranslateX(), matrix.getTranslateY())) return;
             var state = getGraphicsState();
             var mode = state.getTextState().getRenderingMode();
-            if (mode.isFill() && state.getNonStrokeAlphaConstant() > 0
-                    || mode.isStroke() && state.getAlphaConstant() > 0) super.showGlyph(matrix, font, code, displacement);
+            if (crop.contains(matrix.getTranslateX(), matrix.getTranslateY())
+                    && (mode.isFill() && state.getNonStrokeAlphaConstant() > 0
+                    || mode.isStroke() && state.getAlphaConstant() > 0)) super.showGlyph(matrix, font, code, displacement);
+            else hidden = true;
         }
 
         @Override protected void processTextPosition(TextPosition glyph) {
@@ -272,8 +424,28 @@ public final class PublicPreprint {
                     if (text.length() > 256 - margin.length()) throw new IllegalArgumentException();
                     margin.append(text);
                 }
-            } else if (!body && text.codePoints().anyMatch(Character::isLetter)) body = true;
-            // Retain no body glyphs and no page text.
+            } else {
+                if (!body && text.codePoints().anyMatch(Character::isLetter)) body = true;
+                if (collect && getCurrentPageNo() == 1 && glyph.getDir() == 0
+                        && glyph.getY() <= glyph.getPageHeight() / 2) heading(glyph, text);
+            }
+        }
+
+        // Keep only the first horizontal heading, including wrapped lines in the same type size.
+        // Never look for an approximate title or a substring elsewhere in the article.
+        private void heading(TextPosition glyph, String text) {
+            if (text.isBlank() && heading.isEmpty()) return;
+            if (heading.isEmpty()) size = glyph.getFontSizeInPt();
+            boolean overflow = text.length() >= ABSTRACT_LIMIT - heading.length();
+            if (size != glyph.getFontSizeInPt() || overflow) {
+                collect = false;
+                // A change of size within the same line could truncate the title.
+                if (overflow || line == glyph.getY()) heading.setLength(0);
+                return;
+            }
+            if (!heading.isEmpty() && line != glyph.getY()) heading.append(' ');
+            line = glyph.getY();
+            heading.append(text);
         }
     }
 }

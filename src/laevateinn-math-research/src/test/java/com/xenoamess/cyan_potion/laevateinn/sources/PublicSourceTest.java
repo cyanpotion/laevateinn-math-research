@@ -144,6 +144,59 @@ class PublicSourceTest {
         assertTrue(SourceDesk.matchQuote(book, paper, 2, profile, ALIAS, FIRST, 1).isEmpty());
     }
 
+    @Test void unstampedOfficialCopyRequiresItsOriginalReceiptAndSurvivesRestartAndCorrection() throws Exception {
+        var download = PublicPreprintTest.unstampedDownload();
+        book.saveDraft(paper, "Original", PINNED);
+        assertFalse(SourceDesk.registerPublic(book, paper, 1, profile, ALIAS, VERSION, download.pdf()));
+        assertFalse(SourceDesk.registerPublic(book, paper, 1, profile, ALIAS,
+                PublicPreprint.verify(ORIGIN, PublicPreprintTest.stamped("2401.12345v1", FIRST))));
+        assertTrue(eligible(1, ALIAS));
+        assertTrue(SourceDesk.registerPublic(book, paper, 1, profile, ALIAS, download));
+        assertArrayEquals(download.pdf(), Files.readAllBytes(cache()));
+        book = new Notebook(home, profile);
+        var locator = "sha256:" + SourceDesk.hash(download.pdf()) + "#page=1";
+        assertEquals(locator, SourceDesk.matchQuote(book, paper, 1, profile, ALIAS, SECOND, 1).orElseThrow());
+        assertTrue(SourceDesk.matchQuote(book, paper, 1, profile, ALIAS, FIRST, 1).isEmpty());
+        assertFalse(SourceDesk.excerpt(book, paper, 1, home, profile).contains(FIRST));
+        book.saveDraft(paper, "Corrected", CORRECTED);
+        assertEquals(1, SourceDesk.carryUnchanged(book, paper, 2, profile));
+        book = new Notebook(home, profile);
+        assertEquals(locator, SourceDesk.matchQuote(book, paper, 2, profile, ALIAS, SECOND, 1).orElseThrow());
+        Files.write(cache(), pdf);
+        assertEquals(Availability.STALE, SourceDesk.probe(book, paper, 2, profile, ALIAS));
+        assertTrue(SourceDesk.matchQuote(book, paper, 2, profile, ALIAS, SECOND, 1).isEmpty());
+    }
+
+    @Test void evenAChecksummedReceiptCannotBeMovedToAnotherVersionOrFile() throws Exception {
+        var download = PublicPreprintTest.unstampedDownload();
+        book.saveDraft(paper, "Original", PINNED);
+        assertTrue(SourceDesk.registerPublic(book, paper, 1, profile, ALIAS, download));
+        Path index;
+        try (var files = Files.list(profile.resolve("sources"))) {
+            index = files.filter(file -> file.toString().endsWith(".json")).findFirst().orElseThrow();
+        }
+        var mapper = new JsonMapper();
+        byte[] original = Files.readAllBytes(index);
+        for (String field : List.of("version", "pdfSha256", "abstractSha256", "title", "origin", "count")) {
+            var root = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(original);
+            var items = root.path("items");
+            var source = (com.fasterxml.jackson.databind.node.ObjectNode) items.elements().next();
+            var receipt = (com.fasterxml.jackson.databind.node.ObjectNode) source.path("receipt");
+            assertEquals(VERSION, receipt.path("version").textValue());
+            assertEquals(download.receipt().abstractSha256(), receipt.path("abstractSha256").textValue());
+            switch (field) {
+                case "version" -> receipt.put(field, "2401.12345v3");
+                case "pdfSha256" -> receipt.put(field, SourceDesk.hash(pdf));
+                case "origin", "count" -> source.remove(field);
+                default -> receipt.remove(field);
+            }
+            root.put("checksum", SourceDesk.hash(mapper.writeValueAsBytes(items)));
+            Files.write(index, mapper.writeValueAsBytes(root));
+            book = new Notebook(home, profile);
+            assertEquals(Availability.STALE, SourceDesk.probe(book, paper, 1, profile, ALIAS), field);
+        }
+    }
+
     @Test void noIndexOrPdfForUnverifiedBytesVersionOrBibliography() throws IOException {
         book.saveDraft(paper, "Original", BODY);
         assertFalse(attach(1, ALIAS));

@@ -51,8 +51,7 @@ final class ReferenceStageSources {
                 var file = result.get();
                 c.ensureCurrent();
                 if (!current.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
-                if (SourceDesk.registerPublic(c.notebook(), c.id(), c.edition(), c.profile(),
-                        origin, file.version(), file.pdf())) {
+                if (SourceDesk.registerPublic(c.notebook(), c.id(), c.edition(), c.profile(), origin, file)) {
                     progress.accept("已登记 " + id + " 的公开原文，继续核对引用");
                 }
             }
