@@ -47,6 +47,40 @@ class FormatRepairTest {
         });
     }
 
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "hidden\u200Bprivate", "Author: Private Person", "{\"api\\u004bey\":\"private\"}"})
+    void mainCorrectionCannotAskForAnUnavailableAnswer(String answer) throws Exception {
+        var result = FormatRepair.read(ORIGINAL, answer, StageReply::parse, (id, message, attempt) -> {
+            assertEquals(ORIGINAL.input(), message.input());
+            assertFalse(message.instructions().contains("private"));
+            assertFalse(message.instructions().contains("下方附上原资料和上一版输出"));
+            assertTrue(message.instructions().contains("不要猜测、索取或恢复"));
+            assertTrue(message.instructions().contains("INCOMPLETE"));
+            return DONE;
+        });
+        assertEquals(1, result.corrections());
+    }
+
+    @Test void verdictCorrectionKeepsItsOwnSchemaEvenWhenTheRejectedTextIsHidden() throws Exception {
+        for (String answer : java.util.List.of("unfinished opinion", "Author: Private Person")) {
+            var result = FormatRepair.readVerdict(ORIGINAL, answer, text -> {
+                if (text.equals(answer)) throw new StageReply.Invalid("缺少证据摘要。");
+                return text;
+            }, (id, message, attempt) -> {
+                assertTrue(message.instructions().contains("缺少证据摘要"));
+                assertTrue(message.instructions().contains("UNKNOWN"));
+                assertTrue(message.instructions().contains("problem"));
+                assertFalse(message.instructions().contains("INCOMPLETE"));
+                assertFalse(message.instructions().contains("gaps"));
+                assertFalse(message.input().contains("Private Person"));
+                assertEquals(answer.startsWith("unfinished"), message.input().endsWith(answer));
+                return "corrected";
+            });
+            assertEquals("corrected", result.value());
+        }
+    }
+
     @Test void ordinaryCorrectionsDoNotAttributeMaterialToABlindReader() throws Exception {
         FormatRepair.read(ORIGINAL, "主笔对照表", StageReply::parse, (id, message, attempt) -> {
             assertTrue(message.input().endsWith("主笔对照表"));

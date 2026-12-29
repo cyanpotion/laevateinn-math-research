@@ -1326,7 +1326,7 @@ public final class ResearchPilot implements AutoCloseable {
                     if (!material.equals(ReviewPacket.freeze(ctx, evidence.receipts()))) throw new RulesChanged();
                     ProofVerdict.Verdict decision;
                     try {
-                        var fixed = FormatRepair.read(confirm, opinion.text(), text -> {
+                        var fixed = FormatRepair.readVerdict(confirm, opinion.text(), text -> {
                             try {
                                 return proof ? ProofVerdict.read(text, material.evidence())
                                         : ReferenceVerdict.read(text, material.evidence());
