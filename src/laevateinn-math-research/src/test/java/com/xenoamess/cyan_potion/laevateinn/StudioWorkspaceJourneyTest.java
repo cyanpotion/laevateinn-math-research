@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofSources;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
@@ -317,6 +318,24 @@ class StudioWorkspaceJourneyTest {
             assertEquals(new ProofSources(STATEMENT, ""), fresh.sources());
             assertTrue(room.notebook.store().readEvidence(id, CHALLENGE).isEmpty());
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void eachToolCallRechecksThePaperBindingAndAccountPause(boolean pause) throws Exception {
+        var checkpoint = room.notebook.store().open(id).directory().resolve("research/workflow/state.json");
+        var stopped = assertThrows(Unavailable.class, () -> proof(tools -> {
+            assertEquals(PAPER.input(), read(tools, "request.txt"));
+            if (pause) SyntheticAccounts.open(profile).markUsageLimited(owner);
+            else Files.move(checkpoint, home.resolve("withdrawn.json"));
+            assertThrows(IOException.class, () -> write(tools, SOLUTION, PROOF));
+        }));
+        assertEquals(Delivery.ACCEPTED, stopped.delivery());
+        var receipts = BudgetLog.load(profile).receipts();
+        assertEquals(1, receipts.size());
+        assertEquals(new Usage(Outcome.COMPLETED, 15, 5), receipts.getFirst().usage());
+        if (pause) assertTrue(room.advisor.usageLimited());
+        else assertTrue(Files.notExists(checkpoint));
     }
 
     @Test void switchingRegistrationsRevokesToolsAndSharesOnlyThePaperWorkspace() throws Exception {

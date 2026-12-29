@@ -34,6 +34,8 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 
 /** Pin a player's delegation to the approved registration, live login, model and manuscript. */
 final class StudioChannel implements ResearchPilot.Channel {
@@ -350,14 +352,41 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     boolean validWithGoal(int expected) {
         try {
-            return validPaper(expected) && mode == room.paperMode(id) && (!requiresRuntime || room.codex.installed())
-                    // Switching back to the same files still requires a fresh delegation.
-                    && selectionRevision.equals(rules.selectionRevision())
-                    // A second window may have paused this registration since the preview.
-                    && !advisor.refreshUsagePause() && !closed;
+            return validPaper(expected) && mode == room.paperMode(id) && validSettings() && !closed;
         } catch (IOException invalid) {
             return false;
         }
+    }
+
+    // An active workspace already has a fixed binding. Read it alongside the live account
+    // and rules on each check. Only paperMode on the caller may bind a legacy manuscript.
+    private boolean validWorkspace() {
+        var notebook = room.notebook;
+        try {
+            if (!approvedRoute.equals(network.setting()) || !validPaper(target)) return false;
+            var pinned = new FutureTask<>(() -> notebook.harness(id)
+                    .filter(harness -> mode.name().equals(harness.name())).isPresent());
+            Thread.startVirtualThread(pinned);
+            try {
+                return validSettings() && pinned.get() && !closed && notebook == room.notebook
+                        && models.valid(room) && approvedRoute.equals(network.setting());
+            } finally {
+                pinned.cancel(true);
+            }
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (IOException | ExecutionException invalid) {
+            return false;
+        }
+    }
+
+    private boolean validSettings() throws IOException {
+        return (!requiresRuntime || room.codex.installed())
+                // Switching back to the same files still requires a fresh delegation.
+                && selectionRevision.equals(rules.selectionRevision())
+                // A second window may have paused this registration since the preview.
+                && !advisor.refreshUsagePause();
     }
 
     // Queue confirmation checks common settings and account status once per pass.
@@ -501,7 +530,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                     .orElse("") : "";
             try (var work = PaperWorkspace.author(room.installation(), room.notebook.collection(),
                     id, revision, message.input(), lock,
-                    () -> approvedRoute.equals(network.setting()) && valid(), network)) {
+                    this::validWorkspace, network)) {
                 var store = proofFiles ? scratch(revision) : null;
                 String help = """
                         research_tools 使用本篇持久工作目录。request.txt 每轮更新，脚本、笔记和草稿跨轮保留。
