@@ -41,10 +41,25 @@ public final class LocalProofVerifier {
     private LocalProofVerifier() { }
 
     // Only literal local guidance is fit for display. External exceptions can contain paths or copied output.
-    static final class Diagnostic extends IOException {
+    static sealed class Diagnostic extends IOException permits ReviewFailure {
         private static final long serialVersionUID = 1L;
 
         Diagnostic(String message) { super(message); }
+    }
+
+    /** Keep the replay diagnostic stable. Only fixed source guidance and positions go to the next author. */
+    public static final class ReviewFailure extends Diagnostic {
+        private static final long serialVersionUID = 1L;
+        private final String advice;
+
+        ReviewFailure(String message, String advice) {
+            super(message);
+            this.advice = advice;
+        }
+
+        public String advice() { return advice; }
+
+        public static boolean recognizes(String gap) { return ProofSource.recognizes(gap); }
     }
 
     static void require(boolean value, String guidance) throws IOException {
@@ -80,6 +95,11 @@ public final class LocalProofVerifier {
     /** Check a new candidate's headers and target order before review. This never verifies the proofs. */
     public static Map<String, String> reviewHeaders(byte[] challenge, byte[] solution) throws IOException {
         return ProofSource.matchingHeaders(challenge, solution, true);
+    }
+
+    /** Bind the author's first differing declaration to its position in the submitted inventory. */
+    public static void reviewSources(byte[] challenge, byte[] solution, List<String> targets) throws IOException {
+        ProofSource.requireTargets(targets, reviewHeaders(challenge, solution).keySet(), true);
     }
 
     /**

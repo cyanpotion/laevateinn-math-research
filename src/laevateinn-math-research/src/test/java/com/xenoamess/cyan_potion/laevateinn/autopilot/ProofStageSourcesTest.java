@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.claims.InterruptedProofInstall;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.migration.CollectionMigration;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -274,6 +275,8 @@ final class ProofStageSourcesTest {
         assertTrue(badTarget.gaps().getFirst().contains("target"));
         assertEquals(0, ClaimDesk.pendingCount(c.notebook(), c.id(), 1, home));
 
+        var reasons = List.of("声明头与 Challenge 不一致", "声明名与 claims 的 target 不符", "缺少缩进的证明策略", "证明仍有占位");
+        int index = 0;
         for (var invalid : List.of(
                 new ProofSources(CHALLENGE, SOLUTION.replace("n = n", "n = 1")),
                 new ProofSources(CHALLENGE.replace("identity", "other"), SOLUTION.replace("identity", "other")),
@@ -281,7 +284,9 @@ final class ProofStageSourcesTest {
                 new ProofSources(CHALLENGE, CHALLENGE))) {
             var evidence = stage.apply(c, reply(data(), invalid, complete), null);
             assertTrue(evidence.receipts().isEmpty());
-            assertTrue(evidence.gaps().getFirst().contains("声明头"), evidence.gaps().toString());
+            String gap = evidence.gaps().getFirst();
+            assertTrue(gap.contains("第 1 项") && gap.contains(reasons.get(index++)), gap);
+            assertEquals(gap, ProofStage.nativeFailureAdvice(gap));
         }
         var missing = data();
         ((ObjectNode) missing.get("claims").get(0)).remove("evidenceLine");
@@ -289,5 +294,40 @@ final class ProofStageSourcesTest {
         assertTrue(evidence.gaps().getFirst().contains("evidenceLine"));
         assertTrue(c.notebook().store().readEvidence(c.id(), CANDIDATE).isEmpty());
         assertTrue(ClaimDesk.reviewed(c.notebook(), c.id(), 1, home).isEmpty());
+    }
+
+    @Test void onlyTheSafeSourceDiagnosisReachesTheNextWorkspaceAndItsFormatCorrection() throws Exception {
+        var c = start();
+        var files = new ProofSources(CHALLENGE, HEADER + " := by\n  sorry -- PrivateSourceText\n");
+        var evidence = stage.applyAutomatic(c, reply(data(), files, StepReport.Meaning.COMPLETE), List.of());
+        assertFalse(evidence.requiresPlayer());
+        assertTrue(evidence.receipts().isEmpty());
+        String gap = evidence.gaps().getFirst();
+        assertTrue(gap.startsWith("Solution 第 1 项（第 3 行）证明仍有占位"), gap);
+        assertFalse(gap.contains("Private") || gap.contains("identity"));
+        String old = "请核对两份 Lean 文件。声明头须一致，名称和顺序须逐项对应完整清单，Solution 须包含每项证明。";
+        assertEquals(old, ProofStage.nativeFailureAdvice(old));
+        var forged = List.of(gap + " Private", gap.replace("第 1 项", "第 0 项"),
+                gap.replace("第 1 项", "第 2147483648 项"), gap.replace("第 3 行", "第 2147483648 行"),
+                gap.replace("Solution", "Private"), gap.replace("占位", "Private"));
+        for (String invalid : forged) assertEquals("", ProofStage.nativeFailureAdvice(invalid));
+        var gaps = new java.util.ArrayList<>(forged);
+        gaps.add(gap);
+        var report = new StepReport(c.revision(), "Private", StepReport.Meaning.INCOMPLETE, "Private",
+                gaps, List.of(), gaps.size());
+        var retry = c.run().finish(c.run().pending().id(), report)
+                .dispatch(c.revision(), c.run().pending().rulesVersion());
+        String notes = ProofStage.sourceContext(new Stage.Context(c.notebook(), GAME, home, retry, 1, 70, c.revision()));
+        assertTrue(notes.contains(gap));
+        for (String invalid : forged) assertFalse(notes.contains(invalid));
+        var corrected = FormatRepair.read(new Message(ProofStage.sourceFormat(), notes), "{}", text -> {
+            if (text.equals("{}")) throw new StageReply.Invalid("缺少结论清单。");
+            return text;
+        }, (request, correction, attempt) -> {
+            assertTrue(correction.input().contains(gap));
+            assertFalse(correction.input().contains("Private"));
+            return "fixed";
+        });
+        assertEquals(1, corrected.corrections());
     }
 }

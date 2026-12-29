@@ -185,7 +185,7 @@ public final class ProofStage implements Stage {
             } else if (EMPTY.equals(gap)) {
                 out.append("请逐行清点全文数学结论，提交非空 claims 及对应的 Lean 证明。\n");
             } else if (List.of(SOURCE_FORMAT, SOURCE_MISMATCH, SOURCE_DETAILS, UNFINISHED, MISSING,
-                    MISSING_CHALLENGE, FIELDS).contains(gap)) {
+                    MISSING_CHALLENGE, FIELDS).contains(gap) || LocalProofVerifier.ReviewFailure.recognizes(gap)) {
                 out.append(gap).append('\n');
             } else {
                 var candidate = CANDIDATE_NUMBER.matcher(gap);
@@ -773,16 +773,14 @@ public final class ProofStage implements Stage {
                                            boolean complete, Submission submission)
             throws IOException, InterruptedException {
         if (!complete) return pending(c, rows, UNFINISHED);
-        List<String> targets;
         try {
-            var headers = LocalProofVerifier.reviewHeaders(
-                    sources.challenge().getBytes(UTF_8), sources.solution().getBytes(UTF_8));
-            targets = List.copyOf(headers.keySet());
+            LocalProofVerifier.reviewSources(sources.challenge().getBytes(UTF_8), sources.solution().getBytes(UTF_8),
+                    rows.stream().map(ClaimDesk.Row::target).toList());
+        } catch (LocalProofVerifier.ReviewFailure invalid) {
+            return pending(c, rows, invalid.advice());
         } catch (IOException invalid) {
             return pending(c, rows, SOURCE_MISMATCH);
         }
-        if (!targets.equals(rows.stream().map(ClaimDesk.Row::target).toList()))
-            return pending(c, rows, SOURCE_MISMATCH);
         return stageDraft(c, () -> ClaimDesk.proposeProofSources(c.notebook(), c.id(), c.edition(), c.profile(),
                 rows, sources.challenge(), sources.solution()), submission);
     }
@@ -1016,7 +1014,7 @@ public final class ProofStage implements Stage {
         if (gap.equals(OLD_BATCH_SIZE) || gap.equals("候选清单第 4097 项超出 4096 项上限。")
                 || gap.equals("本版清单超出 Lean 证明候选的 1000 项上限。请在「整理结论」核对重复项和误报，保留全部数学结论。"))
             return RETRY_LARGE;
-        if (gap.equals(INVENTORY_MISMATCH)
+        if (gap.equals(INVENTORY_MISMATCH) || LocalProofVerifier.ReviewFailure.recognizes(gap)
                 || gap.equals(SOURCE_FORMAT) || gap.equals(SOURCE_MISMATCH) || gap.equals(SOURCE_DETAILS)
                 || gap.equals("本机 Comparator 未执行。请核对本机 Lake 是否可启动。")
                 || gap.equals("原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。")) return gap;

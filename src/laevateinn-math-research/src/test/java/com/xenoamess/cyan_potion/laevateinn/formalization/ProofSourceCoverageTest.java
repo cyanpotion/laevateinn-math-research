@@ -25,6 +25,57 @@ class ProofSourceCoverageTest {
 
     @TempDir Path root;
 
+    private static void rejects(String challenge, String solution, String description, String... targets) {
+        var invalid = assertThrows(LocalProofVerifier.ReviewFailure.class, () -> LocalProofVerifier.reviewSources(
+                challenge.getBytes(UTF_8), solution.getBytes(UTF_8), List.of(targets)));
+        String advice = invalid.advice();
+        assertTrue(advice.startsWith(description), advice);
+        assertFalse(advice.contains("Trial") || advice.contains("Private"));
+        assertTrue(LocalProofVerifier.ReviewFailure.recognizes(advice));
+        assertFalse(LocalProofVerifier.ReviewFailure.recognizes(advice + " Private"));
+    }
+
+    @Test void separatesMissingExtraReorderedAndRenamedTargetsFromChangedTypes() throws Exception {
+        String a = FIRST + " := by sorry\n", b = LAST + " := by sorry\n";
+        String x = FIRST + " := by trivial\n", y = LAST + " := by rfl\n";
+        String z = "theorem Private.extra : True := by trivial\n";
+        var targets = new String[]{"Trial.first", "Trial.last"};
+        LocalProofVerifier.reviewSources((a + b).getBytes(UTF_8), (x + y).getBytes(UTF_8), List.of(targets));
+        rejects(a + b, x, "Solution 第 2 项起与 Challenge 对不上，声明总数较少", targets);
+        rejects(a + b, x + z + y, "Solution 第 2 项起与 Challenge 对不上，声明总数较多", targets);
+        rejects(a + b, y + x, "Solution 第 1 项声明顺序与 Challenge 不符", targets);
+        rejects(a + b, x + z, "Solution 第 2 项声明名与 Challenge 不符", targets);
+        rejects(a + b, x + y.replace("n = n", "n  = n"), "Solution 第 2 项声明头与 Challenge 不一致", targets);
+        rejects(a + b, x + y, "两份 Lean 文件 第 2 项起与 claims 对不上，声明总数较多", "Trial.first");
+        rejects(a, x, "两份 Lean 文件 第 2 项起与 claims 对不上，声明总数较少", targets);
+        rejects(b + a, y + x, "两份 Lean 文件 第 1 项声明顺序与 claims 不符", targets);
+        rejects(a + b, x + y, "两份 Lean 文件 第 2 项声明名与 claims 的 target 不符", "Trial.first", "Private.extra");
+        rejects(ProofPrelude.TEXT + a, x, "两份 Lean 文件的内置定义前缀不一致", "Trial.first");
+    }
+
+    @Test void syntaxDiagnosticsCountPhysicalLinesAndPointToTheUnfinishedItem() {
+        String a = FIRST + " := by sorry\r\n", b = LAST + " := by sorry\n";
+        String x = FIRST + " := by trivial\r", y = LAST + " := by rfl\n";
+        String start = x + "\r\n-- Private\r\n" + LAST;
+        rejects(a + b, start + " := by\n  -- unfinished\n", "Solution 第 2 项（第 4 行）在 by 后缺少");
+        rejects(a + b, start + " := by\n  admit\n", "Solution 第 2 项（第 5 行）证明仍有占位");
+        rejects(a + b, start + " := by\n  native_decide\n", "Solution 第 2 项（第 5 行）证明含不支持的命令");
+        rejects(a + b, x + "/-- Private -/\n" + y, "Solution 第 2 行含本机无法解析的注释");
+        rejects(a + b, x + x, "Solution 第 2 项（第 2 行）声明名重复");
+        rejects(a + b, FIRST + " := by\n" + y, "Solution 第 1 项（第 1 行）在 by 后缺少");
+        rejects(a + b, x + LAST + " := rfl", "Solution 第 2 项（第 2 行）缺少 by");
+        rejects(a + b, x + LAST, "Solution 第 2 项（第 2 行）声明头尚未结束");
+        rejects(a + b, x + "theorem Trial.x : := by trivial", "Solution 第 2 项（第 2 行）声明头缺少完整类型");
+        rejects(a + y, x + y, "Challenge 第 2 项（第 2 行）独立命题须以");
+        rejects(a + b.replace("Nat)", "Nat]"), x + y, "Challenge 第 2 项（第 2 行）声明头括号不匹配");
+        rejects(a + WRAPPED.replace("Trial.last", "Trial..last") + " := by sorry", x + y,
+                "Challenge 第 2 项（第 2 行）声明名不合规");
+        rejects(a + b, "", "Solution 第 1 项缺少声明");
+        long line = ProofPrelude.TEXT.lines().count() + 2;
+        rejects(ProofPrelude.TEXT + a + b, ProofPrelude.TEXT + x + x,
+                "Solution 第 2 项（第 " + line + " 行）声明名重复");
+    }
+
     private Inventory reviewed() throws IOException {
         LeanToolchains.lock(root, "4.37.1");
         var rows = JSON.createArrayNode();

@@ -56,6 +56,70 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
     private static final String COVERAGE = "Challenge 和 Solution 必须逐条覆盖本版独立清单。";
     private static final String TOO_LARGE = "本机重放输入超出单次核验上限。";
 
+    private static final String PRELUDE = "两份 Lean 文件的内置定义前缀不一致。请保留同一版完整前缀，或两份均不使用它。";
+    private static final String NUMBER = "([1-9][0-9]{0,9})";
+    private static final Pattern LOCATION = Pattern.compile(
+            "(?:Challenge|Solution|两份 Lean 文件) 第 " + NUMBER + " (?:项(?:（第 " + NUMBER + " 行）)?|行)");
+
+    // Keep old replay messages intact. A model-facing notice contains no source text or target name.
+    private enum Issue {
+        EMPTY(UNSUPPORTED, "缺少声明。请按 claims 顺序补齐顶层 theorem。"),
+        TOP_LEVEL(UNSUPPORTED, "应以顶层 theorem 开始。请将证明策略缩进，移除额外的顶层命令。"),
+        INDENT(UNSUPPORTED, "声明头续行未缩进，或本项缺少 :=。请核对声明边界。"),
+        BRACKET(UNSUPPORTED, "声明头括号不匹配。请核对成对的括号和 := 的位置。"),
+        SEPARATOR(UNSUPPORTED, "声明头尚未结束。请补齐括号及类型后的 := by。"),
+        NAME(MISMATCH, "声明名不合规。请在 theorem 后使用点分隔的合法名称，与 target 保持一致。"),
+        TYPE(MISMATCH, "声明头缺少完整类型。请在名称和参数后补齐冒号与命题。"),
+        HEADER_COMMAND(MISMATCH, "声明头含不支持的命令或标记。请移除额外命令、属性、引号或行内注释。"),
+        DUPLICATE(MISMATCH, "声明名重复。请与前项逐一核对，每个 target 只声明一次。"),
+        PLACEHOLDER(UNSUPPORTED, "独立命题须以 := by sorry 结束。请将实际证明放在 Solution。"),
+        BY(UNSUPPORTED, "缺少 by。请在 := 后写 by 并补齐证明。"),
+        TACTIC(MISSING_PROOF, "在 by 后缺少缩进的证明策略。请在下一行缩进写出证明。"),
+        ADMIT(UNSUPPORTED, "证明仍有占位。请将 sorry、admit 或 sorryAx 换成实际证明。"),
+        COMMENT(UNSUPPORTED, "含本机无法解析的注释。请改用独立的 -- 注释行。"),
+        COMMAND(UNSUPPORTED, "证明含不支持的命令或标记。请移除额外命令、属性或引号。"),
+        FEWER(COVERAGE, "起与 Challenge 对不上，声明总数较少。请检查漏项。"),
+        MORE(COVERAGE, "起与 Challenge 对不上，声明总数较多。请检查额外的顶层声明。"),
+        TARGET(COVERAGE, "声明名与 Challenge 不符。请逐项核对两份文件和 claims 中的 target。"),
+        ORDER(MISMATCH, "声明顺序与 Challenge 不符。请按 claims 顺序排列两份文件。"),
+        HEADER(MISMATCH, "声明头与 Challenge 不一致。请逐字对齐参数、类型、空格和换行，保留各自的证明。"),
+        MISSING_TARGET(COVERAGE, "起与 claims 对不上，声明总数较少。请补齐目标，不要删减清单。"),
+        EXTRA_TARGET(COVERAGE, "起与 claims 对不上，声明总数较多。请核对清单漏项和额外的顶层声明。"),
+        CLAIM_NAME(MISMATCH, "声明名与 claims 的 target 不符。请逐项对齐名称。"),
+        CLAIM_ORDER(MISMATCH, "声明顺序与 claims 不符。请按清单顺序排列两份文件。");
+
+        final String legacy;
+        final String detail;
+
+        Issue(String legacy, String detail) {
+            this.legacy = legacy;
+            this.detail = detail;
+        }
+    }
+
+    private record Position(String file, int item, int line) {
+        LocalProofVerifier.ReviewFailure failure(Issue issue) {
+            String at = item == 0 ? file + " 第 " + line + " 行"
+                    : file + " 第 " + item + " 项" + (line > 0 ? "（第 " + line + " 行）" : "");
+            return new LocalProofVerifier.ReviewFailure(issue.legacy, at + issue.detail);
+        }
+
+        void check(boolean valid, Issue issue) throws LocalProofVerifier.ReviewFailure {
+            if (!valid) throw failure(issue);
+        }
+    }
+
+    static boolean recognizes(String gap) {
+        if (gap == null) return false;
+        if (PRELUDE.equals(gap)) return true;
+        var at = LOCATION.matcher(gap);
+        if (!at.lookingAt() || Long.parseLong(at.group(1)) > Integer.MAX_VALUE
+                || at.group(2) != null && Long.parseLong(at.group(2)) > Integer.MAX_VALUE) return false;
+        String detail = gap.substring(at.end());
+        for (Issue issue : Issue.values()) if (issue.detail.equals(detail)) return true;
+        return false;
+    }
+
     static ProofSource freeze(ProofInputs files, Inventory inventory) throws IOException {
         String lock;
         try {
@@ -118,7 +182,8 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
 
     static Map<String, String> challengeHeaders(byte[] challenge) throws IOException {
         require(challenge != null, TOO_LARGE);
-        return headers(ProofPrelude.body(challenge), true);
+        byte[] body = ProofPrelude.body(challenge);
+        return headers(body, true, body.length != challenge.length);
     }
 
     static Map<String, String> matchingHeaders(byte[] challenge, byte[] solution, boolean sameOrder) throws IOException {
@@ -126,14 +191,36 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
         // Only declaration parsing skips bundled definitions. Digests, audit and replay cover both full files.
         byte[] challengeBody = ProofPrelude.body(challenge);
         byte[] solutionBody = ProofPrelude.body(solution);
-        require(Arrays.equals(challenge, 0, challenge.length - challengeBody.length,
-                solution, 0, solution.length - solutionBody.length), UNSUPPORTED);
-        var expected = headers(challengeBody, true);
-        var actual = headers(solutionBody, false);
-        require(expected.keySet().equals(actual.keySet()), COVERAGE);
-        if (sameOrder) require(List.copyOf(expected.keySet()).equals(List.copyOf(actual.keySet())), MISMATCH);
-        require(expected.equals(actual), MISMATCH);
+        if (!Arrays.equals(challenge, 0, challenge.length - challengeBody.length,
+                solution, 0, solution.length - solutionBody.length))
+            throw new LocalProofVerifier.ReviewFailure(UNSUPPORTED, PRELUDE);
+        boolean prelude = challengeBody.length != challenge.length;
+        var expected = headers(challengeBody, true, prelude);
+        var actual = headers(solutionBody, false, prelude);
+        if (sameOrder) {
+            requireTargets(List.copyOf(expected.keySet()), actual.keySet(), false);
+            int item = 0;
+            for (var entry : expected.entrySet()) {
+                new Position("Solution", ++item, 0).check(
+                        entry.getValue().equals(actual.get(entry.getKey())), Issue.HEADER);
+            }
+        } else {
+            require(expected.keySet().equals(actual.keySet()), COVERAGE);
+            require(expected.equals(actual), MISMATCH);
+        }
         return expected;
+    }
+
+    static void requireTargets(List<String> expected, Set<String> names, boolean claims) throws IOException {
+        var actual = List.copyOf(names);
+        if (actual.equals(expected)) return;
+        int i = 0;
+        while (i < Math.min(expected.size(), actual.size()) && expected.get(i).equals(actual.get(i))) i++;
+        var at = new Position(claims ? "两份 Lean 文件" : "Solution", i + 1, 0);
+        if (actual.size() < expected.size()) throw at.failure(claims ? Issue.MISSING_TARGET : Issue.FEWER);
+        if (actual.size() > expected.size()) throw at.failure(claims ? Issue.EXTRA_TARGET : Issue.MORE);
+        at.check(names.equals(Set.copyOf(expected)), claims ? Issue.CLAIM_NAME : Issue.TARGET);
+        throw at.failure(claims ? Issue.CLAIM_ORDER : Issue.ORDER);
     }
 
     private enum Part { DECLARATION, HEADER, BY, TACTIC, PROOF }
@@ -148,7 +235,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
         private final StringBuilder stack = new StringBuilder();
         private int bindings;
 
-        int separator(String line, int offset) throws IOException {
+        int separator(String line, int offset, Position at) throws IOException {
             var tokens = TOKEN.matcher(line).region(offset, line.length());
             while (tokens.find()) {
                 char ch = line.charAt(tokens.start());
@@ -156,7 +243,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
                 if (opening >= 0) {
                     stack.append(CLOSE.charAt(opening));
                 } else if (CLOSE.indexOf(ch) >= 0) {
-                    require(!stack.isEmpty() && stack.charAt(stack.length() - 1) == ch, UNSUPPORTED);
+                    at.check(!stack.isEmpty() && stack.charAt(stack.length() - 1) == ch, Issue.BRACKET);
                     stack.setLength(stack.length() - 1);
                 } else if (stack.isEmpty()) {
                     if (ch != ':') bindings++;
@@ -169,40 +256,51 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
     }
 
     // Slice the original text so internal line breaks, indentation and spaces all count toward the digest.
-    private static Map<String, String> headers(byte[] bytes, boolean challenge) throws IOException {
+    private static Map<String, String> headers(byte[] bytes, boolean challenge, boolean prelude) throws IOException {
         String source = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         var result = new LinkedHashMap<String, String>();
         Part part = Part.DECLARATION;
         var boundary = new Header();
         int start = -1;
+        int number = prelude ? (int) ProofPrelude.TEXT.lines().count() : 0;
+        String file = challenge ? "Challenge" : "Solution";
+        var at = new Position(file, 1, 0);
+        var declaration = at;
         var lines = LINE.matcher(source);
         while (lines.find() && lines.start() < source.length()) {
+            number++;
             String raw = lines.group(1);
             String line = raw.strip();
             if (line.isEmpty() || line.startsWith("--")) continue;
             boolean indented = !raw.equals(raw.stripLeading());
             if (part == Part.TACTIC || (part == Part.PROOF && indented)) {
-                require(indented, challenge ? UNSUPPORTED : MISSING_PROOF);
-                require(challenge ? line.equals("sorry") : !COMMAND.matcher(line).find(), UNSUPPORTED);
+                at.check(indented, challenge ? Issue.PLACEHOLDER : Issue.TACTIC);
+                at = new Position(file, result.size(), number);
+                if (challenge) at.check(line.equals("sorry"), Issue.PLACEHOLDER);
+                else checkTactic(line, at);
                 part = challenge ? Part.DECLARATION : Part.PROOF;
                 continue;
             }
+            at = new Position(file, part == Part.BY ? result.size() : result.size() + 1, number);
             String proof = line;
             if (part != Part.BY) {
                 if (part == Part.HEADER) {
-                    require(indented || line.startsWith(":="), UNSUPPORTED);
+                    at.check(indented || line.startsWith(":="), Issue.INDENT);
                 } else {
                     if (result.isEmpty() && PREAMBLE.contains(line)) continue;
-                    require(line.startsWith(THEOREM) || line.startsWith("public " + THEOREM), UNSUPPORTED);
+                    // A stray top-level command may come after the last theorem. Do not invent a next item.
+                    if (!line.startsWith(THEOREM) && !line.startsWith("public " + THEOREM))
+                        throw new Position(file, 0, number).failure(line.startsWith("/-") ? Issue.COMMENT : Issue.TOP_LEVEL);
+                    declaration = at;
                     start = lines.start() + raw.indexOf(THEOREM);
                 }
-                int separator = boundary.separator(raw, Math.max(0, start - lines.start()));
+                int separator = boundary.separator(raw, Math.max(0, start - lines.start()), at);
                 if (separator < 0) {
                     part = Part.HEADER;
                     continue;
                 }
                 String header = source.substring(start, lines.start() + separator).stripTrailing();
-                addHeader(result, header);
+                addHeader(result, header, declaration);
                 proof = raw.substring(separator + 2).strip();
                 if (proof.isEmpty()) {
                     part = Part.BY;
@@ -212,24 +310,38 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
             if (proof.equals("by")) {
                 part = Part.TACTIC;
             } else {
-                require(challenge ? proof.equals("by sorry")
-                        : proof.startsWith("by ") && !COMMAND.matcher(proof).find(), UNSUPPORTED);
+                if (challenge) at.check(proof.equals("by sorry"), Issue.PLACEHOLDER);
+                else {
+                    at.check(proof.startsWith("by "), Issue.BY);
+                    checkTactic(proof, at);
+                }
                 part = challenge ? Part.DECLARATION : Part.PROOF;
             }
         }
-        if (!challenge) require(part != Part.TACTIC, MISSING_PROOF);
-        require(!result.isEmpty() && (part == Part.DECLARATION || part == Part.PROOF), UNSUPPORTED);
+        at.check(part != Part.TACTIC, challenge ? Issue.PLACEHOLDER : Issue.TACTIC);
+        at.check(part != Part.BY, challenge ? Issue.PLACEHOLDER : Issue.BY);
+        at.check(part != Part.HEADER, Issue.SEPARATOR);
+        at.check(!result.isEmpty() && (part == Part.DECLARATION || part == Part.PROOF), Issue.EMPTY);
         return Collections.unmodifiableMap(result);
     }
 
-    private static void addHeader(Map<String, String> result, String header) throws IOException {
-        require(header.length() > THEOREM.length(), MISMATCH);
+    private static void checkTactic(String proof, Position at) throws IOException {
+        var token = COMMAND.matcher(proof);
+        if (token.find()) throw at.failure(switch (token.group()) {
+            case "sorry", "sorryAx", "admit" -> Issue.ADMIT;
+            case "--", "/-" -> Issue.COMMENT;
+            default -> Issue.COMMAND;
+        });
+    }
+
+    private static void addHeader(Map<String, String> result, String header, Position at) throws IOException {
+        at.check(header.length() > THEOREM.length(), Issue.NAME);
         var name = DeclarationNames.SOURCE.matcher(header).region(THEOREM.length(), header.length());
-        require(name.lookingAt() && name.end() < header.length()
-                && " :({[\r\n".indexOf(header.charAt(name.end())) >= 0
-                && header.indexOf(':', name.end()) >= 0 && !header.endsWith(":")
-                && !COMMAND.matcher(header.substring(THEOREM.length())).find()
-                && result.putIfAbsent(name.group(), sha256(header.getBytes(UTF_8))) == null, MISMATCH);
+        at.check(name.lookingAt() && name.end() < header.length()
+                && " :({[\r\n".indexOf(header.charAt(name.end())) >= 0, Issue.NAME);
+        at.check(header.indexOf(':', name.end()) >= 0 && !header.endsWith(":"), Issue.TYPE);
+        at.check(!COMMAND.matcher(header.substring(THEOREM.length())).find(), Issue.HEADER_COMMAND);
+        at.check(result.putIfAbsent(name.group(), sha256(header.getBytes(UTF_8))) == null, Issue.DUPLICATE);
     }
 
     @Override public String toString() { return "Frozen local proof"; }
