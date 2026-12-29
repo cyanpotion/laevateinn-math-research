@@ -17,7 +17,7 @@ final class FormatRepair {
             """;
 
     @FunctionalInterface interface Parser<T> {
-        T parse(String value) throws IOException;
+        T parse(String value) throws IOException, InterruptedException;
     }
     @FunctionalInterface interface Corrector {
         String send(UUID request, Message correction, int attempt) throws IOException, InterruptedException;

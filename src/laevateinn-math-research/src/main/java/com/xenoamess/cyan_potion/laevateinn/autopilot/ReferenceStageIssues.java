@@ -132,7 +132,9 @@ final class ReferenceStageIssues {
                     + "沿用本轮已查证的内容，重新摘录包含完整表达式的连续原文。无法确认时请如实列为待核。";
             String spacing = spacingHint(spaces);
             if (spacing.isEmpty()) return "";
-            return location + spacing + "沿用本轮已查证的原文、页序和判断，仅修正摘录空格。无法确认时请如实列为待核。";
+            return location + "本机已对照该登记页的文字层，找到仅水平空格不同的候选。" + spacing
+                    + "沿用本轮已查证的原文、页序和判断，仅修正摘录空格。提交后本机会再逐字定位，无需为这次空格比对重新调用工具。"
+                    + "如果原文内容、版本或支持范围仍有疑问，请如实列为待核。";
         }
 
         static String hint(JsonNode packet, String gap) {

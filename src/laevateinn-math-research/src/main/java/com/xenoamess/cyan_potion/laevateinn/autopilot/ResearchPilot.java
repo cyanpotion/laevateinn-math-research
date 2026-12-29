@@ -1190,6 +1190,24 @@ public final class ResearchPilot implements AutoCloseable {
             try {
                 var blindAnswer = second == null ? null : second.answer();
                 var repair = corrector(ctx, round, grant, policies, false);
+                // Use the same registration across all format corrections. A newly acquired
+                // PDF must be available before checking the first sheet's exact quotes.
+                class InitialSources {
+                    private boolean attempted;
+
+                    void prepare(Stage.Answer answer) throws IOException, InterruptedException {
+                        if (attempted || policies.supplementary() || !ReferenceSubmission.isAudit(answer.data())
+                                || ctx.heldReplyOnly()) return;
+                        attempted = true;
+                        var lookup = grant.channel.preprints();
+                        if (lookup.isEmpty()) return;
+                        check(ctx, round, grant, policies);
+                        ReferenceStageSources.obtain(ctx, lookup.get(), grant::active, activity -> update(ctx, activity));
+                        checkRules(round, grant, policies);
+                        if (!grant.active()) throw new IOException("委托失效。");
+                    }
+                }
+                var sources = new InitialSources();
                 var fixed = FormatRepair.read(assignment, original.text(),
                         text -> {
                             var received = receive(stage, repaired(original, text), request, started, search, false,
@@ -1197,7 +1215,11 @@ public final class ResearchPilot implements AutoCloseable {
                             if (coordination != null) coordination.checkDelivery(received.answer(), reviewMaterials);
                             else if (stage instanceof ReferenceStage) {
                                 ReferenceStage.checkOmissionDelivery(ctx, received.answer(), blindAnswer);
-                                if (blindAnswer == null) ReferenceStage.checkInitialSpacing(ctx, received.answer());
+                                if (blindAnswer == null) {
+                                    sources.prepare(received.answer());
+                                    // A pause during acquisition still holds the paid reply without a repair request.
+                                    if (!ctx.heldReplyOnly()) ReferenceStage.checkInitialSpacing(ctx, received.answer());
+                                }
                             }
                             return received;
                         },
@@ -1224,18 +1246,6 @@ public final class ResearchPilot implements AutoCloseable {
             if (!held) update(ctx, "核对结果并保存本篇证据");
             checkRules(round, grant, policies);
             if (!grant.active()) throw new IOException("委托失效。");
-            if (!held && stage instanceof ReferenceStage && !policies.supplementary() && second == null
-                    && ReferenceSubmission.isAudit(response.answer().data())) {
-                var lookup = grant.channel.preprints();
-                if (lookup.isPresent()) {
-                    check(ctx, round, grant, policies);
-                    ReferenceStageSources.obtain(ctx, lookup.get(), grant::active, activity -> update(ctx, activity));
-                    // A pause while downloading still holds the paid reply without adopting it.
-                    held = ctx.heldReplyOnly();
-                    checkRules(round, grant, policies);
-                    if (!grant.active()) throw new IOException("委托失效。");
-                }
-            }
             if (!held && reviewMaterials != null && !reviewMaterials.equals(ReviewMaterials.freeze(ctx)))
                 throw new RulesChanged();
             var parsed = response.parsed();

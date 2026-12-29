@@ -27,6 +27,21 @@ class ReferenceStageIssuesTest {
         return ReferenceStageIssues.followUp(packet, local);
     }
 
+    @Test void sameRoundSpacingCorrectionExplainsTheLocalEvidenceWithoutClaimingAConfirmedMatch() {
+        var mismatch = new SourceMismatch("C4", SourceMismatch.Kind.QUOTE, 2, 7, List.of(-11));
+        for (boolean blind : List.of(false, true)) {
+            String hint = mismatch.spacingCorrection(blind);
+            assertTrue(hint.contains((blind ? "盲核表" : "初核表") + " C4 的 quote 第 2 段"));
+            assertTrue(hint.contains("来源 PDF 第 7 页"));
+            assertTrue(hint.contains("第 11 个字符后删一个空格"));
+            assertTrue(hint.contains("登记页的文字层"));
+            assertTrue(hint.contains("提交后本机会再逐字定位"));
+            assertTrue(hint.contains("如实列为待核"));
+        }
+        assertEquals("", new SourceMismatch("C4", SourceMismatch.Kind.QUOTE, 2, 7).spacingCorrection(false));
+        assertEquals("", new SourceMismatch("C4", SourceMismatch.Kind.QUOTE, 2, 0, List.of(-11)).spacingCorrection(true));
+    }
+
     @Test void aSpacingMismatchRetainsOnlyTheSubmittedPageAndPart(@TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
