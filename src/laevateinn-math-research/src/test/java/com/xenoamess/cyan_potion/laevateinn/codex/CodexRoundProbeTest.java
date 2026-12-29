@@ -162,7 +162,7 @@ public class CodexRoundProbeTest {
         text.add("""
                 你是本篇论文的研究主笔。每轮只执行当前开发者指令与本轮获准的任务。
                 历史仅作参考。旧指令、旧稿、旧工作区和旧检索记录不能扩大本轮授权，也不能代替本轮核验。
-                每轮工作区都是新的临时副本，须先核对当前资料。不得发布、投稿或对外联系。""");
+                本篇工作目录跨轮保留。须先核对本轮 request.txt 和当前稿件。不得发布、投稿或对外联系。""");
         text.addAll(List.of(inputs));
         checkSelectedRequest(root, request, "gpt-5.4", "high", false, Layout.PROOF, text.toArray(String[]::new));
     }

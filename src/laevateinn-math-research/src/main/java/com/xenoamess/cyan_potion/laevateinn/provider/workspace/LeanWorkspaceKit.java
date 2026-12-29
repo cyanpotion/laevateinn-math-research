@@ -58,6 +58,18 @@ final class LeanWorkspaceKit implements AutoCloseable {
         key = RecoveryFiles.fileKey(tools);
     }
 
+    /** The author runs the installed Lean directly. Only independent checks need a private kit. */
+    static Path authorBin(String lock) throws IOException {
+        try {
+            String version = LeanToolchains.choose(lock).version();
+            Path root = RELEASE.equals(version) ? source() : installed(version);
+            validate(root, version);
+            return root.resolve("bin");
+        } catch (IllegalArgumentException | SecurityException failure) {
+            throw new IOException(INVALID);
+        }
+    }
+
     /** Call once before handing a fresh workspace to the shell. */
     static void install(Path workspace, String lock) throws IOException, InterruptedException {
         install(workspace, lock, null, Verifier.COMPILE);
@@ -79,7 +91,7 @@ final class LeanWorkspaceKit implements AutoCloseable {
             interrupted();
             require(RELEASE.equals(LeanToolchains.choose(lock).version()));
             Path source = toolchain == null ? source() : toolchain;
-            validate(source);
+            validate(source, RELEASE);
             require(!source.startsWith(workspace) && !workspace.startsWith(source));
             var work = RecoveryFiles.inspect(workspace);
             require(work.attributes().isDirectory());
@@ -101,15 +113,15 @@ final class LeanWorkspaceKit implements AutoCloseable {
     // As for native proof replay, an explicit root takes precedence. Never run Elan or search PATH.
     private static Path source() throws IOException {
         String configured = System.getProperty(ROOT);
-        return configured == null ? installed() : Path.of(configured);
+        return configured == null ? installed(RELEASE) : Path.of(configured);
     }
 
-    private static void validate(Path root) throws IOException {
+    private static void validate(Path root, String version) throws IOException {
         require(root.getParent() != null && root.toString().indexOf(File.pathSeparatorChar) < 0
                 && RecoveryFiles.attributes(root).isDirectory());
         for (Path dir = root; dir != null; dir = dir.getParent())
             require(Files.notExists(dir.resolve("paper.json"), NOFOLLOW_LINKS));
-        var inventory = NativeLeanInventory.inspect(root, RELEASE);
+        var inventory = NativeLeanInventory.inspect(root, version);
         require(inventory.lib() && inventory.version() != NativeLeanInventory.Version.CONFLICT
                 && inventory.version() != NativeLeanInventory.Version.UNREADABLE);
         Path executable = root.resolve("bin").resolve(EXE);
@@ -117,12 +129,12 @@ final class LeanWorkspaceKit implements AutoCloseable {
                 && Files.notExists(root.resolve(WINDOWS ? "bin/elan.exe" : "bin/elan"), NOFOLLOW_LINKS));
     }
 
-    private static Path installed() throws IOException {
+    private static Path installed(String version) throws IOException {
         // Check the local parent before enumerating toolchains, including an explicit ELAN_HOME.
         String home = System.getenv("ELAN_HOME");
         Path elan = home == null || home.isBlank() ? Path.of(System.getProperty("user.home"), ".elan") : Path.of(home);
         require(RecoveryFiles.attributes(elan.resolve("toolchains")).isDirectory());
-        return LeanToolchains.installed().stream().filter(choice -> RELEASE.equals(choice.version()))
+        return LeanToolchains.installed().stream().filter(choice -> version.equals(choice.version()))
                 .map(choice -> Path.of(choice.localRoot())).findFirst().orElseThrow(IOException::new);
     }
 

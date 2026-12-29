@@ -42,8 +42,12 @@ class StudioRouteDescriptionTest {
         try (var channel = new StudioChannel(room, "trees", profile, 70, step, routes)) {
             String text = channel.description();
             assertTrue(text.contains("即使未启用 web_search，脚本仍可访问公开网络"), text);
-            assertTrue(text.contains("向外站发送稿件或其他副本资料的风险"), text);
-            assertTrue(text.contains("AppContainer 仍可能阻止访问本机回环代理或局域网"), text);
+            assertTrue(text.contains("当前用户权限") && text.contains("读写工作目录外的文件"), text);
+            assertTrue(text.contains("向外站发送资料") && text.contains("代理或目标网站不一定可达"), text);
+            assertTrue(text.contains("research-workspaces") && text.contains("每篇独立"), text);
+            assertTrue(text.contains("跨轮和重启后保留") && text.contains("新账号的主笔可查看已有文件"), text);
+            assertTrue(text.contains("请勿在材料和工作目录中放入令牌、密钥或私人资料"), text);
+            assertFalse(text.contains("临时副本") || text.contains("隔离 Shell") || text.contains("AppContainer"), text);
             assertTrue(text.contains("独立审稿和复核无 Shell") && text.contains("本机正式验收离线进行"), text);
             return text;
         }
@@ -53,7 +57,7 @@ class StudioRouteDescriptionTest {
         var routes = new ResearchRoutes(List.of(codex, responses));
         String text = preview(2, routes);
         assertTrue(text.startsWith(routes.description()), text);
-        assertTrue(text.contains("隔离 Shell") && text.contains("结果会发回模型"), text);
+        assertTrue(text.contains("Shell 命令") && text.contains("结果会发回模型"), text);
         assertTrue(text.contains("本机暂存 Lean 源码") && text.contains("独立复核无本机工具"), text);
         assertTrue(text.contains("公开检索　Responses　第 2 至 3 步、第 5 步独立审稿、第 6 步引用核验及独立补审"), text);
         assertFalse(text.contains("按需检索"), text);

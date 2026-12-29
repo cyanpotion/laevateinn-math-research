@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
-/** One bounded scan of the disposable copy while PaperWorkspace holds the shell lock. */
+/** One bounded scan of the paper workspace while PaperWorkspace holds the shell lock. */
 final class ResearchFiles {
     private static final int OUTPUT_BYTES = 12 * 1024;
     private static final int DIRECTORY_BATCH = 1024;

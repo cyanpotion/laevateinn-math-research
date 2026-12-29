@@ -98,6 +98,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
     private final StudioCanvas canvas = new StudioCanvas();
     private final Path home;
+
+    Path installation() { return home; }
     final Path profile;
     final StudioReadTools readTools = new StudioReadTools();
     StudioReading reading;
@@ -2483,7 +2485,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 部分轮次需要公开检索。独立审稿和盲核会另开请求，均可能消耗订阅用量。
                 允许在本篇本机 Git 保存英文新稿、编译 PDF、记录研究证据和 Lean 候选，
                 自动启用本篇生成的证明，执行受限本机核验并由独立模型复核全文，
-                在游戏目录更新经验并上架。不向期刊投稿，不发布预印本。Shell 仅限本轮隔离副本。
+                在游戏目录更新经验并上架。不向期刊投稿，不发布预印本。主笔命令以当前用户权限运行，工作目录按篇保留。
                 %s
                 你可随时暂停或插话。
                 %s要修改资料请取消，回研究桌编辑。原样确认即开始。

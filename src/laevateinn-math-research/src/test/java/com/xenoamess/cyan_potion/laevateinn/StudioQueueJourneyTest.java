@@ -246,12 +246,15 @@ final class StudioQueueJourneyTest {
                 "每步每组最多 1 轮", "第 4、6 步未通过且可修复时", "第 5 步已保存独立审稿表", "自动续组重新检索", "本组轮次用尽后自动续组，直至通过",
                 "必要时自动回第 4 步补验", "其他步骤达到本组轮次上限会停下", "续组不增加预算",
                 "预算不足、权限变化", "暂停后恢复或重启游戏须再次授权",
-                "自动研究协调轮", "隔离副本中读写文件", "执行 Shell 命令", "工具结果会发送给模型",
+                "当前用户权限读写文件", "向外站发送资料", "换号后可见本篇已有文件", "research-workspaces",
+                "主笔可在各篇独立的持久工作目录中读写文件", "执行 Shell 命令", "工具结果会发送给模型",
                 "每次回传工具结果另计一次请求", "盲核不使用本机工具", "独立审稿（含补审）交表后",
                 "同一版论文的两轮评分有分歧", "主笔会收到上轮审稿编号、分歧项的原分和依据", "两轮原分保留",
                 "独立审稿人不会收到上轮原分和评分依据")) {
             assertTrue(cancelled.text().contains(field), field);
         }
+        assertFalse(cancelled.text().contains("隔离副本"));
+        assertTrue(cancelled.text().indexOf("当前用户权限读写文件") < cancelled.text().indexOf("自动续组"));
         assertTrue(cancelled.text().indexOf("自动续组") < cancelled.text().indexOf(FIRST));
         assertTrue(cancelled.text().indexOf(FIRST) < cancelled.text().indexOf(SECOND));
         var edited = preview();

@@ -18,6 +18,7 @@ final class WorkspaceCommands implements AutoCloseable {
     static final int TIMEOUT_MS = 120_000;
     private final WorkspaceSession.Launcher launcher;
     private final BooleanSupplier valid;
+    private final int timeoutMillis;
     private WorkspaceSession session;
     private String id;
     private boolean ended;
@@ -25,6 +26,11 @@ final class WorkspaceCommands implements AutoCloseable {
     private final StringBuilder pending = new StringBuilder();
 
     WorkspaceCommands(WorkspaceSession.Launcher launcher, BooleanSupplier valid) {
+        this(launcher, valid, TIMEOUT_MS);
+    }
+
+    WorkspaceCommands(WorkspaceSession.Launcher launcher, BooleanSupplier valid, int timeoutMillis) {
+        this.timeoutMillis = timeoutMillis;
         this.launcher = launcher;
         this.valid = valid;
     }
@@ -32,13 +38,13 @@ final class WorkspaceCommands implements AutoCloseable {
     boolean active() { return session != null; }
 
     String busy() {
-        return "session_id=" + id + "\n命令占用本轮副本。请用 write_stdin 读取至退出，或先用 stop_command 终止。";
+        return "session_id=" + id + "\n命令占用工作目录。请用 write_stdin 读取至退出，或先用 stop_command 终止。";
     }
 
     String invoke(String name, JsonNode args) throws IOException, InterruptedException {
         boolean start = name.equals("exec_command");
         if (!start && (session == null || !id.equals(args.path("session_id").textValue())))
-            return "此命令编号在本轮副本中无效。";
+            return "此命令编号在本轮中无效。";
         if (name.equals("stop_command")) {
             if (args.size() != 1) return INVALID;
             close();
@@ -48,14 +54,14 @@ final class WorkspaceCommands implements AutoCloseable {
         if (wait != null && !wait.isNull() && (!wait.isIntegralNumber() || !wait.canConvertToLong()
                 || wait.longValue() < 0)) return INVALID;
         int millis = wait == null || wait.isNull() ? (start ? 10_000 : 1_000)
-                : (int) Math.min(TIMEOUT_MS, wait.longValue());
+                : (int) Math.min(Integer.MAX_VALUE, wait.longValue());
         if (start) {
             if (active()) return busy();
             String cmd = args.path("cmd").textValue();
             if (cmd == null || cmd.isBlank() || cmd.indexOf('\0') >= 0 || args.properties().stream().anyMatch(entry -> !START.contains(entry.getKey())))
                 return INVALID;
             id = UUID.randomUUID().toString();
-            session = launcher.start(cmd, TIMEOUT_MS, ResearchTools.REPLY_BUFFER, valid);
+            session = launcher.start(cmd, timeoutMillis, ResearchTools.REPLY_BUFFER, valid);
         } else {
             String input = args.path("chars").textValue();
             if (input == null || args.hasNonNull("end_input") && !args.get("end_input").isBoolean()

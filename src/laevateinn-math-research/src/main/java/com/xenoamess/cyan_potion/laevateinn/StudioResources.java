@@ -124,7 +124,7 @@ final class StudioResources {
     static String runtime(boolean present) {
         String version = CodexAppServer.REQUIRED_VERSION;
         // A regular file in the expected location is not proof of its version or integrity.
-        if (present) return "Codex 要求 " + version + " · 已找到文件，请点「检查 Codex」 · 授权协调轮可在隔离副本用 Shell";
+        if (present) return "需 Codex " + version + "。已找到文件，点「检查 Codex」。授权主笔以当前用户权限运行联网 Shell";
         return "缺少 Codex " + version + "。发行包见 README.txt，源码版见 docs/getting-started.md";
     }
 

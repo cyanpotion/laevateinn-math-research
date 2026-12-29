@@ -161,7 +161,8 @@ final class StudioResourcesTest {
         String present = StudioResources.runtime(true);
         assertTrue(present.contains("已找到文件"));
         assertTrue(present.contains("检查 Codex"));
-        assertTrue(present.contains("授权协调轮") && present.contains("隔离副本") && present.contains("Shell"));
+        assertTrue(present.contains("授权主笔") && present.contains("当前用户权限") && present.contains("联网 Shell"));
+        assertFalse(present.contains("隔离副本"));
         var canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();
         try {

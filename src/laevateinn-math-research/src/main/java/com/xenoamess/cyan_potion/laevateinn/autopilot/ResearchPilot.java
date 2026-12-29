@@ -103,7 +103,7 @@ public final class ResearchPilot implements AutoCloseable {
             INDEPENDENT_FORMAT("独立答复格式未通过检查，未发协调请求"),
             INDEPENDENT_SHEET("独立评分表或本版核对码不符，未发协调请求"),
             COORDINATOR_FORMAT("协调答复格式未通过检查"),
-            WORKSPACE("研究工作副本或本版源码草稿无法安全读写，请检查本机隔离环境、档案与磁盘空间。"),
+            WORKSPACE("无法读写本篇工作目录或源码草稿，请检查安装目录权限、其他窗口的占用和磁盘空间。"),
             LOCAL_REVIEW("协调答复已解析，本机核验或保存中断"),
             INCOMPLETE("回复不完整");
 

@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Only the model is scripted. The native server calls real tools in disposable Windows workspaces. */
+/** Only the model is scripted. The native server calls real Windows workspace tools. */
 @EnabledOnOs(OS.WINDOWS)
 @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
@@ -44,11 +44,13 @@ class CodexShellJourneyTest {
     @Test @Timeout(120)
     @EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
     void repairsTheSameFileAfterReceivingTheCompilerError(@TempDir Path root) throws Exception {
-        Path parent = Files.createDirectory(root.resolve("workspaces"));
-        try (var paper = PaperWorkspace.open(parent, "Prove n = n.", "leanprover/lean4:v4.37.1", () -> true)) {
+        Path shelf = Files.createDirectory(root.resolve("researches"));
+        String id = UUID.randomUUID().toString();
+        try (var paper = PaperWorkspace.author(root, shelf, id, "version", "Prove n = n.",
+                "leanprover/lean4:v4.37.1", () -> true, null)) {
             CodexRoundProbeTest.runLocal(root.resolve("server"), exchange -> respond(exchange, this::next), server -> {
                 server.enableResearchTools(paper.tools());
-                server.startRoundThread("gpt-6-astra", "Use only the isolated proof workspace.");
+                server.startRoundThread("gpt-6-astra", "Work in the paper directory.");
                 server.startTurn("Prove n = n for natural numbers and check it with Lean.", "high");
                 var result = server.awaitCompletion(Duration.ofSeconds(75), _ -> {});
                 if (failure != null) throw failure;
@@ -57,8 +59,9 @@ class CodexShellJourneyTest {
             });
         }
         assertEquals(7, requests.get());
-        try (var files = Files.list(parent)) {
-            assertTrue(files.findAny().isEmpty());
+        assertEquals(FIXED, Files.readString(root.resolve("research-workspaces/paper-" + id).resolve(FILE)));
+        try (var resumed = PaperWorkspace.author(root, shelf, id, "version", "Continue.", "", () -> true, null)) {
+            assertEquals(FIXED, resumed.draft().solution());
         }
     }
 

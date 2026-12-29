@@ -117,14 +117,24 @@ class StudioExecutionRoutesTest {
     private static final class Capture implements ResearchProvider {
         final List<Request> requests = new ArrayList<>();
         List<String> sources = SOURCES;
+        boolean exerciseFiles;
 
         @Override public String id() { return "synthetic"; }
         @Override public String label() { return "Fixture"; }
         @Override public Set<Capability> capabilities() { return Set.of(Capability.WEB_SEARCH); }
         @Override public Session open(Request request) {
             return new Session() {
-                @Override public Result execute(Control control) throws IOException {
+                @Override public Result execute(Control control) throws IOException, InterruptedException {
                     control.check();
+                    if (exerciseFiles && !request.independent()) {
+                        var args = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+                                .put("path", "notes/step-two.txt");
+                        if (requests.isEmpty()) {
+                            assertEquals("saved", request.tools().call("save", "write_file", args.put("content", "tree")));
+                        } else {
+                            assertEquals("tree", request.tools().call("resume", "read_file", args));
+                        }
+                    }
                     requests.add(request);
                     return new Result("See https://example.org/text-only", request.search() ? sources : List.of(), 8, 3);
                 }
@@ -137,6 +147,7 @@ class StudioExecutionRoutesTest {
     void onlyTheCoordinatorGetsShellNetworkInstructionsEvenWhenSearchIsDisabled(Mode mode) throws Exception {
         room.execution.save(RESEARCH, mode);
         var capture = new Capture();
+        capture.exerciseFiles = true;
         var book = room.notebook;
         var card = book.topics().add("Trees", "Count the edges of a tree.");
         String id = book.startReviewed(card, "", 10, Notebook.Harness.valueOf(mode.name())).id();
@@ -145,15 +156,18 @@ class StudioExecutionRoutesTest {
             for (int step : List.of(2, 7)) {
                 channel.coordinate(UUID.randomUUID(), TASK, step == 2, step, revision, false);
                 var request = capture.requests.getLast();
+                assertEquals("tree", Files.readString(home.resolve("research-workspaces/paper-" + id + "/notes/step-two.txt")));
                 assertEquals(step == 2, request.search());
                 assertNotNull(request.tools());
                 String help = request.message().instructions();
+                assertTrue(help.contains("当前用户权限") && help.contains("跨轮保留"));
+                assertTrue(help.contains("旧文件仅供参考") && help.contains("工作目录文件不会自动提交"));
                 assertTrue(help.contains("run_shell 和 exec_command 可出站访问公开网络"));
                 assertTrue(help.contains("不得向外站发送未公开稿件"));
                 assertTrue(help.contains("不得把令牌、密钥或代理密码写入命令、环境变量、日志或工具输出"));
                 assertTrue(help.contains("必搜轮次仍须调用 web_search") && help.contains("不能替代检索证据"));
                 assertTrue(help.contains("本机正式验收离线进行"));
-                assertFalse(help.contains("命令不联网"));
+                assertFalse(help.contains("命令不联网") || help.contains("临时研究副本") || help.contains("AppContainer"));
             }
             channel.sendObserved(UUID.randomUUID(), TASK, true, true, 5);
             var review = capture.requests.getLast();

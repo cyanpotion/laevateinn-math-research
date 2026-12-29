@@ -30,7 +30,7 @@ import static java.nio.file.StandardCopyOption.COPY_ATTRIBUTES;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
 
-/** A disposable copy for one coordinator request. Even successful commands leave untrusted files. */
+/** A turn owns a process tree and a lock. Author files persist. Independent trials use disposable copies. */
 public final class PaperWorkspace implements AutoCloseable {
     private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
     private static final int OUTPUT = 12 * 1024;
@@ -47,6 +47,7 @@ public final class PaperWorkspace implements AutoCloseable {
     private final Cleanup cleanup;
     private WorkspaceCommands commands;
     private boolean online;
+    private boolean persistent;
     private boolean closed;
     private boolean damaged;
     private boolean prepared;
@@ -88,6 +89,78 @@ public final class PaperWorkspace implements AutoCloseable {
         var work = open(parent, input, leanLock, valid, OUTPUT, java.util.Objects.requireNonNull(route));
         work.online = true;
         return work;
+    }
+
+    /** A paper keeps one directory across steps, retries, account changes and restarts. */
+    public static PaperWorkspace author(Path installation, Path collection, String id, String revision,
+                                        String input, String leanLock, BooleanSupplier valid, NetworkProxy route)
+            throws IOException, InterruptedException {
+        if (Thread.interrupted()) throw new InterruptedException();
+        if (!valid.getAsBoolean() || revision == null || revision.isBlank()) throw new IOException();
+        Path bin = null;
+        if (!leanLock.isBlank()) {
+            try { bin = LeanWorkspaceKit.authorBin(leanLock); }
+            catch (IOException unavailable) { /* Other author tools can still run. */ }
+        }
+        var directory = PaperDirectory.acquire(installation, collection, id);
+        try {
+            var processes = AuthorCommands.create(directory.root(), route, bin);
+            try {
+                var work = new PaperWorkspace(directory.root(), leanLock, valid,
+                        command -> processes.run(command, ResearchTools.REPLY_BUFFER, valid),
+                        () -> { try (directory) { processes.close(); } });
+                work.commands = new WorkspaceCommands(processes.launcher(), valid, 0);
+                work.persistent = true;
+                work.online = true;
+                work.prepared = true;
+                work.missingLean = bin == null && !leanLock.isBlank();
+                work.beginRevision(directory.state(), revision);
+                work.write("request.txt", input);
+                return work;
+            } catch (Throwable failure) {
+                try { processes.close(); } catch (IOException error) { failure.addSuppressed(error); }
+                throw failure;
+            }
+        } catch (Throwable failure) {
+            try { directory.close(); } catch (IOException error) { failure.addSuppressed(error); }
+            throw failure;
+        }
+    }
+
+    // On a new edition the notebook becomes the baseline. Keep the outgoing draft even if it
+    // never reached the provider. Moving it first makes an interrupted transition restartable.
+    private void beginRevision(Path state, String revision) throws IOException {
+        check();
+        Path marker = state.resolve("revision");
+        var original = existing(marker);
+        if (original != null) {
+            if (revision.equals(read(marker, original))) return;
+            if (hasManuscript()) {
+                Path source = file(MANUSCRIPT, false);
+                Path backup = file("history/main-" + java.util.UUID.randomUUID() + ".tex", true);
+                check();
+                Files.move(source, backup, ATOMIC_MOVE);
+            }
+        }
+        write(marker, revision);
+    }
+
+    private boolean retained(String name) throws IOException {
+        if (!persistent) return false;
+        try {
+            file(name, false);
+            return true;
+        } catch (NoSuchFileException absent) {
+            return false;
+        }
+    }
+
+    public synchronized boolean hasManuscript() throws IOException {
+        return retained(MANUSCRIPT);
+    }
+
+    private void seed(String name, String text) throws IOException {
+        if (!text.isEmpty() && !retained(name)) write(name, text);
     }
 
     // Fixed host operation only. Never expose the unfiltered child output through the research tools.
@@ -223,14 +296,14 @@ public final class PaperWorkspace implements AutoCloseable {
                         + "the changes. To append, put @@, +lines, then *** End of File on separate lines.", "patch"),
                 define("write_file", "Create or replace a UTF-8 file in the research copy. Creates parent folders.",
                         "path", "content"),
-                define("run_shell", "Run a command in the isolated research copy using "
+                define("run_shell", "Run a command in the paper workspace using "
                         + (WINDOWS ? "Windows cmd.exe" : "/bin/sh") + "." + access + " Check exit status and diagnostics.",
                         "command")));
         if (commands != null) {
-            definitions.add(define("exec_command", "Run an interactive command in the isolated copy via "
+            definitions.add(define("exec_command", "Run an interactive command in the paper workspace via "
                     + (WINDOWS ? "cmd.exe" : "/bin/sh") + " (pipes, no PTY)." + access + " Returns complete lines. "
                     + "If session_id is returned, use write_stdin until exit or stop_command before other operations. "
-                    + "This request only. Same 120 s timeout as run_shell. Pass null for default wait.",
+                    + "The process lasts at most this turn. Pass null for default wait.",
                     "cmd", "yield_time_ms"));
             definitions.add(define("write_stdin", "Send UTF-8 chars including any newline. Empty chars polls. "
                     + "Set end_input=true for EOF, otherwise false or null. Returns new complete lines, "
@@ -241,7 +314,7 @@ public final class PaperWorkspace implements AutoCloseable {
         }
         if (proofInventory && proofTrial) {
             definitions.add(define(PATCH_AND_CHECK, "Apply one multi-file patch using apply_patch syntax. "
-                    + "Only after the whole patch succeeds, run lean lean/Solution.lean once in the isolated copy. "
+                    + "Only after the whole patch succeeds, run lean lean/Solution.lean once in the workspace. "
                     + "A first line of 'patched' means the edit was applied even if the trial failed. "
                     + "Inspect the diagnostics before editing again. This trial cannot verify a submission.", "patch"));
         }
@@ -303,7 +376,7 @@ public final class PaperWorkspace implements AutoCloseable {
             }
         } catch (IOException | InvalidPathException denied) {
             if (interactive) commands.close();
-            result = interactive || patched || name.equals("run_shell") ? "隔离命令无法运行。检查隔离环境和参数，不算编译成功。"
+            result = interactive || patched || name.equals("run_shell") ? "命令无法运行。请检查工作目录、命令和参数，不能视为编译成功。"
                     : trial ? "未应用补丁，未试编。请只提供 patch 参数，检查各文件的路径、补丁格式与唯一上下文。"
                     : name.equals("apply_patch") ? "未应用补丁。请检查各文件的路径、补丁格式与唯一上下文。"
                     : "无法访问该路径。请使用当前副本内的普通文件和相对路径。";
@@ -414,7 +487,7 @@ public final class PaperWorkspace implements AutoCloseable {
         for (String part : name.replace('\\', '/').split("/", -1)) {
             if (part.isBlank() || part.endsWith(" ") || part.endsWith(".") || part.contains(":")
                     || part.codePoints().anyMatch(Character::isISOControl) || DEVICE.matcher(part).matches()
-                    || Set.of(".git", "tools", "packages").contains(part.toLowerCase(Locale.ROOT)))
+                    || Set.of(".git", PaperDirectory.STATE, ".author-tmp", "tools", "packages").contains(part.toLowerCase(Locale.ROOT)))
                 throw new IOException();
             path = path.resolve(part);
             if (!path.startsWith(root)) throw new IOException();
@@ -660,7 +733,7 @@ public final class PaperWorkspace implements AutoCloseable {
     public synchronized void restoreManuscript(String body) throws IOException {
         if (commands != null && commands.active()) throw new IOException();
         check();
-        if (body == null || body.isEmpty()) return;
+        if (body == null || body.isEmpty() || hasManuscript()) return;
         checkManuscript(body);
         write(MANUSCRIPT, body);
     }
@@ -687,9 +760,9 @@ public final class PaperWorkspace implements AutoCloseable {
         if (commands != null && commands.active()) throw new IOException();
         check();
         ProofScratch.checkClaims(draft.claims());
-        if (!draft.challenge().isEmpty()) write(CHALLENGE, draft.challenge());
-        if (!draft.solution().isEmpty()) write(SOLUTION, draft.solution());
-        if (!draft.claims().isEmpty()) write(CLAIMS, draft.claims());
+        seed(CHALLENGE, draft.challenge());
+        seed(SOLUTION, draft.solution());
+        seed(CLAIMS, draft.claims());
     }
 
     /** Attach only the authorized previous edition's files. Nothing under previous/ is collected by draft(). */
@@ -723,8 +796,12 @@ public final class PaperWorkspace implements AutoCloseable {
             OutboundMaterial.check(text, true);
         }
         Path target = destination("previous/" + name);
-        if (existing(target) != null) throw new IOException("上版参考文件已存在，未覆盖。");
-        edits.add(new Edit(target, null, text));
+        var current = existing(target);
+        if (current != null) {
+            if (!persistent) throw new IOException("上版参考文件已存在，未覆盖。");
+            if (read("previous/" + name).equals(text)) return;
+        }
+        edits.add(new Edit(target, current, text));
     }
 
     private String optional(String path) throws IOException {

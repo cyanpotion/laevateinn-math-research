@@ -28,7 +28,7 @@ import static com.xenoamess.cyan_potion.laevateinn.inference.ResponseTransport.J
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** A loopback Responses service drives a real AppContainer command in an otherwise empty copy. */
+/** A loopback Responses service drives a real author command in a persistent workspace. */
 @EnabledOnOs(OS.WINDOWS)
 @Timeout(30)
 class ResponsesInteractiveJourneyTest {
@@ -142,9 +142,11 @@ class ResponsesInteractiveJourneyTest {
         server.createContext("/v1/responses", exchange -> respond(exchange, disconnectAt, next));
         server.start();
         URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/");
-        try (var paper = PaperWorkspace.open(parent, "fixture", "", () -> true);
+        String paperId = UUID.randomUUID().toString();
+        Path shelf = Files.createDirectory(parent.resolve("researches"));
+        try (var paper = PaperWorkspace.author(parent, shelf, paperId, "v1", "fixture", "", () -> true, null);
              var client = new ResponsesClient(base, HttpClient.Builder.NO_PROXY)) {
-            var result = client.respondWithTools("fixture", "chosen", "high", "Use the isolated command.",
+            var result = client.respondWithTools("fixture", "chosen", "high", "Run the command in this paper directory.",
                     "fixture", paper.tools(true), 20, activity, progress, null);
             if (failure != null) throw failure;
             assertEquals("done", result.text());
@@ -161,9 +163,8 @@ class ResponsesInteractiveJourneyTest {
         }
         assertEquals(reserved, posted);
         assertEquals(posted.size(), new HashSet<>(posted).size());
-        try (var remaining = Files.list(parent)) {
-            assertTrue(remaining.findAny().isEmpty());
-        }
+        var copy = parent.resolve("research-workspaces/paper-" + paperId);
+        assertEquals("fixture", Files.readString(copy.resolve("request.txt")));
     }
 
     private void respond(HttpExchange exchange, int disconnectAt, BiFunction<Integer, String, Tool> next)
