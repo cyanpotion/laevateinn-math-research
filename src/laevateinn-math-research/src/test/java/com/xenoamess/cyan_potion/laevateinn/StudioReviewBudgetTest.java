@@ -1,11 +1,15 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
@@ -32,6 +36,74 @@ final class StudioReviewBudgetTest {
     private StudioBudget.Ticket begin(StudioBudget budget, String paper, int step, boolean independent)
             throws IOException {
         return budget.begin(owner, paper, step, independent, "test-model", UUID.randomUUID());
+    }
+
+    private static ResearchRun dispatch(ResearchRun ready) {
+        return ready.dispatch("v5-" + "c".repeat(64), "rules", ResearchRun.CallIds.random());
+    }
+
+    private static ResearchRun choose(ResearchRun run, String option) {
+        return StudioReview.apply(run, StudioReview.template(run).replaceFirst("选择=", "选择=" + option));
+    }
+
+    @Test void finalBlindCallBeforeAThrottledCoordinatorStillExplainsRecoveryAfterRestart() throws Exception {
+        var budget = configured(6, 6);
+        var first = dispatch(ResearchRun.start("one", 6, 1));
+        var next = dispatch(first.reject(first.pending().id(), ResearchPilot.RATE_LIMIT_GAP).recover());
+        var sent = dispatch(next.reject(next.pending().id(), ResearchPilot.budgetGap(next.gaps())).recover());
+        var attempt = sent.pending();
+        var calls = attempt.calls();
+        try (var blind = budget.begin(owner, "one", 6, true, true, "blind", calls.independent())) {
+            blind.finish(Outcome.COMPLETED);
+        }
+        try (var main = budget.begin(owner, "one", 6, false, "main", calls.coordinator())) {
+            main.finish(Outcome.REJECTED);
+        }
+        var blocked = sent.interrupted(attempt.id(), ResearchPilot.RATE_LIMIT_GAP + "（记录 2）")
+                .withInstructionReceipt(attempt, new ResearchRun.InstructionReceipt(calls.coordinator(), false, List.of()));
+        var mapper = new ObjectMapper();
+        var paused = mapper.readValue(mapper.writeValueAsBytes(blocked.pause()), ResearchRun.class);
+        String advice = String.join(" ", StudioReview.guidance(paused));
+        assertTrue(advice.contains("恢复研究") && advice.indexOf("恢复研究") < advice.indexOf("已解除"));
+        var restored = choose(paused, "恢复");
+        assertTrue(ResearchPilot.rateLimited(restored));
+        assertFalse(StudioReview.budgetPause(restored));
+        assertNull(StudioHandoff.researchStop(restored));
+        var receipts = BudgetLog.load(profile).receipts();
+        assertEquals(List.of("independent", "coordinator"), receipts.stream().map(r -> r.request().role()).toList());
+        for (String view : List.of(StudioReview.template(restored), StudioTimeline.report(restored))) {
+            assertTrue(view.contains("服务限流") && view.contains("管理用量"), view);
+            assertTrue(view.contains("已解除") && view.contains("续组") && view.contains("自动研究"), view);
+            assertFalse(view.contains("交接研究") || view.contains(calls.coordinator().toString()), view);
+        }
+        var limited = choose(restored, "已解除");
+        assertEquals(ResearchRun.Status.LIMIT, limited.status());
+        var ready = choose(limited, "续组");
+        assertEquals(ResearchRun.Status.READY, ready.status());
+        assertEquals(1, ready.total());
+        assertEquals(6, ready.step());
+        assertEquals(receipts, BudgetLog.load(profile).receipts());
+        assertTrue(StudioReview.guidance(ready).isEmpty());
+    }
+
+    @Test void onlyTheCurrentTransportLimitQualifiesAndAccountSuspensionKeepsItsSeparateAdvice() {
+        var sent = dispatch(ResearchRun.start("one", 6, 2));
+        var id = sent.pending().id();
+        var refused = sent.reject(id, ResearchPilot.RATE_LIMIT_GAP);
+        var guidance = String.join(" ", StudioReview.guidance(refused.instruct("note", "private")));
+        assertTrue(guidance.contains("服务限流") && guidance.contains("管理用量"));
+        assertFalse(guidance.contains("续组") || guidance.contains("private"));
+        assertEquals(0, choose(refused, "已解除").used());
+        var next = dispatch(refused.recover());
+        var account = next.interrupted(next.pending().id(), Unavailable.Issue.UNKNOWN.acceptedGap(next.gaps()));
+        var recovery = String.join(" ", StudioReview.guidance(account));
+        assertTrue(recovery.contains("核对后恢复") && recovery.contains("原账号"));
+        var quoted = sent.finish(id, new StepReport(sent.pending().revision(), "private", StepReport.Meaning.BLOCKED,
+                "", List.of(ResearchPilot.RATE_LIMIT_GAP), List.of()));
+        for (var run : List.of(account, quoted, sent.uncertain(id), refused.recover(),
+                next.reject(next.pending().id(), ResearchPilot.budgetGap(next.gaps())))) {
+            assertFalse(String.join(" ", StudioReview.guidance(run)).contains("服务限流"));
+        }
     }
 
     @Test void aRecoveredSheetRequiresTheExactSettledReviewerTicket() throws Exception {

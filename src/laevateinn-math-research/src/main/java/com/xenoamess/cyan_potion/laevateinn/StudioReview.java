@@ -392,6 +392,8 @@ final class StudioReview {
     }
 
     static List<String> guidance(ResearchRun run) {
+        String rateLimit = StudioReviewBudget.rateLimit(run);
+        if (!rateLimit.isEmpty()) return List.of(rateLimit, CHECK_ACCOUNT, REAUTHORIZE);
         String citation = citationNotice(run);
         if (!citation.isEmpty()) {
             return List.of(citation + "。请按来源 PDF 从第 1 页起算的实际页序填写精确页码，"
