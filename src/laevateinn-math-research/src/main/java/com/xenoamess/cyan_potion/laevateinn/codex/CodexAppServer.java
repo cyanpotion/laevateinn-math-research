@@ -15,10 +15,12 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -41,6 +43,7 @@ public final class CodexAppServer implements AutoCloseable {
     private String userAgent;
     private String threadId;
     private Consumer<JsonNode> rateLimits;
+    private final Set<String> turnIds = new HashSet<>();
     private long turnStarted;
     private Counts tokenBaseline;
     private volatile PendingTurn turn;
@@ -356,7 +359,10 @@ public final class CodexAppServer implements AutoCloseable {
             pendingSteer = null;
             turnStarted = reply.sequence();
             collecting = false;
-            turn = new PendingTurn(threadId, required(reply.body().path("turn"), "id"));
+            String id = required(reply.body().path("turn"), "id");
+            // A reused ID would let late messages and tool calls reach a different turn's grant.
+            if (!turnIds.add(id)) throw new CodexExchangeException(Stage.REPLY, Reason.MISMATCH);
+            turn = new PendingTurn(threadId, id);
             return turn.turnId();
         } finally {
             // The server may have begun work. Do not issue another turn on an ambiguous acknowledgement.

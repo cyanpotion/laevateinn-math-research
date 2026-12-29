@@ -142,6 +142,59 @@ class CodexResearchProviderTest {
         }
     }
 
+    @Test void paperDelegationsWithMatchingNativeIdsKeepTheirOwnThreads() throws Exception {
+        var network = new NetworkProxy(home);
+        try (var first = new CodexResearchProvider(binding, network, true, true);
+             var other = new CodexResearchProvider(binding, network, true, true)) {
+            server.events = completed("one");
+            try (var session = first.open(coordinator("first paper"))) {
+                assertEquals("one", session.execute(control).text());
+            }
+            var original = server.pipe;
+            server.events = completed("two");
+            try (var session = other.open(coordinator("second paper"))) {
+                assertEquals("two", session.execute(control).text());
+            }
+            assertNotSame(original, server.pipe);
+            assertEquals("thread/start", server.pipe.sent(0).path("method").textValue());
+            assertFalse(server.pipe.sent(1).toString().contains("first paper"));
+            original.send(secondTurn("one again"));
+            try (var session = first.open(coordinator("resume first"))) {
+                assertEquals("one again", session.execute(control).text());
+            }
+            assertEquals("resume first", original.sent(2).at("/params/input/0/text").textValue());
+            assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(2));
+            assertEquals(2, bindings);
+        }
+    }
+
+    @Test void repeatedNativeTurnIdCannotActivateTheNextWorkspace() throws Exception {
+        server.events = completed("first") + secondTurn("second") + """
+                {"id":4,"result":{"turn":{"id":"A"}}}
+                {"id":20,"method":"item/tool/call","params":{"threadId":"T","turnId":"A","callId":"late",\
+                "namespace":"research_tools","tool":"check_draft","arguments":{"section":2}}}
+                """ + completed("stale");
+        var calls = new AtomicInteger();
+        var request = new Request(UUID.randomUUID(), new Message("rules", "third"), "chosen", "high",
+                false, false, tools(calls), true);
+        try (var paper = new CodexResearchProvider(binding, new NetworkProxy(home), true, true)) {
+            for (var input : List.of("first", "second")) {
+                try (var turn = paper.open(coordinator(input))) {
+                    assertEquals(input, turn.execute(control).text());
+                }
+            }
+            try (var turn = paper.open(request)) {
+                var failure = assertThrows(Unavailable.class, () -> turn.execute(control));
+                assertEquals(Delivery.UNKNOWN, failure.delivery());
+                assertEquals(Unavailable.Issue.PROTOCOL, failure.issue());
+            }
+            assertEquals(0, calls.get());
+            assertEquals(1, bindings);
+            assertFalse(server.pipe.isAlive());
+            assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(4));
+        }
+    }
+
     @ParameterizedTest @ValueSource(booleans = {true, false})
     void reportCoordinatorFailureExactlyOnceEvenAfterAnEarlierSuccess(boolean retained) throws Exception {
         var observations = new java.util.ArrayList<ResearchAgent.FailureDiagnostic>();
