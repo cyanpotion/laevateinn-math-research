@@ -215,6 +215,59 @@ final class ResearchPilotFlowTest {
         return result;
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"local", "pause", "authorized"})
+    void queuedPaperOnlyAcceptsInstructionsFromItsOwnGrant(String action) throws Exception {
+        var other = notebook.start(notebook.topics().add("Polygons", "How many sides has a square?").id(), "");
+        var release = new CompletableFuture<Void>();
+        var entered = new CountDownLatch(1);
+        var first = new LocalChannel() {
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                entered.countDown();
+                release.join();
+                assertFalse(message.input().contains(STEER));
+                return BLOCKED;
+            }
+        };
+        var second = new LocalChannel() {
+            @Override String answer(int step, Message message) {
+                if (!action.equals("pause")) assertTrue(message.input().contains(STEER));
+                return BLOCKED;
+            }
+        };
+        try (var pilot = pilot(ignored -> {})) {
+            var running = pilot.start(notebook.run(other.id()).orElseThrow(), 70,
+                    Stage.revisionOf(notebook, other.id()), first).toCompletableFuture();
+            var ready = notebook.run(id).orElseThrow();
+            var queued = pilot.start(ready, 70, revision, second).toCompletableFuture();
+            ResearchRun saved;
+            try {
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                var window = new Notebook(home, profile);
+                saved = switch (action) {
+                    case "local" -> window.saveRun(id, ready.instruct("local", STEER));
+                    case "pause" -> window.saveRun(id, window.saveRun(id, ready.pause()).resume());
+                    case "authorized" -> pilot.instruct(id, STEER);
+                    default -> throw new AssertionError(action);
+                };
+            } finally {
+                release.complete(null);
+            }
+            running.get(10, TimeUnit.SECONDS);
+            if (action.equals("authorized")) {
+                queued.get(10, TimeUnit.SECONDS);
+                assertEquals(List.of(1), second.main);
+            } else {
+                var failure = assertThrows(ExecutionException.class, () -> queued.get(10, TimeUnit.SECONDS));
+                assertInstanceOf(IOException.class, failure.getCause());
+                assertTrue(second.main.isEmpty());
+                assertEquals(saved, new Notebook(home, profile).run(id).orElseThrow());
+            }
+        } finally {
+            release.complete(null);
+        }
+    }
+
     @ParameterizedTest(name = "journal policy unchecked = {0}")
     @ValueSource(booleans = {false, true})
     void futureAuthorDutiesDoNotExcuseAnUncheckedJournalPolicy(boolean unchecked) throws Exception {

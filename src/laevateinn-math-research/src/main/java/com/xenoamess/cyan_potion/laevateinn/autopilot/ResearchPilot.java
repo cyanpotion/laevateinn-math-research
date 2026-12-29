@@ -391,16 +391,38 @@ public final class ResearchPilot implements AutoCloseable {
         final int target;
         final Channel channel;
         final String selection;
+        final Set<String> liveInstructions = ConcurrentHashMap.newKeySet();
+        int checkedEvents;
         volatile String revision;
         volatile Coordinator coordinator;
         // Single-use, confined to one paper's active grant. A new grant starts without receipts.
         volatile ProofRetry proofRetry;
 
-        Grant(int target, Channel channel, String revision) throws IOException {
+        Grant(ResearchRun approved, int target, Channel channel, String revision) throws IOException {
+            checkedEvents = approved.history().size();
             this.target = target;
             this.channel = channel;
             this.revision = revision;
             this.selection = rules.selectionRevision();
+        }
+
+        // A different window can save a local-only note or clear a hold while this paper waits.
+        // Only the scheduler for this grant advances the cursor in the append-only journal.
+        boolean accepts(ResearchRun ready) {
+            var history = ready.history();
+            if (history.size() < checkedEvents) return false;
+            for (int i = checkedEvents; i < history.size(); i++) {
+                var event = history.get(i);
+                switch (event.action()) {
+                    case PAUSE, STOP, RESUME -> { return false; }
+                    case INSTRUCT -> {
+                        if (!liveInstructions.remove(event.instruction().id())) return false;
+                    }
+                    default -> { }
+                }
+            }
+            checkedEvents = history.size();
+            return true;
         }
 
         boolean active() { return !closed && channel.valid(); }
@@ -437,7 +459,7 @@ public final class ResearchPilot implements AutoCloseable {
                 || !revision.equals(Stage.revisionOf(notebook, id))) {
             throw new IOException("稿件、账号或研究进度已变化。");
         }
-        Grant grant = new Grant(target, channel, revision);
+        Grant grant = new Grant(expected, target, channel, revision);
         if (grants.putIfAbsent(id, grant) != null) throw new IOException("本篇已经开始研究。");
         try {
             return scheduler.schedule(id).whenComplete((run, failure) -> {
@@ -465,8 +487,10 @@ public final class ResearchPilot implements AutoCloseable {
 
     public ResearchRun instruct(String id, String text) throws IOException {
         var instruction = UUID.randomUUID();
-        var next = change(id, run -> run.instruct(instruction.toString(), text));
         Grant grant = grants.get(id);
+        // Register before publishing the transition so a queued paper can prepare immediately.
+        if (grant != null) grant.liveInstructions.add(instruction.toString());
+        var next = change(id, run -> run.instruct(instruction.toString(), text));
         var current = grant == null ? null : grant.coordinator;
         if (current != null && current.attempt.equals(next.pending()) && grant.active()
                 && next.status() == ResearchRun.Status.PENDING) {
@@ -480,7 +504,8 @@ public final class ResearchPilot implements AutoCloseable {
     private ResearchScheduler.Prepared prepare(ResearchRun ready) throws IOException, InterruptedException {
         Grant grant = grants.get(ready.id());
         Stage stage = stages.get(ready.step());
-        if (stage == null || grant == null || !grant.active()) throw new IOException("研究授权已失效。");
+        if (stage == null || grant == null || !grant.active() || !grant.accepts(ready))
+            throw new IOException("研究授权已失效。");
         Stage.Context context = context(ready, grant);
         update(context, "核对本篇资料与所选规范");
         var policies = Policies.prepare(context, stage);
