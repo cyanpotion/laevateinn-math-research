@@ -192,6 +192,16 @@ class ResearchFilesTest {
         assertEquals("last.lean:1: last declaration\n", ResearchFiles.search(root, "last declaration"));
     }
 
+    @Test void emptyFilesStillCountForListingAndUnsafeEmptyLinksStillMarkSearchIncomplete() throws Exception {
+        var empty = write("empty", "");
+        Files.createLink(root.resolve("alias"), Files.createFile(temp.resolve("outside")));
+        write("one", "x");
+        assertEquals("empty\none\n[truncated]", ResearchFiles.list(root));
+        assertEquals("one:1: x\n[truncated]", ResearchFiles.search(root, "x"));
+        Files.writeString(empty, "x");
+        assertEquals("empty:1: x\none:1: x\n[truncated]", ResearchFiles.search(root, "x"));
+    }
+
     @Test void searchesTheLastLineAcrossLargeModulesWithoutLoadingTheWholeFile() throws Exception {
         write("a", "\n".repeat(60_000));
         write("b", "\n".repeat(40_000) + "needle");

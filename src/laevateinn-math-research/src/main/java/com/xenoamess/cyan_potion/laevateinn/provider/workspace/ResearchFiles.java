@@ -122,6 +122,20 @@ final class ResearchFiles {
             partial = true;
             return;
         }
+        // Reuse the checked parent while still inspecting each direct file, including its link count.
+        var source = new RecoveryFiles.SourceDirectory(directory);
+        var start = mark();
+        try {
+            visitChildren(directory, key, depth, source);
+            source.verifyUnchanged();
+        } catch (IOException unsafe) {
+            rollback(start);
+            throw unsafe;
+        }
+    }
+
+    private void visitChildren(Path directory, Object key, int depth, RecoveryFiles.SourceDirectory source)
+            throws IOException, InterruptedException {
         String after = "";
         while (!done) {
             var children = children(directory, after);
@@ -130,17 +144,20 @@ final class ResearchFiles {
                 if (done) break;
                 interrupted();
                 try {
-                    var entry = RecoveryFiles.inspect(child);
+                    // This hint only selects the inspection. Both branches reject aliases and special files.
+                    var entry = Files.isRegularFile(child, NOFOLLOW_LINKS)
+                            ? source.inspectFile(child) : RecoveryFiles.inspect(child);
                     if (java.io.File.separatorChar == '\\') {
                         var dos = Files.readAttributes(child, DosFileAttributes.class, NOFOLLOW_LINKS);
                         if (dos.isHidden() || dos.isSystem()) continue;
                     }
                     if (entry.attributes().isDirectory()) {
                         visit(child, entry.key(), depth + 1);
-                    } else {
+                    } else if (literal == null || entry.attributes().size() != 0) {
+                        // Empty files still pass all path and link checks and participate in listing offsets.
                         String name = root.relativize(child).toString().replace('\\', '/');
                         if (literal == null) append(name);
-                        else searchFile(child, name, entry);
+                        else searchFile(child, name, entry, source);
                     }
                 } catch (IOException unsafe) {
                     // Do not return the offending path or filesystem diagnostics.
@@ -170,10 +187,23 @@ final class ResearchFiles {
         return children;
     }
 
-    private void searchFile(Path file, String name, RecoveryFiles.Entry entry) throws IOException, InterruptedException {
+    private record Mark(int length, int budget, long rows) {}
+
+    private Mark mark() {
+        return new Mark(output.length(), outputLeft, rows);
+    }
+
+    private void rollback(Mark start) {
+        output.setLength(start.length());
+        outputLeft = start.budget();
+        rows = start.rows();
+        done = false;
+    }
+
+    private void searchFile(Path file, String name, RecoveryFiles.Entry entry, RecoveryFiles.SourceDirectory source)
+            throws IOException, InterruptedException {
         // Keep this file's results provisional until its identity and UTF-8 contents have been checked.
-        int priorLength = output.length(), priorBudget = outputLeft;
-        long priorRows = rows;
+        var startOfFile = mark();
         boolean accepted = false;
         try {
             try (var reader = new InputStreamReader(Files.newInputStream(file, NOFOLLOW_LINKS), UTF_8.newDecoder())) {
@@ -198,15 +228,10 @@ final class ResearchFiles {
             } catch (CharacterCodingException binary) {
                 return;
             }
-            if (!PaperWorkspace.unchanged(entry, RecoveryFiles.inspect(file))) throw new IOException();
+            if (!PaperWorkspace.unchanged(entry, source.inspectFile(file))) throw new IOException();
             accepted = true;
         } finally {
-            if (!accepted) {
-                output.setLength(priorLength);
-                outputLeft = priorBudget;
-                rows = priorRows;
-                done = false;
-            }
+            if (!accepted) rollback(startOfFile);
         }
     }
 
