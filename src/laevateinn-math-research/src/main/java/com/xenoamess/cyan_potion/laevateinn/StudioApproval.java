@@ -4,10 +4,6 @@ import java.util.function.Consumer;
 
 /** Desktop-only confirmation of a fixed payload. The callback may itself open a new approval. */
 final class StudioApproval implements ResearchSession.Prompt {
-    static String researchLimits(int firstStep) {
-        return researchLimits(firstStep, false);
-    }
-
     static String researchLimits(int firstStep, boolean unlimited) {
         String rounds = unlimited ? """
                 每步轮次不限。博士会带上进度继续修订和核验，直至通过。每次请求都可能消耗订阅用量。

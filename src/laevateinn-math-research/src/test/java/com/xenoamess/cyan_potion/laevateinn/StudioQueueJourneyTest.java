@@ -79,6 +79,7 @@ final class StudioQueueJourneyTest {
         server.createContext("/v1/responses", this::respond);
         server.start();
         openRoom();
+        assertEquals(new StudioSchedule(1, 1), room.schedule);
         room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         press("pool");
         add("Binary tree leaves", FIRST);
@@ -100,7 +101,7 @@ final class StudioQueueJourneyTest {
         advisor.selectAccount(owner);
         room = new ResearchSession(home, profile, true, advisor);
         room.editor = (title, text, accept) -> prompts.add(new Prompt(title, text, accept));
-        assertEquals(new StudioSchedule(1, 1), room.schedule);
+        assertEquals(StudioSchedule.load(profile), room.schedule);
     }
 
     @AfterEach void close() {
@@ -177,11 +178,15 @@ final class StudioQueueJourneyTest {
     }
 
     private void await(BooleanSupplier done) throws InterruptedException {
+        await(1, done);
+    }
+
+    private void await(int authorized, BooleanSupplier done) throws InterruptedException {
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
         do {
             room.tick();
-            assertTrue(room.delegatedPapers() <= 1, "A waiting card took a second delegation");
-            assertTrue(room.runningPapers() <= 1);
+            assertTrue(room.delegatedPapers() <= authorized, "Too many papers were delegated");
+            assertTrue(room.runningPapers() <= authorized);
             assertTrue(calls.size() <= 2);
             if (done.getAsBoolean()) return;
             Thread.sleep(15);
@@ -267,6 +272,66 @@ final class StudioQueueJourneyTest {
         assertWaitingForPlayer(second);
         assertEquals(2, calls.size());
         assertTrue(prompts.isEmpty());
+    }
+
+    @Test void unlimitedScheduleOpensBothApprovedPapersWhileTheFirstRequestIsPending() throws Exception {
+        room.close();
+        StudioSchedule.load(profile).save(profile, StudioSchedule.INITIAL.template());
+        openRoom();
+        press("pool");
+        press("queue_open");
+        var approval = preview();
+        for (String expected : List.of("并行篇数不限", "每步轮次不限", "必要时自动回第 4 步补验", "预算不足、权限变化", FIRST, SECOND)) {
+            assertTrue(approval.text().contains(expected), expected);
+        }
+        assertFalse(approval.text().contains("本组轮次用尽"));
+        assertFalse(approval.text().contains("-1 轮"));
+        approval.approve();
+        await(2, () -> calls.size() == 2);
+        assertEquals(2, room.delegatedPapers());
+        assertEquals(2, room.runningPapers());
+        assertFalse(active());
+        assertTrue(room.queue.view().load().contains("并行篇数不限"));
+        for (var call : calls) {
+            assertEquals(1, call.release().getCount());
+            assertTrue(call.body().path("instructions").asText().contains("本组第 1 次发送，本组轮次不限"));
+        }
+        var papers = room.notebook.store().list();
+        assertEquals(2, papers.size());
+        for (var paper : papers) {
+            var run = room.notebook.run(paper.id()).orElseThrow();
+            assertTrue(run.unlimited());
+            assertEquals(ResearchRun.Status.PENDING, run.status());
+        }
+        room.close(); // Cancel the two held requests before the fixture can reply and trigger another round.
+        room = null;
+    }
+
+    @Test void everyEligibleCardIncludingTheLastOf101AppearsInTheExactPreview() throws Exception {
+        var pool = room.notebook.topics();
+        for (int i = 3; i <= 101; i++) pool.add("Synthetic graph " + i, "How many vertices in graph " + i + "?");
+        press("queue_refresh");
+        press("queue_add_all");
+        var rows = room.queue.view().rows();
+        assertEquals(101, rows.size());
+        var approval = preview();
+        assertTrue(approval.title().contains("101 篇"));
+        assertTrue(approval.text().contains("只委托下列 101 篇"));
+        assertEquals(101, approval.text().lines().filter(line -> line.startsWith("【第 ")).count());
+        int position = approval.text().indexOf("【第 101 篇】");
+        assertTrue(position > 0);
+        String last = approval.text().substring(position);
+        assertTrue(last.contains(rows.getLast().title()));
+        assertTrue(last.contains("How many vertices in graph 3?"));
+        approval.accept().accept(approval.text().substring(0, position));
+        assertFalse(active());
+        assertTrue(Files.notExists(profile.resolve("send-accounts.json")));
+        preview().approve();
+        var papers = room.queue.approvedPapers();
+        assertEquals(101, papers.size());
+        var bindings = JSON.readTree(profile.resolve("send-accounts.json").toFile());
+        for (var paper : papers) assertEquals(owner.toString(), bindings.path(paper).textValue());
+        assertTrue(calls.isEmpty());
     }
 
     @Test void pausingBetweenLocalCreationAndHandoffNeverSendsTheNewPaper() throws Exception {

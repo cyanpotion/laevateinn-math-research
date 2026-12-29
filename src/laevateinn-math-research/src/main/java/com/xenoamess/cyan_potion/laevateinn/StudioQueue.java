@@ -13,10 +13,10 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,7 +31,8 @@ final class StudioQueue implements AutoCloseable {
     private final Map<String, Card> cards = new HashMap<>();
     private final Set<String> queuedIds = new HashSet<>();
     private final Map<String, String> status = new HashMap<>();
-    private final ArrayDeque<Grant> waiting = new ArrayDeque<>();
+    // Preserve the approved order without scanning every grant for each displayed card.
+    private final LinkedHashMap<Entry, Grant> waiting = new LinkedHashMap<>();
     private TopicQueue store;
     private Snapshot snapshot;
     private int page = -1;
@@ -76,7 +77,7 @@ final class StudioQueue implements AutoCloseable {
     List<String> approvedPapers() {
         var ids = new ArrayList<String>();
         if (opening != null && opening.ticket == ticket) ids.add(Notebook.paperId(opening.grant.card));
-        for (Grant grant : waiting) ids.add(Notebook.paperId(grant.card));
+        for (Grant grant : waiting.values()) ids.add(Notebook.paperId(grant.card));
         return ids;
     }
 
@@ -105,7 +106,7 @@ final class StudioQueue implements AutoCloseable {
         if (c.started()) return room.queuedProgress(c.paperId());
         if ("F".equals(c.grade())) return "仅可手动开题";
         if (opening != null && opening.grant.entry.equals(entry)) return "正在开题";
-        if (waiting.stream().anyMatch(g -> g.entry.equals(entry))) return "等待空位";
+        if (waiting.containsKey(entry)) return room.schedule.parallel() < 0 ? "等待开题" : "等待空位";
         return status.getOrDefault(c.id(), available(c) ? "待授权" : "暂缓");
     }
 
@@ -154,7 +155,7 @@ final class StudioQueue implements AutoCloseable {
                 room.refreshQueueCards();
                 reload();
                 if (id.equals("queue_open")) page = 0;
-                room.message = active() ? "等待空位的题卡已获本次授权。" : "清单只存在本机。确认批量授权后才会开始研究。";
+                room.message = active() ? "等待开题的题卡已获本次授权。" : "清单只存在本机。确认批量授权后才会开始研究。";
             }
             case "queue_back" -> { hide(); room.refreshQueueCards(); }
             case "queue_next" -> page++;
@@ -274,7 +275,6 @@ final class StudioQueue implements AutoCloseable {
                 skipped++;
                 continue;
             }
-            if (list.size() == 100) break;
             String id = Notebook.paperId(card);
             int prior = StudioGoal.target(profile, id);
             var channel = new StudioChannel(room, id, profile, entry.goal(), 1);
@@ -289,13 +289,16 @@ final class StudioQueue implements AutoCloseable {
             room.message = "没有可授权的新题卡。请核对重复题、复评变化和已开题记录。";
             return;
         }
+        boolean unlimited = schedule.attempts() == ResearchRun.UNLIMITED;
+        String parallel = schedule.parallel() < 0 ? "并行篇数不限" : "最多同时研究 " + schedule.parallelText() + " 篇";
+        String rounds = unlimited ? "" : "，每步每组最多 " + schedule.attemptsText() + " 轮";
         String payload = """
                 %s
-                本次只委托下列 %d 篇，每篇从第 1 步研究至上架。最多同时研究 %d 篇，每步每组最多 %d 轮。
+                本次只委托下列 %d 篇，每篇从第 1 步研究至上架。%s%s。
                 %s
-                列表按顺序选取最多 100 篇可开题的新题。另有 %d 张冲突或待核题卡未纳入。
+                按队列顺序逐篇开题。另有 %d 张冲突或待核题卡未纳入。
                 %s
-                有空位时才创建独立本机 Git。Lean 选择 %s。模型会收到各篇题名、问题、后续英文稿、
+                每篇开题时才创建独立本机 Git。Lean 选择 %s。模型会收到各篇题名、问题、后续英文稿、
                 研究指令与证据、审稿和引用材料、经验以及每轮重读的所选规范。不会发送本机身份卡。
                 本机按篇保存通过隐私检查的开题答复和核查记录。同一账号、同一通道且稿件、指令和规范不变时，
                 主笔可在本次委托中续读本篇新记录。开题线索须重新核实，不带入以往的开题历史。
@@ -309,8 +312,8 @@ final class StudioQueue implements AutoCloseable {
                 主笔可向 Crossref 匿名查询公开期刊 DOI 的更正和撤稿记录，结果发回模型。
                 盲核不使用本机工具。不投稿或发布预印本。暂停递补只会停止尚未委托的论文。
                 已委托的论文可单独插话或暂停。退出后待开题项须重新授权。请逐篇核对题目，原样确认。"""
-                .formatted(StudioResearch.authorizationHeading(1), list.size(), schedule.parallel(), schedule.attempts(),
-                        StudioApproval.researchLimits(1), skipped, budgets.apply(null), lean,
+                .formatted(StudioResearch.authorizationHeading(1), list.size(), parallel, rounds,
+                        StudioApproval.researchLimits(1, unlimited), skipped, budgets.apply(null), lean,
                         StudioResearch.SOURCE_CONSENT)
                 + preview;
         long permission = ++ticket;
@@ -337,14 +340,14 @@ final class StudioQueue implements AutoCloseable {
                 room.message = "账号、队列、规范或研究设置已变。未开始委托，请重新核对。";
                 return;
             }
-            waiting.addAll(list);
-            room.message = "已批准 " + list.size() + " 篇。按空位依次开题，退出后不会自动重发。";
+            for (var grant : list) waiting.put(grant.entry, grant);
+            room.message = "已批准 " + list.size() + " 篇。按队列顺序开题，退出后不会自动重发。";
         });
     }
 
     private void pause() {
         ticket++;
-        for (var g : waiting) g.channel.close();
+        for (var g : waiting.values()) g.channel.close();
         waiting.clear();
         room.message = "已暂停递补。已委托的论文继续研究，可在各自研究桌暂停。";
     }
@@ -365,8 +368,9 @@ final class StudioQueue implements AutoCloseable {
             settle(finished);
             return true;
         }
-        if (waiting.isEmpty() || room.delegatedPapers() >= room.schedule.parallel()) return false;
-        var grant = waiting.removeFirst();
+        int parallel = room.schedule.parallel();
+        if (waiting.isEmpty() || parallel > 0 && room.delegatedPapers() >= parallel) return false;
+        var grant = waiting.pollFirstEntry().getValue();
         try {
             if (!stillValid(grant)) throw new IOException();
             var notebook = room.notebook;

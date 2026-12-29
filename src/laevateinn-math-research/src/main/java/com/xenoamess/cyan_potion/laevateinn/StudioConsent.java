@@ -119,8 +119,8 @@ final class StudioConsent {
     void requestBatch(Supplier<List<Profile>> accounts, Dialog dialog, Consumer<String> status,
                       List<String> scopes, String payload, ResearchSession.Edit onApproved) throws IOException {
         long preview = ticket.incrementAndGet();
-        if (scopes == null || scopes.isEmpty() || scopes.size() > 100 || payload == null || payload.isBlank()) {
-            throw new IOException("请核对 1 至 100 篇新论文及本次委托内容。");
+        if (scopes == null || scopes.isEmpty() || payload == null || payload.isBlank()) {
+            throw new IOException("请核对待开题的论文清单及本次委托内容。");
         }
         var batch = new ArrayList<>(scopes);
         if (batch.stream().anyMatch(id -> !paperId(id)) || batch.stream().distinct().count() != batch.size()) {

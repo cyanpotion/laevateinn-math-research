@@ -201,13 +201,19 @@ public final class ResearchInstructions {
         if (run.step() == 0) {
             return "第 0 步每批仅启动一轮，在本轮内完成公开检索，不拆分、不补抽。断流接续时沿用同一批，只提交一份完整清单。\n";
         }
+        long number = (long) run.used() + 1;
         String progress = "每轮须按实际证据说明采用的条款、修改、版本、产物位置、未决编号及恢复条件。由调度器核验并决定下一轮。\n"
-                + "第 %d 步，第 %d 组，本组第 %d/%d 次发送，计入本次后剩余 %d 次。\n"
-                .formatted(run.step(), run.group(), run.used() + 1, run.groupLimit(), run.groupLimit() - run.used() - 1);
-        if (run.used() + 1 == run.groupLimit()) {
-            progress += run.step() >= 4 && run.step() <= 6
-                    ? "先交回本次实际结果。调度器按授权处理核验续组和修稿补验，不自行开启下一组。\n"
-                    : "先交回本次实际结果。仍未通过则等待玩家决定，不自行开启下一组。\n";
+                + "第 %d 步，第 %d 组，本组第 %d".formatted(run.step(), run.group(), number);
+        if (run.unlimited()) {
+            progress += " 次发送，本组轮次不限。\n";
+        } else {
+            int limit = run.groupLimit();
+            progress += "/%d 次发送，计入本次后剩余 %d 次。\n".formatted(limit, limit - number);
+            if (number == limit) {
+                progress += run.step() >= 4 && run.step() <= 6
+                        ? "先交回本次实际结果。调度器按授权处理核验续组和修稿补验，不自行开启下一组。\n"
+                        : "先交回本次实际结果。仍未通过则等待玩家决定，不自行开启下一组。\n";
+            }
         }
         progress += "若确认前作已覆盖当前核心问题，立即暂停本篇，保存原文位置、条件、结论和疑点，等待玩家选择 A 或 C。\n";
         if (!run.gaps().isEmpty()) {

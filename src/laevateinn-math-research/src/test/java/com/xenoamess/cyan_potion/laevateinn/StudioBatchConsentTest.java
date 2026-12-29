@@ -64,23 +64,25 @@ class StudioBatchConsentTest {
 
     @Test void onlyCanonicalDistinctPaperIdsAndNonemptyPreviewsCanBeApproved() throws IOException {
         var consent = new StudioConsent(profile);
-        var hundred = IntStream.range(0, 100).mapToObj(i -> UUID.randomUUID().toString()).toList();
-        var tooMany = new ArrayList<>(hundred);
-        tooMany.add(FIRST);
+        var papers = IntStream.range(0, 101).mapToObj(i -> UUID.randomUUID().toString()).toList();
+        var duplicateLast = new ArrayList<>(papers);
+        duplicateLast.set(100, papers.getFirst());
         for (var invalid : Arrays.asList(null, List.<String>of(), List.of(FIRST, FIRST),
                 Arrays.asList(FIRST, null), List.of("topics"), List.of("paper:topics"),
                 List.of("paper_1"), List.of("1-1-1-1-1"), List.of("f".repeat(36)),
-                List.of("ABCD1234-ABCD-ABCD-ABCD-123456781234"), tooMany)) {
+                List.of("ABCD1234-ABCD-ABCD-ABCD-123456781234"), duplicateLast)) {
             assertThrows(IOException.class, () -> batch(consent, A, invalid));
         }
         assertThrows(IOException.class,
                 () -> consent.requestBatch(() -> List.of(A), editor, notices::add, BOTH, "  ", handoffs::add));
         assertTrue(dialogs.isEmpty());
         assertFalse(Files.exists(index()));
-        var dialog = batch(consent, A, hundred);
-        assertTrue(dialog.title().contains("100 篇"));
+        var dialog = batch(consent, A, papers);
+        assertTrue(dialog.title().contains("101 篇"));
         dialog.confirm();
-        assertEquals(100, JSON.readTree(index().toFile()).size());
+        var bound = JSON.readTree(index().toFile());
+        assertEquals(101, bound.size());
+        assertEquals(A.id().toString(), bound.path(papers.getLast()).textValue());
     }
 
     @Test void previewPinsTheListAndDisplaysOnlyTheSelectedAliasCountAndOriginalPayload() throws IOException {

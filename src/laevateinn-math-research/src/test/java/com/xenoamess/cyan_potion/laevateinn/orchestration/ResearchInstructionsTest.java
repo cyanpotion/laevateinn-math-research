@@ -332,11 +332,29 @@ class ResearchInstructionsTest {
                 assertTrue(message.input().contains("本批领域及输出约束"));
                 assertTrue(round.rules().paths().contains("analysis/review_topics.py"));
             } else {
-                assertTrue(local.contains("计入本次后剩余 9 次"));
+                assertTrue(local.contains("本组第 1 次发送，本组轮次不限"));
+                assertFalse(local.contains("计入本次后剩余"));
+                assertFalse(local.contains("/-1"));
                 assertTrue(message.input().contains("本篇原问题"));
                 assertTrue(message.input().contains(PAPER.frozen()));
             }
         }
+    }
+
+    @Test
+    void unlimitedRetriesCountActualSendsWithoutPredictingAGroupEndOrTellingTheBlindReader() throws Exception {
+        var run = ResearchRun.start("p", 6);
+        for (int i = 0; i < 10; i++) run = early(run);
+        var round = assembly.prepare(run, PAPER);
+        String main = round.coordinator().instructions().split("本轮规范原文", 2)[0];
+        assertTrue(main.contains("第 6 步，第 1 组，本组第 11 次发送，本组轮次不限"));
+        assertTrue(main.contains("请结合上轮判定逐项处理缺口"));
+        for (String absent : List.of("计入本次后剩余", "不自行开启下一组", "仍未通过则等待玩家决定", "/-1")) {
+            assertFalse(main.contains(absent), absent);
+        }
+        assertFalse(round.independent().orElseThrow().instructions().contains("本组轮次不限"));
+        var legacy = assembly.prepare(ResearchRun.start("p", 6, 10), PAPER);
+        assertTrue(legacy.coordinator().instructions().contains("本组第 1/10 次发送，计入本次后剩余 9 次"));
     }
 
     @Test

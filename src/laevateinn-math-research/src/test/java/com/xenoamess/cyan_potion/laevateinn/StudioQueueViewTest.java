@@ -125,6 +125,18 @@ final class StudioQueueViewTest {
         }
     }
 
+    @Test void unlimitedParallelismShowsTheRunningCountWithoutANegativeCapacity() throws Exception {
+        var canvas = new StudioCanvas();
+        var page = new Page(List.of(new Row("Trees", "A", 70, "等待开题", false)), 0, 101, -1, true, false, false);
+        assertEquals("研究室并行 101 篇   ·   并行篇数不限", page.load());
+        draw(canvas, page);
+        assertNotNull(canvas.find("queue_pause"));
+        var bounded = new Page(page.rows(), 0, 4, 12, false, true, true);
+        assertEquals("研究室并行 4 篇   ·   上限 12 篇", bounded.load());
+        draw(canvas, bounded);
+        assertNotNull(canvas.find("queue_add_all"));
+    }
+
     private static List<String> papers(StudioCanvas c) {
         return c.controls.stream().map(StudioCanvas.Control::id).filter(id -> id.startsWith("queue_paper_")).toList();
     }

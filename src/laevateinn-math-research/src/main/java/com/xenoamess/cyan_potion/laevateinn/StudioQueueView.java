@@ -20,6 +20,10 @@ final class StudioQueueView {
             rows = List.copyOf(rows);
             page = Math.clamp(page, 0, (rows.size() - 1) / PAGE_SIZE);
         }
+
+        String load() {
+            return "研究室并行 " + running + " 篇   ·   " + (capacity < 0 ? "并行篇数不限" : "上限 " + capacity + " 篇");
+        }
     }
 
     private StudioQueueView() { }
@@ -33,10 +37,10 @@ final class StudioQueueView {
 
         c.g.setColor(BAND);
         c.g.fillRoundRect(87, 168, 748, 57, 14, 14);
-        String load = "研究室并行 " + page.running() + " 篇   ·   上限 " + page.capacity() + " 篇";
+        String load = page.load();
         c.text(load, 103, 203, load.length() > 30 ? 15 : 18, INK);
         if (page.active()) {
-            c.text("有空位时按顺序递补", 651, 203, 17, GOLD);
+            c.text(page.capacity() < 0 ? "按队列顺序开题" : "有空位时按顺序递补", 651, 203, 17, GOLD);
         } else {
             if (page.canAddAll()) c.button("queue_add_all", "加入筛选结果", 508, 177, 164, 38, false, false);
             if (count > 0) c.button("queue_edit", "编辑队列", 683, 177, 136, 38, false, true);
