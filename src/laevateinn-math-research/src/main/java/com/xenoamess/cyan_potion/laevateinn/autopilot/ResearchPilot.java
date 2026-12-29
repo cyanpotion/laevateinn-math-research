@@ -1083,7 +1083,10 @@ public final class ResearchPilot implements AutoCloseable {
                         if (proof) grant.proofRetry = new ProofRetry(run.instructions().size(), evidence.receipts(),
                                 ProofStage.TrialInputs.of(response.answer()));
                         // Only the archival link belongs in the rejected report, never a passing receipt.
-                        var commits = evidence.receipts().stream().filter(r -> r.check() == StepReport.Check.COMMIT).toList();
+                        var commits = proof
+                                ? List.of(ProofStage.objection(ctx, run.pending(), evidence.receipts(),
+                                        opinionRequest.toString(), decision.summary()))
+                                : evidence.receipts().stream().filter(r -> r.check() == StepReport.Check.COMMIT).toList();
                         evidence = new Stage.Evidence(evidence.revision(), commits, List.of(decision.summary()));
                     }
                 } else {

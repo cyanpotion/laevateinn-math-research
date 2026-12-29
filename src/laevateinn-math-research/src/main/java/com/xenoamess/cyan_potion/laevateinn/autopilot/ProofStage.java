@@ -460,7 +460,29 @@ public final class ProofStage implements Stage {
         }
     }
 
-    // An interrupted opinion can outlive its in-memory grant. Recover only a local result,
+    // A settled objection saves only a link to the checked session and the reader's decision.
+    // No passing proof or opinion receipt is carried by the unsuccessful report.
+    static StepReport.Receipt objection(Context c, ResearchRun.Attempt attempt, List<StepReport.Receipt> checks,
+                                        String reader, String finding) throws IOException {
+        var pin = ProfileFiles.read(c.profile().toAbsolutePath().normalize(), "proof-checks", key(c) + ".json", 4096)
+                .orElseThrow(() -> new IOException("本版正式核验已失效。"));
+        String digest = hash(JSON.writeValueAsBytes(List.of(attempt, hash(pin), checks, reader, finding)));
+        return new StepReport.Receipt(StepReport.Check.COMMIT, attempt.revision(), reader,
+                "proof-objection-v1:sha256:" + digest);
+    }
+
+    private static boolean matchesObjection(Context c, ResearchRun.Event event, List<StepReport.Receipt> checks)
+            throws IOException {
+        var report = event.report();
+        if (report == null || !report.revision().equals(c.revision()) || report.meaning() != StepReport.Meaning.INCOMPLETE
+                || report.receipts().size() != 1 || report.localGapCount() != 1 || report.unresolved().size() != 1)
+            return false;
+        var link = report.receipts().getFirst();
+        return link.check() == StepReport.Check.COMMIT && link.equals(objection(c, event.attempt(), checks,
+                link.source(), report.localGaps().getFirst()));
+    }
+
+    // An interrupted or disputed opinion can outlive its in-memory grant. Recover only a local result,
     // never the old author response, authorization, or model decision. The new submission
     // must describe the installed proof, including the exact source bytes and claim order.
     static List<StepReport.Receipt> recoveredChecks(Context c, Answer next) throws IOException {
@@ -477,12 +499,14 @@ public final class ProofStage implements Stage {
             if (event.action() == ResearchRun.Action.RECOVER || event.action() == ResearchRun.Action.EXTEND
                     || event.action() == ResearchRun.Action.PAUSE || event.action() == ResearchRun.Action.RESUME) continue;
             var previous = event.attempt();
-            if (event.action() != ResearchRun.Action.INTERRUPT || previous == null
+            if (event.action() != ResearchRun.Action.INTERRUPT && event.action() != ResearchRun.Action.RETRY) break;
+            if (previous == null || previous.step() != 4 || previous.group() != event.group()
                     || !previous.revision().equals(pending.revision()) || !c.revision().equals(pending.revision())
                     || !previous.rulesVersion().equals(pending.rulesVersion())
                     || previous.instructionCount() != pending.instructionCount()) break;
             var checked = currentResult(c);
             if (checked.isEmpty() || !pending.rulesVersion().equals(rules(c))) break;
+            if (event.action() == ResearchRun.Action.RETRY && !matchesObjection(c, event, checked.get().receipts())) break;
             var installed = review(c).filter(ClaimDesk::automatic);
             if (installed.isEmpty() || !installed.get().rows().equals(candidates(c, next.data().get("claims")))) break;
             var store = c.notebook().store();

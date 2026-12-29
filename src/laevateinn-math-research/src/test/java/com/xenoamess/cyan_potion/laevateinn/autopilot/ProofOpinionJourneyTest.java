@@ -167,7 +167,8 @@ final class ProofOpinionJourneyTest {
             var rejected = decisions.getFirst().report();
             assertEquals(StepReport.Meaning.INCOMPLETE, rejected.meaning());
             assertTrue(rejected.localGaps().contains(FEEDBACK));
-            assertTrue(rejected.receipts().isEmpty());
+            assertEquals(List.of(StepReport.Check.COMMIT), rejected.receipts().stream().map(StepReport.Receipt::check).toList());
+            assertEquals(calls.get(1).toString(), rejected.receipts().getFirst().source());
             var second = decisions.getLast();
             if (next == Next.CORRECTED) {
                 assertEquals(5, saved.step(), saved.gaps()::toString);
@@ -189,7 +190,14 @@ final class ProofOpinionJourneyTest {
                 assertEquals(ResearchRun.Action.RETRY, second.action());
                 assertEquals(StepReport.Meaning.INCOMPLETE, second.report().meaning());
                 if (next != Next.INCOMPLETE) assertTrue(second.report().localGaps().contains(FEEDBACK));
-                assertTrue(second.report().receipts().isEmpty());
+                if (next == Next.INCOMPLETE) {
+                    assertTrue(second.report().receipts().isEmpty());
+                } else {
+                    assertEquals(List.of(StepReport.Check.COMMIT),
+                            second.report().receipts().stream().map(StepReport.Receipt::check).toList());
+                    assertEquals(calls.getLast().toString(), second.report().receipts().getFirst().source());
+                    assertNotEquals(rejected.receipts().getFirst().location(), second.report().receipts().getFirst().location());
+                }
             }
         } finally {
             if (previous == null) System.clearProperty(NATIVE_ROOT);
