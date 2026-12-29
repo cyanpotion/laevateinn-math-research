@@ -7,6 +7,7 @@ import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.PDResources;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.apache.pdfbox.pdmodel.documentinterchange.markedcontent.PDPropertyList;
@@ -225,6 +226,56 @@ class ReadingPassagesTest {
             assertEquals(new Passage(51, 1, part), read.passages().get(2000));
             assertEquals(new Passage(1, 1, part), read.page(1).getFirst());
             assertTrue(read.passages().stream().allMatch(p -> part.equals(p.text())));
+        }
+    }
+
+    @Test void individuallyDrawnGlyphsStayReadableThroughTheLastPartOfALongBook() throws Exception {
+        // Each page is small. Typesetters may emit one text-showing operator per glyph.
+        try (var doc = new PDDocument()) {
+            var resources = new PDResources();
+            resources.put(COSName.getPDFName("F1"), new PDType1Font(Standard14Fonts.FontName.HELVETICA));
+            String lines = ("(x) Tj\n".repeat(64) + "T*\n").repeat(32);
+            for (int i = 1; i <= 1001; i++) {
+                var page = new PDPage();
+                page.setResources(resources);
+                var content = new PDStream(doc);
+                try (var out = content.createOutputStream(COSName.FLATE_DECODE)) {
+                    out.write(("BT /F1 7 Tf 40 750 Td 9 TL\n" + lines + "(Page " + i + ") Tj ET\n").getBytes(UTF_8));
+                }
+                page.setContents(content);
+                doc.addPage(page);
+            }
+            var read = ReadingPassages.extract(save(doc));
+            assertEquals(1001, read.pageCount());
+            assertTrue(read.unreadablePages().isEmpty());
+            assertEquals(2002, read.passages().size());
+            assertEquals(1001L * 32 * 64, read.passages().stream().flatMapToInt(p -> p.text().chars())
+                    .filter(c -> c == 'x').count());
+            for (int i : List.of(1, 500, 1001)) {
+                assertEquals(read.page(i).getFirst(), read.passages().get((i - 1) * 2));
+                var last = read.page(i).getLast();
+                assertEquals(i, last.page());
+                assertEquals(2, last.part());
+                assertTrue(last.text().endsWith("Page " + i));
+            }
+        }
+    }
+
+    @Test void aSinglePageOfExcessiveDrawingOperationsStillAbortsThePreview() throws Exception {
+        try (var doc = new PDDocument()) {
+            var page = new PDPage();
+            doc.addPage(page);
+            var content = new PDStream(doc);
+            try (var out = content.createOutputStream(COSName.FLATE_DECODE)) {
+                // Ending an empty path costs CPU without using the visible glyph budget.
+                byte[] block = "n\n".repeat(2_000).getBytes(UTF_8);
+                for (int i = 0; i < 1_001; i++) out.write(block);
+            }
+            page.setContents(content);
+            byte[] pdf = save(doc);
+            var error = assertThrows(IOException.class, () -> ReadingPassages.extract(pdf));
+            assertTrue(error.getMessage().contains("复杂"));
+            assertNull(error.getCause());
         }
     }
 

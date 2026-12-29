@@ -31,7 +31,7 @@ public final class ReadingPassages {
     // Discarded glyphs still cost CPU, even though they never become readable text.
     private static final int HIDDEN_PER_PAGE = 50_000;
     private static final int HIDDEN_TOTAL = 1_100_000;
-    private static final int OPERATOR_LIMIT = 2_000_000;
+    private static final int OPERATORS_PER_PAGE = 2_000_000;
     private final List<List<Passage>> pages;
     private final List<Passage> passages;
     private final List<Integer> unreadablePages;
@@ -172,6 +172,8 @@ public final class ReadingPassages {
         @Override protected void startPage(PDPage page) throws IOException {
             super.startPage(page);
             crop = page.getCropBox();
+            // A long book can use a separate drawing operator for every visible glyph.
+            operators = 0;
             // PDFBox holds positions for the current page. Earlier pages retain just text and offsets.
             var vm = Runtime.getRuntime();
             available = vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
@@ -181,7 +183,7 @@ public final class ReadingPassages {
 
         @Override protected void processOperator(Operator operator, List<COSBase> operands) throws IOException {
             checkCancelled();
-            if (++operators > OPERATOR_LIMIT) throw new Limit();
+            if (++operators > OPERATORS_PER_PAGE) throw new Limit();
             super.processOperator(operator, operands);
         }
 
