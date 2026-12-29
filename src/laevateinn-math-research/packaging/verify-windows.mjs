@@ -157,6 +157,53 @@ async function rejectDesktopAction(client, state, id) {
   assert.equal(after.papers, state.papers, id);
 }
 
+async function checkRemovedControls(client, state, ids) {
+  for (const id of ids) {
+    assert.ok(!state.controls.some(c => c.id === id), id);
+    await assert.rejects(client.command('press', { id }), /Research room action unavailable/, id);
+  }
+  assert.equal((await client.state()).screen, state.screen);
+}
+
+async function checkCalendar(client) {
+  await press(client, 'daily');
+  const daily = await client.state();
+  assert.equal(daily.screen, 'DAILY');
+  await checkRemovedControls(client, daily, ['lecture', 'lecture_0', 'lecture_1', 'lecture_2', 'lecture_3', 'rest']);
+  await rejectDesktopAction(client, daily, 'calendar_edit');
+  await client.screenshot(join(run, 'daily.png'));
+
+  await press(client, 'calendar');
+  const calendar = await client.state();
+  assert.equal(calendar.screen, 'REPORT');
+  assert.equal(calendar.calendarView, 'day');
+  assert.equal(calendar.controls.filter(c => c.id.startsWith('calendar_cell_')).length, 42);
+  await rejectDesktopAction(client, calendar, 'calendar_add');
+  const grid = await readFile(await client.screenshot(join(run, 'calendar.png')));
+
+  // Work from the displayed Monday, independent of the host clock and daylight saving time.
+  const last = new Date(calendar.calendarFirst + 'T00:00:00Z');
+  assert.equal(last.getUTCDay(), 1);
+  last.setUTCDate(last.getUTCDate() + 41);
+  const selected = last.toISOString().slice(0, 10);
+  await click(client, 'calendar_cell_41');
+  assert.equal((await client.state()).calendarDate, selected);
+  await press(client, 'calendar_all');
+  assert.equal((await client.state()).calendarView, 'all');
+  await press(client, 'calendar_summary');
+  assert.equal((await client.state()).calendarView, 'summary');
+  const summary = await readFile(await client.screenshot(join(run, 'calendar-summary.png')));
+  assert.ok(!grid.equals(summary), 'Calendar summary retained the grid');
+  await press(client, 'calendar_back');
+  const restored = await client.state();
+  assert.equal(restored.calendarView, 'all');
+  assert.equal(restored.calendarDate, selected);
+  await press(client, 'calendar_today');
+  assert.equal((await client.state()).calendarView, 'day');
+  await press(client, 'report_close');
+  assert.equal((await client.state()).screen, 'DAILY');
+}
+
 async function checkSettings(client) {
   await press(client, 'settings');
   const settings = await client.state();
@@ -180,16 +227,9 @@ async function checkSettings(client) {
   assert.equal(restored.screen, 'SETTINGS');
   assert.equal(restored.busy, false);
 
-  assert.equal(restored.controls.find(c => c.id === 'rule_library')?.nativeOnly, false);
-  await press(client, 'rule_library');
-  const rules = await client.state();
-  assert.equal(rules.screen, 'RULE_LIBRARY');
-  assert.equal(rules.controls.find(c => c.id === 'rule_back')?.nativeOnly, false);
-  const library = await readFile(await client.screenshot(join(run, 'rule-library.png')));
-  assert.ok(!library.equals(before) && !library.equals(view), 'Rule library retained a previous frame');
-  await rejectDesktopAction(client, rules, 'rule_choose');
-  await press(client, 'rule_back');
-  assert.equal((await client.state()).screen, 'SETTINGS');
+  await checkRemovedControls(client, restored, [
+    'legacy_preview', 'rule_library', 'rule_back', 'rule_choose', 'rule_preview', 'rule_status', 'rule_revoke', 'rule_bundled',
+  ]);
 
   await press(client, 'accounts');
   const accounts = await client.state();
@@ -389,6 +429,7 @@ async function firstVisit(client, state) {
   assert.equal(state.cardSkin, 'campus');
   await client.screenshot(join(run, 'room.png'));
   await rejectDesktopAction(client, state, 'exit_game');
+  await checkCalendar(client);
   await checkSettings(client);
   for (const id of ['more', 'resources', 'resource_refresh']) await press(client, id);
   assert.equal((await client.state()).screen, 'RESOURCES');
@@ -410,8 +451,9 @@ async function firstVisit(client, state) {
   await client.screenshot(join(run, 'desk.png'));
   const pages = await checkTimeline(client);
   const events = [
-    'press settings', 'press network', 'press network_back',
-    'press rule_library', 'press rule_back', 'press accounts', 'press settings',
+    'press daily', 'press calendar', 'ui_click', // last day in the grid
+    'press calendar_all', 'press calendar_summary', 'press calendar_back', 'press calendar_today', 'press report_close',
+    'press settings', 'press network', 'press network_back', 'press accounts', 'press settings',
     'press more', 'press resources', 'press resource_refresh', 'press pool',
     'press card_skins', 'press skin_pick_orbit', 'press skin_cancel', 'add_topic',
     'press card_skins', 'press skin_pick_folded', 'press skin_view_x', 'ui_click', // F preview
