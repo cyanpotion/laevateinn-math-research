@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Source;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueAutomation;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueFieldIssue;
@@ -29,9 +30,11 @@ final class JournalDraftFields {
     private static final String PAGE = "第一栏请填公开的 HTTPS 或 HTTP 网页地址，去掉登录信息、私人路径和敏感参数。";
     private static final String FINDING = "第二栏请用单行文字写明公开条款的位置和核查结果，删除额外链接、路径和私人信息。";
     private static final String CHECKED = "第三栏核查日请按 YYYY-MM-DD 填写真实日期。";
-    private static final String UNTIL = "第四栏有效至请按 YYYY-MM-DD 填写真实日期。";
+    private static final String OLD_UNTIL = "第四栏有效至请按 YYYY-MM-DD 填写真实日期。";
+    private static final String UNTIL = OLD_UNTIL + "来源未公布截止日时填「未注明」或留空。";
     private static final String ORDER = "第四栏有效至不能早于第三栏核查日，请重新核实有效期。";
-    private static final List<String> SOURCE_HELP = List.of(COLUMNS, PAGE, FINDING, CHECKED, UNTIL, ORDER);
+    private static final List<String> SOURCE_HELP = List.of(COLUMNS, PAGE, FINDING, CHECKED, OLD_UNTIL, UNTIL, ORDER);
+    private static final Pattern DATE = Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}");
     // Only these fixed labels may appear in a local notice. JournalStage still owns the actual route validation.
     private static final Pattern FIELD = Pattern.compile(JournalStage.ROW_PREFIX + "(.{1,16})未通过字段检查。");
     private static final Pattern HIDDEN = Pattern.compile(
@@ -47,6 +50,9 @@ final class JournalDraftFields {
     private static final Pattern LOCATION = Pattern.compile(
             "(?i)://|(?:^|[\\s(\\[:=])~?/|(?:mailto|data|javascript):|%[a-f0-9]{2}"
             + "|(?:^|[\\s(\\[:=])(?:\\.git|\\.codex|\\.laevateinn|researches|manuscript|private|profiles?)/");
+    // A public heading may separate words with a spaced slash, as in "Aims / Scope".
+    private static final Pattern HEADING_SEPARATOR = Pattern.compile(
+            "(?<=[\\p{L}0-9] )/(?= [\\p{L}0-9]+(?: |$|[,，。；、]))");
 
     private JournalDraftFields() {}
 
@@ -181,23 +187,22 @@ final class JournalDraftFields {
             if (original.getFragment() != null) checkPrivate(original.getFragment());
             help = FINDING;
             String finding = parts[1].strip();
-            checkText(finding);
+            checkText(finding, true);
             // An old draft remains readable. Only the formal survey can determine current validity.
             help = CHECKED;
-            LocalDate checked = date(parts[2].strip());
+            String day = parts[2].strip();
+            require(DATE.matcher(day).matches());
+            LocalDate checked = LocalDate.parse(day);
             help = UNTIL;
-            LocalDate until = date(parts[3].strip());
+            String expiry = parts[3].strip();
+            LocalDate until = Source.parseValidThrough(expiry);
+            require(until == null || DATE.matcher(expiry).matches());
             help = ORDER;
-            require(!until.isBefore(checked));
-            return String.join(" | ", page, finding, checked.toString(), until.toString());
+            require(until == null || !until.isBefore(checked));
+            return String.join(" | ", page, finding, day, expiry.isEmpty() ? "未注明" : expiry);
         } catch (IOException | RuntimeException invalid) {
             throw new FieldFailure(help);
         }
-    }
-
-    private static LocalDate date(String value) throws IOException {
-        require(value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"));
-        return LocalDate.parse(value);
     }
 
     private static void checkField(String key, String value, String fee) throws IOException {
@@ -207,7 +212,7 @@ final class JournalDraftFields {
             return;
         }
         try {
-            checkText(value);
+            checkText(value, false);
         } catch (IOException invalid) {
             throw new FieldFailure(PUBLIC_TEXT);
         }
@@ -224,9 +229,10 @@ final class JournalDraftFields {
         }
     }
 
-    private static void checkText(String value) throws IOException {
+    private static void checkText(String value, boolean finding) throws IOException {
         String text = checkPrivate(value);
-        require((value.isEmpty() || !text.isBlank()) && !LOCATION.matcher(text).find());
+        String location = finding ? HEADING_SEPARATOR.matcher(text).replaceAll(" ") : text;
+        require((value.isEmpty() || !text.isBlank()) && !LOCATION.matcher(location).find());
         OutboundMaterial.check(text, true);
     }
 
