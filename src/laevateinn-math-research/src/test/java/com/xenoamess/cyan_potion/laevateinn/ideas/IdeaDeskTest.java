@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -173,6 +174,9 @@ class IdeaDeskTest {
         var two = book.append(page.id(), new ConjectureBook.Experiment(source, "树", 2, "枚举", "版本甲", "两例"));
         String accept = review(id, c, one.id().toString(), "采纳");
         String other = review(id, c, two.id().toString(), "采纳");
+        var unchanged = book.pages();
+        assertTrue(save(id, 1, accept.replace("复核签=", "复核签=" + "9".repeat(1_001))).contains("未保存"));
+        assertEquals(unchanged, book.pages());
         assertTrue(save(id, 1, accept).contains("人工复核已记录"));
         var recorded = book.pages();
         assertTrue(save(id, 1, accept).contains("人工复核已记录"));
@@ -350,6 +354,89 @@ class IdeaDeskTest {
         return action(id, c, "前作").replace("原作者=", "原作者=Sample, T.").replace("文献=", "文献=Paths test fixture")
                 .replace("出处版本=", "出处版本=初版").replace("原文定位=", "原文定位=第 2 页引理 3")
                 .replace("覆盖关系=", "覆盖关系=对象和量词逐一核对一致").replace("前作结论=", "前作结论=否定");
+    }
+
+    @Test void fullProofAndAttributionSurviveReopeningAndMovingToHistoryWhilePreviewsStayShort() throws Exception {
+        String id = open();
+        String detail = "对各条路径逐一核对端点 𝑥。".repeat(120);
+        String statement = detail + "陈述末尾";
+        String conditions = detail + "条件末尾";
+        String first = save(id, 1, tree(id).replace("任意两条最长路径都有公共边", statement)
+                .replace("有限树且边数 m>=1", conditions).replace("动机=", "动机=" + detail + "动机末尾"));
+        String c = code(first, "猜想号");
+        assertTrue(first.contains(statement) && first.contains(conditions));
+        String body = "取 n 个顶点，逐一核对第 i 条边。".repeat(4_000) + "证明末尾";
+        assertTrue(body.length() > 64_000);
+        String proof = save(id, 1, proof(id, c).replace("核对定义后逐项计数", body)
+                .replace("非空有限路径", detail + "假设末尾").replace("只用路径定义", detail + "依赖末尾"));
+        assertTrue(proof.contains(body));
+        String decision = save(id, 1, review(id, c, code(proof, "证据号"), "采纳")
+                .replace("逐项复查边集及距离", detail + "复核末尾"));
+        assertTrue(decision.contains("复核理由  " + detail + "复核末尾"));
+        String attribution = prior(id, c).replace("Sample, T.", detail + "作者末尾")
+                .replace("Paths test fixture", detail + "文献末尾").replace("初版", detail + "版本末尾")
+                .replace("第 2 页引理 3", detail + "定位末尾").replace("对象和量词逐一核对一致", detail + "覆盖末尾");
+        assertTrue(save(id, 1, attribution).contains(detail + "覆盖末尾"));
+        String found = save(id, 1, action(id, "", "检索").replace("关键词=", "关键词=" + statement));
+        assertTrue(found.contains(c));
+        for (var preview : List.of(found, report(id, 1), template(id, 1), excerpt(id, 1))) {
+            assertFalse(preview.contains("末尾"));
+        }
+
+        notebook().saveDraft(id, "New draft", "A different result.");
+        var profile = home.resolve("player");
+        var history = IdeaDesk.historyTemplate(notebook(), id, 1, profile).replace("操作=检索", "操作=回顾")
+                .replace("猜想号=", "猜想号=" + c);
+        String view = IdeaDesk.historyQuery(notebook(), id, 1, profile, history);
+        assertTrue(view.contains(body));
+        for (var field : List.of("陈述", "条件", "动机", "假设", "依赖", "复核", "作者", "文献", "版本", "定位", "覆盖")) {
+            assertTrue(view.contains(detail + field + "末尾"), field);
+        }
+        assertFalse(report(id, 2).contains(c));
+    }
+
+    @Test void sensitiveTextAfterTheOldFormBoundaryIsRejectedOrHiddenInFull() throws Exception {
+        String id = open();
+        String c = code(save(id, 1, tree(id)), "猜想号");
+        String longText = "PRIVATE-PREFIX" + "整理证明的推导步骤。".repeat(8_000);
+        var archive = home.resolve("player/conjectures/book.json");
+        byte[] original = Files.readAllBytes(archive);
+        for (var tail : List.of(" /private/notes", " token=secret", " test@example.invalid", "\u2028理由=另一个字段")) {
+            var failed = save(id, 1, proof(id, c).replace("核对定义后逐项计数", longText + tail));
+            assertTrue(failed.contains("本机路径"));
+            assertFalse(failed.contains("PRIVATE-PREFIX") || failed.contains(tail));
+        }
+        assertArrayEquals(original, Files.readAllBytes(archive));
+        var book = book();
+        var here = book.source(id, 1, "猜想簿手录", "");
+        book.append(book.pages().getFirst().id(), new ConjectureBook.PaperProof(
+                here, longText + " token=secret", "条件已核对", "依赖已核对"));
+        String view = save(id, 1, action(id, c, "回顾"));
+        assertTrue(view.contains("证明正文  〔已隐藏〕") && view.contains("依赖已核对"));
+        assertFalse(view.contains("PRIVATE-PREFIX") || view.contains("secret"));
+    }
+
+    @Test void pageRequestsAndExperimentCountsFollowTheirActualRanges() throws Exception {
+        String id = open();
+        String c = code(save(id, 1, tree(id)), "猜想号");
+        var form = action(id, c, "实验").replace("范围=", "范围=有限路径").replace("枚举或种子=", "枚举或种子=逐一")
+                .replace("程序=", "程序=测试").replace("输出=", "输出=" + "样例".repeat(600) + "实验末尾");
+        for (String invalid : List.of("9223372036854775808", "-1", "01", "1.5")) {
+            assertTrue(save(id, 1, form.replace("检查数=", "检查数=" + invalid)).contains("正整数"));
+        }
+        String result = save(id, 1, form.replace("检查数=", "检查数=" + Long.MAX_VALUE));
+        assertTrue(result.contains("检查 " + Long.MAX_VALUE + " 个对象") && result.contains("实验末尾"));
+        String example = action(id, c, "反例").replace("对象=", "对象=" + "路径".repeat(600) + "对象末尾")
+                .replace("假设核对=", "假设核对=满足").replace("违反结论=", "违反结论=不含公共边")
+                .replace("复验=", "复验=" + "核对边集。".repeat(300) + "复验末尾");
+        String receipt = save(id, 1, example);
+        assertTrue(receipt.contains("对象末尾") && receipt.contains("复验末尾"));
+        for (String operation : List.of("检索", "回顾")) {
+            String request = action(id, c, operation);
+            for (String n : List.of("10000000", "9".repeat(1000))) {
+                assertTrue(save(id, 1, request.replace(operation + "页=", operation + "页=" + n)).contains("共 1 页"));
+            }
+        }
     }
 
     @Test void manualProofRequiresAllChecksAndNeverConfersFormalizationOrChangesThePaper() throws Exception {

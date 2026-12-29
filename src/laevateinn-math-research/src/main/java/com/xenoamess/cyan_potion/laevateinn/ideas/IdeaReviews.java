@@ -76,11 +76,16 @@ final class IdeaReviews {
     }
 
     static boolean allows(String stamp, String ticket, List<Page> pages, Source source, Review review) {
-        if (!stamp.matches("[0-9]{1,8}-[0-9a-f-]{36}")) return false;
-        int seen = Integer.parseInt(stamp.substring(0, stamp.indexOf('-')));
+        if (!stamp.matches("[0-9]++-[0-9a-f-]{36}")) return false;
         var log = history(pages, source);
+        int seen = 0;
+        for (int i = 0; stamp.charAt(i) != '-'; i++) {
+            long count = 10L * seen + stamp.charAt(i) - '0';
+            if (count > log.size()) return false;
+            seen = (int) count;
+        }
         // A replacement archive or an ambiguous chronological prefix requires a fresh form.
-        if (seen > log.size() || !stamp.equals(stamp(ticket, log.subList(0, seen)))) return false;
+        if (!stamp.equals(stamp(ticket, log.subList(0, seen)))) return false;
         boolean replay = false;
         for (var item : log.subList(seen, log.size())) {
             if (item.id().equals(review.evidenceId())) return false;

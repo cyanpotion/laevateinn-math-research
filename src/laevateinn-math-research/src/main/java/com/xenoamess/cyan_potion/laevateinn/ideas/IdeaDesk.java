@@ -93,7 +93,8 @@ public final class IdeaDesk {
     static final Pattern PRIVATE = Pattern.compile(
             "(?i)([a-z]:[/\\\\]|\\\\\\\\|/(?:home|users|tmp|var|mnt|root|opt|srv|media|volumes)/"
             + "|(?:^|[\\s\\p{Z}\\p{Ps}\\p{Pi}=:：\"'])/[^/\\s]+/|(?:file|https?)://|@|sk[-_]"
-            + "|bearer\\s+|token\\s*[:=]|api[-_ ]?key|password|github_pat_|gh[pousr]_|密码|令牌|密钥|\\p{Cf}|\\p{Cc})");
+            + "|bearer\\s+|token\\s*[:=]|api[-_ ]?key|password|github_pat_|gh[pousr]_|密码|令牌|密钥"
+            + "|[\\p{Cf}\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}])");
     private final ConjectureBook book;
     private final Source source;
     private final String ticket;
@@ -162,7 +163,7 @@ public final class IdeaDesk {
     }
 
     private static final class ReviewCounts {
-        private int pending, accepted, rejected, reopened;
+        private long pending, accepted, rejected, reopened;
 
         void add(Review review) {
             if (review == null) {
@@ -177,7 +178,7 @@ public final class IdeaDesk {
         }
 
         String line(String kind) {
-            int count = pending + accepted + rejected + reopened;
+            long count = pending + accepted + rejected + reopened;
             return count == 0 ? "" : kind + "共 " + count + " 项，待复核 " + pending + " 项，人工采纳 " + accepted
                     + " 项，已否决 " + rejected + " 项，待重查 " + reopened + " 项。\n";
         }
@@ -247,8 +248,12 @@ public final class IdeaDesk {
         return code(id).equalsIgnoreCase(ref) || id.toString().equalsIgnoreCase(ref);
     }
 
+    private static String visible(String text) {
+        return PRIVATE.matcher(text).find() ? "〔已隐藏〕" : text;
+    }
+
     private static String brief(String text, int limit) {
-        if (PRIVATE.matcher(text).find()) return "〔已隐藏〕";
+        text = visible(text);
         return text.codePointCount(0, text.length()) <= limit ? text
                 : text.substring(0, text.offsetByCodePoints(0, limit)) + "…";
     }
@@ -282,7 +287,7 @@ public final class IdeaDesk {
 
     private String search(List<Page> entries, Page original, IdeaForm form) {
         String keyword = form.get("关键词").toLowerCase(Locale.ROOT);
-        int section = form.get("检索页").isEmpty() ? 1 : Integer.parseInt(form.get("检索页"));
+        int section = form.page("检索页");
         String filter = form.get("状态筛选");
         var found = entries.stream().filter(p -> original == null || original.id().equals(p.id())
                         || original.id().equals(p.parent())).filter(p -> contains(p, keyword))
@@ -357,12 +362,12 @@ public final class IdeaDesk {
         var s = entry.statement();
         var out = new StringBuilder("\n猜想号 " + entry.id());
         if (entry.parent() != null) out.append("\n由 ").append(entry.parent()).append(" 修订");
-        out.append("\n").append(brief(s.precise(), detail ? 200 : 64))
-                .append("\n条件  ").append(brief(s.conditions(), detail ? 120 : 48)).append('\n');
+        out.append("\n").append(detail ? visible(s.precise()) : brief(s.precise(), 64))
+                .append("\n条件  ").append(detail ? visible(s.conditions()) : brief(s.conditions(), 48)).append('\n');
         if (detail) {
-            if (!entry.relationship().isBlank()) out.append("变化  ").append(brief(entry.relationship(), 80)).append('\n');
-            if (!s.motivation().isBlank()) out.append("动机  ").append(brief(s.motivation(), 80)).append('\n');
-            if (!s.openQuestion().isBlank()) out.append("卡点  ").append(brief(s.openQuestion(), 80)).append('\n');
+            if (!entry.relationship().isBlank()) out.append("变化  ").append(visible(entry.relationship())).append('\n');
+            if (!s.motivation().isBlank()) out.append("动机  ").append(visible(s.motivation())).append('\n');
+            if (!s.openQuestion().isBlank()) out.append("卡点  ").append(visible(s.openQuestion())).append('\n');
         }
         int count = detail ? EVIDENCE_PAGE_SIZE : 2;
         var state = summary(findings, status);
@@ -382,30 +387,30 @@ public final class IdeaDesk {
             };
             out.append("证据号 ").append(detail ? item.id() : code(item.id())).append("  ·  ").append(label).append("  ·  ");
             if (item.change() instanceof Experiment experiment) {
-                out.append("有限实验  ").append(brief(experiment.range(), 40)).append("，检查 ")
+                out.append("有限实验  ").append(detail ? visible(experiment.range()) : brief(experiment.range(), 40)).append("，检查 ")
                         .append(experiment.tested()).append(" 个对象\n");
-                if (detail) out.append("方法  ").append(brief(experiment.enumerationOrSeed(), 60))
-                        .append("\n程序  ").append(brief(experiment.program(), 60))
-                        .append("\n输出  ").append(brief(experiment.output(), 80)).append('\n');
+                if (detail) out.append("方法  ").append(visible(experiment.enumerationOrSeed()))
+                        .append("\n程序  ").append(visible(experiment.program()))
+                        .append("\n输出  ").append(visible(experiment.output())).append('\n');
             } else if (item.change() instanceof PaperProof proof) {
                 out.append("纸面证明  ·  未核验 Lean 或 Comparator。\n");
-                if (detail) out.append("证明正文  ").append(brief(proof.proof(), 1000))
-                        .append("\n假设核对  ").append(brief(proof.hypothesesChecked(), 1000))
-                        .append("\n依赖核对  ").append(brief(proof.dependencyAudit(), 1000)).append('\n');
+                if (detail) out.append("证明正文  ").append(visible(proof.proof()))
+                        .append("\n假设核对  ").append(visible(proof.hypothesesChecked()))
+                        .append("\n依赖核对  ").append(visible(proof.dependencyAudit())).append('\n');
             } else if (item.change() instanceof PriorArt work) {
                 out.append(work.outcome() == Outcome.PROVED ? "前作证明  " : "前作否定  ")
-                        .append(brief(work.publication(), detail ? 1000 : 46)).append('\n');
-                if (detail) out.append("原作者  ").append(brief(work.authors(), 1000))
-                        .append("\n出处版本  ").append(brief(work.version(), 1000))
-                        .append("\n原文定位  ").append(brief(work.location(), 1000))
-                        .append("\n覆盖关系  ").append(brief(work.coverage(), 1000)).append('\n');
+                        .append(detail ? visible(work.publication()) : brief(work.publication(), 46)).append('\n');
+                if (detail) out.append("原作者  ").append(visible(work.authors()))
+                        .append("\n出处版本  ").append(visible(work.version()))
+                        .append("\n原文定位  ").append(visible(work.location()))
+                        .append("\n覆盖关系  ").append(visible(work.coverage())).append('\n');
             } else if (item.change() instanceof Counterexample example) {
-                out.append("反例  ").append(brief(example.object(), 52)).append('\n');
-                if (detail) out.append("假设核对  ").append(brief(example.hypothesesChecked(), 80))
-                        .append("\n违反结论  ").append(brief(example.violation(), 80))
-                        .append("\n复验  ").append(brief(example.replay(), 80)).append('\n');
+                out.append("反例  ").append(detail ? visible(example.object()) : brief(example.object(), 52)).append('\n');
+                if (detail) out.append("假设核对  ").append(visible(example.hypothesesChecked()))
+                        .append("\n违反结论  ").append(visible(example.violation()))
+                        .append("\n复验  ").append(visible(example.replay())).append('\n');
             }
-            if (detail && decision != null) out.append("复核理由  ").append(brief(decision.reason(), 80)).append('\n');
+            if (detail && decision != null) out.append("复核理由  ").append(visible(decision.reason())).append('\n');
         }
         if (sections > 1 && detail) out.append("回顾第 ").append(section).append(" / ").append(sections).append(" 页。\n");
         if (sections > 1 && !detail) out.append("本次仅列最近两条证据。\n");
@@ -456,7 +461,7 @@ public final class IdeaDesk {
         Page page = selectedPage(entries, form);
         if (form.get("操作").equals("检索")) return search(entries, page, form);
         if (page == null) return "请先填写本版猜想号。";
-        int section = form.get("回顾页").isEmpty() ? 1 : Integer.parseInt(form.get("回顾页"));
+        int section = form.page("回顾页");
         return "本版回顾  ·  有限实验不能证明一般结论。\n" + describe(page, section);
     }
 
