@@ -177,8 +177,14 @@ public final class ConjectureBook {
                     DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
             .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS, MapperFeature.ALLOW_FINAL_FIELDS_AS_MUTATORS)
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT).build();
-    private static final int MAX_BYTES = 16 * 1024 * 1024;
-    private static final int MAX_PDF_BYTES = 32 * 1024 * 1024;
+    // One proof or experiment can occupy an entire archive field. Keep claim parsing independent.
+    private static final JsonMapper BOOK = JSON.copy();
+    static {
+        var factory = BOOK.getFactory();
+        factory.setStreamReadConstraints(factory.streamReadConstraints().rebuild()
+                .maxStringLength(Integer.MAX_VALUE - 8).build());
+    }
+
     private final Path directory;
     private final Path file;
     private final PaperStore papers;
@@ -218,7 +224,7 @@ public final class ConjectureBook {
         String sourceHash = digest(text.getBytes(UTF_8));
         // Every imported PDF has the same TeX stub. A restored shelf can reuse both ID and edition.
         String manuscriptHash = text.startsWith("% Read-only PDF import.")
-                ? digest(papers.readPdf(paperId, edition, MAX_PDF_BYTES)) : sourceHash;
+                ? digest(papers.readPdf(paperId, edition)) : sourceHash;
         String claim = "";
         if (!claimId.isEmpty()) {
             required(claimId);
@@ -498,13 +504,14 @@ public final class ConjectureBook {
 
     private Map<UUID, Page> read() throws IOException {
         var shelf = new LinkedHashMap<UUID, Page>();
-        byte[] bytes;
+        Archive archive;
         try {
-            bytes = RecoveryFiles.read(file, MAX_BYTES);
+            archive = BOOK.readValue(RecoveryFiles.read(file), Archive.class);
         } catch (NoSuchFileException absent) {
             return shelf;
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException("本机可用内存不足，无法完整读取猜想簿。", unavailable);
         }
-        var archive = JSON.readValue(bytes, Archive.class);
         if (archive == null || archive.schema != 1 || archive.pages == null) throw new IOException("无效的猜想簿");
         // Restored pages must not reuse a previous edition's evidence identity or its reviews.
         var itemIds = new LinkedHashSet<UUID>();
@@ -529,11 +536,11 @@ public final class ConjectureBook {
             T result = edit.apply(shelf);
             var pages = List.copyOf(shelf.values());
             if (pages.equals(before)) return result;
-            byte[] bytes = JSON.writeValueAsBytes(new Archive(1, pages));
-            if (bytes.length > MAX_BYTES) throw new IOException("猜想簿过大，原档已保留");
             Path next = Files.createTempFile(directory, "book-", ".tmp");
             try {
-                Files.write(next, bytes, WRITE, NOFOLLOW_LINKS);
+                try (var output = Files.newOutputStream(next, WRITE, NOFOLLOW_LINKS)) {
+                    BOOK.writeValue(output, new Archive(1, pages));
+                }
                 Files.move(next, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally {
                 Files.deleteIfExists(next);

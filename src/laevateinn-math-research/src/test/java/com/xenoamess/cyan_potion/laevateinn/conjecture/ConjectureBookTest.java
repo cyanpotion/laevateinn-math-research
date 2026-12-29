@@ -6,6 +6,9 @@ import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -14,6 +17,10 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -334,6 +341,37 @@ class ConjectureBookTest {
         assertArrayEquals(original, Files.readAllBytes(file));
     }
 
+    @Test void importedBookUsesEveryArchivedByteEvenPastTheFormerPdfLimit() throws Exception {
+        Path file = root.resolve("large.pdf");
+        var hash = MessageDigest.getInstance("SHA-256");
+        try (var document = new PDDocument();
+             var output = new DigestOutputStream(Files.newOutputStream(file), hash)) {
+            var page = new PDPage();
+            document.addPage(page);
+            var content = new PDStream(document);
+            try (var stream = content.createOutputStream()) {
+                byte[] block = new byte[64 * 1024];
+                Arrays.fill(block, (byte) ' ');
+                for (int i = 0; i < 512; i++) stream.write(block);
+            }
+            page.setContents(content);
+            document.save(output);
+        }
+        assertTrue(Files.size(file) > 32L * 1024 * 1024);
+        Path profile = root.resolve("profile");
+        var notebook = new Notebook(root, profile, root.resolve("papers"));
+        String paper = notebook.importPdf(file).id();
+        var book = new ConjectureBook(profile, notebook.store());
+        var source = book.source(paper, 1, "p. 1", "");
+        assertEquals(HexFormat.of().formatHex(hash.digest()), source.manuscriptDigest());
+        book.register(id, TREE);
+        book.append(id, new Link(source));
+        Path archived = notebook.store().pdf(paper, 1).orElseThrow();
+        Files.writeString(archived, " ", StandardOpenOption.APPEND);
+        assertThrows(IOException.class, () -> book.source(paper, 1, "p. 1", ""));
+        assertEquals(Set.of(source), book.inspect(id).unavailable());
+    }
+
     @Test void importedPaperNotesFollowTheVerifiedPdfAcrossCollectionsRatherThanItsPlaceholder() throws Exception {
         Path player = root.resolve("player");
         var first = new Notebook(root, player, root.resolve("first"));
@@ -435,6 +473,26 @@ class ConjectureBookTest {
         Files.delete(second);
         assertEquals(TREE, book.inspect(id).page().statement());
         assertTrue(other.pages().isEmpty());
+    }
+
+    @Test void oldPagesAndLongEvidenceSurviveReopeningAndAnAdditionalReview() throws Exception {
+        Path file = Files.createDirectories(root.resolve("profile/conjectures")).resolve("book.json");
+        var original = new Page(id, null, "", TREE, 123L, List.of());
+        new ObjectMapper().writeValue(file.toFile(), Map.of("schema", 1, "pages", List.of(original)));
+        var proof = new PaperProof(null, "x".repeat(20_000_001) + " QED", "finite", "checked");
+        var item = book().append(id, proof);
+        assertTrue(Files.size(file) > 16L * 1024 * 1024);
+        var review = book().append(id, accept(item));
+        var restored = book().inspect(id);
+        assertEquals(original.statement(), restored.page().statement());
+        assertEquals(original.createdAt(), restored.page().createdAt());
+        assertEquals(List.of(item, review), restored.page().history());
+        assertEquals(Status.PROVED, restored.status());
+
+        Files.writeString(file, "{}", StandardOpenOption.APPEND);
+        long damagedSize = Files.size(file);
+        assertThrows(IOException.class, () -> book().append(id, star(null)));
+        assertEquals(damagedSize, Files.size(file));
     }
 
     @Test void staleWriterAndCorruptedJournalDoNotOverwriteGoodData() throws Exception {
