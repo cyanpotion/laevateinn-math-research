@@ -56,7 +56,8 @@ final class ReviewEvidence {
                 + "Unicode code point offset and a positive length. Pass null for defaults. Read up to " + PAGE + " code "
                 + "points per page and follow [next offset=N] until complete. If the response is truncated, retry "
                 + "from the same offset with a shorter length. An offset past the end returns a diagnostic only. "
-                + "Use the indicated range to retry if needed.", schema);
+                + "Use the indicated range to retry if needed. When parallel calls are available, "
+                + "request independent documents or known page ranges together. Do not guess offsets.", schema);
     }
 
     String read(String name, JsonNode args) throws IOException, InterruptedException {

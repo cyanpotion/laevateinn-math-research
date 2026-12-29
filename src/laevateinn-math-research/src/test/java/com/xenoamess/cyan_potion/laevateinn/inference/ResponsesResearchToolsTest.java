@@ -20,6 +20,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -182,6 +183,59 @@ class ResponsesResearchToolsTest {
     private ResponsesClient.Result ask(int max) throws Exception {
         return client.respondWithTools("fixture", "chosen", "high", "instructions", "question",
                 tools, max, activity, progress, null);
+    }
+
+    private static String evidenceCall(int id, String path, int offset, int length) throws IOException {
+        var item = JSON.createObjectNode().put("type", "function_call").put("namespace", "research_tools")
+                .put("name", "read_evidence").put("id", "fc_" + id).put("call_id", "call_" + id)
+                .put("status", "completed");
+        return item.put("arguments", JSON.createObjectNode().put("path", path)
+                .put("offset", offset).put("length", length).toString()).toString();
+    }
+
+    @Test void independentReviewReturnsOrderedEvidenceInOneFollowUp() throws Exception {
+        tools = ResearchTools.reviewEvidence(Map.of("article.txt", "甲🟢丙", "claims.json", "[]"), () -> true);
+        replies.add(completed("resp_read", SEARCH, REASON, evidenceCall(4, "article.txt", 1, 2),
+                evidenceCall(3, "claims.json", 0, 2), evidenceCall(8, "article.txt", 0, 1)));
+        replies.add(completed("resp_result", ANSWER));
+        var answer = askWithSearch();
+        assertEquals(List.of("https://example.test/article"), answer.searchSources());
+        assertEquals(2, requests.size());
+        assertTrue(requests.remove().body().path("parallel_tool_calls").asBoolean());
+        var second = requests.remove().body();
+        assertFalse(second.has("tool_choice"));
+        List<JsonNode> replay = second.path("input").valueStream().toList();
+        assertEquals(JSON.readTree(REASON), replay.get(replay.size() - 7));
+        List<JsonNode> outputs = replay.subList(replay.size() - 3, replay.size());
+        assertTrue(outputs.stream().allMatch(n -> "function_call_output".equals(n.path("type").textValue())));
+        assertEquals(List.of("call_4", "call_3", "call_8"),
+                outputs.stream().map(n -> n.path("call_id").textValue()).toList());
+        assertEquals(List.of("🟢丙", "[]", "甲\n[next offset=1]"),
+                outputs.stream().map(n -> n.path("output").textValue()).toList());
+        assertEquals(1, actions.stream().filter("settle"::equals).count());
+    }
+
+    @Test void invalidEvidenceBatchCannotSendPartialResults() throws Exception {
+        String first = evidenceCall(1, "article.txt", 0, 1);
+        for (String bad : List.of(first, evidenceCall(2, "other.txt", 0, 1),
+                CALL.replace("call_1", "call_2").replace("fc_1", "fc_2"))) {
+            tools = ResearchTools.reviewEvidence(Map.of("article.txt", "private"), () -> true);
+            replies.add(completed("resp_bad", SEARCH, REASON, first, bad));
+            assertEquals(Kind.TOOL, assertThrows(Failure.class, this::askWithSearch).kind());
+            assertEquals(1, requests.size());
+            requests.clear();
+        }
+    }
+
+    @Test void evidenceExpansionRespectsTransportCapacityBeforeNextPost() throws Exception {
+        client.close();
+        client = new ResponsesClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/"),
+                HttpClient.Builder.NO_PROXY, new ResponseBounds.Capacity(8192, 8192, 8192, 65536));
+        tools = ResearchTools.reviewEvidence(Map.of("article.txt", "a".repeat(9000)), () -> true);
+        replies.add(completed("resp_large", SEARCH, REASON, evidenceCall(1, "article.txt", 0, 4500),
+                evidenceCall(2, "article.txt", 4500, 4500), evidenceCall(3, "unapproved", 0, 1)));
+        assertEquals(Kind.INCOMPLETE, assertThrows(Failure.class, this::askWithSearch).kind());
+        assertEquals(1, requests.size());
     }
 
     private ResponsesClient.Result askWithSearch() throws Exception {

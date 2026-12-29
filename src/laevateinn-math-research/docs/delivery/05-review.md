@@ -35,6 +35,8 @@
 
 **按需查阅同版材料。** 双方用 `research_tools.read_evidence` 只读查阅本轮已核验的[三份稿件材料](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleReview.java)。本版有可核验的 Lean 记录时，另附[四份证明材料](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)。缺少同版证明时仍可核对前三份，不借用旧版证明。双方都不能修改冻结材料。独立审稿人只能用这一项本机工具，无权读写主笔工作区或运行命令。
 
+直连的独立审稿人可在一次回复中同时索取不同文档或已知页段。游戏核对每项的工具名、调用标识和授权，按原顺序把结果一起送回。任何一项无效都不发送半批结果。预算按实际模型请求记账。主笔另有可修改稿件的工具，仍逐次调用，以便后续操作看到上次的结果。
+
 | `path` | 可以核对什么 |
 | --- | --- |
 | `article.txt` | 本版题名与正文 |

@@ -452,7 +452,9 @@ public final class ResponsesClient implements AutoCloseable {
         if (grant != null) {
             // The server stores no conversation. Replay its encrypted reasoning with the call.
             var include = request.putArray("include").add("reasoning.encrypted_content");
-            request.put("parallel_tool_calls", false);
+            // Only immutable evidence can be requested as a batch. An editing grant
+            // may also offer read_evidence, but its other tools must remain serialized.
+            request.put("parallel_tool_calls", grant.readOnlyReview());
             ArrayNode tools = request.putArray("tools");
             if (collectSources) {
                 tools.addObject().put("type", "web_search");
@@ -512,7 +514,7 @@ public final class ResponsesClient implements AutoCloseable {
                 }
             }
             List<Read> pending = new ArrayList<>();
-            ToolCall toolCall = null;
+            List<ToolCall> toolCalls = new ArrayList<>();
             boolean missingReasoning = false;
             Set<String> requested = new HashSet<>();
             StringBuilder text = new StringBuilder();
@@ -533,8 +535,10 @@ public final class ResponsesClient implements AutoCloseable {
                 switch (item.path("type").asText()) {
                     case "function_call" -> {
                         if (grant != null) {
-                            if (toolCall != null) throw new Failure(Kind.TOOL, "parallel_calls");
-                            toolCall = validateTool(item, grant, calls, ResponseTransport.EVENTS);
+                            if (!toolCalls.isEmpty() && !grant.readOnlyReview()) {
+                                throw new Failure(Kind.TOOL, "parallel_calls");
+                            }
+                            toolCalls.add(validateTool(item, grant, calls, ResponseTransport.EVENTS));
                             continue;
                         }
                         Read read = validateRead(item, approved.keySet(), calls);
@@ -616,7 +620,7 @@ public final class ResponsesClient implements AutoCloseable {
             }
             // A citation alone cannot establish that this chat turn used the search tool.
             if (search == Search.CHAT && !searched) sources.clear();
-            if (pending.isEmpty() && toolCall == null) {
+            if (pending.isEmpty() && toolCalls.isEmpty()) {
                 if ((search == Search.REQUIRED || search == Search.SOURCED) && !searched && !priorSearch) {
                     throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
                 }
@@ -639,7 +643,7 @@ public final class ResponsesClient implements AutoCloseable {
                 throw new Failure(Kind.BUDGET, "request_budget");
             }
             response.path("output").forEach(input::add);
-            if (toolCall != null) {
+            if (!toolCalls.isEmpty()) {
                 if (missingReasoning) throw new Failure(Kind.INCOMPLETE, "incomplete_reasoning");
                 transport.checkActive();
                 if (searched) {
@@ -649,17 +653,25 @@ public final class ResponsesClient implements AutoCloseable {
                     transport.checkActive();
                 }
                 if (progress instanceof RoundProgress observer) observer.beforeTool();
-                transport.checkActive();
-                String result;
-                try {
-                    result = grant.call(toolCall.id(), toolCall.name(), toolCall.arguments());
-                } catch (IOException | RuntimeException failure) {
+                // Settle this response once. Return every result in call order on one follow-up.
+                int remaining = stream.bounds.requestBytes;
+                for (ToolCall toolCall : toolCalls) {
                     transport.checkActive();
-                    throw new Failure(Kind.TOOL, "tool_failed");
+                    String result;
+                    try {
+                        result = grant.call(toolCall.id(), toolCall.name(), toolCall.arguments());
+                    } catch (IOException | RuntimeException failure) {
+                        transport.checkActive();
+                        throw new Failure(Kind.TOOL, "tool_failed");
+                    }
+                    transport.checkActive();
+                    // A small call can expand to a full page. Stop before accumulating a
+                    // batch that cannot fit even without JSON escaping or the previous turns.
+                    if (result.length() > remaining) throw new Failure(Kind.INCOMPLETE, "input_too_long");
+                    remaining -= result.length();
+                    input.addObject().put("type", "function_call_output").put("call_id", toolCall.id())
+                            .put("output", result);
                 }
-                transport.checkActive();
-                input.addObject().put("type", "function_call_output").put("call_id", toolCall.id())
-                        .put("output", result);
             }
             for (Read read : pending) {
                 transport.checkActive();
