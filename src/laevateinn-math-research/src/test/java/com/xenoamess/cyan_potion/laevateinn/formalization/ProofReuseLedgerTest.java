@@ -28,6 +28,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -79,6 +81,31 @@ final class ProofReuseLedgerTest {
         }
     }
 
+    // Wait for each observed interval of at most six native commands. A chatty worker
+    // cannot extend the deadline with status updates, and a failed pilot wakes us too.
+    private static ResearchRun awaitReplay(CompletableFuture<ResearchRun> result, LinkedBlockingQueue<Integer> counts)
+            throws InterruptedException {
+        var phases = List.of("trial", "first compile", "first audit", "identical retry",
+                "edited compile", "edited audit", "review handoff");
+        var observed = new ArrayList<Integer>();
+        result.whenComplete((run, failure) -> counts.add(-1));
+        for (var phase : phases) {
+            long start = System.nanoTime();
+            var launches = counts.poll(6, TimeUnit.MINUTES);
+            assertNotNull(launches, () -> "No progress during " + phase + ", prior intervals: " + observed);
+            if (launches == -1) {
+                var stopped = result.join();
+                assertEquals(5, stopped.step(), stopped.gaps()::toString);
+                assertEquals(List.of(1, 3, 6, 0, 3, 6), observed);
+                return stopped;
+            }
+            observed.add(launches);
+            System.out.printf("ProofReuseLedger %s, %d launches, %d ms%n", phase, launches,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+        }
+        return fail("Unexpected extra verification interval: " + observed);
+    }
+
     @Test void identicalRetryAndReopenLaunchNothingButOneEditedProofRequiresFullReplay(@TempDir Path home)
             throws Exception {
         Path profile = home.resolve("profile"), collection = home.resolve("papers");
@@ -89,7 +116,7 @@ final class ProofReuseLedgerTest {
         String revision = Stage.revisionOf(book, id);
         var scratch = Files.createDirectory(home.resolve("workspaces"));
         var observations = new ArrayList<JsonNode>();
-        var counts = new ArrayList<Integer>();
+        var counts = new LinkedBlockingQueue<Integer>();
         String temp = System.setProperty("java.io.tmpdir", scratch.toString());
         String root = System.setProperty(NativeProofReplay.ROOT, System.getProperty("laevateinn.test.nativeLean"));
         try (var watcher = scratch.getFileSystem().newWatchService()) {
@@ -132,12 +159,8 @@ final class ProofReuseLedgerTest {
             try (var pilot = new ResearchPilot(book, GAME, profile, 1, stages, progress -> {
                 if (progress.activity().startsWith("本机核验第 ")) counts.add(assertDoesNotThrow(ledger::count));
             })) {
-                stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(10, TimeUnit.MINUTES);
+                stopped = awaitReplay(pilot.start(ready, 70, revision, channel).toCompletableFuture(), counts);
             }
-            assertEquals(5, stopped.step(), stopped.gaps()::toString);
-            // One model trial. Then two version queries and a compile, six remaining commands,
-            // no new commands on identical resubmission, and a full 3 + 6 for the single edit.
-            assertEquals(List.of(1, 3, 6, 0, 3, 6), counts);
             assertEquals(3, observations.size());
             var first = observations.getFirst();
             var edited = observations.getLast();
