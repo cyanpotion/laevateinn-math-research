@@ -1,12 +1,18 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -15,6 +21,40 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class StudioTimelineTest {
     private static final String PRIVATE = "Bearer not-for-the-screen";
     private static final String OPTIMIZATION = "需核实同刊估计达标或主线已讲透且无可执行改进";
+
+    @Test
+    void matchingScoresDoNotHideUnresolvedReviewComments(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+        var book = new Notebook(root, root);
+        String id = book.start(book.topics().add("Trees", "How many leaves?").id(), "", 3).id();
+        book.saveDraft(id, "Trees", "Consider a finite tree.");
+        String comment = "请核实单点树的约定。";
+        String reviewId = "auto-" + UUID.randomUUID();
+        String form = ReviewDesk.template(book, id, 1, Path.of(""), root)
+                .replace("审稿编号=", "审稿编号=" + reviewId)
+                .replace("证据基准=", "证据基准=references-1")
+                .replaceAll("(?m)^((?:基础|已验证贡献)·[^=\\n]+)=$", "$1=4")
+                .replaceAll("(?m)^(依据·[^=\\n]+)=$", "$1=附件 B 第 3 行")
+                .replaceFirst("(?m)^意见=", "意见=" + comment)
+                .replace("无建设性意见=", "无建设性意见=否").replace("无实质改进空间=", "无实质改进空间=否");
+
+        ReviewStageArchive.save(book, id, 1, Path.of(""), root, reviewId,
+                ReviewStageArchive.withDecision(form, reviewId, "auto-" + UUID.randomUUID(), true,
+                        "a".repeat(64), "b".repeat(64)));
+        book.saveDraft(id, "Trees", "Consider a finite tree with one vertex.");
+        String revision = Stage.revisionOf(book, id);
+        var request = ResearchRun.start(id, 5, 3).dispatch(revision, PRIVATE);
+        String latest = "auto-" + UUID.randomUUID();
+        String location = "research/reviews/" + latest + ".json";
+        var receipts = List.of(new StepReport.Receipt(StepReport.Check.REVIEW, revision, latest, location),
+                new StepReport.Receipt(StepReport.Check.EQUAL_REVIEWS, revision, "ReviewScorer", location));
+        var report = new StepReport(revision, PRIVATE, StepReport.Meaning.COMPLETE, PRIVATE, List.of(), receipts);
+        var reviewed = book.saveRun(id, request.finish(request.pending().id(), report));
+        String display = StudioTimeline.report(reviewed, book, root);
+        assertTrue(display.contains("上次审稿已取得同版同分回执"), display);
+        assertTrue(display.contains("待核对的旧版意见 1 条，本版意见 0 条"), display);
+        assertFalse(display.contains(comment) || display.contains(PRIVATE) || display.contains(latest));
+        assertFalse(StudioTimeline.report(request, book, root).contains("待核对的旧版意见"));
+    }
 
     @Test
     void pointsToTheLocalComparisonOnlyForAMissingVerifiedScoreMatch() {

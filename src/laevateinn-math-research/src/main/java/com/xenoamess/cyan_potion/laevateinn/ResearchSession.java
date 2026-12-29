@@ -2397,7 +2397,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "opening_draft" -> StudioOpeningDraft.report(source, journal);
                 case "journal_draft" -> StudioJournalDraft.report(source, journal);
                 case "timeline" -> {
-                    String history = StudioTimeline.report(journal) + "\n\n" + StudioStepChecklist.report(journal);
+                    String history = StudioTimeline.report(journal, source, profile) + "\n\n" + StudioStepChecklist.report(journal);
                     String search;
                     try {
                         search = StudioSearchHistory.report(source, journal);

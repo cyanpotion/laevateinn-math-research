@@ -1,8 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,6 +27,10 @@ final class StudioTimeline {
     private StudioTimeline() { }
 
     static String report(ResearchRun run) {
+        return report(run, null, null);
+    }
+
+    static String report(ResearchRun run, Notebook book, Path profile) {
         if (run == null) return "研究时间线\n没有可读取的研究记录，无法判断进度。";
 
         int dispatches = 0, answers = 0, rejected = 0, interrupted = 0, instructions = 0;
@@ -49,6 +58,7 @@ final class StudioTimeline {
         var target = currentTarget(run.history());
         var skippedSteps = run.skipped();
         if (!skippedSteps.contains(4)) appendProofHistory(text, run, target);
+        if (run.step() == 5 && book != null) appendReviewProgress(text, run, target, book, profile);
         if (run.step() > 0 && run.pending() != null) text.append('\n').append(StudioReview.REQUEST_ID_HINT);
         text.append("\n第 ").append(run.group()).append(" 组  ·  已用 ")
                 .append(run.used()).append(" / ").append(run.groupLimit()).append(" 轮");
@@ -101,6 +111,44 @@ final class StudioTimeline {
         }
         if (size > EVENTS) text.append("\n另有 ").append(size - EVENTS).append(" 条更早的记录。");
         return text.toString();
+    }
+
+    // Runs on the inspection worker. Only display counts from the same saved paper.
+    private static void appendReviewProgress(StringBuilder text, ResearchRun run, List<ResearchRun.Event> target,
+                                             Notebook book, Path profile) {
+        try {
+            var pending = ReviewStageArchive.outstanding(book, run.id(), profile);
+            if (pending.isEmpty()) return;
+            var revision = Stage.revisionOf(book, run.id());
+            if (book.run(run.id()).filter(run::equals).isEmpty()) return;
+            int current = edition(revision);
+            if (current == 0 || pending.values().stream().anyMatch(issue -> issue.edition() > current)) return;
+            long prior = pending.values().stream().filter(issue -> issue.edition() < current).count();
+            text.append("\n自动审稿  ·  ");
+            if (lastReviewMatched(target, revision)) text.append("上次审稿已取得同版同分回执。");
+            text.append("待核对的旧版意见 ").append(prior).append(" 条，本版意见 ")
+                    .append(pending.size() - prior).append(" 条。");
+            text.append("\n可在「研究助手 → 审稿轮次」查看意见。主笔复核后才能逐条关闭。");
+        } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
+            text.append("\n暂时无法核对审稿意见数，请刷新本篇研究记录。");
+        }
+    }
+
+    private static boolean lastReviewMatched(List<ResearchRun.Event> target, String revision) {
+        for (var event : target.reversed()) {
+            if (event.step() != 5) return false;
+            if (event.report() == null) continue;
+            var last = event.report();
+            if (event.action() != ResearchRun.Action.RETRY || !revision.equals(last.revision())
+                    || event.attempt() == null || !revision.equals(event.attempt().revision())) return false;
+
+            return last.receipts().stream().anyMatch(r -> r.check() == StepReport.Check.EQUAL_REVIEWS
+                    && "ReviewScorer".equals(r.source()) && revision.equals(r.revision())
+                    && last.receipts().stream().anyMatch(sheet -> sheet.check() == StepReport.Check.REVIEW
+                    && revision.equals(sheet.revision()) && r.location().equals(sheet.location())
+                    && sheet.location().equals("research/reviews/" + sheet.source() + ".json")));
+        }
+        return false;
     }
 
     // Only the edition number from a canonical archived revision is safe to show. Compare the full keys.
