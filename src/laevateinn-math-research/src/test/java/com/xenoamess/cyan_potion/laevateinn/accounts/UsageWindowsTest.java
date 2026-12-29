@@ -72,6 +72,36 @@ class UsageWindowsTest {
         }
     }
 
+    @Test void delayedHeadersCanUpdateOnlyTheWindowWhoseReadingIsOlder() throws Exception {
+        var initial = read(Map.of(USED, List.of("5"), MINUTES, List.of("300"),
+                "x-codex-secondary-used-percent", List.of("10"),
+                "x-codex-secondary-window-minutes", List.of("10080"))).orElseThrow();
+        var now = NOW.plusSeconds(120);
+        var primary = UsageWindows.fromNotification(new ObjectMapper().readTree("""
+                {"rateLimits":{"limitId":"codex","primary":{"usedPercent":80,"windowDurationMins":300}}}
+                """), now).orElseThrow();
+        var sparse = initial.merge(primary, now);
+        assertEquals(List.of(primary.details(now).getFirst(), initial.details(now).getLast()), sparse.details(now));
+        assertEquals(NOW.plusSeconds(300), sparse.nextChangeAfter(now).orElseThrow());
+        assertEquals(primary.details(now), sparse.details(NOW.plusSeconds(300)));
+
+        var reset = NOW.plusSeconds(180);
+        var delayed = UsageWindows.fromHeaders(HttpHeaders.of(Map.of(
+                USED, List.of("40"), MINUTES, List.of("300"),
+                "x-codex-secondary-used-percent", List.of("30"),
+                "x-codex-secondary-window-minutes", List.of("10080"),
+                "x-codex-secondary-reset-at", List.of(Long.toString(reset.getEpochSecond()))),
+                (name, value) -> true), NOW.plusSeconds(60)).orElseThrow();
+        var merged = sparse.merge(delayed, now);
+        assertSame(merged, merged.merge(initial, now));
+        assertEquals(now, merged.observedAt());
+        assertEquals(List.of(primary.details(now).getFirst(), delayed.details(now).getLast()), merged.details(now));
+        assertEquals(reset, merged.nextChangeAfter(now).orElseThrow());
+        assertEquals(primary.details(now), merged.details(reset));
+        assertEquals(now.plusSeconds(300), merged.nextChangeAfter(reset).orElseThrow());
+        assertTrue(merged.rows(now.minusNanos(1)).isEmpty());
+    }
+
     @Test void displayDeadlinesFollowBothResetsThenTheExpiredHint() {
         var primary = NOW.plusSeconds(88);
         var secondary = NOW.plusSeconds(12);

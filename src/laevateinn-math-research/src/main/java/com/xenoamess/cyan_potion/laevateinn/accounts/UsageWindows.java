@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Stream;
 
@@ -19,10 +20,10 @@ public final class UsageWindows {
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("MM-dd HH:mm")
             .withZone(ZoneId.systemDefault());
     private final Instant observed;
-    private final String source;
-    private final List<Window> windows;
+    private final Window primary;
+    private final Window secondary;
 
-    private record Window(String name, int minutes, int remaining, Instant reset) {
+    private record Window(String name, int minutes, int remaining, Instant reset, Instant observed, String source) {
         String period() {
             if (minutes % 1440 == 0) return minutes / 1440 + "天";
             if (minutes % 60 == 0) return minutes / 60 + "小时";
@@ -36,12 +37,34 @@ public final class UsageWindows {
         String resetLabel() {
             return reset == null ? "未提供重置时间" : STAMP.format(reset) + " 重置";
         }
+
+        Instant expiresAt() {
+            Instant deadline = observed.plus(MAX_AGE);
+            return reset != null && reset.isBefore(deadline) ? reset : deadline;
+        }
     }
 
-    private UsageWindows(Instant observed, String source, List<Window> windows) {
-        this.observed = observed;
-        this.source = source;
-        this.windows = windows;
+    private UsageWindows(Window primary, Window secondary) {
+        this.primary = primary;
+        this.secondary = secondary;
+        this.observed = primary == null || secondary != null && secondary.observed.isAfter(primary.observed)
+                ? secondary.observed : primary.observed;
+    }
+
+    // account/rateLimits/updated is sparse. Each window keeps its own source,
+    // receipt time and expiration, even when a concurrent response arrives late.
+    UsageWindows merge(UsageWindows update, Instant now) {
+        Window first = newer(primary, update.primary, now);
+        Window second = newer(secondary, update.secondary, now);
+        if (first == primary && second == secondary) return this;
+        if (first == update.primary && second == update.secondary) return update;
+        return new UsageWindows(first, second);
+    }
+
+    private static Window newer(Window previous, Window update, Instant now) {
+        // A clock correction must not let a future sample block fresh readings.
+        if (previous == null || previous.observed.isAfter(now)) return update;
+        return update != null && update.observed.isAfter(previous.observed) ? update : previous;
     }
 
     /** Only read the primary and secondary windows explicitly identified as Codex. */
@@ -73,12 +96,13 @@ public final class UsageWindows {
     }
 
     private static Optional<UsageWindows> read(Instant now, String source, Value data) {
-        var windows = Stream.of("primary", "secondary")
-                .map(name -> window(now, name, data)).flatMap(Optional::stream).toList();
-        return windows.isEmpty() ? Optional.empty() : Optional.of(new UsageWindows(now, source, windows));
+        var primary = window(now, source, "primary", data).orElse(null);
+        var secondary = window(now, source, "secondary", data).orElse(null);
+        return primary == null && secondary == null ? Optional.empty()
+                : Optional.of(new UsageWindows(primary, secondary));
     }
 
-    private static Optional<Window> window(Instant now, String name, Value data) {
+    private static Optional<Window> window(Instant now, String source, String name, Value data) {
         String used = data.get(name, "used-percent");
         String length = data.get(name, "window-minutes");
         String epoch = data.get(name, "reset-at");
@@ -91,27 +115,24 @@ public final class UsageWindows {
         Instant reset = epoch.isEmpty() ? null : Instant.ofEpochSecond(Long.parseLong(epoch));
         if (reset != null && !reset.isAfter(now)) return Optional.empty();
         return Optional.of(new Window(name.equals("primary") ? "主窗口" : "副窗口",
-                Integer.parseInt(length), remaining, reset));
+                Integer.parseInt(length), remaining, reset, now, source));
     }
 
-    /** Time received on this machine, not a promise of continued availability. */
+    /** Most recent receipt time on this machine, not a promise of continued availability. */
     public Instant observedAt() { return observed; }
 
     /** Earliest time the visible windows or the reason for a missing reading will change. */
     public Optional<Instant> nextChangeAfter(Instant now) {
         if (now.isBefore(observed)) return Optional.of(observed);
-        Instant next = observed.plus(MAX_AGE);
-        if (!now.isBefore(next)) return Optional.empty();
-        for (Window window : windows) {
-            Instant reset = window.reset();
-            if (reset != null && reset.isAfter(now) && reset.isBefore(next)) next = reset;
-        }
-        return Optional.of(next);
+        Instant deadline = observed.plus(MAX_AGE);
+        if (!now.isBefore(deadline)) return Optional.empty();
+        // Even after all windows reset, the hint changes once the last reading expires.
+        return current(now).map(Window::expiresAt).min(Instant::compareTo).or(() -> Optional.of(deadline));
     }
 
     private Stream<Window> current(Instant now) {
-        if (now.isBefore(observed) || Duration.between(observed, now).compareTo(MAX_AGE) >= 0) return Stream.empty();
-        return windows.stream().filter(w -> w.reset == null || now.isBefore(w.reset));
+        if (now.isBefore(observed)) return Stream.empty();
+        return Stream.of(primary, secondary).filter(Objects::nonNull).filter(w -> now.isBefore(w.expiresAt()));
     }
 
     /** Compact label for a single account row. Never use this hint for scheduling decisions. */
@@ -143,6 +164,6 @@ public final class UsageWindows {
     /** Reset times are local. Omit expired samples instead of estimating the new window. */
     public List<String> details(Instant now) {
         return current(now).map(w -> "Codex " + w.name + "    ·    " + w.label() + "    ·    " + w.resetLabel()
-                + "\n    来源与接收时间    " + source + " " + STAMP.format(observed)).toList();
+                + "\n    来源与接收时间    " + w.source + " " + STAMP.format(w.observed)).toList();
     }
 }

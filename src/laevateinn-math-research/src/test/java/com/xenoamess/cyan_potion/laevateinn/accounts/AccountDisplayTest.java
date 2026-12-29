@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.accounts;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -79,6 +80,32 @@ class AccountDisplayTest {
         accounts.observeWindows(owner, login, fresh);
         accounts.observeWindows(owner, login, reading(now.minusSeconds(2), "90"));
         assertSame(fresh, accounts.profiles().getFirst().windows().orElseThrow());
+    }
+
+    @Test void sparseNotificationsKeepTheOtherWindowOnlyForTheSameLogin() throws Exception {
+        var accounts = SyntheticAccounts.open(home);
+        var owner = accounts.add("A");
+        var login = accounts.login(owner);
+        var start = Instant.now().minusSeconds(120);
+        var primary = reading(start, "25");
+        var secondary = UsageWindows.fromNotification(new ObjectMapper().readTree("""
+                {"rateLimits":{"limitId":"codex","primary":null,
+                  "secondary":{"usedPercent":40,"windowDurationMins":10080}}}
+                """), start.plusSeconds(60)).orElseThrow();
+        accounts.observeWindows(owner, login, primary);
+        accounts.observeWindows(owner, login, secondary);
+        var combined = accounts.profiles().getFirst().windows().orElseThrow();
+        var now = secondary.observedAt();
+        assertEquals(List.of(primary.details(now).getFirst(), secondary.details(now).getFirst()), combined.details(now));
+        assertEquals(now, combined.observedAt());
+        assertEquals(start.plusSeconds(300), combined.nextChangeAfter(now).orElseThrow());
+        assertEquals(secondary.rows(start.plusSeconds(300)), combined.rows(start.plusSeconds(300)));
+        assertTrue(combined.rows(now.plusSeconds(300)).isEmpty());
+
+        var nextLogin = accounts.login(owner);
+        accounts.observeWindows(owner, nextLogin, primary);
+        accounts.observeWindows(owner, login, secondary);
+        assertSame(primary, accounts.profiles().getFirst().windows().orElseThrow());
     }
 
     private static UsageWindows reading(Instant time, String used) {
