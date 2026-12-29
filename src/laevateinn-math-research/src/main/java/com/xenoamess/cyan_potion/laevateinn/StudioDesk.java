@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.StudioReviewScores;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
@@ -15,12 +16,14 @@ import java.awt.font.TextAttribute;
 import java.awt.font.TextMeasurer;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
+import java.nio.file.Path;
 import java.text.AttributedString;
 import java.text.BreakIterator;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 
 /** The open paper and its research journal share a desk, including for read-only editions. */
@@ -110,7 +113,9 @@ final class StudioDesk {
                 764, 501, 21, INK);
         c.text(StudioResearch.attempts(run) + "      本地指令 " + run.instructions().size() + " 条",
                 764, 537, 17, MUTED);
-        String notice = latest ? StudioReview.stepNotice(run) : "";
+        String notice = active && run.step() == 5
+                ? reviewScores(s.notebook, s.profile, run, s.edition).getNow("") : "";
+        if (notice.isEmpty() && latest) notice = StudioReview.stepNotice(run);
         if (!notice.isEmpty()) c.lines(notice, 764, 563, 594, 17, 1, INK);
         if (!editable) {
             if (latest && status == ResearchRun.Status.SHELVED) {
@@ -236,6 +241,22 @@ final class StudioDesk {
     private static WeakReference<ResearchRun> lastReview = new WeakReference<>(null);
     private static int reviewEdition;
     private static String reviewText;
+
+    // A frame must neither wait on Git nor repeat a failed archive read. Keep only this desk's
+    // immutable workflow snapshot and discard late completions when the player changes papers.
+    private record Scores(WeakReference<Notebook> book, Path profile, WeakReference<ResearchRun> run,
+                          int edition, CompletableFuture<String> result) { }
+    private static Scores scores;
+
+    static synchronized CompletableFuture<String> reviewScores(Notebook book, Path profile, ResearchRun run, int edition) {
+        if (scores == null || !scores.book().refersTo(book) || !scores.profile().equals(profile)
+                || !scores.run().refersTo(run) || scores.edition() != edition) {
+            var result = CompletableFuture.supplyAsync(() -> StudioReviewScores.comparison(book, profile, run, edition),
+                    Thread::startVirtualThread).exceptionally(unavailable -> "");
+            scores = new Scores(new WeakReference<>(book), profile, new WeakReference<>(run), edition, result);
+        }
+        return scores.result();
+    }
 
     static synchronized String reviewProgress(ResearchRun run, int edition) {
         if (run.step() != 5 || edition < 1 || run.status() != ResearchRun.Status.PENDING
