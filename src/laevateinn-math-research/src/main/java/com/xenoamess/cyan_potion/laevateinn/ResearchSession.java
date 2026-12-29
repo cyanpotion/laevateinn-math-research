@@ -1446,10 +1446,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     throw failed;
                 }
                 cardSkin = gallery.choice();
-                screen = Screen.POOL;
+                returnFromOverlay(Screen.POOL);
                 message = "已应用「" + cardSkin.label() + "」，题目和评级保持不变。";
             } else if (id.equals("skin_cancel")) {
-                screen = Screen.POOL;
+                returnFromOverlay(Screen.POOL);
                 message = "保留「" + cardSkin.label() + "」。";
             } else {
                 gallery.select(id);
@@ -2684,14 +2684,23 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 drawWait = null;
                 drawBackground = false;
                 if (present) showDrawResult();
-                else if (screen != Screen.CARD && !queue.showing()) {
-                    // Keep other pages, drafts, research status, and the selected card intact.
-                    try { refreshTopics(topicFilter, true); }
-                    catch (IOException ignored) { /* Re-read when the player asks to see the result. */ }
-                }
+                else refreshVisiblePool();
                 revision++;
             });
         });
+    }
+
+    // Chat and the card gallery restore their previous page without going through navigate().
+    void returnFromOverlay(Screen previous) {
+        screen = previous;
+        if (hasDrawResult()) refreshVisiblePool();
+    }
+
+    private void refreshVisiblePool() {
+        // Reading the inventory takes the pool lock. Never wait for it on an unrelated page.
+        if (screen != Screen.POOL || queue.showing()) return;
+        try { refreshTopics(topicFilter, true); }
+        catch (IOException ignored) { /* Re-read when the player asks to see the result. */ }
     }
 
     private void showDrawResult() {

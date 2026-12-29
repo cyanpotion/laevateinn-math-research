@@ -145,7 +145,7 @@ final class StudioChat {
         deselect();
         if (sources.open()) sources.close();
         else if (history) history = confirm = false;
-        else s.screen = origin;
+        else s.returnFromOverlay(origin);
     }
 
     void scroll(double offset) {
@@ -271,7 +271,7 @@ final class StudioChat {
         switch (id) {
             case "chat_input" -> wake();
             case "chat_bottom" -> transcript.bottom();
-            case "chat_close" -> s.screen = origin;
+            case "chat_close" -> s.returnFromOverlay(origin);
             case "chat_history" -> { historyKeys.reset(); history = !history; confirm = false; }
             case "chat_history_prev" -> moveHistory(GLFW_KEY_PAGE_UP);
             case "chat_history_next" -> moveHistory(GLFW_KEY_PAGE_DOWN);

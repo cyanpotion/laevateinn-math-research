@@ -8,9 +8,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -21,6 +25,7 @@ import java.util.stream.IntStream;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_A;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE;
 import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 
 /** Offscreen paper controls and real local review, with only the search response held by the test. */
@@ -29,6 +34,7 @@ final class StudioDrawPaperJourneyTest {
     private static final String TITLE = "Finite trees";
     private static final String ORIGINAL = "A tree is a connected acyclic graph.";
     private final CountDownLatch release = new CountDownLatch(1);
+    private final CountDownLatch reviewed = new CountDownLatch(1);
     private ResearchSession room;
     private String paper;
 
@@ -47,6 +53,7 @@ final class StudioDrawPaperJourneyTest {
         notebook.saveDraft(paper, TITLE, ORIGINAL);
 
         room = new ResearchSession(home, profile, false, SyntheticAdvisor.open(home, profile, 0));
+        room.accounts.refresh.close();
         room.nativeEditor();
         click("pool");
         var started = new CountDownLatch(1);
@@ -56,12 +63,20 @@ final class StudioDrawPaperJourneyTest {
                     release.await();
                     return candidates();
                 }, 1);
-        room.startDraw(10, new StudioDraw.Output(), progress -> draw.run(draw.preview(), progress));
+        room.startDraw(10, new StudioDraw.Output(), progress -> {
+            try {
+                return draw.run(draw.preview(), progress);
+            } finally {
+                reviewed.countDown();
+            }
+        });
         while (!started.await(5, TimeUnit.MILLISECONDS)) {
             room.tick();
             assertTrue(room.drawing(), () -> room.message);
         }
+        assertTrue(room.state().required("busy").asBoolean());
         click("draw_background");
+        assertFalse(room.state().required("busy").asBoolean());
         click("library");
         click("book_0");
         assertEquals(ResearchSession.Screen.DESK, room.screen);
@@ -117,14 +132,44 @@ final class StudioDrawPaperJourneyTest {
     private void collectInBackground() throws Exception {
         assertTrue(room.drawing());
         release.countDown();
-        while (room.drawing()) {
-            Thread.sleep(5);
-            room.tick();
+        reviewed.await();
+        // The batch is already durable. An overlapping lock fails immediately in the same JVM
+        // instead of stalling the game thread as a second process would.
+        try (var file = FileChannel.open(room.profile.resolve("topics/pool.lock"), StandardOpenOption.WRITE);
+             var lock = file.lock()) {
+            assertTrue(lock.isValid());
+            while (room.drawing()) {
+                Thread.sleep(5);
+                room.tick();
+            }
         }
         assertTrue(room.state().path("drawResultReady").asBoolean());
         assertFalse(room.state().path("revealing").asBoolean());
         assertEquals(paper, room.paper.id());
         assertEquals(10, room.notebook.topics().latestReveal().orElseThrow().cards().size());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"POOL,chat,chat_close", "POOL,chat,ESCAPE", "POOL,card_skins,skin_cancel", "DESK,chat,chat_close"})
+    void closingAnOverlayRestoresThePageAndRefreshesOnlyTheVisiblePool(
+            ResearchSession.Screen origin, String overlay, String close) throws Exception {
+        if (overlay.equals("chat")) {
+            room.advisor.login(room.advisor.addAccount("合成账号"));
+            assertTrue(room.advisor.followPriority());
+        }
+        if (origin == ResearchSession.Screen.POOL) click("pool");
+        int before = room.state().required("cards").asInt();
+        click(overlay);
+        collectInBackground();
+        if (close.equals("ESCAPE")) room.chatKey(GLFW_KEY_ESCAPE, 0);
+        else click(close);
+        assertEquals(origin, room.screen);
+        if (origin != ResearchSession.Screen.POOL) {
+            assertEquals(before, room.state().required("cards").asInt());
+            click("pool");
+        }
+        assertEquals(before + 10, room.state().required("cards").asInt());
+        assertTrue(room.hasDrawResult());
     }
 
     @Test void drawCompletionLeavesTheActiveEditorAndItsUnsavedTextIntact() throws Exception {
