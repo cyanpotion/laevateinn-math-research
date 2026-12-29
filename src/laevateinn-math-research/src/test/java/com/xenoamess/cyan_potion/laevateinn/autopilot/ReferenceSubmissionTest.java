@@ -188,6 +188,35 @@ class ReferenceSubmissionTest {
         invalid(data, false, "data.rulings[0].metric");
     }
 
+    @Test void onlyAnOmissionMayUseAnExplicitlyUncitedClaimWithItsOwnReason() throws IOException {
+        var data = (ObjectNode) JSON.readTree("""
+                {"mode":"compare","compared":["R1","C1"],"pending":[],"omissions":[],"rulings":[],
+                 "rechecks":[{"id":"I2-L5-OMISSION1","now":null,"claim":"The sum is two",
+                              "result":"PASS","basis":"第 5 行按上行的两个 1 相加得到，无需外引。"}]}
+                """);
+        ReferenceSubmission.validate(data, false);
+        invalid(data, true, "data.mode");
+        var row = (ObjectNode) data.at("/rechecks/0");
+        for (var key : List.of("quote", "locator")) {
+            row.put(key, "PrivateOnly");
+            invalid(data, false, "data.rechecks[0]");
+            row.remove(key);
+        }
+        for (var key : List.of("claim", "basis", "now")) {
+            var saved = row.remove(key);
+            invalid(data, false, "data.rechecks[0]." + key);
+            row.set(key, saved);
+        }
+        row.put("claim", "[1]");
+        invalid(data, false, "data.rechecks[0].claim");
+        row.put("claim", "The sum is two").put("now", "R1");
+        invalid(data, false, "data.rechecks[0].now");
+        row.put("now", "C1");
+        invalid(data, false, "data.rechecks[0].locator");
+        row.putNull("now").put("id", "I2-C1-MATHEMATICS");
+        invalid(data, false, "data.rechecks[0].now");
+    }
+
     @Test void reviseAcceptsUnnumberedOmissionsAndLeavesTheFullManuscriptForLocalReview() throws IOException {
         var data = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
                 .put("reason", "请对照修订后的原文与书目").put("body", "A tree is connected.\n".repeat(60_000));

@@ -1597,6 +1597,121 @@ class ReferenceStageTest {
         repairAndRecheckPathCitation(repair, old.replace("[TODO: citation needed]", "[1]"), List.of());
     }
 
+    @Test void disputedBlindReportNeedsAFreshPairAndOneGroundedRecheckPerClaimOnTheUnchangedEdition() throws Exception {
+        var body = BODY.replace("[1].", "[1]. Here we count one edge.\nOne plus one equals two.");
+        var ready = ready(true, body);
+        var first = pending(ready.notebook(), ready.profile(), ready.run());
+        register(first);
+        var seal = stage.apply(first, answer(table(), "original", 1, false), null);
+        var second = pending(first.notebook(), first.profile(), finish(first, seal));
+        var reported = table();
+        reported.putArray("omissions").add(2).add(2).add(3);
+        var blocked = stage.apply(second, answer(compare(), "decision", 5, false), answer(reported, "report", 3, true));
+        assertEquals(List.of(ReferenceOmissions.OPEN), blocked.gaps());
+        var retry = finish(second, blocked);
+        var original = retry.history().getLast();
+        var book = new Notebook(HOME, first.profile(), first.notebook().collection());
+        var next = pending(book, first.profile(), retry);
+        assertFalse(stage.needsIndependent(next));
+        var old = List.of("I1-L2-OMISSION1", "I1-L2-OMISSION2", "I1-L3-OMISSION1");
+        String context = stage.context(next);
+        for (String id : old) assertTrue(context.contains(id));
+        assertThrows(StageReply.Invalid.class, () -> ReferenceStage.checkOmissionDelivery(next,
+                answer(table(), "missing", 7, false), null));
+        var clean = table();
+        clean.putArray("omissions");
+        var fresh = stage.apply(next, answer(clean, "fresh", 7, false), null);
+        var review = pending(book, first.profile(), finish(next, fresh));
+        assertEquals(first.revision(), review.revision());
+        assertTrue(stage.needsIndependent(review), fresh.gaps().toString());
+        String sealed = stage.context(review);
+        assertTrue(sealed.startsWith(ReferenceStage.SEALED_TABLE));
+        assertTrue(sealed.contains("\"omissions\":[]"));
+        String independent = stage.material(review, true);
+        for (String id : old) {
+            assertTrue(sealed.contains(id));
+            assertFalse(independent.contains(id));
+        }
+        var invalidBlind = table();
+        invalidBlind.putArray("omissions").add(1);
+        var invalid = answer(invalidBlind, "bad", 9, true);
+        String before = assertThrows(StageReply.Invalid.class,
+                () -> ReferenceStage.checkOmissionDelivery(second, null, invalid)).getMessage();
+        assertEquals(before, assertThrows(StageReply.Invalid.class,
+                () -> ReferenceStage.checkOmissionDelivery(review, null, invalid)).getMessage());
+
+        var blind = answer(clean.deepCopy(), "new-blind", 9, true);
+        var comparison = compare();
+        comparison.putArray("omissions");
+        recheck(comparison, old.getFirst(), "C1");
+        var cited = (ObjectNode) comparison.at("/rechecks/0");
+        cited.put("claim", QUOTE).put("basis", "第 2 行已有同句引用，原文第一段直接给出树的连通性。");
+        var rows = comparison.withArray("rechecks");
+        rows.addObject().put("id", old.get(1)).putNull("now").put("result", "PASS")
+                .put("claim", "Here we count one edge").put("basis", "第 2 行末指定本例的计数对象，无需外引。");
+        assertThrows(StageReply.Invalid.class, () -> ReferenceStage.checkOmissionDelivery(review,
+                answer(comparison, "incomplete", 11, false), blind));
+        rows.addObject().put("id", old.getLast()).putNull("now").put("result", "PASS")
+                .put("claim", "One plus one equals two").put("basis", "第 3 行直接计算两个 1 的和。");
+        for (var mismatch : List.of(cited.deepCopy().put("id", "I2-L2-OMISSION1"),
+                cited.deepCopy().put("id", old.get(1)), cited.deepCopy().put("now", "C2"),
+                cited.deepCopy().put("claim", "One plus one"), cited.deepCopy().put("claim", "Here we count one edge"),
+                cited.deepCopy().putNull("now").put("claim", "1").without(List.of("quote", "locator")),
+                cited.deepCopy().put("claim", "[1]"), cited.deepCopy().without("claim"))) {
+            rows.set(0, mismatch);
+            assertThrows(StageReply.Invalid.class, () -> ReferenceStage.checkOmissionDelivery(review,
+                    answer(comparison, "mismatch", 11, false), blind));
+        }
+        rows.set(0, cited);
+        var answer = answer(comparison, "corrected", 11, false);
+        ReferenceStage.checkOmissionDelivery(review, answer, blind);
+        var checked = stage.apply(review, answer, blind);
+        assertEquals(List.of(), checked.gaps());
+        var material = JSON.readTree(ReferenceStage.materialForCheck(review, checked.receipts()));
+        assertEquals(JSON.valueToTree(old), material.at("/coverage/priorIssues"));
+        for (String name : List.of("initial", "blind", "comparison")) {
+            assertEquals(JSON.createArrayNode(), material.path(name).required("omissions"));
+        }
+        assertEquals(rows, material.at("/comparison/rechecks"));
+        var finished = finish(review, checked);
+        book.saveRun(first.id(), finished);
+        assertEquals(1, book.store().open(first.id()).versions().size());
+        ReferenceStage.verifyPublication(book, first.id(), finished.history().getLast());
+        assertEquals(reported, ReferenceStageArchive.committed(book, first.id(), original).at("/blind/data"));
+    }
+
+    @Test void aPendingOmissionAndARejectedExemptionDoNotEraseTheIndependentCitationIssue() throws Exception {
+        var ready = ready(true, BODY.replace("[1].", "[1].\nThis holds for larger graphs.\nThis also holds for a cycle."));
+        var first = pending(ready.notebook(), ready.profile(), ready.run());
+        register(first);
+        var report = table();
+        report.putArray("omissions").add(3).add(4);
+        finding(report, 1, "MATHEMATICS", "PENDING");
+        var open = stage.apply(first, answer(report, "open", 1, false), null);
+        assertEquals(List.of(ReferenceOmissions.OPEN), open.gaps());
+        var next = pending(first.notebook(), first.profile(), finish(first, open));
+        var clean = table();
+        clean.putArray("omissions");
+        var fresh = stage.apply(next, answer(clean, "fresh", 3, false), null);
+        var review = pending(first.notebook(), first.profile(), finish(next, fresh));
+        var comparison = compare();
+        comparison.putArray("omissions");
+        var rows = comparison.withArray("rechecks");
+        rows.addObject().put("id", "I1-L3-OMISSION1").putNull("now").put("claim", "This holds for larger graphs")
+                .put("result", "PENDING").put("basis", "第 3 行尚缺推导。");
+        rows.addObject().put("id", "I1-L4-OMISSION1").putNull("now").put("claim", "This also holds for a cycle")
+                .put("result", "FAIL").put("basis", "第 4 行缺少支持。");
+        var blocked = stage.apply(review, answer(comparison, "decision", 7, false), answer(clean, "blind", 5, true));
+        assertTrue(blocked.gaps().contains("问题 I1-L3-OMISSION1 · 缺少本版复查证据"));
+        assertTrue(blocked.gaps().contains("问题 I1-L4-OMISSION1 · 仍未解决"));
+        assertTrue(blocked.gaps().contains("问题 I1-C1-MATHEMATICS · 缺少本版复查证据"));
+        assertThrows(IOException.class, () -> ReferenceStage.materialForCheck(review, blocked.receipts()));
+        var retry = pending(first.notebook(), first.profile(), finish(review, blocked));
+        assertFalse(stage.needsIndependent(retry));
+        assertEquals(Set.of("I1-C1-MATHEMATICS", "I1-L3-OMISSION1", "I1-L4-OMISSION1"),
+                ReferenceStageArchive.previous(retry).issues());
+    }
+
     @Test void blindOmissionRequiresARevisionAndARecheckAtTheNewCitation() throws Exception {
         String old = BODY.replace("[1].", "[1].\n" + PATH_CLAIM + ".");
         var ready = ready(true, old);

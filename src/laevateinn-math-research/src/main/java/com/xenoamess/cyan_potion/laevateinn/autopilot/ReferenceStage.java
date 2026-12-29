@@ -86,10 +86,16 @@ public final class ReferenceStage implements Stage {
                 跨版拆分同一个旧问题时，在 rechecks 中用同一个 id 分行填写不同的 now，每行都要有完整证据。
                 同一 id 和 now 组合不能重复。若已更换来源，请在 basis 说明换源理由及新来源如何支持对应的主张。
                 需修订用 mode="revise"，按改稿前的 R/C 编号分别列出 issues（本轮修订涉及的编号）和 pending（仍待核的编号）。
-                对照和修订也用 omissions 列出改稿前的漏引行号。只补无编号漏引时 issues 填 []，不要虚构编号。
-                旧问题号如 I2-L5-OMISSION1 表示第 2 版正文第 5 行第 1 处漏引。修订后用 rechecks 逐项对应新版 C 编号。
                 两项都用数组，查清无待核项时 pending 填 []。另提供 reason（原因、来源位置和影响）、
                 title（单行英文标题）、body（修订后的完整英文稿，含 # References）。引用标记放在主张同行同句的句末标点之前。
+                对照和修订也用 omissions 列出改稿前的漏引行号。只补无编号漏引时 issues 填 []，不要虚构编号。
+                旧问题号如 I2-L5-OMISSION1 表示第 2 版正文第 5 行第 1 处漏引。修订后用 rechecks 逐项对应新版 C 编号。
+                若本版旧漏引报告可能是误报，保留原编号，重新全量初核并另派全量盲核。三份表都要明确填写 omissions。
+                本次仍发现漏引请如实列出，先修稿。重新查清均为 [] 才可在对照时逐项提出同版误报裁定。
+                本版每个旧漏引编号在 rechecks 单列一行，填 id、now、claim、result 和 basis。claim 逐字摘录原行主张。
+                若原行已有引文，now 填该行同一句的 C 编号，claim 与两表该处主张均须重叠，另填来源 quote 和 locator，
+                并在 basis 说明原文如何支持该主张。若主张无需外引，now 明确填 null，省略 quote、locator，
+                在 basis 说明免引理由、本版推导及具体位置。不得虚构来源。未查明就保留待核，不得用空数组消除旧问题。
                 禁止删除必要引文或缩减主张来凑通过。
                 改稿后须重新编译、全量初核和独立盲核。修稿或仍有可查可改项时填 INCOMPLETE，
                 写清本版未完成点，pending 和问题编号逐项列全。确需外部材料或人工决定时才填 BLOCKED。
@@ -148,7 +154,7 @@ public final class ReferenceStage implements Stage {
         var previous = ReferenceStageArchive.previous(c);
         String problems = "\n须逐项复查的旧问题编号 " + previous.issues().stream().sorted().toList()
                 + ReferenceIssueOrigins.hints(c, previous.issues());
-        if (ReferenceOmissions.current(c.edition(), previous.issues())) {
+        if (previous.initial() == null && ReferenceOmissions.current(c.edition(), previous.issues())) {
             // Keep a rejected repair's concrete diagnosis alongside the outstanding omission.
             String hint = previous.followUp();
             return ReferenceOmissions.OPEN + (hint.endsWith(ReferenceOmissions.OPEN) ? "" : hint) + problems;
@@ -162,7 +168,36 @@ public final class ReferenceStage implements Stage {
     }
 
     static ObjectNode initialTable(ObjectNode audit) {
-        return audit.deepCopy().retain("rows", "faults", "pending");
+        return audit.deepCopy().retain("rows", "faults", "pending", "omissions");
+    }
+
+    /** A blind reader can correct its own coordinates without receiving anything from prior reports. */
+    static void checkOmissionDelivery(Context c, Answer main, Answer blind) throws IOException {
+        var data = (main == null ? blind : main).data();
+        var lines = data.path("omissions");
+        if (lines.isArray() && !lines.isEmpty()) {
+            var draft = c.notebook().draft(c.id(), c.edition()).orElseThrow(UnavailableBuild::new);
+            ReferenceOmissions.checkLines(draft.body(), lines);
+            return; // Keep every reported omission. A new report cannot be overruled in the same round.
+        }
+        if (main == null) return;
+        boolean comparing = "compare".equals(data.path("mode").asText().strip());
+        if (comparing) {
+            if (main.meaning() != Meaning.COMPLETE || blind == null || !ReferenceOmissions.clear(blind.data())) return;
+        } else if (!ReferenceSubmission.isAudit(data) || data.path("rows").isEmpty() || ReferenceOmissions.clear(data)) {
+            return;
+        }
+        var previous = ReferenceStageArchive.previous(c);
+        if (ReferenceOmissions.current(c.edition(), previous.issues()) && !ReferenceOmissions.clear(data)) {
+            throw new StageReply.Invalid("data.omissions 请逐行列出本次查明的漏引，查清没有时填 []，未完成请如实说明。");
+        }
+        if (comparing) {
+            try {
+                ReferenceOmissions.rechecks(c, previous, blind.data(), data, null);
+            } catch (ReferenceStageInventory.Missing invalid) {
+                throw new StageReply.Invalid(invalid.getMessage());
+            }
+        }
     }
 
     @Override public Evidence apply(Context c, Answer coordinator, Answer independent)
@@ -221,8 +256,9 @@ public final class ReferenceStage implements Stage {
                 var draft = c.notebook().draft(c.id(), c.edition()).orElseThrow(UnavailableBuild::new);
                 ReferenceOmissions.collect(packet, c.edition(), draft.body(), false);
             }
-            require(!ReferenceOmissions.current(c.edition(), ReferenceStageIssues.stored(packet.path("issues"))),
-                    ReferenceOmissions.OPEN);
+            require(!ReferenceOmissions.current(c.edition(), ReferenceStageIssues.stored(packet.path("issues")))
+                    || ReferenceOmissions.clear(coordinator.data())
+                    && (independent == null || ReferenceOmissions.clear(independent.data())), ReferenceOmissions.OPEN);
             if (independent == null) return seal(c, coordinator, previous.issues(), packet, index);
             return compare(c, coordinator, independent, previous, packet, index);
         } catch (ReferenceStageInventory.Missing | UnavailableBuild | ReferenceStageSources.OutsideRegistration failure) {
@@ -314,7 +350,8 @@ public final class ReferenceStage implements Stage {
                     "原文版本或页码已变化，请重新初核。");
         }
         var review = ReferenceStageTable.read(c, index, freeze, blind, digest(packet.path("blind")));
-        var comparison = initial.compare(c, index, review, main, digest(packet.path("coordinator")));
+        var challenged = ReferenceOmissions.rechecks(c, previous, blind.data(), main.data(), index);
+        var comparison = initial.compare(c, index, review, main, digest(packet.path("coordinator")), challenged);
         var inventory = index.inventory(freeze, initial.uses(), previous.issues());
         return new Compared(initial, review, comparison, inventory);
     }
@@ -471,8 +508,15 @@ public final class ReferenceStage implements Stage {
         for (String name : List.of("rulings", "rechecks")) {
             var entries = result.putArray(name);
             for (var row : data.path(name)) {
-                fields(row, entries.addObject(), "id", name.equals("rulings") ? "metric" : "now",
-                        "quote", "locator", "result", "basis");
+                var entry = entries.addObject();
+                boolean omission = name.equals("rechecks") && ReferenceOmissions.issue(field(row, "id"));
+                if (omission && row.path("now").isNull()) {
+                    fields(row, entry.putNull("now"), "id", "claim", "result", "basis");
+                } else {
+                    fields(row, entry, "id", name.equals("rulings") ? "metric" : "now",
+                            "quote", "locator", "result", "basis");
+                    if (omission && row.has("claim")) fields(row, entry, "claim");
+                }
             }
         }
         return result;

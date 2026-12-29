@@ -49,7 +49,7 @@ final class ReferenceVerdict {
                 return context;
 
             header.put("冻结原始材料", "见 evidence.title 和 evidence.body，标题与正文之间为换行。");
-            header.put("本篇获准资料", notes.substring(0, start) + "见 evidence.initial 的 rows、faults、pending。");
+            header.put("本篇获准资料", notes.substring(0, start) + "见 evidence.initial 的 rows、faults、pending 和所报 omissions。");
             return header + context.substring(first, startOfData) + "见 blindReply 的 data，与 evidence.blind 一致。";
         } catch (StageReply.Invalid unrecognized) {
             return context;
@@ -81,7 +81,7 @@ final class ReferenceVerdict {
                 短依据也按内容判断，不设固定字数，不凭关键词或篇幅判定。区分上轮和本轮，提及上轮待核但本轮已有充分证据
                 解决的，不得误判为仍待核。若 basis 自相矛盾、与本项通过结论冲突或表明本轮仍待核，相关检查填 FAIL。
                 材料不足以判断时填 UNKNOWN。对有问题的依据，在 problem 中指出具体环节、R/C 编号、指标和疑点，
-                复查旧问题时注明原问题 id 及本版 now 对应的编号。
+                复查旧问题时注明原问题 id 及本版 now 对应的编号，免引主张注明正文行号。
                 sourceSupport 对照原文、位置、论证与上下文，核查书目真实性、元数据、版本、勘误及适用的 DOI。
                 quote 是单段原文或分段数组。跨页时逐段核对来源 PDF 页序 page 和原文 text，检查前提与结论之间的联系。
                 不得把分离的引文当作连续原文，不能靠拼接省略例外、条件或反例。材料不足以确认段间关系时填 UNKNOWN。
@@ -90,9 +90,14 @@ final class ReferenceVerdict {
                 所附材料缺少判断所必需的原文或上下文时填 UNKNOWN。
                 outstandingIssues 逐项追踪 coverage.priorIssues 中的旧问题、待核项和漏引。改号、合并或同一处多项问题
                 须逐项对应原编号与现位置，检查是否已逐项复查。
+                同版漏引误报的 rechecks 含 claim。回到 id 指向的正文行，核实逐字摘录、上下文和每项 basis，
+                对照新初核、独立盲核和对照的 omissions。三份空数组本身不能推翻原报告，同一行的每个主张都要核实。
+                now 为 C 编号时核对原行既有引文及其原文是否确实支持该主张。now 为 null 仅限确实无需外引，
+                须能从本版本身核实免引理由、推导和具体位置，不得把需要外部证据的主张当作本文结论。
+                查实仍漏引时 outstandingIssues 和 repairs 填 FAIL，依据不足填 UNKNOWN。误报经核实无需人为改稿。
                 coverage.sameSourceCandidates 是本机按原版完整来源网址查得的候选。workByIssue 按旧问题号给出本版同址 R，
                 citationsByWork 按本版 R 列出同址 C。未列出表示无法唯一对应，不能据此认定问题已解决或来源一定变更。
-                用 comparison.rechecks 中每行的 now 查本版书目或 C 行的 ref，再对照旧问题的同址候选。重排后可能同号异源，
+                对有编号的 now 查本版书目或 C 行的 ref，再对照旧问题的同址候选。重排后可能同号异源，
                 不得只凭编号相同认定同源，也不得凭网址相同认定同一主张。若以不同来源冒充原来源，相关项填 FAIL。
                 确实换源、删除、合并或重新归属时，逐项审查 basis 对改动理由和旧问题去向的说明，并核对本版原文支持。
                 合理换源且证据充分可以通过。依据不足填 UNKNOWN，不得只因不是同址候选而否决。

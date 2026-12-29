@@ -57,17 +57,21 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
 
     record Occurrence(String id, int number, int line, int column, String text) {
         boolean supportsClaim(String anchor) {
-            return hasOutsideMarker(positions(anchor));
+            return supportsClaim(text, anchor);
+        }
+
+        static boolean supportsClaim(String text, String anchor) {
+            return hasOutsideMarker(text, positions(text, anchor));
         }
 
         boolean overlap(String first, String second) {
-            var shared = positions(first);
-            shared.and(positions(second));
-            return hasOutsideMarker(shared);
+            var shared = positions(text, first);
+            shared.and(positions(text, second));
+            return hasOutsideMarker(text, shared);
         }
 
         // Keep repeated and overlapping matches separate from gaps between them.
-        private BitSet positions(String excerpt) {
+        private static BitSet positions(String text, String excerpt) {
             var covered = new BitSet();
             if (excerpt.isEmpty()) return covered;
             for (int i = text.indexOf(excerpt); i >= 0; i = text.indexOf(excerpt, i + 1)) {
@@ -76,7 +80,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
             return covered;
         }
 
-        private boolean hasOutsideMarker(BitSet covered) {
+        private static boolean hasOutsideMarker(String text, BitSet covered) {
             // Mask whole markers even for a short excerpt beginning or ending within a number.
             var markers = MARKER.matcher(text);
             while (markers.find()) covered.clear(markers.start(), markers.end());

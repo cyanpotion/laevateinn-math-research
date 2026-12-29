@@ -197,6 +197,11 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
 
     Comparison compare(Context c, ReferenceStageInventory index, ReferenceStageTable blind,
                        Answer coordinator, String digest) throws IOException {
+        return compare(c, index, blind, coordinator, digest, Map.of());
+    }
+
+    Comparison compare(Context c, ReferenceStageInventory index, ReferenceStageTable blind,
+                       Answer coordinator, String digest, Map<String, Integer> challenged) throws IOException {
         var data = coordinator.data();
         require(uses.equals(blind.uses), "两份清单对引用性质的判断不一致，须对读原文后重核。");
         for (var site : index.uses()) {
@@ -223,11 +228,14 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         }
         for (var prior : data.path("rechecks")) {
             String issue = field(prior, "id");
-            String now = field(prior, "now");
-            require(ReferenceStageIssues.matches(c.edition(), issue, now), "同版问题须复查原书目或引文。");
+            Integer line = challenged.get(issue);
+            String now = line != null && prior.path("now").isNull() ? null : field(prior, "now");
+            require(line != null || ReferenceStageIssues.matches(c.edition(), issue, now), "同版问题须复查原书目或引文。");
             var target = new Recheck(issue, now);
             require(seen.add(target), "同一旧问题在本版同一位置存在重复复核。");
-            var finding = decide(c, index, prior, now);
+            // A claim derived in this manuscript is checked against the frozen delivery itself.
+            var finding = now == null ? new Finding(verdict(prior), index.pdfHash(), "本版正文 L" + line)
+                    : decide(c, index, prior, now);
             if (rechecks.putIfAbsent(issue, finding) != null) additional.put(target, finding);
         }
         return new Comparison(table.freeze(), coordinator.requestId(), digest, coordinator.submitted(), table.tableSha256(),

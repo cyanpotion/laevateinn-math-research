@@ -48,6 +48,7 @@ public final class ReferenceVerdictTest {
         for (String requirement : List.of("待查数据", "不提供工具", "允许不同句式", "原文是否支持", "应引未引",
                 "盲核是否覆盖全文", "已发现错误并正确上报不等于盲核未完成", "实质问题已全部消除",
                 "跨页", "页序 page", "原文 text", "段间关系时填 UNKNOWN",
+                "三份空数组本身不能推翻原报告", "同一行的每个主张", "now 为 null", "免引理由", "依据不足填 UNKNOWN",
                 "初核表", "盲核表", "priorIssues", "rulings", "rechecks", "metrics", "openFaults")) {
             assertTrue(prompt.contains(requirement), requirement);
         }

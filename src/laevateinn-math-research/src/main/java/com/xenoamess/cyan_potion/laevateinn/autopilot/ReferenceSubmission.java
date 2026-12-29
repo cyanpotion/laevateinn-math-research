@@ -127,10 +127,22 @@ final class ReferenceSubmission {
             String issue = field(row, "id", path);
             require(ReferenceStageIssues.issue(issue), path + ".id",
                     "请照抄原问题号，例如 I2-C1-MATHEMATICS 或 I2-L5-OMISSION1。当前编号填在 now。");
-            String now = subject(row, "now", path);
+            boolean omission = ReferenceOmissions.issue(issue);
+            boolean local = row.path("now").isNull();
+            String now = local ? null : subject(row, "now", path);
+            if (local) {
+                require(omission, path + ".now", "仅同版误报且确实无需外引的主张可填 null。");
+                require(!row.has("quote") && !row.has("locator"), path, "无需外引时请省略 quote 和 locator，文内依据和位置写入 basis。");
+            } else {
+                require(!omission || now.startsWith("C"), path + ".now", "复核漏引须提供对应的 C 编号。");
+                location(row, path);
+            }
+            if (omission && (local || row.has("claim"))) {
+                String claim = field(row, "claim", path);
+                require(ReferenceOmissions.prose(claim), path + ".claim", "请逐字摘录原行主张，不能只填引用标记。");
+            }
             require(issues.add(new Recheck(issue, now)), path + ".id",
                     "同一原问题号与本版 now 的组合只能填写一次。拆分后每个不同位置各填一行完整证据。");
-            location(row, path);
             decision(row, path);
         }
     }
