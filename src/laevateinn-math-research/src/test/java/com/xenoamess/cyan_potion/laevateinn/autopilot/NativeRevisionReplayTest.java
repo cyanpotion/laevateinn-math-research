@@ -77,11 +77,24 @@ class NativeRevisionReplayTest {
             var draft = JSON.createObjectNode().put("rulesVersion", ReviewStage.proofRules(revised).digest());
             draft.set("data", proposal(GENERAL, NEW_STATEMENT));
             var edit = ReviewStage.revisedEvidence(revised, draft, "已修改定理。");
-            assertTrue(edit.requiresPlayer());
+            assertFalse(edit.requiresPlayer());
+            assertTrue(edit.gaps().contains(ResearchRun.REVISION_PROOF_GAP));
             assertTrue(edit.receipts().isEmpty());
             assertTrue(ClaimDesk.reviewed(book, id, 2, profile).isEmpty());
+            assertTrue(ClaimDesk.automatic(book, id, 2, profile).isEmpty());
             assertArrayEquals(challenge, book.store().readEvidence(id, "lean/Challenge.lean").orElseThrow());
-            var blocked = finish(reviewing, edit);
+            // Review routes the edit back to step four. The original proof was activated
+            // manually, so replay must wait there for fresh approval of its replacement.
+            var routed = finish(reviewing, edit);
+            assertEquals(ResearchRun.Status.READY, routed.status());
+            assertEquals(4, routed.step());
+            assertEquals(first.run().pending().number(), routed.used());
+            var rechecking = reserve(book, profile, routed);
+            assertEquals(5, rechecking.run().proofRevisionStep());
+            var waiting = ProofStage.recheck(rechecking);
+            assertTrue(waiting.requiresPlayer(), waiting.gaps()::toString);
+            assertTrue(waiting.receipts().isEmpty());
+            var blocked = finish(rechecking, waiting);
             assertEquals(ResearchRun.Status.BLOCKED, blocked.status());
             var resumed = reserve(book, profile, blocked.recover());
             var gaps = new ArrayList<String>();
@@ -89,9 +102,15 @@ class NativeRevisionReplayTest {
             assertFalse(gaps.isEmpty());
             approve(resumed, GENERAL);
             assertFalse(ProofStage.current(resumed));
+            var renewed = stage.apply(resumed, confirmed, null);
+            assertTrue(renewed.gaps().isEmpty(), renewed.gaps()::toString);
+            var returned = reserve(book, profile, finish(resumed, renewed));
+            assertEquals(5, returned.run().step());
+            assertEquals(reviewing.run().pending().number(), returned.run().used());
+            assertTrue(ProofStage.current(returned));
             gaps.clear();
-            assertTrue(ReviewStage.proofs(resumed, gaps), gaps::toString);
-            var updated = replay(resumed, NEW_STATEMENT);
+            assertTrue(ReviewStage.proofs(returned, gaps), gaps::toString);
+            var updated = replay(returned, NEW_STATEMENT);
             assertNotEquals(original.session(), updated.session());
             assertNotEquals(original.inventorySha256(), updated.inventorySha256());
 
@@ -134,8 +153,10 @@ class NativeRevisionReplayTest {
 
     private static ResearchRun finish(Stage.Context c, Stage.Evidence evidence) throws IOException {
         var meaning = evidence.requiresPlayer() ? StepReport.Meaning.BLOCKED : StepReport.Meaning.COMPLETE;
-        String answer = evidence.requiresPlayer() ? "新版等待核定" : "本版全文所有数学结论均已完成形式化证明。";
-        var report = new StepReport(evidence.revision(), answer, meaning, answer, evidence.gaps(), evidence.receipts());
+        String answer = evidence.requiresPlayer() ? "新版等待核定"
+                : c.run().step() == 5 ? "已修改定理。" : "本版全文所有数学结论均已完成形式化证明。";
+        var report = new StepReport(evidence.revision(), answer, meaning, answer,
+                evidence.gaps(), evidence.receipts(), evidence.gaps().size());
         return c.run().finish(c.run().pending().id(), c.currentRevision(), report);
     }
 
