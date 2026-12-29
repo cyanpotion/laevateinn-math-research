@@ -470,6 +470,10 @@ public final class ProofStage implements Stage {
         }
     }
 
+    private static final String OBJECTION_LINK = "proof-objection-v1:sha256:";
+    private static final Pattern OBJECTION_LOCATION = Pattern.compile(Pattern.quote(OBJECTION_LINK) + "[0-9a-f]{64}");
+    private static final Pattern READER_ID = Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+
     // A settled objection saves only a link to the checked session and the reader's decision.
     // No passing proof or opinion receipt is carried by the unsuccessful report.
     static StepReport.Receipt objection(Context c, ResearchRun.Attempt attempt, List<StepReport.Receipt> checks,
@@ -478,7 +482,7 @@ public final class ProofStage implements Stage {
                 .orElseThrow(() -> new IOException("本版正式核验已失效。"));
         String digest = hash(JSON.writeValueAsBytes(List.of(attempt, hash(pin), checks, reader, finding)));
         return new StepReport.Receipt(StepReport.Check.COMMIT, attempt.revision(), reader,
-                "proof-objection-v1:sha256:" + digest);
+                OBJECTION_LINK + digest);
     }
 
     private static boolean matchesObjection(Context c, ResearchRun.Event event, List<StepReport.Receipt> checks)
@@ -982,8 +986,16 @@ public final class ProofStage implements Stage {
     /** Only the local result of a completed replay followed by a negative independent review.
      * The text after the label is untrusted and never supplies a verdict. */
     public static String previousOpinion(StepReport report) {
-        if (report.meaning() != StepReport.Meaning.INCOMPLETE || !report.receipts().isEmpty()
+        if (report.meaning() != StepReport.Meaning.INCOMPLETE
                 || report.unresolved().size() != 1 || report.localGapCount() != 1) return "";
+        // Old reports carried no receipts. A newer one retains only the archived objection.
+        // This recognizes a display label. Proof reuse still requires matchesObjection.
+        if (!report.receipts().isEmpty()) {
+            var link = report.receipts().getFirst();
+            if (report.receipts().size() != 1 || link.check() != StepReport.Check.COMMIT
+                    || !report.revision().equals(link.revision()) || !READER_ID.matcher(link.source()).matches()
+                    || !OBJECTION_LOCATION.matcher(link.location()).matches()) return "";
+        }
         String result = report.localGaps().getFirst();
         if (result.startsWith(ProofVerdict.FAILED)) return "上轮本机核验通过，独立复核未通过。";
         if (result.startsWith(ProofVerdict.UNCERTAIN)) return "上轮本机核验通过，独立复核认为证据不足。";

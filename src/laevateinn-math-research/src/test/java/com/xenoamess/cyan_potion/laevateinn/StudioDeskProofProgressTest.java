@@ -107,6 +107,29 @@ final class StudioDeskProofProgressTest {
         assertEquals("", StudioDesk.proofProgress(retry(ResearchRun.start("test", 6), 1, "待补引理 3.2", PRIVATE)));
     }
 
+    @Test void archivedObjectionShowsTheActualPriorCheckInsteadOfCountingWithheldReceipts() {
+        var sent = ResearchRun.start("test", 4).dispatch("v1", "rules");
+        String gap = "模型复核依据不足。semantics：L89–L91 的枚举仍依赖待验公式。";
+        var source = UUID.randomUUID().toString();
+        var locator = "proof-objection-v1:sha256:" + "a".repeat(64);
+        var saved = new StepReport.Receipt(StepReport.Check.COMMIT, "v1", source, locator);
+        var report = new StepReport("v1", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
+                List.of(gap), List.of(saved), 1);
+        var next = sent.finish(sent.pending().id(), report);
+        assertEquals(ResearchRun.Action.RETRY, next.history().getLast().action());
+        assertEquals("上轮本机核验通过，独立复核认为证据不足。\n提及位置  ·  L89–L91",
+                StudioDesk.proofProgress(next.dispatch("v1", "rules")));
+        assertEquals("", StudioDesk.proofProgress(next.dispatch("v2", "rules")));
+        for (var other : List.of(
+                new StepReport.Receipt(StepReport.Check.COMMIT, "v1", source, "other"),
+                new StepReport.Receipt(StepReport.Check.COMMIT, "v1", source, locator + "a"),
+                new StepReport.Receipt(StepReport.Check.COMMIT, "v1", "author", locator))) {
+            var unrelated = new StepReport("v1", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE,
+                    List.of(gap), List.of(other), 1);
+            assertFalse(StudioDesk.proofProgress(sent.finish(sent.pending().id(), unrelated)).contains("本机核验通过"));
+        }
+    }
+
     @Test void failedIndependentReviewIsNotCountedAsSeveralMissingChecks() {
         var start = ResearchRun.start("test", 4);
         String objection = "模型复核未通过。L49–53、L123–137 的两条证明不独立。";
