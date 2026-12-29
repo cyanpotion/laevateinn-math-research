@@ -19,9 +19,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -57,6 +59,87 @@ class CodexShellJourneyTest {
         assertEquals(7, requests.get());
         try (var files = Files.list(parent)) {
             assertTrue(files.findAny().isEmpty());
+        }
+    }
+
+    @Test @Timeout(120)
+    void interactiveCommandsStreamOnlyNewLinesAndCanBeStopped(@TempDir Path root) throws Exception {
+        Path parent = Files.createDirectory(root.resolve("workspaces"));
+        var script = new Interactive();
+        try (var paper = PaperWorkspace.open(parent, "Add two numbers.", "", () -> true)) {
+            CodexRoundProbeTest.runLocal(root.resolve("server"), exchange -> respond(exchange, script), server -> {
+                server.enableResearchTools(paper.tools());
+                server.startRoundThread("gpt-6-astra", "Use only the isolated research copy.");
+                server.startTurn("Enter both numbers separately, read the sum and stop a second command.", "high");
+                var result = server.awaitCompletion(Duration.ofSeconds(75), _ -> {});
+                if (failure != null) throw failure;
+                assertTrue(result.successful());
+                assertEquals("interactive-complete", result.text());
+            });
+        }
+        try (var files = Files.list(parent)) {
+            assertTrue(files.findAny().isEmpty());
+        }
+    }
+
+    private static final class Interactive implements Script {
+        // Both set /p prompts are unterminated. The final set /a value also has no newline.
+        private static final String ADD = "echo ready&set /p \"lhs=left-\"&set lhs&set /p \"rhs=sum-\"&set /a lhs+rhs";
+        private enum Step { READY, PROMPT, FIRST_VALUE, SUM, SECOND_COMMAND, STOPPED }
+        private Step step = Step.READY;
+        private String session;
+
+        @Override public ObjectNode next(int n, JsonNode request) throws IOException {
+            assertTrue(n < 20, "Interactive command did not progress");
+            if (n == 1) {
+                assertTrue(functions(request).containsAll(Set.of("exec_command", "write_stdin", "stop_command")));
+                return call(n, "exec_command", Map.of("cmd", ADD, "yield_time_ms", 0));
+            }
+            var lines = lastOutput(n, request).lines().toList();
+            var status = lines.getFirst();
+            if (step == Step.STOPPED) {
+                assertEquals("stopped", status);
+                return answer(n, "interactive-complete");
+            }
+            if (status.equals("exit=0")) {
+                assertEquals(Step.SUM, step);
+                assertEquals(List.of("exit=0", "sum-42"), lines);
+                step = Step.SECOND_COMMAND;
+                return call(n, "exec_command", Map.of("cmd", "echo waiting&set /p pending=", "yield_time_ms", 1000));
+            }
+            assertTrue(status.startsWith("session_id="));
+            String id = status.substring("session_id=".length());
+            assertEquals(UUID.fromString(id).toString(), id);
+            if (step == Step.SECOND_COMMAND) {
+                assertNotEquals(session, id);
+                if (lines.size() == 1) return write(n, id, "", false);
+                assertEquals(List.of(status, "waiting"), lines);
+                step = Step.STOPPED;
+                return call(n, "stop_command", Map.of("session_id", id));
+            }
+            if (session == null) session = id;
+            assertEquals(session, id);
+            if (step == Step.PROMPT) {
+                assertEquals(List.of(status), lines, "A poll must not release a partial prompt or repeat ready");
+                step = Step.FIRST_VALUE;
+                return write(n, id, "17\r\n", false);
+            }
+            if (lines.size() == 1) return write(n, id, "", false);
+            if (step == Step.READY) {
+                assertEquals(List.of(status, "ready"), lines);
+                step = Step.PROMPT;
+                return write(n, id, "", false);
+            }
+            assertEquals(Step.FIRST_VALUE, step);
+            assertEquals(List.of(status, "left-lhs=17"), lines);
+            step = Step.SUM;
+            return write(n, id, "25\r\n", true);
+        }
+
+        private ObjectNode write(int n, String id, String chars, boolean end) throws IOException {
+            return call(n, "write_stdin", Map.of("session_id", id, "chars", chars,
+                    "end_input", chars.isEmpty() ? JSON.nullNode() : end,
+                    "yield_time_ms", step == Step.PROMPT ? 100 : JSON.nullNode()));
         }
     }
 
@@ -156,7 +239,7 @@ class CodexShellJourneyTest {
         return outputs.getFirst().path("output").asText();
     }
 
-    private ObjectNode next(int n, JsonNode request) throws IOException {
+    private static Set<String> functions(JsonNode request) {
         var functions = new HashSet<String>();
         for (var tool : request.path("tools")) {
             assertEquals("namespace", tool.path("type").asText());
@@ -164,7 +247,11 @@ class CodexShellJourneyTest {
             assertEquals("research_tools", tool.path("name").asText());
             for (var function : tool.path("tools")) functions.add(function.path("name").asText());
         }
-        assertTrue(functions.containsAll(Set.of("run_shell", "write_file", "read_file")));
+        return functions;
+    }
+
+    private ObjectNode next(int n, JsonNode request) throws IOException {
+        assertTrue(functions(request).containsAll(Set.of("run_shell", "write_file", "read_file")));
         if (n == 1) return call(n, "run_shell", Map.of("command", "lean --version"));
         String output = lastOutput(n, request);
         return switch (n) {
@@ -196,7 +283,7 @@ class CodexShellJourneyTest {
         };
     }
 
-    private static ObjectNode call(int n, String name, Map<String, String> args) throws IOException {
+    private static ObjectNode call(int n, String name, Map<String, ?> args) throws IOException {
         return JSON.createObjectNode().put("type", "function_call").put("namespace", "research_tools")
                 .put("id", "fc_" + n).put("call_id", "call_" + n).put("name", name)
                 .put("arguments", JSON.writeValueAsString(args)).put("status", "completed");
