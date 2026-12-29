@@ -88,8 +88,9 @@ class SinglePaperSteeringJourneyTest {
                 assertTrue(BudgetLog.load(profile).receipts().isEmpty());
                 click(room, "approval_confirm");
                 assertTrue(room.automating(), () -> room.message);
-                steer(room, owner, binding, completed);
+                steer(room, owner, binding, server, completed);
                 settle(room);
+                assertTrue(server.pendingTurn().isEmpty());
             }
 
             var saved = book.run(id).orElseThrow();
@@ -153,14 +154,16 @@ class SinglePaperSteeringJourneyTest {
         assertTrue(room.input("ui_click", point).path("ok").asBoolean(), () -> id + " " + room.message);
     }
 
-    private void steer(ResearchSession room, UUID owner, LoopbackAdvisor binding, boolean completed) throws Exception {
+    private void steer(ResearchSession room, UUID owner, LoopbackAdvisor binding, CodexAppServer server,
+                       boolean completed) throws Exception {
         // Opening the installed executable includes verifying the full release digest.
         try (var first = requests.poll(60, TimeUnit.SECONDS)) {
             room.tick();
             assertNotNull(first, () -> room.message + " " + room.run.status() + " " + room.run.gaps());
             var original = read(first, owner);
-            String developer = original.at("/input/0/content/0/text").textValue();
-            String user = original.at("/input/1/content/0/text").textValue();
+            // checkPaperRequest verifies the fixed coordinator role before the turn-specific rules and task.
+            String developer = original.at("/input/1/content/0/text").textValue();
+            String user = original.at("/input/2/content/0/text").textValue();
             checkPaperRequest(home, original, developer, user);
             assertTrue(developer.contains("SYNTHETIC_PROOF_POLICY"));
             assertTrue(user.contains(DRAFT) && user.contains(QUESTION) && user.contains(INITIAL));
@@ -169,6 +172,7 @@ class SinglePaperSteeringJourneyTest {
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (!binding.running() && System.nanoTime() < until) Thread.sleep(10);
             assertTrue(binding.running());
+            var active = server.pendingTurn().orElseThrow();
 
             var pending = room.notebook.run(room.paper.id()).orElseThrow();
             assertEquals(Status.PENDING, pending.status());
@@ -187,6 +191,7 @@ class SinglePaperSteeringJourneyTest {
             JsonNode previous;
             try (var next = requests.poll(15, TimeUnit.SECONDS)) {
                 var wire = read(next, owner);
+                assertTrue(server.canAwait(active), "The correction must stay on the original native turn");
                 checkPaperRequest(home, wire, developer, user, NOTE);
                 assertEquals(original.path("prompt_cache_key"), wire.path("prompt_cache_key"));
                 assertFalse(wire.toString().contains("OLD_PREVIEW"));
