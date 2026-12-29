@@ -10,15 +10,25 @@
 
 ## 工作副本中的进程工具
 
-**开发中，待生产联测。** 上版的 `run_shell` 在一次调用内返回命令结果，不能向运行中的命令追加输入。新接口保留 `run_shell`，另由授权协调轮通过 Codex 的 `research_tools` 动态工具或 Responses 直连函数调用以下三项。两路使用同一套[参数和会话规则](agent-runtime.md#协调轮的进程工具)。
+**`ee789e973` 已接通双路交互命令。** 上版的 `run_shell` 在一次调用内返回命令结果，不能向运行中的命令追加输入。新接口保留 `run_shell`，另由授权协调轮通过 Codex 的 `research_tools` 动态工具或 Responses 直连函数调用以下三项。两路使用同一套[参数和会话规则](agent-runtime.md#协调轮的进程工具)。
 
 | 调用 | 游戏工作副本的约束 |
 | --- | --- |
-| `exec_command({cmd,yield_time_ms})` | 启动禁网命令，通过管道收发，不分配 PTY。每个副本一次只运行一条，避免并发更改文件和草稿。 |
-| `write_stdin({session_id,chars,yield_time_ms,end_input})` | 续写标准输入或用空字符串轮询。`end_input` 接受布尔值或 `null`，传 `true` 关闭输入。只增量返回完整行，未换行的末尾等退出时再返回。 |
-| `stop_command({session_id})` | 由游戏停止并回收本次命令及其子进程。会话不能跨请求、账号或版次使用。 |
+| `exec_command({cmd,yield_time_ms})` | 命令禁网，使用管道，不分配 PTY。每个副本一次一条，单条上限 120 秒。命令占用副本时暂停文件操作。 |
+| `write_stdin({session_id,chars,yield_time_ms,end_input})` | 续写或传空串轮询。`end_input` 接受布尔值或 `null`，传 `true` 关闭输入。只增量返回通过外发检查的完整行。退出时检查未换行的末行，舍弃截断残片。 |
+| `stop_command({session_id})` | 停止并回收进程树，丢弃剩余输出。撤权时无需再轮询也会终止进程树。会话不能跨请求、账号或版次。 |
 
-两处 `yield_time_ms` 都接受非负整数或 `null`。正式核验、独审和聊天没有这些接口。`exec_command` 和 `write_stdin` 与下文矩阵中的原版工具同名，执行方仍是游戏。原生 `shell_tool`、`unified_exec` 保持关闭，也没有转发主机的 `process/spawn`。`8876078b0` 仅定义[隔离进程接口](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WorkspaceSession.java)，不能据此认定两平台或真实订阅已经通过验收。
+两处 `yield_time_ms` 都接受非负整数或 `null`。正式核验、独审和聊天没有这些接口。`exec_command` 和 `write_stdin` 与下文矩阵中的原版工具同名，执行方仍是游戏。原生 `shell_tool`、`unified_exec` 保持关闭，也没有转发主机的 `process/spawn`。游戏通过 [WorkspaceCommands](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WorkspaceCommands.java) 管理副本内的命令。
+
+**Windows 回环联测。** 两路均在真实的 Windows AppContainer 内执行命令，由本机模拟服务返回工具调用。下表只记录已核对的行为，线上订阅和 Linux 实机另验。
+
+| 验收入口 | 已核对的行为 |
+| --- | --- |
+| 原版 Codex 0.180.0 · `d0e1f636d` · [CodexShellJourneyTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/CodexShellJourneyTest.java) | 依次输入 17 和 25，轮询不重复已收到的行，不提前放出半行提示。退出时读到 `sum-42`，第二条等待输入的命令可单独停止。 |
+| Responses 直连 · `fcfe83e0d` · [ResponsesInteractiveJourneyTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesInteractiveJourneyTest.java) | 首次写入后模拟断流，接续时未把 17 再写到第二处。关闭输入后读到末尾，另测停止阻塞命令后可再次运行。 |
+| Windows 进程回收 · `c78a90c00` · [WindowsInteractiveSessionTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsInteractiveSessionTest.java) | 验证无人轮询时撤权、输入阻塞时超时、中断后回收子进程和关闭副本。 |
+
+[WorkspaceCommandsTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WorkspaceCommandsTest.java) 另用合成输出验证跨片段的凭据和私人路径被拦截，截断的尾部不会外发。
 
 ## 这次核对了什么
 
@@ -53,7 +63,7 @@
 
 | 能力 | 原版 0.180.0 | 游戏常规研究轮 | 验证边界 |
 | --- | --- | --- | --- |
-| 执行 Shell 命令和续写标准输入 | `shell_tool`、`unified_exec` 默认开。只读及 Auto 对照均列出 `exec_command`、`write_stdin` | 关闭两项及 Shell 快照，禁登录 Shell，模型目录指定 `shell_type=disabled` | 声明可用（合成），实际运行和子进程隔离未验 |
+| 执行 Shell 命令和续写标准输入 | `shell_tool`、`unified_exec` 默认开。只读及 Auto 对照均列出 `exec_command`、`write_stdin` | 关闭两项及 Shell 快照，禁登录 Shell，模型目录指定 `shell_type=disabled` | 原生工具仅核对合成声明。游戏另行提供的命令见[双路联测](#工作副本中的进程工具) |
 | 本地文件与图片 | Astra 声明 `apply_patch`、`view_image`，命令工具另可用于读文件。普通命令读写受实际沙盒约束 | 关闭命令和本机看图，研究轮未列出补丁。游戏负责按授权组装资料、保存和验证成果 | 原版 `apply_patch_freeform` 已标为 `removed`，单设为 `false` 无法证明没有补丁工具。越界读写未验 |
 | 公开网页检索 | [官方默认用缓存](https://learn.chatgpt.com/docs/agent-approvals-security)，实际声明随模型改变 | 按轮选择 `disabled` 或 `live`，同时校验功能开关。启用时接收原始事件，[核对实际页面操作](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebEvidence.java) | 声明可用（合成）。托管检索与本地命令联网分别授权。本轮未查真实网页或验证订阅权限 |
 | MCP 与插件 | [本地 MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 可按服务配置允许的工具。Astra 列出资源查询接口，本次 `mcpServerStatus/list` 返回 0 个服务 | `mcp_servers={}`，关闭应用、插件、自动装配技能依赖与钩子。游戏引擎的 MCP 不自动成为研究会话的服务器 | 状态查询可用（本机），实际外部工具未验 |
