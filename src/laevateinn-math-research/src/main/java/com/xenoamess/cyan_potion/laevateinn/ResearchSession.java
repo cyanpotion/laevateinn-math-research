@@ -1750,6 +1750,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     || run.phase() == ResearchRun.Status.POOL || run.phase() == ResearchRun.Status.FAILED) {
                 edit("研究已结束  ·  未提交指令，请先复制需要的文字再关闭。", text, ignored -> message = "未提交指令。");
             } else if (paper != selected || edition != version || active != automating()) {
+                // The grant can close before the completion callback reaches the frame loop.
+                // Reconfirm against the committed run, not the in-flight copy we just displayed.
+                if (active && !automating()) refreshAutomatic(selected.id(), false);
                 editInstruction(text, "研究状态或版次已变化，请重新核对后确认。");
             } else {
                 try {

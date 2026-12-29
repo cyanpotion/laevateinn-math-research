@@ -6,7 +6,8 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -24,8 +25,9 @@ import static org.lwjgl.glfw.GLFW.GLFW_KEY_A;
 import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 
 final class StudioResearchInstructionTest {
-    @Test @Timeout(45)
-    void aRoundEndingWhileTypingRequiresFreshConfirmationWithoutLosingTheNote(@TempDir Path home) throws Exception {
+    @ParameterizedTest @ValueSource(booleans = {false, true}) @Timeout(45)
+    void aRoundEndingWhileTypingRequiresFreshConfirmationWithoutLosingTheNote(
+            boolean processUpdates, @TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("opening.md"), "Check the tree draft.");
@@ -66,15 +68,17 @@ final class StudioResearchInstructionTest {
                 pending.sendResponseHeaders(400, -1);
             }
             while (room.automating()) {
-                room.tick();
+                if (processUpdates) room.tick();
                 Thread.sleep(5);
             }
-            room.tick();
+            // A native click can precede the next frame, even after the grant has closed.
+            if (processUpdates) room.tick();
             click(room, "form_confirm");
             assertTrue(room.formOpen(), () -> room.message);
             assertTrue(book.run(id).orElseThrow().instructions().isEmpty());
             click(room, "form_confirm");
-            assertFalse(room.formOpen());
+            assertFalse(room.formOpen(), () -> room.message);
+            room.tick();
             var reopened = new Notebook(home, profile).run(id).orElseThrow();
             assertEquals(List.of(note), reopened.instructions().stream().map(ResearchRun.Instruction::text).toList());
             assertTrue(StudioTimeline.report(reopened).contains("仅本地记录"));
