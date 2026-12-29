@@ -279,6 +279,7 @@ class PackageTest(unittest.TestCase):
             stage = self.root / "clean"
             font = self.font_fixture()
             package.public_assets(stage, font)
+            self.assertFalse((stage / "licenses/script/slf4j/LICENSE").exists())
             for name in ("ProggyClean-LICENSE.txt", "ProggyClean-SOURCES.md"):
                 self.assertTrue((stage / "licenses/font" / name).is_file())
             copied = stage / "math_research_public"
@@ -675,6 +676,39 @@ class PackageTest(unittest.TestCase):
                    "META-INF/FastDoubleParser-ThirdParty-LICENSE", "META-INF/licenses/asm-license.txt")
         row = package.license_locations(Path("base-1.jar"), [*notices, "META-INF/MANIFEST.MF"])
         self.assertCountEqual(["licenses/cyan_potion/LICENSE", *("jar!/" + n for n in notices)], row.split(", "))
+
+    def test_slf4j_sidecar_matches_the_api_jar_and_preserves_other_notices(self):
+        lib = self.root / "lib"
+        lib.mkdir()
+        locations = {}
+        for artifact in ("slf4j-api", "slf4j-reload4j", "jcl-over-slf4j"):
+            source = lib / f"{artifact}-2.0.20.jar"
+            with ZipFile(source, "w") as jar:
+                jar.writestr("META-INF/LICENSE.txt", artifact.encode() + b"\r\n")
+                jar.writestr("META-INF/NOTICE", b"notice")
+                locations[source.name] = package.license_locations(source, jar.namelist())
+        package.slf4j_notice(self.root, locations)
+        notice = "licenses/script/slf4j/LICENSE"
+        self.assertEqual(b"slf4j-api\r\n", (self.root / notice).read_bytes())
+        for name, row in locations.items():
+            expected = ["jar!/META-INF/LICENSE.txt", "jar!/META-INF/NOTICE"]
+            if name.startswith("slf4j-api-"):
+                expected.append(notice)
+            self.assertEqual(expected, row.split(", "))
+
+    def test_slf4j_notice_rejects_missing_or_ambiguous_sources(self):
+        source = self.root / "lib/slf4j-api-2.0.20.jar"
+        source.parent.mkdir()
+        for names in ([], [source.name, "slf4j-api-2.0.19.jar"]):
+            with self.assertRaisesRegex(ValueError, "exactly one SLF4J API"):
+                package.slf4j_notice(self.root, dict.fromkeys(names, ""))
+        for content in (None, b" \r\n"):
+            with ZipFile(source, "w") as jar:
+                if content is not None:
+                    jar.writestr("META-INF/LICENSE.txt", content)
+            with self.assertRaisesRegex(ValueError, "nonempty"):
+                package.slf4j_notice(self.root, {source.name: ""})
+        self.assertFalse((self.root / "licenses/script/slf4j/LICENSE").exists())
 
     def test_dependency_sources_are_pinned_to_the_staged_jar_and_kept_out_of_lib(self):
         source = self.root / "repo"

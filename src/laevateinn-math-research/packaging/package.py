@@ -219,7 +219,7 @@ def public_assets(stage, source_han_font):
     proggy_notices(stage)
     for path in ("font/source-han-sans/url.txt",
                  "script/LWJGL3/url.txt", "script/JOML/LICENSE",
-                 "script/JXINPUT/LICENSE", "script/log4j/LICENSE", "script/slf4j/LICENSE"):
+                 "script/JXINPUT/LICENSE", "script/log4j/LICENSE"):
         copy(ENGINE / "licenses" / path, stage / "licenses" / path)
 
 
@@ -370,6 +370,24 @@ def dependency_notices(stage, artifacts):
     return locations
 
 
+def slf4j_notice(stage, licenses):
+    """Keep the standalone API license in sync with the staged jar, including its original line endings."""
+    api = [name for name in licenses if name.startswith("slf4j-api-")]
+    if len(api) != 1:
+        raise ValueError("Expected exactly one SLF4J API jar.")
+    name = api[0]
+    entry = "META-INF/LICENSE.txt"
+    with ZipFile(stage / "lib" / name) as jar:
+        if jar.namelist().count(entry) != 1 or not (notice := jar.read(entry)).strip():
+            raise ValueError(f"Expected one nonempty {entry} in {name}.")
+    relative = "licenses/script/slf4j/LICENSE"
+    target = stage / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("xb") as writer:
+        writer.write(notice)
+    licenses[name] += ", " + relative
+
+
 def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE):
     lines = codex.checked_path(manifest, directory=False).read_text("utf-8-sig").strip()
     entries = lines.split(os.pathsep)
@@ -436,6 +454,7 @@ def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE
         if name not in licenses or digest(stage / "lib" / name) != sha256:
             raise ValueError(f"Missing LWJGL dependency or SHA-256 mismatch: {name}")
     lwjgl_notices(stage, openal_sources)
+    slf4j_notice(stage, licenses)
     licenses.update(dependency_notices(stage, supplemental))
     rows = [f"{relative}\t{licenses[Path(relative).name]}" for relative in classpath]
     (stage / "licenses/dependencies.tsv").write_text("jar\tlicense or notice\n" + "\n".join(rows) + "\n",
