@@ -110,7 +110,11 @@ public final class OpeningStage implements Stage {
                 comparison（与本题的条件、结论及剩余差异）、
                 relation（covered 已解决核心问题，partial 部分重合，different 不同）。说明和对照用中文，不得伪造文献。
                 发现核心已被覆盖时，报告 COLLISION 并指出文献位置和覆盖证据，立即停止写稿，等玩家选择 A 或 C。
-                否则完整写出 title（英文题名）和 body（英文正文）。body 从单行 # Abstract 开始，另起段落写摘要，
+                初稿未写完且仍可推进时，报 INCOMPLETE。在顶层 summary 中简记仍适用的假设、失败路线及原因、
+                中间引理的结论及证明状态、剩余缺口与下一步。按实际进展更新旧线索，指出已纠正的错误，不要只写“同上”。
+                重开或上下文压缩后可能只剩最近一轮获准的摘要。不要把关键线索只留在正文、gaps 或工具输出中。
+                续写时若有「上轮开题线索（未核实）」，先核对该栏。若工作区仅展示首段，按提示读完 request.txt 中该栏再继续。
+                报告 COMPLETE 时完整写出 title（英文题名）和 body（英文正文）。body 从单行 # Abstract 开始，另起段落写摘要，
                 再以 # Introduction 开始引言，后文给出定义、完整的数学结果与论证。按内容组织小节，核对每个结果的证明。
                 引用标记须与所引主张同行同句，放在句末标点之前，不要另起一行。例如 Trees are connected [1].
                 从 1 开始按 prior 索引，每条都要引用，编号范围须展开如 [1][2]。不要再附书目，本机会追加 # References。
