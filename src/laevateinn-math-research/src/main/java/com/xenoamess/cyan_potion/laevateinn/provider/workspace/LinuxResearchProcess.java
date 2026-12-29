@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,6 +19,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -25,8 +27,8 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 /** One private working copy per delegation. Only this copy survives between commands. */
 final class LinuxResearchProcess implements AutoCloseable {
     private static final String BWRAP = "/usr/bin/bwrap";
-    private static final String UNAVAILABLE = "需要可用的 Linux bubblewrap 隔离环境。";
-    private static final String INVALID = "研究副本或隔离命令无效。";
+    static final String UNAVAILABLE = "需要可用的 Linux bubblewrap 隔离环境。";
+    static final String INVALID = "研究副本或隔离命令无效。";
     // Announce successful setup before returning any command output. Host setup diagnostics may include paths.
     // The writable copy's libraries must not affect bubblewrap, prlimit or the setup shell.
     private static final String START = "umask 077; printf '\\001'; export LD_LIBRARY_PATH=/work/tools/lib; "
@@ -41,7 +43,8 @@ final class LinuxResearchProcess implements AutoCloseable {
     private final Path workspace;
     private final Object key;
     private Process active;
-    private boolean closed;
+    private LinuxWorkspaceSession interactive;
+    private volatile boolean closed;
     private boolean removed;
 
     private LinuxResearchProcess(Path workspace, Object key) {
@@ -90,7 +93,12 @@ final class LinuxResearchProcess implements AutoCloseable {
         return true;
     }
 
-    private synchronized Process start(String command) throws IOException {
+    private synchronized Process launch(String command) throws IOException {
+        if (interactive != null && interactive.done()) {
+            interactive.close();
+            interactive = null;
+            active = null;
+        }
         if (closed || active != null || !key.equals(RecoveryFiles.fileKey(workspace))) throw new IOException(INVALID);
         try {
             if (!trustedLauncher()) throw new IOException();
@@ -104,11 +112,39 @@ final class LinuxResearchProcess implements AutoCloseable {
         }
     }
 
-    Result run(String command, int timeoutMillis, int maxOutputBytes) throws IOException, InterruptedException {
+    private static void check(String command, int timeoutMillis, int maxOutputBytes)
+            throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
         if (command == null || command.isBlank() || command.indexOf('\0') >= 0
                 || timeoutMillis <= 0 || maxOutputBytes < 0) throw new IOException(INVALID);
-        Process child = start(command);
+    }
+
+    private boolean authorized(BooleanSupplier valid) {
+        try {
+            return !closed && valid != null && valid.getAsBoolean() && key.equals(RecoveryFiles.fileKey(workspace));
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    synchronized WorkspaceSession start(String command, int timeoutMillis, int maxOutputBytes, BooleanSupplier valid)
+            throws IOException, InterruptedException {
+        check(command, timeoutMillis, maxOutputBytes);
+        if (!authorized(valid)) throw new IOException(INVALID);
+        Process child = launch(command);
+        try {
+            interactive = new LinuxWorkspaceSession(child, timeoutMillis, maxOutputBytes, () -> authorized(valid));
+            return interactive;
+        } catch (RuntimeException | Error failure) {
+            stop(child);
+            active = null;
+            throw failure;
+        }
+    }
+
+    Result run(String command, int timeoutMillis, int maxOutputBytes) throws IOException, InterruptedException {
+        check(command, timeoutMillis, maxOutputBytes);
+        Process child = launch(command);
         var capture = new Capture();
         var reader = new FutureTask<Void>(() -> {
             try (var source = child.getInputStream()) { capture.read(source, maxOutputBytes); }
@@ -144,35 +180,52 @@ final class LinuxResearchProcess implements AutoCloseable {
 
     // Drain excess output so a writer cannot block the shell on a full pipe.
     static final class Capture {
-        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        boolean ready;
-        boolean truncated;
+        private ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        volatile boolean ready;
+        volatile boolean truncated;
 
         void read(InputStream source, int limit) throws IOException {
             ready = source.read() == 1;
             if (ready) {
+                synchronized (this) { notifyAll(); }
                 byte[] buffer = new byte[8192];
-                while (bytes.size() < limit) {
-                    int n = source.read(buffer, 0, Math.min(buffer.length, limit - bytes.size()));
+                while (limit > 0) {
+                    int n = source.read(buffer, 0, Math.min(buffer.length, limit));
                     if (n == -1) return;
-                    bytes.write(buffer, 0, n);
+                    limit -= n;
+                    synchronized (this) {
+                        bytes.write(buffer, 0, n);
+                        notifyAll();
+                    }
                 }
                 truncated = source.read() != -1;
+                synchronized (this) { notifyAll(); }
             }
             source.transferTo(OutputStream.nullOutputStream());
         }
 
-        String output() throws IOException {
+        synchronized String output() throws IOException { return take(true); }
+
+        // A read may fall between two bytes of the same code point. Retain just that suffix for the next frame.
+        synchronized String take(boolean last) throws IOException {
+            if (bytes.size() == 0) return "";
+            ByteBuffer input = ByteBuffer.wrap(bytes.toByteArray());
+            CharBuffer text = CharBuffer.allocate(input.remaining());
             // A partial UTF-8 character at the boundary must not expand beyond the caller's byte limit.
-            return UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPLACE).replaceWith("?")
-                    .decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
+            var decoder = UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPLACE).replaceWith("?");
+            if (!decoder.decode(input, text, last).isUnderflow()) throw new IOException(INVALID);
+            // A completed session may stay attached to an idle copy until its next command.
+            bytes = new ByteArrayOutputStream();
+            bytes.write(input.array(), input.position(), input.remaining());
+            return text.flip().toString();
         }
     }
 
     // The namespace's init and its children also die when the bubblewrap monitor is killed.
-    private static void stop(Process child) throws IOException {
+    static void stop(Process child) throws IOException {
         if (!child.isAlive()) return;
-        child.destroyForcibly();
+        // Process.destroyForcibly may synchronously close a pipe still held by a blocked writer.
+        child.toHandle().destroyForcibly();
         boolean interrupted = Thread.interrupted();
         try {
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
@@ -189,7 +242,8 @@ final class LinuxResearchProcess implements AutoCloseable {
     @Override public synchronized void close() throws IOException {
         if (removed) return;
         closed = true;
-        if (active != null) stop(active);
+        if (interactive != null) interactive.close();
+        else if (active != null) stop(active);
         if (!key.equals(RecoveryFiles.fileKey(workspace))) throw new IOException(INVALID);
         // The shell can leave symlinks, FIFOs, unreadable directories and very deep trees behind.
         var pending = new ArrayDeque<Path>();
