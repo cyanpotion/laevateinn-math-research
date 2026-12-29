@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
 import com.xenoamess.cyan_potion.base.GameManager;
+import com.xenoamess.cyan_potion.base.audio.AudioManager;
 import com.xenoamess.cyan_potion.base.render.OffscreenJava2D;
 import com.xenoamess.cyan_potion.laevateinn.ResearchSession;
 import com.xenoamess.cyan_potion.laevateinn.StudioPrologue;
@@ -53,11 +54,27 @@ public final class MathematicalDays {
         }
     }
 
+    // StudioMusic uses Java Sound independently. OpenAL cleans up a failed device before throwing.
+    static void startOptionalAudio(Runnable start) {
+        try {
+            start.run();
+        } catch (IllegalStateException unavailable) {
+            System.getLogger(MathematicalDays.class.getName()).log(System.Logger.Level.WARNING,
+                    "OpenAL unavailable. Continuing with the room's Java Sound player.", unavailable);
+        }
+    }
+
     // The engine creates ResearchScene reflectively with just the window as its constructor argument.
     static final class Desktop extends GameManager {
         final ResearchSession session;
         final Path sessionFile;
         final DesktopReopen reopen;
+
+        private final AudioManager audio = new AudioManager(this) {
+            @Override public synchronized void init() { startOptionalAudio(super::init); }
+        };
+
+        @Override public AudioManager getAudioManager() { return audio; }
 
         Desktop(ResearchSession session, Path sessionFile, DesktopReopen reopen) {
             super(Map.of("SettingFilePath", "settings/LaevateinnSettings.x8l"));

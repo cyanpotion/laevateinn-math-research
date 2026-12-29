@@ -10,6 +10,20 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.*;
 
 final class MathematicalDaysTest {
+    @Test void missingEngineOutputDoesNotBlockTheRoomOrHideOtherStartupFailures() {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        MathematicalDays.startOptionalAudio(() -> {
+            attempts.incrementAndGet();
+            throw new IllegalStateException("Failed to open the default device.");
+        });
+        assertEquals(1, attempts.get());
+        MathematicalDays.startOptionalAudio(attempts::incrementAndGet);
+        assertEquals(2, attempts.get());
+        assertThrows(IllegalArgumentException.class, () -> MathematicalDays.startOptionalAudio(() -> {
+            throw new IllegalArgumentException("invalid configuration");
+        }));
+    }
+
     @Test void localLaunchRequiresNoAutomationEndpoint() {
         var options = MathematicalDays.Options.parse();
         assertFalse(options.headless());
