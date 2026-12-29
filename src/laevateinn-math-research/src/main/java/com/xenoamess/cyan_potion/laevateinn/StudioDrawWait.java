@@ -18,10 +18,11 @@ final class StudioDrawWait {
     private static final long SECOND = 1_000_000_000L;
 
     private final String target;
+    private final boolean recheck;
     private final long start;
     private long second = -1;
     private String timing;
-    String progress = "正在准备抽卡请求";
+    String progress;
     private Phase phase, lastSearch;
     private Long acceptedAt, heartbeatAt, searchAt, generatingAt, textAt;
     private long lastEvent;
@@ -30,9 +31,17 @@ final class StudioDrawWait {
     private Transcript transcript = new Transcript();
 
     StudioDrawWait(int count, long startNanos) {
-        target = "目标 " + count + " 张  ·  按实际收录揭牌";
+        this(count, startNanos, false);
+    }
+
+    StudioDrawWait(int count, long startNanos, boolean recheck) {
+        this.recheck = recheck;
+        target = recheck ? "核对本题与前作的关系" : "目标 " + count + " 张  ·  按实际收录揭牌";
+        progress = recheck ? "正在准备复核原题" : "正在准备抽卡请求";
         start = startNanos;
     }
+
+    boolean rechecking() { return recheck; }
 
     boolean observing() { return observing; }
 
@@ -56,6 +65,7 @@ final class StudioDrawWait {
             case null, default -> acceptedAt == null ? null : "服务已受理，等待检索进度";
         };
         if (milestone == null) return progress;
+        if (recheck) milestone = "复核原题，" + milestone;
         int request = progress.lastIndexOf(" · 请求");
         return request < 0 ? milestone : milestone + progress.substring(request);
     }
@@ -165,11 +175,14 @@ final class StudioDrawWait {
         return detail.toString();
     }
 
+    private String backgroundAction() { return recheck ? "后台核查" : "后台抽卡"; }
+
     String backgroundHint(long now) {
         if (cancelling || phase == Phase.COMPLETED || phase == Phase.STALLED) return "";
+        String action = backgroundAction();
         return onlyHeartbeats() && now - acceptedAt >= 60 * SECOND
-                ? "等候较久，可点「后台抽卡」，稍后回思维池查看。"
-                : "点「后台抽卡」可先去聊天或读论文。";
+                ? "等候较久，可点「" + action + "」，稍后回思维池查看。"
+                : "点「" + action + "」可先去聊天或读论文。";
     }
 
     /** The worker can spend several frames closing the stream and recording its checkpoint. */
@@ -383,7 +396,10 @@ final class StudioDrawWait {
         g.setColor(RULE);
         g.drawRoundRect(42, 98, 838, 638, 20, 20);
         boolean stalled = phase == Phase.STALLED && !cancelling;
-        c.title(cancelling ? "正在取消抽卡" : stalled ? "接收超时" : "正在抽卡，请稍候", 74, 150, 36, INK);
+        String heading = recheck ? "原题复核" : "正在抽卡，请稍候";
+        if (cancelling) heading = recheck ? "正在取消核查" : "正在取消抽卡";
+        else if (stalled) heading = "接收超时";
+        c.title(heading, 74, 150, 36, INK);
         if (elapsed / SECOND != second) {
             second = elapsed / SECOND;
             timing = target + "    ·    已用时 " + clock(second);
@@ -474,11 +490,11 @@ final class StudioDrawWait {
         c.g.drawLine(74, 636, 178, 636);
         c.g.drawLine(722, 636, 844, 636);
         if (cancelling) {
-            c.disabledButton("后台抽卡", 200, 615, 110, 42);
+            c.disabledButton(backgroundAction(), 200, 615, 110, 42);
             c.disabledButton("取消中…", 420, 615, 104, 42);
         } else {
-            c.button("draw_background", "后台抽卡", 200, 615, 110, 42, false, true);
-            c.button("cancel", "取消抽卡", 420, 615, 104, 42, false, true);
+            c.button("draw_background", backgroundAction(), 200, 615, 110, 42, false, true);
+            c.button("cancel", recheck ? "取消核查" : "取消抽卡", 420, 615, 104, 42, false, true);
         }
         c.button(observing ? "draw_animation" : "draw_live", observing ? "返回动画" : "灵感实录",
                 590, 615, 110, 42, true, true);

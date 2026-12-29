@@ -22,7 +22,7 @@ final class StudioDraw {
         private Phase phase, pendingSearch;
         private Long pendingAcceptance, pendingRetry;
         private long lastEvent, lastPhase, searchAt;
-        private boolean stalled, direct;
+        private boolean stalled, direct, recheck;
         private String requestId = "";
 
         void bind(UUID id) { requestId = id.toString(); }
@@ -30,6 +30,10 @@ final class StudioDraw {
         void bind(UUID id, boolean codex) {
             bind(id);
             direct = !codex;
+        }
+
+        StudioDrawWait waitPanel(int count, long startNanos) {
+            return new StudioDrawWait(count, startNanos, recheck);
         }
 
         String requestNote() { return requestId.isEmpty() ? "" : " 请求编号 " + requestId; }
@@ -211,17 +215,19 @@ final class StudioDraw {
 
     private final TopicDraw draw;
     private final Advisor.Choice model;
-    private final boolean codex;
+    private final boolean codex, recheck;
     private final String previous;
 
     private final StudioDrawRequest trace;
 
-    private StudioDraw(TopicDraw draw, Advisor.Choice model, boolean codex, StudioDrawRequest trace, String previous) {
+    private StudioDraw(TopicDraw draw, Advisor.Choice model, boolean codex, StudioDrawRequest trace,
+                       String previous, boolean recheck) {
         this.trace = trace;
         this.draw = draw;
         this.model = model;
         this.codex = codex;
         this.previous = previous;
+        this.recheck = recheck;
     }
 
     static StudioDraw prepare(ResearchSession room, Path profile, int n, String focus, int attempts) throws IOException {
@@ -270,12 +276,16 @@ final class StudioDraw {
                 notebook.topicShelf(), authorized, search, attempts, pending,
                 () -> new TopicDraw.Sources(trace.searchSources(), trace.searchReferences()));
         trace.bind(plan.requestId());
-        if (output instanceof Output panel) panel.bind(plan.requestId(), codex);
+        boolean recheck = pending != null;
+        if (output instanceof Output panel) {
+            panel.bind(plan.requestId(), codex);
+            panel.recheck = recheck;
+        }
         // Private local history belongs only in the consent caption, never in the search payload.
         String previous = plan.unfinishedRequest()
-                .map(id -> "\n上次同条件抽题未完成。" + StudioDrawRequest.previous(profile, id, n)
+                .map(id -> (recheck ? "\n上次复核原题未完成。" : "\n上次同条件抽题未完成。") + StudioDrawRequest.previous(profile, id, n)
                         + "。确认后会发起新请求。\n本次通道").orElse("");
-        return new StudioDraw(plan, choice, codex, trace, previous);
+        return new StudioDraw(plan, choice, codex, trace, previous, recheck);
     }
 
     // Another window can pause this account after the preview.
@@ -291,7 +301,8 @@ final class StudioDraw {
         String route = codex ? "原版 Codex · 必须检索并逐一打开公开网页"
                 : "Responses 直连 · 必须进行网页检索。断线后同一批、同一模型最多自动接续 5 次，可能额外消耗额度。"
                 + "接续时会带上本轮已收到的公开草稿和网页线索";
-        return "仅发起 1 轮检索，不自动补抽" + previous + " · " + route + " · " + model.slug() + " · " + model.effort()
+        String scope = recheck ? "只复核原题，发起 1 轮检索" : "仅发起 1 轮检索，不自动补抽";
+        return scope + previous + " · " + route + " · " + model.slug() + " · " + model.effort()
                 + (draw.usesPrivateRules() ? " · 私人规范已核准摘录" : " · 内置公共规范");
     }
 
@@ -310,11 +321,15 @@ final class StudioDraw {
         String message = result.message();
         if (!terminal.isEmpty()) {
             int reconnects = trace.reconnects();
-            message = "本次没有完整审核记录。" + terminal + "。本轮未确认，"
+            message = (recheck ? "" : "本次没有完整审核记录。") + terminal + "。本轮未确认，"
                     + (reconnects == 0 ? "未自动重发。" : "已尝试自动接续 " + reconnects + " 次，未补抽。");
         }
         if (trace.saveFailed()) {
             message += "服务回执或终止记录未能保存。";
+        }
+        if (recheck) {
+            message = (result.batch() == null || result.batch().cutoff().isBlank()
+                    ? "复核未完成，可回「待核」查看。" : "原题复核完成。") + message;
         }
         return new TopicDraw.Result(result.batch(), message, result.stop());
     }

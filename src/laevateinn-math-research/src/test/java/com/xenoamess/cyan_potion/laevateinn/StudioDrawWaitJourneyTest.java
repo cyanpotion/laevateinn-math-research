@@ -7,6 +7,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,7 +43,7 @@ import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 final class StudioDrawWaitJourneyTest {
     private static final String FOCUS = "随机路径的顶点个数";
     private static final String SOURCE = "https://example.invalid/paths";
-    private enum Ending { COMPLETE, CANCEL, EOF, DONE_ONLY, SERVICE_ERROR, CONFLICT }
+    private enum Ending { COMPLETE, OPENED_SOURCE, CANCEL, EOF, DONE_ONLY, SERVICE_ERROR, CONFLICT }
     private enum FinishesFirst { CHAT, DRAW }
     private record Request(String path, String auth, String clientId, JsonNode body) { }
     private record Reply(String text, boolean truncated, CompletableFuture<Void> first, CompletableFuture<Void> second,
@@ -161,7 +162,8 @@ final class StudioDrawWaitJourneyTest {
             reply.second.orTimeout(30, TimeUnit.SECONDS).join();
             event(exchange, JSON.createObjectNode().put("type", "response.output_text.delta")
                     .put("delta", text.substring(split)));
-            switch (reply.finish.orTimeout(30, TimeUnit.SECONDS).join()) {
+            var ending = reply.finish.orTimeout(30, TimeUnit.SECONDS).join();
+            switch (ending) {
                 case EOF, CANCEL -> { return; }
                 case DONE_ONLY -> {
                     exchange.getResponseBody().write("data: [DONE]\n\n".getBytes(UTF_8));
@@ -179,13 +181,15 @@ final class StudioDrawWaitJourneyTest {
                     event(exchange, JSON.createObjectNode().put("type", "response.output_text.delta").put("delta", "!"));
                     return;
                 }
-                case COMPLETE -> { }
+                case COMPLETE, OPENED_SOURCE -> { }
             }
             var done = JSON.createObjectNode().put("type", "response.completed");
             var output = done.putObject("response").put("status", "completed").putArray("output");
             if (draw) output.addObject().put("type", "web_search_call").put("status", "completed")
                     .putObject("action").put("type", "search").putArray("sources")
                     .addObject().put("type", "url").put("url", SOURCE);
+            if (ending == Ending.OPENED_SOURCE) output.addObject().put("type", "web_search_call").put("status", "completed")
+                    .putObject("action").put("type", "open_page").put("url", SOURCE);
             output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
                     .putArray("content").addObject().put("type", "output_text").put("text", text);
             event(exchange, done);
@@ -477,6 +481,82 @@ final class StudioDrawWaitJourneyTest {
         room.execute("press", JSON.createObjectNode().put("id", "reveal_replay"));
         assertFalse(room.state().path("revealing").asBoolean());
         assertNull(room.drawWait);
+        assertEquals(2, calls.size());
+    }
+
+    private Batch confirmRecheck(Reply reply) throws Exception {
+        completeDraw(1, new Reply(topics(1, 1).replace("\"clear\"", "\"uncertain\"")));
+        var original = room.notebook.topics().latestReveal().orElseThrow();
+        assertEquals(1, original.pendingCount());
+        room.execute("press", JSON.createObjectNode().put("id", "discard_view"));
+        assertNull(control("discard_rescue"));
+        click("topic_recheck");
+        assertEquals(1, calls.size());
+        replies.add(reply);
+        click("approval_confirm");
+        assertTrue(room.drawWait.rechecking());
+        await(() -> calls.size() == 2);
+        assertNotEquals(original.id(), calls.getLast().clientId());
+        assertTrue(room.drawStatus().contains("复核原题"), room::drawStatus);
+        return original;
+    }
+
+    @ParameterizedTest @EnumSource(value = Ending.class, names = {"COMPLETE", "CANCEL", "DONE_ONLY"})
+    void emptyOrInterruptedRecheckKeepsTheOriginalPendingAcrossRestart(Ending ending) throws Exception {
+        var reply = new Reply(1, 0);
+        var original = confirmRecheck(reply);
+        click("draw_background");
+        reply.first.complete(null);
+        await(() -> room.drawStatus().contains("接收公开正文"));
+        String status = room.drawStatus();
+        assertTrue(status.endsWith(" · 请求 " + calls.getLast().clientId()), status);
+        click("draw_view");
+        reply.second.complete(null);
+        finish(reply, ending);
+        String message = room.message;
+        assertFalse(room.state().path("revealing").asBoolean(), message);
+        room.close();
+
+        openRoom();
+        assertEquals(List.of(original), room.notebook.topics().batches());
+        assertEquals(original.discards(), room.notebook.topics().discards());
+        room.execute("press", JSON.createObjectNode().put("id", "discard_view"));
+        assertEquals("待核", room.state().path("badge").asText());
+        assertNotNull(control("topic_recheck"));
+        assertNull(control("discard_rescue"));
+        assertEquals(2, calls.size());
+        assertTrue(status.contains("复核原题"), status);
+        assertTrue(message.contains("待核"), message);
+    }
+
+    @Test void verifiedDuplicateOffersOnlyLocalRecoveryAndPreservesThePendingReveal() throws Exception {
+        var reply = new Reply(topics(1, 1).replace("\"clear\"", "\"duplicate\"")
+                .replace("第 1 页只给出路径的定义。", "第 2 页定理一已给出顶点数公式。")
+                .replace("需复核", "前作已覆盖原题。"));
+        var original = confirmRecheck(reply);
+        click("draw_background");
+        reply.first.complete(null);
+        reply.second.complete(null);
+        finish(reply, Ending.OPENED_SOURCE);
+        assertTrue(room.drawStatus().contains("原题复核完成"), room::drawStatus);
+        click("draw_view");
+        room.execute("press", JSON.createObjectNode().put("id", "reveal_skip"));
+        room.close();
+
+        openRoom();
+        var pool = room.notebook.topics();
+        var verified = pool.latestReveal().orElseThrow();
+        assertEquals(List.of(original, verified), pool.batches());
+        assertEquals(1, verified.rejectedCount());
+        assertEquals(original.discards().getFirst().id(), verified.discards().getFirst().id());
+        room.execute("press", JSON.createObjectNode().put("id", "discard_view"));
+        assertEquals("F", room.state().path("badge").asText());
+        assertNull(control("topic_recheck"));
+        room.execute("press", JSON.createObjectNode().put("id", "card_detail"));
+        assertNull(control("topic_recheck"));
+        room.execute("press", JSON.createObjectNode().put("id", "discard_rescue"));
+        assertEquals(verified.discards(), pool.cards());
+        assertEquals(List.of(original, verified), pool.batches());
         assertEquals(2, calls.size());
     }
 

@@ -22,14 +22,14 @@ final class StudioPool {
     private StudioPool() { }
 
     enum Recheck {
-        READY(""), DRAWING("抽卡中，回选题簿看进度"), UNREAD("请先回选题簿查看结果");
+        READY(""), DRAWING("抽卡中，回选题簿看进度"), CHECKING("核查中，回选题簿看进度"), UNREAD("请先回选题簿查看结果");
 
         final String hint;
 
         Recheck(String hint) { this.hint = hint; }
 
         static Recheck state(ResearchSession s) {
-            if (s.drawing()) return DRAWING;
+            if (s.drawing()) return s.drawWait.rechecking() ? CHECKING : DRAWING;
             return s.hasDrawResult() ? UNREAD : READY;
         }
 
@@ -89,7 +89,8 @@ final class StudioPool {
                 c.lines("不用登录也能开题。点「" + MANUAL_TOPIC + "」，首行写题名，换行写下研究问题。",
                         347, 427, 454, 20, 3, MUTED);
                 String tip;
-                if (s.hasDrawResult()) tip = "点上方「查看结果」，核对本次抽卡的收录情况。";
+                if (s.hasDrawResult()) tip = "点上方「查看结果」，核对本轮审核和收录情况。";
+                else if (s.drawing() && s.drawWait.rechecking()) tip = "点上方「查看进度」，可以了解原题复核进展或阅读模型公开输出。";
                 else if (s.drawing()) tip = "抽卡正在后台进行。点上方「查看抽卡」，可以回到等待画面或阅读灵感实录。";
                 else if (!s.progress.isEmpty()) tip = "当前任务结束后，可以在上方选择目标张数。";
                 else tip = "登录授权后，在上方选择目标张数。确认资料后只请求一次。单抽和连抽都按实际合格数收录，可能超过目标，也可能一张都没有。";
@@ -150,12 +151,12 @@ final class StudioPool {
                 var recheck = Recheck.state(s);
                 recheck.button(c, 682, 642, 153, 44);
                 c.text(recheck == Recheck.READY
-                        ? "点卡片查看待核原因。确认授权后才会提交本题，历史揭牌保持原样。"
+                        ? "点「继续核查」并授权后，模型才会检索前作。点卡片查看依据，历史揭牌不变。"
                         : recheck.hint + "。仍可翻看题卡和核查依据。", 89, 718, 17, MUTED);
                 return;
             }
             c.button("discard_rescue", "捞回思维池", 682, 642, 153, 44, true, false);
-            c.text("点卡片查看完整题目和依据。捞回只改变当前思维池，历史揭牌保持原样。", 89, 718, 17, MUTED);
+            c.text("点卡片查看完整题目和依据。捞回仅移入思维池，不触发模型复核，历史揭牌不变。", 89, 718, 17, MUTED);
             return;
         }
         if (s.trash) {
@@ -213,12 +214,13 @@ final class StudioPool {
             c.title("暂存的题目", 108, 244, 21, INK);
             c.text("恢复后，原有题目和审核记录会一同回到思维池。", 289, 243, 17, MUTED);
         } else if (drawing || result) {
-            c.title("联网抽卡", 108, 244, 22, INK);
+            boolean recheck = drawing && s.drawWait.rechecking();
+            c.title(result ? "审核结果" : recheck ? "联网核查" : "联网抽卡", 108, 244, 22, INK);
             String status = s.drawStatus();
             if (drawing) status = status.replace(" · ", "\n"); // Keep the request ID together.
             boolean twoLines = status.contains("\n") || c.width(status, 17) > 448;
             c.lines(status, 223, twoLines ? 229 : 242, 454, 17, 2, INK);
-            c.button("draw_view", result ? "查看结果" : "查看抽卡", 698, 214, 121, 43, true, true);
+            c.button("draw_view", result ? "查看结果" : recheck ? "查看进度" : "查看抽卡", 698, 214, 121, 43, true, true);
         } else {
             if (s.progress.isEmpty() && s.canReadDrawTranscript()) {
                 c.title("联网抽卡", 108, 229, 21, INK);

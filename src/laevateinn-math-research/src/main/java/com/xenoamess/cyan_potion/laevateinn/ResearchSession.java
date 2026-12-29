@@ -2594,7 +2594,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     // A draw owns its stream and cancellation independently of chat, readers and paper tasks.
     void startDraw(int n, StudioDraw.Output output, DrawJob job) {
         if (drawing() || hasDrawResult() || screen != Screen.POOL || quit) throw new IllegalStateException();
-        var panel = new StudioDrawWait(n, System.nanoTime());
+        var panel = output.waitPanel(n, System.nanoTime());
         drawWait = panel;
         clearTranscript();
         drawOutput = output;
