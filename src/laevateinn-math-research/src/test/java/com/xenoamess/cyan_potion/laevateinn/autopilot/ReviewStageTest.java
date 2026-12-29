@@ -220,6 +220,10 @@ class ReviewStageTest {
         assertEquals(prompt.indexOf(syntax), prompt.lastIndexOf(syntax));
         String blind = StageReply.instruction(stage.format(c, true));
         assertTrue(blind.contains("只读独立评审"));
+        assertTrue(blind.contains("主动检索直接前作"));
+        assertTrue(blind.contains("REVIEW_RUBRIC.md"));
+        assertTrue(blind.contains("证据介于相邻两档"));
+        assertTrue(blind.contains("形式化覆盖和你本轮抽查的范围"));
         assertTrue(blind.contains("七个"));
         assertFalse(blind.contains("64 KiB") || blind.contains("2048") || blind.contains("512 个字符"));
         assertTrue(blind.contains("noAdvice 与 exhausted 均填 false"));
