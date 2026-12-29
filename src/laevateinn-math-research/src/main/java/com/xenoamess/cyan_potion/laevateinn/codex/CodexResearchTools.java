@@ -84,6 +84,25 @@ final class CodexResearchTools {
         if (current != null) current.cancel(true);
     }
 
+    // 0.180.0 clips the middle above 4 bytes per token plus its 20% tool allowance.
+    // Only page an already approved read. Never rerun commands, reinterpret file contents as
+    // cursors, or let a clipped response retain a cursor beyond text the model actually saw.
+    static String page(String tool, JsonNode args, String text) {
+        if (!tool.equals("read_file") && !tool.equals("read_evidence") && !tool.equals("read_files"))
+            return text;
+        int points = CodexModelCatalog.TOOL_TOKENS;
+        int bytes = points * 4 * 6 / 5;
+        if (text.length() <= bytes / 3 || text.length() <= bytes
+                && text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= bytes)
+            return text;
+        if (tool.equals("read_files"))
+            return "The requested ranges exceed one Codex tool response. Use read_file separately for each "
+                    + "range from its original offset and follow each [next offset=N].";
+        // At most four bytes per point. Even the longest continuation fits in the remaining space.
+        long offset = args.path("offset").asLong(0);
+        return text.substring(0, text.offsetByCodePoints(0, points)) + "\n[next offset=" + (offset + points) + "]";
+    }
+
     // The server's RPC id is unrelated to the model's callId, which the grant uses for deduplication.
     boolean reply(CodexStdio rpc, JsonNode request, long deadline) throws IOException {
         JsonNode id = request.path("id");
@@ -106,7 +125,8 @@ final class CodexResearchTools {
         try {
             var output = job.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
             var parts = new ArrayList<Map<String, String>>();
-            parts.add(Map.of("type", "inputText", "text", output.text()));
+            parts.add(Map.of("type", "inputText", "text",
+                    page(params.path("tool").textValue(), params.path("arguments"), output.text())));
             for (String image : output.images()) {
                 if (!chatAttachments) throw new IOException("Unexpected research image");
                 parts.add(Map.of("type", "inputImage", "imageUrl", inlineImage(image)));

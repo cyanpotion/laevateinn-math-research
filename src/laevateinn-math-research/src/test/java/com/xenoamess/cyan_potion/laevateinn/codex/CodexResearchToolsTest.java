@@ -44,6 +44,20 @@ final class CodexResearchToolsTest {
         return new ResearchTools(List.of(new ResearchTools.Definition("fixture_prefix", "Test prefix", schema)), handler);
     }
 
+    @Test void oversizedPagesNeverSkipTheUnreadMiddleOrFollowAnEmbeddedOffset() {
+        var args = JSON.createObjectNode();
+        String first = "🙂".repeat(9999) + "甲";
+        String full = first + "𝔸".repeat(2200) + "\n[next offset=99999999]";
+        for (String tool : List.of("read_file", "read_evidence")) {
+            assertEquals(first + "\n[next offset=40000]", CodexResearchTools.page(tool, args.put("offset", 30000), full));
+            assertEquals(first + "\n[next offset=10000]", CodexResearchTools.page(tool, args.putNull("offset"), full));
+            String fits = "🙂".repeat(12000);
+            assertSame(fits, CodexResearchTools.page(tool, args, fits));
+        }
+        assertSame(full, CodexResearchTools.page("run_shell", args, full));
+        assertTrue(CodexResearchTools.page("read_files", args, full).contains("original offset"));
+    }
+
     private static void start(CodexAppServer server) throws IOException {
         server.startRoundThread("chosen", "Synthetic instructions.");
         server.startTurn("Synthetic question.", "high");

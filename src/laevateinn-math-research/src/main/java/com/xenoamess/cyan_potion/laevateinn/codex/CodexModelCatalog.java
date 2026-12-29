@@ -13,6 +13,8 @@ import static java.nio.file.StandardOpenOption.WRITE;
 
 /** Per-round native metadata keeps tool selection explicit and permits approved hosted searches. */
 record CodexModelCatalog(Path path, Object key) implements AutoCloseable {
+    static final int TOOL_TOKENS = 10_000;
+
     static CodexModelCatalog create(Path home, String model) throws IOException {
         if (model == null || model.isBlank() || !RecoveryFiles.attributes(home).isDirectory()) {
             throw new IOException("Expected a model and an isolated Codex home");
@@ -28,7 +30,7 @@ record CodexModelCatalog(Path path, Object key) implements AutoCloseable {
         entry.putArray("supported_reasoning_levels");
         entry.putArray("experimental_supported_tools");
         // Match the bundled 0.180.0 catalog. A byte limit silently cut off longer tool pages.
-        entry.putObject("truncation_policy").put("mode", "tokens").put("limit", 10_000);
+        entry.putObject("truncation_policy").put("mode", "tokens").put("limit", TOOL_TOKENS);
 
         Path path = home.resolve("research-model.json");
         Files.writeString(path, catalog.toString(), CREATE_NEW, WRITE, NOFOLLOW_LINKS);

@@ -6,6 +6,10 @@
 
 **工具回传长度。** [原版 0.180.0 的模型表](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/models-manager/models.json#L15-L18)对 Astra 使用 10,000 token。游戏曾把同一个数字写成字节。12 月 29 日用随包程序对本机模拟服务读取 11,820 字符 Lean 和另一个文件中的 Unicode 片段。修复前结果中间出现截断提示，改回原版单位后两段在一次调用中完整送到下一次请求。只验证该样本。一次读取过多片段时仍可能被原版裁剪，应按需缩小范围。
 
+**实测可续读的范围。** 12 月 30 日，用随包 Codex 和本机回环服务验证工具的实际接收内容。单次命令结果 48,007 字节或 64,007 字节时，原版可能在中间插入 `tokens truncated`。后一例含大量四字节字符，原来的默认首屏也超出原版一次可送达的范围。现在 `read_file` 和 `read_evidence` 会在进入原版进程前按实际可送达的前缀重算下一页偏移，避免跳过中间的字符。若 `read_files` 合并后超长，按原偏移分别读取。未更换原版程序或修改其模型目录上限。
+
+[跨进程测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/CodexCommandHistoryJourneyTest.java)从[本篇命令记录](research-command-permissions.md)重新取回上述两份原始结果，分页拼接后逐字相同。Lean 试编的类型错误和退出码也完整读回。工具可回传的命令结果与模型第一次看到的文本可能不同，屏蔽的私人内容不会通过历史补出。模型使用本机模拟流，命令、Lean 和 Codex 进程实际运行。
+
 **当前实现与对照基线的差别。** 下文[工具差距矩阵](#工具差距矩阵)的游戏配置取自 `c7593978e`。后续代码用 `research_tools` 注册 `list_files`、`search_files`、`read_file`、`read_files`、`write_file`、`apply_patch` 和 `run_shell`，由游戏管理每篇论文的工作目录和本轮进程。第 4 步同时具备结论清单和试编条件时，另有 `apply_patch_and_check`。整批补丁成功后，它才会在本篇工作目录中试编 `lean/Solution.lean` 一次。若已返回 `patched`，即使试编失败也要从修改后的文件继续。试编结果不能代替正式验收。Responses 直连通过函数调用提供相同的研究工具，回传结果的 POST 单独计入本机预算。这里的实现说明不代表已用真实订阅完成验证。
 
 ## 主笔的进程工具
