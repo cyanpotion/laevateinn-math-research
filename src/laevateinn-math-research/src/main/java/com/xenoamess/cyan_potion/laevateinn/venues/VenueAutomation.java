@@ -182,7 +182,16 @@ public final class VenueAutomation {
         return body.toString();
     }
 
+    public Plan writingContext(List<Map<String, String>> routes, java.time.LocalDate checked) throws IOException {
+        directions();
+        return compare(render(routes, budget(), local.playerChoice()), checked);
+    }
+
     private Plan compare(String survey) throws IOException {
+        return compare(survey, null);
+    }
+
+    private Plan compare(String survey, java.time.LocalDate checked) throws IOException {
         VenueForm form;
         try {
             form = VenueForm.parseForSave(survey, id, revision);
@@ -195,7 +204,7 @@ public final class VenueAutomation {
         }
         // A failed comparison can become a research gap. Do not include private rule filenames.
         try {
-            var decision = planner.compare(form.request());
+            var decision = checked == null ? planner.compare(form.request()) : planner.revisit(form.request(), checked);
             rules.requireSelection();
             return new Plan(form.request(), decision, survey);
         } catch (IOException unavailable) {

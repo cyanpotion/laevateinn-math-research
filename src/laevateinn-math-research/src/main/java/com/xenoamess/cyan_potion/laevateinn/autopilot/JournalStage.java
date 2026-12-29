@@ -361,7 +361,10 @@ public final class JournalStage implements Stage {
 
     /** Use the same journal identities for the three tiers and for cross-checking the search report. */
     private static Survey survey(VenueAutomation desk, List<Map<String, String>> routes) throws IOException {
-        var plan = desk.survey(deskRows(routes));
+        return survey(desk.survey(deskRows(routes)));
+    }
+
+    private static Survey survey(VenueAutomation.Plan plan) throws IOException {
         record Group(Set<String> keys, EnumSet<Tier> tiers, List<Integer> rows) {}
         var groups = new ArrayList<Group>();
         var options = plan.request().options();
@@ -427,6 +430,14 @@ public final class JournalStage implements Stage {
 
     /** Revalidate the original survey across optimization drafts. Later manual switches take priority. */
     public static FirstChoice firstChoice(Context context) throws IOException {
+        return firstChoice(context, false);
+    }
+
+    static FirstChoice writingTarget(Context context) throws IOException {
+        return firstChoice(context, context.run().step() == 3);
+    }
+
+    private static FirstChoice firstChoice(Context context, boolean writing) throws IOException {
         if (context.run().skipped().contains(2)) {
             // A skip grants no evidence. Optimization can still target an explicit, locally
             // feasible route selected in the desk on the current research goal.
@@ -473,7 +484,22 @@ public final class JournalStage implements Stage {
         var rows = routes(archive.data(), null);
         if (changedGeneration && !original.matchesAutomaticForm(deskRows(rows)))
             return manualChoice(context, slot, archive.edition(), false, false);
-        var plan = survey(original, rows).plan();
+        // The archived choice is a writing target, not permission to submit. Recheck the
+        // recorded survey with its actual dates while retaining today's live slot and rules.
+        VenueAutomation.Plan plan;
+        if (writing) {
+            LocalDate checked;
+            try {
+                checked = rows.stream().flatMap(row -> SOURCES.stream().map(row::get))
+                        .map(value -> LocalDate.parse(value.split("\\|", -1)[2].strip()))
+                        .max(LocalDate::compareTo).orElseThrow();
+            } catch (DateTimeParseException invalid) {
+                throw new IOException("选刊记录缺少真实核查日期。");
+            }
+            plan = survey(original.writingContext(deskRows(rows), checked)).plan();
+        } else {
+            plan = survey(original, rows).plan();
+        }
         if (!plan.checkedSlot().equals(slot) || !plan.decision().rulesDigest().equals(archive.rules()))
             throw new IOException("首投建议或第 2 步规范有变化。");
         // Historical surveys lacked these fields. Reopening them never creates a new reservation.

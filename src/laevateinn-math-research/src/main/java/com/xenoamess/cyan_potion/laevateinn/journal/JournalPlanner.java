@@ -359,6 +359,16 @@ public final class JournalPlanner {
 
     private Decision decide(Request req, boolean write, Target choice, boolean automatic, Decision reviewed)
             throws IOException {
+        return decide(req, write, choice, automatic, reviewed, null);
+    }
+
+    /** Read a past survey as writing context only. The ledger, cooldowns and rule set remain live. */
+    public Decision revisit(Request request, LocalDate checked) throws IOException {
+        return decide(request, false, null, false, null, Objects.requireNonNull(checked));
+    }
+
+    private Decision decide(Request req, boolean write, Target choice, boolean automatic, Decision reviewed,
+                            LocalDate surveyDay) throws IOException {
         return ledger.update(write, state -> {
             var snapshot = rules.snapshot(2, RuleLoader.Role.COORDINATOR);
             int limit = projectLimit(snapshot.text());
@@ -377,8 +387,10 @@ public final class JournalPlanner {
             if (automatic) state.choices().remove(id);
             if (choice != null) state.choices().put(id, choice);
             Target desired = state.choices().get(id);
+            LocalDate evidenceDay = surveyDay == null ? now.toLocalDate() : surveyDay;
+            if (evidenceDay.isAfter(now.toLocalDate())) throw new IOException("选刊记录的核查日晚于本机日期。");
             var reviews = req.options().stream().map(candidate ->
-                    assess(req, candidate, now, limit, live, unidentified, manual, attempts, historical)).toList();
+                    assess(req, candidate, now, limit, live, unidentified, manual, attempts, historical, evidenceDay)).toList();
             boolean preferFree = req.budget().preference() == Preference.PREFER_FREE;
             // Preserve the expert's input ordering among equally available, equally priced classes.
             var priority = Comparator.comparing((Assessment a) -> preferFree && !a.candidate().price().free())
@@ -411,8 +423,7 @@ public final class JournalPlanner {
 
     private static Assessment assess(Request request, Candidate candidate, ZonedDateTime now, int limit,
                                      Map<String, Slot> slots, long unidentified, Timeline timeline, List<Attempt> attempts,
-                                     Map<String, Set<String>> historical) {
-        LocalDate today = now.toLocalDate();
+                                     Map<String, Set<String>> historical, LocalDate evidenceDay) {
         var gaps = new ArrayList<String>();
         var risks = new ArrayList<String>();
         var keys = journalKeys(candidate.target().journal(), slots, request.options());
@@ -432,11 +443,11 @@ public final class JournalPlanner {
             risks.add("历史期刊池同名条目的 ISSN 线索 " + String.join("、", leads.stream().limit(4).toList())
                     + "，" + action + "。未据此合并名额或更新本稿分区");
         }
-        if (!candidate.ranking().source().current(today) || !candidate.comparableWork().current(today))
+        if (!candidate.ranking().source().current(evidenceDay) || !candidate.comparableWork().current(evidenceDay))
             gaps.add("分区或近期工作来源需复核");
         for (Use use : Use.values()) {
             Clause policy = candidate.policies().get(use);
-            if (policy == null || !policy.source().current(today)) {
+            if (policy == null || !policy.source().current(evidenceDay)) {
                 gaps.add("政策缺失或需复核 · " + use.label);
             } else if (request.actualAssistance().contains(use) && policy.rule() == Rule.PROHIBITED) {
                 gaps.add("实际 AI 辅助方式受限 · " + use.label);
@@ -453,13 +464,13 @@ public final class JournalPlanner {
         }
 
         Limits policy = candidate.limits();
-        if (!policy.waitingSource().current(today) || !policy.cooldownSource().current(today))
+        if (!policy.waitingSource().current(evidenceDay) || !policy.cooldownSource().current(evidenceDay))
             gaps.add("名额或冷却期来源需复核");
         if (occupied.size() >= limit) gaps.add("项目同刊名额已满");
         if (policy.waiting() == null) risks.add("期刊同时等待上限未查明");
-        else if (policy.waitingSource().current(today) && occupied.size() >= policy.waiting()) gaps.add("期刊等待名额已满");
+        else if (policy.waitingSource().current(evidenceDay) && occupied.size() >= policy.waiting()) gaps.add("期刊等待名额已满");
         if (unidentified > 0) {
-            int ceiling = policy.waiting() == null || !policy.waitingSource().current(today)
+            int ceiling = policy.waiting() == null || !policy.waitingSource().current(evidenceDay)
                     ? limit : Math.min(limit, policy.waiting());
             if (occupied.size() + unidentified >= ceiling)
                 gaps.add("在投或计划记录中有无法识别的刊名，无法确认剩余名额，请核对投稿档案");
@@ -469,7 +480,7 @@ public final class JournalPlanner {
         if (policy.cooldownDays() == null || policy.applies() == Applicability.UNKNOWN) {
             risks.add("期刊冷却期或适用情形未查明");
         }
-        if (policy.cooldownSource().current(today) && policy.applies() == Applicability.APPLIES) {
+        if (policy.cooldownSource().current(evidenceDay) && policy.applies() == Applicability.APPLIES) {
             var event = limitingTrigger(policy, keys, attempts, now, gaps, risks);
             if (event != null) {
                 if (policy.event() == null)
@@ -487,7 +498,7 @@ public final class JournalPlanner {
 
         Price price = candidate.price();
         Budget budget = request.budget();
-        if (!price.source().current(today)) gaps.add("收费依据需复核");
+        if (!price.source().current(evidenceDay)) gaps.add("收费依据需复核");
         if (budget.needOpen() && !price.openAccess()) gaps.add("不满足开放获取要求");
         if (price.maximum() == null) gaps.add("必付费用未查明");
         else if (budget.preference() == Preference.FREE_ONLY && !price.free()) gaps.add("仅接受免费路线");
@@ -499,7 +510,7 @@ public final class JournalPlanner {
         Forecast prediction = candidate.forecast();
         boolean supported = prediction != null && prediction.paperId().equals(request.paperId())
                 && prediction.revision().equals(request.revision()) && sameRoute(prediction.target(), candidate.target())
-                && prediction.basis().current(today);
+                && prediction.basis().current(evidenceDay);
         if (!supported) risks.add("本稿录用概率无法估计");
         return new Assessment(candidate, occupied, List.copyOf(gaps), List.copyOf(risks),
                 supported ? Optional.of(prediction) : Optional.empty(), Optional.ofNullable(next), unidentified > 0);
