@@ -328,12 +328,17 @@ final class StudioAccounts {
     }
 
     static String usageReport(List<Profile> accounts, Instant now, Function<UUID, String> refreshStatus) {
+        return usageReport(accounts, now, refreshStatus, null);
+    }
+
+    static String usageReport(List<Profile> accounts, Instant now, Function<UUID, String> refreshStatus,
+                              Function<UUID, String> registrationUsage) {
         int preferred = chatPosition(accounts);
         var entries = new StringBuilder();
         for (int i = 0; i < accounts.size(); i++) {
             Profile profile = accounts.get(i);
             if (profile.identity().isEmpty()) continue;
-            if (!entries.isEmpty()) entries.append("\n\n");
+            if (!entries.isEmpty()) entries.append('\n');
             String name = display(profile.hasPrivateAlias() ? "" : visibleAlias(profile.alias()));
             if (name.codePointCount(0, name.length()) > 17) {
                 name = name.substring(0, name.offsetByCodePoints(0, 8)) + "…"
@@ -342,12 +347,16 @@ final class StudioAccounts {
             entries.append("第 ").append(i + 1).append(" 位  ·  ").append(name).append("  ·  ")
                     .append(priorityLabel(profile, i + 1 == preferred)).append('\n')
                     .append(usageEntry(profile, now, refreshStatus));
+            if (registrationUsage != null) entries.append('\n').append(registrationUsage.apply(profile.id()));
         }
         if (entries.isEmpty()) return "尚未登录，暂无账号用量可查看。";
-        return "Codex 窗口参考    ·    本机时间    ·    最多有效 5 分钟，窗口重置时失效\n\n"
+        String scope = registrationUsage == null ? "" : """
+                本机仅累计自动研究和中文伴读。同一登记位换号登录后仍合计历史记录。
+                token 只计服务已报数量，缺报标为未知。不能据此推算订阅余额。
+                """;
+        return scope + "Codex 窗口参考    ·    本机时间    ·    最多有效 5 分钟，窗口重置时失效\n"
                 + entries
-                + "\n\n模型目录不提供 ChatGPT 方案余额。窗口读数来自响应头或 Codex 通知。"
-                + "\n请在「账号管理」点「管理用量」，核对浏览器账号、方案用量和应用上限。";
+                + "\n模型目录不提供 ChatGPT 方案余额。请到「管理用量」核对账号及额度。";
     }
 
     static String loginNote(Profile profile, boolean remembered) {

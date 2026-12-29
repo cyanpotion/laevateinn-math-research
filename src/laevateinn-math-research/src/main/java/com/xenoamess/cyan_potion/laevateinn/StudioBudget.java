@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Permit;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,6 +15,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import static com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog.UNLIMITED;
 import static com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.*;
@@ -47,9 +49,9 @@ final class StudioBudget {
     private final Clock clock;
     private final Set<String> active = new HashSet<>();
     private FileChannel lease;
-    private BudgetLog log;
+    private volatile BudgetLog log;
     private ResearchBudget meter;
-    private boolean blocked;
+    private volatile boolean blocked;
 
     StudioBudget(Path profile) {
         this(profile, Clock.systemUTC());
@@ -459,6 +461,59 @@ final class StudioBudget {
         String unknown = missing + " 次未知";
         if (missing == ended) return unknown;
         return (known < 0 ? total : "已报 " + total) + "，" + unknown;
+    }
+
+    private static final Function<UUID, String> UNAVAILABLE = ignored -> "本机记录无法核对，用量未知";
+    private static final Function<UUID, String> LOADING = ignored -> "正在汇总本机记录…";
+    private record Registrations(WeakReference<BudgetLog> source, CompletableFuture<Function<UUID, String>> rows) { }
+    private Registrations registrations;
+    private Function<UUID, String> pendingRows = LOADING;
+
+    // The usage page polls on the game thread. Never wait there for a writer or rescan an unchanged
+    // checkpoint. A ticket's opening and settlement both replace the immutable log, even within one policy revision.
+    Function<UUID, String> registrationUsage() {
+        if (blocked) return UNAVAILABLE;
+        if (registrations != null && !registrations.rows().isDone()) return pendingRows;
+        var current = log;
+        if (registrations == null || !registrations.source().refersTo(current)) {
+            // During parallel research a new checkpoint may exist at every poll. Keep the last
+            // complete sample labelled as such while the next one is being computed.
+            if (registrations != null) {
+                var previous = registrations.rows().getNow(LOADING);
+                if (previous != LOADING && previous != UNAVAILABLE)
+                    pendingRows = id -> "正在汇总，上次记录  ·  " + previous.apply(id);
+            }
+            var rows = CompletableFuture.supplyAsync(() -> registrationRows(current), Thread::startVirtualThread)
+                    .exceptionally(failure -> UNAVAILABLE);
+            registrations = new Registrations(new WeakReference<>(current), rows);
+        }
+        return registrations.rows().getNow(pendingRows);
+    }
+
+    private Function<UUID, String> registrationRows(BudgetLog current) {
+        ResearchBudget ledger;
+        synchronized (this) {
+            if (blocked) return UNAVAILABLE;
+            if (log != current) return LOADING;
+            ledger = meter;
+        }
+        var rows = new HashMap<UUID, String>();
+        for (var receipt : current.receipts()) {
+            var owner = receipt.request().owner().registration();
+            rows.computeIfAbsent(owner, id -> registrationRow(ledger.summary(Scope.registration(id))));
+        }
+        if (blocked) return UNAVAILABLE;
+        if (log != current) return LOADING;
+        return id -> rows.getOrDefault(id, "本机暂无请求记录");
+    }
+
+    private static String registrationRow(Summary s) {
+        int ended = s.requests() - s.concurrent();
+        String active = s.concurrent() == 0 ? "" : "，进行中 " + s.concurrent() + " 次";
+        String requests = "本机已结束 " + ended + " 次" + active;
+        if (ended == 0) return requests;
+        return requests + "  ·  输入 token  " + tokens(s.inputTokens(), s.missingInputs(), ended)
+                + "  ·  输出 token  " + tokens(s.outputTokens(), s.missingOutputs(), ended);
     }
 
     private void append(StringBuilder out, String paper) {

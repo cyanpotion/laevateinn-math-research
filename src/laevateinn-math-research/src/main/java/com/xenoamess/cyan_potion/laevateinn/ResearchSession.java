@@ -817,7 +817,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private long usageSecond = -1;
 
     private String usageReport() {
-        return StudioAccounts.usageReport(advisor.profiles(), java.time.Instant.now(), accounts.refresh::status);
+        return StudioAccounts.usageReport(advisor.profiles(), java.time.Instant.now(), accounts.refresh::status, budget.registrationUsage());
     }
 
     void tickDraw(long clockNanos, StudioDraw.Output output) {
