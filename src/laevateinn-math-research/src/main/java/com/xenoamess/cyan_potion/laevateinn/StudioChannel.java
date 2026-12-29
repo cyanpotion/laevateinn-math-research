@@ -430,6 +430,17 @@ final class StudioChannel implements ResearchPilot.Channel {
         return new Manuscript(scratch, published, scratch.load().orElse(published));
     }
 
+    // A cancelled turn can leave newer files on disk than the last successfully saved scratch draft.
+    // Navigation is optional. A malformed file must remain repairable with the author tools.
+    private static ProofScratch.Draft workingProof(PaperWorkspace work) throws IOException {
+        try {
+            return work.draft();
+        } catch (IOException unreadable) {
+            if (Thread.currentThread().isInterrupted()) throw unreadable;
+            return null;
+        }
+    }
+
     private static ProofSources collectProof(PaperWorkspace work, ProofScratch store, ProofScratch.Draft previous)
             throws IOException {
         var draft = work.draft();
@@ -504,13 +515,10 @@ final class StudioChannel implements ResearchPilot.Channel {
                         var transferred = transfer.checked(revision, store);
                         work.restore(transferred);
                         includedProof = null;
-                        help += "已带入原账号在本版保存的未核定证明草稿。先查看 lean 目录，"
-                                + "核对已有题面、解答和结论清单，试编后继续补全。不得假定草稿已经通过。\n"
-                                + StudioProofRevisionIndex.resume(transferred);
+                        help += "已用原账号在本版保存的未核定证明草稿补齐缺失文件。先查看 lean 目录，"
+                                + "核对已有题面、解答和结论清单，试编后继续补全。不得假定草稿已经通过。\n";
                     } else if ((previous = store.load().orElse(null)) != null) {
                         work.restore(previous);
-                        help += restoreRevision(work, revision, previous);
-                        help += StudioProofRevisionIndex.resume(previous);
                     } else {
                         var approved = priorProof;
                         if (approved != null && revision.equals(approved.revision())) {
@@ -523,6 +531,13 @@ final class StudioChannel implements ResearchPilot.Channel {
                         } else {
                             help += restoreRevision(work, revision, null);
                         }
+                    }
+                    var working = workingProof(work);
+                    if (previous != null) help += restoreRevision(work, revision, working == null ? previous : working);
+                    if (working == null) {
+                        help += "无法定位工作目录中的证明进度。请检查并修复 lean 目录中的文件。\n";
+                    } else if (!working.challenge().isBlank() || !working.solution().isBlank() || !working.claims().isBlank()) {
+                        help += StudioProofRevisionIndex.resume(working);
                     }
                     help += lock.isEmpty() ? "本篇尚未锁定 Lean 工具链。\n"
                             : """

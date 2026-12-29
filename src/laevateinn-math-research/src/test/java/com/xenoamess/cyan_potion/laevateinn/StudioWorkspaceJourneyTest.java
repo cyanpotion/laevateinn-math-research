@@ -26,6 +26,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -88,7 +90,8 @@ class StudioWorkspaceJourneyTest {
         void run(ResearchTools tools) throws IOException, InterruptedException;
     }
 
-    private record Local(ToolBatch batch) implements ResearchProvider {
+    private record Local(ToolBatch batch, AtomicReference<String> instructions) implements ResearchProvider {
+        Local(ToolBatch batch) { this(batch, null); }
         @Override public String id() { return "local"; }
         @Override public String label() { return "Workspace fixture"; }
         @Override public Set<Capability> capabilities() { return Set.of(Capability.WEB_SEARCH); }
@@ -108,6 +111,7 @@ class StudioWorkspaceJourneyTest {
                     assertNotNull(request.tools());
                     assertNotNull(control.posts());
                     control.posts().beforeTool(15, 5);
+                    if (instructions != null) instructions.set(request.message().instructions());
                     batch.run(request.tools());
                     assertNotEquals(request.id(), control.posts().next());
                     control.check();
@@ -152,6 +156,43 @@ class StudioWorkspaceJourneyTest {
         assertEquals(new ProofSources(STATEMENT, PROOF, "[{}]"), completed.sources());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void interruptionResumesAtTheWorkingFilesEvenWithoutAnUpToDateScratchCopy(boolean saved) throws Exception {
+        var store = new ProofScratch(profile, id, revision, owner.toString(), "DIRECT");
+        var older = new ProofScratch.Draft(STATEMENT, PROOF, "[]");
+        if (saved) store.save(older);
+        String solution = PROOF + "theorem next_case : True := by trivial\n";
+        String claims = "[{\"target\":\"demo\"}]";
+        var oldTools = new AtomicReference<ResearchTools>();
+        assertThrows(InterruptedException.class, () -> proof(tools -> {
+            oldTools.set(tools);
+            assertEquals("saved", write(tools, SOLUTION, solution));
+            assertEquals("saved", write(tools, "lean/claims.json", claims));
+            throw new InterruptedException();
+        }));
+        assertThrows(IOException.class, () -> read(oldTools.get(), SOLUTION));
+        assertEquals(saved ? older : null, store.load().orElse(null));
+        assertEquals(1, BudgetLog.load(profile).receipts().size());
+
+        var instructions = new AtomicReference<String>();
+        var local = new Local(tools -> {
+            assertEquals(solution, read(tools, SOLUTION));
+            assertEquals(claims, read(tools, "lean/claims.json"));
+        }, instructions);
+        try (var next = new StudioChannel(room, id, profile, 70, 4, new ResearchRoutes(List.of(local)))) {
+            var result = next.coordinate(UUID.randomUUID(), PAPER, false, 4, revision, true);
+            assertEquals(new ProofSources(saved ? STATEMENT : "", solution, claims), result.sources());
+        }
+        String help = instructions.get();
+        assertTrue(help.contains("lean/Solution.lean 匹配 2 行"));
+        assertTrue(help.contains("数组有 1 项"));
+        assertFalse(help.contains("数组有 0 项") || help.contains("next_case"));
+        assertEquals(solution, store.load().orElseThrow().solution());
+        assertEquals(3, BudgetLog.load(profile).receipts().size());
+        assertTrue(room.notebook.store().readEvidence(id, SOLUTION).isEmpty());
+    }
+
     @Test void newDelegationsRestoreTheModulesAndInvalidateTheFinishedGrant() throws Exception {
         var retained = new AtomicReference<ResearchTools>();
         try (var channel = channel(tools -> {
@@ -159,7 +200,7 @@ class StudioWorkspaceJourneyTest {
             assertEquals(PAPER.input(), read(tools, "request.txt"));
             assertTrue(write(tools, "lean/../request.txt", "replacement").contains("无法访问"));
             assertEquals(PAPER.input(), read(tools, "request.txt"));
-            assertEquals("saved", write(tools, "notes.txt", "ephemeral"));
+            assertEquals("saved", write(tools, "notes.txt", "working notes"));
             assertEquals("saved", write(tools, CHALLENGE, STATEMENT));
         })) {
             assertTrue(channel.workspaces());
@@ -170,7 +211,7 @@ class StudioWorkspaceJourneyTest {
         }
         var second = proof(tools -> {
             assertEquals(STATEMENT, read(tools, CHALLENGE));
-            assertTrue(read(tools, "notes.txt").contains("无法访问"));
+            assertEquals("working notes", read(tools, "notes.txt"));
             assertEquals("saved", write(tools, SOLUTION, PROOF));
         });
         assertEquals(new ProofSources(STATEMENT, PROOF), second.sources());
@@ -251,7 +292,7 @@ class StudioWorkspaceJourneyTest {
         }
     }
 
-    @Test void staleEditionAndWrongStepStopBeforeDispatchAndNewEditionStartsEmpty() throws Exception {
+    @Test void staleEditionAndWrongStepStopBeforeDispatchButTheNewEditionKeepsWorkingFiles() throws Exception {
         proof(tools -> write(tools, CHALLENGE, STATEMENT));
         var before = BudgetLog.load(profile);
         var updated = new Message(PAPER.instructions(), "A two-vertex tree has exactly one edge.");
@@ -267,23 +308,25 @@ class StudioWorkspaceJourneyTest {
         }
         try (var channel = channel(tools -> {
             assertEquals(updated.input(), read(tools, "request.txt"));
-            assertTrue(read(tools, CHALLENGE).contains("无法访问"));
+            assertEquals(updated.input(), read(tools, "manuscript/main.tex"));
+            assertEquals(STATEMENT, read(tools, CHALLENGE));
             assertTrue(read(tools, "previous/" + CHALLENGE).contains("无法访问"));
         })) {
             assertTrue(channel.description().contains("同一账号和通道可参考本篇上一版"));
             var fresh = channel.coordinate(UUID.randomUUID(), updated, false, 4, current, true);
-            assertEquals(new ProofSources("", ""), fresh.sources());
+            assertEquals(new ProofSources(STATEMENT, ""), fresh.sources());
+            assertTrue(room.notebook.store().readEvidence(id, CHALLENGE).isEmpty());
         }
     }
 
-    @Test void switchingRegistrationsDuringToolsStopsContinuationAndKeepsBothDraftsSeparate() throws Exception {
+    @Test void switchingRegistrationsRevokesToolsAndSharesOnlyThePaperWorkspace() throws Exception {
         proof(tools -> write(tools, CHALLENGE, STATEMENT));
         var other = room.advisor.addAccount("合成注册乙");
         room.advisor.login(other);
         var before = BudgetLog.load(profile).receipts().size();
         var interrupted = assertThrows(Unavailable.class, () -> proof(tools -> {
             assertEquals(STATEMENT, read(tools, CHALLENGE));
-            assertEquals("saved", write(tools, SOLUTION, "discarded"));
+            assertEquals("saved", write(tools, SOLUTION, "unfinished"));
             activate(other);
             assertThrows(IOException.class, () -> read(tools, CHALLENGE));
         }));
@@ -291,21 +334,28 @@ class StudioWorkspaceJourneyTest {
         var receipts = BudgetLog.load(profile).receipts();
         assertEquals(before + 1, receipts.size());
         assertEquals(new Usage(Outcome.COMPLETED, 15, 5), receipts.getLast().usage());
+        var original = new ProofScratch(profile, id, revision, owner.toString(), "DIRECT");
+        var successor = new ProofScratch(profile, id, revision, other.toString(), "DIRECT");
+        assertTrue(successor.load().isEmpty());
         var separate = proof(tools -> {
-            assertTrue(read(tools, CHALLENGE).contains("无法访问"));
+            assertEquals(STATEMENT, read(tools, CHALLENGE));
+            assertEquals("unfinished", read(tools, SOLUTION));
             assertEquals("saved", write(tools, SOLUTION, PROOF));
         });
-        assertEquals(new ProofSources("", PROOF), separate.sources());
+        assertEquals(new ProofSources(STATEMENT, PROOF), separate.sources());
+        assertEquals(new ProofScratch.Draft(STATEMENT, ""), original.load().orElseThrow());
+        assertEquals(new ProofScratch.Draft(STATEMENT, PROOF), successor.load().orElseThrow());
         activate(owner);
         var resumed = proof(tools -> assertEquals(STATEMENT, read(tools, CHALLENGE)));
-        assertEquals(new ProofSources(STATEMENT, ""), resumed.sources());
+        assertEquals(separate.sources(), resumed.sources());
     }
 
-    @Test void blindReviewHasNoToolsAndSealedProofCannotBeReadOrReplaced() throws Exception {
+    @Test void blindReviewHasNoToolsAndEditingWorkingFilesOutsideProofDoesNotSubmitThem() throws Exception {
         proof(tools -> write(tools, SOLUTION, PROOF));
+        var expected = new AtomicReference<>(PROOF);
         try (var channel = channel(tools -> {
-            assertTrue(read(tools, SOLUTION).contains("无法访问"));
-            assertEquals("saved", write(tools, SOLUTION, "ignored"));
+            assertEquals(expected.get(), read(tools, SOLUTION));
+            assertEquals("saved", write(tools, SOLUTION, expected.updateAndGet(value -> value + "-- draft\n")));
         })) {
             var sealed = channel.coordinate(UUID.randomUUID(), PAPER, false, 4, revision, false);
             assertEquals("checked", sealed.text());
@@ -317,7 +367,10 @@ class StudioWorkspaceJourneyTest {
             assertEquals("checked", editor.text());
             assertNull(editor.sources());
         }
-        assertEquals(PROOF, proof(tools -> assertEquals(PROOF, read(tools, SOLUTION))).sources().solution());
+        var store = new ProofScratch(profile, id, revision, owner.toString(), "DIRECT");
+        assertEquals(PROOF, store.load().orElseThrow().solution());
+        assertTrue(room.notebook.store().readEvidence(id, SOLUTION).isEmpty());
+        assertEquals(expected.get(), proof(tools -> assertEquals(expected.get(), read(tools, SOLUTION))).sources().solution());
     }
 
     @Test void invalidProofCharactersCanBeCorrectedBeforeTheSameDelegationEnds() throws Exception {
@@ -362,7 +415,8 @@ class StudioWorkspaceJourneyTest {
         assertEquals(previous + 2, receipts.size());
         assertEquals(new Usage(Outcome.COMPLETED, 15, 5), receipts.get(previous).usage());
         assertEquals(new Usage(Outcome.COMPLETED, 21, 7), receipts.getLast().usage());
-        assertEquals(PROOF, proof(tools -> assertEquals(PROOF, read(tools, SOLUTION))).sources().solution());
+        String edited = PROOF + "-- change\n";
+        assertEquals(edited, proof(tools -> assertEquals(edited, read(tools, SOLUTION))).sources().solution());
     }
 
     @Test void damagedDraftStopsBeforeDispatchAndIsPreservedForRecovery() throws Exception {
