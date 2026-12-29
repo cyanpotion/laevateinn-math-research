@@ -15,6 +15,7 @@ final class WorkspaceCommands implements AutoCloseable {
     private static final Set<String> INPUT = Set.of("session_id", "chars", "yield_time_ms", "end_input");
     private static final String INVALID = "命令参数不符，未执行。请核对工具定义。";
     private static final String HIDDEN = "输出可能包含私人信息，未回传。";
+    private static final int FIRST_WAIT_MS = 10_000;
     static final int TIMEOUT_MS = 120_000;
     private final WorkspaceSession.Launcher launcher;
     private final BooleanSupplier valid;
@@ -41,6 +42,20 @@ final class WorkspaceCommands implements AutoCloseable {
         return "session_id=" + id + "\n命令占用工作目录。请用 write_stdin 读取至退出，或先用 stop_command 终止。";
     }
 
+    /** A trial accepts no input. Yield the same live child to write_stdin if it hasn't exited. */
+    String trial(String command) throws IOException, InterruptedException {
+        if (active()) throw new IOException("Command still running");
+        launch(command);
+        session.endInput();
+        ended = true;
+        return read(FIRST_WAIT_MS);
+    }
+
+    private void launch(String command) throws IOException, InterruptedException {
+        id = UUID.randomUUID().toString();
+        session = launcher.start(command, timeoutMillis, ResearchTools.REPLY_BUFFER, valid);
+    }
+
     String invoke(String name, JsonNode args) throws IOException, InterruptedException {
         boolean start = name.equals("exec_command");
         if (!start && (session == null || !id.equals(args.path("session_id").textValue())))
@@ -53,15 +68,14 @@ final class WorkspaceCommands implements AutoCloseable {
         var wait = args.get("yield_time_ms");
         if (wait != null && !wait.isNull() && (!wait.isIntegralNumber() || !wait.canConvertToLong()
                 || wait.longValue() < 0)) return INVALID;
-        int millis = wait == null || wait.isNull() ? (start ? 10_000 : 1_000)
+        int millis = wait == null || wait.isNull() ? (start ? FIRST_WAIT_MS : 1_000)
                 : (int) Math.min(Integer.MAX_VALUE, wait.longValue());
         if (start) {
             if (active()) return busy();
             String cmd = args.path("cmd").textValue();
             if (cmd == null || cmd.isBlank() || cmd.indexOf('\0') >= 0 || args.properties().stream().anyMatch(entry -> !START.contains(entry.getKey())))
                 return INVALID;
-            id = UUID.randomUUID().toString();
-            session = launcher.start(cmd, timeoutMillis, ResearchTools.REPLY_BUFFER, valid);
+            launch(cmd);
         } else {
             String input = args.path("chars").textValue();
             if (input == null || args.hasNonNull("end_input") && !args.get("end_input").isBoolean()
@@ -74,6 +88,10 @@ final class WorkspaceCommands implements AutoCloseable {
                 ended = true;
             }
         }
+        return read(millis);
+    }
+
+    private String read(int millis) throws IOException, InterruptedException {
         var update = session.read(millis);
         boolean finished = update.exitCode() != null;
         String header = (finished ? "exit=" + update.exitCode() : "session_id=" + id)

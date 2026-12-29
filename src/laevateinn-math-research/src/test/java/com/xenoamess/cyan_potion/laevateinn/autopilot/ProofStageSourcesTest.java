@@ -175,6 +175,8 @@ final class ProofStageSourcesTest {
         assertTrue(format.contains("*** End Patch") && format.contains("patched"));
         assertTrue(format.contains("若工具可用") && format.contains("research_tools.apply_patch_and_check(patch)"));
         assertTrue(format.contains("patched 只表示补丁已应用") && format.contains("核对后续退出码和诊断"));
+        assertTrue(format.contains("session_id") && format.contains("write_stdin") && format.contains("继续读取至 exit")
+                && format.contains("stop_command") && format.contains("不要重发已应用的补丁"));
         assertTrue(format.contains("本轮已完整试编成功") && format.contains("解答、依赖和工具链都没变")
                 && format.contains("无须再用 run_shell 重复试编"));
         assertTrue(format.contains("合并工具不可用") && format.contains("改稿后尚未试编")

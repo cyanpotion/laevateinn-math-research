@@ -36,6 +36,7 @@ public final class PaperWorkspace implements AutoCloseable {
     private static final int OUTPUT = 12 * 1024;
     private static final String WITHHELD = "输出可能包含私人信息，未回传。仅请求必要的匿名片段。";
     private static final String PATCH_AND_CHECK = "apply_patch_and_check";
+    private static final String TRIAL_COMMAND = "lean lean/Solution.lean";
     private static final Set<String> READ_FIELDS = Set.of("path", "offset", "length");
     private static final Pattern DEVICE = Pattern.compile(
             "(?iu)(?:con|prn|aux|nul|conin\\$|conout\\$|(?:com|lpt)[0-9¹²³]) *(?:\\..*)?");
@@ -312,10 +313,13 @@ public final class PaperWorkspace implements AutoCloseable {
                     "session_id"));
         }
         if (proofInventory && proofTrial) {
+            String poll = commands == null ? "" : "If session_id is returned, the trial is still running. "
+                    + "Use write_stdin with empty chars, end_input=false and yield_time_ms=30000 until exit, "
+                    + "or stop_command to cancel. Do not reapply the patch. ";
             definitions.add(define(PATCH_AND_CHECK, "Apply one multi-file patch using apply_patch syntax. "
-                    + "Only after the whole patch succeeds, run lean lean/Solution.lean once in the workspace. "
+                    + "Only after the whole patch succeeds, run " + TRIAL_COMMAND + " once in the workspace. "
                     + "A first line of 'patched' means the edit was applied even if the trial failed. "
-                    + "Inspect the diagnostics before editing again. This trial cannot verify a submission.", "patch"));
+                    + poll + "Inspect the diagnostics before editing again. This trial cannot verify a submission.", "patch"));
         }
         return new ResearchTools(definitions, this::invoke, proofInventory);
     }
@@ -384,10 +388,20 @@ public final class PaperWorkspace implements AutoCloseable {
                 check();
                 if (Thread.interrupted()) throw new InterruptedException();
                 if (activity != null) activity.trial();
-                result = command("lean lean/Solution.lean");
+                if (commands == null) result = command(TRIAL_COMMAND);
+                else {
+                    prepare();
+                    result = withLeanWarning(commands.trial(TRIAL_COMMAND));
+                }
             }
+        } catch (InterruptedException interrupted) {
+            if (commands != null && (interactive || patched)) {
+                try { commands.close(); }
+                catch (IOException failure) { interrupted.addSuppressed(failure); }
+            }
+            throw interrupted;
         } catch (IOException | InvalidPathException denied) {
-            if (interactive) commands.close();
+            if (commands != null && (interactive || patched)) commands.close();
             result = interactive || patched || name.equals("run_shell") ? "命令无法运行。请检查工作目录、命令和参数，不能视为编译成功。"
                     : trial ? "未应用补丁，未试编。请只提供 patch 参数，检查各文件的路径、补丁格式与唯一上下文。"
                     : name.equals("apply_patch") ? "未应用补丁。请检查各文件的路径、补丁格式与唯一上下文。"
@@ -411,7 +425,10 @@ public final class PaperWorkspace implements AutoCloseable {
     private String command(String command) throws IOException, InterruptedException {
         if (command.isBlank() || command.indexOf('\0') >= 0) throw new IOException();
         prepare();
-        String result = shell.run(command);
+        return withLeanWarning(shell.run(command));
+    }
+
+    private String withLeanWarning(String result) {
         return missingLean ? "本机无法准备锁定的 Lean 工具链。\n" + result : result;
     }
 

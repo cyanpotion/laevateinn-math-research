@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.List;
@@ -18,16 +19,25 @@ class WorkspaceCommandsTest {
     @TempDir Path root;
     private ResearchTools grant;
     private int starts;
+    private String command;
     private final Stub child = new Stub();
+    private static final String TRIAL = "apply_patch_and_check";
+    private static final String SOLUTION = "theorem p : True := by trivial";
 
     private static final class Stub implements WorkspaceSession {
         final ArrayDeque<Update> replies = new ArrayDeque<>();
         String input = "";
         boolean ended;
         boolean closed;
+        int waitMillis;
+        boolean interrupt;
         @Override public void write(String chars) { input += chars; }
         @Override public void endInput() { ended = true; }
-        @Override public Update read(int wait) { return replies.remove(); }
+        @Override public Update read(int wait) throws InterruptedException {
+            waitMillis = wait;
+            if (interrupt) throw new InterruptedException();
+            return replies.remove();
+        }
         @Override public boolean done() { return replies.isEmpty(); }
         @Override public void close() { assertFalse(closed); closed = true; }
     }
@@ -35,7 +45,7 @@ class WorkspaceCommandsTest {
     private PaperWorkspace open() throws Exception {
         var work = PaperWorkspace.initialize(root, "task", "", () -> true,
                 cmd -> fail("concurrent shell"), () -> assertTrue(child.closed || starts == 0),
-                (cmd, timeout, max, valid) -> { starts++; return child; });
+                (cmd, timeout, max, valid) -> { starts++; command = cmd; return child; });
         grant = work.tools();
         return work;
     }
@@ -53,6 +63,88 @@ class WorkspaceCommandsTest {
 
     private static ObjectNode poll(String id) {
         return args().put("session_id", id).put("chars", "").put("yield_time_ms", 0).putNull("end_input");
+    }
+
+    private static ObjectNode patch() {
+        return args().put("patch", "*** Begin Patch\n*** Add File: lean/Solution.lean\n+" + SOLUTION
+                + "\n*** End Patch");
+    }
+
+    private String beginTrial(PaperWorkspace work) throws Exception {
+        grant = work.tools(true, true);
+        String output = grant.call("trial", TRIAL, patch());
+        assertTrue(output.startsWith("patched\nsession_id="), output);
+        assertEquals("lean lean/Solution.lean", command);
+        assertTrue(child.ended);
+        assertFalse(child.closed);
+        assertEquals(10_000, child.waitMillis);
+        return UUID.fromString(output.lines().skip(1).findFirst().orElseThrow().substring("session_id=".length())).toString();
+    }
+
+    @Test void longTrialYieldsOnceThenPollsTheSameProcessWithoutReapplyingThePatch() throws Exception {
+        child.replies.add(new WorkspaceSession.Update("", null, false, false));
+        child.replies.add(new WorkspaceSession.Update("Solution.lean:1: type mis", null, false, false));
+        child.replies.add(new WorkspaceSession.Update("match", 1, false, false));
+        try (var work = open()) {
+            String id = beginTrial(work);
+            assertThrows(IOException.class, () -> grant.call("trial", TRIAL, patch()));
+            assertTrue(call(TRIAL, patch()).contains("占用"));
+            assertTrue(call("read_file", args().put("path", "lean/Solution.lean")).contains("占用"));
+            assertTrue(call("write_stdin", poll(id).put("chars", "unexpected")).contains("已关闭"));
+            assertEquals("session_id=" + id + "\n", call("write_stdin", poll(id).put("yield_time_ms", 30_000)));
+            assertEquals(30_000, child.waitMillis);
+            assertEquals("exit=1\nSolution.lean:1: type mismatch", call("write_stdin", poll(id)));
+            assertTrue(child.closed);
+            assertTrue(call("write_stdin", poll(id)).contains("无效"));
+            assertEquals(SOLUTION, work.draft().solution().strip());
+            assertEquals(1, starts);
+        }
+    }
+
+    @Test void quickTrialReturnsTheFinalStatusWithoutAHandle() throws Exception {
+        child.replies.add(new WorkspaceSession.Update("", 0, false, false));
+        try (var work = open()) {
+            grant = work.tools(true, true);
+            assertEquals("patched\nexit=0\n", call(TRIAL, patch()));
+            assertTrue(child.ended && child.closed);
+            assertEquals(SOLUTION, work.draft().solution().strip());
+        }
+    }
+
+    @Test void cancellingATrialRetainsTheAppliedPatchAndHidesPartialPrivateOutput() throws Exception {
+        child.replies.add(new WorkspaceSession.Update("C:", null, false, false));
+        child.replies.add(new WorkspaceSession.Update("\\private\\draft\n", null, false, false));
+        try (var work = open()) {
+            String id = beginTrial(work);
+            var result = call("write_stdin", poll(id));
+            assertTrue(result.contains("未回传"));
+            assertFalse(result.contains("private"));
+            assertEquals("stopped", call("stop_command", args().put("session_id", id)));
+            assertTrue(child.closed);
+            assertEquals(SOLUTION, work.draft().solution().strip());
+        }
+    }
+
+    @Test void collectingAnUnfinishedTrialClosesTheChildBeforeReadingTheDraft() throws Exception {
+        child.replies.add(new WorkspaceSession.Update("", null, false, false));
+        try (var work = open()) {
+            String id = beginTrial(work);
+            assertEquals(SOLUTION, work.draft().solution().strip());
+            assertTrue(child.closed);
+            assertTrue(call("write_stdin", poll(id)).contains("无效"));
+        }
+    }
+
+    @Test void interruptionWhileWaitingForTheFirstFrameStopsTheTrialWithoutRepeatingTheEdit() throws Exception {
+        child.interrupt = true;
+        try (var work = open()) {
+            grant = work.tools(true, true);
+            assertThrows(InterruptedException.class, () -> grant.call("interrupted", TRIAL, patch()));
+            assertTrue(child.closed);
+            assertThrows(IOException.class, () -> grant.call("interrupted", TRIAL, patch()));
+            assertEquals(1, starts);
+            assertEquals(SOLUTION, Files.readString(root.resolve("lean/Solution.lean")).strip());
+        }
     }
 
     @Test void separatedFramesNeverExposeHalfACredentialOrAPrivatePath() throws Exception {

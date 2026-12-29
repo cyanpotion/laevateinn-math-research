@@ -585,9 +585,11 @@ final class StudioChannel implements ResearchPilot.Channel {
                     }
                     help += lock.isEmpty() ? "本篇尚未锁定 Lean 工具链。\n"
                             : """
-                            首次运行先核对工具链。已有解答时可一次 run_shell 执行 lean --version && lean lean/Solution.lean。
+                            首次运行先核对工具链。已有解答时可用 exec_command 执行 lean --version && lean lean/Solution.lean。
                             需要修改源码并试编时优先用 research_tools.apply_patch_and_check，一份 patch 可同时修改多个文件，
-                            只在应用成功时试编 lean lean/Solution.lean。首行 patched 表示修改已保留，后续是试编结果。
+                            只在应用成功时试编 lean lean/Solution.lean。首行 patched 表示修改已保留。
+                            收到 session_id 时试编尚未结束。用同一编号调用 write_stdin，chars 传空串，
+                            end_input 为 false，yield_time_ms 可填 30000，接着读取至 exit。要取消时用 stop_command。
                             读退出码和诊断后再修改，不要重复应用已生效的补丁。只改清单等无需试编时可单独用 apply_patch。
                             """;
                 }
