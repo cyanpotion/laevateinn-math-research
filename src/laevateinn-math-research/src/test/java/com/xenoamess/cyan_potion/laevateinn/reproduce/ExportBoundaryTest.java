@@ -59,6 +59,39 @@ class ExportBoundaryTest {
         assertTrue(ExportChecks.disclosure(Map.of(Material.PDF, pdf)).contains("PDF 第 1 页含疑似本机路径"));
     }
 
+    @Test void sharedFoldersAndLocalEnvironmentPathsAreNeverQuotedOrRebuilt() throws IOException {
+        var game = Path.of(".");
+        var book = new Notebook(game, home.resolve("profile"), home.resolve("collection"));
+        var id = book.start(book.topics().add("Paths", "How many edges?").id(), "stable").id();
+        String publicLink = "Data at https://example.org/graphs/paths.csv";
+        book.saveDraft(id, "Graph paths", publicLink);
+        assertDoesNotThrow(() -> LocalReproduction.preview(book, id, 1, game));
+        for (String path : List.of("//lab-nas/private-fixture/data.csv", "%LocalAppData%/private-fixture/data.csv")) {
+            String body = "Data at " + path;
+            int edition = book.saveDraft(id, "Graph paths", body).versions().size();
+            var failure = assertThrows(LocalReproduction.Notice.class,
+                    () -> LocalReproduction.preview(book, id, edition, game));
+            assertTrue(failure.getMessage().contains("本机路径"));
+            assertFalse(failure.getMessage().contains("private-fixture"));
+            String warning = ExportChecks.disclosure(Map.of(
+                    Material.SOURCE, ArticleSource.write("Graph paths", body).getBytes(UTF_8),
+                    Material.PDF, PaperPdf.draft("Graph paths", body)));
+            assertTrue(warning.contains("源码含疑似本机路径"), warning);
+            assertTrue(warning.contains("PDF 第 1 页含疑似本机路径"), warning);
+            assertFalse(warning.contains("private-fixture"));
+        }
+    }
+
+    @Test void unicodeSharesAreDistinctFromTexLineBreaks() throws IOException {
+        for (String path : List.of("\\\\研究室\\资料\\notes.csv", "//研究室/资料/notes.csv")) {
+            String warning = ExportChecks.disclosure(Map.of(Material.SOURCE, ("% " + path).getBytes(UTF_8)));
+            assertTrue(warning.contains("源码含疑似本机路径"), warning);
+            assertFalse(warning.contains("研究室"));
+        }
+        String tex = "\\begin{align}x &= 1 \\\\x/y &= 2\\end{align}";
+        assertEquals(ReproductionBundle.DISCLOSURE, ExportChecks.disclosure(Map.of(Material.SOURCE, tex.getBytes(UTF_8))));
+    }
+
     @Test void historicalReceiptCannotBeVerifiedViaAnAliasOrParentTraversal() throws IOException {
         var materials = new EnumMap<Material, byte[]>(Material.class);
         materials.put(Material.SOURCE, "Earlier manuscript".getBytes(UTF_8));

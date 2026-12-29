@@ -38,9 +38,12 @@ final class ExportChecks {
                     + "|\\bAuthorization\\h*:\\h*Bearer\\h+[a-z0-9._~-]{12,}"
                     + "|\\b(?:(?:openai|zenodo)[_-]?)?(?:api[_-]?key|(?:access|refresh)[_-]?token)"
                     + "[\"']?\\h*[:=]\\h*[\"']?[a-z0-9._~-]{16,}", Pattern.CASE_INSENSITIVE);
+    private static final String HOST = "[\\p{L}\\p{N}_.-]++";
     private static final Pattern LOCATION = Pattern.compile(
             "(?i)(?<![a-z])(?:[a-z]:[/\\\\]|file:/|/(?:users|home|root|tmp|mnt|var|private)/"
-                    + "|~[/\\\\]|\\\\\\\\[a-z0-9_.-]{1,128}\\\\|%(?:userprofile|appdata)%[/\\\\])");
+                    + "|~[/\\\\]|%(?:userprofile|homepath|(?:local)?appdata|temp|tmp)%[/\\\\]"
+                    // Exclude URI schemes and the article's %! prefixed Base64 lines from slash-style UNC paths.
+                    + "|(?<![\\w+!/:.-])//" + HOST + "/|\\\\\\\\" + HOST + "\\\\)");
     // In TeX only, a complete function declaration can start like a drive path. A macro on
     // its own, an extension or an additional path component must still trigger review.
     private static final String MATH_SPACE = "\\\\(?:mathbb|mathcal|mathbf|mathrm|mathfrak)\\{[a-zA-Z]}(?:\\^[a-zA-Z0-9])?";
