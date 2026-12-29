@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.letters.LetterDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionPackage;
 
@@ -8,12 +11,54 @@ import java.nio.file.Path;
 import java.util.Map;
 import java.util.Set;
 
-/** Only the native registration dialog can authorize file access or release draft material. */
+/** Only a local desktop dialog can authorize file access or release draft material. */
 final class StudioSubmissionExport {
     private StudioSubmissionExport() {}
 
     @FunctionalInterface
     interface Current { boolean check() throws IOException; }
+
+    /** A standalone local export cannot create ledger events, even if a player pastes a registration. */
+    static void latest(ResearchSession s, Path profile, StudioDecisions.Dialog dialog, Current current) {
+        var book = s.notebook;
+        var home = s.installation();
+        var run = s.run;
+        String id = s.paper.id();
+        int edition = s.edition;
+        boolean imported = s.kind == Notebook.Kind.IMPORTED;
+        boolean pdf = s.paper.versions().get(edition - 1).pdf().isPresent();
+        local(s, "正在读取本版的期刊和附信…", () -> {
+            var target = StudioSubmissions.defaults(profile, id);
+            String journal = target.journal();
+            if (journal.isEmpty() && run != null) {
+                try {
+                    var context = new Stage.Context(book, home, profile, run, edition,
+                            StudioGoal.target(profile, id), Stage.revisionOf(book, id));
+                    journal = JournalStage.firstChoice(context).journal();
+                } catch (IOException | IllegalArgumentException unavailable) {
+                    // A missing or stale selection is not a reason to prevent preparing a different journal.
+                }
+            }
+            String letter = "";
+            try {
+                letter = LetterDesk.saved(book, id, edition, home, profile).map(LetterDesk.SavedLetter::text).orElse("");
+            } catch (IOException | IllegalArgumentException unavailable) {
+                // Never substitute a template or another edition for an unavailable private draft.
+            }
+            String initial = "# 请核对期刊和稿型。取第 " + edition + " 版存档原件，不含另存的署名稿。\n"
+                    + "期刊=" + journal + "\n稿型=" + target.type() + "\n"
+                    + SubmissionPackage.template(imported, pdf, letter);
+            return () -> {
+                if (!current.check()) return;
+                if (!StudioSubmissions.current(profile, id, target.stamp())) {
+                    s.message = "投稿记录已变化，请重新准备投稿包。";
+                    return;
+                }
+                prepare(s, profile, dialog, current, target.stamp(), "", initial,
+                        body -> SubmissionPackage.preview(book, profile, id, edition, body), null);
+            };
+        });
+    }
 
     static void handle(ResearchSession s, Path profile, StudioDecisions.Dialog dialog, String input,
                        Current current) throws IOException {
@@ -37,7 +82,13 @@ final class StudioSubmissionExport {
             String heading = action + "  ·  " + journal + "  ·  " + type + "  ·  第 " + edition + " 版";
             if (prepare) {
                 checkDraftFields(form);
-                prepare(s, profile, dialog, current, form.get("绑定"), journal, type, edition, heading, null);
+                var book = s.notebook;
+                String id = s.paper.id();
+                String header = "# " + heading + "  ·  保留本行  " + form.get("绑定") + "\n";
+                String initial = header + SubmissionPackage.template(s.kind == Notebook.Kind.IMPORTED,
+                        s.paper.versions().get(edition - 1).pdf().isPresent());
+                prepare(s, profile, dialog, current, form.get("绑定"), header, initial,
+                        body -> SubmissionPackage.preview(book, profile, id, edition, journal, type, body), null);
             } else if (action.equals("投稿") || action.equals("修回")) {
                 attachments(s, profile, dialog, current, form.get("附件文件"), input, heading);
             } else {
@@ -57,15 +108,13 @@ final class StudioSubmissionExport {
         });
     }
 
+    @FunctionalInterface private interface Preview { SubmissionPackage read(String body) throws IOException; }
+
     private static void prepare(ResearchSession s, Path profile, StudioDecisions.Dialog dialog,
-                                Current current, String stamp, String journal, String type, int edition, String heading,
-                                String correction) {
-        var book = s.notebook;
+                                Current current, String stamp, String header, String initial,
+                                Preview source, String correction) {
         String id = s.paper.id();
-        String header = "# " + heading + "  ·  保留本行  " + stamp + "\n";
-        String initial = correction != null ? correction : header + SubmissionPackage.template(s.kind == Notebook.Kind.IMPORTED,
-                s.paper.versions().get(edition - 1).pdf().isPresent());
-        dialog.edit(correction != null ? s.message : "准备投稿包  ·  作者核对的本机草稿", initial, text -> {
+        dialog.edit(correction != null ? correction : "准备投稿包  ·  只保存在本机", initial, text -> {
             if (text == null || !current.check()) return;
             if (!text.startsWith(header) || !StudioSubmissions.current(profile, id, stamp)) {
                 s.message = "稿件、投稿历史或表头已变化，请重新打开表单。";
@@ -75,13 +124,13 @@ final class StudioSubmissionExport {
             local(s, "正在核对存档及材料去向…", () -> {
                 SubmissionPackage preview;
                 try {
-                    preview = SubmissionPackage.preview(book, profile, id, edition, journal, type, body);
+                    preview = source.read(body);
                 } catch (IOException | IllegalArgumentException invalid) {
                     return () -> {
                         if (!current.check() || !StudioSubmissions.current(profile, id, stamp)) return;
                         s.message = invalid instanceof SubmissionPackage.Notice ? invalid.getMessage()
                                 : "未分包，请核对存档、匿名性、敏感信息和目录权限。";
-                        prepare(s, profile, dialog, current, stamp, journal, type, edition, heading, text);
+                        prepare(s, profile, dialog, current, stamp, header, text, source, s.message);
                     };
                 }
                 return () -> {
@@ -93,7 +142,7 @@ final class StudioSubmissionExport {
                             return;
                         }
                         local(s, "正在复核并写入本机草稿…", () -> {
-                            var latest = SubmissionPackage.preview(book, profile, id, edition, journal, type, body);
+                            var latest = source.read(body);
                             preview.export(latest, approved);
                             return () -> s.message = "本机草稿已分包，请查看作者清单。未签发交付通过，未登记或投稿。";
                         });

@@ -11,6 +11,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.awt.Color;
 import java.awt.Rectangle;
@@ -30,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class StudioResearchTest {
     @TempDir Path home;
     private static final Set<String> LOCAL = Set.of("manual_review", "target_rate", "pin_lean", "record_submission",
-            "auto_start", "reconcile");
+            "prepare_submission", "signed_copy", "auto_start", "reconcile");
 
     @Test void openingNotesCanSetGoalsAndPinLeanButCannotOpenAssistantsOrRegister() throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
@@ -63,21 +64,90 @@ final class StudioResearchTest {
         }
     }
 
-    @Test void savedPapersHaveAssistantsAndAllowRegistrationOnlyOnLatestRecognizedEdition() throws IOException {
+    @Test void savedPapersAllowPreparationAndRegistrationOnlyOnLatestRecognizedEdition() throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             var canvas = new StudioCanvas();
             s.paper = paper();
+            s.edition = 3;
+            assertEquals(Set.of(), paint(canvas, s));
             for (var kind : Notebook.Kind.values()) {
                 s.kind = kind;
                 s.edition = 1;
                 assertEquals(Set.of("assistants", "submissions"), paint(canvas, s));
                 s.edition = 2;
-                assertEquals(Set.of("assistants", "submissions", "record_submission"), paint(canvas, s));
+                assertEquals(Set.of("assistants", "submissions", "record_submission", "prepare_submission"),
+                        paint(canvas, s));
             }
             s.kind = Notebook.Kind.COMPLETED;
             s.run = ResearchRun.start("p", 7);
-            assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions", "record_submission"),
-                    paint(canvas, s));
+            assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
+                    "record_submission", "prepare_submission"), paint(canvas, s));
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void submissionRowHighlightsOnlyPreparationAndKeepsEqualButtonSpacing(boolean signed) throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.paper = paper();
+            s.kind = Notebook.Kind.COMPLETED;
+            s.edition = 2;
+            s.articleArchive = signed;
+            var actual = new StudioCanvas();
+            paint(actual, s);
+            var expected = new StudioCanvas();
+            paint(expected, () -> {
+                if (signed) {
+                    expected.button("submissions", "投稿记录", 82, 600, 174, 48, false, false);
+                    expected.button("record_submission", "登记投稿", 274, 600, 174, 48, false, true);
+                    expected.button("prepare_submission", "准备投稿包", 466, 600, 174, 48, true, true);
+                    expected.button("signed_copy", "导出署名稿", 658, 600, 174, 48, false, true);
+                } else {
+                    expected.button("submissions", "投稿记录", 82, 600, 228, 48, false, false);
+                    expected.button("record_submission", "登记投稿", 343, 600, 228, 48, false, true);
+                    expected.button("prepare_submission", "准备投稿包", 604, 600, 228, 48, true, true);
+                }
+            });
+            assertEquals(expected.controls, actual.controls.stream().filter(c -> c.y() == 600).toList());
+            assertArrayEquals(expected.frame.getRGB(82, 600, 750, 51, null, 0, 750),
+                    actual.frame.getRGB(82, 600, 750, 51, null, 0, 750));
+            // Round-trip the button centers through an 800 × 500 client window.
+            for (var button : expected.controls) {
+                int x = (button.x() + button.w() / 2) * 800 / actual.frame.getWidth();
+                int y = (button.y() + button.h() / 2) * 500 / actual.frame.getHeight();
+                assertEquals(button.id(), actual.hit(x * actual.frame.getWidth() / 800, y * actual.frame.getHeight() / 500));
+            }
+            s.edition = 1;
+            var historical = paint(actual, s);
+            assertEquals(signed ? Set.of("assistants", "submissions", "signed_copy")
+                    : Set.of("assistants", "submissions"), historical);
+            assertEquals(new StudioCanvas.Control("submissions", 82, 600, 228, 48, false), actual.find("submissions"));
+            if (signed) assertEquals(new StudioCanvas.Control("signed_copy", 604, 600, 228, 48, true),
+                    actual.find("signed_copy"));
+        }
+    }
+
+    @Test void narrowWindowExposesPreparationButNeitherRemoteCommandCanTriggerIt() throws IOException {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        String id = notebook.start(notebook.topics().add("Tree", "Which path?").id(), "stable").id();
+        notebook.saveDraft(id, "Tree", "Let T be a finite tree.");
+        try (var s = new ResearchSession(home, profile, false)) {
+            s.readerWindowWidth(800);
+            for (var action : List.of("library", "book_0", "research_record")) {
+                s.execute("press", JSON.createObjectNode().put("id", action));
+            }
+            var prepare = s.state().path("controls").valueStream()
+                    .filter(c -> c.path("id").asText().equals("prepare_submission")).findFirst().orElseThrow();
+            assertTrue(prepare.path("nativeOnly").asBoolean());
+            assertEquals(718, prepare.path("x").asInt());
+            assertEquals(624, prepare.path("y").asInt());
+            assertThrows(IllegalArgumentException.class, () ->
+                    s.execute("press", JSON.createObjectNode().put("id", "prepare_submission")));
+            var click = JSON.createObjectNode().put("x", prepare.get("x").intValue())
+                    .put("y", prepare.get("y").intValue());
+            assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", click));
+            assertFalse(s.state().path("busy").asBoolean());
+            assertEquals(ResearchSession.Screen.RESEARCH, s.screen);
         }
     }
 
@@ -97,24 +167,26 @@ final class StudioResearchTest {
                 s.edition = 2;
                 s.kind = Notebook.Kind.NOTES;
                 assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                        "record_submission", "manual_review", "target_rate", "pin_lean"), paint(canvas, s));
+                        "record_submission", "prepare_submission", "manual_review", "target_rate", "pin_lean"),
+                        paint(canvas, s));
                 s.edition = 1;
                 assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions"), paint(canvas, s));
                 s.edition = 2;
                 s.kind = Notebook.Kind.COMPLETED;
                 assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                        "record_submission"), paint(canvas, s));
+                        "record_submission", "prepare_submission"), paint(canvas, s));
             }
             s.kind = Notebook.Kind.NOTES;
             s.run = collision.abandon();
             assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                    "record_submission"), paint(canvas, s));
+                    "record_submission", "prepare_submission"), paint(canvas, s));
             s.run = limit.extend();
             assertTrue(paint(canvas, s).contains("auto_start"));
             for (var run : List.of(sent, sent.uncertain(id))) {
                 s.run = run;
                 assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                        "record_submission", "target_rate", "pin_lean", "pause", "reconcile"), paint(canvas, s));
+                        "record_submission", "prepare_submission", "target_rate", "pin_lean", "pause", "reconcile"),
+                        paint(canvas, s));
                 s.edition = 1;
                 assertFalse(paint(canvas, s).contains("reconcile"));
                 s.edition = 2;
@@ -123,7 +195,7 @@ final class StudioResearchTest {
                 s.progress = "";
                 s.run = run.pause();
                 assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                        "record_submission", "target_rate", "pin_lean", "resume"), paint(canvas, s));
+                        "record_submission", "prepare_submission", "target_rate", "pin_lean", "resume"), paint(canvas, s));
             }
         }
     }

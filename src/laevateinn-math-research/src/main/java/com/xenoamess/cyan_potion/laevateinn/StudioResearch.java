@@ -142,15 +142,19 @@ final class StudioResearch {
 
         section(c, "期刊投稿", 574);
         if (saved) {
-            c.button("submissions", "投稿记录", 82, 600, 228, 48, false, false);
-            if (latest) c.button("record_submission", "登记投稿", 343, 600, 228, 48, true, true);
-            if (s.articleArchive && !automating && s.progress.isEmpty()) {
-                c.button("signed_copy", "导出署名稿", 604, 600, 228, 48, false, true);
+            boolean signed = s.articleArchive && !automating && s.progress.isEmpty();
+            int width = latest && signed ? 174 : 228;
+            int stride = latest && signed ? 192 : 261;
+            c.button("submissions", "投稿记录", 82, 600, width, 48, false, false);
+            if (latest) {
+                c.button("record_submission", "登记投稿", 82 + stride, 600, width, 48, false, true);
+                c.button("prepare_submission", "准备投稿包", 82 + 2 * stride, 600, width, 48, true, true);
             }
-            c.text(latest ? "登记仅保存在本机。请自行向期刊投稿。" : "历史版本可查阅记录。登记投稿请打开最新版本。",
+            if (signed) c.button("signed_copy", "导出署名稿", 832 - width, 600, width, 48, false, true);
+            c.text(latest ? "投稿包和登记记录仅保存在本机。请自行向期刊投稿。" : "历史版本可查阅记录。登记投稿请打开最新版本。",
                     84, 685, 18, MUTED);
         } else {
-            c.text("保存稿件后可以查阅或登记投稿记录。", 83, 637, 19, MUTED);
+            c.text("保存稿件后可准备投稿包、查阅或登记投稿记录。", 83, 637, 19, MUTED);
         }
     }
 

@@ -156,14 +156,27 @@ final class StudioSubmissions {
         return template(profile, paperId, Clock.systemUTC());
     }
 
-    static String template(Path profile, String paperId, Clock clock) throws IOException {
-        var history = history(new SubmissionLedger(profile), paperId);
+    record PackageDefaults(String journal, String type, String stamp) {}
+
+    private static PackageDefaults defaults(Path profile, String paperId, List<Timeline> history) {
         var latest = history.isEmpty() ? null : history.getLast();
         var current = latest == null || switch (latest.status()) {
             case REJECTED, WITHDRAWN, CANCELLED -> true;
             default -> false;
         } ? null : latest.registration();
-        String hint = current == null ? "请先登记计划或投稿。" : "最近登记为" + label(latest.status()) + "。";
+        return new PackageDefaults(current == null ? "" : current.journal(),
+                current == null ? "Article" : current.articleType(), binding(profile, paperId, history).toString());
+    }
+
+    static PackageDefaults defaults(Path profile, String paperId) throws IOException {
+        return defaults(profile, paperId, history(new SubmissionLedger(profile), paperId));
+    }
+
+    static String template(Path profile, String paperId, Clock clock) throws IOException {
+        var history = history(new SubmissionLedger(profile), paperId);
+        var latest = history.isEmpty() ? null : history.getLast();
+        var current = defaults(profile, paperId, history);
+        String hint = current.journal().isEmpty() ? "请先登记计划或投稿。" : "最近登记为" + label(latest.status()) + "。";
         var attempts = SubmissionLedger.asOf(history, clock.instant());
         if (!attempts.isEmpty() && !attempts.getLast().deferred().isEmpty()) {
             var active = attempts.getLast().current();
@@ -205,9 +218,7 @@ final class StudioSubmissions {
                 原因=
                 # 保留下方绑定行
                 绑定=%s
-                """.formatted(hint,
-                current == null ? "" : current.journal(), current == null ? "Article" : current.articleType(),
-                binding(profile, paperId, history));
+                """.formatted(hint, current.journal(), current.type(), current.stamp());
     }
 
     // Only fixed labels and guidance are safe to show. Parser diagnostics may contain private values.

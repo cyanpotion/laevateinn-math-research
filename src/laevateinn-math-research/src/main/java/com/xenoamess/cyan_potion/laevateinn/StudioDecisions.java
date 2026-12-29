@@ -32,6 +32,11 @@ final class StudioDecisions {
         }
         var task = new Task(s, s.screen, s.notebook, s.paper, s.edition, s.run, s.kind);
         if (!task.current()) return;
+        if ("prepare_submission".equals(id)) {
+            if (task.edition < 1) s.message = "请先保存稿件，再准备投稿包。";
+            else StudioSubmissionExport.latest(s, profile, dialog, task::current);
+            return;
+        }
         if ("record_submission".equals(id)) {
             task.submission(dialog, profile);
             return;

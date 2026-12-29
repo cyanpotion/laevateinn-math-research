@@ -1979,7 +1979,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "zenodo_settings" -> StudioZenodo.settings(this, profile);
             case "zenodo_credentials" -> StudioZenodo.credentials(this, profile);
             case "zenodo_publish" -> StudioZenodo.request(this, home, profile);
-            case "target_rate", "manual_review", "reconcile", "record_submission", "pin_lean" -> StudioDecisions.handle(this, profile, id);
+            case "target_rate", "manual_review", "reconcile", "record_submission", "prepare_submission", "pin_lean" -> StudioDecisions.handle(this, profile, id);
             case "shelf_knowledge" -> StudioKnowledge.open(this);
             case "knowledge_source" -> knowledge.choose(this);
             case "knowledge_links" -> knowledge.links(this);

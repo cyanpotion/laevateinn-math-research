@@ -57,6 +57,13 @@ public final class SubmissionPackage {
     }
 
     public static String template(boolean imported, boolean pdf) {
+        return template(imported, pdf, "");
+    }
+
+    public static String template(boolean imported, boolean pdf, String letter) {
+        // Never let pasted text turn into additional fields or another attachment.
+        boolean include = !letter.isBlank() && letter.lines().map(String::strip).noneMatch(
+                line -> line.startsWith("#") || line.startsWith("[") && line.endsWith("]"));
         return """
                 # 草稿分包。请填已有本机目录下的新目录绝对路径，避开论文库和玩家档案。
                 新目录=
@@ -68,15 +75,18 @@ public final class SubmissionPackage {
                 # 请按期刊要求删减必交项。保留下方三行标题，选填项留空则不导出。
                 必交=投稿附信、英文亮点、作者声明
                 # 在各标题下粘贴英文正文，仅供编辑。请勿粘贴首行绑定、核验记录、中文指南或凭据。
+                %s
                 [投稿附信]
-
+                %s
                 [英文亮点]
 
                 [作者声明]
-                """.formatted(imported ? "仅PDF" : pdf ? "源码和PDF" : "仅源码");
+                """.formatted(imported ? "仅PDF" : pdf ? "源码和PDF" : "仅源码",
+                include ? "# 已复制本版附信草稿。请核对期刊、称呼和署名，此处修改不会覆盖原信。"
+                        : "# 未带入附信。需要时请在下方填写已核对的英文正文。", include ? letter.strip() : "");
     }
 
-    private static Map<String, String> fields(String text) throws Notice {
+    private static Map<String, String> fields(String text, boolean editTarget) throws Notice {
         check(text != null, "请保留分包表单。");
         Map<String, String> fields = new LinkedHashMap<>();
         StringBuilder body = new StringBuilder();
@@ -91,7 +101,8 @@ public final class SubmissionPackage {
             } else if (section == 0) {
                 if (clean.isEmpty() || clean.startsWith("#")) continue;
                 String[] pair = clean.split("=", 2);
-                check(pair.length == 2 && HEADERS.contains(pair[0].strip())
+                check(pair.length == 2 && (HEADERS.contains(pair[0].strip())
+                        || editTarget && Set.of("期刊", "稿型").contains(pair[0].strip()))
                         && fields.put(pair[0].strip(), pair[1].strip()) == null, "请保留各字段名，每项只填一次。");
             } else {
                 check(!clean.startsWith("#") && !(clean.startsWith("[") && clean.endsWith("]")),
@@ -161,16 +172,34 @@ public final class SubmissionPackage {
 
     public static SubmissionPackage preview(Notebook book, Path profile, String id, int edition,
                                             String journal, String type, String text) throws IOException {
+        return preview(book, profile, id, edition, Map.of("期刊", journal, "稿型", type), text);
+    }
+
+    /** The standalone desktop form includes the editable recipient and article type. */
+    public static SubmissionPackage preview(Notebook book, Path profile, String id, int edition, String text)
+            throws IOException {
+        return preview(book, profile, id, edition, Map.of(), text);
+    }
+
+    private static SubmissionPackage preview(Notebook book, Path profile, String id, int edition,
+                                             Map<String, String> fixed, String text) throws IOException {
         try {
-            return prepare(book, profile, id, edition, journal, type, text);
+            var f = fields(text, fixed.isEmpty());
+            f.putAll(fixed);
+            return prepare(book, profile, id, edition, f);
         } catch (OutOfMemoryError | StackOverflowError unavailable) {
             throw new Notice("材料结构过深或可用内存不足，无法完整核对分包。");
         }
     }
 
     private static SubmissionPackage prepare(Notebook book, Path profile, String id, int edition,
-                                             String journal, String type, String text) throws IOException {
-        var f = fields(text);
+                                             Map<String, String> f) throws IOException {
+        String journal = f.getOrDefault("期刊", "");
+        String type = f.getOrDefault("稿型", "");
+        check(!journal.isBlank(), "请填写目标期刊。");
+        check(!type.isBlank(), "请填写稿型。");
+        check(journal.codePoints().noneMatch(Character::isISOControl)
+                && type.codePoints().noneMatch(Character::isISOControl), "请去掉期刊和稿型中的控制字符。");
         Path target = local(f.get("新目录"), profile, book.collection());
         Object key = destination(target);
         var selection = switch (f.get("主稿")) {

@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.letters.LetterDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionPackage;
@@ -35,12 +36,7 @@ class StudioSubmissionExportTest {
 
         void submit(ResearchSession s, String value) throws Exception {
             action.accept(value);
-            assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
-                while (!s.progress.isEmpty()) {
-                    Thread.sleep(10);
-                    s.tick();
-                }
-            });
+            awaitForm(s);
         }
     }
 
@@ -131,6 +127,102 @@ class StudioSubmissionExportTest {
             assertEquals(digest(Files.readAllBytes(review)), ledger.timelines().getFirst().delivery().attachmentSha256());
             assertFalse(Files.readString(profile.resolve("submissions/ledger.json")).contains("review.zip"));
         }
+    }
+
+    @Test void standalonePreparationUsesLatestDraftAndNeverRegistersAnEvent() throws Exception {
+        Path profile = home.resolve("profile"), target = home.resolve("package");
+        var book = new Notebook(home, profile);
+        String id = book.start(book.topics().add("Two paths", "Which is shorter?").id(), "stable").id();
+        book.saveDraft(id, "First path", "Three edges.");
+        book.saveDraft(id, "Second path", "Two edges.");
+        String letter = LetterDesk.template(book, id, 2, home, profile).lines().findFirst().orElseThrow();
+        LetterDesk.save(book, id, 2, home, profile, letter + "\n" + LETTER);
+        var ledger = new SubmissionLedger(profile);
+        try (var s = new ResearchSession(home, profile, true)) {
+            var dialog = new Dialog();
+            s.editor = (title, text, callback) -> dialog.edit(title, text, callback::accept);
+            for (String action : List.of("library", "book_0", "research_record"))
+                assertTrue(s.execute("press", JSON.createObjectNode().put("id", action)).path("ok").asBoolean());
+            var control = s.state().path("controls").valueStream()
+                    .filter(c -> "prepare_submission".equals(c.path("id").asText())).findFirst().orElseThrow();
+            assertTrue(control.path("nativeOnly").asBoolean());
+            var point = JSON.createObjectNode().put("x", control.path("x").asInt()).put("y", control.path("y").asInt());
+            assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", point));
+            assertNull(dialog.text);
+            assertTrue(s.input("ui_click", point).path("ok").asBoolean());
+            awaitForm(s);
+            assertNotNull(dialog.text, s.message);
+            assertTrue(dialog.text.contains("第 2 版") && dialog.text.contains(LETTER), dialog.text);
+            assertFalse(dialog.text.contains("事件="));
+            assertFalse(s.state().toString().contains("A. Author"));
+            String filled = dialog.text.replace("新目录=", "新目录=" + target)
+                    .replace("必交=投稿附信、英文亮点、作者声明", "必交=投稿附信");
+            dialog.submit(s, filled);
+            assertTrue(dialog.title.contains("请填写目标期刊") && dialog.text.equals(filled), s.message);
+            filled = filled.replace("\n期刊=\n", "\n期刊=Path Studies\n");
+            dialog.submit(s, "事件=投稿\n" + filled);
+            assertFalse(Files.exists(target));
+            assertTrue(ledger.timelines().isEmpty());
+            dialog.submit(s, filled);
+            assertTrue(dialog.text.contains("editor.zip") && dialog.text.contains("Path Studies"), s.message);
+            assertFalse(Files.exists(target));
+            dialog.submit(s, null);
+            assertFalse(Files.exists(target));
+            assertTrue(s.input("ui_click", point).path("ok").asBoolean());
+            awaitForm(s);
+            dialog.submit(s, filled);
+            dialog.submit(s, dialog.text);
+            assertTrue(Files.isDirectory(target), s.message);
+            try (var zip = new ZipFile(target.resolve("editor.zip").toFile())) {
+                assertEquals(LETTER, new String(zip.getInputStream(zip.getEntry("cover-letter.txt")).readAllBytes(), UTF_8));
+                assertEquals(book.store().readVersion(id, 2),
+                        new String(zip.getInputStream(zip.getEntry("main.tex")).readAllBytes(), UTF_8));
+            }
+            assertTrue(ledger.timelines().isEmpty());
+        }
+    }
+
+    @Test void savedLetterCannotPopulateOtherSectionsOrSmuggleAnInternalHeader() {
+        for (String marker : List.of("[投稿附信]", "  [英文亮点] ", "[作者声明]", "# Internal")) {
+            String form = SubmissionPackage.template(false, true, LETTER + "\n" + marker + "\nno conflicts");
+            assertFalse(form.contains(LETTER) || form.contains("no conflicts"));
+            assertEquals(List.of("[投稿附信]", "[英文亮点]", "[作者声明]"),
+                    form.lines().filter(l -> l.startsWith("[")).toList());
+        }
+    }
+
+    @Test void preparationPrefillsOnlyTheSelectedEditionAndRejectsAChangedLedger() throws Exception {
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        var id = book.start(book.topics().add("Trees", "A question").id(), "stable").id();
+        book.saveDraft(id, "First", "First draft.");
+        String header = LetterDesk.template(book, id, 1, home, profile).lines().findFirst().orElseThrow();
+        LetterDesk.save(book, id, 1, home, profile, header + "\n" + LETTER);
+        book.saveDraft(id, "Second", "Second draft.");
+        try (var s = new ResearchSession(home, profile, false)) {
+            for (String action : List.of("library", "book_0", "research_record"))
+                assertTrue(s.execute("press", JSON.createObjectNode().put("id", action)).path("ok").asBoolean());
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "prepare_submission", dialog);
+            awaitForm(s);
+            assertFalse(dialog.text.contains(LETTER));
+            assertTrue(StudioSubmissions.record(profile, id, initial(StudioSubmissions.template(profile, id), "计划"))
+                    .startsWith("已在本机登记"));
+            dialog.submit(s, dialog.text);
+            assertTrue(s.message.contains("投稿历史"), s.message);
+            StudioDecisions.handle(s, profile, "prepare_submission", dialog);
+            awaitForm(s);
+            assertTrue(dialog.text.contains("期刊=Test Review\n稿型=Article"));
+        }
+    }
+
+    private static void awaitForm(ResearchSession session) {
+        assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
+            while (!session.progress.isEmpty()) {
+                Thread.sleep(10);
+                session.tick();
+            }
+        });
     }
 
     @Test void attachmentReceiptsAreOrderIndependentAndBoundToExactBytes() throws Exception {
