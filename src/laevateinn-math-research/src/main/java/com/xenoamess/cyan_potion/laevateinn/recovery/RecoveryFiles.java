@@ -245,8 +245,9 @@ public final class RecoveryFiles {
         }
     }
 
-    static String digest(Path path) throws IOException {
-        var before = snapshot(path, 128L * 1024 * 1024);
+    /** Stream the complete SHA-256 digest of a local, single-link file and recheck its identity. */
+    public static String digest(Path path) throws IOException {
+        var before = snapshot(path, Long.MAX_VALUE);
         try (InputStream in = Files.newInputStream(path, NOFOLLOW_LINKS)) {
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[BLOCK];

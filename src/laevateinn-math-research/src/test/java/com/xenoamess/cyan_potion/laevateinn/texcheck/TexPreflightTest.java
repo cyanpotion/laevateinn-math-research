@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.texcheck;
 
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight.Issue;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight.Report;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -432,12 +433,51 @@ class TexPreflightTest {
     }
 
     @Test
-    void inspectionIsBoundedAndAlwaysReportsTruncation() {
-        for (String source : List.of("{".repeat(2000), "\\write18".repeat(2000), "x".repeat(4 * 1024 * 1024 + 1))) {
-            var report = TexPreflight.inspect(source);
-            assertEquals(LIMIT, report.issues().getLast().kind());
-            assertTrue(report.issues().size() <= 201);
+    void checksTheEndOfLongManuscriptsAndReportsEveryFinding() {
+        String text = "x".repeat(4 * 1024 * 1024 + 1);
+        assertTrue(TexPreflight.inspect(article(text)).issues().isEmpty());
+        var report = TexPreflight.inspect(article(text + "\n" + "\\write18\n".repeat(201) + "\\ref{missing}"));
+        assertEquals(202, report.issues().size());
+        assertEquals(EXTERNAL_ACTION, report.issues().getFirst().kind());
+        assertEquals(UNKNOWN_LABEL, report.issues().getLast().kind());
+    }
+
+    @Test
+    void checksLongLiteralReferenceListsAndDoesNotHideComputedArguments() {
+        String text = "x".repeat(2048);
+        var report = TexPreflight.inspect(article("\\label[" + text + "]{" + text + "}"
+                + "\\cref{" + text + ",missing}\\label[" + text + "\\write18{unsafe}]{other}"));
+        assertEquals(List.of(UNSUPPORTED, EXTERNAL_ACTION, UNKNOWN_LABEL),
+                report.issues().stream().map(Issue::kind).toList(), report::summary);
+    }
+
+    @Test
+    void distinctChaptersAndCrossReferencesDoNotCountAsRepeatedExpansion() {
+        var files = new HashMap<String, String>();
+        var body = new StringBuilder();
+        for (int chapter = 0; chapter < 300; chapter++) {
+            body.append("\\input{part").append(chapter).append("}\n");
+            var section = new StringBuilder();
+            for (int i = 0; i < 40; i++) {
+                String name = chapter + "-" + i;
+                section.append("\\label{").append(name).append("}\\ref{").append(name).append("}\n");
+            }
+            files.put("part" + chapter + ".tex", section.toString());
         }
+        files.put("main.tex", article(body.toString()));
+        var report = TexPreflight.inspect("main.tex", files, Set.of());
+        assertTrue(report.issues().isEmpty(), report::summary);
+        assertEquals(files.size(), report.inspected().size());
+    }
+
+    @Test
+    void pathologicalNestingAndExponentialReinclusionStillReportIncompleteInspection() {
+        assertEquals(LIMIT, TexPreflight.inspect("{".repeat(2000)).issues().getLast().kind());
+        var files = new HashMap<String, String>();
+        files.put("main.tex", article("\\input{part0}"));
+        for (int i = 0; i < 20; i++) files.put("part" + i + ".tex", ("\\input{part" + (i + 1) + "}").repeat(2));
+        files.put("part20.tex", "x");
+        assertEquals(LIMIT, TexPreflight.inspect("main.tex", files, Set.of()).issues().getLast().kind());
     }
 
     @Test

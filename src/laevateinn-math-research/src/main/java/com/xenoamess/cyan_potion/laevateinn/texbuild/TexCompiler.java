@@ -37,7 +37,7 @@ public final class TexCompiler {
     private static final String ROMAN_DOLLAR = "\\DeclareTextSymbol{\\textdollar}{OT1}{36}\n";
     private static final String DOLLAR_INPUT = ROMAN_DOLLAR.stripTrailing() + "\\input{main.tex}";
     private static final String INVALID_SIGNED =
-            "请使用本程序生成的匿名原稿和已选择的英文署名，检查特殊字符、命令、路径和篇幅。";
+            "请使用本程序生成的匿名原稿和已选择的英文署名，检查特殊字符、命令和路径。";
     private static final String FAILED = "本机排版未通过，请检查公式、宏包、字体及临时目录权限。";
     private static final Pattern FILE_ERROR = Pattern.compile("(?m)^(?:\\.[/\\\\])?main\\.tex:([1-9][0-9]{0,6}): ");
     private static final Pattern LINE_CONTEXT = Pattern.compile("(?m)^l\\.([1-9][0-9]{0,6})(?:\\h|$)");
@@ -125,11 +125,12 @@ public final class TexCompiler {
             String dollar = byline.indexOf('$') < 0 ? "" : ROMAN_DOLLAR;
             String signed = canonicalArticle.substring(0, slot) + numbering + dollar + byline
                     + canonicalArticle.substring(slot + BYLINE.length());
-            if (signed.length() > 4 * 1024 * 1024 || signed.getBytes(UTF_8).length > 4 * 1024 * 1024
-                    || signed.contains("^^") || !TexPreflight.inspect(signed).issues().isEmpty()) {
+            if (signed.contains("^^") || !TexPreflight.inspect(signed).issues().isEmpty()) {
                 throw new IOException(INVALID_SIGNED);
             }
             return signed;
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException("本机内存不足，无法核对完整的署名稿。");
         } catch (RuntimeException failure) {
             throw new IOException(INVALID_SIGNED);
         }

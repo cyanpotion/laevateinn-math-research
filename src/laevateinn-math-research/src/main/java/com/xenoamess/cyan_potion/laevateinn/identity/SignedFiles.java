@@ -18,7 +18,6 @@ import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -34,8 +33,7 @@ import static java.nio.file.StandardOpenOption.WRITE;
 
 /** An immutable, private copy of already compiled material. No paper workspace or external tools. */
 public final class SignedFiles {
-    private static final int MAX_SOURCE = 4 * 1024 * 1024;
-    private static final int MAX_PDF = 32 * 1024 * 1024;
+    private static final int WRITE_BLOCK = 64 * 1024;
     private static final Set<String> NAMES = Set.of("main.tex", "main.pdf", "SHA256SUMS");
 
     private SignedFiles() {}
@@ -43,12 +41,14 @@ public final class SignedFiles {
     /** Publish a complete directory once. A duplicate save must match both original files. */
     public static Path save(Path profile, String paperId, int edition, String source, byte[] pdf) throws IOException {
         try {
-            byte[] tex = encode(source);
-            Path target = destination(profile, paperId, edition, tex);
-            require(pdf != null && pdf.length > 0 && pdf.length <= MAX_PDF);
-            byte[] copy = pdf.clone();
+            require(pdf != null && pdf.length > 0);
+            var tex = encode(source);
+            Path target = destination(profile, paperId, edition, tex.sha256());
+            var copy = new Original(pdf.clone());
             if (!present(target)) publish(profile, target, tex, copy);
             return verify(target, tex, copy);
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException("本机内存不足，无法保存完整的署名副本。");
         } catch (IOException | RuntimeException unsafe) {
             // File system exceptions may contain the full profile path, including the player's name.
             throw new IOException("无法安全保存署名副本，请核对原件、目录权限和磁盘空间。已有文件不会被覆盖。");
@@ -58,29 +58,34 @@ public final class SignedFiles {
     /** Read-only. Absence is distinct from a partial, changed, redirected or non-private copy. */
     public static Path locate(Path profile, String paperId, int edition, String source) throws IOException {
         try {
-            byte[] tex = encode(source);
-            Path target = destination(profile, paperId, edition, tex);
+            var tex = encode(source);
+            Path target = destination(profile, paperId, edition, tex.sha256());
             if (present(target)) return verify(target, tex, null);
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException("本机内存不足，无法核对完整的署名副本。");
         } catch (IOException | RuntimeException unsafe) {
             throw new IOException("署名副本的文件、校验清单或私有权限无法核实，请检查原件。");
         }
         throw new NoSuchFileException("未找到本版署名副本");
     }
 
-    private static byte[] encode(String source) throws IOException {
-        require(source != null && source.length() <= MAX_SOURCE && !source.isBlank()
-                && UTF_8.newEncoder().canEncode(source));
-        byte[] bytes = source.getBytes(UTF_8);
-        require(bytes.length <= MAX_SOURCE);
-        return bytes;
+    private record Original(byte[] bytes, String sha256) {
+        Original(byte[] bytes) { this(bytes, hash(bytes)); }
     }
 
-    private static Path destination(Path profile, String id, int edition, byte[] source) throws IOException {
+    private static Original encode(String source) throws IOException {
+        // Reject unpaired surrogates without encoding the entire manuscript twice.
+        require(source != null && !source.isBlank()
+                && source.codePoints().noneMatch(c -> Character.getType(c) == Character.SURROGATE));
+        return new Original(source.getBytes(UTF_8));
+    }
+
+    private static Path destination(Path profile, String id, int edition, String sourceHash) throws IOException {
         require(profile != null && profile.isAbsolute() && profile.getParent() != null
                 && profile.equals(profile.normalize()) && edition > 0
                 && id != null && id.matches("[A-Za-z0-9_-]{1,96}")
                 && !id.matches("(?i)con|prn|aux|nul|com[0-9]|lpt[0-9]"));
-        return profile.resolve("signed-copies").resolve(id).resolve("v" + edition + "-" + hash(source));
+        return profile.resolve("signed-copies").resolve(id).resolve("v" + edition + "-" + sourceHash);
     }
 
     private static String hash(byte[] data) {
@@ -91,8 +96,8 @@ public final class SignedFiles {
         }
     }
 
-    private static byte[] manifest(byte[] tex, byte[] pdf) {
-        return (hash(tex) + "  main.tex\n" + hash(pdf) + "  main.pdf\n").getBytes(UTF_8);
+    private static byte[] manifest(String texHash, String pdfHash) {
+        return (texHash + "  main.tex\n" + pdfHash + "  main.pdf\n").getBytes(UTF_8);
     }
 
     private static boolean present(Path path) throws IOException {
@@ -124,7 +129,7 @@ public final class SignedFiles {
         directory(path);
     }
 
-    private static void publish(Path profile, Path target, byte[] tex, byte[] pdf) throws IOException {
+    private static void publish(Path profile, Path target, Original tex, Original pdf) throws IOException {
         Path parent = target.getParent();
         create(parent, profile);
         Object parentKey = directory(parent);
@@ -135,9 +140,9 @@ public final class SignedFiles {
         boolean moved = false;
         try {
             permissions(staging, true, true);
-            write(staging.resolve("main.tex"), tex, key, owned);
-            write(staging.resolve("main.pdf"), pdf, key, owned);
-            write(staging.resolve("SHA256SUMS"), manifest(tex, pdf), key, owned);
+            write(staging.resolve("main.tex"), tex.bytes(), key, owned);
+            write(staging.resolve("main.pdf"), pdf.bytes(), key, owned);
+            write(staging.resolve("SHA256SUMS"), manifest(tex.sha256(), pdf.sha256()), key, owned);
             verify(staging, tex, pdf);
             require(parentKey.equals(directory(parent)) && key.equals(directory(staging)));
             if (present(target)) return;
@@ -168,20 +173,24 @@ public final class SignedFiles {
             owned.put(file, RecoveryFiles.fileKey(file));
             permissions(file, false, true);
             ByteBuffer buffer = ByteBuffer.wrap(bytes);
-            while (buffer.hasRemaining()) channel.write(buffer);
+            // Limit the temporary direct buffer used by the channel, not the file size.
+            while (buffer.position() < bytes.length) {
+                buffer.limit(buffer.position() + Math.min(WRITE_BLOCK, bytes.length - buffer.position()));
+                while (buffer.hasRemaining()) channel.write(buffer);
+            }
             channel.force(true);
         }
     }
 
-    private static Path verify(Path folder, byte[] source, byte[] expectedPdf) throws IOException {
+    private static Path verify(Path folder, Original source, Original expectedPdf) throws IOException {
         Object key = directory(folder);
         var before = snapshot(folder);
-        byte[] tex = RecoveryFiles.read(folder.resolve("main.tex"), source.length);
-        require(Arrays.equals(tex, source));
-        byte[] pdf = RecoveryFiles.read(folder.resolve("main.pdf"), expectedPdf == null ? MAX_PDF : expectedPdf.length);
-        require(pdf.length > 0 && (expectedPdf == null || Arrays.equals(pdf, expectedPdf)));
-        byte[] sums = manifest(tex, pdf);
-        require(Arrays.equals(RecoveryFiles.read(folder.resolve("SHA256SUMS"), sums.length), sums));
+        require(RecoveryFiles.matches(folder.resolve("main.tex"), source.bytes()));
+        Path pdf = folder.resolve("main.pdf");
+        require(before.get("main.pdf").size() > 0);
+        if (expectedPdf != null) require(RecoveryFiles.matches(pdf, expectedPdf.bytes()));
+        String pdfHash = expectedPdf == null ? RecoveryFiles.digest(pdf) : expectedPdf.sha256();
+        require(RecoveryFiles.matches(folder.resolve("SHA256SUMS"), manifest(source.sha256(), pdfHash)));
         require(before.equals(snapshot(folder)) && key.equals(directory(folder)));
         return folder;
     }

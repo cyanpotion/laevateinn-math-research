@@ -63,7 +63,7 @@ final class TexCursor {
         return name;
     }
 
-    /** Return null when a braced value is missing, computed or too long to index. */
+    /** Return null when a braced value is missing or computed. */
     String literal() {
         whitespace();
         if (!more() || peek() != '{') return null;
@@ -71,7 +71,7 @@ final class TexCursor {
         int startLine = line;
         next();
         var value = new StringBuilder();
-        while (more() && offset - start <= 1024) {
+        while (more()) {
             if (take('}')) return value.toString().strip();
             if (peek() == '{' || peek() == '\\') break;
             if (take('%')) comment();
@@ -115,7 +115,7 @@ final class TexCursor {
         int startLine = line;
         next();
         int braces = 0;
-        while (more() && offset - start <= 1024) {
+        while (more()) {
             if (braces == 0 && take(']')) return true;
             if (peek() == '#' || source.startsWith("^^", offset)) break;
             if (take('{')) braces++;

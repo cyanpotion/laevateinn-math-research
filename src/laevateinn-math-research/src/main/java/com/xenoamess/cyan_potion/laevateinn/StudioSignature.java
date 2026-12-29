@@ -51,6 +51,8 @@ final class StudioSignature {
                         });
                     }
                 };
+            } catch (OutOfMemoryError unavailable) {
+                return () -> s.message = "本机内存不足，无法核对完整的署名稿。";
             } catch (IOException | RuntimeException failed) {
                 return () -> s.message = "无法核对本版正式稿、排版记录或身份卡。未导出。";
             }
@@ -70,7 +72,7 @@ final class StudioSignature {
         private String manuscript() throws IOException {
             if (!notebook.store().open(paper.id()).equals(paper) || notebook.kind(paper.id()) == Notebook.Kind.IMPORTED
                     || !notebook.articleBuildVerified(paper.id(), edition)) throw new IOException();
-            return notebook.store().readVersion(paper.id(), edition, 4 * 1024 * 1024);
+            return notebook.store().readVersion(paper.id(), edition);
         }
 
         private void confirm(ResearchSession s, String source, String title, Snapshot selected, String choices) {
@@ -98,6 +100,8 @@ final class StudioSignature {
                                         directory.toString(), ignored -> s.message = "可在文件管理器中查看署名副本。");
                             }
                         };
+                    } catch (OutOfMemoryError unavailable) {
+                        return () -> s.message = "本机内存不足，无法完成署名副本。未上传。";
                     } catch (IOException | RuntimeException failed) {
                         return () -> s.message = "署名副本未完成。请核对本版、身份卡、英文排版环境和已有文件。未上传。";
                     }

@@ -14,8 +14,6 @@ import java.util.Set;
  * or TeX execution. Findings assist the editor and cannot authorize a build or certify safety.
  */
 public final class TexPreflight {
-    private static final int MAX_CHARS = 4 * 1024 * 1024;
-    private static final int MAX_ISSUES = 200;
     private static final int MAX_NESTING = 512;
     private static final List<String> GRAPHICS = List.of(".pdf", ".png", ".jpg", ".jpeg", ".eps");
     private static final Set<String> MATH_ENVIRONMENTS = Set.of("math", "displaymath", "equation", "equation*",
@@ -112,8 +110,7 @@ public final class TexPreflight {
     private boolean reviewEnglish;
     private At firstHan;
     private boolean hasClass, hasDocument, trailingReported, truncated;
-    private int remaining = MAX_CHARS;
-    private int visits;
+    private int repeatedIncludes;
 
     private TexPreflight(String main, Map<String, String> sources, Set<String> assets, boolean checkBibliographies) {
         this.checkBibliographies = checkBibliographies;
@@ -161,14 +158,15 @@ public final class TexPreflight {
     }
 
     private Report run(String main) {
-        At start = new At(main, 1);
-        scan(main, start);
-        if (inspected.contains(main) && !truncated) finish(start);
-        // An advisory must never consume the last slot needed for a safety finding.
-        if (firstHan != null && issues.size() < MAX_ISSUES) {
-            issue(firstHan, Kind.UNSUPPORTED, "正文中发现汉字，请核对是否需要改为英文。");
+        try {
+            At start = new At(main, 1);
+            scan(main, start);
+            if (inspected.contains(main) && !truncated) finish(start);
+            if (firstHan != null) issue(firstHan, Kind.UNSUPPORTED, "正文中发现汉字，请核对是否需要改为英文。");
+            return new Report(List.copyOf(inspected), issues);
+        } catch (OutOfMemoryError unavailable) {
+            return new Report(List.of(), List.of(new Issue(Kind.LIMIT, main, 1, "本机内存不足，未能完成预检。")));
         }
-        return new Report(List.copyOf(inspected), issues);
     }
 
     private static boolean validPath(String path) {
@@ -186,10 +184,8 @@ public final class TexPreflight {
 
     private void issue(At at, Kind kind, String text) {
         if (truncated) return;
-        if (issues.size() >= MAX_ISSUES || kind == Kind.LIMIT) {
-            issues.add(new Issue(Kind.LIMIT, at.file(), at.line(), "已达到预检上限，后续内容尚未检查。"));
-            truncated = true;
-        } else issues.add(new Issue(kind, at.file(), at.line(), text));
+        issues.add(new Issue(kind, at.file(), at.line(), text));
+        if (kind == Kind.LIMIT) truncated = true;
     }
 
     private void scan(String file, At from) {
@@ -202,11 +198,11 @@ public final class TexPreflight {
             issue(from, Kind.INCLUDE_CYCLE, "出现循环包含，请核对主稿与分章的引用关系。");
             return;
         }
-        if (++visits > 256 || active.size() >= 32 || text.length() > remaining) {
-            issue(from, Kind.LIMIT, "");
+        // Guard recursion and exponential re-expansion. Only repeat visits count as extra work.
+        if (active.size() >= 32 || inspected.contains(file) && ++repeatedIncludes > 256) {
+            issue(from, Kind.LIMIT, "分章嵌套过深或重复展开过多，后续内容尚未检查。");
             return;
         }
-        remaining -= text.length();
         active.add(file);
         inspected.add(file);
         TexCursor cursor = new TexCursor(text);
@@ -250,9 +246,8 @@ public final class TexPreflight {
                 case '\\' -> command(cursor, at);
                 default -> { }
             }
-            if (groups.size() + environments.size() + formulas.size() + delimiters.size() > MAX_NESTING
-                    || labels.size() + references.size() > 20000) {
-                issue(at, Kind.LIMIT, "");
+            if (groups.size() + environments.size() + formulas.size() + delimiters.size() > MAX_NESTING) {
+                issue(at, Kind.LIMIT, "分组、环境或公式嵌套过深，后续内容尚未检查。");
             }
         }
         active.remove(file);

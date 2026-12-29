@@ -6,10 +6,29 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class RecoveryFilesTest {
+    @Test void digestStreamsPastTheFormerArchiveLimitAndStillRejectsAliases(@TempDir Path root) throws Exception {
+        Path file = root.resolve("main.pdf");
+        var expected = MessageDigest.getInstance("SHA-256");
+        try (var out = Files.newOutputStream(file)) {
+            byte[] block = new byte[1024 * 1024];
+            for (int i = 0; i < 128; i++) {
+                out.write(block);
+                expected.update(block);
+            }
+            out.write(1);
+            expected.update((byte) 1);
+        }
+        assertEquals(HexFormat.of().formatHex(expected.digest()), RecoveryFiles.digest(file));
+        Files.createLink(root.resolve("alias"), file);
+        assertThrows(IOException.class, () -> RecoveryFiles.digest(file));
+    }
+
     @Test void eachInspectionChecksTypeSizeAndCurrentIdentity(@TempDir Path root) throws IOException {
         var folder = RecoveryFiles.inspect(root);
         assertTrue(folder.attributes().isDirectory());

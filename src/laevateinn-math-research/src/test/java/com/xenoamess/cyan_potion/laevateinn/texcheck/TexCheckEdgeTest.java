@@ -92,13 +92,14 @@ class TexCheckEdgeTest {
     }
 
     @Test
-    void englishHintDoesNotChangeOrdinaryPreflightOrTriggerTheInspectionLimit() {
+    void englishHintFollowsAllFindingsAndDoesNotChangeOrdinaryPreflight() {
         String draft = article("An example.\r\uD840\uDC00");
         assertTrue(TexPreflight.inspect(draft).issues().isEmpty());
         assertEquals(4, TexPreflight.inspectEnglish(draft).issues().getFirst().line());
         var full = TexPreflight.inspectEnglish(article("示例\n" + "\\input{missing}\n".repeat(200)));
-        assertEquals(200, full.issues().size());
-        assertTrue(full.issues().stream().allMatch(i -> i.kind() == MISSING_FILE));
+        assertEquals(201, full.issues().size());
+        assertTrue(full.issues().subList(0, 200).stream().allMatch(i -> i.kind() == MISSING_FILE));
+        assertEquals(UNSUPPORTED, full.issues().getLast().kind());
     }
 
     @Test

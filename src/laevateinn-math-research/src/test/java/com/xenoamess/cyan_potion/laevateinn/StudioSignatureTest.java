@@ -78,9 +78,12 @@ final class StudioSignatureTest {
         var book = new Notebook(home, profile);
         var card = book.topics().add("Triangle edges", "How many edges does a triangle have?");
         String id = book.start(card.id(), "stable").id();
-        var paper = book.saveArticle(id, 0, "Triangle edges", "A triangle has three edges.");
-        var original = book.store().readPdf(id, 1, 32 * 1024 * 1024);
+        // Keep the PDF short while exercising a long archived manuscript and its reversible trailer.
+        String body = "A triangle has" + (" ".repeat(2048) + "\n").repeat(900) + "three edges.";
+        var paper = book.saveArticle(id, 0, "Triangle edges", body);
+        var original = book.store().readPdf(id, 1);
         var source = book.store().readVersion(id, 1);
+        assertTrue(source.length() > 4 * 1024 * 1024);
         Path directory;
         try (var s = open(profile)) {
             var changed = preview(s);
@@ -120,7 +123,7 @@ final class StudioSignatureTest {
         }
         assertEquals(source, book.store().readVersion(id, 1));
         assertFalse(source.contains("Ada Example"));
-        assertArrayEquals(original, book.store().readPdf(id, 1, 32 * 1024 * 1024));
+        assertArrayEquals(original, book.store().readPdf(id, 1));
         assertTrue(book.articleBuildVerified(id, 1));
         assertEquals(paper, book.store().open(id));
     }

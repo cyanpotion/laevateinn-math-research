@@ -4,9 +4,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributeView;
@@ -104,6 +107,37 @@ class SignedFilesTest {
             assertFalse(error.getMessage().contains(ID));
             assertFalse(error.getMessage().contains("Sample"));
         }
+    }
+
+    @Test void readsAndVerifiesBothFilesPastTheFormerSizeLimits() throws Exception {
+        String source = "x".repeat(4 * 1024 * 1024) + "\r\n𝒜 " + SOURCE;
+        byte[] pdf = Arrays.copyOf(PDF, 32 * 1024 * 1024 + 1);
+        pdf[pdf.length - 1] = 1;
+        Path folder = SignedFiles.save(profile(), ID, 2, source, pdf);
+        Path file = folder.resolve("main.pdf");
+        assertEquals(folder, SignedFiles.locate(profile(), ID, 2, source));
+        assertEquals(folder, SignedFiles.save(profile(), ID, 2, source, pdf));
+        assertEquals(sha(source.getBytes(UTF_8)) + "  main.tex\n" + sha(pdf) + "  main.pdf\n",
+                Files.readString(folder.resolve("SHA256SUMS")));
+        privateAccess(folder.resolve("main.tex"));
+        privateAccess(file);
+
+        pdf[pdf.length - 1] = 2;
+        assertThrows(IOException.class, () -> SignedFiles.save(profile(), ID, 2, source, pdf));
+        assertEquals(folder, SignedFiles.locate(profile(), ID, 2, source));
+        try (var channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+            assertEquals(1, channel.write(ByteBuffer.wrap(new byte[]{2}), pdf.length - 1L));
+        }
+        assertThrows(IOException.class, () -> SignedFiles.locate(profile(), ID, 2, source));
+        assertThrows(IOException.class, () -> SignedFiles.save(profile(), ID, 2, source, pdf));
+    }
+
+    @Test void evenAConsistentManifestCannotMakeAnEmptyPdfValid() throws Exception {
+        var folder = save();
+        Files.write(folder.resolve("main.pdf"), new byte[0]);
+        Files.writeString(folder.resolve("SHA256SUMS"), sha(SOURCE.getBytes(UTF_8)) + "  main.tex\n"
+                + sha(new byte[0]) + "  main.pdf\n");
+        rejectStoredCopy();
     }
 
     @Test void partialChangedAndForeignContentsArePreservedWithoutRepairOrDisclosure() throws Exception {
