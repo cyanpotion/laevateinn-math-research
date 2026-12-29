@@ -95,6 +95,50 @@ class CheckpointIntegrityTest {
         assertEquals(Notebook.Kind.COMPLETED, new Notebook(home, home).kind(id));
     }
 
+    @Test void resumingRepairsOnlyMissingSharedRowsFromTheOriginalLesson() throws IOException {
+        var book = new Notebook(home, home);
+        String id = book.start(book.topics().add("Leaves", "Is the tree finite?").id(), "").id();
+        book.saveDraft(id, "Trees", "A finite tree.");
+        var pending = ResearchRun.start(id, 7).dispatch(LessonBook.revision(book.store(), id), "rules");
+        var paused = pending.pause().finish(pending.pending().id(), complete(book, pending));
+        book.saveRun(id, paused);
+        Path root = home.resolve("paper_lessons_learned");
+        var article = root.resolve(id + ".md");
+        byte[] saved = Files.readAllBytes(article);
+        Files.writeString(root.resolve("README.md"), "- [other](other.md)\n");
+        Files.writeString(root.resolve("paper_checklist.md"), "- [ ] 另篇记录\n");
+        var reopened = new Notebook(home, home);
+        var done = reopened.saveRun(id, reopened.run(id).orElseThrow().resume());
+        assertEquals(ResearchRun.Status.SHELVED, done.status());
+        assertEquals(paused.used(), done.used());
+        assertArrayEquals(saved, Files.readAllBytes(article));
+        assertTrue(Files.readString(root.resolve("README.md")).startsWith("- [other](other.md)\n"));
+        assertTrue(Files.readString(root.resolve("paper_checklist.md")).startsWith("- [ ] 另篇记录\n"));
+        assertEquals(1, new LessonBook(home).select(List.of(id)).size());
+    }
+
+    @Test void manualNoteForTheSameEditionCannotReplaceAHeldRequest() throws IOException {
+        var book = new Notebook(home, home);
+        String id = book.start(book.topics().add("Leaves", "Is the tree finite?").id(), "").id();
+        book.saveDraft(id, "Trees", "A finite tree.");
+        String revision = LessonBook.revision(book.store(), id);
+        var manual = new LessonBook(home);
+        manual.saveManual(book.store(), id, 1, revision, new Lesson("假设", "发现", "定理一", "有限树", "核对条件"));
+        Path file = home.resolve("paper_lessons_learned").resolve(id + ".md");
+        byte[] before = Files.readAllBytes(file);
+        var pending = ResearchRun.start(id, 7).dispatch(revision, "rules");
+        var paused = pending.pause().finish(pending.pending().id(), complete(book, pending));
+        book.saveRun(id, paused);
+        byte[] after = Files.readAllBytes(file);
+        Files.write(file, before);
+        var reopened = new Notebook(home, home);
+        assertThrows(IOException.class, () -> reopened.saveRun(id, paused.resume()));
+        assertEquals(paused, reopened.run(id).orElseThrow());
+        assertArrayEquals(before, Files.readAllBytes(file));
+        Files.write(file, after);
+        assertEquals(ResearchRun.Status.SHELVED, reopened.saveRun(id, paused.resume()).status());
+    }
+
     private StepReport complete(Notebook book, ResearchRun pending) throws IOException {
         var checks = new LessonBook(home).save(book.store(), pending,
                 new Lesson("假设", "发现", "定理一", "有限树", "核对条件"));

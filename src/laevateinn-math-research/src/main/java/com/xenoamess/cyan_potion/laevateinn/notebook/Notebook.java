@@ -72,6 +72,7 @@ public final class Notebook {
     private final PaperStore store;
     private final TopicPool topics;
     private final RuleLoader rules;
+    private final LessonBook lessons;
     private final LinkedHashMap<String, String> verifiedTitles = new LinkedHashMap<>();
     private final ConcurrentHashMap<String, Harness> verifiedHarnesses = new ConcurrentHashMap<>();
 
@@ -123,7 +124,7 @@ public final class Notebook {
             if (last.action() == ResearchRun.Action.SKIP) return run.used() == run.groupLimit();
             // A successful reply can arrive during a pause and take effect only after resume.
             if (last.action() != ResearchRun.Action.PASS && last.action() != ResearchRun.Action.RESUME) return false;
-            return finalReport(run) != null;
+            return finalPass(run) != null;
         }
 
         // Count reservations once, even if a pause or transport recovery repeats the attempt.
@@ -240,13 +241,13 @@ public final class Notebook {
                     && active.used == run.used() && Objects.equals(pending, run.pending());
         }
 
-        static StepReport finalReport(ResearchRun run) {
+        static ResearchRun.Event finalPass(ResearchRun run) {
             for (var event : run.history().reversed()) {
                 if (event.step() != 7 || event.group() != run.group()) return null;
                 switch (event.action()) {
                     case PAUSE, STOP, RESUME -> { }
                     default -> {
-                        return event.action() == ResearchRun.Action.PASS ? event.report() : null;
+                        return event.action() == ResearchRun.Action.PASS && event.report() != null ? event : null;
                     }
                 }
             }
@@ -273,6 +274,7 @@ public final class Notebook {
         if (collectionKey == null && !allowNewCollection(profile)) collectionKey = UNAVAILABLE;
         store = new PaperStore(this.collection);
         rules = RuleLoader.selected(gameHome, profile);
+        lessons = new LessonBook(gameHome);
         topics = new TopicPool(profile, gameHome.resolve("math_research_public"), rules);
     }
 
@@ -750,10 +752,14 @@ public final class Notebook {
                     write(updated, expected);
                     return next;
                 }
-                var report = State.finalReport(next);
+                var pass = State.finalPass(next);
+                var report = pass == null ? null : pass.report();
                 if (report == null || !report.gaps(7).isEmpty()
                         || !report.revision().equals(LessonBook.revision(store, paperId))) {
                     throw new IOException("第 7 步经验回执与当前稿件不符，请重新核对最新版。");
+                }
+                if (last.action() == ResearchRun.Action.RESUME) {
+                    lessons.resume(store, paperId, pass.attempt());
                 }
                 // A standalone lesson checkpoint may start directly at step seven. Any earlier
                 // work obliges us to validate the effective audit under the paper writer lock.

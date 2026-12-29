@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -102,7 +103,7 @@ public final class LessonBook {
                 && run.pending().instructionCount() == run.instructions().size(), "需要当前第 7 步的有效请求");
         String id = run.id();
         String version = run.pending().revision();
-        write(id, version, digest(run.pending().id()), lesson, () -> revision(papers, id));
+        write(id, version, digest(run.pending().id()), Optional.of(lesson), () -> revision(papers, id));
         return List.of(receipt(Check.LESSON, version, id + ".md"), receipt(Check.INDEX, version, INDEX),
                 receipt(Check.CHECKLIST, version, CHECKLIST));
     }
@@ -110,10 +111,17 @@ public final class LessonBook {
     /** Annotate the latest saved edition without dispatching work or issuing workflow receipts. */
     public void saveManual(PaperStore papers, String id, int edition, String expected, Lesson lesson) throws IOException {
         String key = digest("manual\n" + expected + "\n" + String.join("\n", lesson.lines()));
-        write(id, expected, key, lesson, () -> {
+        write(id, expected, key, Optional.of(lesson), () -> {
             require(edition == papers.open(id).versions().size(), "已有新版稿件，请重新核对");
             return archivedRevision(papers, id, edition);
         });
+    }
+
+    /** A paused completion may outlive either shared index. Restore links only from the bound article. */
+    public void resume(PaperStore papers, String id, ResearchRun.Attempt attempt) throws IOException {
+        validateId(id);
+        require(attempt != null && attempt.step() == 7, "缺少原始经验请求。");
+        write(id, attempt.revision(), digest(attempt.id()), Optional.empty(), () -> revision(papers, id));
     }
 
     @FunctionalInterface
@@ -121,11 +129,11 @@ public final class LessonBook {
         String read() throws IOException;
     }
 
-    private void write(String id, String version, String request, Lesson lesson, TextReader current) throws IOException {
-        require(lesson.reusable(), "请先移除身份信息并补齐经验各项");
+    private void write(String id, String version, String request, Optional<Lesson> lesson, TextReader current) throws IOException {
+        require(lesson.isEmpty() || lesson.get().reusable(), "请先移除身份信息并补齐经验各项");
         require(current.read().equals(version), "论文版本已变化，请重新整理");
         Files.createDirectories(gameHome);
-        Path root = directory(true);
+        Path root = directory(lesson.isPresent());
         try (var channel = FileChannel.open(root.resolve(".writer.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
              var lock = channel.tryLock()) {
             require(lock != null, "经验库正在更新，请稍后重试");
@@ -142,8 +150,14 @@ public final class LessonBook {
             var entries = parse(id, previous);
             // A repair must never republish a private or placeholder row from an older file.
             requireReusable(entries);
-            merge(entries, version, request, lesson);
-            String updated = render(id, entries, previous);
+            String updated = previous;
+            if (lesson.isPresent()) {
+                merge(entries, version, request, lesson.get());
+                updated = render(id, entries, previous);
+            } else {
+                require(entries.stream().anyMatch(e -> e.revision().equals(version) && e.requests().contains(request)),
+                        "找不到暂停前本轮保存的经验。请恢复本篇经验文件后再继续。");
+            }
             String links = append(previousIndex, "# 研究经验索引", List.of(link(id)));
             String checks = append(previousList, "# 下一篇论文检查表",
                     entries.stream().map(entry -> check(entry.lesson())).toList());
