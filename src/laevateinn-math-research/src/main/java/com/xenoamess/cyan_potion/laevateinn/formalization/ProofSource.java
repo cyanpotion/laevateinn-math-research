@@ -266,10 +266,11 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
         String file = challenge ? "Challenge" : "Solution";
         var at = new Position(file, 1, 0);
         var declaration = at;
+        var comments = new LeanProofComments();
         var lines = LINE.matcher(source);
         while (lines.find() && lines.start() < source.length()) {
             number++;
-            String raw = lines.group(1);
+            String raw = comments.code(lines.group(1), number);
             String line = raw.strip();
             if (line.isEmpty() || line.startsWith("--")) continue;
             boolean indented = !raw.equals(raw.stripLeading());
@@ -318,6 +319,8 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
                 part = challenge ? Part.DECLARATION : Part.PROOF;
             }
         }
+        if (comments.unclosedLine() != 0)
+            throw new Position(file, Math.max(1, result.size()), comments.unclosedLine()).failure(Issue.COMMENT);
         at.check(part != Part.TACTIC, challenge ? Issue.PLACEHOLDER : Issue.TACTIC);
         at.check(part != Part.BY, challenge ? Issue.PLACEHOLDER : Issue.BY);
         at.check(part != Part.HEADER, Issue.SEPARATOR);

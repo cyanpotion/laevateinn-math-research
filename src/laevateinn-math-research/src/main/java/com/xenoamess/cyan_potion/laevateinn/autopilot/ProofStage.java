@@ -128,7 +128,11 @@ public final class ProofStage implements Stage {
                 可以在 data.claims 直接填数组，也可以逐轮在 lean/claims.json 写同样的 JSON 数组，文件最外层用 [ ]。
                 清单与源码一起暂存。选用文件时只交 {"claims":"@lean/claims.json"}。交数组时不会自动合并文件。
                 源码保存在 lean/Challenge.lean 和 lean/Solution.lean，
-                不要将源码或策略放进答复 JSON。先核实本版原文、当前草稿和最近的试编结果。
+                不要将 Lean 源码或策略放进答复 JSON。先核实本版原文、当前草稿和最近的试编结果。
+                复核者能看到本版原文、两份 Lean 源码、清单、本轮答复和正式核验记录，看不到你的命令历史或其他文件。
+                如文中声称独立计算或枚举核验，请在本轮 summary 或证明中的普通注释里提供可独立复算的算法、
+                输入与逐项结果，注明哪些实际运行过。不得用通式代入充当独立实验，不得用注释代替 Lean 证明。
+                证明中可以用 -- 行注释和 /- … -/ 块注释。不要在声明头中间插入注释。隐去本机路径和私密信息。
                 一次要看多处时，优先用 research_tools.read_files 合并读取已存在的文件或同一文件的不同片段。
                 例如同时读取题面和解答的开头，参数为
                 {"reads":[{"path":"lean/Challenge.lean","offset":0,"length":800},{"path":"lean/Solution.lean","offset":0,"length":800}]}。
