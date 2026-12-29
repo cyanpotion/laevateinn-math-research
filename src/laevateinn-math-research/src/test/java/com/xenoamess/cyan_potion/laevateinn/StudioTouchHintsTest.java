@@ -121,6 +121,25 @@ final class StudioTouchHintsTest {
         }
     }
 
+    @Test void disablingTouchWhileAwayReturnsEnterToRoomNavigation(@TempDir Path home) throws IOException {
+        Path profile = home.resolve("profile");
+        try (var room = new ResearchSession(home, profile, true)) {
+            room.audioVisible(true, true);
+            key(room, "RIGHT");
+            key(room, "ENTER");
+            assertEquals("face", room.touches.focus());
+            assertEquals(StudioTouch.Expression.PUZZLED, room.expression());
+
+            room.audioVisible(true, false);
+            StudioRoomOptions.save(profile, room.options.template().replace("触碰=开", "触碰=关"));
+            room.audioVisible(true, true);
+            assertEquals(StudioTouch.Expression.LISTENING, room.expression());
+            assertFalse(room.options.touch());
+            key(room, "ENTER");
+            assertEquals(ResearchSession.Screen.POOL, room.screen);
+        }
+    }
+
     @Test void restAndStoryRoundTripsCannotResetALocalBreak(@TempDir Path home) throws IOException {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
             var cheek = SPOTS.getFirst();

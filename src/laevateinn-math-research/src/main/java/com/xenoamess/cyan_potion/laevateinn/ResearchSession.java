@@ -409,7 +409,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (!options.equals(loaded.options())) {
             options = loaded.options();
             tour.reset();
-            if (!options.touch()) reaction = StudioTouch.Expression.LISTENING;
+            if (!options.touch()) {
+                reaction = StudioTouch.Expression.LISTENING;
+                touches.clearFocus();
+            }
             revision++;
         }
         if (loaded.damaged() && (screen == Screen.ROOM || screen == Screen.DAILY)) {
