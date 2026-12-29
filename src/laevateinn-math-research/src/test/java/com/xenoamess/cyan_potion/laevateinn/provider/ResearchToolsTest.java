@@ -45,6 +45,7 @@ class ResearchToolsTest {
         assertFalse(schema.path("additionalProperties").asBoolean(true));
         assertEquals(JSON.valueToTree(List.of("path", "offset", "length")), schema.path("required"));
         assertEquals(JSON.valueToTree(List.of("Challenge.lean", "claims.json")), schema.at("/properties/path/enum"));
+        assertEquals(Integer.MAX_VALUE, schema.at("/properties/offset/maximum").intValue());
         for (String field : List.of("offset", "length"))
             assertEquals(JSON.valueToTree(List.of("integer", "null")), schema.at("/properties/" + field + "/type"));
         assertFalse(definition.description().contains("old challenge"));
@@ -80,11 +81,32 @@ class ResearchToolsTest {
         for (var input : List.of(JSON.createObjectNode(), args.deepCopy().put("content", "change"),
                 args.deepCopy().set("path", JSON.createArrayNode().add("claims.json")),
                 args.deepCopy().put("offset", -1), args.deepCopy().put("offset", Long.MAX_VALUE),
+                args.deepCopy().put("offset", (long) Integer.MAX_VALUE + 1),
+                args.deepCopy().put("offset", 900).put("length", 0),
+                args.deepCopy().put("offset", 900).put("path", "pages.txt"),
                 args.deepCopy().put("length", 0), args.deepCopy().put("length", 1.5),
                 args.deepCopy().put("length", BigInteger.ONE.shiftLeft(64)), args.deepCopy().put("length", "2"))) {
             String callId = "bad-" + ++id;
             assertThrows(IOException.class, () -> review.call(callId, "read_evidence", input));
         }
+    }
+
+    @Test void pastEndGivesOnlyTheApprovedCodePointRangeAndRequiresAFreshCallToRead() throws Exception {
+        var docs = Map.of("pages.txt", "a🙂𝔸", "article.txt", "");
+        var review = ResearchTools.reviewEvidence(docs, () -> true);
+        var args = evidence("pages.txt").put("offset", 4);
+        assertEquals("[Offset past end (3 Unicode code points). No content read. Retry with an offset from 0 to 2.]",
+                review.call("a", "read_evidence", args));
+        args.put("offset", 1);
+        assertThrows(IOException.class, () -> review.call("a", "read_evidence", args));
+        assertEquals("🙂𝔸", review.call("b", "read_evidence", args));
+        assertEquals("[Offset past end. The document is empty. No content read.]",
+                review.call("c", "read_evidence", evidence("article.txt").put("offset", 1)));
+
+        var checks = new AtomicInteger();
+        var revoked = ResearchTools.reviewEvidence(docs, () -> checks.incrementAndGet() == 1);
+        assertThrows(IOException.class, () -> revoked.call("d", "read_evidence", args.put("offset", 4)));
+        assertEquals(2, checks.get());
     }
 
     @Test void evidencePagesAreLosslessEvenWhenSurrogatePairsCrossUtf16Boundaries() throws Exception {

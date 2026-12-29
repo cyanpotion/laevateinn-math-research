@@ -49,12 +49,14 @@ final class ReviewEvidence {
         var properties = schema.putObject("properties");
         var names = properties.putObject("path").put("type", "string").putArray("enum");
         for (String name : FILES) if (documents.containsKey(name)) names.add(name);
-        properties.putObject("offset").put("minimum", 0).putArray("type").add("integer").add("null");
+        properties.putObject("offset").put("minimum", 0).put("maximum", Integer.MAX_VALUE)
+                .putArray("type").add("integer").add("null");
         properties.putObject("length").put("minimum", 1).putArray("type").add("integer").add("null");
         return new ResearchTools.Definition(NAME, "Read an approved, immutable evidence document. Use a zero-based "
                 + "Unicode code point offset and a positive length. Pass null for defaults. Read up to " + PAGE + " code "
                 + "points per page and follow [next offset=N] until complete. If the response is truncated, retry "
-                + "from the same offset with a shorter length.", schema);
+                + "from the same offset with a shorter length. An offset past the end returns a diagnostic only. "
+                + "Use the indicated range to retry if needed.", schema);
     }
 
     String read(String name, JsonNode args) throws IOException, InterruptedException {
@@ -100,7 +102,12 @@ final class ReviewEvidence {
         }
 
         String page(long offset, long length) throws IOException {
-            if (offset < 0 || offset > points || length <= 0) throw unavailable();
+            if (offset < 0 || offset > Integer.MAX_VALUE || length <= 0) throw unavailable();
+            if (offset > points) {
+                if (points == 0) return "[Offset past end. The document is empty. No content read.]";
+                return "[Offset past end (" + points + " Unicode code points). No content read. "
+                        + "Retry with an offset from 0 to " + (points - 1) + ".]";
+            }
             int start = (int) offset;
             int count = Math.min(points - start, (int) Math.min(length, PAGE));
             int from = text.offsetByCodePoints(starts[start / PAGE], start % PAGE);
