@@ -9,8 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.api.parallel.ResourceLock;
-import org.junit.jupiter.api.parallel.Resources;
 
 import java.io.File;
 import java.io.IOException;
@@ -20,7 +18,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-final class StudioLeanTest {
+final class StudioLeanTest extends ProofLaunchSettings {
     @TempDir Path home;
     private Notebook notebook;
     private Path paper;
@@ -55,60 +53,46 @@ final class StudioLeanTest {
         return text;
     }
 
-    @Test @EnabledOnOs(OS.WINDOWS) @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @Test @EnabledOnOs(OS.WINDOWS)
     void windowsReportUsesEffectiveProfileOrLaunchPairWithoutProbingOrPrintingEither() throws IOException {
-        String name = "laevateinn.proof.wsl";
-        String tools = "laevateinn.proof.toolchain";
-        String oldName = System.clearProperty(name);
-        String oldTools = System.clearProperty(tools);
-        String oldNative = System.clearProperty(StudioProofSettings.NATIVE_ROOT);
         Path profile = home.resolve("profile");
         var preference = LeanToolchains.latest();
-        try {
-            var missing = inspect(preference, profile);
-            assertTrue(missing.contains("默认使用 Elan") && missing.contains("原生检查"));
-            assertTrue(missing.contains("可在") && missing.contains("选用 WSL 2 隔离"));
-            assertTrue(missing.contains("研究设置 → 证明环境"));
-            assertFalse(Files.exists(profile.resolve("proof-machine")));
-            var pair = new ProofEnvironment("PRIVATE-WSL", "/opt/PRIVATE-tools");
-            ProofEnvironment.save(profile, Optional.empty(), Optional.of(pair));
-            var unlocked = inspect(preference, profile);
-            assertTrue(unlocked.contains("档案已保存") && unlocked.contains("固定 Lean"));
-            write("lean/lean-toolchain", "4.10.0");
-            var saved = inspect(preference, profile);
-            assertTrue(saved.contains("档案已保存") && saved.contains("仅确认配置格式"));
-            assertTrue(saved.contains("检查失败不会自动切回原生"));
-            assertTrue(saved.contains("未启动 WSL") && saved.contains("未探测发行版"));
-            assertFalse(saved.contains("补齐与本篇版本锁一致的 Lean 和 Lake"));
-            assertFalse(saved.contains("本机工具  ·  Lean"));
-            System.setProperty(name, "PRIVATE-Launch");
-            assertTrue(inspect(preference, profile).contains("启动参数缺一项"));
-            System.setProperty(tools, "PRIVATE-invalid");
-            var invalid = inspect(preference, profile);
-            assertTrue(invalid.contains("启动参数格式无效") && invalid.contains("不会回退"));
-            assertFalse(invalid.contains("档案已保存"));
-            System.setProperty(tools, "/opt/PRIVATE-launch");
-            assertTrue(inspect(preference, profile).contains("优先使用启动参数"));
-            System.setProperty(StudioProofSettings.NATIVE_ROOT, home.resolve("PRIVATE-Native").toString());
-            assertTrue(inspect(preference, profile).contains("原生与 WSL 启动参数冲突"));
-            assertEquals(Optional.of(pair), ProofEnvironment.load(profile));
-            System.clearProperty(name);
-            System.clearProperty(tools);
-            var nativeOnly = inspect(preference, profile);
-            assertTrue(nativeOnly.contains("指定原生工具链，优先于档案设置"));
-            assertFalse(nativeOnly.contains("档案已保存"));
-            System.clearProperty(StudioProofSettings.NATIVE_ROOT);
-            Files.writeString(profile.resolve("proof-machine/wsl.json"), "PRIVATE data");
-            assertTrue(inspect(preference, profile).contains("无法安全读取档案设置"));
-            assertEquals("4.10.0", Files.readString(paper.resolve("lean/lean-toolchain")));
-        } finally {
-            if (oldName == null) System.clearProperty(name);
-            else System.setProperty(name, oldName);
-            if (oldNative == null) System.clearProperty(StudioProofSettings.NATIVE_ROOT);
-            else System.setProperty(StudioProofSettings.NATIVE_ROOT, oldNative);
-            if (oldTools == null) System.clearProperty(tools);
-            else System.setProperty(tools, oldTools);
-        }
+        var missing = inspect(preference, profile);
+        assertTrue(missing.contains("默认使用 Elan") && missing.contains("原生检查"));
+        assertTrue(missing.contains("可在") && missing.contains("选用 WSL 2 隔离"));
+        assertTrue(missing.contains("研究设置 → 证明环境"));
+        assertFalse(Files.exists(profile.resolve("proof-machine")));
+        var pair = new ProofEnvironment("PRIVATE-WSL", "/opt/PRIVATE-tools");
+        ProofEnvironment.save(profile, Optional.empty(), Optional.of(pair));
+        var unlocked = inspect(preference, profile);
+        assertTrue(unlocked.contains("档案已保存") && unlocked.contains("固定 Lean"));
+        write("lean/lean-toolchain", "4.10.0");
+        var saved = inspect(preference, profile);
+        assertTrue(saved.contains("档案已保存") && saved.contains("仅确认配置格式"));
+        assertTrue(saved.contains("检查失败不会自动切回原生"));
+        assertTrue(saved.contains("未启动 WSL") && saved.contains("未探测发行版"));
+        assertFalse(saved.contains("补齐与本篇版本锁一致的 Lean 和 Lake"));
+        assertFalse(saved.contains("本机工具  ·  Lean"));
+        System.setProperty(WSL, "PRIVATE-Launch");
+        assertTrue(inspect(preference, profile).contains("启动参数缺一项"));
+        System.setProperty(TOOLCHAIN, "PRIVATE-invalid");
+        var invalid = inspect(preference, profile);
+        assertTrue(invalid.contains("启动参数格式无效") && invalid.contains("不会回退"));
+        assertFalse(invalid.contains("档案已保存"));
+        System.setProperty(TOOLCHAIN, "/opt/PRIVATE-launch");
+        assertTrue(inspect(preference, profile).contains("优先使用启动参数"));
+        System.setProperty(StudioProofSettings.NATIVE_ROOT, home.resolve("PRIVATE-Native").toString());
+        assertTrue(inspect(preference, profile).contains("原生与 WSL 启动参数冲突"));
+        assertEquals(Optional.of(pair), ProofEnvironment.load(profile));
+        System.clearProperty(WSL);
+        System.clearProperty(TOOLCHAIN);
+        var nativeOnly = inspect(preference, profile);
+        assertTrue(nativeOnly.contains("指定原生工具链，优先于档案设置"));
+        assertFalse(nativeOnly.contains("档案已保存"));
+        System.clearProperty(StudioProofSettings.NATIVE_ROOT);
+        Files.writeString(profile.resolve("proof-machine/wsl.json"), "PRIVATE data");
+        assertTrue(inspect(preference, profile).contains("无法安全读取档案设置"));
+        assertEquals("4.10.0", Files.readString(paper.resolve("lean/lean-toolchain")));
     }
 
     @Test @EnabledOnOs(OS.WINDOWS)
@@ -139,27 +123,22 @@ final class StudioLeanTest {
         assertEquals("4.88.1", Files.readString(paper.resolve("lean/lean-toolchain")));
     }
 
-    @Test @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @Test
     void nativeOverrideInspectsOnlyTheChosenFilesAndNeverEchoesThePath() throws IOException {
         write("lean/lean-toolchain", "4.88.1");
         var root = Files.createDirectories(home.resolve("PRIVATE-override"));
         Files.writeString(root.resolve("lean-toolchain"), "4.88.1");
         String key = StudioProofSettings.NATIVE_ROOT;
-        String previous = System.setProperty(key, root.toString());
-        try {
-            var source = inspect(LeanToolchains.latest());
-            assertTrue(source.contains("指定原生工具链"));
-            assertTrue(source.contains("不出具核验回执"));
-            if (File.separatorChar == '\\') assertTrue(source.contains("版本标记与本篇锁一致"));
-            for (String invalid : new String[]{"", "relative", paper.toString(), home.toString()}) {
-                System.setProperty(key, invalid);
-                var invalidReport = inspect(LeanToolchains.latest());
-                assertTrue(invalidReport.contains("原生工具链根目录无效") && invalidReport.contains("不会回退"));
-                assertFalse(invalidReport.contains("版本标记与本篇锁一致"));
-            }
-        } finally {
-            if (previous == null) System.clearProperty(key);
-            else System.setProperty(key, previous);
+        System.setProperty(key, root.toString());
+        var source = inspect(LeanToolchains.latest());
+        assertTrue(source.contains("指定原生工具链"));
+        assertTrue(source.contains("不出具核验回执"));
+        if (File.separatorChar == '\\') assertTrue(source.contains("版本标记与本篇锁一致"));
+        for (String invalid : new String[]{"", "relative", paper.toString(), home.toString()}) {
+            System.setProperty(key, invalid);
+            var invalidReport = inspect(LeanToolchains.latest());
+            assertTrue(invalidReport.contains("原生工具链根目录无效") && invalidReport.contains("不会回退"));
+            assertFalse(invalidReport.contains("版本标记与本篇锁一致"));
         }
     }
 

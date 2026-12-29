@@ -3,8 +3,6 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofEnvironment;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.api.parallel.ResourceLock;
-import org.junit.jupiter.api.parallel.Resources;
 
 import java.io.File;
 import java.io.IOException;
@@ -18,8 +16,7 @@ import java.util.function.Consumer;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
-@ResourceLock(Resources.SYSTEM_PROPERTIES)
-class StudioProofSettingsTest {
+class StudioProofSettingsTest extends ProofLaunchSettings {
     private static final String BLANK = "WSL发行版=\n工具链根目录=";
     private static final String INPUT = "WSL发行版=ProofOnly_21\n工具链根目录=/opt/isolated/lean-test";
     private static final ProofEnvironment SAVED = new ProofEnvironment("ProofOnly_21", "/opt/isolated/lean-test");
@@ -83,10 +80,8 @@ class StudioProofSettingsTest {
     }
 
     @Test void nativePropertyOverridesSavedWslButConflictsWithExplicitWsl() throws IOException {
-        String key = "laevateinn.proof.nativeRoot";
-        String wsl = "laevateinn.proof.wsl";
-        String previous = System.setProperty(key, root.resolve("PRIVATE-tools").toString());
-        String oldWsl = System.clearProperty(wsl);
+        String nativeRoot = root.resolve("PRIVATE-tools").toString();
+        System.setProperty(StudioProofSettings.NATIVE_ROOT, nativeRoot);
         try (var room = room()) {
             ProofEnvironment.save(profile(), Optional.empty(), Optional.of(SAVED));
             room.editor = (title, form, accept) -> {
@@ -96,20 +91,22 @@ class StudioProofSettingsTest {
             };
             StudioProofSettings.editWindows(room, profile());
             assertTrue(room.message.contains("优先使用启动参数"));
-            System.setProperty(wsl, "PRIVATE-Launch");
             room.editor = (title, form, accept) -> {
                 assertTrue(form.contains("启动参数冲突"));
                 assertFalse(form.contains("PRIVATE"));
                 accept.accept(form);
             };
-            StudioProofSettings.editWindows(room, profile());
-            assertTrue(room.message.contains("启动参数冲突"));
-            assertEquals(Optional.of(SAVED), ProofEnvironment.load(profile()));
-        } finally {
-            if (previous == null) System.clearProperty(key);
-            else System.setProperty(key, previous);
-            if (oldWsl == null) System.clearProperty(wsl);
-            else System.setProperty(wsl, oldWsl);
+            for (String key : List.of(WSL, TOOLCHAIN)) {
+                String override = key.equals(WSL) ? "PRIVATE-Launch" : "/opt/PRIVATE-tools";
+                System.setProperty(key, override);
+                StudioProofSettings.editWindows(room, profile());
+                assertTrue(room.message.contains("启动参数冲突"));
+                assertFalse(room.message.contains("PRIVATE"));
+                assertEquals(Optional.of(SAVED), ProofEnvironment.load(profile()));
+                assertEquals(nativeRoot, System.getProperty(StudioProofSettings.NATIVE_ROOT));
+                assertEquals(override, System.getProperty(key));
+                System.clearProperty(key);
+            }
         }
     }
 
@@ -152,22 +149,22 @@ class StudioProofSettingsTest {
     }
 
     @Test void launchOverrideIsDisclosedButNeverCopiedIntoOrReplacedByTheForm() throws IOException {
-        String key = "laevateinn.proof.wsl";
-        String previous = System.setProperty(key, "TemporaryOverride_19");
+        System.setProperty(WSL, "TemporaryOverride_19");
         try (var room = room()) {
             room.editor = (title, form, accept) -> {
                 assertTrue(form.contains("启动参数优先"));
+                assertTrue(form.contains("缺项或无效时不会改用下方设置"));
                 assertFalse(form.contains("TemporaryOverride_19"));
                 assertTrue(form.contains(BLANK));
                 accept.accept(INPUT);
             };
             StudioProofSettings.editWindows(room, profile());
             assertEquals(Optional.of(SAVED), ProofEnvironment.load(profile()));
-            assertEquals("TemporaryOverride_19", System.getProperty(key));
+            assertEquals("TemporaryOverride_19", System.getProperty(WSL));
+            assertNull(System.getProperty(TOOLCHAIN));
+            assertNull(System.getProperty(StudioProofSettings.NATIVE_ROOT));
             assertTrue(room.message.contains("仍以启动参数为准"));
-        } finally {
-            if (previous == null) System.clearProperty(key);
-            else System.setProperty(key, previous);
+            assertFalse(room.message.contains("TemporaryOverride_19"));
         }
     }
 
