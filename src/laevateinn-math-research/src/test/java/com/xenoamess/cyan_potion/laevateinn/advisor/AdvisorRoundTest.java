@@ -336,23 +336,38 @@ class AdvisorRoundTest {
         assertEquals(5, requests.size());
     }
 
+    private void rejectedSearch(String items, Diagnostic expected, String reason) {
+        replies.add(completed(items));
+        var failure = failure(true);
+        assertEquals(Delivery.ACCEPTED, failure.delivery());
+        assertEquals(expected, failure.diagnostic());
+        assertTrue(failure.getMessage().contains(reason), expected.name());
+    }
+
     @Test void aSearchNeedsRealToolOrFinalCitationMetadataEvenWithALinkInTheAnswer() throws Exception {
         String empty = SEARCH.replace("https://math.example.test/tree", "file:///private");
         String claim = MESSAGE.replace("result", "https://math.example.test/tree");
-        for (String items : List.of(claim, SEARCH.replace("completed", "failed") + "," + claim,
-                SEARCH.replace("\"search\"", "\"open_page\"") + "," + claim, empty + "," + claim,
-                SEARCH.replace("math.example.test", "127.0.0.1") + "," + claim,
-                SEARCH.replace("math.example.test", "user@math.example.test") + "," + claim)) {
-            replies.add(completed(items));
-            var failure = failure(true);
-            assertEquals(Delivery.ACCEPTED, failure.delivery());
-            assertTrue(failure.getMessage().contains("检索"));
+        rejectedSearch(claim, Diagnostic.SEARCH_UNVERIFIED, "未确认联网检索完成");
+        rejectedSearch(SEARCH.replace("completed", "failed") + "," + claim,
+                Diagnostic.SEARCH_ACTION_FAILED, "网页操作未成功或回执有误");
+        rejectedSearch(SEARCH.replace("\"status\":\"completed\",", "") + "," + claim,
+                Diagnostic.SEARCH_STATUS_MISSING, "缺少网页工具的完成状态");
+        rejectedSearch(SEARCH.replace("\"search\"", "\"open_page\"") + "," + claim,
+                Diagnostic.SEARCH_UNVERIFIED, "未确认联网检索完成");
+        String page = """
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page",
+                "url":"https://math.example.test/tree"}}""";
+        rejectedSearch(page + "," + claim, Diagnostic.SEARCH_PAGES_ONLY, "缺少独立检索记录");
+        for (String invalid : List.of(empty, SEARCH.replace("math.example.test", "127.0.0.1"),
+                SEARCH.replace("math.example.test", "user@math.example.test"))) {
+            rejectedSearch(invalid + "," + claim, Diagnostic.NO_SOURCE, "未返回可用的来源证据");
         }
         String annotated = MESSAGE.replace("\"text\":", """
                 "annotations":[{"type":"url_citation","url":"https://math.example.test/tree"}],"text":""");
+        rejectedSearch(annotated, Diagnostic.SEARCH_UNVERIFIED, "未确认联网检索完成");
         replies.add(completed(empty + "," + annotated));
         assertEquals("{\"result\":1}", advisor.executeRound(owner, COORDINATOR, true, previews::add));
-        assertEquals(7, requests.size());
+        assertEquals(10, requests.size());
     }
 
     @Test void refusalOfAReconnectCannotRefundAnEarlierAttemptOnTheSameTicket() {
