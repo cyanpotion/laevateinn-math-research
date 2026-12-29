@@ -53,12 +53,21 @@ public final class LegacyImport {
     private static final class Roots {
         final Path source, target;
         final Object sourceKey;
+        private final Path ancestor;
+        private final Object ancestorKey;
         private Object targetKey;
 
         Roots(Path source, Path target) throws IOException {
             this.source = source;
             this.target = target;
             sourceKey = RecoveryFiles.fileKey(source);
+            // The shelf may not exist yet. Bind its nearest existing parent, including the volume root.
+            Path parent = target.getParent();
+            while (parent.getParent() != null && Files.notExists(parent, LinkOption.NOFOLLOW_LINKS)) {
+                parent = parent.getParent();
+            }
+            ancestor = parent;
+            ancestorKey = CollectionMigration.parentKey(parent);
         }
 
         Review review(Notebook notebook) throws IOException {
@@ -77,6 +86,7 @@ public final class LegacyImport {
         synchronized void check() throws IOException {
             try {
                 if (!sourceKey.equals(RecoveryFiles.fileKey(source))) throw new IOException();
+                if (!ancestorKey.equals(CollectionMigration.parentKey(ancestor))) throw new IOException();
                 PreviewFiles.root(target, true);
                 if (targetKey != null) {
                     if (!targetKey.equals(RecoveryFiles.fileKey(target))) throw new IOException();

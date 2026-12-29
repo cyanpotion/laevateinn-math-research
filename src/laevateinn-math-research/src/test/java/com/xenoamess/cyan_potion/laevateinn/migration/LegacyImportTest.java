@@ -202,6 +202,26 @@ class LegacyImportTest {
         assertTrue(notebook.store().list().isEmpty());
     }
 
+    @Test void uncreatedShelfCannotFollowAReplacedAncestorAfterApproval() throws Exception {
+        Path drive = Files.createDirectory(home.resolve("目标盘"));
+        Path shelf = drive.resolve("资料/旧稿");
+        var notebook = new Notebook(home, home.resolve("profile"), shelf);
+        var source = put("a/main.md", "Reviewed manuscript");
+        var selected = LegacyImport.plan(old(), notebook).select("1");
+        assertTrue(Files.notExists(shelf.getParent()));
+
+        Files.move(drive, home.resolve("离线"));
+        Files.createDirectory(drive);
+        var denied = assertThrows(IOException.class, selected::run);
+        assertFalse(denied.getMessage().contains(drive.toString()));
+        assertTrue(Files.notExists(shelf.getParent()));
+        assertEquals("Reviewed manuscript", Files.readString(source));
+
+        var reviewed = LegacyImport.plan(old(), notebook).select("1").run();
+        assertEquals(List.of(IMPORTED), statuses(reviewed), reviewed.report());
+        assertEquals("Reviewed manuscript", notebook.legacySource(reviewed.items().getFirst().paperId()).orElseThrow());
+    }
+
     @Test void concurrentWindowsCreateOneArchiveAndReportOnlyOneNewPaper() throws Exception {
         put("a/main.md", "One edition");
         var first = LegacyImport.plan(old(), book()).select("1");
