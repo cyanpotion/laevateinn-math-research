@@ -6,15 +6,34 @@ import com.xenoamess.cyan_potion.laevateinn.sources.ReadingPassages.Passage;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.window.ChatFilePicker;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.StringJoiner;
 import java.util.function.Consumer;
 
 /** Per-conversation snapshots. Only the game thread mutates the selection. */
 final class StudioChatAttachments {
     enum Origin { NONE, TOPIC, MANUSCRIPT, IMPORTED }
     private record Reading(String key, Notebook library, Origin origin, Passage passage) {}
+
+    private enum Failure {
+        SENSITIVE("疑含密码或密钥"), INTERRUPTED("读取中断"), UNREADABLE("读取失败");
+
+        final String label;
+        Failure(String label) { this.label = label; }
+
+        static Failure of(Exception failure) {
+            if (failure instanceof ChatDocument.SensitiveContent) return SENSITIVE;
+            return failure instanceof InterruptedIOException ? INTERRUPTED : UNREADABLE;
+        }
+
+        static String retry(boolean sensitive) {
+            return sensitive ? "请移除敏感内容后重选。" : "请重新选择。";
+        }
+    }
 
     private static final int ROWS = 6;
     private final LinkedHashMap<String, ChatDocument> selected = new LinkedHashMap<>();
@@ -138,7 +157,8 @@ final class StudioChatAttachments {
     private void load(ResearchSession s, Paper paper, int version, int at, boolean fromDesk) {
         var notebook = s.notebook;
         String key = key(paper, version);
-        int job = start("正在读取「" + paper.title() + "」…");
+        String source = fromDesk ? "当前材料" : "书架材料";
+        int job = start("正在读取" + source + "…");
         Thread.startVirtualThread(() -> {
             try {
                 var origin = notebook.kind(paper.id()) == Notebook.Kind.IMPORTED ? Origin.IMPORTED
@@ -159,8 +179,9 @@ final class StudioChatAttachments {
                     library = notebook;
                 });
             } catch (IOException | RuntimeException failure) {
+                var problem = Failure.of(failure);
                 finish(s, job, notebook, () -> {
-                    notice = "未能附上这份材料，请检查原件或重新选择。";
+                    notice = source + problem.label + "，未加入。" + Failure.retry(problem == Failure.SENSITIVE);
                     if (fromDesk) panel = true;
                 });
             }
@@ -188,35 +209,63 @@ final class StudioChatAttachments {
         });
     }
 
+    private static String fileNotice(EnumMap<Failure, Integer> failures) {
+        var summary = new StringJoiner("、");
+        failures.forEach((problem, count) -> summary.add(count + " 份" + problem.label));
+        return summary + "，未加入。" + Failure.retry(failures.containsKey(Failure.SENSITIVE));
+    }
+
+    // Never forward a platform diagnostic, which may include a path or file contents.
+    private static String pickerNotice(String warning) {
+        return switch (warning) {
+            case "已有附件选择窗口，请先完成或取消选择。", "无法选择聊天附件，请重试。",
+                 "未能读取所选文件，请核对格式和权限。" -> warning;
+            case null, default -> "文件选择失败，请重试。";
+        };
+    }
+
     private void files(ResearchSession s) {
+        var previous = notice;
         int job = start("正在选择文件…");
         var notebook = s.notebook;
-        chooser.accept((paths, warning) -> Thread.startVirtualThread(() -> {
+        ChatFilePicker.Reply reply = (paths, warning) -> Thread.startVirtualThread(() -> {
+            if (paths.isEmpty()) {
+                String message = "".equals(warning) ? previous : pickerNotice(warning);
+                finish(s, job, notebook, () -> notice = message);
+                return;
+            }
+            s.postChatUpdate(() -> {
+                if (request == job && busy) notice = "正在读取所选文件…";
+            });
             var result = new ArrayList<ChatDocument>();
+            var failures = new EnumMap<Failure, Integer>(Failure.class);
             for (var path : paths) {
                 try {
                     result.add(ChatDocument.file(path));
                 } catch (IOException | RuntimeException badFile) {
-                    // Keep the readable selections, without exposing a path in a failure message.
+                    failures.merge(Failure.of(badFile), 1, Integer::sum);
                 }
             }
             finish(s, job, notebook, () -> {
-                if (!paths.isEmpty()) {
+                if (!result.isEmpty()) {
                     result.forEach(this::add);
                     shelf = false;
                     page = pages() - 1;
                 }
-                notice = result.size() == paths.size() ? warning
-                        : "有 " + (paths.size() - result.size()) + " 份文件未加入，请检查格式、权限或敏感信息。";
+                if (!failures.isEmpty()) notice = fileNotice(failures);
             });
-        }));
+        });
+        try {
+            chooser.accept(reply);
+        } catch (RuntimeException unavailable) {
+            finish(s, job, notebook, () -> notice = "文件选择失败，请重试。");
+        }
     }
 
     void press(ResearchSession s, String id) {
         if (id.equals("chat_attach_done")) { close(); return; }
         if (id.equals("chat_attachments")) { panel = true; return; }
         if (!panel || busy) return;
-        notice = "";
         switch (id) {
             case "chat_files" -> files(s);
             case "chat_shelf" -> pickShelf(s);
