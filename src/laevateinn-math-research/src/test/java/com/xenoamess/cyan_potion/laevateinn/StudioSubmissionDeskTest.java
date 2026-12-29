@@ -94,6 +94,31 @@ class StudioSubmissionDeskTest {
         }
     }
 
+    @Test void websiteConsentUsesReadOnlyPreviewWithNoAutomaticApprovalOrDoubleClick() throws Exception {
+        try (var s = room()) {
+            click(s, "help_submit");
+            String action = "第 1 版 · journal.example\n上传本版归档原件 main.pdf";
+            var approvals = new java.util.ArrayList<String>();
+            for (String choice : List.of("approval_cancel", "approval_confirm")) {
+                s.review(StudioApprovalPanel.PORTAL_ACTION, false).show("请核对网站", action, approvals::add);
+                assertFalse(s.form.showing());
+                assertTrue(s.approval.showing());
+                while (!visible(s, "approval_confirm")) {
+                    s.tick();
+                    Thread.sleep(5);
+                }
+                var button = s.state().path("controls").valueStream()
+                        .filter(c -> "approval_confirm".equals(c.path("id").asText())).findFirst().orElseThrow();
+                assertTrue(button.path("x").asInt() < 510 && button.path("y").asInt() > 633);
+                assertTrue(approvals.isEmpty());
+                click(s, choice);
+                assertFalse(s.approval.showing());
+                assertTrue(s.submissionOpen());
+            }
+            assertEquals(List.of(action), approvals);
+        }
+    }
+
     @Test void verifiedReceiptImmediatelyResolvesTheUncertainClickAndRemainsAfterReopening() throws Exception {
         try (var s = room()) {
             var thread = new StudioSubmissionThread(s);

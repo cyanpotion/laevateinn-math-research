@@ -179,9 +179,10 @@ final class StudioSubmissionDesk implements AutoCloseable {
         var plan = thread.plan();
         var window = browser;
         if (plan == null || !linked()) return;
-        s.edit("仅授权这一步  ·  请在浏览器逐项核对", thread.confirm(plan), answer -> {
+        s.review(StudioApprovalPanel.PORTAL_ACTION, false).show(
+                "请检查浏览器中打开的期刊网站。确认后会立即执行下列操作。", thread.confirm(plan), answer -> {
             if (answer == null || !active()) return;
-            if (!answer.equals(thread.confirm(plan) + "同意执行")) {
+            if (!thread.confirm(plan).equals(answer)) {
                 s.message = "没有收到这一步的授权，未操作网站。";
                 return;
             }

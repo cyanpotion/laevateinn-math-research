@@ -131,7 +131,7 @@ class StudioSubmissionPortalTest {
     }
 
     private static void approve(StudioSubmissionThread thread, PortalBrowser browser, Plan plan) throws IOException {
-        String approved = thread.confirm(plan) + "同意执行";
+        String approved = thread.confirm(plan);
         thread.perform(plan, approved, browser);
         assertNull(thread.plan());
         assertThrows(IOException.class, () -> thread.perform(plan, approved, browser));

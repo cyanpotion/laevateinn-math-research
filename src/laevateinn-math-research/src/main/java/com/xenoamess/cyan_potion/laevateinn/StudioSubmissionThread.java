@@ -246,12 +246,12 @@ final class StudioSubmissionThread {
 
     String confirm(Plan proposal) {
         return "请在浏览器核对期刊、稿件、作者、附件和全部声明。网页可能立即向期刊发送内容。\n"
-                + proposal.summary() + "\n\n仅允许执行上述一步。若同意，在末行填「同意执行」。\n确认=";
+                + proposal.summary() + "\n\n授权仅对本次显示的操作有效。";
     }
 
     void perform(Plan approved, String answer, PortalBrowser browser) throws IOException {
         if (approved == null || approved != plan || uncertain()
-                || !answer.equals(confirm(approved) + "同意执行")) throw new IOException();
+                || !confirm(approved).equals(answer)) throw new IOException();
         current(log.head());
         plan = null;
         if (!approved.page().equals(PortalForm.inspect(browser))) {

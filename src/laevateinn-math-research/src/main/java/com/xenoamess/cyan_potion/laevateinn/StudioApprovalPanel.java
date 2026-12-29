@@ -9,6 +9,7 @@ final class StudioApprovalPanel {
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x8A541B),
             MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), ALERT = new Color(0x963F2A);
     private static final int LEFT = 78, WIDTH = 766, TEXT = 18, ROWS = 14;
+    static final String PORTAL_ACTION = "期刊网站操作";
     static final String RESEARCH_REMINDER = "请核对账号和材料。复核和格式修正另计请求。";
 
     private final String heading, title, payload;
@@ -96,10 +97,16 @@ final class StudioApprovalPanel {
         // Keep the first approval clear of the desk and queue launch buttons. A repeated
         // click on either approval lands on the other panel's notice, never on an action.
         c.button("approval_cancel", "取消", LEFT, 659, 138, 50, false, true);
-        String confirm = continueChat ? "确认续聊" : rebind ? "确认换号并授权" : "确认授权";
+        boolean portal = PORTAL_ACTION.equals(heading);
+        String confirm = portal ? "确认执行这一步" : continueChat ? "确认续聊" : rebind ? "确认换号并授权" : "确认授权";
         if (!layout.ready()) c.disabledButton(confirm, rebind ? 644 : 236, 659, 200, 50);
         else c.button("approval_confirm", confirm, rebind ? 644 : 236, 659, 200, 50, true, true);
         int notice = rebind ? 242 : 468;
+        if (portal) {
+            c.text("请核对网站、内容和附件。", notice, 677, 17, MUTED);
+            c.text("执行后可能立即向期刊递交材料。", notice, 703, 18, ALERT);
+            return;
+        }
         String reminder = continueChat ? "取消后保留草稿和历史，不发送消息。" : rebind ? "取消将保留原账号关联。"
                 : switch (heading) {
                     case "委托自动研究", "批量委托" -> RESEARCH_REMINDER;
