@@ -22,6 +22,30 @@ class ReferenceAnchorTest {
         }
     }
 
+    @Test void authorAbbreviationBeforeTheMarkerKeepsTheClaimAndItsPage() throws IOException {
+        for (String authors : List.of("Smith et al.", "Smith et\u00a0al.")) {
+            String claim = "The bound follows from " + authors;
+            String body = "Other results hold. " + claim + " [1]. Next case." + REFERENCES;
+            ReferenceStageInventory.checkStructure(body);
+            var index = ReferenceStageInventory.scan("", "", body, "\f[1]\f[1]");
+            var site = index.uses().getFirst();
+            assertTrue(site.supportsClaim(claim));
+            assertTrue(site.overlap(claim, "The bound"));
+            assertFalse(site.supportsClaim("Other results"));
+            assertFalse(site.supportsClaim("Next case"));
+            assertFalse(site.supportsClaim("[1]"));
+            assertEquals(2, index.sites().get("C1").page());
+            assertEquals(body.indexOf("[1]") + 1, site.column());
+        }
+    }
+
+    @Test void anAbbreviationAtTheEndOfThePreviousSentenceCannotSupplyTheClaim() throws IOException {
+        String body = "This was proved by Smith et al. A different result holds [1]." + REFERENCES;
+        var site = ReferenceStageInventory.scan("", "", body, body).uses().getFirst();
+        assertTrue(site.supportsClaim("A different result holds"));
+        assertFalse(site.supportsClaim("This was proved"));
+    }
+
     @Test void detachedMarkersFailBeforeSavingButRemainAddressableForRepair() throws IOException {
         for (String suffix : List.of(". [1]", ".\n[1]", ".\r\n[1][1].", "; [1]", ". [1]. Another result follows.")) {
             String body = "Paths are finite [1]. Trees are connected" + suffix + REFERENCES;

@@ -51,6 +51,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
             + "(?:" + MISSING_CITATION + "|" + CITATION + "))?\\s*+[\\]］])"
             + "|[(（]\\s*+" + TODO + MISSING_CITATION + "\\s*+[)）]");
     private static final Pattern RANGE = Pattern.compile("(?U)" + MARKER + "\\s*+(?:[\\p{Pd}−]++|\\.{2,3}|…)\\s*+" + MARKER);
+    private static final Pattern AUTHOR_CITATION = Pattern.compile("(?i)\\bet\\h++al\\.(?=\\h++" + MARKER + ")");
     private static final Pattern SENTENCE_END = Pattern.compile("(?<!\\b\\p{L})[.!?]\\h++(?=[A-Z·\\[])|;\\h++");
     private static final Pattern DOI = Pattern.compile("(?i)\\b10\\.[0-9]{4,9}/[^\\s]+");
     private static final Pattern YEAR = Pattern.compile("\\b[12][0-9]{3}\\b");
@@ -339,7 +340,10 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                 // A paragraph can cite different results, even from the same source. Do not let a
                 // quotation from an earlier sentence stand in for every occurrence on the line.
                 var marker = MARKER.matcher(masked[index]);
-                var breaks = SENTENCE_END.matcher(masked[index]);
+                // In "Smith et al. [1]" the period belongs to the attribution. Mask it only
+                // for sentence splitting, preserving the original claim and all offsets.
+                var prose = AUTHOR_CITATION.matcher(masked[index]).replaceAll(m -> m.group().replace('.', ' '));
+                var breaks = SENTENCE_END.matcher(prose);
                 int from = 0;
                 int end = breaks.find() ? breaks.end() : lines[index].length();
                 String sentence = null;
