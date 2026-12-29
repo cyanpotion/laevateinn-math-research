@@ -30,6 +30,7 @@ class StudioSearchHistoryTest {
     private static final JsonMapper JSON = new JsonMapper();
     private static final String SURVEY = "research/journal/search-sources.md";
     private static final String PRIVATE_REPLY = "请勿显示原始答复 viewer@example.org";
+    private static final String DERIVATIVE = "判定树中每条边是否都是桥，用于识别断开连通性的单边故障";
     private static final Path HOME = Path.of(".");
     @TempDir Path profile;
     private Notebook book;
@@ -55,6 +56,10 @@ class StudioSearchHistoryTest {
         var context = new Stage.Context(book, HOME, profile, run, 0, 70, revision);
         var data = JSON.createObjectNode().put("channels", "合成期刊目录").put("terms", "path length")
                 .put("limits", "尚未查阅非英文文献");
+        if (from.history().stream().anyMatch(event -> event.action() == ResearchRun.Action.DERIVE)) {
+            data.put("derivative", DERIVATIVE).put("terms", "bridges in trees");
+            comparison = "删边后若两端仍连通，原树上两端之间就有两条不同的路径。";
+        }
         var prior = data.putArray("prior");
         for (int n = 1; n <= count; n++) {
             prior.addObject().put("reference", "A. Example, Paths " + n + " (2024).")
@@ -71,7 +76,7 @@ class StudioSearchHistoryTest {
         String path = "research/opening/attempt-" + run.history().size() + "-prior.txt";
         assertTrue(receipt.location().startsWith(path + "#"));
         if (legacy) receipt = new StepReport.Receipt(receipt.check(), revision, receipt.source(), path);
-        String quote = "前作定理一覆盖原问题。";
+        String quote = "前作定理一覆盖当前问题。";
         var report = new StepReport(revision, quote + PRIVATE_REPLY, Meaning.COLLISION, quote, List.of(),
                 List.of(receipt));
         var finished = book.saveRun(id, run.finish(run.pending().id(), report));
@@ -128,6 +133,9 @@ class StudioSearchHistoryTest {
         assertThrows(IOException.class, () -> StudioSearchHistory.report(book, run));
         var newRun = collide(List.of());
         var fresh = StudioSearchHistory.report(book, newRun);
+        assertTrue(fresh.contains(DERIVATIVE), fresh);
+        assertTrue(fresh.contains("bridges in trees"));
+        assertFalse(fresh.contains("path length"));
         assertTrue(fresh.contains("无可用回传"), fresh);
         assertTrue(fresh.contains("未匹配编号 [1]、[2]"));
         assertFalse(fresh.contains("匹配（检索页 1）"));
@@ -140,6 +148,7 @@ class StudioSearchHistoryTest {
             var bytes = book.store().readCommittedEvidence(id, path, 4 << 20).orElseThrow();
             String view = StudioSearchHistory.report(book, run);
             assertTrue(view.contains("匹配（检索页 1）"), view);
+            assertEquals(i == 1, view.contains(DERIVATIVE));
             assertFalse(view.contains("旧回执"));
             // Change both the retrieved page and the citation. The table still matches itself.
             String changed = new String(bytes, UTF_8).replace("example.org/path1", "example.org/path7");
@@ -149,6 +158,7 @@ class StudioSearchHistoryTest {
             String rejected = StudioSearchHistory.report(book, run);
             assertTrue(rejected.contains("开题回执与本机存档无法核对"), rejected);
             assertFalse(rejected.contains("example.org"));
+            assertFalse(rejected.contains(DERIVATIVE));
             assertFalse(rejected.contains("旧回执"));
             if (i == 0) {
                 book.saveRun(id, run.derive());
