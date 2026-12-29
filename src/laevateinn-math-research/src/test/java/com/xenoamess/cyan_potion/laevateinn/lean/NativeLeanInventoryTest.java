@@ -27,6 +27,62 @@ final class NativeLeanInventoryTest {
         return root;
     }
 
+    private static Path module(Path root, String name) throws IOException {
+        var base = root.resolve("lib/lean").resolve(name);
+        Files.createDirectories(base.getParent());
+        Files.writeString(base.resolveSibling(base.getFileName() + ".olean"), "synthetic module");
+        Files.writeString(base.resolveSibling(base.getFileName() + ".ir"), "synthetic IR");
+        return Files.writeString(base.resolveSibling(base.getFileName() + ".ir.sig"), "synthetic signature");
+    }
+
+    private NativeLeanInventory preparation(Path root) {
+        var pin = LeanToolchains.local("4.37.1", root);
+        return NativeLeanInventory.discover(home.resolve("shelf/paper"), pin, pin, null, "");
+    }
+
+    @Test void preparationReportsMissingTransitiveIrWithoutBlockingOrdinaryProofs() throws IOException {
+        Path root = tools("PRIVATE");
+        module(root, "Init");
+        var signature = module(root, "Init/Data/PrivateDependency");
+        assertFalse(preparation(root).incompleteModuleFiles());
+        Files.delete(signature);
+        var report = preparation(root);
+        assertTrue(report.filesPresent());
+        assertTrue(report.incompleteModuleFiles());
+        for (String message : List.of("module", ".ir.sig", "完整解压官方 Lean 4.37.1 Windows", "lib 下的 lean", "未运行程序"))
+            assertTrue(report.summary().contains(message));
+        for (String detail : List.of("PRIVATE", "/", "\\", "通过")) assertFalse(report.summary().contains(detail));
+        assertFalse(report.toString().contains("PRIVATE"));
+        assertTrue(Files.notExists(signature));
+        assertTrue(NativeLeanInventory.inspect(root, "4.37.1").filesPresent());
+        var other = LeanToolchains.local(LOCK, root);
+        assertFalse(NativeLeanInventory.discover(home.resolve("shelf/paper"), other, other, null, "")
+                .summary().contains(".ir.sig"));
+        Files.writeString(signature, "restored");
+        assertFalse(preparation(root).summary().contains(".ir.sig"));
+    }
+
+    @Test void optionalStdMustHaveItsOwnReadablePairsWhenInstalled() throws IOException {
+        var root = tools("elan/toolchains/leanprover--lean4---v4.37.1");
+        module(root, "Init");
+        module(root, "Init/Prelude");
+        assertFalse(preparation(root).incompleteModuleFiles());
+        var top = module(root, "Std");
+        var signature = module(root, "Std/Internal");
+        assertFalse(preparation(root).incompleteModuleFiles());
+        Files.writeString(top, "");
+        assertTrue(preparation(root).incompleteModuleFiles());
+        Files.writeString(top, "restored");
+        var alias = Files.createLink(home.resolve("alias"), signature);
+        var pin = LeanToolchains.choose("4.37.1");
+        assertTrue(NativeLeanInventory.discover(home.resolve("shelf/paper"), pin, pin, home.resolve("elan"), "")
+                .incompleteModuleFiles());
+        Files.delete(alias);
+        Files.delete(signature.resolveSibling("Internal.ir"));
+        assertTrue(NativeLeanInventory.discover(home.resolve("shelf/paper"), pin, pin, null,
+                root.resolve("bin").toString()).incompleteModuleFiles());
+    }
+
     @Test void officialDirectoryNamesAndIndependentMarkersDoNotProveTheBinaryVersion() throws IOException {
         Path root = tools("PRIVATE/lean-4.88.1-windows");
         var report = NativeLeanInventory.inspect(root, LOCK);
