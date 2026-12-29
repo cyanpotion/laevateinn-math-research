@@ -20,6 +20,7 @@ public final class ResearchTools {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-]+");
     private final List<Definition> definitions;
     private final Handler handler;
+    private final ChatMaterials materials;
     private final boolean proofInventory;
     private final ReviewEvidence review;
     private final Set<String> seen;
@@ -63,6 +64,7 @@ public final class ResearchTools {
     private ResearchTools(List<Definition> definitions, Handler handler, boolean proofInventory, Set<String> seen) {
         this.definitions = List.copyOf(definitions);
         this.handler = Objects.requireNonNull(handler);
+        this.materials = null;
         this.proofInventory = proofInventory;
         this.seen = seen;
         this.review = null;
@@ -73,10 +75,32 @@ public final class ResearchTools {
     // The only grant admitted for an independent review has no caller-provided handler.
     private ResearchTools(ReviewEvidence review) {
         this.review = review;
+        this.materials = null;
         definitions = List.of(review.definition());
         handler = review::read;
         proofInventory = false;
         seen = new HashSet<>();
+    }
+
+    // Only the selected document snapshots can confer a chat grant.
+    ResearchTools(ChatMaterials materials) {
+        this.materials = Objects.requireNonNull(materials);
+        this.definitions = List.of(materials.definition());
+        this.handler = null;
+        this.proofInventory = false;
+        this.review = null;
+        this.seen = new HashSet<>();
+    }
+
+    public boolean chatAttachments() { return materials != null; }
+
+    public record Output(String text, List<String> images) {
+        public Output {
+            Objects.requireNonNull(text);
+            images = List.copyOf(images);
+        }
+        public Output(String text) { this(text, List.of()); }
+        @Override public String toString() { return "Tool output"; }
     }
 
     /** The caller has verified and screened all documents for this review and revision. */
@@ -92,6 +116,7 @@ public final class ResearchTools {
 
     /** Attach approved evidence to the current coordinator grant, preserving its call-ID history. */
     public ResearchTools withEvidence(Map<String, String> documents, BooleanSupplier active) {
+        if (chatAttachments()) throw new IllegalStateException("Chat cannot read review evidence");
         var evidence = new ReviewEvidence(documents, active);
         var tools = new ArrayList<>(definitions);
         tools.add(evidence.definition());
@@ -100,7 +125,7 @@ public final class ResearchTools {
     }
 
     public ResearchTools withPublicationUpdates(PublicationUpdates updates) {
-        if (readOnlyReview()) throw new IllegalStateException("Independent review has no local network tools");
+        if (chatAttachments() || readOnlyReview()) throw new IllegalStateException("Independent review has no local network tools");
         Objects.requireNonNull(updates);
         var tools = new ArrayList<>(definitions);
         tools.add(PublicationUpdates.definition());
@@ -124,6 +149,11 @@ public final class ResearchTools {
     }
 
     public String call(String callId, String name, JsonNode arguments) throws IOException, InterruptedException {
+        if (chatAttachments()) throw new IOException("Chat material requires a multimodal result");
+        return invoke(callId, name, arguments).text();
+    }
+
+    public Output invoke(String callId, String name, JsonNode arguments) throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
         if (callId == null || callId.isBlank() || definitions.stream().noneMatch(tool -> tool.name().equals(name))
                 || arguments == null || !arguments.isObject())
@@ -131,10 +161,15 @@ public final class ResearchTools {
         synchronized (seen) {
             if (!seen.add(callId)) throw new IOException("Research tool call already handled");
         }
+        if (materials != null) {
+            var output = materials.read(arguments.deepCopy());
+            if (Thread.interrupted()) throw new InterruptedException();
+            return output;
+        }
         String result = handler.invoke(name, arguments.deepCopy());
         if (Thread.interrupted()) throw new InterruptedException();
         if (result == null) throw new IOException("Missing research tool result");
-        return result;
+        return new Output(result);
     }
 
     @Override public String toString() { return "Research tools"; }
