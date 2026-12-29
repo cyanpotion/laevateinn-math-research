@@ -7,20 +7,93 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.TransportIssue;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.awt.Color;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
 
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StudioUnknownCitationTest {
     @TempDir Path home;
+
+    @ParameterizedTest
+    @CsvSource({"TIMEOUT,等待回复超时", "CONNECTION,连接失败", "DISCONNECTED,连接中断", "PROCESS_EXIT,本机进程已退出",
+            "LOCAL_CHANNEL,本机通信中断", "INVALID_REPLY,回复格式异常", "SERVICE,服务异常", "CANCELLED,本机已取消等待",
+            "LOCAL_IO,本机读写出错", "LOCAL_FAILURE,本机处理出错"})
+    void interruptionIsDiagnosticOnlyAndCannotFollowAnotherReservation(TransportIssue issue, String label) {
+        var calls = ResearchRun.CallIds.random();
+        var sent = ResearchRun.start("private-paper", 6).dispatch("private-version", "private-rules", calls);
+        var unknown = sent.uncertain(sent.pending().id(), issue).pause().resume();
+        var status = StudioReceiptStatus.read(home, unknown);
+        var sheet = StudioReview.receiptTemplate(unknown, status);
+        var notice = "本轮中断原因 · " + label + "。受理情况仍须核对。";
+        assertTrue(sheet.contains("# " + notice + "\n"));
+        assertFalse(sheet.contains("private") || sheet.contains(calls.coordinator().toString()));
+        assertEquals(unknown, StudioReview.reconcile(unknown, sheet.replaceFirst("选择=", "选择=保持未知"), status));
+        var lost = StudioReview.reconcile(unknown, sheet.replaceFirst("选择=", "选择=确认结果丢失"), status);
+        assertEquals(1, lost.used());
+        assertEquals("", StudioReview.interruptionNotice(lost));
+        var rejected = StudioReview.reconcile(unknown, sheet.replaceFirst("选择=", "选择=确认未受理"), status);
+        assertEquals(0, rejected.used());
+        var next = rejected.recover().dispatch("private-version", "private-rules", ResearchRun.CallIds.random());
+        assertEquals(sent.pending().number(), next.pending().number());
+        assertFalse(StudioReview.receiptTemplate(next).contains("本轮中断原因"));
+        assertFalse(StudioReview.receiptTemplate(next.uncertain(next.pending().id())).contains("本轮中断原因"));
+    }
+
+    @Test void reopenedRecordShowsTheSavedCauseWithoutReplacingLiveDetails() throws Exception {
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        var card = book.topics().add("Trees", "How many leaves does a tree have?");
+        String id = book.startReviewed(card, "", 3).id();
+        var sent = book.run(id).orElseThrow().dispatch("private-version", "private-rules");
+        var unknown = sent.uncertain(sent.pending().id(), TransportIssue.DISCONNECTED);
+        book.saveRun(id, unknown);
+        try (var room = new ResearchSession(home, profile, false)) {
+            for (String control : List.of("library", "book_0", "research_record")) {
+                assertTrue(room.execute("press", JSON.createObjectNode().put("id", control)).path("ok").asBoolean());
+            }
+            assertEquals(unknown, room.run);
+            String notice = "本轮中断原因 · 连接中断。受理情况仍须核对。";
+            var sheet = new StringBuilder();
+            StudioDecisions.handle(room, profile, "reconcile", (title, initial, confirm) -> sheet.append(initial));
+            assertTrue(sheet.toString().contains(notice));
+            assertProgress(room, "", notice);
+            String live = "连接中断，请求状态不明，本轮自动接续另计 2 次请求，请核对。";
+            assertProgress(room, live, live);
+            assertEquals(unknown, book.run(id).orElseThrow());
+        }
+    }
+
+    private static void assertProgress(ResearchSession room, String live, String caption) throws Exception {
+        var actual = new StudioCanvas();
+        var expected = new StudioCanvas();
+        actual.g = actual.frame.createGraphics();
+        expected.g = expected.frame.createGraphics();
+        try {
+            if (live.isEmpty()) StudioResearch.paint(actual, room);
+            else StudioResearch.paint(actual, room, false, live);
+            assertNotNull(actual.find("reconcile"));
+            assertNull(actual.find("auto_start"));
+            expected.lines(caption, 210, 247, 608, 16, 2, new Color(0x143e37));
+            assertArrayEquals(expected.frame.getRGB(210, 231, 608, 47, null, 0, 608),
+                    actual.frame.getRGB(210, 231, 608, 47, null, 0, 608));
+        } finally {
+            actual.g.dispose();
+            expected.g.dispose();
+        }
+    }
 
     @ParameterizedTest @EnumSource(Notebook.Harness.class)
     void earlierCitationGapsCannotSettleAnUnknownCoordinatorAfterReopening(Notebook.Harness harness) throws Exception {
@@ -66,6 +139,7 @@ class StudioUnknownCitationTest {
         var status = StudioReceiptStatus.read(profile, unknown);
         var sheet = StudioReview.receiptTemplate(unknown, status);
         assertTrue(sheet.contains("协调请求 受理未知") && sheet.contains("不能证明未受理"));
+        assertFalse(sheet.contains("本轮中断原因"));
         var held = StudioReview.reconcile(unknown, sheet.replaceFirst("选择=", "选择=保持未知"), status);
         assertEquals(unknown, held);
         var lost = StudioReview.reconcile(unknown, sheet.replaceFirst("选择=", "选择=确认结果丢失"), status);

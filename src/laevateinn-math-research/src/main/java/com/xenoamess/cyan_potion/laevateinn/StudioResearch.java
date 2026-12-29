@@ -76,6 +76,7 @@ final class StudioResearch {
         boolean transfer = idle && s.handoff.available(s);
         boolean discussionTransfer = transfer && s.handoff.discussion(s);
         String progress = current && (automating || reconcile) ? automationLine : "";
+        if (current && !automating && progress.isBlank()) progress = StudioReview.interruptionNotice(s.run);
         if (current && automating && (ready || s.run.status() == ResearchRun.Status.PENDING)) {
             progress = progress.isBlank() ? "自动研究中" : "自动研究中  ·  " + progress;
         } else if (discussionTransfer) {

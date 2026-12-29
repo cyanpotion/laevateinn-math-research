@@ -957,6 +957,25 @@ final class StudioReview {
                 && (run.status() == ResearchRun.Status.PENDING || run.status() == ResearchRun.Status.UNKNOWN);
     }
 
+    // A local interruption explains why we stopped waiting. It cannot establish delivery.
+    static String interruptionNotice(ResearchRun run) {
+        var issue = run.pendingIssue();
+        if (issue == null) return "";
+        String cause = switch (issue) {
+            case TIMEOUT -> "等待回复超时";
+            case CONNECTION -> "连接失败";
+            case DISCONNECTED -> "连接中断";
+            case PROCESS_EXIT -> "本机进程已退出";
+            case LOCAL_CHANNEL -> "本机通信中断";
+            case INVALID_REPLY -> "回复格式异常";
+            case SERVICE -> "服务异常";
+            case CANCELLED -> "本机已取消等待";
+            case LOCAL_IO -> "本机读写出错";
+            case LOCAL_FAILURE -> "本机处理出错";
+        };
+        return "本轮中断原因 · " + cause + "。受理情况仍须核对。";
+    }
+
     static boolean mayHaveTwoRequests(ResearchRun run) {
         return run.step() == 5 || run.step() == 6;
     }
@@ -988,9 +1007,11 @@ final class StudioReview {
     static String receiptTemplate(ResearchRun run, StudioReceiptStatus status) {
         if (!awaitingReceipt(run)) throw new IllegalStateException("没有待核对的请求。");
         String unit = run.unlimited() ? " 轮" : " 次";
+        String interruption = interruptionNotice(run);
         return FIELD + "\n# 先确认其他窗口和后台都已停止处理这篇论文。若仍在运行或无法确认，请取消。\n"
                 + "# 第 " + run.step() + " 步 · 第 " + run.group() + " 组 · 预留第 " + run.pending().number()
                 + unit + " · 已用 " + StudioResearch.roundUsage(run, "/", unit) + "\n"
+                + (interruption.isEmpty() ? "" : "# " + interruption + "\n")
                 + (mayHaveTwoRequests(run) ? requestOrder(run) : "")
                 + status.summary()
                 + "# 核对原请求的受理记录。断线、超时或没收到回复都不能证明未受理。\n"
