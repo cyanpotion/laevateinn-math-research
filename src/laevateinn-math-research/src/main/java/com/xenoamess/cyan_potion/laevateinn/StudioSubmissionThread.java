@@ -75,6 +75,7 @@ final class StudioSubmissionThread {
     }
 
     void note(String kind, String text) throws IOException {
+        if ("OPENING".equals(kind) || "DISCONNECTED".equals(kind)) plan = null;
         log = SubmissionHistory.append(home, book.collection(), id, log.head(), edition, kind, text);
     }
 

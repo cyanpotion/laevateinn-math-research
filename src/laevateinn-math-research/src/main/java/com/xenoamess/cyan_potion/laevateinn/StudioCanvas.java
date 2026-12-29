@@ -297,7 +297,7 @@ final class StudioCanvas {
         }
         int w = switch (s.screen) {
             case DESK, READER, CARD, DIFF -> 1370;
-            case REPORT -> s.knowledge.comparison() == null ? 852 : 1370;
+            case REPORT -> s.knowledge.comparison() == null && !s.submissionOpen() ? 852 : 1370;
             default -> 852;
         };
         g.setColor(new Color(18, 10, 6, 104));
@@ -340,6 +340,10 @@ final class StudioCanvas {
 
     private void reply(ResearchSession s) {
         boolean report = s.screen == ResearchSession.Screen.REPORT;
+        if (s.submissionOpen()) {
+            s.submission.paint(this);
+            return;
+        }
         if (report && s.knowledge.comparison() != null) {
             s.knowledge.comparison().paint(this);
             return;
@@ -399,6 +403,7 @@ final class StudioCanvas {
         if (s.canSteer()) button("steer", "插话", 1068, 795, 118, 47, true, true);
         if (s.committingCollection()) disabledButton("保存中", 1207, 795, 144, 47);
         else if (!idle) button("cancel", "取消", 1207, 795, 144, 47, false, true);
+        else if (s.submissionOpen()) text("投稿对话", 1220, 827, 20, GOLD);
         else button("chat", "和博士聊聊", 1194, 795, 158, 47, true,
                 s.screen != ResearchSession.Screen.ROOM || s.advisor.signedIn());
         if (!idle && s.chat.busy()) button("chat", "回到对话", 1044, 795, 146, 47, true, true);

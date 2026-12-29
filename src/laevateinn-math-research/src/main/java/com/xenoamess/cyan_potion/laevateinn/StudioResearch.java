@@ -154,7 +154,8 @@ final class StudioResearch {
             if (latest) {
                 if (editions.getLast().pdf().isPresent())
                     c.button("preprint_open", "发布预印本", 604, 662, 228, 48, false, true);
-                c.text("请在发布前核对材料及署名。", 84, 693, 18, MUTED);
+                c.button("help_submit", "帮我投稿", 82, 662, 228, 48, true, true);
+                c.text("核对后再向外递交", 379, 693, 18, MUTED);
             } else c.text("历史版本可查阅记录。登记投稿请打开最新版本。", 84, 685, 18, MUTED);
         } else {
             c.text("保存稿件后可准备投稿包、查阅或登记投稿记录。", 83, 637, 19, MUTED);

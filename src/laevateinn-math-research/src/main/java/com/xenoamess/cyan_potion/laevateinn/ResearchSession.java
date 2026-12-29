@@ -163,6 +163,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     boolean executionOpen;
     StudioExecution.Mode activePaperMode;
     final StudioChat chat = new StudioChat();
+    StudioSubmissionDesk submission;
+
+    boolean submissionOpen() { return submission != null && submission.active(); }
+
+    private void closeSubmission() {
+        if (submission != null) submission.close();
+        submission = null;
+    }
     private final StudioArticle articles = new StudioArticle();
     boolean formalArticle, legacyText, articleArchive;
     private ResearchPilot pilot;
@@ -573,7 +581,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
 
-    private boolean privateReading() { return reading != null || openingReading; }
+    private boolean privateReading() { return reading != null || openingReading || submissionOpen(); }
 
     private void leaveReading() {
         if (reading != null) {
@@ -622,6 +630,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void navigate(Screen next) throws IOException {
+        if (next != Screen.REPORT) closeSubmission();
         if (next != Screen.READER) leaveReading();
         boolean leavingDraft = next != Screen.REPORT && privateDraftReport();
         zenodoSettingsVisit = null;
@@ -977,6 +986,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         else if (picker.showing()) picker.scroll(offset);
         else if (form.showing()) form.scroll(offset);
         else if (reading != null && !modal() && progress.isEmpty()) reading.scroll(offset);
+        else if (submissionOpen() && !modal()) reportPage += offset > 0 ? -1 : 1;
         else if (chatOpen() && !modal()) chat.scroll(offset);
         else return;
         revision++;
@@ -1985,6 +1995,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "network_system", "network_direct", "network_manual", "network_test" -> connections.press(this, id);
             case "zenodo_settings" -> StudioZenodo.settings(this, profile);
             case "zenodo_credentials" -> StudioZenodo.credentials(this, profile);
+            case "help_submit" -> StudioSubmissionDesk.open(this);
+            case "submit_ask", "submit_browser", "submit_receipt", "submit_check", "submit_review",
+                    "submit_reload", "submit_path" -> submission.press(id);
             case "preprint_open" -> StudioPreprintEntry.open(this);
             case "preprint_edit" -> StudioPreprintEntry.edit(this);
             case "zenodo_publish" -> StudioPreprintEntry.publish(this);
@@ -2904,6 +2917,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     @Override public void close() {
+        closeSubmission();
         leaveReading();
         zenodoSettingsVisit = null;
         if (privateDraftReport()) report = "";

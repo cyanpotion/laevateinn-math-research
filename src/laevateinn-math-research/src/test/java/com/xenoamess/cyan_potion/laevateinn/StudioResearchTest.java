@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class StudioResearchTest {
     @TempDir Path home;
     private static final Set<String> LOCAL = Set.of("manual_review", "target_rate", "pin_lean", "record_submission",
-            "prepare_submission", "signed_copy", "auto_start", "reconcile");
+            "prepare_submission", "help_submit", "preprint_open", "signed_copy", "auto_start", "reconcile");
 
     @Test void openingNotesCanSetGoalsAndPinLeanButCannotOpenAssistantsOrRegister() throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
@@ -75,13 +75,13 @@ final class StudioResearchTest {
                 s.edition = 1;
                 assertEquals(Set.of("assistants", "submissions"), paint(canvas, s));
                 s.edition = 2;
-                assertEquals(Set.of("assistants", "submissions", "record_submission", "prepare_submission"),
+                assertEquals(Set.of("assistants", "submissions", "record_submission", "prepare_submission", "help_submit"),
                         paint(canvas, s));
             }
             s.kind = Notebook.Kind.COMPLETED;
             s.run = ResearchRun.start("p", 7);
             assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                    "record_submission", "prepare_submission"), paint(canvas, s));
+                    "record_submission", "prepare_submission", "help_submit"), paint(canvas, s));
         }
     }
 
@@ -167,25 +167,25 @@ final class StudioResearchTest {
                 s.edition = 2;
                 s.kind = Notebook.Kind.NOTES;
                 assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                        "record_submission", "prepare_submission", "manual_review", "target_rate", "pin_lean"),
+                        "record_submission", "prepare_submission", "help_submit", "manual_review", "target_rate", "pin_lean"),
                         paint(canvas, s));
                 s.edition = 1;
                 assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions"), paint(canvas, s));
                 s.edition = 2;
                 s.kind = Notebook.Kind.COMPLETED;
                 assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                        "record_submission", "prepare_submission"), paint(canvas, s));
+                        "record_submission", "prepare_submission", "help_submit"), paint(canvas, s));
             }
             s.kind = Notebook.Kind.NOTES;
             s.run = collision.abandon();
             assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                    "record_submission", "prepare_submission"), paint(canvas, s));
+                    "record_submission", "prepare_submission", "help_submit"), paint(canvas, s));
             s.run = limit.extend();
             assertTrue(paint(canvas, s).contains("auto_start"));
             for (var run : List.of(sent, sent.uncertain(id))) {
                 s.run = run;
                 assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                        "record_submission", "prepare_submission", "target_rate", "pin_lean", "pause", "reconcile"),
+                        "record_submission", "prepare_submission", "help_submit", "target_rate", "pin_lean", "pause", "reconcile"),
                         paint(canvas, s));
                 s.edition = 1;
                 assertFalse(paint(canvas, s).contains("reconcile"));
@@ -195,7 +195,7 @@ final class StudioResearchTest {
                 s.progress = "";
                 s.run = run.pause();
                 assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                        "record_submission", "prepare_submission", "target_rate", "pin_lean", "resume"), paint(canvas, s));
+                        "record_submission", "prepare_submission", "help_submit", "target_rate", "pin_lean", "resume"), paint(canvas, s));
             }
         }
     }
@@ -653,7 +653,7 @@ final class StudioResearchTest {
         var boxes = new ArrayList<Rectangle>();
         for (var button : canvas.controls) {
             assertTrue(ids.add(button.id()));
-            assertEquals(LOCAL.contains(button.id()), button.nativeOnly());
+            assertEquals(LOCAL.contains(button.id()), button.nativeOnly(), button.id());
             var box = new Rectangle(button.x(), button.y(), button.w(), button.h());
             assertTrue(new Rectangle(58, 115, 807, 598).contains(box));
             assertTrue(boxes.stream().noneMatch(box::intersects));

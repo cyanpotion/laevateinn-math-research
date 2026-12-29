@@ -1,0 +1,122 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+
+import static com.xenoamess.cyan_potion.laevateinn.ResearchSession.Screen.*;
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.*;
+
+@Timeout(60)
+class StudioSubmissionDeskTest {
+    @TempDir Path home;
+
+    private ResearchSession room() throws IOException {
+        var s = new ResearchSession(home, home.resolve("player"), false);
+        s.nativeEditor();
+        var book = s.notebook;
+        String id = book.start(book.topics().add("Trees", "How many edges?").id(), "stable").id();
+        book.store().saveDraft(id, "\\section{Trees}\nTwo vertices.", PaperPdf.draft("Trees", "Two vertices."));
+        for (String key : List.of("library", "book_0", "research_record")) press(s, key);
+        assertEquals(RESEARCH, s.screen);
+        return s;
+    }
+
+    private static void press(ResearchSession s, String id) {
+        s.execute("press", JSON.createObjectNode().put("id", id));
+    }
+
+    private static void click(ResearchSession s, String id) throws InterruptedException {
+        var button = s.state().path("controls").valueStream()
+                .filter(c -> id.equals(c.path("id").asText())).findFirst().orElseThrow(() -> new AssertionError(id));
+        assertTrue(button.path("nativeOnly").asBoolean(), id);
+        var at = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
+        assertThrows(IllegalArgumentException.class, () -> press(s, id));
+        assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", at));
+        assertTrue(s.input("ui_click", at).path("ok").asBoolean(), id);
+        settle(s);
+    }
+
+    private static void settle(ResearchSession s) throws InterruptedException {
+        while (!s.progress.isEmpty()) {
+            s.tick();
+            Thread.sleep(5);
+        }
+        s.tick();
+    }
+
+    private static boolean visible(ResearchSession s, String id) {
+        return s.state().path("controls").valueStream().anyMatch(c -> id.equals(c.path("id").asText()));
+    }
+
+    @Test void directEntryIsPrivateAndReturningDoesNotExecuteAnAction() throws Exception {
+        try (var s = room()) {
+            assertTrue(visible(s, "preprint_open"));
+            click(s, "help_submit");
+            assertTrue(s.submissionOpen(), s.message);
+            assertTrue(s.state().path("shortcuts").isEmpty());
+            assertFalse(visible(s, "submit_review"));
+            assertFalse(visible(s, "submit_check"));
+            byte[] mask = s.screenshot();
+            click(s, "submit_ask");
+            assertTrue(s.form.showing());
+            s.form.key(GLFW_KEY_ESCAPE, 0);
+            assertFalse(s.form.showing());
+            click(s, "submit_browser");
+            s.form.type("http://127.0.0.1/auth?token=not-a-site");
+            s.form.key(GLFW_KEY_ENTER, GLFW_MOD_CONTROL);
+            assertTrue(s.message.contains("HTTPS"), s.message);
+            assertTrue(new StudioSubmissionThread(s).history().entries().isEmpty());
+            var thread = new StudioSubmissionThread(s);
+            thread.note("PLAYER", "A private question about Test Journal\n".repeat(32));
+            click(s, "submit_reload");
+            assertTrue(visible(s, "report_prev"));
+            assertFalse(s.state().toString().contains("A private question"));
+            assertArrayEquals(mask, s.screenshot());
+            click(s, "report_prev");
+            assertTrue(visible(s, "report_next"));
+            click(s, "report_close");
+            assertNull(s.submission);
+            assertEquals(RESEARCH, s.screen);
+            click(s, "help_submit");
+            assertTrue(visible(s, "report_prev"));
+            assertEquals(thread.history(), new StudioSubmissionThread(s).history());
+            click(s, "library");
+            assertNull(s.submission);
+        }
+    }
+
+    @Test void verifiedReceiptImmediatelyResolvesTheUncertainClickAndRemainsAfterReopening() throws Exception {
+        try (var s = room()) {
+            var thread = new StudioSubmissionThread(s);
+            thread.note("CLICKED", "尚无回执");
+            click(s, "help_submit");
+            assertTrue(visible(s, "submit_check"));
+            s.editor = (title, initial, accept) -> {
+                assertTrue(title.contains("登记回执"));
+                accept.accept(initial.replace("\n期刊=\n", "\n期刊=Test Journal\n")
+                        .replace("\n稿号=", "\n稿号=J-018")
+                        .replace("\n依据=", "\n依据=ref").replace("\n已核对=否", "\n已核对=是"));
+            };
+            click(s, "submit_receipt");
+            assertTrue(s.message.contains("已同步本版投稿回执"), s.message);
+            assertFalse(visible(s, "submit_check"));
+            assertTrue(s.submissionOpen());
+            click(s, "report_close");
+            click(s, "help_submit");
+            assertFalse(visible(s, "submit_check"));
+            var saved = SubmissionHistory.read(s.installation(), s.notebook.collection(), s.paper.id());
+            assertEquals(List.of("CLICKED", "RECEIPT"), saved.entries().stream()
+                    .map(SubmissionHistory.Entry::kind).toList());
+            assertTrue(saved.entries().getLast().text().contains("J-018"));
+        }
+    }
+}

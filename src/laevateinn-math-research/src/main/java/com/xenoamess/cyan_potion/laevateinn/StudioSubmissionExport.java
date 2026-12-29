@@ -197,6 +197,7 @@ final class StudioSubmissionExport {
             try {
                 boolean receipt = StudioSubmissionReceipt.copy(s, profile, StudioSubmissions.parse(input));
                 status += receipt ? "已同步本版投稿回执。" : "已同步工作区记录。";
+                if (s.submissionOpen()) s.submission.receiptSaved();
                 if (s.screen == ResearchSession.Screen.REPORT) s.reportPage = Integer.MAX_VALUE;
             } catch (IOException | RuntimeException unavailable) {
                 status = "投稿主账已登记，工作区回执副本未能确认。请查看「投稿记录」，勿重复登记。";
