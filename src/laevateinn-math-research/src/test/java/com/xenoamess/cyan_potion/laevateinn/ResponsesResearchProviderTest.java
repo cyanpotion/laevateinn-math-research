@@ -592,15 +592,19 @@ class ResponsesResearchProviderTest {
         }
     }
 
-    @Test void preservesTheAdvisorsDeliveryDecisionWithoutRetrying() {
+    @Test void onlyTransientServerErrorsRetryAndTheirFinalDeliveryRemainsUnknown() {
         answer = COMPLETE.replace("web_search_call", "unverified_tool");
         assertEquals(Delivery.ACCEPTED, assertThrows(Unavailable.class, () -> open().execute(READY)).delivery());
+        assertEquals(1, calls.get());
+        posts.clear();
         answer = "{}";
         status = 500;
         assertEquals(Delivery.UNKNOWN, assertThrows(Unavailable.class, () -> open().execute(READY)).delivery());
+        assertEquals(5, posts.size());
+        assertEquals(1, posts.stream().distinct().count());
         status = 400;
         assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> open().execute(READY)).delivery());
-        assertEquals(3, calls.get());
+        assertEquals(7, calls.get());
     }
 
     @Test void throttlingPreservesDeliveryWithoutPausingTheAccountOrRetrying() {

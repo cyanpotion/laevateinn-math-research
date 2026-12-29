@@ -63,7 +63,7 @@ final class StudioResearchInstructionTest {
                 assertTrue(book.run(id).orElseThrow().instructions().isEmpty());
                 room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
                 room.chatText(note);
-                pending.sendResponseHeaders(503, -1);
+                pending.sendResponseHeaders(400, -1);
             }
             while (room.automating()) {
                 room.tick();

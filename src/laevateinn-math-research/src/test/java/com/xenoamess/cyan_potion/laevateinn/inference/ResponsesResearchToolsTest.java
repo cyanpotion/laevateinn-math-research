@@ -87,7 +87,7 @@ class ResponsesResearchToolsTest {
                         JSON.readTree(exchange.getRequestBody())));
                 String events = replies.poll();
                 if (events == null) {
-                    exchange.sendResponseHeaders(500, -1);
+                    exchange.sendResponseHeaders(400, -1);
                     return;
                 }
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
@@ -438,7 +438,7 @@ class ResponsesResearchToolsTest {
             replies.add(reply);
             assertThrows(Failure.class, () -> ask(2));
         }
-        // The first proposal ended before completion. Its recovery POST received HTTP 500.
+        // The first proposal ended before completion. Its recovery POST received HTTP 400.
         assertEquals(6, requests.size());
         assertFalse(actions.contains("lean_compile"));
     }

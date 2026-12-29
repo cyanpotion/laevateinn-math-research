@@ -18,6 +18,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -82,7 +84,7 @@ class AdvisorRoundTest {
                             exchange.getRequestHeaders().getFirst("X-Client-Request-Id"),
                             JSON.readTree(exchange.getRequestBody())));
                     reply = replies.poll();
-                    if (reply == null) reply = new Reply(500, "{}");
+                    if (reply == null) reply = new Reply(400, "{}");
                 }
                 byte[] bytes = reply.body().getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(reply.status(), bytes.length);
@@ -371,12 +373,13 @@ class AdvisorRoundTest {
     }
 
     @Test void refusalOfAReconnectCannotRefundAnEarlierAttemptOnTheSameTicket() {
-        replies.add(new Reply(502, "{\"error\":{\"message\":\"PRIVATE\"}}"));
+        for (int i = 0; i < 5; i++) replies.add(new Reply(502, "{\"error\":{\"message\":\"PRIVATE\"}}"));
         var gateway = failure(false);
         assertEquals(Delivery.UNKNOWN, gateway.delivery());
         assertEquals(Diagnostic.SERVICE, gateway.diagnostic());
-        assertEquals(1, requests.size());
-        requests.remove();
+        assertEquals(5, requests.size());
+        assertEquals(1, requests.stream().map(Request::clientId).distinct().count());
+        requests.clear();
         for (String start : List.of(": keep-alive\n\n", "data: {\"type\":\"response.output_text.unrecognized\"}\n\n",
                 "data: {\"type\":\"response.created\",\"response\":{\"id\":\"a\"}}\n\n", PREVIEW)) {
             replies.add(new Reply(200, start));
@@ -418,8 +421,10 @@ class AdvisorRoundTest {
         assertEquals(List.of(first.toString(), next.toString()), requests.stream().map(Request::clientId).toList());
     }
 
-    @Test void reconnectAfterAToolReusesItsOutputWithoutRunningOrChargingItAgain() throws Exception {
-        UUID first = UUID.randomUUID(), tool = UUID.randomUUID();
+    @ParameterizedTest
+    @ValueSource(ints = {200, 503})
+    void reconnectAfterAToolReusesItsOutputWithoutRunningOrChargingItAgain(int status) throws Exception {
+        UUID first = UUID.randomUUID(), tool = UUID.randomUUID(), retry = status == 503 ? UUID.randomUUID() : tool;
         var actions = new ArrayList<String>();
         var schema = JSON.readTree("""
                 {"type":"object","additionalProperties":false,"required":["proof"],"properties":{"proof":{"type":"string"}}}
@@ -442,21 +447,21 @@ class AdvisorRoundTest {
             @Override public UUID clientRequestId() { return first; }
             @Override public UUID beforeReconnect(UUID current, boolean accepted) {
                 assertEquals(tool, current);
-                assertTrue(accepted);
+                assertEquals(status == 200, accepted);
                 actions.add("reconnect");
-                return current;
+                return retry;
             }
         };
         replies.add(completed("""
                 {"type":"function_call","namespace":"research_tools","name":"check","id":"fc_1",
                  "call_id":"call_1","status":"completed","arguments":"{\\"proof\\":\\"rfl\\"}"}
                 """, "{\"input_tokens\":11,\"output_tokens\":3}"));
-        replies.add(new Reply(200, PREVIEW));
+        replies.add(new Reply(status, status == 200 ? PREVIEW : "{}"));
         replies.add(completed(MESSAGE, "{\"input_tokens\":22,\"output_tokens\":7}"));
         var done = advisor.executeMeteredRound(owner, COORDINATOR, false, listener, PIN,
                 Duration.ofSeconds(5), tools, tickets);
         assertEquals(List.of("settle 11/3", "check", "reserve", "reconnect"), actions);
-        assertEquals(List.of(first.toString(), tool.toString(), tool.toString()),
+        assertEquals(List.of(first.toString(), tool.toString(), retry.toString()),
                 requests.stream().map(Request::clientId).toList());
         assertEquals(new Advisor.MeteredRound("{\"result\":1}", 22, 7), done);
         requests.remove();

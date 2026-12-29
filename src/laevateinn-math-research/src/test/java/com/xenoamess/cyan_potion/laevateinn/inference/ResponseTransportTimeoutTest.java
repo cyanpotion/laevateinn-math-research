@@ -193,7 +193,7 @@ class ResponseTransportTimeoutTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {200, 429, 503})
+    @ValueSource(ints = {200, 429})
     void completeCatalogWithMalformedJsonOrHttpErrorDoesNotReconnect(int status) throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/models", exchange -> {
@@ -210,6 +210,56 @@ class ResponseTransportTimeoutTest {
             var failure = assertThrows(ResponsesClient.Failure.class, () -> transport.models(
                     "fixture", null, Duration.ofSeconds(3), () -> fail("unexpected reconnect")));
             assertEquals(status, failure.status());
+            assertEquals(1, requests.get());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void serviceErrorOnCatalogRechecksPermissionBeforeTheNextGet(boolean allowed) throws Exception {
+        var checks = new AtomicInteger();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> {
+            try (exchange) {
+                boolean first = requests.incrementAndGet() == 1;
+                byte[] body = (first ? "{broken}" : "{\"models\":[]}").getBytes(UTF_8);
+                exchange.sendResponseHeaders(first ? 503 : 200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        var base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/");
+        try (var transport = new ResponseTransport(base, null, Duration.ofSeconds(3), Duration.ZERO)) {
+            ResponsesClient.ReconnectCheck verify = () -> {
+                checks.incrementAndGet();
+                if (!allowed) throw new InterruptedException();
+            };
+            if (allowed) assertTrue(transport.models("fixture", null, Duration.ofSeconds(3), verify)
+                    .required("models").isArray());
+            else assertThrows(InterruptedException.class,
+                    () -> transport.models("fixture", null, Duration.ofSeconds(3), verify));
+            assertEquals(1, checks.get());
+            assertEquals(allowed ? 2 : 1, requests.get());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"9223372036854775807", "Fri, 01 Jan 2100 00:00:00 GMT"})
+    void retryAfterCannotExtendTheCatalogDeadline(String hint) throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> {
+            try (exchange) {
+                requests.incrementAndGet();
+                exchange.getResponseHeaders().set("Retry-After", hint);
+                exchange.sendResponseHeaders(503, -1);
+            }
+        });
+        server.start();
+        var base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/");
+        try (var transport = new ResponseTransport(base)) {
+            var failure = assertThrows(ResponsesClient.Failure.class,
+                    () -> transport.models("fixture", null, Duration.ofSeconds(2), () -> fail("unexpected retry")));
+            assertEquals(503, failure.status());
             assertEquals(1, requests.get());
         }
     }

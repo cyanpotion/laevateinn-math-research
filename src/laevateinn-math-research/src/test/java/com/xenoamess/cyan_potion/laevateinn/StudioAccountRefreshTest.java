@@ -245,7 +245,11 @@ class StudioAccountRefreshTest {
     @Test void failureLeavesUnknownUsageUnknownAndRetriesOnlyWhenDue() throws Exception {
         var id = login("A");
         refresh.tick(room, now);
-        reply(pending(id).get(id), 503, "{}");
+        for (int attempt = 0; attempt < 5; attempt++) {
+            var call = pending(id).get(id);
+            call.getResponseHeaders().set("Retry-After", "0");
+            reply(call, 503, "{}");
+        }
         await(() -> refresh.status(id).contains("失败"));
         assertTrue(profile(id).windows().isEmpty());
         assertFalse(profile(id).usageLimited());
@@ -269,7 +273,7 @@ class StudioAccountRefreshTest {
             manual.get(5, TimeUnit.SECONDS);
         }
         var reading = profile(id).windows().orElseThrow();
-        reply(delayed, 503, "{}");
+        reply(delayed, 400, "{}");
         await(() -> refresh.status(id).contains("失败"));
         selected(id, "manual");
         assertSame(reading, profile(id).windows().orElseThrow());

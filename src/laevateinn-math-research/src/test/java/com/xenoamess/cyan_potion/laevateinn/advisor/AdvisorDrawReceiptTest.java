@@ -147,10 +147,12 @@ class AdvisorDrawReceiptTest {
         assertEquals("one answer", preview.toString());
     }
 
-    @Test void listenerCanStopADrawBeforeTheSecondPost() {
+    @ParameterizedTest
+    @ValueSource(ints = {200, 503})
+    void listenerCanStopADrawBeforeTheSecondPost(int status) {
         var trace = new DrawTrace();
         trace.withdrawn = true;
-        assertThrows(Advisor.Notice.class, () -> draw(200, CREATED, trace));
+        assertThrows(Advisor.Notice.class, () -> draw(status, status == 200 ? CREATED : "{}", trace));
         assertEquals(1, trace.reconnects);
         assertTrue(phases.contains(Phase.RETRYING));
         assertFalse(phases.contains(Phase.COMPLETED));
@@ -158,10 +160,10 @@ class AdvisorDrawReceiptTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {0, 200})
-    void drawRecoversALostConnectionOrMissingCompletionWithTheSameRequestId(int status) throws Exception {
+    @ValueSource(ints = {0, 200, 500, 503})
+    void drawRecoversTransientFailuresWithTheSameRequestId(int status) throws Exception {
         var trace = new DrawTrace();
-        assertEquals("one answer", draw(status, CREATED, trace, 2));
+        assertEquals("one answer", draw(status, status == 200 ? CREATED : "{}", trace, 2));
         assertEquals(1, trace.reconnects);
         assertEquals("one answer", preview.toString());
         assertTrue(phases.contains(Phase.RETRYING));
@@ -178,8 +180,8 @@ class AdvisorDrawReceiptTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {307, 401, 403, 429, 500, 503})
-    void httpErrorsNeverResubmitTheDraw(int status) {
+    @ValueSource(ints = {307, 400, 401, 403, 429})
+    void redirectsAndRefusalsNeverResubmitTheDraw(int status) {
         var trace = new DrawTrace();
         var notice = assertThrows(Advisor.Notice.class,
                 () -> draw(status, "{\"error\":{\"message\":\"private error\"}}", trace));

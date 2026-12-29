@@ -32,6 +32,9 @@ import java.net.http.HttpTimeoutException;
 import java.nio.channels.ClosedChannelException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
@@ -56,7 +59,7 @@ final class ResponseTransport implements AutoCloseable {
     private final HttpClient shared;
     private final Set<HttpClient> active = ConcurrentHashMap.newKeySet();
     private final URI base;
-    private final Duration streamIdle, backoff;
+    private final Duration streamIdle, backoff, httpBackoff;
     private volatile boolean closed;
 
     ResponseTransport(URI base) {
@@ -68,11 +71,16 @@ final class ResponseTransport implements AutoCloseable {
     }
 
     ResponseTransport(URI base, ProxySelector proxy, Duration streamIdle) {
-        this(base, proxy, streamIdle, Duration.ofMillis(250));
+        this(base, proxy, streamIdle, Duration.ofMillis(250), Duration.ofMillis(200));
     }
 
     ResponseTransport(URI base, ProxySelector proxy, Duration streamIdle, Duration backoff) {
+        this(base, proxy, streamIdle, backoff, backoff);
+    }
+
+    private ResponseTransport(URI base, ProxySelector proxy, Duration streamIdle, Duration backoff, Duration httpBackoff) {
         this.backoff = backoff;
+        this.httpBackoff = httpBackoff;
         this.base = base;
         this.proxy = proxy;
         this.streamIdle = streamIdle;
@@ -103,6 +111,21 @@ final class ResponseTransport implements AutoCloseable {
         throw new Failure(Kind.TEMPORARY, "proxy_unavailable");
     }
 
+    private Duration httpDelay(Failure failure, int retries) {
+        String hint = failure.retryAfter().strip();
+        if (!hint.isEmpty()) {
+            try {
+                if (hint.chars().allMatch(c -> c >= '0' && c <= '9')) return Duration.ofSeconds(Long.parseLong(hint));
+                Instant retry = ZonedDateTime.parse(hint, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+                Duration delay = Duration.between(Instant.now(), retry);
+                return delay.isNegative() ? Duration.ZERO : delay;
+            } catch (NumberFormatException | DateTimeParseException invalid) {
+                // Ignore malformed advice. Never pass server text to the UI.
+            }
+        }
+        return httpBackoff.multipliedBy(1L << retries);
+    }
+
     JsonNode models(String token) throws IOException, InterruptedException {
         return models(token, null);
     }
@@ -120,7 +143,7 @@ final class ResponseTransport implements AutoCloseable {
                     ResponsesClient.ReconnectCheck reconnect) throws IOException, InterruptedException {
         long deadline = System.nanoTime() + timeout.toNanos();
         var builder = request(token, "models").header("Accept", "application/json").GET();
-        for (int retries = 0; ; retries++) {
+        for (int retries = 0, httpRetries = 0; ; ) {
             checkActive();
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) throw new HttpTimeoutException("Model catalog deadline exceeded");
@@ -133,13 +156,19 @@ final class ResponseTransport implements AutoCloseable {
                 });
             } catch (IOException error) {
                 checkActive();
-                if (error instanceof Failure failure
-                        && (failure.status() != 200 || failure.kind() != Kind.INTERRUPTED
-                        || !failure.code().equals("body_interrupted"))) throw failure;
-                if (error instanceof JsonProcessingException || error instanceof javax.net.ssl.SSLException
-                        || retries >= ResponseContinuation.MAX_RECONNECTS) throw error;
-                Duration delay = backoff.multipliedBy(1L << retries);
-                if (deadline - System.nanoTime() <= delay.toNanos()) throw error;
+                Duration delay;
+                if (error instanceof Failure failure && ResponseContinuation.temporaryHttp(failure)) {
+                    if (httpRetries >= ResponseContinuation.MAX_HTTP_RETRIES) throw error;
+                    delay = httpDelay(failure, httpRetries++);
+                } else {
+                    if (error instanceof Failure failure
+                            && (failure.status() != 200 || failure.kind() != Kind.INTERRUPTED
+                            || !failure.code().equals("body_interrupted"))) throw failure;
+                    if (error instanceof JsonProcessingException || error instanceof javax.net.ssl.SSLException
+                            || retries >= ResponseContinuation.MAX_RECONNECTS) throw error;
+                    delay = backoff.multipliedBy(1L << retries++);
+                }
+                if (delay.compareTo(Duration.ofNanos(deadline - System.nanoTime())) >= 0) throw error;
                 Thread.sleep(delay);
                 checkActive();
                 reconnect.check();
@@ -162,25 +191,35 @@ final class ResponseTransport implements AutoCloseable {
         // belongs to it. Reconnects below reuse the original request, including tool outputs.
         var continuation = new ResponseContinuation(stream.draw);
         stream.continuation = continuation;
-        for (int reconnects = 0; ; reconnects++) {
+        for (int reconnects = 0, httpRetries = 0; ; ) {
             HttpRequest request = builder.setHeader("X-Client-Request-Id", id.toString())
                     .POST(singleUseBody(payload)).build();
             try {
                 return exchange(request, stream, windows, (input, receipt) -> readStream(input, receipt, stream));
             } catch (Failure failure) {
-                boolean reconnect = stream.end == StreamEnd.OPEN && ResponseContinuation.recoverable(failure, reconnects);
+                boolean http = ResponseContinuation.temporaryHttp(failure);
+                boolean reconnect = stream.end == StreamEnd.OPEN && (http
+                        ? httpRetries < ResponseContinuation.MAX_HTTP_RETRIES
+                        : ResponseContinuation.recoverable(failure, reconnects));
                 if (stream.listener instanceof ResponsesClient.StreamObserver observer) {
                     var cause = failure.streamCause();
                     if (cause.isPresent()) observer.stopped(new ResponsesClient.StreamStop(id, cause.get(), reconnect));
                 }
                 if (!reconnect) throw failure;
                 checkActive();
-                // Subscription continuations carry context in input. Each response has
-                // its own server identifiers and ordering, even with the same client ID.
-                payload = stream.bounds.encode(continuation.resume(body, stream.displayed.shown.toString()));
+                Duration delay;
+                if (http) {
+                    // Repeat exactly this payload, including a previous stream's continuation or tool results.
+                    delay = httpDelay(failure, httpRetries++);
+                    if (delay.compareTo(streamIdle) >= 0) throw failure;
+                } else {
+                    httpRetries = 0;
+                    delay = backoff.multipliedBy(1L << reconnects++);
+                    payload = stream.bounds.encode(continuation.resume(body, stream.displayed.shown.toString()));
+                }
                 stream.signal(Phase.RETRYING);
                 checkActive();
-                Thread.sleep(backoff.multipliedBy(1L << reconnects));
+                Thread.sleep(delay);
                 checkActive();
                 if (stream.listener != null) {
                     UUID next = stream.listener.beforeReconnect(id, stream.accepted);

@@ -15,6 +15,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -32,6 +33,11 @@ class ResponsePartialErrorTest {
     private enum End { COMPLETE, DISCONNECT, STALL }
 
     private Failure post(int status, String body, End end) throws Exception {
+        return post(status, body, end, 1);
+    }
+
+    private Failure post(int status, String body, End end, int attempts) throws Exception {
+        var after = attempts > 1 ? "0" : "17";
         var connected = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var requests = new AtomicInteger();
@@ -42,7 +48,7 @@ class ResponsePartialErrorTest {
                 exchange.getRequestBody().readAllBytes();
                 exchange.getResponseHeaders().set("Connection", "close");
                 exchange.getResponseHeaders().set("x-request-id", "req_fixture");
-                exchange.getResponseHeaders().set("Retry-After", "17");
+                exchange.getResponseHeaders().set("Retry-After", after);
                 byte[] bytes = body.getBytes(UTF_8);
                 exchange.sendResponseHeaders(status, bytes.length + (end == End.COMPLETE ? 0 : 1));
                 exchange.getResponseBody().write(bytes);
@@ -65,16 +71,21 @@ class ResponsePartialErrorTest {
             @Override public void accept(String text) { fail("Unexpected output"); }
         };
         var silence = end == End.STALL ? Duration.ofMillis(400) : Duration.ofSeconds(5);
-        try (var transport = new ResponseTransport(base, null, silence)) {
+        try (var transport = new ResponseTransport(base, null, silence, Duration.ZERO)) {
             var stream = new ResponseTransport.Stream(listener, progress::add);
             var failure = assertThrows(Failure.class, () -> transport.respond(
                     "fixture", ResponseTransport.JSON.createObjectNode(), stream, null));
-            assertEquals(1, requests.get());
-            assertEquals(List.of(Progress.SENDING), progress);
-            assertEquals(List.of(Phase.CONNECTING, Phase.CONNECTED), phases);
+            assertEquals(attempts, requests.get());
+            assertEquals(Collections.nCopies(attempts, Progress.SENDING), progress);
+            var expected = new ArrayList<Phase>();
+            for (int i = 0; i < attempts; i++) {
+                if (i > 0) expected.add(Phase.RETRYING);
+                expected.addAll(List.of(Phase.CONNECTING, Phase.CONNECTED));
+            }
+            assertEquals(expected, phases);
             assertEquals(status, failure.status());
             assertEquals("req_fixture", failure.requestId());
-            assertEquals("17", failure.retryAfter());
+            assertEquals(after, failure.retryAfter());
             assertFalse(failure.toString().contains("private"));
             assertNull(failure.getCause());
             assertEquals(0, failure.getSuppressed().length);
@@ -111,9 +122,9 @@ class ResponsePartialErrorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {500, 502, 503, 504})
-    void explicitServerErrorDoesNotTriggerTransportRecovery(int status) throws Exception {
-        var failure = post(status, "{\"error\":{\"code\":\"server_error\"}}", End.COMPLETE);
+    @ValueSource(ints = {500, 502, 503, 504, 599})
+    void temporaryServerErrorsStopAfterFourRetries(int status) throws Exception {
+        var failure = post(status, "{\"error\":{\"code\":\"server_error\"}}", End.COMPLETE, 5);
         assertEquals(Kind.TEMPORARY, failure.kind());
         assertEquals("server_error", failure.code());
     }
@@ -121,8 +132,14 @@ class ResponsePartialErrorTest {
     @ParameterizedTest
     @ValueSource(ints = {202, 307, 408, 500, 503})
     void ambiguousStatusDoesNotBecomeARejection(int status) throws Exception {
-        var failure = post(status, LIMIT, End.DISCONNECT);
+        var failure = post(status, LIMIT, End.DISCONNECT, status >= 500 ? 5 : 1);
         assertEquals(Kind.INTERRUPTED, failure.kind());
         assertEquals("body_interrupted", failure.code());
+    }
+
+    @Test void serviceStatusCannotOverrideVerifiedPlanOrAuthorizationErrors() throws Exception {
+        assertEquals(Kind.USAGE_LIMIT, post(503, LIMIT, End.COMPLETE).kind());
+        assertEquals(Kind.AUTHORIZATION, post(503,
+                "{\"error\":{\"code\":\"subscription_sharing_invalid_user\"}}", End.COMPLETE).kind());
     }
 }

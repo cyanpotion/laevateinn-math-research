@@ -13,6 +13,7 @@ import java.util.Set;
 
 /** Public, provisional material belonging only to the current in-memory model request. */
 final class ResponseContinuation {
+    static final int MAX_HTTP_RETRIES = 4;
     static final int MAX_RECONNECTS = 5;
     private static final String CONTINUE = """
             上一段传输中断。请接着同一批的进度继续，沿用原 requestId、方向和 count。
@@ -32,6 +33,13 @@ final class ResponseContinuation {
 
     ResponseContinuation(boolean draw) {
         this.draw = draw;
+    }
+
+    // A 5xx before any SSE event has its own request budget. Preserve explicit plan and policy stops.
+    static boolean temporaryHttp(Failure failure) {
+        return failure.status() >= 500 && failure.status() <= 599
+                && (failure.kind() == Kind.TEMPORARY || failure.kind() == Kind.INTERRUPTED
+                && failure.code().equals("body_interrupted"));
     }
 
     static boolean recoverable(Failure failure, int reconnects) {

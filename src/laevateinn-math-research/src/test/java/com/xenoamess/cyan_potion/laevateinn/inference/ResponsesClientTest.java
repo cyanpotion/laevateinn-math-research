@@ -66,11 +66,11 @@ class ResponsesClientTest {
                         ResponseTransport.JSON.readTree(exchange.getRequestBody().readAllBytes())));
                 Reply reply = replies.poll();
                 if (reply == null) {
-                    exchange.sendResponseHeaders(500, -1);
+                    exchange.sendResponseHeaders(400, -1);
                     return;
                 }
                 exchange.getResponseHeaders().set("x-request-id", "req_test");
-                exchange.getResponseHeaders().set("Retry-After", "30");
+                exchange.getResponseHeaders().set("Retry-After", reply.status() == 503 ? "0" : "30");
                 byte[] bytes = reply.data().getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(reply.status(), bytes.length);
                 exchange.getResponseBody().write(bytes);
@@ -277,7 +277,7 @@ class ResponsesClientTest {
     }
 
     @Test
-    void statusAndStructuredErrorsAreDistinctAndRawMessagesStayPrivate() {
+    void statusAndStructuredErrorsAreDistinctAndRawMessagesStayPrivate() throws Exception {
         replies.add(new Reply(403, "{\"detail\":\"fake-oauth\"}"));
         Failure rejected = assertThrows(Failure.class, () -> client.models(TOKEN));
         assertEquals(Kind.RESTRICTED, rejected.kind());
@@ -296,8 +296,9 @@ class ResponsesClientTest {
                 """));
         assertEquals(Kind.TEMPORARY, assertThrows(Failure.class, () -> ask(1)).kind());
         replies.add(new Reply(503, "{\"error\":{\"code\":\"server_error\"}}"));
-        assertEquals(503, assertThrows(Failure.class, () -> ask(1)).status());
-        assertEquals(5, requests.size());
+        replies.add(new Reply(200, completed(MESSAGE)));
+        assertEquals("已完成", ask(1).text());
+        assertEquals(6, requests.size());
     }
 
     @Test

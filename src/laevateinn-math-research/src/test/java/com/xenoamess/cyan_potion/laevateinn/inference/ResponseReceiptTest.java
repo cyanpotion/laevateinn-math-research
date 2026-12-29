@@ -58,6 +58,7 @@ class ResponseReceiptTest {
 
             """;
     private final List<String> requests = new CopyOnWriteArrayList<>();
+    private final List<byte[]> bodies = new CopyOnWriteArrayList<>();
     private final List<String> clientIds = new CopyOnWriteArrayList<>();
     private final List<Receipt> receipts = new ArrayList<>();
     private final List<Boolean> acceptedBeforeReconnect = new ArrayList<>();
@@ -90,7 +91,9 @@ class ResponseReceiptTest {
                 requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI());
                 header = exchange.getRequestHeaders().getFirst("X-Client-Request-Id");
                 clientIds.add(header);
-                body = ResponseTransport.JSON.readTree(exchange.getRequestBody().readAllBytes());
+                byte[] bytes = exchange.getRequestBody().readAllBytes();
+                bodies.add(bytes);
+                body = ResponseTransport.JSON.readTree(bytes);
                 exchange.getResponseHeaders().set("x-request-id", "req_draw");
                 handler.handle(exchange);
             }
@@ -297,8 +300,8 @@ class ResponseReceiptTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {401, 307, 429, 503})
-    void noReconnectOnAuthenticationChallengeRedirectOrServiceError(int status) throws Exception {
+    @ValueSource(ints = {401, 307, 429, 400})
+    void noReconnectOnAuthenticationChallengeRedirectOrRefusal(int status) throws Exception {
         try (var client = open(exchange -> {
             if (status == 401) exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer");
             if (status == 307) exchange.getResponseHeaders().set("Location", "/v1/other");
@@ -312,6 +315,35 @@ class ResponseReceiptTest {
         assertEquals(new Receipt(id, "", "", -1), receipts.getFirst());
         assertEquals(new Receipt(id, "req_draw", "", -1), receipts.getLast());
         assertTrue(acceptedBeforeReconnect.isEmpty());
+    }
+
+    @Test void serviceRetriesPreserveEachPayloadAndDoNotUseTheStreamReconnects() throws Exception {
+        var base = serve(exchange -> {
+            int index = bodies.size();
+            if (index <= 4 || index >= 6 && index <= 9) exchange.sendResponseHeaders(503, -1);
+            else if (index < 14) send(exchange, START + DELTA);
+            else send(exchange, ADMITTED + SEARCHED + COMPLETED);
+        });
+        var progress = new ArrayList<ResponsesClient.Progress>();
+        supplied = UUID.randomUUID();
+        var input = ResponseTransport.JSON.createObjectNode();
+        input.putArray("input").addObject().put("role", "user").put("content", "question");
+        try (var transport = new ResponseTransport(base, null, Duration.ofSeconds(3), Duration.ZERO)) {
+            var result = transport.respond("fixture", input, new ResponseTransport.Stream(listener, progress::add), null);
+            assertEquals("resp_draw", result.required("id").textValue());
+        }
+        assertEquals(Collections.nCopies(14, supplied.toString()), clientIds);
+        assertEquals(14, Collections.frequency(progress, ResponsesClient.Progress.SENDING));
+        assertEquals(6, Collections.frequency(progress, ResponsesClient.Progress.ACCEPTED));
+        assertEquals(List.of(false, false, false, false, true, false, false, false, false, true, true, true, true),
+                acceptedBeforeReconnect);
+        assertEquals(input, ResponseTransport.JSON.readTree(bodies.getFirst()));
+        var recovered = ResponseTransport.JSON.readTree(bodies.get(5));
+        assertEquals("preview", recovered.at("/input/1/content").textValue());
+        for (int i = 1; i <= 4; i++) {
+            assertArrayEquals(bodies.getFirst(), bodies.get(i));
+            assertArrayEquals(bodies.get(5), bodies.get(i + 5));
+        }
     }
 
     @ParameterizedTest
