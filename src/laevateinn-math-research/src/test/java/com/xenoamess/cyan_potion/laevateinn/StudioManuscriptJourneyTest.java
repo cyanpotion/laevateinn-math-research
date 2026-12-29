@@ -15,6 +15,7 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.M
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ManuscriptScratch;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.PaperWorkspace;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -27,6 +28,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
@@ -211,7 +213,7 @@ class StudioManuscriptJourneyTest {
         }
     }
 
-    @Test void independentReviewAndOtherStepsCannotSeeOrReplaceTheDraft() throws Exception {
+    @Test void blindReviewHasNoToolsAndOtherStepsCannotSubmitTheirLocalEdits() throws Exception {
         publish(ORIGINAL);
         turn(5, tools -> write(tools, FILE, DRAFT));
         try (var channel = channel(5, tools -> fail("Blind reviewer received tools"), false)) {
@@ -219,15 +221,32 @@ class StudioManuscriptJourneyTest {
             assertNull(reply.manuscript());
             assertEquals(LINKS, reply.searchSources());
         }
+        String current = DRAFT;
         for (int step : List.of(2, 4, 7)) {
+            String previous = current;
+            String edited = previous + "Notes from step " + step + ".\r\n";
             var ignored = turn(step, tools -> {
-                assertTrue(read(tools, FILE).contains("无法访问"));
-                write(tools, FILE, "ignored");
+                assertEquals(previous, read(tools, FILE));
+                write(tools, FILE, edited);
             });
             assertNull(ignored.manuscript());
+            current = edited;
         }
-        assertNull(turn(6, tools -> assertEquals(ORIGINAL, read(tools, FILE))).manuscript());
-        assertEquals(DRAFT, turn(5, tools -> assertEquals(DRAFT, read(tools, FILE))).manuscript());
+        String latest = current;
+        assertEquals(latest, turn(6, tools -> assertEquals(latest, read(tools, FILE))).manuscript());
+        assertEquals(ORIGINAL, room.notebook.draft(id).orElseThrow().body());
+    }
+
+    @Test void aNewEditionReplacesTheSharedDraftButAnOlderStepCheckpointDoesNot() throws Exception {
+        publish(ORIGINAL);
+        turn(5, tools -> write(tools, FILE, DRAFT));
+        String latest = DRAFT + "A leaf has degree one.\r\n";
+        turn(6, tools -> {
+            assertEquals(DRAFT, read(tools, FILE));
+            write(tools, FILE, latest);
+        });
+        assertEquals(latest, turn(5, tools -> assertEquals(latest, read(tools, FILE))).manuscript());
+        assertEquals(ORIGINAL, room.notebook.draft(id).orElseThrow().body());
         publish("New edition.");
         assertNull(turn(5, tools -> assertEquals("New edition.", read(tools, FILE))).manuscript());
     }
@@ -261,10 +280,41 @@ class StudioManuscriptJourneyTest {
         assertTrue(stopped.budgetLimited());
         assertEquals(Delivery.ACCEPTED, stopped.delivery());
         assertEquals(1, BudgetLog.load(profile).receipts().size());
-        var unsafe = assertThrows(Unavailable.class, () -> turn(3, tools -> write(tools, FILE, "bad\0text")));
+        String revised = DRAFT + "\tFor 𝑛 ∈ ℕ, $\\lvert E \\rvert = n-1$.\r\n";
+        var corrected = turn(3, tools -> {
+            for (String invalid : List.of("bad\0text", " \t\r\n", "a\u200Bb", "\\author{Private}")) {
+                var answer = tools.call(UUID.randomUUID().toString(), "write_file",
+                        JsonNodeFactory.instance.objectNode().put("path", FILE).put("content", invalid));
+                assertTrue(answer.contains("未写入"), answer);
+                assertFalse(answer.contains("Private"));
+                assertEquals(DRAFT, read(tools, FILE));
+            }
+            String patch = "*** Begin Patch\n*** Add File: other.txt\n+unused\n*** Update File: " + FILE
+                    + "\n@@\n-# Abstract\n+\\author{Private}\n*** End Patch";
+            var answer = tools.call("patch", "apply_patch", JsonNodeFactory.instance.objectNode().put("patch", patch));
+            assertTrue(answer.contains("未写入"), answer);
+            assertFalse(answer.contains("Private"));
+            assertTrue(read(tools, "other.txt").contains("无法访问"));
+            assertEquals(DRAFT, read(tools, FILE));
+            write(tools, FILE, revised);
+        });
+        assertEquals(revised, corrected.manuscript());
+        assertEquals(revised, turn(3, tools -> assertEquals(revised, read(tools, FILE))).manuscript());
+        assertEquals(ORIGINAL, room.notebook.draft(id).orElseThrow().body());
+    }
+
+    @Test void externalCorruptionFailsCollectionWithoutReplacingTheLastCheckpoint() throws Exception {
+        publish(ORIGINAL);
+        turn(3, tools -> write(tools, FILE, DRAFT));
+        Path disk = home.resolve("research-workspaces/paper-" + id).resolve(FILE);
+        var unsafe = assertThrows(Unavailable.class, () -> turn(3, tools -> Files.writeString(disk, "bad\0text")));
         assertEquals(Delivery.ACCEPTED, unsafe.delivery());
         assertEquals(Unavailable.Issue.WORKSPACE, unsafe.issue());
-        assertEquals(DRAFT, turn(3, tools -> assertEquals(DRAFT, read(tools, FILE))).manuscript());
+        assertEquals(DRAFT, new ManuscriptScratch(profile, id, revision, owner.toString(), "DIRECT", 3)
+                .load().orElseThrow());
+        assertEquals("bad\0text", Files.readString(disk));
+        assertEquals(DRAFT, turn(3, tools -> write(tools, FILE, DRAFT)).manuscript());
+        assertEquals(ORIGINAL, room.notebook.draft(id).orElseThrow().body());
     }
 
     @Test void accountSwitchRevokesAccessAndCannotCheckpointInFlightEdits() throws Exception {
@@ -272,14 +322,27 @@ class StudioManuscriptJourneyTest {
         turn(6, tools -> write(tools, FILE, DRAFT));
         UUID next = room.advisor.addAccount("合成注册乙");
         room.advisor.login(next);
+        String unfinished = DRAFT + "Unfinished paragraph.\r\n";
         var revoked = assertThrows(Unavailable.class, () -> turn(6, tools -> {
-            write(tools, FILE, "not authorized after switching");
+            write(tools, FILE, unfinished);
             select(next);
             assertThrows(IOException.class, () -> read(tools, FILE));
+            assertThrows(IOException.class, () -> write(tools, FILE, "not authorized after switching"));
         }));
         assertEquals(Delivery.ACCEPTED, revoked.delivery());
-        assertNull(turn(6, tools -> assertEquals(ORIGINAL, read(tools, FILE))).manuscript());
+        var original = new ManuscriptScratch(profile, id, revision, owner.toString(), "DIRECT", 6);
+        var successor = new ManuscriptScratch(profile, id, revision, next.toString(), "DIRECT", 6);
+        assertEquals(DRAFT, original.load().orElseThrow());
+        assertTrue(successor.load().isEmpty());
+        String completed = DRAFT + "A leaf has degree one.\r\n";
+        assertEquals(completed, turn(6, tools -> {
+            assertEquals(unfinished, read(tools, FILE));
+            write(tools, FILE, completed);
+        }).manuscript());
+        assertEquals(DRAFT, original.load().orElseThrow());
+        assertEquals(completed, successor.load().orElseThrow());
         select(owner);
-        assertEquals(DRAFT, turn(6, tools -> assertEquals(DRAFT, read(tools, FILE))).manuscript());
+        assertEquals(completed, turn(6, tools -> assertEquals(completed, read(tools, FILE))).manuscript());
+        assertEquals(ORIGINAL, room.notebook.draft(id).orElseThrow().body());
     }
 }

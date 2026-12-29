@@ -701,7 +701,11 @@ public final class PaperWorkspace implements AutoCloseable {
     }
 
     private String proposalError(Path target, String content) {
-        if (target.equals(root.resolve(CHALLENGE)) || target.equals(root.resolve(SOLUTION))) {
+        if (target.equals(root.resolve(MANUSCRIPT))) {
+            // A persistent file takes priority over the last checkpoint when the next author opens it.
+            try { ManuscriptScratch.check(content); }
+            catch (IOException unsafe) { return "未写入。请核对正文是否为空、含不可见字符、署名或私人信息。"; }
+        } else if (target.equals(root.resolve(CHALLENGE)) || target.equals(root.resolve(SOLUTION))) {
             int line = ProofScratch.unsafeLine(content);
             if (line > 0) return "未写入。Lean 源码第 " + line + " 行含无法保存的字符。请用空格代替制表符，"
                     + "删除其他控制字符或不可见格式字符，换行用 LF 或 CRLF，修正后重试。";

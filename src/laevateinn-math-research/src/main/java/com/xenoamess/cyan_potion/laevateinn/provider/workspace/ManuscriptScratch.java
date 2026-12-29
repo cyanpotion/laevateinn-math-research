@@ -84,7 +84,7 @@ public final class ManuscriptScratch {
     }
 
     // Syntax and completeness are checked only when proposing a finished edition.
-    private static void check(String body) throws IOException {
+    static void check(String body) throws IOException {
         if (body == null || body.isBlank() || UNSAFE.matcher(body).find())
             throw new IOException("请检查正文草稿是否为空或含不可见字符。");
         OutboundMaterial.check(body, true);
