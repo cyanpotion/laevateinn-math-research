@@ -876,7 +876,7 @@ final class ResponseTransport implements AutoCloseable {
                         for (JsonNode part : item.path("content")) receipt.checkPart(part, finished);
                         stream.item(event, item, finished);
                         if ("function_call".equals(item.path("type").textValue())) {
-                            calls.announce(item, finished, receipt);
+                            calls.announce(event, item, finished, receipt);
                         }
                         if ("web_search_call".equals(item.path("type").textValue())) {
                             if (finished && "completed".equals(item.path("status").textValue())) {
@@ -1072,9 +1072,23 @@ final class ResponseTransport implements AutoCloseable {
         private final Map<String, Call> calls = new HashMap<>();
         private final Map<String, StringBuilder> arguments = new HashMap<>();
         private final Set<String> finishedArguments = new HashSet<>();
+        private final Map<String, Integer> callPositions = new HashMap<>();
+        private final Map<String, Integer> argumentPositions = new HashMap<>();
         private int remaining;
 
         StreamCalls(int eventChars) { remaining = eventChars; }
+
+        // Parallel calls can finish out of order. An explicit position must agree with
+        // every later event for that identity and with the terminal output array.
+        private static void bindPosition(Map<String, Integer> positions, String id, JsonNode event, Receipt receipt)
+                throws Failure {
+            if (!event.has("output_index")) return;
+            int index = itemIndex(event);
+            Integer previous = positions.putIfAbsent(id, index);
+            if (index < 0 || previous != null && previous != index) {
+                throw receipt.invalidCall("conflicting_streamed_call");
+            }
+        }
 
         void arguments(JsonNode event, boolean finished, Receipt receipt) throws Failure {
             String id = event.path("item_id").textValue();
@@ -1082,6 +1096,7 @@ final class ResponseTransport implements AutoCloseable {
             if (id == null || id.isBlank() || value == null || finishedArguments.contains(id)) {
                 throw receipt.invalidCall("invalid_streamed_arguments");
             }
+            bindPosition(argumentPositions, id, event, receipt);
             if (finished) {
                 finishedArguments.add(id);
                 StringBuilder fragments = arguments.get(id);
@@ -1096,7 +1111,7 @@ final class ResponseTransport implements AutoCloseable {
             arguments.computeIfAbsent(id, ignored -> new StringBuilder()).append(value);
         }
 
-        void announce(JsonNode item, boolean finished, Receipt receipt) throws Failure {
+        void announce(JsonNode event, JsonNode item, boolean finished, Receipt receipt) throws Failure {
             String id = item.path("call_id").textValue();
             Call call = new Call(item, finished);
             Call previous = calls.put(id, call);
@@ -1104,16 +1119,21 @@ final class ResponseTransport implements AutoCloseable {
                     || previous != null && (!finished || !previous.equals(new Call(item, false)))) {
                 throw receipt.invalidCall("invalid_streamed_call");
             }
+            bindPosition(callPositions, id, event, receipt);
         }
 
         void verify(JsonNode output, Receipt receipt) throws Failure {
             if (calls.isEmpty() && arguments.isEmpty()) return;
-            for (JsonNode item : output) {
+            for (int i = 0; i < output.size(); i++) {
+                JsonNode item = output.get(i);
                 if (!"function_call".equals(item.path("type").textValue())) continue;
-                Call announced = calls.remove(item.path("call_id").textValue());
-                StringBuilder expected = arguments.remove(item.path("id").textValue());
+                String callId = item.path("call_id").textValue();
+                String itemId = item.path("id").textValue();
+                Call announced = calls.remove(callId);
+                StringBuilder expected = arguments.remove(itemId);
                 String actual = item.path("arguments").textValue();
-                if (announced != null && !announced.equals(new Call(item, announced.arguments() != null))
+                if (callPositions.getOrDefault(callId, i) != i || argumentPositions.getOrDefault(itemId, i) != i
+                        || announced != null && !announced.equals(new Call(item, announced.arguments() != null))
                         || expected != null && (actual == null || !actual.contentEquals(expected))) {
                     throw receipt.invalidCall("conflicting_streamed_call");
                 }

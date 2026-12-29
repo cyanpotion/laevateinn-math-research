@@ -215,6 +215,43 @@ class ResponsesResearchToolsTest {
         assertEquals(1, actions.stream().filter("settle"::equals).count());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void parallelReadsFollowOutputPositionsEvenWhenTheSecondFinishesFirst(boolean sparse) throws Exception {
+        tools = ResearchTools.reviewEvidence(Map.of("article.txt", "a", "claims.json", "[]"), () -> true);
+        String first = evidenceCall(8, "article.txt", 0, 1);
+        String second = evidenceCall(3, "claims.json", 0, 2);
+        replies.add(done(1, second) + done(0, first)
+                + (sparse ? completed("resp_read") : completed("resp_read", first, second)));
+        replies.add(completed("resp_result", ANSWER));
+        assertEquals("done", ask(2).text());
+        assertEquals(2, requests.size());
+        requests.remove();
+        var input = requests.remove().body().path("input");
+        assertEquals("call_8", input.at("/3/call_id").textValue());
+        assertEquals("a", input.at("/3/output").textValue());
+        assertEquals("call_3", input.at("/4/call_id").textValue());
+        assertEquals("[]", input.at("/4/output").textValue());
+    }
+
+    @Test void conflictingPositionsCannotAuthorizeAParallelRead() throws Exception {
+        String first = evidenceCall(1, "article.txt", 0, 1);
+        String second = evidenceCall(2, "claims.json", 0, 2);
+        String args = "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\","
+                + "\"output_index\":1,\"arguments\":" + JSON.readTree(first).get("arguments") + "}\n\n";
+        for (String events : List.of(done(1, first) + done(0, second), args,
+                done(1, first).replace(".done", ".added") + done(0, first),
+                done(0, first).replace("\"output_index\":0", "\"output_index\":4294967296"))) {
+            tools = ResearchTools.reviewEvidence(Map.of("article.txt", "a", "claims.json", "[]"), () -> true);
+            replies.add(events + completed("resp_read", first, second));
+            var failure = assertThrows(Failure.class, () -> ask(2));
+            assertEquals(1, requests.size());
+            assertFalse(actions.contains("settle"));
+            assertEquals(ResponsesClient.ProtocolIssue.INVALID_TOOL_CALL, failure.protocolIssue());
+            requests.clear();
+        }
+    }
+
     @Test void invalidEvidenceBatchCannotSendPartialResults() throws Exception {
         String first = evidenceCall(1, "article.txt", 0, 1);
         for (String bad : List.of(first, evidenceCall(2, "other.txt", 0, 1),
