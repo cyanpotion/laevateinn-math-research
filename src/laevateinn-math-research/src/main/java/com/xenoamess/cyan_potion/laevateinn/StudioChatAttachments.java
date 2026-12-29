@@ -7,17 +7,27 @@ import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.window.ChatFilePicker;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.StringJoiner;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** Per-conversation snapshots. Only the game thread mutates the selection. */
 final class StudioChatAttachments {
     enum Origin { NONE, TOPIC, MANUSCRIPT, IMPORTED }
-    private record Reading(String key, Notebook library, Origin origin, Passage passage) {}
+    // Independent collections can contain different papers with the same id and edition.
+    private record Key(Path directory, String identity, int edition) {
+        static Key file(ChatDocument document) { return new Key(null, document.digest(), -1); }
+        @Override public String toString() { return "Key[local]"; }
+    }
+    private record Reading(Key key, Notebook library, Origin origin, Passage passage) {}
+    private record Selection(ChatDocument document, Supplier<String> prefix) {
+        String display() { return prefix.get() + label(document); }
+    }
 
     private enum Failure {
         SENSITIVE("疑含密码或密钥"), INTERRUPTED("读取中断"), UNREADABLE("读取失败");
@@ -36,7 +46,8 @@ final class StudioChatAttachments {
     }
 
     private static final int ROWS = 6;
-    private final LinkedHashMap<String, ChatDocument> selected = new LinkedHashMap<>();
+    private final LinkedHashMap<Key, Selection> selected = new LinkedHashMap<>();
+    private List<Paper> catalog = List.of();
     private List<Paper> choices = List.of();
     private boolean panel, shelf, busy;
     private String notice = "";
@@ -45,8 +56,9 @@ final class StudioChatAttachments {
     private Notebook library;
     Consumer<ChatFilePicker.Reply> chooser = ChatFilePicker::choose;
 
-    List<ChatDocument> documents() { return List.copyOf(selected.values()); }
-    ChatDocument automatic() { return reading == null ? null : selected.get(reading.key()); }
+    List<ChatDocument> documents() { return selected.values().stream().map(Selection::document).toList(); }
+    List<String> labels() { return selected.values().stream().map(Selection::display).toList(); }
+    ChatDocument automatic() { return reading == null ? null : selected.get(reading.key()).document(); }
     Origin origin() { return reading == null ? Origin.NONE : reading.origin(); }
     Passage passage() { return reading == null ? null : reading.passage(); }
     boolean open() { return panel; }
@@ -61,20 +73,36 @@ final class StudioChatAttachments {
         if (offset != 0 && Double.isFinite(offset)) page = Math.clamp(page + (offset > 0 ? -1 : 1), 0, pages() - 1);
     }
 
-    private static String key(Paper paper, int edition) { return paper.id() + "/" + edition; }
+    private static Key key(Paper paper, int edition) { return new Key(paper.directory(), paper.id(), edition); }
     private static String title(Paper paper, int edition) { return paper.title() + " · 第 " + edition + " 版"; }
+
+    // Use the full shelf for cover numbering, including papers unavailable for attachment.
+    // Only the desktop needs this prefix. The model identifies snapshots by their turn-local number.
+    private static String prefix(List<Paper> papers, Paper paper) {
+        int index = -1;
+        boolean duplicate = false;
+        for (int i = 0; i < papers.size(); i++) {
+            var other = papers.get(i);
+            if (other.id().equals(paper.id())) index = i;
+            else if (other.title().equals(paper.title())) duplicate = true;
+            if (index >= 0 && duplicate) return StudioLibrary.shortId(papers, index) + " ";
+        }
+        return "";
+    }
+
     static String label(ChatDocument doc) {
         return doc.kind() == ChatDocument.Kind.PDF
                 ? "第 " + doc.page() + " / " + doc.pages() + " 页 · " + doc.title() : doc.title();
     }
     String summary() {
-        return selected.isEmpty() ? "" : (count() > 1 ? "共 " + count() + " 份 · " : "") + label(selected.firstEntry().getValue());
+        if (selected.isEmpty()) return "";
+        return (count() > 1 ? "共 " + count() + " 份 · " : "") + selected.firstEntry().getValue().display();
     }
     List<String> rows() {
         if (shelf) return choices.stream().skip((long) page * ROWS).limit(ROWS)
-                .map(book -> title(book, book.versions().size())).toList();
+                .map(book -> prefix(catalog, book) + title(book, book.versions().size())).toList();
         return selected.values().stream().skip((long) page * ROWS).limit(ROWS)
-                .map(StudioChatAttachments::label).toList();
+                .map(Selection::display).toList();
     }
     boolean checked(int row) {
         if (!shelf) return true;
@@ -84,12 +112,12 @@ final class StudioChatAttachments {
     void close() {
         panel = shelf = false;
         page = 0;
-        choices = List.of();
+        catalog = choices = List.of();
     }
 
     void add(ChatDocument document) {
-        if (selected.values().stream().noneMatch(other -> other.digest().equals(document.digest())))
-            selected.put(document.digest(), document);
+        if (selected.values().stream().noneMatch(other -> other.document().digest().equals(document.digest())))
+            selected.put(Key.file(document), new Selection(document, () -> ""));
     }
 
     private int start(String message) {
@@ -156,7 +184,9 @@ final class StudioChatAttachments {
 
     private void load(ResearchSession s, Paper paper, int version, int at, boolean fromDesk) {
         var notebook = s.notebook;
-        String key = key(paper, version);
+        var key = key(paper, version);
+        var collection = notebook.collection();
+        String prefix = prefix(fromDesk ? s.papers : catalog, paper);
         String source = fromDesk ? "当前材料" : "书架材料";
         int job = start("正在读取" + source + "…");
         Thread.startVirtualThread(() -> {
@@ -170,12 +200,14 @@ final class StudioChatAttachments {
                         notice = "阅读位置或稿件已变化，请重新打开本篇核对。";
                         return;
                     }
-                    selected.remove(doc.digest());
+                    var selection = new Selection(doc, () -> collection.equals(s.notebook.collection())
+                            ? prefix : "其他论文库 · " + prefix);
+                    selected.remove(Key.file(doc));
                     if (fromDesk) {
                         reading = new Reading(key, notebook, origin,
                                 doc.kind() == ChatDocument.Kind.PDF ? s.readTools.passage(s) : null);
-                        selected.putFirst(key, doc);
-                    } else selected.put(key, doc);
+                        selected.putFirst(key, selection);
+                    } else selected.put(key, selection);
                     library = notebook;
                 });
             } catch (IOException | RuntimeException failure) {
@@ -200,6 +232,7 @@ final class StudioChatAttachments {
                     shelf = true;
                     page = 0;
                     library = notebook;
+                    catalog = inventory.papers();
                     choices = books;
                     if (inventory.unavailable() > 0) notice = "有 " + inventory.unavailable() + " 份存档暂时无法读取。";
                 });
@@ -277,7 +310,7 @@ final class StudioChatAttachments {
                 int row = id.charAt(id.length() - 1) - '0';
                 if (row >= rows().size()) return;
                 int index = page * ROWS + row;
-                String key;
+                Key key;
                 if (shelf) {
                     if (library != s.notebook) { pickShelf(s); return; }
                     Paper book = choices.get(index);

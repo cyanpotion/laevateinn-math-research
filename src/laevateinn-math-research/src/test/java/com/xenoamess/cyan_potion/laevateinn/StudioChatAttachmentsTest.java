@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
 import com.xenoamess.cyan_potion.laevateinn.provider.ChatMaterials;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -140,6 +142,74 @@ final class StudioChatAttachmentsTest {
         assertNull(attachments.passage());
         assertEquals(0, attachments.count());
         assertTrue(room.chat.dialogue.context().isEmpty());
+    }
+
+    @Test void duplicateTitlesUseTheCoverNumbersEvenWhenTheShelfOmitsAnUnwrittenPaper() throws Exception {
+        var store = room.notebook.store();
+        String longTitle = "图论笔记".repeat(16);
+        store.create("abcdef-0", "尚未写稿");
+        store.create("abcdef-1", longTitle);
+        store.saveDraft("abcdef-1", "First proof", null);
+        store.create("abcdef-2", longTitle);
+        store.saveDraft("abcdef-2", "Second proof", null);
+        store.create("unique", "拓扑笔记");
+        store.saveDraft("unique", "Third proof", null);
+        click("chat", "chat_attachments", "chat_shelf");
+        var shelf = attachments.rows();
+        assertEquals(3, shelf.size());
+        assertNotEquals(shelf.get(0), shelf.get(1));
+        assertTrue(shelf.get(0).startsWith("#abcdef·2 "));
+        assertTrue(shelf.get(1).startsWith("#abcdef·3 "));
+        assertEquals("拓扑笔记 · 第 1 版", shelf.get(2));
+        click("chat_attach_1", "chat_attach_0", "chat_selected");
+        var selected = attachments.rows();
+        assertTrue(selected.getFirst().startsWith("#abcdef·3 "));
+        assertTrue(selected.getLast().startsWith("#abcdef·2 "));
+        assertEquals("Second proof", attachments.documents().getFirst().text(1));
+        assertEquals("First proof", attachments.documents().getLast().text(1));
+        click("chat_attach_done");
+        assertTrue(attachments.summary().contains("#abcdef·3"));
+        var prompt = new ChatMaterials(attachments.documents(), () -> {}).prompt("请对比两份证明。");
+        assertFalse(prompt.contains("abcdef"));
+        assertFalse(prompt.contains(home.toString()));
+    }
+
+    @Test void changingCollectionsDoesNotCheckAnUnselectedEditionWithTheSameId() throws Exception {
+        var original = room.notebook.collection();
+        var other = Files.createDirectory(home.resolve("private-shelf"));
+        var first = room.notebook.store();
+        var second = new PaperStore(other);
+        for (var store : List.of(first, second)) store.create("same-id", "图论");
+        first.saveDraft("same-id", "Proof A", null);
+        second.saveDraft("same-id", "Proof B", null);
+        click("chat", "chat_attachments", "chat_shelf", "chat_attach_0", "chat_attach_done", "chat_close", "settings");
+        room.beginCollectionSwitch(other, null);
+        while (room.researchInProgress()) {
+            room.tick();
+            Thread.sleep(5);
+        }
+        assertEquals(other, room.notebook.collection(), room.message);
+        click("room", "chat", "chat_attachments", "chat_shelf");
+        assertFalse(attachments.checked(0));
+        click("chat_attach_0", "chat_selected");
+        assertEquals(2, attachments.count());
+        assertTrue(attachments.labels().getFirst().startsWith("其他论文库"));
+        assertFalse(attachments.labels().getLast().contains("其他论文库"));
+        assertFalse(attachments.labels().toString().contains("private-shelf"));
+        click("chat_attach_0", "chat_shelf");
+        assertTrue(attachments.checked(0));
+        var materials = new ChatMaterials(attachments.documents(), () -> {});
+        var prompt = materials.prompt("请核对。");
+        assertFalse(prompt.contains("private-shelf") || prompt.contains("其他论文库") || prompt.contains("Proof A"));
+        var read = materials.tools().invoke("read", "read_attachment",
+                JSON.readTree("""
+                        {"document":1,"pages":[1],"format":"text"}"""));
+        assertEquals("Proof B", JSON.readTree(read.text()).at("/0/text").asText());
+        click("chat_attach_done", "chat_close", "settings");
+        room.switchCollection(original, false);
+        click("room", "chat", "chat_attachments", "chat_shelf");
+        assertFalse(attachments.checked(0));
+        assertTrue(attachments.labels().getFirst().startsWith("其他论文库"));
     }
 
     @Test void rejectedArchiveCannotLeaveThePreviousPaperSelected() throws Exception {
