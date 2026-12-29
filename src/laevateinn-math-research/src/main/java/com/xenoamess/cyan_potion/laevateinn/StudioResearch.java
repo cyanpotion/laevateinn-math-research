@@ -13,6 +13,7 @@ final class StudioResearch {
     static final String PRINCIPLE = "研究原则　正常情况下，玩家应该可以从开题一直放手到论文完成。";
     static final String SOURCE_CONSENT = "引用初核时，可向 arxiv.org 发送书目中的公开编号，下载并登记缺少的原文。"
             + "自动修稿后，书目和原件未变时，沿用本篇上版已登记的页码。仅在本机核对，不上传来源 PDF。";
+    private static final String UNKNOWN_CITATION = "受理未知，不能判定本轮失败，请勿重发";
     private static final Color INK = new Color(0x143e37), GOLD = new Color(0x97601e);
     private static final Color RULE = new Color(0xccb487), MUTED = new Color(0x57685f);
 
@@ -132,7 +133,7 @@ final class StudioResearch {
         }
         String hint = transfer ? "可先核对用量，或预览交接给首选账号的内容。确认前不发送。"
                 : s.handoff.needsUsageCheck(s) ? StudioHandoff.CHECK_USAGE
-                : reconcile ? "先确认其他窗口和后台都已停止处理本篇，再点「核对请求」。\n无法判断是否受理时，请保持未知。原编号仍保留，不会重发。"
+                : reconcile ? receiptGuidance(s.run)
                 : guidance(s.run, saved && !latest, editable);
         var hintColor = c.find("manual_review") == null ? MUTED : GOLD;
         if (editable && s.run.status() == ResearchRun.Status.LIMIT) {
@@ -177,13 +178,28 @@ final class StudioResearch {
         return "";
     }
 
+    static String receiptGuidance(ResearchRun run) {
+        if (unknownCitation(run)) {
+            return "确认其他窗口和后台已停止处理本篇，再点「核对请求」。无法判断时选「保持未知」。\n"
+                    + "仅当本轮有请求已受理且结果无法恢复时，才选「确认结果丢失」。";
+        }
+        return "先确认其他窗口和后台都已停止处理本篇，再点「核对请求」。\n无法判断是否受理时，请保持未知。原编号仍保留，不会重发。";
+    }
+
+    private static boolean unknownCitation(ResearchRun run) {
+        return run.step() == 6 && run.status() == ResearchRun.Status.UNKNOWN;
+    }
+
     // The journal may contain unpublished text. Only local counts and validated labels are safe.
     static String notice(ResearchRun run) {
         if (run.status() == ResearchRun.Status.SHELVED) return "";
         var parts = new java.util.StringJoiner("   ·   ");
         if (run.pending() != null) parts.add("第 " + run.pending().number() + " 轮已预留，未计入");
         if (heldReply(run)) parts.add("本轮已计入，提案未采纳");
-        if (!run.gaps().isEmpty()) {
+        // Retained gaps describe the previous settlement, never the delivery of this reservation.
+        if (unknownCitation(run)) {
+            parts.add(UNKNOWN_CITATION);
+        } else if (!run.gaps().isEmpty()) {
             String notice = StudioReview.stepNotice(run);
             parts.add(notice.isEmpty() ? "本步待核 " + run.gaps().size() + " 项" : notice);
         }
@@ -242,7 +258,9 @@ final class StudioResearch {
                     : "请在「研究历程」核对阻碍，再点「处理研究」确认已解除或停下。")
                     + (run.used() == run.groupLimit() ? "\n本组已达上限。解除后仍需决定" + StudioReview.limitOptions(run) + "。" : "");
             case COLLISION -> "点「处理研究」选择 A 另找衍生问题并重新查重，或 C 结束本篇。\n两种选择都保留原稿和记录。";
-            case PENDING, UNKNOWN -> "本次请求已预留。暂停只阻止后续派发，原请求的结果仍需核对。";
+            case PENDING, UNKNOWN -> unknownCitation(run)
+                    ? UNKNOWN_CITATION + "。\n确认后台已停止后，到「研究记录 → 核对请求」逐项核对。"
+                    : "本次请求已预留。暂停只阻止后续派发，原请求的结果仍需核对。";
             case PAUSED, STOPPED -> switch (run.phase()) {
                 case LIMIT -> "本组已达上限。恢复研究后，仍需决定" + StudioReview.limitOptions(run) + "。"
                         + (run.skipBlock().isEmpty() ? "" : "\n" + run.skipBlock());
