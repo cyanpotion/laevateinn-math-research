@@ -252,8 +252,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     open(saved, 0, 0);
                     screen = original;
                 }
-                run = notebook.run(id).orElseThrow();
-                kind = notebook.kind(id);
+                var workflow = notebook.readWorkflow(id);
+                run = workflow.run().orElseThrow();
+                kind = workflow.kind();
                 message = automationLine();
             }
         } catch (IOException | RuntimeException inaccessible) {
@@ -549,7 +550,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         int v = version == 0 ? book.versions().size() : version;
         var snapshot = v == 0 || book.versions().get(v - 1).pdf().isEmpty() ? null
                 : notebook.readingPdf(book.id(), v);
-        var selectedKind = notebook.kind(book.id());
+        var workflow = notebook.readWorkflow(book.id());
+        var selectedKind = workflow.kind();
         boolean article = selectedKind != Notebook.Kind.IMPORTED
                 && (snapshot != null && snapshot.compiled() || StudioArticle.isArticle(notebook, book, v));
         PaperPdf.Preview preview = null;
@@ -559,9 +561,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             else if (!article && notebook.draft(book.id(), v).isPresent())
                 preview = PaperPdf.previewDraft(snapshot.bytes(), index, 1080);
             else preview = PaperPdf.preview(snapshot.bytes(), index, 1080);
+            // Rendering can take time. Recheck the paper before publishing its progress to the desk.
+            workflow = notebook.readWorkflow(book.id());
+            if ((selectedKind == Notebook.Kind.IMPORTED) != (workflow.kind() == Notebook.Kind.IMPORTED)) {
+                throw new IOException("稿件类型已变化，请重新打开本篇。");
+            }
+            selectedKind = workflow.kind();
         }
-        var state = notebook.run(book.id()).orElse(null);
-        var source = notebook.origin(book.id()).map(Card::question).orElse("");
+        var state = workflow.run().orElse(null);
+        var source = workflow.origin().map(Card::question).orElse("");
         articleArchive = article;
         formalArticle = articleArchive && selectedKind == Notebook.Kind.NOTES && v == book.versions().size();
         legacyText = selectedKind == Notebook.Kind.IMPORTED && v == 1 && notebook.legacySource(book.id()).isPresent();
@@ -665,8 +673,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 boolean newest = edition == paper.versions().size() && screen != Screen.READER;
                 open(saved, newest ? 0 : edition, newest ? 0 : page);
             }
-            run = notebook.run(paper.id()).orElse(null);
-            kind = notebook.kind(paper.id());
+            var workflow = notebook.readWorkflow(paper.id());
+            run = workflow.run().orElse(null);
+            kind = workflow.kind();
         }
         if (next == Screen.DESK || next == Screen.RESEARCH) handoff.opened(this);
         if (next == Screen.REPLY && screen != next) returnTo = screen;

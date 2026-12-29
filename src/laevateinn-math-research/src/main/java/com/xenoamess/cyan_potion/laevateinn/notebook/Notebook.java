@@ -854,6 +854,21 @@ public final class Notebook {
         return state(paperId).map(State::kind).orElse(Kind.NOTES);
     }
 
+    /** Display fields from one checkpoint. Channel authorization and writes still recheck the live paper. */
+    public record WorkflowView(Kind kind, Optional<ResearchRun> run, Optional<Card> origin) {
+        @Override public String toString() { return "WorkflowView[kind=" + kind + "]"; }
+    }
+
+    /** Read afresh for each operation, including when another window has changed the workflow. */
+    public WorkflowView readWorkflow(String paperId) throws IOException {
+        return workflowView(state(paperId));
+    }
+
+    private static WorkflowView workflowView(Optional<State> state) {
+        return new WorkflowView(state.map(State::kind).orElse(Kind.NOTES),
+                state.map(State::run), state.map(State::origin));
+    }
+
     /** Extract only the fields needed by this refresh. The store can still reject a stale projection. */
     @FunctionalInterface
     public interface ShelfReader<T> {
@@ -863,9 +878,8 @@ public final class Notebook {
     /** Read a fresh shelf, decoding the kind, run and original card from the same checked checkpoint. */
     public <T> PaperStore.WorkflowBatch<T> readShelf(ShelfReader<T> reader) throws IOException {
         return store.readWorkflows((entry, bytes) -> {
-            var state = decode(entry.paper().id(), bytes);
-            return reader.read(entry, state.map(State::kind).orElse(Kind.NOTES),
-                    state.map(State::run), state.map(State::origin));
+            var view = workflowView(decode(entry.paper().id(), bytes));
+            return reader.read(entry, view.kind(), view.run(), view.origin());
         });
     }
 

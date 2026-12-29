@@ -62,9 +62,29 @@ class NotebookTest {
         });
         assertEquals(List.of(prior), shelf.readable());
         assertTrue(shelf.unavailable().isEmpty());
+        assertEquals(new Notebook.WorkflowView(Notebook.Kind.NOTES, prior, Optional.of(card)),
+                desk.readWorkflow(paper.id()));
         Files.writeString(paper.directory().resolve(".local/evidence-prior"), "damaged");
+        assertThrows(IOException.class, () -> desk.readWorkflow(paper.id()));
         assertEquals(List.of(paper.id()), desk.readShelf((entry, kind, run, origin) -> run).unavailable());
         assertTrue(Files.readString(paper.directory().resolve("research/workflow/state.json")).contains("STOPPED"));
+    }
+
+    @Test
+    void workflowViewRefreshesAcrossWindowsAndRejectsANewDuplicate() throws Exception {
+        var reader = open();
+        var card = reader.topics().add("Paths", "How many paths?");
+        var paper = reader.start(card.id(), "stable");
+        var before = reader.readWorkflow(paper.id());
+        var original = before.run().orElseThrow();
+        var pending = open().saveRun(paper.id(), original.dispatch("revision", "rules"));
+        assertEquals(original, before.run().orElseThrow());
+        assertEquals(new Notebook.WorkflowView(Notebook.Kind.NOTES, Optional.of(pending), Optional.of(card)),
+                reader.readWorkflow(paper.id()));
+
+        var copy = Files.createDirectory(paper.directory().resolveSibling("renamed-copy"));
+        Files.copy(paper.directory().resolve("paper.json"), copy.resolve("paper.json"));
+        assertThrows(IOException.class, () -> reader.readWorkflow(paper.id()));
     }
 
     @Test
@@ -177,6 +197,8 @@ class NotebookTest {
         var id = copy.id();
         var restored = open();
         assertEquals(Notebook.Kind.IMPORTED, restored.kind(id));
+        assertEquals(new Notebook.WorkflowView(Notebook.Kind.IMPORTED, Optional.empty(), Optional.empty()),
+                restored.readWorkflow(id));
         assertArrayEquals(original, Files.readAllBytes(restored.store().pdf(id, 1).orElseThrow()));
         assertTrue(restored.run(id).isEmpty());
         assertTrue(restored.draft(id).isEmpty());
@@ -196,6 +218,7 @@ class NotebookTest {
         byte[] foreign = snapshot.replace(id, "other").getBytes(UTF_8);
         desk.store().saveEvidence(id, state, foreign);
         assertThrows(IOException.class, () -> desk.run(id));
+        assertThrows(IOException.class, () -> desk.readWorkflow(id));
         assertEquals(List.of(id), desk.readShelf((entry, kind, progress, origin) -> kind).unavailable());
         assertThrows(IOException.class, () -> desk.saveRun(id, run.pause()));
         assertThrows(IOException.class, () -> desk.start(card.id(), ""));

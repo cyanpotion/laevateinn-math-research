@@ -53,10 +53,12 @@ final class StudioArticle {
 
     private static ResearchRun current(Notebook book, Paper paper, int edition) throws IOException {
         if (paper == null || edition != paper.versions().size()
-                || !paper.equals(book.store().open(paper.id())) || book.kind(paper.id()) != Notebook.Kind.NOTES) {
+                || !paper.equals(book.store().open(paper.id()))) {
             throw new IOException(CHANGED);
         }
-        var run = book.run(paper.id()).orElseThrow(() -> new IOException(CHANGED));
+        var workflow = book.readWorkflow(paper.id());
+        if (workflow.kind() != Notebook.Kind.NOTES) throw new IOException(CHANGED);
+        var run = workflow.run().orElseThrow(() -> new IOException(CHANGED));
         if (run.pending() != null) throw new IOException("请先核对本篇尚未结束的请求。");
         return run;
     }
