@@ -552,6 +552,8 @@ public final class ZenodoClient implements AutoCloseable {
         byte[] pdf = plan.unchangedPdf();
         // Even a newly created, empty draft may have been edited while saving its ID or routing the PUT.
         api.upload(bucket + "/" + PDF, pdf, () -> {
+            // The metadata PUT and route lookup can outlive the first read of the inherited PDF.
+            if (plan.previous != null) verifyInherited(plan, bucket, PDF, attachments(draft).get(PDF));
             checkUnchangedDraft(plan, id, draft);
             plan.unchangedPdf();
         });

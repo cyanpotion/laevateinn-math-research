@@ -359,6 +359,7 @@ public final class ZenodoVersionTest {
             "extra, /api/files/124/main.pdf",
             "extra, /api/deposit/depositions/124/actions/publish",
             "replaced, /api/files/124/main.pdf",
+            "bytes, /api/files/124/main.pdf",
             "bytes, /api/deposit/depositions/124/actions/publish",
             "title, /api/deposit/depositions/124/actions/publish"
     })
