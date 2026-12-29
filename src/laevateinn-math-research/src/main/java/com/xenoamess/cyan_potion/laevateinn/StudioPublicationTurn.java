@@ -29,6 +29,8 @@ final class StudioPublicationTurn implements ResponseActivity {
     private final StringBuilder text = new StringBuilder();
     private volatile boolean finished, unconfirmed;
     private boolean sending;
+    // A late edit is only a draft for a fresh preview until the steering worker claims it.
+    private volatile String unsent;
     private String partial = "";
 
     StudioPublicationTurn(ResearchSession s, Channel channel, BooleanSupplier active, Note note,
@@ -54,7 +56,11 @@ final class StudioPublicationTurn implements ResponseActivity {
                         : "未完成本轮对话。请核对记录、账号和网络，没有执行网站操作。";
             }
             String result = message;
-            return () -> { if (active.getAsBoolean()) s.message = result; };
+            return () -> {
+                if (!active.getAsBoolean()) return;
+                s.message = result;
+                if (unsent != null) followUp.accept(unsent);
+            };
         });
         s.publicationTurn = this;
     }
@@ -105,9 +111,13 @@ final class StudioPublicationTurn implements ResponseActivity {
             if (!canSteer()) {
                 // If the author was still typing when the answer arrived, show a new preview.
                 if (s.progress.isEmpty()) followUp.accept(value);
-                else notice("本轮已结束，插话未发送。请在下一轮补充。");
+                else if (s.publicationTurn == this) {
+                    unsent = value;
+                    notice("本轮正在收尾，稍后请核对下一轮预览。");
+                } else notice("本轮已结束，插话未发送。请在下一轮补充。");
                 return;
             }
+            unsent = value;
             sending = true;
             s.progress = "正在向本轮 Codex 发送插话…";
             Thread.startVirtualThread(() -> {
@@ -126,7 +136,9 @@ final class StudioPublicationTurn implements ResponseActivity {
     }
 
     private synchronized String supplement(String value) {
-        if (finished) return "本轮已结束，插话未发送。";
+        if (finished) return "本轮已结束，稍后请核对下一轮预览。";
+        // From here a delivery attempt may be ambiguous. Never queue it a second time.
+        unsent = null;
         try {
             note.append("STEERING", value);
             unconfirmed = true;
