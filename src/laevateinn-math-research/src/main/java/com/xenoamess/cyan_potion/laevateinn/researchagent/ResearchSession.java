@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
+import com.xenoamess.cyan_potion.laevateinn.provider.ChatMaterials;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
@@ -58,6 +59,9 @@ interface ResearchSession extends AutoCloseable {
         throw new IOException("此连接不支持主笔连续研究。");
     }
     void startTurn(String text, String effort) throws IOException;
+    default void startChatTurn(String text, String effort, ChatMaterials materials) throws IOException {
+        throw new IOException("此连接不支持聊天附件。");
+    }
     default Optional<CodexAppServer.PendingTurn> pendingTurn() { return Optional.empty(); }
     default boolean canAwait(CodexAppServer.PendingTurn turn) { return false; }
     CodexAppServer.Completion awaitCompletion(Duration timeout, Consumer<String> delta) throws IOException;
@@ -163,6 +167,10 @@ interface ResearchSession extends AutoCloseable {
 
         @Override public void startTurn(String text, String effort) throws IOException {
             server.startTurn(text, effort);
+        }
+
+        @Override public void startChatTurn(String text, String effort, ChatMaterials materials) throws IOException {
+            server.startChatTurn(text, effort, materials);
         }
 
         @Override public Optional<CodexAppServer.PendingTurn> pendingTurn() {

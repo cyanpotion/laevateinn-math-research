@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.provider.ChatMaterials;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -124,6 +125,7 @@ public final class ResearchAgent implements AutoCloseable {
         final UUID coordinatorRequest;
         final List<Turn> initialHistory;
         final Stage idleStage;
+        final ChatMaterials chatMaterials;
         final CountDownLatch finished = new CountDownLatch(1);
         Thread watchdog;
         volatile boolean interruptedByDeadline;
@@ -139,13 +141,14 @@ public final class ResearchAgent implements AutoCloseable {
         }
 
         RoundState(long started, ResearchTools tools, boolean stageReply) {
-            this(started, tools, stageReply, null, null, List.of(), null);
+            this(started, tools, stageReply, null, null, List.of(), null, null);
         }
 
         RoundState(long started, ResearchTools tools, boolean stageReply, Runnable turnApproval, UUID coordinatorRequest,
-                   List<Turn> initialHistory, Stage idleStage) {
+                   List<Turn> initialHistory, Stage idleStage, ChatMaterials chatMaterials) {
             this.started = started;
-            this.tools = tools;
+            this.chatMaterials = chatMaterials;
+            this.tools = chatMaterials == null ? tools : chatMaterials.tools();
             this.stageReply = stageReply;
             this.turnApproval = turnApproval;
             this.coordinatorRequest = coordinatorRequest;
@@ -477,8 +480,15 @@ public final class ResearchAgent implements AutoCloseable {
     public MeteredRound executeChatTurn(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
                                         Runnable approval, List<Turn> initialHistory)
             throws IOException, InterruptedException {
+        return executeChatTurn(message, timeout, delta, approval, initialHistory, null);
+    }
+
+    /** An approved attachment grant and all inline images belong to one isolated question. */
+    public MeteredRound executeChatTurn(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
+                                        Runnable approval, List<Turn> initialHistory, ChatMaterials materials)
+            throws IOException, InterruptedException {
         var round = new RoundState(clock.nanoTime(), null, false, Objects.requireNonNull(approval), null,
-                initialHistory, Stage.CHAT_IDLE);
+                initialHistory, Stage.CHAT_IDLE, materials);
         return executeLiveTurn(message, timeout, delta, round);
     }
 
@@ -490,7 +500,7 @@ public final class ResearchAgent implements AutoCloseable {
                                                 Consumer<String> delta, Runnable approval) throws IOException {
         if (webSearch) throw new Notice("投稿与预印本对话须使用未开启检索的独立会话。");
         var round = new RoundState(clock.nanoTime(), null, false, Objects.requireNonNull(approval), null,
-                List.of(), null);
+                List.of(), null, null);
         return completeRound(message, timeout, delta, round);
     }
 
@@ -499,7 +509,7 @@ public final class ResearchAgent implements AutoCloseable {
                                                 ResearchTools tools, Runnable approval)
             throws IOException, InterruptedException {
         var round = new RoundState(clock.nanoTime(), Objects.requireNonNull(tools), true,
-                Objects.requireNonNull(approval), Objects.requireNonNull(request), List.of(), Stage.COORDINATOR_IDLE);
+                Objects.requireNonNull(approval), Objects.requireNonNull(request), List.of(), Stage.COORDINATOR_IDLE, null);
         try {
             return executeLiveTurn(message, timeout, ignored -> {}, round);
         } catch (RoundFailure failure) {
@@ -528,6 +538,8 @@ public final class ResearchAgent implements AutoCloseable {
                 if (stage != Stage.FINISHED || cancelRequested || Thread.currentThread().isInterrupted()) {
                     throw round.failure("本轮请求已停止。");
                 }
+                // Close even after success. Neither the native images nor the tool grant may reach a later turn.
+                if (round.chatMaterials != null) return result;
                 pendingTurn = null;
                 steerRequest = null;
                 worker = null;
@@ -619,7 +631,12 @@ public final class ResearchAgent implements AutoCloseable {
             if (invoked) round.delivery = Delivery.UNKNOWN;
             throw round.failure("本次研究请求已经使用或取消，不能重复提交。");
         }
-        if (round.tools != null && chatCitations) throw round.failure("聊天不能使用论文工作区工具。");
+        if (round.chatMaterials != null) {
+            if (stage != Stage.NEW || round.tools == null || !round.tools.chatAttachments())
+                throw round.failure("聊天附件需要本轮独立的只读授权。");
+        } else if (round.tools != null && (round.tools.chatAttachments() || chatCitations)) {
+            throw round.failure("聊天附件和论文工作区不能共用授权。");
+        }
         if (stage == Stage.NEW && round.coordinatorRequest != null && !requestId.equals(round.coordinatorRequest)) {
             throw round.failure("本次主笔授权与请求不符。");
         }
@@ -792,6 +809,7 @@ public final class ResearchAgent implements AutoCloseable {
             attempted = true;
             round.delivery = Delivery.UNKNOWN;
             if (round.coordinatorRequest != null) opened.startCoordinatorTurn(instructions, text, effort, round.tools);
+            else if (round.chatMaterials != null) opened.startChatTurn(text, effort, round.chatMaterials);
             else opened.startTurn(text, effort);
             var pending = opened.pendingTurn().orElse(null);
             Duration remaining;

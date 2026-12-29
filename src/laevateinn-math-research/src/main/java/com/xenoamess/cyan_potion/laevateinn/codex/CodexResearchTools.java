@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -22,20 +23,33 @@ final class CodexResearchTools {
     private static final String NAMESPACE = "research_tools";
     private final List<ResearchTools.Definition> definitions;
     private final boolean proofInventory;
+    private final boolean chatAttachments;
     private ResearchTools grant;
     private volatile boolean cancelled;
-    private FutureTask<String> running;
+    private FutureTask<ResearchTools.Output> running;
 
     CodexResearchTools(ResearchTools grant) {
         this.grant = Objects.requireNonNull(grant);
         definitions = grant.definitions();
         proofInventory = grant.proofInventory();
+        chatAttachments = grant.chatAttachments();
     }
 
     boolean proofInventory() { return proofInventory; }
+    boolean chatAttachments() { return chatAttachments; }
+
+    synchronized boolean ownsAttachments(ResearchTools tools) {
+        return chatAttachments && grant != null && grant == tools;
+    }
+
+    static String inlineImage(String value) throws IOException {
+        if (!value.startsWith("data:image/png;base64,")) throw new IOException("Expected an inline chat image");
+        return value;
+    }
 
     synchronized void bind(ResearchTools next) throws IOException {
-        if (cancelled || grant != null || running != null || proofInventory != next.proofInventory()
+        if (cancelled || grant != null || running != null || chatAttachments || next.chatAttachments()
+                || proofInventory != next.proofInventory()
                 || !definitions.equals(next.definitions())) throw new IOException("Workspace grant changed");
         grant = next;
     }
@@ -61,7 +75,7 @@ final class CodexResearchTools {
     }
 
     void cancel() {
-        FutureTask<String> current;
+        FutureTask<ResearchTools.Output> current;
         synchronized (this) {
             cancelled = true;
             grant = null;
@@ -76,22 +90,28 @@ final class CodexResearchTools {
         JsonNode params = request.path("params");
         if (!(id.isIntegralNumber() || id.isTextual() && !id.textValue().isBlank())
                 || !registered(params, "callId")) return false;
-        FutureTask<String> job;
+        FutureTask<ResearchTools.Output> job;
         synchronized (this) {
             rpc.requireConnected();
             if (cancelled) return true;
             if (deadline - System.nanoTime() <= 0) throw new CodexExchangeException(Stage.COMPLETION, Reason.DEADLINE);
             var current = grant;
             if (current == null) return false;
-            job = new FutureTask<>(() -> current.call(params.path("callId").textValue(),
+            job = new FutureTask<>(() -> current.invoke(params.path("callId").textValue(),
                     params.path("tool").textValue(), params.get("arguments")));
             running = job;
             Thread.startVirtualThread(job);
         }
         Map<String, ?> result;
         try {
-            String text = job.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
-            result = Map.of("success", true, "contentItems", List.of(Map.of("type", "inputText", "text", text)));
+            var output = job.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            var parts = new ArrayList<Map<String, String>>();
+            parts.add(Map.of("type", "inputText", "text", output.text()));
+            for (String image : output.images()) {
+                if (!chatAttachments) throw new IOException("Unexpected research image");
+                parts.add(Map.of("type", "inputImage", "imageUrl", inlineImage(image)));
+            }
+            result = Map.of("success", true, "contentItems", parts);
         } catch (CancellationException stopped) {
             // A live turn/interrupt still needs its terminal event. A lost pipe cannot confirm this call.
             rpc.requireConnected();
@@ -103,6 +123,9 @@ final class CodexResearchTools {
             if (failure.getCause() instanceof InterruptedException)
                 throw new InterruptedIOException("Research tool interrupted");
             if (failure.getCause() instanceof Error) throw new IOException("Research tool failed");
+            // A cancelled attachment check must close the turn. Even an error result would start a new request.
+            if (chatAttachments && failure.getCause() instanceof RuntimeException)
+                throw new IOException("Chat attachment authorization unavailable");
             // No local diagnostics, paths or arguments may be echoed to the model.
             result = Map.of("success", false, "errorMessage", "Research tool unavailable");
         } catch (TimeoutException timeout) {

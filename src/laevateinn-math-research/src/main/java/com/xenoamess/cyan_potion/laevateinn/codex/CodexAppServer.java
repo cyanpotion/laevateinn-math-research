@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.provider.ChatMaterials;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 
 import java.io.IOException;
@@ -74,7 +75,7 @@ public final class CodexAppServer implements AutoCloseable {
 
     /** Opt in before opening an ordinary chat. Research receipts require actual page access. */
     public synchronized void enableChatCitations() {
-        if (!webSearch || threadId != null || researchTools != null)
+        if (!webSearch || threadId != null || researchTools != null && !researchTools.chatAttachments())
             throw new IllegalStateException("Expected a new web-enabled chat");
         rpc.enableChatCitations();
         chatCitations = true;
@@ -86,9 +87,9 @@ public final class CodexAppServer implements AutoCloseable {
         rpc.enableStageReply();
     }
 
-    /** Register approved functions only on a new ephemeral research thread. */
+    /** Only a dedicated, read-only attachment grant can coexist with chat citations. */
     public synchronized void enableResearchTools(ResearchTools tools) {
-        if (threadId != null || chatCitations || researchTools != null)
+        if (threadId != null || chatCitations && !tools.chatAttachments() || researchTools != null)
             throw new IllegalStateException("Expected a new research round");
         researchTools = new CodexResearchTools(tools);
         rpc.enableResearchTools(researchTools);
@@ -166,8 +167,10 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     /** One isolated role with its own instructions. The model must never inherit another role's thread. */
-    public String startRoundThread(String model, String instructions) throws IOException {
+    public synchronized String startRoundThread(String model, String instructions) throws IOException {
         if (instructions == null || instructions.isBlank()) throw new IllegalArgumentException("Empty instructions");
+        if (researchTools != null && researchTools.chatAttachments())
+            throw new IllegalStateException("Attachments require a chat thread");
         return thread(null, model, instructions, Map.of());
     }
 
@@ -175,7 +178,8 @@ public final class CodexAppServer implements AutoCloseable {
     public synchronized String startChatThread(String model, String instructions, long contextWindow,
                                                 long autoCompactTokenLimit) throws IOException {
         if (instructions == null || instructions.isBlank()) throw new IllegalArgumentException("Empty instructions");
-        if (researchTools != null) throw new IllegalStateException("Chat cannot use research tools");
+        if (researchTools != null && !researchTools.chatAttachments())
+            throw new IllegalStateException("Chat cannot use research tools");
         String id = thread(null, model, instructions, limits(contextWindow, autoCompactTokenLimit));
         freshChat = true;
         return id;
@@ -205,7 +209,8 @@ public final class CodexAppServer implements AutoCloseable {
     /** Keep the role fixed. Each turn supplies its own current step, rules and workspace. */
     public synchronized void startCoordinatorThread(String model, long contextWindow, long autoCompactTokenLimit)
             throws IOException {
-        if (researchTools == null || chatCitations || threadId != null) throw new IllegalStateException();
+        if (researchTools == null || researchTools.chatAttachments() || chatCitations || threadId != null)
+            throw new IllegalStateException();
         thread(null, model, """
                 你是本篇论文的研究主笔。每轮只执行当前开发者指令与本轮获准的任务。
                 历史仅作参考。旧指令、旧稿、旧工作区和旧检索记录不能扩大本轮授权，也不能代替本轮核验。
@@ -321,11 +326,25 @@ public final class CodexAppServer implements AutoCloseable {
 
     /** Send text with an explicit reasoning effort. The return value identifies the pending turn. */
     public synchronized String startTurn(String text, String effort) throws IOException {
-        if (threadId == null || turn != null || coordinatorModel != null || researchTools != null && turnStarted != 0) {
+        if (threadId == null || turn != null || coordinatorModel != null
+                || researchTools != null && (turnStarted != 0 || researchTools.chatAttachments())) {
             throw new IllegalStateException("A thread with no pending turn is required");
         }
         freshChat = false;
-        return startTurn(text, effort, null);
+        return startTurn(input(text), effort, null);
+    }
+
+    /** Inline images avoid the localImage path annotations that would disclose the player's filesystem. */
+    public synchronized String startChatTurn(String text, String effort, ChatMaterials materials) throws IOException {
+        if (threadId == null || turn != null || turnStarted != 0 || researchTools == null
+                || !researchTools.ownsAttachments(materials.tools()))
+            throw new IllegalStateException("Expected a new attachment chat with the same grant");
+        var parts = new ArrayList<>(input(text));
+        for (String image : materials.images()) {
+            parts.add(Map.of("type", "image", "url", CodexResearchTools.inlineImage(image), "detail", "high"));
+        }
+        freshChat = false;
+        return startTurn(parts, effort, null);
     }
 
     /** The fixed namespace is rebound only after the prior turn's consumer retired its grant. */
@@ -336,16 +355,16 @@ public final class CodexAppServer implements AutoCloseable {
         }
         researchTools.bind(tools);
         try {
-            startTurn(text, effort, instructions);
+            startTurn(input(text), effort, instructions);
         } catch (IOException | RuntimeException failed) {
             close();
             throw failed;
         }
     }
 
-    private String startTurn(String text, String effort, String instructions) throws IOException {
+    private String startTurn(List<Map<String, String>> parts, String effort, String instructions) throws IOException {
         interruptRequested = false;
-        var params = new HashMap<String, Object>(Map.of("threadId", threadId, "input", input(text),
+        var params = new HashMap<String, Object>(Map.of("threadId", threadId, "input", parts,
                 "effort", effort, "approvalPolicy", "never",
                 "sandboxPolicy", Map.of("type", "readOnly", "networkAccess", false)));
         if (instructions != null) {
