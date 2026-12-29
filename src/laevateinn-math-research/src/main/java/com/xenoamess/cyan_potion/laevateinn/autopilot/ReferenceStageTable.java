@@ -99,7 +99,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         } catch (IOException | SecurityException unreadable) {
             // Recheck the current registration without copying sensitive errors into the audit.
         }
-        throw new SourceMismatch(id, mismatch, part);
+        throw new SourceMismatch(id, mismatch, part, passage.page());
     }
 
     static ReferenceStageTable read(Context c, ReferenceStageInventory index, Freeze freeze,

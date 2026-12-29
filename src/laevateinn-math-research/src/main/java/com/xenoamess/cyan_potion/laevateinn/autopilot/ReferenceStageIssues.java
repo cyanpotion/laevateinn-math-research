@@ -28,8 +28,8 @@ final class ReferenceStageIssues {
 
     private ReferenceStageIssues() {}
 
-    // Preserve the existing local gap. Only the committed packet carries the field and position
-    // needed for the next coordinator. Never store a resolved locator or quotation in this hint.
+    // Keep the local gap stable. Only the committed packet carries the field, part and submitted
+    // physical page. Never include a resolved locator, extracted source text or quotation in this hint.
     static final class SourceMismatch extends ReferenceStageInventory.Missing {
         private static final long serialVersionUID = 1L;
 
@@ -42,16 +42,23 @@ final class ReferenceStageIssues {
         private final String id;
         private final Kind kind;
         private final int position; // Expected R number for ref, or one-based quote part (zero for a string).
+        private final int page;
 
         SourceMismatch(String id, Kind kind, int position) {
+            this(id, kind, position, 0);
+        }
+
+        SourceMismatch(String id, Kind kind, int position, int page) {
             super(id + " " + kind.reason);
             this.id = id;
             this.kind = kind;
             this.position = position;
+            this.page = page;
         }
 
         void record(ObjectNode packet) {
-            packet.putObject("sourceRepair").put("id", id).put("kind", kind.name()).put("position", position);
+            var repair = packet.putObject("sourceRepair").put("id", id).put("kind", kind.name()).put("position", position);
+            if (page > 0) repair.put("page", page);
         }
 
         static String hint(JsonNode packet, String gap) {
@@ -62,6 +69,9 @@ final class ReferenceStageIssues {
             if (packet.has("sourceGaps") || !subject(id) || !sites.has(id)
                     || !number.isInt() || number.intValue() < 0) return "";
             int position = number.intValue();
+            var page = repair.path("page");
+            if (repair.has("page") && (!page.isInt() || page.intValue() < 1)) return "";
+            String submitted = page.isInt() ? "上次填写的是来源 PDF 第 " + page.intValue() + " 页。" : "";
             for (var kind : Kind.values()) {
                 if (!kind.name().equals(repair.path("kind").textValue()) || !gap.equals(id + " " + kind.reason)) continue;
                 String part = position == 0 ? "quote" : "quote 第 " + position + " 段";
@@ -70,9 +80,14 @@ final class ReferenceStageIssues {
                             ? "请在 origin 逐字照录本版书目末尾的完整网址，保留版本号或 DOI。若书目本身有误，先核实再修稿。" : "";
                     case REF -> id.startsWith("C") && sites.has("R" + position)
                             ? "请按正文标记核对该行，ref 应填 R" + position + "。" : "";
-                    case QUOTE -> "。" + part + " 未能在登记页内唯一定位。请重读同版原件，逐字摘录同页连续原文，"
-                            + "重复命中时补入相邻文字，跨页时拆段。证据不足时列为待核。";
-                    case PAGE -> "。" + part + " 可唯一定位，但与所填页序不符。请核对同版来源 PDF 从 1 起算的实际页序，"
+                    case QUOTE -> "。" + part + " 未能在登记页内唯一定位。" + submitted
+                            + "请在本轮授权范围内重新打开同版公开 PDF，对照原页和提取文本，逐字摘录同页连续原文。"
+                            + "核对大小写、标点和公式中括号、运算符两侧有无空格，勿自行改写公式。"
+                            + (page.isInt() ? "请核对所填页序和该页文字。" : "可能未命中或命中多页。"
+                            + "若多页重复，请补入能区分页面的相邻原文，或核实并填写来源 PDF 的实际页序。")
+                            + "跨页时拆段，证据不足时列为待核。";
+                    case PAGE -> "。" + part + " 可唯一定位，但与所填页序不符。" + submitted
+                            + "请在本轮授权范围内重新打开同版公开 PDF，核对从 1 起算的实际页序，"
                             + "更正" + (position == 0 ? " locator" : "该段 page") + "，勿用印刷页码或本稿页序。";
                 };
             }
