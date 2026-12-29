@@ -1,8 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn.storage;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.SequenceInputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -92,12 +97,12 @@ final class PaperGit {
         var tracked = new ArrayList<>(List.of("ls-files", "-v", "--"));
         tracked.add(PaperStore.HISTORY_INDEX);
         tracked.addAll(paths);
-        Result entries = run(tracked);
-        entries.requireNoWarnings();
-        if (entries.output.lines().anyMatch(line -> !line.startsWith("H "))) {
+        var index = new IndexScan();
+        run(tracked, index).requireNoWarnings();
+        if (index.hidden) {
             throw new IOException("Git 可能隐藏了目标文件的本机修改，请先核对索引标记和工作副本");
         }
-        if (entries.output.lines().anyMatch(("H " + PaperStore.HISTORY_INDEX)::equals)
+        if (index.history
                 && !Files.isRegularFile(root.resolve(PaperStore.HISTORY_INDEX), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("旧项目历史清单缺失，请先恢复只读副本");
         }
@@ -139,13 +144,31 @@ final class PaperGit {
         }
     }
 
-    // Both pipes must drain while Git runs, even on a single-core machine. Only keep the diagnostic prefix.
-    private static FutureTask<String> readLog(InputStream input) {
+    // The diagnostic prefix may split a flag or filename. Scan whole records from the same
+    // process and publish only these two facts when the stdout task finishes.
+    private static final class IndexScan {
+        private boolean hidden;
+        private boolean history;
+
+        void read(byte[] prefix, InputStream rest) throws IOException {
+            var full = new SequenceInputStream(new ByteArrayInputStream(prefix), rest);
+            try (var lines = new BufferedReader(new InputStreamReader(full, StandardCharsets.UTF_8))) {
+                for (String line; (line = lines.readLine()) != null;) {
+                    if (!line.startsWith("H ")) hidden = true;
+                    if (line.equals("H " + PaperStore.HISTORY_INDEX)) history = true;
+                }
+            }
+        }
+    }
+
+    // Both pipes must drain while Git runs, even on a single-core machine.
+    private static FutureTask<String> readLog(InputStream input, IndexScan index) {
         var task = new FutureTask<String>(() -> {
             try (input) {
                 byte[] prefix = input.readNBytes(4096);
-                input.transferTo(OutputStream.nullOutputStream());
-                return new String(prefix, java.nio.charset.StandardCharsets.UTF_8);
+                if (index == null) input.transferTo(OutputStream.nullOutputStream());
+                else index.read(prefix, input);
+                return new String(prefix, StandardCharsets.UTF_8);
             }
         });
         Thread.ofPlatform().daemon().name("paper-git-output").start(task);
@@ -153,6 +176,10 @@ final class PaperGit {
     }
 
     private Result run(List<String> args) throws IOException {
+        return run(args, null);
+    }
+
+    private Result run(List<String> args, IndexScan index) throws IOException {
         // Hashed evidence paths can exceed MAX_PATH. Keep long-path support local to this process.
         var command = new ArrayList<>(List.of("git", "--literal-pathspecs", "--git-dir=.git", "--work-tree=.",
                 "-c", "core.longpaths=true",
@@ -172,8 +199,8 @@ final class PaperGit {
         }
         // A Windows lock on a redirected output file must never turn a completed commit into a failed save.
         Process process = builder.start();
-        var output = readLog(process.getInputStream());
-        var errors = readLog(process.getErrorStream());
+        var output = readLog(process.getInputStream(), index);
+        var errors = readLog(process.getErrorStream(), null);
         try {
             process.getOutputStream().close();
             if (!process.waitFor(30, TimeUnit.SECONDS)) {
