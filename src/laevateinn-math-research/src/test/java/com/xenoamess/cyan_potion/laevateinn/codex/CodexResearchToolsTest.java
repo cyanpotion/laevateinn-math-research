@@ -9,6 +9,9 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -160,6 +163,55 @@ final class CodexResearchToolsTest {
             assertEquals("turn/interrupt", wire.sent(2).path("method").asText());
             assertTrue(stopped.await(3, TimeUnit.SECONDS));
             assertEquals(CodexAppServer.FailureKind.INTERRUPTED, collecting.get(3, TimeUnit.SECONDS).failureKind());
+        }
+    }
+
+    @Test void disconnectDuringAToolCannotAcceptAQueuedAnswer() throws Exception {
+        var entered = new CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
+        try (var wire = new SyntheticCodexPipe(); var server = wire.open(root, CALL)) {
+            server.enableResearchTools(grant((_, _) -> {
+                entered.countDown();
+                try {
+                    new CountDownLatch(1).await();
+                    return "late result";
+                } finally {
+                    stopped.countDown();
+                }
+            }));
+            start(server);
+            var collecting = new FutureTask<>(() -> assertThrows(CodexExchangeException.class,
+                    () -> server.awaitCompletion(WAIT, _ -> {})));
+            Thread.startVirtualThread(collecting);
+            assertTrue(entered.await(4, TimeUnit.SECONDS));
+            wire.send(ANSWER);
+            wire.destroy();
+            var failure = collecting.get(3, TimeUnit.SECONDS);
+            assertEquals(CodexExchangeException.Stage.COMPLETION, failure.stage());
+            assertEquals(CodexExchangeException.Reason.PROCESS_EXITED, failure.reason());
+            assertTrue(stopped.await(3, TimeUnit.SECONDS));
+            assertTrue(server.pendingTurn().isEmpty());
+        }
+    }
+
+    @Test void stalledToolReplySharesTheTurnDeadline() throws Exception {
+        var sink = new PipedOutputStream();
+        var wire = new CodexAppServerTest.FakeProcess() {
+            @Override public OutputStream getOutputStream() { return sink; }
+        };
+        // A single byte fits. With no reader the rest of the reply cannot flush.
+        try (var pipe = new PipedInputStream(sink, 1); var rpc = new CodexStdio(wire)) {
+            var tools = new CodexResearchTools(grant((_, _) -> "ready"));
+            rpc.enableResearchTools(tools);
+            var request = JSON.readTree(CALL);
+            var replying = new FutureTask<>(() -> assertThrows(CodexExchangeException.class,
+                    () -> tools.reply(rpc, request, System.nanoTime() + TimeUnit.SECONDS.toNanos(1))));
+            Thread.startVirtualThread(replying);
+            var failure = replying.get(5, TimeUnit.SECONDS);
+            assertEquals(1, pipe.available());
+            assertEquals(CodexExchangeException.Stage.WRITE, failure.stage());
+            assertEquals(CodexExchangeException.Reason.DEADLINE, failure.reason());
+            assertFalse(wire.isAlive());
         }
     }
 

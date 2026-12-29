@@ -182,11 +182,19 @@ final class CodexStdio implements AutoCloseable {
     }
 
     void send(Map<String, ?> frame) throws IOException {
+        send(frame, System.nanoTime() + requestTimeout);
+    }
+
+    void send(Map<String, ?> frame, long deadline) throws IOException {
+        long now = System.nanoTime();
+        long writeDeadline = now + Math.min(requestTimeout, deadline - now);
         // Native pipe writes may block even after the caller is interrupted.
         var write = new FutureTask<Void>(() -> {
             synchronized (output) {
                 if (disconnected != null) throw new CodexExchangeException(Stage.WRITE, disconnected);
-                output.write(JSON.writeValueAsString(frame));
+                String line = JSON.writeValueAsString(frame);
+                if (writeDeadline - System.nanoTime() <= 0) throw new TimeoutException();
+                output.write(line);
                 output.write('\n');
                 output.flush();
             }
@@ -194,14 +202,15 @@ final class CodexStdio implements AutoCloseable {
         });
         Thread.startVirtualThread(write);
         try {
-            write.get(requestTimeout, TimeUnit.NANOSECONDS);
+            write.get(writeDeadline - System.nanoTime(), TimeUnit.NANOSECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             close();
             throw new InterruptedIOException("Codex send interrupted");
         } catch (ExecutionException | TimeoutException failure) {
             if (disconnected != null) throw new CodexExchangeException(Stage.WRITE, disconnected);
-            Reason reason = failure instanceof TimeoutException ? Reason.DEADLINE : Reason.WRITE_FAILED;
+            Reason reason = failure instanceof TimeoutException || failure.getCause() instanceof TimeoutException
+                    ? Reason.DEADLINE : Reason.WRITE_FAILED;
             close(reason);
             throw new CodexExchangeException(Stage.WRITE, disconnected);
         }

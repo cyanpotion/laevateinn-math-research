@@ -93,6 +93,8 @@ final class CodexResearchTools {
             String text = job.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
             result = Map.of("success", true, "contentItems", List.of(Map.of("type", "inputText", "text", text)));
         } catch (CancellationException stopped) {
+            // A live turn/interrupt still needs its terminal event. A lost pipe cannot confirm this call.
+            rpc.requireConnected();
             return true;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -111,7 +113,8 @@ final class CodexResearchTools {
                 running = null;
             }
         }
-        if (!cancelled) rpc.send(Map.of("id", id, "result", result));
+        if (cancelled) rpc.requireConnected();
+        else rpc.send(Map.of("id", id, "result", result), deadline);
         return true;
     }
 }
