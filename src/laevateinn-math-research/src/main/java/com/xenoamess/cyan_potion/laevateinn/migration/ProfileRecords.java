@@ -10,7 +10,7 @@ final class ProfileRecords {
     private static final Set<String> NAMES = Set.of("last-reading.tsv", "reading-bookmarks", "reading-archive",
             "send-accounts.json", "collection.txt", "chatgpt-registration.json", "renewal.bin", ".renewal.lock",
             "draw-requests", "draw-stops", "revision-recovery", "proof-batches", "proof-scratch", "stage-history",
-            "manuscript-scratch", "chat-history", "conversations.bin");
+            "manuscript-scratch", "review-checkpoints", "chat-history", "conversations.bin");
     // RevisionRecovery v1 starts with RVC, a version byte and a 32-byte checksum. Look for
     // the title and the start of the body, or a long title prefix within the scanner's overlap.
     private static final String REVISION = "RVC\001";
@@ -61,13 +61,13 @@ final class ProfileRecords {
             + "|\\{\\s{0,16}\"scope\"\\s{0,16}:\\s{0,16}\"" + SOURCE_INDEX.pattern() + "\"\\s{0,16},\\s{0,16}"
             + "\"checksum\"\\s{0,16}:\\s{0,16}\"[0-9a-f]{64}\"\\s{0,16},\\s{0,16}"
             + "\"items\"\\s{0,16}:\\s{0,16}\\{"
-            // Private drafts and coordinator history carry a binding key and a content digest.
-            + "|(?:proof-scratch|stage-history|manuscript-scratch)-v1\\t[0-9a-f]{64}\\t[0-9a-f]{64}\\r?\\n"
+            // Private drafts, coordinator history and review sheets carry a binding key and a content digest.
+            + "|(?:proof-scratch|stage-history|manuscript-scratch|review-checkpoint)-v1\\t[0-9a-f]{64}\\t[0-9a-f]{64}\\r?\\n"
             // Git tree entries retain the original names even after a file disappears from the worktree.
             + "|(?:100644|100755) " + SOURCE_FILE.pattern() + "\\x00"
             + "|(?:100644|100755|40000) (?i:send-accounts\\.json|last-reading\\.tsv|reading-bookmarks|reading-archive"
             + "|chatgpt-registration\\.json|renewal\\.bin|\\.renewal\\.lock|draw-requests|draw-stops|conversations\\.bin)\\x00"
-            + "|40000 (?i:revision-recovery|proof-batches|proof-scratch|stage-history|manuscript-scratch|chat-history)\\x00");
+            + "|40000 (?i:revision-recovery|proof-batches|proof-scratch|stage-history|manuscript-scratch|review-checkpoints|chat-history)\\x00");
 
     private ProfileRecords() { }
 

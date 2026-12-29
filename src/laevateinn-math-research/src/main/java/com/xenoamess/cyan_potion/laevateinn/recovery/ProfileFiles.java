@@ -35,7 +35,7 @@ public final class ProfileFiles {
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final Set<String> FORMALIZATION = Set.of(
             "claims", "claim-findings", "claim-candidates", "proof-batches", "proof-scratch", "stage-history",
-            "manuscript-scratch");
+            "manuscript-scratch", "review-checkpoints");
     private static final Pattern CATEGORY = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
     private static final Pattern ID = Pattern.compile("[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*");
     private static final Pattern DEVICE = Pattern.compile("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?");
