@@ -553,7 +553,7 @@ async function exercise(client, state, tag) {
       }
       if (id === 'preprints') {
         await capture('04f-preprints');
-        await rejectDesktopActions('zenodo_credentials', 'zenodo_publish');
+        await rejectDesktopActions('zenodo_credentials', 'zenodo_publish', 'preprint_edit');
       }
       await key('ESCAPE', { screen: 'ASSISTANTS', versions: 2, edition: 2 });
       expectAssistantPage(page);
@@ -567,7 +567,7 @@ async function exercise(client, state, tag) {
   await key('ESCAPE', { screen: 'RESEARCH', versions: 2, edition: 2 });
   passed(runtime + ' all 16 assistant reports, page restoration and desktop-only edits');
 
-  await rejectDesktopActions('prepare_submission', 'record_submission', 'target_rate');
+  await rejectDesktopActions('prepare_submission', 'record_submission', 'preprint_open', 'target_rate');
   await key('ESCAPE', reopened);
   passed(runtime + ' research reports, desktop-only submission controls and return to the same draft');
 

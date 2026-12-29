@@ -140,7 +140,7 @@ final class StudioResearch {
             c.lines(hint, 83, 504, 743, 15, 3, hintColor);
         } else c.lines(hint, 83, editable ? 512 : 462, 743, 18, 2, hintColor);
 
-        section(c, "期刊投稿", 574);
+        section(c, "投稿与预印本", 574);
         if (saved) {
             boolean signed = s.articleArchive && !automating && s.progress.isEmpty();
             int width = latest && signed ? 174 : 228;
@@ -151,8 +151,11 @@ final class StudioResearch {
                 c.button("prepare_submission", "准备投稿包", 82 + 2 * stride, 600, width, 48, true, true);
             }
             if (signed) c.button("signed_copy", "导出署名稿", 832 - width, 600, width, 48, false, true);
-            c.text(latest ? "投稿包和登记记录仅保存在本机。请自行向期刊投稿。" : "历史版本可查阅记录。登记投稿请打开最新版本。",
-                    84, 685, 18, MUTED);
+            if (latest) {
+                if (editions.getLast().pdf().isPresent())
+                    c.button("preprint_open", "发布预印本", 604, 662, 228, 48, false, true);
+                c.text("请在发布前核对材料及署名。", 84, 693, 18, MUTED);
+            } else c.text("历史版本可查阅记录。登记投稿请打开最新版本。", 84, 685, 18, MUTED);
         } else {
             c.text("保存稿件后可准备投稿包、查阅或登记投稿记录。", 83, 637, 19, MUTED);
         }

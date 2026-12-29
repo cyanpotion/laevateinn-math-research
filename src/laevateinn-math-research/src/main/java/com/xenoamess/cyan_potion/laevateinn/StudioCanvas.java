@@ -348,9 +348,11 @@ final class StudioCanvas {
         if (report) s.knowledge.paint(this, s);
         if (s.zoteroControls()) button("zotero_search", "Zotero 检索", 325, 122, 178, 42, false, true);
         if (s.preprintControls()) {
-            button("zenodo_credentials", "配置令牌", 284, 122, 130, 42, false, true);
-            button("zenodo_publish", s.edition == s.paper.versions().size() ? "发布核对" : "只读核对", 425, 122, 130, 42, true, true);
-            if (s.hasHelper()) button("excerpt", "摘录", 566, 122, 102, 42, false, true);
+            boolean latest = s.edition == s.paper.versions().size();
+            if (latest) button("preprint_edit", "填写信息", 289, 122, 112, 42, false, true);
+            button("zenodo_credentials", "配置令牌", 413, 122, 112, 42, false, true);
+            button("zenodo_publish", latest ? "发布核对" : "只读核对", 537, 122, 131, 42, true, true);
+            if (s.hasHelper()) button("excerpt", "摘录", 279, 659, 110, 45, false, true);
         } else if (s.hasHelper()) button("excerpt", "摘录", 518, 122, 148, 42, true, true);
         button(report ? "report_close" : "back", "收起", 680, 122, 137, 42, false, false);
         if (!report && s.canAdopt()) button("review_draft", "核对英文草稿", 477, 122, 189, 42, true, true);

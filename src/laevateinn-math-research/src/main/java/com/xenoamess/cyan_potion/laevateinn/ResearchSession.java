@@ -193,8 +193,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 && paper != null && worker == null && !automating() && edition > 0 && edition == paper.versions().size();
     }
 
+    void preprintReport(String result) {
+        reportFromHere(result);
+        activeHelper = "preprints";
+        reportTitle = "预印本预检";
+    }
+
     boolean preprintControls() {
-        return screen == Screen.REPORT && reportOrigin == Screen.ASSISTANTS && "preprints".equals(activeHelper)
+        return screen == Screen.REPORT && (reportOrigin == Screen.ASSISTANTS || reportOrigin == Screen.RESEARCH)
+                && "preprints".equals(activeHelper)
                 && paper != null && worker == null && edition > 0 && edition <= paper.versions().size()
                 && !paper.versions().get(edition - 1).pdf().isEmpty();
     }
@@ -1978,7 +1985,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "network_system", "network_direct", "network_manual", "network_test" -> connections.press(this, id);
             case "zenodo_settings" -> StudioZenodo.settings(this, profile);
             case "zenodo_credentials" -> StudioZenodo.credentials(this, profile);
-            case "zenodo_publish" -> StudioZenodo.request(this, home, profile);
+            case "preprint_open" -> StudioPreprintEntry.open(this);
+            case "preprint_edit" -> StudioPreprintEntry.edit(this);
+            case "zenodo_publish" -> StudioPreprintEntry.publish(this);
             case "target_rate", "manual_review", "reconcile", "record_submission", "prepare_submission", "pin_lean" -> StudioDecisions.handle(this, profile, id);
             case "shelf_knowledge" -> StudioKnowledge.open(this);
             case "knowledge_source" -> knowledge.choose(this);

@@ -51,6 +51,7 @@ final class StudioCommands {
                     + "reader_hit_prev or reader_mark_next when visible. Check state.page, bookmarkCount, bookmarked "
                     + "and matchingPages. Chinese companion reading (reading_open and all reading_* actions) is desktop-only. "
                     + "While opening or using it, screenshots are masked and only quit is available through automation. "
+                    + "Only desktop users can use preprint_open, preprint_edit, zenodo_credentials and zenodo_publish. "
                     + "In SETTINGS press network to inspect connection modes. Only desktop users "
                     + "may change routes, select Responses or Codex for a plan check, or send the test. In SETTINGS use rule_library to inspect RULE_LIBRARY "
                     + "and rule_back to return. Rule approvals require local interaction. Paper, batch, topic and account change approvals "
