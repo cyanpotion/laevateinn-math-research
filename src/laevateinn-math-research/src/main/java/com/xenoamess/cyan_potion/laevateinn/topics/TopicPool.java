@@ -273,7 +273,8 @@ public final class TopicPool {
             if (matches.test(alias)) return true;
         }
         for (Batch batch : state.batches) {
-            for (Card previous : batch.cards()) {
+            // A rescued F has its original wording in the discarded faces, even after reappraisal.
+            for (Card previous : batch.faces()) {
                 if (previous.id().equals(card.id()) && (matches.test(key(previous.title()))
                         || matches.test(key(previous.question())))) return true;
             }
@@ -996,7 +997,7 @@ public final class TopicPool {
                 }
             }
             for (Batch batch : state.batches) {
-                for (Card card : batch.cards()) {
+                for (Card card : batch.faces()) {
                     Integer current = ids.get(card.id());
                     if (current != null) remember(card, current);
                 }

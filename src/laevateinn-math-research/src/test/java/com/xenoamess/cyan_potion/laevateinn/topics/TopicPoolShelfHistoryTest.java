@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.topics;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -29,6 +30,30 @@ class TopicPoolShelfHistoryTest {
                    "field":"图论","confidence":"中","decision":"未入选","reason":"需复核","overlap":"clear",
                    "points":[2,2,2,2,2,2,2,2],"condition":"检查推广","evidence":"第 2 节"%s}]}
                 """.formatted(title, question, link)).cards().getFirst();
+    }
+
+    @Test
+    void reappraisedRescueKeepsItsOriginalWordingForPoolAndShelfChecks() throws IOException {
+        var pool = window().topics();
+        var batch = pool.accept(1, "", List.of(), """
+                {"cutoff":"2025-01-01","candidates":[
+                  {"title":"Tree paths","question":"Does a longest path end at leaves?"},
+                  {"title":"Another title","question":"Does a longest path end at leaves?"}]}
+                """);
+        var original = pool.rescue(batch.discards().getFirst().id());
+        assertEquals("F", original.grade());
+        var revised = review(pool, "Leaf endpoints", "How many endpoints?", original);
+
+        var reopened = window().topics();
+        assertEquals(batch, reopened.batches().getFirst());
+        assertEquals(List.of(revised), reopened.latestReveal().orElseThrow().cards());
+        reopened.rememberShelf(List.of(original.question()));
+        assertAll(
+                () -> assertTrue(reopened.knownOnShelf(revised, List.of(original.title()))),
+                () -> assertTrue(window().topics().knownOnPastShelf(revised)),
+                () -> assertThrows(IllegalStateException.class, () -> reopened.add(original.title(), "A different question?")),
+                () -> assertThrows(IllegalArgumentException.class, () -> reopened.rescue(batch.discards().getLast().id())));
+        assertEquals(List.of(revised), reopened.cards());
     }
 
     @ParameterizedTest
