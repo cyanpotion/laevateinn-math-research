@@ -254,9 +254,18 @@ final class StudioDialogueMemoryTest {
         String formula = "f:\\mathbb{R}^{n}\\to\\mathbb{R}^{n}, f\u2061(x) = A\u2062x";
         turn(matrix, formula);
         assertEquals(List.of(new Turn(matrix, formula)), dialogue.context());
+        assertTrue(StudioDialogue.safe("\\begin{gathered}f(x)=x^2+1\\\\f'(x)=2x\\end{gathered}"));
+        assertTrue(StudioDialogue.safe("\\begin{bmatrix}1/2\\\\-1/2\\end{bmatrix}"));
+        assertTrue(StudioDialogue.safe("\\begin{bmatrix}1/2&4\\\\1/2&2\\end{bmatrix}"));
         for (String privateText : List.of("a\u2062pi_key=synthetic", "x\u2061sk-proj-synthetic",
                 "client_se\u2063cret=synthetic", "Bearer\u2064synthetic", "D:\\Private\\draft.tex",
                 "\\\\server\\share", "\\author{Private}", "\\begin{matrix}1&2\\\\server\\share&4\\end{matrix}",
+                "\\begin{bmatrix}1\\\\server/share\\end{bmatrix}", "\\begin{pmatrix}a\\\\b\\end{matrix}",
+                "\\begin{bmatrix}1\\\\server/share&2\\end{bmatrix}",
+                "\\begin{bmatrix}1&2\\\\server/share & 3\\end{bmatrix}",
+                "\\begin{bmatrix}1&2\\\\1/2/private&3\\end{bmatrix}",
+                "\\begin{gathered}x\\\\server\\share\\draft.tex\\end{gathered}",
+                "\\begin{pmatrix}1\\\\token=synthetic\\end{pmatrix}",
                 "\\begin{matrix}1&2\\\\token=synthetic&4\\end{matrix}")) {
             assertFalse(StudioDialogue.safe(matrix + "\n" + formula + "\n" + privateText));
         }

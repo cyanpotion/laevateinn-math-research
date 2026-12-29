@@ -96,6 +96,30 @@ final class StudioChatRestartTest {
         assertTrue(StudioChatArchive.decode(ProfileFiles.readChats(profile()).orElseThrow()).isEmpty());
     }
 
+    @Test void compactTexRowsDoNotCutOffTheRestoredConversation() throws Exception {
+        String vector = "\\begin{pmatrix}1\\\\-2\\\\3\\end{pmatrix}";
+        String followUp = "换成 \\begin{bmatrix}x_1+y_1\\\\x_2+y_2\\\\x_3+y_3\\end{bmatrix} 呢？";
+        try (var room = open()) {
+            turn(room, "讨论向量的长度。", "先看一个例子。");
+            turn(room, "给出列向量。", vector);
+            assertEquals(2, room.chat.dialogue.context().size());
+            turn(room, followUp, "取各分量平方和的平方根。");
+            turn(room, "再举个例子。", "\\begin{pmatrix}1\\\\server\\share\\end{pmatrix}");
+            assertTrue(room.chat.dialogue.context().isEmpty());
+            turn(room, "新问题。", "另举一个例子。");
+            assertEquals(1, room.chat.dialogue.context().size());
+        }
+        try (var room = open()) {
+            var dialogue = room.chat.dialogue;
+            assertTrue(dialogue.select(dialogue.threads().getFirst().id()));
+            assertTrue(dialogue.needsConsent(room));
+            assertEquals(3, dialogue.context().size());
+            assertEquals(vector, dialogue.context().get(1).answer());
+            assertEquals(followUp, dialogue.context().getLast().question());
+            assertEquals(dialogue.context(), dialogue.turns());
+        }
+    }
+
     @Test void privateAnswerDoesNotSpliceTheTailOntoTheSavedContext() throws Exception {
         try (var room = open()) {
             turn(room, "保留这条", "这条可以保存");

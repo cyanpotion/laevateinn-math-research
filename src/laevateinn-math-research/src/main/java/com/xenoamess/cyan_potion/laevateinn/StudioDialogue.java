@@ -55,10 +55,15 @@ final class StudioDialogue {
             + "(?:\\h*+\\\\(?:times|otimes|oplus)\\h*+" + TEX_SPACE + ")*+"
             + "\\s*+\\\\(?:to|(?:long)?mapsto|[a-zA-Z]*arrow)\\s*+(?:" + TEX_SPACE + "|[a-zA-Z])"
             + "(?=$|\\s|[$,;)}\\]，。；、]|\\\\[$)\\]]|\\.(?=\\s|$)))");
-    // All rows must contain a column separator. An embedded path's single backslash
-    // cannot be a row boundary, so it still reaches the regular UNC check unchanged.
-    private static final Pattern MATRIX = Pattern.compile("\\\\begin\\{([bpvBV]?matrix|smallmatrix|aligned|cases)}"
-            + "[^&\\\\]*+&[^\\\\]*+(?:\\\\\\\\[^&\\\\]*+&[^\\\\]*+)++\\\\end\\{\\1}");
+    // Check mixed UNC separators before spacing out row breaks, including rows
+    // with an alignment marker. A numeric fraction can begin an ordinary cell.
+    private static final Pattern MIXED_UNC = Pattern.compile(
+            "\\\\\\\\(?![+-]?\\d++/\\d++(?=[\\s&\\\\]))[^\\s\\\\/&]++/");
+    // A TeX row break does not require a column separator. Recognize only complete
+    // environments. Any single backslash in the rows leaves the UNC check intact.
+    private static final Pattern TEX_ROWS = Pattern.compile(
+            "\\\\begin\\{([bpvBV]?matrix|smallmatrix|aligned|cases|gathered|split)}"
+            + "[^\\\\]++(?:\\\\\\\\[^\\\\]++)++\\\\end\\{\\1}");
 
     record ThreadInfo(int id, String title, Instant startedAt, Instant updatedAt, boolean temporary, boolean draftOnly) {
         @Override public String toString() { return "ThreadInfo[" + id + "]"; }
@@ -464,7 +469,8 @@ final class StudioDialogue {
         // Formatting changes are confined to the privacy scan. Both transports get the original text.
         if (text.contains(":\\")) text = MAPPING.matcher(text).replaceAll("$1 ");
         if (text.contains("\\\\")) {
-            text = MATRIX.matcher(text).replaceAll(m -> Matcher.quoteReplacement(m.group().replace("\\\\", "\\ \\")));
+            if (MIXED_UNC.matcher(text).find()) return false;
+            text = TEX_ROWS.matcher(text).replaceAll(m -> Matcher.quoteReplacement(m.group().replace("\\\\", "\\ \\")));
         }
         if (PRIVATE_DATA.matcher(text).find()) return false;
         try {
