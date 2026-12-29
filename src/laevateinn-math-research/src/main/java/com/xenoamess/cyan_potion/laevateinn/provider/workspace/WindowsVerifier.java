@@ -25,6 +25,9 @@ public final class WindowsVerifier {
 
     private WindowsVerifier() {}
 
+    /** Wait for the verified command to finish unless its owning thread is interrupted. */
+    public static final int UNTIL_COMPLETION = 0;
+
     /** Last trusted operation attempted. No process output or filesystem exception crosses this boundary. */
     public enum Phase { INPUT, WORKSPACE, TOOLCHAIN, STAGING, EXECUTION, MODULE, OUTPUT, CLEANUP }
 
@@ -66,7 +69,7 @@ public final class WindowsVerifier {
         Phase phase = Phase.INPUT;
         try {
             require(toolchain != null && argv != null && files != null && artifact != null
-                    && timeoutMillis > 0 && maxOutputBytes >= 0);
+                    && timeoutMillis >= UNTIL_COMPLETION && maxOutputBytes >= 0);
             var command = List.copyOf(argv);
             var inputs = prepare(command, Map.copyOf(files), artifact);
             phase = Phase.WORKSPACE;

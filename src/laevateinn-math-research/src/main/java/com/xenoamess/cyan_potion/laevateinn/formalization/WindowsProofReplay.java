@@ -222,7 +222,7 @@ final class WindowsProofReplay {
             boolean export = !action.output().isEmpty();
             int max = Formalization.readBudget();
             phase = Phase.EXECUTION;
-            result = WindowsVerifier.run(installation, action.argv(), files, artifact, 120_000, max);
+            result = WindowsVerifier.run(installation, action.argv(), files, artifact, WindowsVerifier.UNTIL_COMPLETION, max);
             phase = Phase.OUTPUT;
             if (action.name().equals("solution")) solutionTruncated = result.truncated();
             require(result.exitCode() == 0 && !result.timedOut() && !result.truncated()

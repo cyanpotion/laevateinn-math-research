@@ -108,7 +108,9 @@ class ProofEnvironmentTest {
         assertEquals(List.of("--distribution", LOCAL.distribution(), "--cd", "/", "--exec", "/usr/bin/bwrap"),
                 args.subList(0, 6));
         assertTrue(args.containsAll(List.of("--unshare-all", "--clearenv", "--die-with-parent", "--new-session",
-                "--tmpfs", "/usr/bin/prlimit", "/usr/bin/timeout")));
+                "--tmpfs", "/usr/bin/prlimit", "--fsize=268435456", "--nproc=256", "--nofile=1024")));
+        assertFalse(args.stream().anyMatch(a -> a.startsWith("--cpu=") || a.endsWith("/timeout")
+                || a.startsWith("--kill-after=")));
         for (String part : List.of("bin", "lib")) {
             int i = args.indexOf(LOCAL.toolchainRoot() + "/" + part);
             assertEquals("--ro-bind", args.get(i - 1));

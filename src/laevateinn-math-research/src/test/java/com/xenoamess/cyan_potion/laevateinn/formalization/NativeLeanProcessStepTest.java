@@ -11,6 +11,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha256;
@@ -75,6 +78,7 @@ final class NativeLeanProcessStepTest {
                     System.out.flush();
                     System.err.write(WARNING.getBytes(UTF_8));
                     System.err.flush();
+                    Files.writeString(Path.of("waiting"), Long.toString(ProcessHandle.current().pid()));
                     Thread.sleep(30_000);
                 }
                 case "missing" -> { }
@@ -253,11 +257,38 @@ final class NativeLeanProcessStepTest {
         Files.writeString(work.resolve("Audit.lean"), input);
         var action = new NativeLeanCommands.Invocation("audit", List.of(compiler, "Audit.lean"), "");
         var audit = NativeLeanProcess.runStep(action, work, NativeLeanProcess.environment(tools, work),
-                Duration.ofSeconds(120), steps, names);
+                ProofSandbox.NO_DEADLINE, steps, names);
         assertTrue(audit.output().length() > 512 * 1024);
         var claims = names.stream().map(n -> new Formalization.Claim(n, n, "", true)).toList();
         var inventory = new Formalization.Inventory("v1", "local", "", java.util.Map.of(), true, List.of(), claims);
         assertEquals(names.size(), LocalProofVerifier.audited(inventory, audit).size());
+    }
+
+    @Test void unboundedReplayReapsAnInterruptedToolAndKeepsTheAttemptWithoutCallingItATimeout() throws Exception {
+        var task = new FutureTask<>(() -> exercise("audit", "wait", ProofSandbox.NO_DEADLINE));
+        var worker = Thread.startVirtualThread(task);
+        try {
+            var marker = work.resolve("waiting");
+            long start = System.nanoTime();
+            while (!Files.exists(marker) || Files.size(marker) == 0) {
+                if (task.isDone() || System.nanoTime() - start > TimeUnit.SECONDS.toNanos(10)) fail("tool did not start");
+                Thread.sleep(10);
+            }
+            var child = ProcessHandle.of(Long.parseLong(Files.readString(marker))).orElseThrow();
+            worker.interrupt();
+            var failure = assertThrows(ExecutionException.class, () -> task.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            child.onExit().get(5, TimeUnit.SECONDS);
+            assertFalse(child.isAlive());
+            assertEquals(1, steps.size());
+            var step = steps.getFirst();
+            assertEquals("audit", step.name());
+            assertFalse(step.timedOut());
+            assertNull(step.exitCode());
+            assertTrue(step.elapsedMillis() > 0);
+        } finally {
+            worker.interrupt();
+        }
     }
 
     @Test void failureRecordsTheActualExitWithoutInventingAnArtifactOrAForcedExitCode() throws Exception {

@@ -257,7 +257,7 @@ final class WindowsResearchProcess implements AutoCloseable {
     private void reserve(Use requested, int timeoutMillis, int maxOutputBytes)
             throws IOException, InterruptedException {
         if (closed || active != null || use != null && use != requested || maxOutputBytes < 0
-                || timeoutMillis < 0 || timeoutMillis == 0 && authorEnvironment == null
+                || timeoutMillis < 0 || timeoutMillis == 0 && requested == Use.SHELL && authorEnvironment == null
                 || !key.equals(RecoveryFiles.fileKey(workspace))) throw new IOException(ERROR);
         use = requested;
         if (Thread.interrupted()) throw new InterruptedException();

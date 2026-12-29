@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
+import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofSandbox.NO_DEADLINE;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
@@ -39,7 +40,6 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 final class NativeLeanProcess {
     private static final int VERSION_LIMIT = 512 * 1024;
     static final String DIAGNOSTIC_OVERFLOW = "本机输出超过当前内存或回执读取预算，未能保存完整诊断。";
-    private static final Duration TIMEOUT = Duration.ofSeconds(120);
     private static final boolean WINDOWS = File.separatorChar == '\\';
     private static final Pattern LOCATION = Pattern.compile(
             "(?:^|[/\\\\])((?:Solution|Audit|Challenge)\\.lean:[1-9][0-9]*+:[0-9]++: (?:error|warning)(?:\\([\\w.]+\\))?:).*");
@@ -201,7 +201,7 @@ final class NativeLeanProcess {
                 for (var action : plan.subList(0, plan.size() - 1)) {
                     if (Thread.interrupted()) throw new InterruptedException();
                     stage = action.name();
-                    completed.add(runStep(action, work, env, TIMEOUT, steps, inputs.targets()));
+                    completed.add(runStep(action, work, env, NO_DEADLINE, steps, inputs.targets()));
                 }
                 stage = "compare";
                 attempt = compare(plan.getLast(), work, env, steps, completed);
@@ -233,8 +233,8 @@ final class NativeLeanProcess {
         try {
             var env = environment(tools, work);
             var probes = new ArrayList<Step>();
-            var compiler = runStep(plan.get(0), work, env, TIMEOUT, probes);
-            var lake = runStep(plan.get(1), work, env, TIMEOUT, probes);
+            var compiler = runStep(plan.get(0), work, env, NO_DEADLINE, probes);
+            var lake = runStep(plan.get(1), work, env, NO_DEADLINE, probes);
             LocalProofVerifier.versions(compiler, lake, lock);
             if (Thread.interrupted()) throw new InterruptedException();
             Files.write(work.resolve("Solution.lean"), draft.files().get("lean/Solution.lean"), CREATE_NEW);
@@ -242,7 +242,7 @@ final class NativeLeanProcess {
                     .directory(work.toFile());
             command.environment().clear();
             command.environment().putAll(env);
-            return collect(command.start(), null, TIMEOUT, new Capture(), true);
+            return collect(command.start(), null, NO_DEADLINE, new Capture(), true);
         } finally {
             clean(work);
         }
@@ -253,7 +253,7 @@ final class NativeLeanProcess {
         if (Thread.interrupted()) throw new InterruptedException();
         try {
             var results = new ArrayList<>(completed);
-            results.add(runStep(action, work, env, TIMEOUT, steps));
+            results.add(runStep(action, work, env, NO_DEADLINE, steps));
             return new Attempt(results, "");
         } catch (IOException failure) {
             return new Attempt(completed, failure instanceof LocalProofVerifier.Diagnostic ? failure.getMessage()
@@ -402,17 +402,16 @@ final class NativeLeanProcess {
             Thread.startVirtualThread(stdout);
             Thread.startVirtualThread(stderr);
             long start = System.nanoTime();
-            do {
+            while (true) {
                 process.descendants().forEach(children::add);
-                if (System.nanoTime() - start >= limit.toNanos()) {
-                    capture.timedOut = true;
-                    throw new IOException();
-                }
+                long wait = ProofSandbox.pollNanos(limit, start);
+                if (wait <= 0) throw new TimeoutException();
                 if (stdout.state() == Future.State.FAILED || stderr.state() == Future.State.FAILED) throw new IOException();
-            } while (!process.waitFor(50, TimeUnit.MILLISECONDS));
+                if (process.waitFor(wait, TimeUnit.NANOSECONDS)) break;
+            }
             capture.exitCode = process.exitValue();
-            stderr.get(2, TimeUnit.SECONDS);
-            String result = stdout.get(2, TimeUnit.SECONDS);
+            ProofSandbox.drain(stderr, limit, start);
+            String result = ProofSandbox.drain(stdout, limit, start);
             if (trialDiagnostics && capture.stderr.size() != 0) throw new IOException();
             if (capture.exitCode != 0 && !(trialDiagnostics && capture.exitCode == 1)) throw new IOException();
             if (output == null) result = decode(capture.stdout);

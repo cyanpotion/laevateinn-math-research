@@ -330,7 +330,7 @@ class WindowsVerifierTest {
             var tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
             var source = "theorem Trial.identity (n : Nat) : n = n := by rfl\n".getBytes(UTF_8);
             var compiled = WindowsVerifier.run(tools, COMPILE, Map.of("Solution.lean", source),
-                    "Solution.olean", 30000, 4096);
+                    "Solution.olean", WindowsVerifier.UNTIL_COMPLETION, 4096);
             assertEquals(0, compiled.exitCode());
             assertFalse(compiled.timedOut() || compiled.truncated());
             assertTrue(compiled.artifact().length > 0);
