@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.*;
@@ -45,6 +46,9 @@ class ProofRestartReuseTest {
     private final List<String> checks = new ArrayList<>();
 
     enum Restart { REJECTED, RECONCILED, CHANGED_SOLUTION, EDIT_DURING_OPINION_SAVE }
+
+    private enum Milestone { WRITTEN, VERIFIED, READER, FINISHED }
+    private final LinkedBlockingQueue<Milestone> milestones = new LinkedBlockingQueue<>();
 
     // The old version lock bypasses real trial tools. Feed a synthetic Lake trace through both
     // the ordinary local evidence checks and the stricter extraction for independent review.
@@ -86,6 +90,7 @@ class ProofRestartReuseTest {
         byte[] replay = JSON.writeValueAsBytes(new Replay(revision, inventory.session(), hash(frozen), runs));
         var checked = Formalization.verify(root, revision, inventory.session(), frozen, replay);
         assertTrue(checked.passed(), checked::report);
+        milestones.add(Milestone.VERIFIED);
         return new LocalProofVerifier.Outcome(checked, frozen, replay);
     }
 
@@ -128,6 +133,7 @@ class ProofRestartReuseTest {
                     scratch.saveIfUnchanged(files, changed);
                     files = changed;
                 }
+                milestones.add(Milestone.WRITTEN);
                 return new ResearchPilot.Response(reply, List.of(),
                         new ProofSources(files.challenge(), files.solution(), files.claims()));
             }
@@ -140,6 +146,7 @@ class ProofRestartReuseTest {
                 readers.add(request);
                 var packet = JSON.readTree(message.input().substring(message.input().lastIndexOf('\n') + 1));
                 assertEquals(reply, packet.required("originalReply").textValue());
+                milestones.add(Milestone.READER);
                 if (resumed) return ProofVerdictTest.pass(message.input());
                 throw new ResearchPilot.Unavailable(restart == Restart.RECONCILED
                         ? ResearchPilot.Delivery.UNKNOWN : ResearchPilot.Delivery.REJECTED);
@@ -151,7 +158,19 @@ class ProofRestartReuseTest {
                     if (progress.activity().startsWith("本机核验第 ") || progress.activity().startsWith("沿用第 "))
                         checks.add(progress.activity());
                 })) {
-            return pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            // Each phase persists real paper history. Bound stalls between expected callbacks
+            // so retries and incidental progress messages cannot keep a stuck pilot alive.
+            var expected = !resumed || restart == Restart.CHANGED_SOLUTION
+                    ? List.of(Milestone.WRITTEN, Milestone.VERIFIED, Milestone.READER, Milestone.FINISHED)
+                    : List.of(Milestone.WRITTEN, Milestone.READER, Milestone.FINISHED);
+            var done = pilot.start(ready, 70, revision, channel).toCompletableFuture();
+            done.whenComplete((result, failure) -> milestones.add(Milestone.FINISHED));
+            for (var next : expected) {
+                var actual = milestones.poll(90, TimeUnit.SECONDS);
+                if (actual == Milestone.FINISHED && done.isCompletedExceptionally()) done.get();
+                assertEquals(next, actual, () -> restart + " resumed=" + resumed + " expected sequence " + expected);
+            }
+            return done.get();
         }
     }
 
