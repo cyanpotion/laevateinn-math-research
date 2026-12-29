@@ -187,6 +187,8 @@ final class StudioApprovalJourneyTest {
             assertTrue(text.contains("本步已用 0 轮"));
             assertTrue(text.contains("每步轮次不限"));
             assertTrue(text.contains("每次请求都可能消耗订阅用量"));
+            assertTrue(text.contains("同一版论文的两轮评分有分歧"));
+            assertTrue(text.contains("独立审稿人不会收到上轮原分和评分依据"));
             assertFalse(text.contains("-1 轮"));
             assertFalse(text.contains("达到本组轮次上限"));
         }
@@ -205,7 +207,8 @@ final class StudioApprovalJourneyTest {
                 assertEquals(step == 7, text.contains("第 7 步达到本组轮次上限会停下"));
                 for (String term : List.of("第 4、6 步未通过且可修复时", "第 5 步已保存独立审稿表", "自动续组重新检索", "本组轮次用尽后自动续组，直至通过",
                         "必要时自动回第 4 步补验，通过后返回原步骤", "也会为补验续组", "其他步骤达到本组轮次上限会停下",
-                        "续组不增加预算，也不扩大授权范围")) {
+                        "续组不增加预算，也不扩大授权范围", "独立审稿（含补审）交表后",
+                        "主笔会收到上轮审稿编号、分歧项的原分和依据", "两轮原分保留", "独立审稿人不会收到上轮原分和评分依据")) {
                     assertEquals(step < 7, text.contains(term), term);
                 }
                 assertTrue(text.indexOf("预算不足、权限变化") < text.indexOf("执行方式　"));

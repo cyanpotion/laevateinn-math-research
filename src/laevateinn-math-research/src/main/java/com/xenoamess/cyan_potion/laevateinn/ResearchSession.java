@@ -2462,6 +2462,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         });
     }
 
+    static final String REVIEW_PAIR_CONSENT = """
+            独立审稿（含补审）交表后，若同一版论文的两轮评分有分歧，主笔会收到上轮审稿编号、分歧项的原分和依据。
+            主笔按同一标准裁定，两轮原分保留。独立审稿人不会收到上轮原分和评分依据。
+            """;
+
     String authorizationText(ResearchRun expected, int goal, StudioChannel channel) throws IOException {
         var source = notebook;
         var id = expected.id();
@@ -2483,7 +2488,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 将用此账号向 ChatGPT 发送下列题面、英文稿和研究指令，以及本篇后续生成的版本、
                 本步所需的研究记录、审稿与引用资料及每轮重读的所选研究规范。
                 主笔复查待修意见时可对照本篇相应旧稿与当前稿的差异。独立审稿不接收这些旧意见和差异。
-                总结经验时可核对本篇已归档的修订前后摘句，不附旧稿全文。
+                %s总结经验时可核对本篇已归档的修订前后摘句，不附旧稿全文。
                 部分轮次需要公开检索。独立审稿和盲核会另开请求，均可能消耗订阅用量。
                 允许在本篇本机 Git 保存英文新稿、编译 PDF、记录研究证据和 Lean 候选，
                 自动启用本篇生成的证明，执行受限本机核验并由独立模型复核全文，
@@ -2501,7 +2506,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                                 : "第 %d 组最多 %d 轮，已用 %d 轮。新组默认 %d 轮。".formatted(
                                         expected.group(), expected.groupLimit(), expected.used(), expected.limit()),
                         StudioApproval.researchLimits(expected.step(), expected.unlimited()), channel.description(),
-                        usage.roomLine(), usage.paperLine(), StudioResearch.SOURCE_CONSENT, continuation, paper.title(), question, String.join("\n", notes), manuscript);
+                        usage.roomLine(), usage.paperLine(), expected.step() < 7 ? REVIEW_PAIR_CONSENT : "",
+                        StudioResearch.SOURCE_CONSENT, continuation, paper.title(), question, String.join("\n", notes), manuscript);
     }
 
     void openQueued(String id) throws IOException {

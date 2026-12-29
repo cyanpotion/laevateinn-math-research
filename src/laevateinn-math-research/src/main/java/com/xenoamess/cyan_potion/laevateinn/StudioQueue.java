@@ -308,13 +308,13 @@ final class StudioQueue implements AutoCloseable {
                 确认后，自动研究协调轮可在各篇的隔离副本中读写文件、执行 Shell 命令。
                 工具结果会发送给模型。使用直连时，每次回传工具结果另计一次请求。
                 审稿双方可只读本版正文、PDF 文字层、构建摘要、已核验证明、执行记录与匿名轮次和核验计时。
-                主笔可按需检索并续读本篇同账号、同通道、同一步的修稿和检索记录。独立审稿不能操作工作区。
+                %s主笔可按需检索并续读本篇同账号、同通道、同一步的修稿和检索记录。独立审稿不能操作工作区。
                 主笔可向 Crossref 匿名查询公开期刊 DOI 的更正和撤稿记录，结果发回模型。
                 盲核不使用本机工具。不投稿或发布预印本。暂停递补只会停止尚未委托的论文。
                 已委托的论文可单独插话或暂停。退出后待开题项须重新授权。请逐篇核对题目，原样确认。"""
                 .formatted(StudioResearch.authorizationHeading(1), list.size(), parallel, rounds,
                         StudioApproval.researchLimits(1, unlimited), skipped, budgets.apply(null), lean,
-                        StudioResearch.SOURCE_CONSENT)
+                        StudioResearch.SOURCE_CONSENT, ResearchSession.REVIEW_PAIR_CONSENT)
                 + preview;
         long permission = ++ticket;
         // Check before requestBatch records the account for unopened papers, then again at handoff.
