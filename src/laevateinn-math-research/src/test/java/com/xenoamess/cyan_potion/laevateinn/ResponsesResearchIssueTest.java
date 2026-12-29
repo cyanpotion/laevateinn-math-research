@@ -168,7 +168,7 @@ class ResponsesResearchIssueTest {
 
                 data: {"type":"response.failed","error":{"code":"%s","message":"PRIVATE_ERROR"}}
 
-                """.formatted(code), Issue.STREAM_UNKNOWN_ERROR, -1, -1);
+                """.formatted(code), Issue.INVALID_FAILURE, -1, -1);
     }
 
     @ParameterizedTest

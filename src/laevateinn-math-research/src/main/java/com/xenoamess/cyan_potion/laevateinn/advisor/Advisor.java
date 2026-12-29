@@ -872,6 +872,13 @@ public final class Advisor implements AutoCloseable {
     public enum Diagnostic {
         UNKNOWN, DEADLINE, DISCONNECTED("传输中断。"), PROTOCOL, SERVICE, CANCELLED,
         SEARCH_UNVERIFIED, NO_SOURCE, INCOMPLETE, STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR,
+        ERROR_EVENT("收到单独的错误通知，缺少可接续的失败回执。"),
+        INVALID_FAILURE("失败回执缺少错误对象或字段类型不符。"),
+        LIMIT_REPORTED("服务报告额度或频率限制。"),
+        POLICY_REJECTED("服务拒绝了这次请求。"),
+        REQUEST_REJECTED("请检查请求参数、账号授权和可用模型。"),
+        BUSY("服务暂时没有可用容量。"),
+        RETRIES_EXHAUSTED("本轮自动接续后服务仍返回失败。"),
         HEADERS_TIMEOUT("等待响应头超时。"),
         HEADERS_IO("收到响应头前通信失败。"),
         STREAM_SILENCE_TIMEOUT("等待新数据超时。"),
@@ -1705,7 +1712,10 @@ public final class Advisor implements AutoCloseable {
             };
             case INTERRUPTED -> "传输中断，本次结果未采用。";
             case BUDGET -> "已达到本次请求次数上限。";
-            case FAILED -> "服务未完成请求，请核对设置后重试。";
+            case FAILED -> {
+                String detail = Diagnostic.from(failure).interruption;
+                yield detail.isEmpty() ? "服务未完成请求，请核对设置后重试。" : detail;
+            }
         };
     }
 

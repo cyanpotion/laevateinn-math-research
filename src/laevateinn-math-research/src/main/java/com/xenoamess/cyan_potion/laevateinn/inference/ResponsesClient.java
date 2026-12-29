@@ -147,15 +147,6 @@ public final class ResponsesClient implements AutoCloseable {
         boolean retryableFailedResponse;
         StreamCause stopReason;
 
-        // Keep the current turn's diagnostic separate from the decision for one POST.
-        StreamCause recordedCause(StreamCause category, boolean reconnect) {
-            if (reconnect || category != StreamCause.STREAM_UNKNOWN_ERROR
-                    && category != StreamCause.STREAM_TEMPORARY) return category;
-            if (retryableFailedResponse) return StreamCause.RETRIES_EXHAUSTED;
-            if (stopReason != null) return stopReason;
-            return "response.failed".equals(shape) ? StreamCause.INVALID_FAILURE : StreamCause.ERROR_EVENT;
-        }
-
         Failure(Kind kind, String code) {
             this(kind, code, "", 0, "", "local", "");
         }
@@ -187,6 +178,8 @@ public final class ResponsesClient implements AutoCloseable {
         /** Only the parser can classify a missing terminal event as a transport interruption. */
         public Optional<StreamCause> streamCause() {
             if (status != 200 || protocolIssue != ProtocolIssue.UNKNOWN) return Optional.empty();
+            if (stopReason != null && (kind == Kind.FAILED || kind == Kind.TEMPORARY))
+                return Optional.of(stopReason);
             return switch (kind) {
                 case TEMPORARY -> Optional.of(StreamCause.STREAM_TEMPORARY);
                 // An unclassified error on a search operation still identifies that operation.

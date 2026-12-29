@@ -201,10 +201,12 @@ final class ResponseTransport implements AutoCloseable {
                 boolean reconnect = stream.end == StreamEnd.OPEN && (http
                         ? httpRetries < ResponseContinuation.MAX_HTTP_RETRIES
                         : ResponseContinuation.recoverable(failure, reconnects));
+                // Report the same local reason to the player and the per-POST ledger.
+                if (!reconnect && failure.retryableFailedResponse)
+                    failure.stopReason = ResponsesClient.StreamCause.RETRIES_EXHAUSTED;
                 if (stream.listener instanceof ResponsesClient.StreamObserver observer) {
                     var cause = failure.streamCause();
-                    if (cause.isPresent()) observer.stopped(new ResponsesClient.StreamStop(
-                            id, failure.recordedCause(cause.get(), reconnect), reconnect));
+                    if (cause.isPresent()) observer.stopped(new ResponsesClient.StreamStop(id, cause.get(), reconnect));
                 }
                 if (!reconnect) throw failure;
                 checkActive();
@@ -786,6 +788,11 @@ final class ResponseTransport implements AutoCloseable {
                                 sequence = receipt.nextSequence(sequence, event.get("sequence_number"));
                             continue;
                         }
+                    }
+                    if (failure.stopReason == null && failure.kind() == Kind.FAILED
+                            && !type.startsWith("response.web_search_call.")) {
+                        failure.stopReason = "response.failed".equals(type)
+                                ? ResponsesClient.StreamCause.INVALID_FAILURE : ResponsesClient.StreamCause.ERROR_EVENT;
                     }
                     throw failure;
                 }

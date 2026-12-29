@@ -153,7 +153,7 @@ final class ResponsesResearchReceiptTest {
                     var error = assertThrows(ResearchPilot.Unavailable.class,
                             () -> channel.send(request, message, true, false, 2));
                     assertEquals(ResearchPilot.Delivery.ACCEPTED, error.delivery());
-                    assertEquals(ResearchPilot.Unavailable.Issue.valueOf(cause.name()), error.issue());
+                    assertEquals(ResearchPilot.Unavailable.Issue.valueOf(last.name()), error.issue());
                 }
             }
         } finally {
