@@ -40,7 +40,12 @@ class StudioRouteDescriptionTest {
 
     private String preview(int step, ResearchRoutes routes) throws IOException {
         try (var channel = new StudioChannel(room, "trees", profile, 70, step, routes)) {
-            return channel.description();
+            String text = channel.description();
+            assertTrue(text.contains("即使未启用 web_search，脚本仍可访问公开网络"), text);
+            assertTrue(text.contains("向外站发送稿件或其他副本资料的风险"), text);
+            assertTrue(text.contains("AppContainer 仍可能阻止访问本机回环代理或局域网"), text);
+            assertTrue(text.contains("独立审稿和复核无 Shell") && text.contains("本机正式验收离线进行"), text);
+            return text;
         }
     }
 
@@ -52,7 +57,7 @@ class StudioRouteDescriptionTest {
         assertTrue(text.contains("本机暂存 Lean 源码") && text.contains("独立复核无本机工具"), text);
         assertTrue(text.contains("公开检索　Responses　第 2 至 3 步、第 5 步独立审稿、第 6 步引用核验及独立补审"), text);
         assertFalse(text.contains("按需检索"), text);
-        assertTrue(text.contains("不检索　" + codex.label() + "　第 4 步形式化、第 5 步协调修稿、第 6 步补审主笔、第 7 步整理经验"), text);
+        assertTrue(text.contains("不启用 web_search　" + codex.label() + "　第 4 步形式化、第 5 步协调修稿、第 6 步补审主笔、第 7 步整理经验"), text);
         assertTrue(text.contains("第 2 至 7 步　fixture · high"), text);
         assertFalse(text.contains("第 1"), text);
     }
@@ -62,10 +67,10 @@ class StudioRouteDescriptionTest {
         assertFalse(text.contains("Codex"), text);
         assertTrue(text.contains("公开检索　Responses　第 5 步独立审稿、第 6 步引用核验及独立补审"), text);
         assertTrue(text.contains("按需检索　Responses　第 5 步协调修稿、第 6 步补审主笔。可不检索"), text);
-        assertTrue(text.contains("不检索　Responses　修稿后按需回到第 4 步形式化、第 7 步整理经验"), text);
+        assertTrue(text.contains("不启用 web_search　Responses　修稿后按需回到第 4 步形式化、第 7 步整理经验"), text);
         assertTrue(preview(6, null).contains("按需检索　Responses　第 6 步补审主笔。可不检索"));
         assertTrue(text.contains("第 4 至 7 步　fixture · high"), text);
-        assertTrue(preview(7, null).startsWith("Responses 直连　第 7 步整理经验，不检索"));
+        assertTrue(preview(7, null).startsWith("Responses 直连　第 7 步整理经验，不启用 web_search"));
     }
 
     @Test void openingSearchRangeShrinksToTheRemainingSteps() throws IOException {
@@ -78,7 +83,7 @@ class StudioRouteDescriptionTest {
         room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.CODEX);
         for (var routes : List.of(new ResearchRoutes(List.of(codex)), new ResearchRoutes(List.of(codex, responses)))) {
             String text = preview(7, routes);
-            assertTrue(text.startsWith(codex.label() + "　第 7 步整理经验，不检索"), text);
+            assertTrue(text.startsWith(codex.label() + "　第 7 步整理经验，不启用 web_search"), text);
             assertFalse(text.contains("Responses") || text.contains("无可用通道") || text.contains("第 6") || text.contains("第 4"), text);
         }
     }
@@ -86,7 +91,7 @@ class StudioRouteDescriptionTest {
     @Test void unavailableSearchIsReportedOnlyForUnfinishedSearchSteps() throws IOException {
         String text = preview(6, new ResearchRoutes(List.of(codex)));
         assertTrue(text.contains("公开检索　无可用通道　第 6 步引用核验及独立补审"), text);
-        assertTrue(text.contains("不检索　" + codex.label() + "　修稿后按需回到第 4 步形式化、第 6 步补审主笔、第 7 步整理经验"), text);
+        assertTrue(text.contains("不启用 web_search　" + codex.label() + "　修稿后按需回到第 4 步形式化、第 6 步补审主笔、第 7 步整理经验"), text);
         assertTrue(text.contains("第 4 步　fixture · high"), text);
         assertTrue(text.contains("第 6 至 7 步　fixture · high"), text);
         assertFalse(text.contains("第 5"), text);

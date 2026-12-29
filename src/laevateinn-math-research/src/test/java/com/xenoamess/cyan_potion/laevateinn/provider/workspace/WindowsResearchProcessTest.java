@@ -1,6 +1,9 @@
 package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
@@ -45,6 +48,46 @@ class WindowsResearchProcessTest {
         assertFalse(Files.exists(copy));
         assertTrue(Files.notExists(Path.of(System.getenv("LOCALAPPDATA"), "Packages", copy.getFileName().toString())));
         assertEquals("outside", Files.readString(secret));
+    }
+
+    @Test void onlineAuthorHasOnlyTheConfiguredProxyAndCannotActAsVerifier() throws Exception {
+        var route = new NetworkProxy(parent);
+        route.save("localhost:8111");
+        Files.writeString(parent.resolve("private.txt"), "outside");
+        try (var author = WindowsResearchProcess.create(parent, route)) {
+            assertThrows(IOException.class, () -> author.runVerifier(java.util.List.of("lean.exe", "--version"), 5000, 2048));
+            route.save("直连");
+            var r = author.run("echo %http_proxy% %https_proxy%", 5000, 2048);
+            assertEquals("http://localhost:8111 http://localhost:8111", r.output().strip());
+            assertNotEquals(0, author.run("type ..\\private.txt", 5000, 2048).exitCode());
+        }
+        try (var offline = WindowsResearchProcess.create(parent)) {
+            assertEquals("offline", offline.run("if defined https_proxy (echo bad) else (echo offline)",
+                    5000, 2048).output().strip());
+        }
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.network", matches = "true")
+    void authorCanFetchPublicHttpsWithBothCommandTools() throws Exception {
+        var route = new NetworkProxy(parent);
+        route.save("直连");
+        try (var work = PaperWorkspace.open(parent, "demo", "", () -> true, route)) {
+            var grant = work.tools();
+            var json = JsonNodeFactory.instance;
+            String curl = "curl.exe -q -fsS --max-time 20 -I https://example.com/";
+            var once = grant.call("one", "run_shell", json.objectNode().put("command", curl));
+            assertTrue(once.startsWith("exit=0") && once.contains(" 200"), once);
+            var interactive = grant.call("two", "exec_command", json.objectNode()
+                    .put("cmd", curl).put("yield_time_ms", 30000));
+            StringBuilder response = new StringBuilder(interactive);
+            for (int i = 0; interactive.startsWith("session_id="); i++) {
+                String id = interactive.lines().findFirst().orElseThrow().substring("session_id=".length());
+                interactive = grant.call("poll" + i, "write_stdin", json.objectNode()
+                        .put("session_id", id).put("chars", "").put("yield_time_ms", 30000));
+                response.append(interactive);
+            }
+            assertTrue(interactive.startsWith("exit=0") && response.toString().contains(" 200"), response::toString);
+        }
     }
 
     @Test void localhostIsBlockedEvenWhenReachableFromCaller() throws Exception {

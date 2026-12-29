@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.provider.workspace;
 
 import com.xenoamess.cyan_potion.laevateinn.formalization.DeclarationNames;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
@@ -40,7 +41,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static java.nio.charset.StandardCharsets.UTF_16LE;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** One disposable, zero-capability Windows AppContainer per research workspace. */
+/** One disposable Windows AppContainer. Only authorized writing commands receive internetClient. */
 final class WindowsResearchProcess implements AutoCloseable {
     private static final String ERROR = "无法建立或安全回收 Windows 研究隔离环境。";
     private static final String TOO_LONG = "Windows 命令行过长。请用符号文件导出，或缩短临时目录路径。";
@@ -58,6 +59,7 @@ final class WindowsResearchProcess implements AutoCloseable {
     private Session active;
     private final Path workspace;
     private final String app;
+    private final List<String> networkEnvironment;
     private Object key;
     private volatile boolean closed;
     private boolean registered;
@@ -66,17 +68,23 @@ final class WindowsResearchProcess implements AutoCloseable {
         @Override public String toString() { return "Research process result"; }
     }
 
-    private WindowsResearchProcess(Path workspace, String app) {
+    private WindowsResearchProcess(Path workspace, String app, List<String> networkEnvironment) {
+        this.networkEnvironment = networkEnvironment;
         this.workspace = workspace;
         this.app = app;
     }
 
     static WindowsResearchProcess create(Path parent) throws IOException {
+        return create(parent, null);
+    }
+
+    static WindowsResearchProcess create(Path parent, NetworkProxy proxy) throws IOException {
+        var environment = proxy == null ? null : ResearchNetwork.environment(proxy);
         if (java.io.File.separatorChar != '\\' || ADDRESS.byteSize() != 8) throw new IOException(ERROR);
         var before = RecoveryFiles.inspect(parent);
         if (!before.attributes().isDirectory()) throw new IOException(ERROR);
         var app = "research." + UUID.randomUUID();
-        var work = new WindowsResearchProcess(parent.resolve(app), app);
+        var work = new WindowsResearchProcess(parent.resolve(app), app, environment);
         try (var arena = Arena.ofConfined()) {
             // A derived SID alone cannot launch a process. Never attach to an existing profile.
             var id = arena.allocateFrom(app, UTF_16LE);
@@ -171,7 +179,7 @@ final class WindowsResearchProcess implements AutoCloseable {
 
     private Result replay(List<String> argv, boolean export, int timeoutMillis, int maxOutputBytes)
             throws IOException, InterruptedException {
-        if (closed || use == Use.SHELL) throw new IOException(ERROR);
+        if (closed || use == Use.SHELL || networkEnvironment != null) throw new IOException(ERROR);
         var command = verification(workspace, argv, export);
         if (!RecoveryFiles.inspect(command.executable()).attributes().isRegularFile()) throw new IOException(ERROR);
         return execute(Use.VERIFIER, command.executable(), command.arguments(), export, timeoutMillis, maxOutputBytes);
@@ -524,6 +532,7 @@ final class WindowsResearchProcess implements AutoCloseable {
                 errorWrite = w.get(ADDRESS, 0);
                 check(Native.HANDLE_FLAGS, errorRead, 1, 0);
             }
+            var internet = use == Use.SHELL && networkEnvironment != null ? internetClient() : NULL;
             var size = arena.allocate(JAVA_LONG);
             number(Native.INIT, NULL, 3, 0, size);
             var attributes = arena.allocate(size.get(JAVA_LONG, 0), 8);
@@ -531,6 +540,14 @@ final class WindowsResearchProcess implements AutoCloseable {
             try {
                 var caps = arena.allocate(24, 8);
                 caps.set(ADDRESS, 0, sid);
+                if (internet != NULL) {
+                    // SECURITY_CAPABILITIES points to a single enabled SID_AND_ATTRIBUTES (Win64).
+                    var capability = arena.allocate(16, 8);
+                    capability.set(ADDRESS, 0, internet);
+                    capability.set(JAVA_INT, 8, 4); // SE_GROUP_ENABLED
+                    caps.set(ADDRESS, 8, capability);
+                    caps.set(JAVA_INT, 16, 1);
+                }
                 attribute(attributes, 9, caps);
                 attribute(attributes, 13, arena.allocateFrom(ADDRESS, job));
                 var handles = arena.allocate(split ? 24 : 16, 8);
@@ -550,7 +567,9 @@ final class WindowsResearchProcess implements AutoCloseable {
                 String line = "\"" + executable + "\" " + arguments;
                 String env = "APPDATA=" + workspace + "\0"
                         + (use == Use.SHELL ? "COMSPEC=" + executable + "\0" : "")
-                        + "HOME=" + workspace + "\0" + (use == Use.VERIFIER
+                        + "HOME=" + workspace + "\0"
+                        + (internet == NULL || networkEnvironment.isEmpty() ? "" : String.join("\0", networkEnvironment) + "\0")
+                        + (use == Use.VERIFIER
                         ? "LEAN_PATH=.\0LEAN_SYSROOT=" + workspace.resolve("tools") + "\0" : "")
                         + "LOCALAPPDATA=" + workspace + "\0PATH=" + (use == Use.SHELL ? Native.SYSTEM + ";" : "")
                         + workspace.resolve("tools/bin") + "\0SystemRoot=" + Native.SYSTEM.getParent()
@@ -567,7 +586,7 @@ final class WindowsResearchProcess implements AutoCloseable {
             check(Native.HANDLE_FLAGS, write, 1, 0);
             check(Native.HANDLE_FLAGS, input, 1, 0);
             if (split) check(Native.HANDLE_FLAGS, errorWrite, 1, 0);
-            verify(sid);
+            verify(sid, internet);
             if (session != null) {
                 // The job must own every reader before WriteFile can block. Killing the job
                 // then breaks the pipe even if a descendant never reads its inherited stdin.
@@ -625,7 +644,14 @@ final class WindowsResearchProcess implements AutoCloseable {
             check(Native.UPDATE, attributes, 0, 0x20000L + index, data, data.byteSize(), NULL, NULL);
         }
 
-        private void verify(MemorySegment sid) throws IOException {
+        private MemorySegment internetClient() throws IOException {
+            var size = arena.allocateFrom(JAVA_INT, 68); // SECURITY_MAX_SID_SIZE
+            var sid = arena.allocate(68, 4);
+            check(Native.WELL_KNOWN, 85, NULL, sid, size); // WinCapabilityInternetClientSid
+            return sid;
+        }
+
+        private void verify(MemorySegment sid, MemorySegment internet) throws IOException {
             check(Native.MEMBER, process, job, count);
             if (count.get(JAVA_INT, 0) != 1) throw new IOException(ERROR);
             var handle = arena.allocate(ADDRESS);
@@ -636,7 +662,11 @@ final class WindowsResearchProcess implements AutoCloseable {
                 check(Native.INFO, token, 29, bytes, 8192, count);
                 if (bytes.get(JAVA_INT, 0) != 1) throw new IOException(ERROR);
                 check(Native.INFO, token, 30, bytes, 8192, count);
-                if (bytes.get(JAVA_INT, 0) != 0) throw new IOException(ERROR);
+                if (bytes.get(JAVA_INT, 0) != (internet == NULL ? 0 : 1)) throw new IOException(ERROR);
+                if (internet != NULL) {
+                    check(Native.EQUAL, internet, bytes.get(ADDRESS, 8));
+                    if (bytes.get(JAVA_INT, 16) != 4) throw new IOException(ERROR);
+                }
                 check(Native.INFO, token, 31, bytes, 8192, count);
                 check(Native.EQUAL, sid, bytes.get(ADDRESS, 0));
             } finally {
@@ -801,6 +831,7 @@ final class WindowsResearchProcess implements AutoCloseable {
                 PROFILE = fn(U, "CreateAppContainerProfile", I, P, P, P, P, I, P),
                 DELETE_PROFILE = fn(U, "DeleteAppContainerProfile", I, P),
                 DERIVE = fn(U, "DeriveAppContainerSidFromAppContainerName", I, P, P),
+                WELL_KNOWN = fn(A, "CreateWellKnownSid", I, I, P, P, P),
                 SID_TEXT = fn(A, "ConvertSidToStringSidW", I, P, P),
                 LENGTH = fn(K, "lstrlenW", I, P),
                 SDDL = fn(A, "ConvertStringSecurityDescriptorToSecurityDescriptorW", I, P, I, P, P),

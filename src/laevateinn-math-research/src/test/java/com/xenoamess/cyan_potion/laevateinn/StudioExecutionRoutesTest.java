@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.StudioExecution.Mode;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
@@ -66,8 +67,10 @@ class StudioExecutionRoutesTest {
             assertEquals(Mode.CODEX, channel.mode());
             String preview = channel.description();
             assertTrue(preview.contains("公开检索　原版 Codex"), preview);
-            assertTrue(preview.contains("不检索　原版 Codex"), preview);
-            assertTrue(preview.contains("打开公开来源网页"), preview);
+            assertTrue(preview.contains("不启用 web_search　原版 Codex"), preview);
+            assertTrue(preview.contains("必搜轮次须搜索并核实公开网页"), preview);
+            assertTrue(preview.contains("只打开链接或检索完成后缺少可核对的来源时，在有效委托内自动补查"), preview);
+            assertTrue(preview.contains("可能额外消耗用量"), preview);
             assertFalse(preview.contains("Responses") || preview.contains("直接调用"), preview);
             assertTrue(channel.valid());
             Files.delete(executable);
@@ -127,6 +130,36 @@ class StudioExecutionRoutesTest {
                 }
                 @Override public void close() { }
             };
+        }
+    }
+
+    @ParameterizedTest @EnumSource(Mode.class)
+    void onlyTheCoordinatorGetsShellNetworkInstructionsEvenWhenSearchIsDisabled(Mode mode) throws Exception {
+        room.execution.save(RESEARCH, mode);
+        var capture = new Capture();
+        var book = room.notebook;
+        var card = book.topics().add("Trees", "Count the edges of a tree.");
+        String id = book.startReviewed(card, "", 10, Notebook.Harness.valueOf(mode.name())).id();
+        String revision = Stage.revisionOf(book, id);
+        try (var channel = new StudioChannel(room, id, profile, 70, 2, new ResearchRoutes(List.of(capture)))) {
+            for (int step : List.of(2, 7)) {
+                channel.coordinate(UUID.randomUUID(), TASK, step == 2, step, revision, false);
+                var request = capture.requests.getLast();
+                assertEquals(step == 2, request.search());
+                assertNotNull(request.tools());
+                String help = request.message().instructions();
+                assertTrue(help.contains("run_shell 和 exec_command 可出站访问公开网络"));
+                assertTrue(help.contains("不得向外站发送未公开稿件"));
+                assertTrue(help.contains("不得把令牌、密钥或代理密码写入命令、环境变量、日志或工具输出"));
+                assertTrue(help.contains("必搜轮次仍须调用 web_search") && help.contains("不能替代检索证据"));
+                assertTrue(help.contains("本机正式验收离线进行"));
+                assertFalse(help.contains("命令不联网"));
+            }
+            channel.sendObserved(UUID.randomUUID(), TASK, true, true, 5);
+            var review = capture.requests.getLast();
+            assertNull(review.tools());
+            assertFalse(review.message().instructions().contains("run_shell"));
+            assertFalse(review.message().instructions().contains("exec_command"));
         }
     }
 
