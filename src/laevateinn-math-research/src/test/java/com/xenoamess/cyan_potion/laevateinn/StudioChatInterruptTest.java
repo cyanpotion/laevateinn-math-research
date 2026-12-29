@@ -257,9 +257,9 @@ class StudioChatInterruptTest {
         type(QUESTION);
         room.chatKey(GLFW_KEY_ENTER, 0);
         await(() -> room.chat.partial.toString().equals(ending.preview()));
-        type(" \u3000");
+        type(" \u3000\u00a0");
         room.chatKey(GLFW_KEY_ENTER, GLFW_MOD_SHIFT);
-        assertEquals(" \u3000\n", room.chat.input.text());
+        assertEquals(" \u3000\u00a0\n", room.chat.input.text());
         if (ending == Ending.STOP) click("chat_stop");
         release.countDown();
         await(() -> !room.chat.busy());

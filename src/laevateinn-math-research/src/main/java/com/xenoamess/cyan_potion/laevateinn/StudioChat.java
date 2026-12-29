@@ -262,6 +262,7 @@ final class StudioChat {
     }
 
     boolean busy() { return ticket != null; }
+    boolean blankDraft() { return StudioDialogue.blankDraft(input.text()); }
 
     void press(ResearchSession s, String id) {
         if (sync(s)) return;
@@ -300,7 +301,7 @@ final class StudioChat {
     }
 
     private void replace(String value) {
-        if (!input.text().isBlank() && !input.text().equals(value)) {
+        if (!blankDraft() && !input.text().equals(value)) {
             hint = "输入框里还有草稿，请先处理草稿。";
             return;
         }
@@ -335,7 +336,7 @@ final class StudioChat {
     }
 
     private void send(ResearchSession s) {
-        if (busy() || !s.progress.isEmpty() || input.text().isBlank()) return;
+        if (busy() || !s.progress.isEmpty() || blankDraft()) return;
         if (s.accounts.saving()) {
             hint = "正在保存账号设置，请稍候。";
             return;
@@ -503,7 +504,7 @@ final class StudioChat {
         ticket = null;
         approved = null;
         hint = stopped ? "已停止。这段回复不会带入后续提问。" : message;
-        if (input.text().isBlank()) {
+        if (blankDraft()) {
             input.replace(question);
             dialogue.draft(input.text());
         }

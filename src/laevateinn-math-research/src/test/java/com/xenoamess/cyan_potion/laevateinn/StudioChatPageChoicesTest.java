@@ -243,6 +243,27 @@ final class StudioChatPageChoicesTest {
         assertNotNull(canvas.find("chat_input"));
     }
 
+    @Test void nonBreakingSpacesAloneDoNotEnableSendingOrCreateHistory() {
+        String spaces = " \u00a0\u2007\u202f";
+        int first = room.chatInputScope();
+        room.chatText(spaces);
+        paint();
+        assertNull(canvas.find("chat_send"));
+        assertEquals(0, room.state().path("chatSessions").asInt());
+        click("chat_history");
+        paint();
+        assertNull(canvas.find("chat_pick_" + first));
+        click("chat_history");
+
+        room.chatText("问题" + spaces);
+        click("chat_new");
+        click("chat_history");
+        click("chat_pick_" + first);
+        assertEquals(spaces + "问题" + spaces, room.chat.input.text());
+        paint();
+        assertNotNull(canvas.find("chat_send"));
+    }
+
     @Test void aBlankCurrentConversationDoesNotOfferToDeleteTheOnlyVisibleDraft() {
         int saved = room.chat.dialogue.current();
         room.chatText("保留这一段草稿");

@@ -245,7 +245,7 @@ final class StudioChatPage {
         else c.text(chat.busy() ? "可先写下一问" : label, 77, 672, 18, MUTE);
         boolean autoSearch = chat.dialogue.autoSearch();
         searchMode(autoSearch);
-        boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.input.text().isBlank();
+        boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.blankDraft();
         String note = "不会自动附上论文，模型不能操作本机";
         if (!chat.hint.isEmpty()) note = chat.hint;
         else if (chat.transcript.hasSelection()) note = "按 Ctrl+C 复制所选回复";
@@ -276,7 +276,7 @@ final class StudioChatPage {
         else if (s.execution.damaged()) c.disabledButton("发送 ↑", 704, 735, 104, 46);
         else if (!block.isEmpty()) c.button("chat_login", "账号管理", 698, 735, 110, 46, true, true);
         else {
-            boolean enabled = !chat.input.text().isBlank();
+            boolean enabled = !chat.blankDraft();
             if (enabled) c.area("chat_send", 704, 735, 104, 46, true);
             g.setColor(enabled ? hover.equals("chat_send") ? new Color(0x286458) : INK : MINT);
             g.fillRoundRect(704, 735, 104, 46, 28, 28);

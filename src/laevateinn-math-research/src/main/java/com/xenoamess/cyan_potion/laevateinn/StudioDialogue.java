@@ -103,6 +103,11 @@ final class StudioDialogue {
         }
     }
 
+    // String.isBlank() treats pasted non-breaking spaces as draft content.
+    static boolean blankDraft(String text) {
+        return text.codePoints().allMatch(cp -> Character.isWhitespace(cp) || Character.isSpaceChar(cp));
+    }
+
     private final class Conversation {
         final int id;
         Instant startedAt = Instant.now();
@@ -127,7 +132,7 @@ final class StudioDialogue {
 
         Conversation(int id) { this.id = id; }
 
-        boolean inHistory() { return !turns.isEmpty() || !draft.isBlank(); }
+        boolean inHistory() { return !turns.isEmpty() || !blankDraft(draft); }
 
         void touch() {
             threadInfo = null;
