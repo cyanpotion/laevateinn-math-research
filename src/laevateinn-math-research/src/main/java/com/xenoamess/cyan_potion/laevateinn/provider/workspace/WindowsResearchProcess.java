@@ -24,7 +24,9 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -41,7 +43,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static java.nio.charset.StandardCharsets.UTF_16LE;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** One disposable Windows AppContainer. Only authorized writing commands receive internetClient. */
+/** Windows Job runner for a persistent author directory or a disposable AppContainer. */
 final class WindowsResearchProcess implements AutoCloseable {
     private static final String ERROR = "无法建立或安全回收 Windows 研究隔离环境。";
     private static final String TOO_LONG = "Windows 命令行过长。请用符号文件导出，或缩短临时目录路径。";
@@ -60,6 +62,7 @@ final class WindowsResearchProcess implements AutoCloseable {
     private final Path workspace;
     private final String app;
     private final List<String> networkEnvironment;
+    private final String authorEnvironment;
     private Object key;
     private volatile boolean closed;
     private boolean registered;
@@ -68,10 +71,32 @@ final class WindowsResearchProcess implements AutoCloseable {
         @Override public String toString() { return "Research process result"; }
     }
 
-    private WindowsResearchProcess(Path workspace, String app, List<String> networkEnvironment) {
+    private WindowsResearchProcess(Path workspace, String app, List<String> networkEnvironment, String authorEnvironment) {
         this.networkEnvironment = networkEnvironment;
+        this.authorEnvironment = authorEnvironment;
         this.workspace = workspace;
         this.app = app;
+    }
+
+    /** The caller owns this directory and supplies the complete, filtered child environment. */
+    static WindowsResearchProcess author(Path root, Map<String, String> env) throws IOException {
+        if (java.io.File.separatorChar != '\\' || ADDRESS.byteSize() != 8 || env == null) throw new IOException(ERROR);
+        var entry = RecoveryFiles.inspect(root);
+        if (!entry.attributes().isDirectory()) throw new IOException(ERROR);
+        var sorted = new TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER);
+        for (var variable : env.entrySet()) {
+            String name = variable.getKey(), value = variable.getValue();
+            if (name == null || name.isEmpty() || name.indexOf('=') >= 0 || name.indexOf('\0') >= 0
+                    || value == null || value.indexOf('\0') >= 0 || sorted.put(name, value) != null)
+                throw new IOException(ERROR);
+        }
+        // CreateProcessW needs a sorted, double-NUL-terminated block. wide() adds the final NUL.
+        var block = new StringBuilder();
+        sorted.forEach((name, value) -> block.append(name).append('=').append(value).append('\0'));
+        if (block.isEmpty()) block.append('\0');
+        var work = new WindowsResearchProcess(root, null, null, block.toString());
+        work.key = entry.key();
+        return work;
     }
 
     static WindowsResearchProcess create(Path parent) throws IOException {
@@ -84,7 +109,7 @@ final class WindowsResearchProcess implements AutoCloseable {
         var before = RecoveryFiles.inspect(parent);
         if (!before.attributes().isDirectory()) throw new IOException(ERROR);
         var app = "research." + UUID.randomUUID();
-        var work = new WindowsResearchProcess(parent.resolve(app), app, environment);
+        var work = new WindowsResearchProcess(parent.resolve(app), app, environment, null);
         try (var arena = Arena.ofConfined()) {
             // A derived SID alone cannot launch a process. Never attach to an existing profile.
             var id = arena.allocateFrom(app, UTF_16LE);
@@ -146,6 +171,7 @@ final class WindowsResearchProcess implements AutoCloseable {
 
     synchronized Result run(String command, int timeoutMillis, int maxOutputBytes)
             throws IOException, InterruptedException {
+        if (authorEnvironment != null) throw new IOException(ERROR);
         return execute(Use.SHELL, Native.SYSTEM.resolve("cmd.exe"), shell(command),
                 false, timeoutMillis, maxOutputBytes);
     }
@@ -179,7 +205,8 @@ final class WindowsResearchProcess implements AutoCloseable {
 
     private Result replay(List<String> argv, boolean export, int timeoutMillis, int maxOutputBytes)
             throws IOException, InterruptedException {
-        if (closed || use == Use.SHELL || networkEnvironment != null) throw new IOException(ERROR);
+        if (closed || use == Use.SHELL || networkEnvironment != null || authorEnvironment != null)
+            throw new IOException(ERROR);
         var command = verification(workspace, argv, export);
         if (!RecoveryFiles.inspect(command.executable()).attributes().isRegularFile()) throw new IOException(ERROR);
         return execute(Use.VERIFIER, command.executable(), command.arguments(), export, timeoutMillis, maxOutputBytes);
@@ -229,7 +256,8 @@ final class WindowsResearchProcess implements AutoCloseable {
 
     private void reserve(Use requested, int timeoutMillis, int maxOutputBytes)
             throws IOException, InterruptedException {
-        if (closed || active != null || use != null && use != requested || timeoutMillis <= 0 || maxOutputBytes < 0
+        if (closed || active != null || use != null && use != requested || maxOutputBytes < 0
+                || timeoutMillis < 0 || timeoutMillis == 0 && authorEnvironment == null
                 || !key.equals(RecoveryFiles.fileKey(workspace))) throw new IOException(ERROR);
         use = requested;
         if (Thread.interrupted()) throw new InterruptedException();
@@ -238,12 +266,12 @@ final class WindowsResearchProcess implements AutoCloseable {
     private Result invoke(Path executable, String arguments, boolean export, int timeoutMillis, int maxOutputBytes,
                           Session session) throws IOException, InterruptedException {
         try (var arena = Arena.ofConfined()) {
-            var sid = sid(arena);
+            var sid = authorEnvironment == null ? sid(arena) : NULL;
             try (var child = new Child(arena, export, session)) {
                 child.launch(sid, executable, arguments);
                 return child.collect(timeoutMillis, maxOutputBytes);
             } finally {
-                call(Native.FREE_SID, sid);
+                if (sid != NULL) call(Native.FREE_SID, sid);
             }
         }
     }
@@ -360,7 +388,8 @@ final class WindowsResearchProcess implements AutoCloseable {
             }
             try {
                 Thread.startVirtualThread(check);
-                check.get(remaining, TimeUnit.NANOSECONDS);
+                if (remaining == 0) check.get(); // close() still cancels a blocked grant check.
+                else check.get(remaining, TimeUnit.NANOSECONDS);
             } catch (TimeoutException | ExecutionException | CancellationException denied) {
                 throw new IOException(ERROR);
             } finally {
@@ -533,22 +562,14 @@ final class WindowsResearchProcess implements AutoCloseable {
                 check(Native.HANDLE_FLAGS, errorRead, 1, 0);
             }
             var internet = use == Use.SHELL && networkEnvironment != null ? internetClient() : NULL;
+            // Author commands retain the calling process token. Both modes inherit only the listed handles.
+            int attributeCount = authorEnvironment == null ? 3 : 2;
             var size = arena.allocate(JAVA_LONG);
-            number(Native.INIT, NULL, 3, 0, size);
+            number(Native.INIT, NULL, attributeCount, 0, size);
             var attributes = arena.allocate(size.get(JAVA_LONG, 0), 8);
-            check(Native.INIT, attributes, 3, 0, size);
+            check(Native.INIT, attributes, attributeCount, 0, size);
             try {
-                var caps = arena.allocate(24, 8);
-                caps.set(ADDRESS, 0, sid);
-                if (internet != NULL) {
-                    // SECURITY_CAPABILITIES points to a single enabled SID_AND_ATTRIBUTES (Win64).
-                    var capability = arena.allocate(16, 8);
-                    capability.set(ADDRESS, 0, internet);
-                    capability.set(JAVA_INT, 8, 4); // SE_GROUP_ENABLED
-                    caps.set(ADDRESS, 8, capability);
-                    caps.set(JAVA_INT, 16, 1);
-                }
-                attribute(attributes, 9, caps);
+                if (authorEnvironment == null) capabilities(attributes, sid, internet);
                 attribute(attributes, 13, arena.allocateFrom(ADDRESS, job));
                 var handles = arena.allocate(split ? 24 : 16, 8);
                 handles.set(ADDRESS, 0, input);
@@ -565,7 +586,7 @@ final class WindowsResearchProcess implements AutoCloseable {
                 startup.set(ADDRESS, 104, attributes);
                 var info = arena.allocate(24, 8);
                 String line = "\"" + executable + "\" " + arguments;
-                String env = "APPDATA=" + workspace + "\0"
+                String env = authorEnvironment != null ? authorEnvironment : "APPDATA=" + workspace + "\0"
                         + (use == Use.SHELL ? "COMSPEC=" + executable + "\0" : "")
                         + "HOME=" + workspace + "\0"
                         + (internet == NULL || networkEnvironment.isEmpty() ? "" : String.join("\0", networkEnvironment) + "\0")
@@ -644,6 +665,20 @@ final class WindowsResearchProcess implements AutoCloseable {
             check(Native.UPDATE, attributes, 0, 0x20000L + index, data, data.byteSize(), NULL, NULL);
         }
 
+        private void capabilities(MemorySegment attributes, MemorySegment sid, MemorySegment internet) throws IOException {
+            var caps = arena.allocate(24, 8);
+            caps.set(ADDRESS, 0, sid);
+            if (internet != NULL) {
+                // SECURITY_CAPABILITIES points to a single enabled SID_AND_ATTRIBUTES (Win64).
+                var capability = arena.allocate(16, 8);
+                capability.set(ADDRESS, 0, internet);
+                capability.set(JAVA_INT, 8, 4); // SE_GROUP_ENABLED
+                caps.set(ADDRESS, 8, capability);
+                caps.set(JAVA_INT, 16, 1);
+            }
+            attribute(attributes, 9, caps);
+        }
+
         private MemorySegment internetClient() throws IOException {
             var size = arena.allocateFrom(JAVA_INT, 68); // SECURITY_MAX_SID_SIZE
             var sid = arena.allocate(68, 4);
@@ -660,6 +695,10 @@ final class WindowsResearchProcess implements AutoCloseable {
             try {
                 // TokenIsAppContainer, TokenCapabilities, TokenAppContainerSid.
                 check(Native.INFO, token, 29, bytes, 8192, count);
+                if (authorEnvironment != null) {
+                    if (bytes.get(JAVA_INT, 0) != 0) throw new IOException(ERROR);
+                    return;
+                }
                 if (bytes.get(JAVA_INT, 0) != 1) throw new IOException(ERROR);
                 check(Native.INFO, token, 30, bytes, 8192, count);
                 if (bytes.get(JAVA_INT, 0) != (internet == NULL ? 0 : 1)) throw new IOException(ERROR);
@@ -679,6 +718,7 @@ final class WindowsResearchProcess implements AutoCloseable {
             var errors = split ? new Capture(maxOutputBytes, export) : null;
             long started = System.nanoTime();
             long recheck = started + TimeUnit.SECONDS.toNanos(1);
+            boolean timed = timeoutMillis > 0;
             long deadline = started + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
             boolean timedOut = false;
             for (;;) {
@@ -688,12 +728,12 @@ final class WindowsResearchProcess implements AutoCloseable {
                     if (session.cancelled || !finished && session.writeFailed
                             && number(Native.WAIT, process, 0) != 0) throw new IOException(ERROR);
                     long now = System.nanoTime();
-                    if (!finished && recheck - now <= 0 && deadline - now > 0) {
-                        session.recheck(deadline - now);
+                    if (!finished && recheck - now <= 0 && (!timed || deadline - now > 0)) {
+                        session.recheck(timed ? deadline - now : 0);
                         recheck = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
                     }
                 }
-                if (!finished && deadline - System.nanoTime() <= 0) {
+                if (!finished && timed && deadline - System.nanoTime() <= 0) {
                     timedOut = true;
                     terminate();
                 }
@@ -761,6 +801,7 @@ final class WindowsResearchProcess implements AutoCloseable {
         closed = true; // A running caller sees the cancellation before we wait for it to release its Job.
         synchronized (this) {
             if (active != null) active.close();
+            if (authorEnvironment != null) return;
             try {
                 if (key != null) remove();
             } finally {
