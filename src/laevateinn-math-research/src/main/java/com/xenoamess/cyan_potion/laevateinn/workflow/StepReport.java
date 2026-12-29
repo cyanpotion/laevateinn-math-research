@@ -478,7 +478,9 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
             else if (step != 5) gaps.add("审稿结论不能用于其他步骤。");
         } else if (meaning != Meaning.COMPLETE || !hasQuote()) {
             gaps.add("主任务尚无明确完成结论及原句");
-        } else {
+        } else if (unresolved.isEmpty()) {
+            // Only legacy completion claims need the fallback. A pending round already
+            // carries explicit gaps. Do not turn its progress summary into more findings.
             String conflict = completionConflict(step, false);
             if (conflict != null) gaps.add(conflict);
         }

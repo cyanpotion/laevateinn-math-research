@@ -60,6 +60,21 @@ final class ReviewedStepReportTest {
         assertThrows(IllegalArgumentException.class, () -> old.withReviewDecision("bad", EVIDENCE));
     }
 
+    @Test void pendingSecondReviewKeepsActualEvidenceGapsWithoutInferringNewProblemsFromProse() throws Exception {
+        var first = review("已完成本轮协调复核。未发现需要修改正文的实质问题。本轮保留原稿，无待关闭的旧意见，无新增待修事项。");
+        String missing = "请在同一冻结稿上独立复审。";
+        var report = new StepReport("v1", first.reply(), Meaning.COMPLETE, first.quote(), List.of(missing),
+                List.of(first.receipts().get(0), first.receipts().get(2)), 1);
+        var restored = JSON.readValue(JSON.writeValueAsBytes(report), StepReport.class);
+        var gaps = restored.gaps(5);
+        assertTrue(gaps.contains(missing));
+        assertTrue(gaps.contains("缺少核验 · " + Check.EQUAL_REVIEWS.description()));
+        assertTrue(gaps.contains("缺少核验 · " + Check.RECHECKED.description()));
+        assertEquals(3, gaps.size(), gaps.toString());
+        assertFalse(restored.positiveConclusion(5));
+        assertThrows(IllegalArgumentException.class, () -> restored.withReviewDecision(EVIDENCE, "a".repeat(64)));
+    }
+
     @Test void reviewRequiresExactTwoDeliveriesBothRolesAndAllLocalChecks() {
         var old = review("本轮审稿已完成。");
         var signed = old.withReviewDecision(EVIDENCE, "a".repeat(64));
