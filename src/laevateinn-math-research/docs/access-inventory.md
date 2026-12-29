@@ -27,7 +27,7 @@
 
 | 谁在操作 | 可以做什么 |
 | --- | --- |
-| 论文主笔 | 在已授权的自动研究轮次，原版 Codex 和直连都可用游戏提供的[研究工具](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java)读写本轮副本，运行命令、试编 Lean、查看报错、修改后再试。命令进程不开放网络。游戏另行检查交付并保存版本 |
+| 论文主笔 | 在已授权的自动研究轮次，原版 Codex 和直连都可用游戏提供的[研究工具](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java)读写本轮副本，运行命令、试编 Lean、查看报错、修改后再试。主笔命令可访问公网。请先了解[本机代理、工具兼容性和外发风险](research-command-permissions.md)。游戏另行检查交付并保存版本 |
 | 独立评审 | 可核对本轮提供的只读证据。按任务允许查公开资料。没有主笔的可写副本和命令入口 |
 | 玩家和博士聊天 | 可选自动搜索或关闭搜索。聊天没有本机文件和命令工具 |
 

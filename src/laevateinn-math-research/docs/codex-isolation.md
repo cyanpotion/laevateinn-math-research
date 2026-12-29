@@ -47,24 +47,24 @@
 
 [AppContainer](https://learn.microsoft.com/zh-cn/windows/win32/secauthz/appcontainer-isolation) 是 Windows 为进程分配受限身份的机制。系统可以单独授予互联网、局域网等访问能力。当前游戏为每个研究副本建一个临时身份，启动命令后检查身份和能力列表。网络限制针对在副本中运行的命令，不会切断游戏和模型服务的连接。
 
-- 主笔在本机执行命令时能改副本和试编已有的 Lean 文件。没有给命令进程网络权限，目的是防止无人值守期间运行的脚本把未公开稿件传往任意地址，或调用本机其他服务。代价是这些命令也无法自行下载 PDF、安装缺少的依赖或连接本机论文服务器。
+- 主笔在本机执行命令时能改副本和试编已有的 Lean 文件。主笔命令可联网，即使任务没有开启服务端网页检索。脚本能把可读材料发往外站，游戏的工具输出筛查管不到脚本自身的网络请求。请先核对[命令权限和代理实测](research-command-permissions.md)。
 - 允许网页搜索的轮次，游戏在[原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)启用 `web_search='live'`，在[直连 Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java)注册 `web_search`。[OpenAI 的网页搜索工具](https://developers.openai.com/api/docs/guides/tools-web-search/)接收查询并返回公开来源。查询可能透露研究方向。搜到来源不代表原件已下载到副本，也不代表核验已经通过。
 - 第 5、6 步获准的主笔还可按公开 DOI 调用 [`publication_updates`](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/PublicationUpdates.java)。游戏向 Crossref 查更正、撤稿等记录。该入口不能请求任意网址。其他网络操作见[接入清单](access-inventory.md)。
 
-Windows 的[本机回环测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsResearchProcessTest.java)先建立临时监听端口。普通进程运行 `curl` 能收到 HTTP 204，同机 AppContainer 内的 `curl` 无法连通。另测副本内创建文件成功，读取和改写相邻目录中的测试文件均失败。这些结果覆盖指定样本。
+Windows 的[本机回环测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsResearchProcessTest.java)先建立临时监听端口。普通进程运行 `curl` 能收到 HTTP 204，同机 AppContainer 内的 `curl` 无法连通。另测副本内创建文件成功，读取和改写相邻目录中的测试文件均失败。这些结果覆盖指定样本。另加 `-Dlaevateinn.test.network=true` 可测试联网主笔。Windows 实测 `run_shell` 和 `exec_command` 均取得示例网站 HTTP 200，后者可用 `write_stdin` 收齐结果。
 
 两条通道都通过 [PaperWorkspace](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java) 提供 `list_files`、`search_files`、`read_file`、`read_files`、`write_file`、`apply_patch`、`run_shell`。工作副本包含本轮材料，工具只接收相对文件路径。命令另由平台进程执行，不调用 `thread/shellCommand`。下表说明代码如何配置进程，完整隔离效果仍需逐项实测。
 
 | 平台 | 命令执行与隔离配置 |
 | --- | --- |
-| [Windows](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsResearchProcess.java) | 用独立 AppContainer 启动 `cmd.exe`，不授予网络能力。用 Job Object 管理子进程 |
-| [Linux](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/LinuxResearchProcess.java) | 通过 `bubblewrap` 启动 `/bin/sh`，隔离网络与进程，清空继承环境，挂载系统工具与本轮可写目录 |
+| [Windows](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsResearchProcess.java) | 用独立 AppContainer 启动 `cmd.exe`，仅为主笔命令授予并核对 `internetClient`。本机正式验证保持零网络能力。用 Job Object 管理子进程 |
+| [Linux](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/LinuxResearchProcess.java) | 通过 `bubblewrap` 启动 `/bin/sh`，隔离进程，清空继承环境，挂载系统工具与本轮可写目录。主笔使用宿主网络，离线执行保留独立网络空间。尚待 Linux 实机复测 |
 
 ## 开放通用工具前的隔离要求
 
 1. **持有令牌的进程。** 按[官方接入方式](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)，只给已核验的 App Server 子进程注入 `ACCESS_TOKEN`。安装包来源及摘要由发行流程核对，版本握手只验证兼容性。按注册分隔状态，按论文和请求分隔状态目录。禁止把令牌写进启动参数、提示词、工作文件、日志或诊断包。换号或刷新时须结束旧进程，恢复前核对账号与论文归属。当前桌面不会用新账号接续旧线程。
-2. **不受信任的工具。** Windows [默认继承父进程环境](https://learn.microsoft.com/en-us/windows/win32/procthread/environment-variables)。当前回读确认 `shell_environment_policy.inherit=none`、`exclude=["*"]`、无 `set`。这些设置只约束应用该策略的启动路径。开放工具前须用独立低权限身份或独立虚拟机运行工具，显式构造无秘密的环境与可继承句柄清单，隔离游戏及 App Server 的[进程访问权限](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights)、凭据存储、控制管道和转储。无法验证时保持关闭。
-3. **论文与产物。** 只开放本次脱敏输入、只读工具链和独立输出目录，排除其他论文、原仓库、用户目录及 `CODEX_HOME`。检查链接及目录联接的最终目标，工具及后代进程禁止联网。由游戏限时、回收整棵进程树并核对原稿版本和输出差异，再决定是否合入。
+2. **不受信任的工具。** Windows [默认继承父进程环境](https://learn.microsoft.com/en-us/windows/win32/procthread/environment-variables)。当前回读确认 `shell_environment_policy.inherit=none`、`exclude=["*"]`、无 `set`。这些设置只约束应用该策略的启动路径。当前游戏使用平台隔离，显式构造无秘密的环境与可继承句柄清单，隔离游戏及 App Server 的[进程访问权限](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights)、凭据存储、控制管道和转储。无法验证时保持关闭。
+3. **论文与产物。** 只开放本次脱敏输入、只读工具链和独立输出目录，排除其他论文、原仓库、用户目录及 `CODEX_HOME`。检查链接及目录联接的最终目标。主笔网络权限与离线重放分开。由游戏限时、回收整棵进程树并核对原稿版本和输出差异，再决定是否合入。
 
 ## 无账号复验
 

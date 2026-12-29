@@ -14,7 +14,7 @@
 
 | 调用 | 游戏工作副本的约束 |
 | --- | --- |
-| `exec_command({cmd,yield_time_ms})` | 命令禁网，使用管道，不分配 PTY。每个副本一次一条，单条上限 120 秒。命令占用副本时暂停文件操作。 |
+| `exec_command({cmd,yield_time_ms})` | 主笔命令[可联网](research-command-permissions.md)，使用管道，不分配 PTY。每个副本一次一条，单条上限 120 秒。命令占用副本时暂停文件操作。 |
 | `write_stdin({session_id,chars,yield_time_ms,end_input})` | 续写或传空串轮询。`end_input` 接受布尔值或 `null`，传 `true` 关闭输入。只增量返回通过外发检查的完整行。退出时检查未换行的末行，舍弃截断残片。 |
 | `stop_command({session_id})` | 停止并回收进程树，丢弃剩余输出。撤权时无需再轮询也会终止进程树。会话不能跨请求、账号或版次。 |
 
