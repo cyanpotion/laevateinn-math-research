@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.ConnectionFailu
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
 import com.xenoamess.cyan_potion.laevateinn.codex.SyntheticCodexPipe;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.Delivery;
@@ -479,6 +480,32 @@ class ResearchAgentTest {
             assertThrows(RoundFailure.class, () -> agent.executePublicationTurn(message, LIMIT, IGNORE, () -> fail()));
             assertEquals(List.of("round:chosen", "turn:xhigh", "await", "steer:correction", "closed"), session.events);
             assertEquals(1, session.released);
+        }
+    }
+
+    @Test void anOrdinaryResearchSteerDoesNotReportATransportRetry() throws Exception {
+        var ready = new CountDownLatch(1);
+        var resets = new AtomicInteger();
+        var preview = new ResponseActivity() {
+            @Override public void accept(String part) { ready.countDown(); }
+            @Override public void activity(Phase phase) {
+                if (phase == Phase.RETRYING) resets.incrementAndGet();
+            }
+        };
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var pipe = new SyntheticCodexPipe();
+             var agent = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "xhigh",
+                     directory -> new ResearchSession.Native(pipe.open(directory), () -> {}, () -> true), ignored -> {})) {
+            var message = new ResearchInstructions.Message("role", "input");
+            var answer = pool.submit(() -> agent.executeRound(message, LIMIT, preview));
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            var correction = pool.submit(() -> { agent.steer("clarification"); return null; });
+            assertEquals("turn/steer", pipe.pendingControl().path("method").textValue());
+            pipe.send("""
+                    {"id":3,"result":{"turnId":"A"}}
+                    """ + chatReply(1).replace("\"A1\"", "\"A\""));
+            correction.get(5, TimeUnit.SECONDS);
+            assertEquals("Answer 1", answer.get(5, TimeUnit.SECONDS));
+            assertEquals(0, resets.get());
         }
     }
 

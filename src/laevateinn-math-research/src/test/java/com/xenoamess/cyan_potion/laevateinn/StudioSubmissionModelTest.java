@@ -222,6 +222,38 @@ class StudioSubmissionModelTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(strings = {"before-first-delta", "partial", "terminal-only"})
+    void steeringReplacesThePreviewAndDropsIncompletePhrasesOnTheCollector(String timing) throws Exception {
+        var model = StudioSubmissionModel.prepare(room);
+        boolean early = timing.equals("before-first-delta");
+        boolean terminalOnly = timing.equals("terminal-only");
+        codex.events = early ? "" : STREAM.replace("正在起草。", "正在起草。旧片段");
+        var ready = new CountDownLatch(1);
+        var events = new CopyOnWriteArrayList<String>();
+        var task = new FutureTask<>(() -> model.send(RULES, PROMPT, new ResponseActivity() {
+            @Override public void accept(String part) {
+                events.add(part);
+                ready.countDown();
+            }
+            @Override public void activity(Phase phase) {
+                if (phase == Phase.CONNECTED && early) ready.countDown();
+                if (phase == Phase.RETRYING) events.add("reset");
+            }
+        }, launch()));
+        Thread.startVirtualThread(task);
+        try {
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            var steer = pendingSteer(model);
+            codex.pipe.send(ACK + (terminalOnly ? "" : STREAM.replace("正在起草。", "已改写。")) + COMPLETED);
+            steer.get();
+            assertEquals(ANSWER, task.get());
+            assertEquals(early ? List.of("reset", "已改写。") : terminalOnly ? List.of("正在起草。", "reset")
+                    : List.of("正在起草。", "reset", "已改写。"), events);
+        } finally {
+            task.cancel(true);
+        }
+    }
+
     @Test void isolatedOneShotUsesTheSelectedModelAndWindowAndKeepsChatUntouched() throws Exception {
         var model = StudioSubmissionModel.prepare(room);
         assertEquals("账号「合成甲」 · chosen · high · 原版 Codex", model.label());

@@ -387,13 +387,18 @@ public final class CodexAppServer implements AutoCloseable {
         }
     }
 
+    // The reader publishes a receipt before any subsequent event, even if the sender has not resumed.
+    private synchronized long confirmedSteer(String active) {
+        var reply = pendingSteer == null ? null : pendingSteer.result();
+        return reply != null && active.equals(reply.body().path("turnId").textValue())
+                ? reply.sequence() : lastSteer;
+    }
+
     // Called with this turn locked. Resolve by wire order without waiting for the sender.
     private long steerBefore(String active, long terminal) {
         if (pendingSteer == null) return lastSteer;
-        var reply = pendingSteer.result();
-        if (reply != null && reply.sequence() < terminal && active.equals(reply.body().path("turnId").textValue())) {
-            return reply.sequence();
-        }
+        long sequence = confirmedSteer(active);
+        if (sequence > lastSteer && sequence < terminal) return sequence;
         pendingSteer = null; // A late reply cannot confirm a steer on a retired turn.
         return Long.MAX_VALUE;
     }
@@ -684,6 +689,11 @@ public final class CodexAppServer implements AutoCloseable {
         }
     }
 
+    /** Opt in when a new stream within a turn replaces the entire visible reply. */
+    public interface SteerPreview extends ResponseActivity {
+        boolean resetOnSteer();
+    }
+
     private void signal(Consumer<String> onDelta, Phase phase) {
         if (!interruptRequested && onDelta instanceof ResponseActivity listener) listener.activity(phase);
     }
@@ -704,6 +714,8 @@ public final class CodexAppServer implements AutoCloseable {
         var starts = new HashMap<String, MessageStart>();
         long answerStarted = 0;
         long lastRetry = 0;
+        boolean resetOnSteer = onDelta instanceof SteerPreview preview && preview.resetOnSteer();
+        long previewAfter = 0;
         long lastTool = 0;
         boolean compacting = false;
         long compacted = 0;
@@ -739,6 +751,14 @@ public final class CodexAppServer implements AutoCloseable {
             }
             if (!threadId.equals(params.path("threadId").textValue())) {
                 continue;
+            }
+            if (resetOnSteer) {
+                long acknowledged = confirmedSteer(active);
+                if (acknowledged > previewAfter) {
+                    // Only the collector touches the preview. Also clear a buffered phrase if no new delta arrives.
+                    previewAfter = acknowledged;
+                    signal(onDelta, Phase.RETRYING);
+                }
             }
             if ("turn/started".equals(method)) {
                 JsonNode turn = params.path("turn");
@@ -879,7 +899,7 @@ public final class CodexAppServer implements AutoCloseable {
                 String delta = params.path("delta").textValue();
                 if (delta != null && !delta.isEmpty()) {
                     accepted = true;
-                    if (!interruptRequested) onDelta.accept(delta);
+                    if (!interruptRequested && frame.sequence() > previewAfter) onDelta.accept(delta);
                 }
             } else if ("item/started".equals(method) || "item/completed".equals(method)) {
                 JsonNode item = params.path("item");

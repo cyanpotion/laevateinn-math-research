@@ -860,7 +860,8 @@ public final class ResearchAgent implements AutoCloseable {
             if (previewAllowed(opened, round)) delta.accept(part);
         };
         if (!(delta instanceof ResponseActivity listener)) return text;
-        return new ResponseActivity() {
+        return new CodexAppServer.SteerPreview() {
+            @Override public boolean resetOnSteer() { return publicationApproval != null; }
             @Override public void accept(String part) { text.accept(part); }
 
             @Override public void chatOpenedPages(List<String> pages) {
