@@ -39,11 +39,12 @@ class ReferenceChangesEdgeTest {
         assertTrue(report.contains("未见变化"), report);
     }
 
-    @Test void oversizedBlindPreviewStillReportsUnparsedDependencies() throws IOException {
+    @Test void largeBlindPreviewStillReportsUnparsedDependencies() throws IOException {
         var index = scanText("\\input{private}\n" + "\\cite{Same}".repeat(4097));
         var preview = BlindGaps.preview("paper", index.sha256().get("main.tex"), index);
-        assertNull(preview.inventory());
-        assertTrue(preview.text().contains("未展开"), preview.text());
+        assertEquals(4097, preview.inventory().citations().size());
+        assertFalse(preview.inventory().complete());
+        assertTrue(preview.text().contains("正文引文键出现 4097 次"), preview.text());
         assertTrue(preview.text().contains("未能完整解析"), preview.text());
         assertFalse(preview.text().contains("private") || preview.text().contains("Same"));
     }

@@ -18,9 +18,6 @@ import java.util.stream.Collectors;
 
 /** Read-only preview. A lexical inventory alone never certifies a full audit. */
 final class BlindGaps {
-    // The verifier expands each entry into multiple cells and detailed diagnostics.
-    private static final int MAX_ROWS = 4096;
-
     private BlindGaps() { }
 
     record Preview(Inventory inventory, String text) {}
@@ -31,25 +28,28 @@ final class BlindGaps {
 
     static Preview preview(String paperId, String digest, BibliographyIndex.Report index) {
         var text = new StringBuilder("独立盲核  ·  待核\n");
-        boolean oversized = index.entries().size() + index.citations().size() > MAX_ROWS;
-        if (oversized) text.append("索引超过 ").append(MAX_ROWS).append(" 项，本次未展开逐项清单。\n");
         if (index.incomplete()) text.append("索引未能完整解析，请先补查缺失的材料与语法。\n");
         // This snapshot covers one input only. Never infer a submission manifest, sealed
         // tables, a comparison session or verified findings from a player's notes.
         var snapshot = new Freeze(paperId, digest, "desk-preview", digest);
-        var inventory = oversized ? null : candidates(snapshot, index);
-        var result = ReferenceAudit.verify(inventory, null, null, null, List.of());
-        if (inventory != null && !result.rates().isEmpty()) {
+        var inventory = candidates(snapshot, index);
+        // Check the freeze and missing receipts once. An unsealed preview cannot establish
+        // denominators, so do not allocate a full set of audit cells and diagnostics per row.
+        var empty = new Inventory(snapshot, false, List.of(), List.of(), Map.of(), Set.of());
+        var result = ReferenceAudit.verify(empty, null, null, null, List.of());
+        var correspondence = result.rates().get(Metric.CORRESPONDENCE);
+        if (correspondence != null) {
             text.append("候选书目 ").append(inventory.references().size()).append(" 条（含缺项占位），")
                     .append("正文引文键出现 ").append(inventory.citations().size()).append(" 次。\n");
-            int problems = result.rates().get(Metric.CORRESPONDENCE).failed().size();
+            correspondence = knownGaps(inventory);
+            int problems = correspondence.failed().size();
             if (problems > 0) text.append("有 ").append(problems).append(" 条书目需补查条目或用途。\n");
-        } else if (!oversized) {
+        } else {
             text.append("缺少有效的稿件标识或版本摘要。\n");
         }
         text.append("请按实际主张拆分引用，核对漏引与最终交付件后再确定分母。");
         for (Metric metric : Metric.values()) {
-            var rate = result.rates().get(metric);
+            var rate = metric == Metric.CORRESPONDENCE ? correspondence : result.rates().get(metric);
             text.append('\n').append(metric).append("  ·  ").append(rate == null ? "待核定" : rate.summary());
         }
         String missing = StepReport.required(6).stream().sorted()
@@ -62,6 +62,15 @@ final class BlindGaps {
         text.append("\n尚缺可信回执  ·  ").append(missing)
                 .append("\n提交初核表后，独立复核人应在只读会话中对同一版先交盲核表，再对照两表并回查原文裁定分歧。");
         return new Preview(inventory, text.toString());
+    }
+
+    // Only known gaps are displayed. A cited placeholder is still missing, ambiguous keys
+    // stay unlinked, and a manual note never establishes a separate reading basis.
+    private static ReferenceAudit.Rate knownGaps(Inventory inventory) {
+        var cited = inventory.citations().stream().map(Citation::reference).collect(Collectors.toSet());
+        var missing = inventory.references().stream().filter(r -> !r.present() || !cited.contains(r.id()))
+                .map(Reference::id).collect(Collectors.toSet());
+        return new ReferenceAudit.Rate(0, missing.size(), false, "", missing, Set.of());
     }
 
     private static Inventory candidates(Freeze snapshot, BibliographyIndex.Report index) {
