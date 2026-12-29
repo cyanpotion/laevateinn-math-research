@@ -282,6 +282,8 @@ final class StudioDesk {
                 || !report.revision().equals(attempt.revision())
                 || !report.revision().matches("v" + edition + "-[0-9a-f]{64}")) return "";
         if (ResearchPilot.missingSourceRetry(event)) return "\n" + StudioReview.SOURCE_NOTICE;
+        String supplement = StudioReview.supplementaryReview(run, event);
+        if (!supplement.isEmpty()) return "\n" + supplement;
         return run.step() == 5 ? reviewReceipts(report) : "";
     }
 

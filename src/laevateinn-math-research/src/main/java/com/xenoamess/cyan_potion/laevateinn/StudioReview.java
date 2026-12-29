@@ -97,17 +97,21 @@ final class StudioReview {
             text.append("# 第 ").append(run.pending().number()).append(" 次请求待核对，保留本次名额，不会重发。\n");
         }
         if (run.step() > 0 && run.pending() != null) text.append("# ").append(REQUEST_ID_HINT).append('\n');
+        var latest = recentReview(run);
+        String supplement = supplementaryReview(run, latest);
         if (skippedSteps.contains(run.step())) {
             text.append("# 本步已跳过，未验证。以下仅保留当时的核对记录。\n");
+        } else if (!supplement.isEmpty()) {
+            text.append("# ").append(supplement).append("。\n");
         } else if (!run.gaps().isEmpty() && run.phase() != ResearchRun.Status.COLLISION) {
-            String review = reviewNotice(run);
+            String review = reviewNotice(latest);
             String transport = transportNotice(run);
             if (!transport.isEmpty()) text.append("# 本步未验证。").append(transport).append("。\n");
             else if (!review.isEmpty()) text.append("# ").append(review).append("。待核记录可能重叠，不能据此计算论文错误数。\n");
             else text.append("# 本步未验证，还有 ").append(run.gaps().size()).append(" 项待核对。\n");
         }
-        appendRounds(run, text);
-        summarizeLastRound(run, text);
+        appendRounds(run, text, latest, supplement);
+        summarizeLastRound(run, text, !supplement.isEmpty());
         int shown = 0;
         for (var event : run.history().reversed()) {
             String decision = switch (event.action()) {
@@ -138,7 +142,7 @@ final class StudioReview {
 
     // One line per settled attempt in this group. A rejected reservation can reuse its
     // number, while an interrupted or quarantined response consumes it. Never show IDs.
-    private static void appendRounds(ResearchRun run, StringBuilder text) {
+    private static void appendRounds(ResearchRun run, StringBuilder text, ResearchRun.Event latest, String supplement) {
         boolean first = true;
         var history = run.history();
         for (int i = history.size() - 1; i >= 0; i--) {
@@ -152,7 +156,7 @@ final class StudioReview {
                 case QUARANTINE -> "版本或指令变化，旧提案已隔离，已计次";
                 case PASS -> "本轮验收通过";
                 case COLLISION -> covered(event) ? "前作覆盖核心问题" : "缺少可核验的衍生目标";
-                case RETRY, BLOCK -> roundResult(event);
+                case RETRY, BLOCK -> event == latest && !supplement.isEmpty() ? supplement : roundResult(event);
                 default -> null;
             };
             if (result == null) continue;
@@ -628,10 +632,83 @@ final class StudioReview {
 
     static String reviewNotice(ResearchRun run) {
         var event = recentReview(run);
+        String supplement = supplementaryReview(run, event);
+        return supplement.isEmpty() ? reviewNotice(event) : supplement;
+    }
+
+    private static String reviewNotice(ResearchRun.Event event) {
         if (event == null) return "";
         if (ResearchPilot.missingSourceRetry(event)) return SOURCE_NOTICE;
         var counts = reviewCounts(event);
         return counts == null ? "" : "上轮审稿待核 · " + counts.summary();
+    }
+
+    // A supplementary review settles as RETRY because the citation checks still belong to step six.
+    // Only the local review receipts identify this subtask. Its gaps are not a count of citation errors.
+    static String supplementaryReview(ResearchRun run, ResearchRun.Event latest) {
+        if (latest == null || run.step() != 6 || run.skipped().contains(5)) return "";
+        if (run.status() != ResearchRun.Status.READY && run.status() != ResearchRun.Status.PENDING
+                && run.status() != ResearchRun.Status.LIMIT) return "";
+        var history = run.history();
+        int last = history.size() - 1;
+        while (last >= 0 && history.get(last) != latest) last--;
+        if (!supplementaryRound(history, last)) return "";
+        if (latest.report().receipts().size() == 2) {
+            return "本版补审无待修项，需再独立复审一次，核对两轮原分是否逐项相同";
+        }
+        // The current seal binds both replies, but the comparison also needs the previous scorecard.
+        for (int i = last - 2; i >= 1; i--) {
+            var event = history.get(i);
+            if (event.step() != 6) return "";
+            switch (event.action()) {
+                case EXTEND, PAUSE, STOP, RESUME -> { continue; }
+                default -> {
+                    if (!supplementaryRound(history, i)
+                            || !event.report().revision().equals(latest.report().revision())
+                            || !event.attempt().rulesVersion().equals(latest.attempt().rulesVersion())
+                            || event.attempt().calls().independent().equals(latest.attempt().calls().independent())) return "";
+                    return "本版补审已通过，接下来先做引用初核，再做盲核";
+                }
+            }
+        }
+        return "";
+    }
+
+    private static boolean supplementaryRound(List<ResearchRun.Event> history, int index) {
+        if (index < 1) return false;
+        var event = history.get(index);
+        var sent = history.get(index - 1);
+        var attempt = event.attempt();
+        var report = event.report();
+        if (event.step() != 6 || event.action() != ResearchRun.Action.RETRY || report == null
+                || attempt == null || attempt.step() != 6 || attempt.group() != event.group() || attempt.calls() == null
+                || sent.action() != ResearchRun.Action.DISPATCH || !attempt.equals(sent.attempt())
+                || sent.step() != 6 || sent.group() != event.group()
+                || !report.revision().equals(attempt.revision()) || !report.revision().matches("v[1-9][0-9]*-[0-9a-f]{64}")
+                || report.meaning() != StepReport.Meaning.COMPLETE || report.localGaps().contains(HELD_REPLY)) return false;
+        var calls = attempt.calls();
+        var delivered = event.instructionReceipt();
+        if (delivered != null && (!delivered.answered() || !delivered.coordinator().equals(calls.coordinator())
+                || delivered.resumedReview() != null)) return false;
+        var matches = new EnumMap<Check, StepReport.Receipt>(Check.class);
+        for (var receipt : report.receipts()) {
+            if (!report.revision().equals(receipt.revision()) || matches.putIfAbsent(receipt.check(), receipt) != null) {
+                return false;
+            }
+        }
+        String reviewer = ResearchRun.automaticReviewer(calls.independent().toString());
+        String path = "research/reviews/" + reviewer + ".json";
+        for (var check : List.of(Check.REVIEW, Check.NO_IMPROVEMENTS)) {
+            var receipt = matches.get(check);
+            if (receipt == null || !reviewer.equals(receipt.source()) || !path.equals(receipt.location())) return false;
+        }
+        if (matches.size() == 2) return report.localGapCount() == 1 && report.unresolved().size() == 1;
+        if (!matches.keySet().equals(StepReport.required(5)) || !report.gaps(5).isEmpty()) return false;
+        var equal = matches.get(Check.EQUAL_REVIEWS);
+        var binding = report.reviewBinding();
+        return equal.source().equals("ReviewScorer") && equal.location().equals(path)
+                && binding.coordinator().equals(ResearchRun.automaticReviewer(calls.coordinator().toString()))
+                && !binding.coordinatorDigest().isEmpty();
     }
 
     static ResearchRun.Event recentReview(ResearchRun run) {
@@ -699,7 +776,7 @@ final class StudioReview {
 
     // Only local journal actions and typed receipts can describe the last round.
     // Do not render instructions hidden in a model reply, receipt source, gap or task ID.
-    private static void summarizeLastRound(ResearchRun run, StringBuilder text) {
+    private static void summarizeLastRound(ResearchRun run, StringBuilder text, boolean supplement) {
         for (var event : run.history().reversed()) {
             if (event.step() != run.step() || event.action() == ResearchRun.Action.DERIVE) return;
             if (event.action() == ResearchRun.Action.INSTRUCT) {
@@ -730,7 +807,7 @@ final class StudioReview {
             boolean covered = covered(event);
             if (covered) {
                 text.append("# 已有前作覆盖核心问题。请对照原文的假设、结论和覆盖范围后决定。\n");
-            } else {
+            } else if (!supplement) {
                 summarizeGaps(event, text);
             }
             var matches = new EnumMap<Check, StepReport.Receipt>(Check.class);
@@ -766,8 +843,8 @@ final class StudioReview {
                 }
                 text.append('\n');
             }
-            // A confirmed collision suspends the usual step checks until the player decides.
-            if (covered) return;
+            // Neither a collision nor a supplementary review attempted the ordinary step checks.
+            if (covered || supplement) return;
             var missing = StepReport.required(run.step()).stream().sorted().filter(check -> !matches.containsKey(check))
                     .map(Check::description).collect(Collectors.joining("、"));
             if (!missing.isEmpty()) text.append("# 缺少证据 · ").append(missing).append('\n');

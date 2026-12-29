@@ -72,6 +72,119 @@ final class StudioDeskReviewProgressTest {
         assertEquals(NOTICE, StudioReview.stepNotice(citation));
     }
 
+    private static StepReport supplement(ResearchRun sent, boolean scored) {
+        var calls = sent.pending().calls();
+        String revision = sent.pending().revision();
+        String reviewer = ResearchRun.automaticReviewer(calls.independent().toString());
+        String lead = ResearchRun.automaticReviewer(calls.coordinator().toString());
+        String path = "research/reviews/" + reviewer + ".json";
+        var review = new Receipt(Check.REVIEW, revision, reviewer, path);
+        var clear = new Receipt(Check.NO_IMPROVEMENTS, revision, reviewer, path);
+        String done = "本轮补审已完成。";
+        if (!scored) return new StepReport(revision, done, StepReport.Meaning.COMPLETE, done,
+                List.of(PRIVATE), List.of(review, clear), 1);
+        return new StepReport(revision, done, StepReport.Meaning.COMPLETE, done, List.of(),
+                List.of(review, new Receipt(Check.EQUAL_REVIEWS, revision, "ReviewScorer", path),
+                        clear, new Receipt(Check.RECHECKED, revision, lead, path)))
+                .withReviewDecision("c".repeat(64), "d".repeat(64));
+    }
+
+    private static ResearchRun dispatch(ResearchRun ready) {
+        return ready.dispatch(EDITION, "rules", ResearchRun.CallIds.random());
+    }
+
+    private static ResearchRun settle(ResearchRun sent, boolean scored) {
+        var attempt = sent.pending();
+        return sent.finish(attempt.id(), supplement(sent, scored)).withInstructionReceipt(attempt,
+                new ResearchRun.InstructionReceipt(attempt.calls().coordinator(), true, List.of()));
+    }
+
+    @Test void supplementaryReviewProgressIsDistinctFromTheRemainingCitationChecks() {
+        var first = dispatch(ResearchRun.start("paper", 6, 1));
+        var limited = settle(first, false);
+        var second = dispatch(limited.extend());
+        var scored = settle(second, true);
+        assertEquals(9, limited.gaps().size());
+        assertEquals(8, scored.gaps().size());
+        for (var result : List.of(limited, scored)) {
+            var ready = result.extend();
+            var pending = dispatch(ready);
+            String message = result == limited ? "本版补审无待修项，需再独立复审一次，核对两轮原分是否逐项相同"
+                    : "本版补审已通过，接下来先做引用初核，再做盲核";
+            for (var run : List.of(result, ready, pending)) {
+                assertEquals(message, StudioReview.stepNotice(run));
+                var record = StudioReview.template(run);
+                assertTrue(record.contains("同版记录 · " + Check.REVIEW.description()));
+                assertFalse(record.contains("缺少证据 · "));
+                for (var text : List.of(StudioStepChecklist.report(run), StudioResearch.notice(run), record)) {
+                    assertTrue(text.contains(message), text);
+                    assertFalse(text.contains("待核 " + run.gaps().size() + " 项"), text);
+                    assertFalse(text.contains("还有 " + run.gaps().size() + " 项"), text);
+                    assertFalse(text.contains("答复称已完成，验收条件不足"), text);
+                    assertFalse(text.contains(PRIVATE));
+                }
+            }
+            assertTrue(StudioDesk.reviewProgress(pending, 3).contains(message));
+            assertFalse(StudioDesk.reviewProgress(pending, 2).contains(message));
+            for (var changed : List.of(ready.dispatch(OTHER, "rules"), ready.dispatch(EDITION, "other"),
+                    ready.instruct("i", PRIVATE), pending.pause(), pending.stop(), pending.recover(),
+                    pending.interrupted(pending.pending().id(), PRIVATE).recover().extend())) {
+                assertNoSupplement(changed);
+            }
+        }
+    }
+
+    private static void assertNoSupplement(ResearchRun run) {
+        for (var text : List.of(StudioReview.stepNotice(run), StudioStepChecklist.report(run),
+                StudioDesk.reviewProgress(run, 3), StudioReview.template(run))) {
+            assertFalse(text.contains("本版补审已通过") || text.contains("本版补审无待修项"), text);
+        }
+    }
+
+    @Test void aSealCannotReplaceThePriorDistinctReviewOnTheSameManuscriptAndRules() {
+        var first = dispatch(ResearchRun.start("paper", 6, 1));
+        var ready = first.finish(first.pending().id(), supplement(first, false)).extend();
+        for (var sent : List.of(first, ready.dispatch(EDITION, "other", ResearchRun.CallIds.random()),
+                ready.dispatch(OTHER, "rules", ResearchRun.CallIds.random()), dispatch(ready.instruct("i", PRIVATE)))) {
+            assertNoSupplement(sent.finish(sent.pending().id(), supplement(sent, true)).extend());
+        }
+        var second = dispatch(ready);
+        assertNoSupplement(second.finish(second.pending().id(), supplement(first, true)).extend());
+        var sealed = supplement(second, true);
+        var old = sealed.receipts().getLast();
+        for (String path : List.of(sealed.receipts().getFirst().location(), old.location() + "0")) {
+            var changed = new java.util.ArrayList<>(sealed.receipts());
+            changed.set(3, new Receipt(old.check(), EDITION, old.source(), path));
+            var unsealed = new StepReport(EDITION, sealed.reply(), sealed.meaning(), sealed.quote(), List.of(), changed);
+            assertNoSupplement(second.finish(second.pending().id(), unsealed).extend());
+        }
+    }
+
+    @Test void onlyUniquePairedLocalSupplementReceiptsCanEstablishClearance() {
+        var first = dispatch(ResearchRun.start("paper", 6, 1));
+        var report = supplement(first, false);
+        var review = report.receipts().getFirst();
+        var clear = report.receipts().getLast();
+        String done = "本版补审已通过。";
+        for (var receipts : List.of(List.of(review), List.of(review, clear, clear), List.of(review, review),
+                List.of(review, clear, receipt(Check.INITIAL)), List.of(review, receipt(Check.NO_IMPROVEMENTS)),
+                List.of(review, new Receipt(Check.NO_IMPROVEMENTS, OTHER, clear.source(), clear.location())))) {
+            var invalid = new StepReport(EDITION, done, StepReport.Meaning.COMPLETE, done, List.of(PRIVATE), receipts, 1);
+            assertNoSupplement(first.finish(first.pending().id(), invalid).extend());
+        }
+        var pasted = new StepReport(EDITION, done, StepReport.Meaning.COMPLETE, done, List.of(PRIVATE), report.receipts());
+        assertNoSupplement(first.finish(first.pending().id(), pasted).extend());
+        var other = dispatch(ResearchRun.start("paper", 6, 1));
+        assertNoSupplement(other.finish(other.pending().id(), report).extend());
+        assertNoSupplement(settle(first.pause(), false).resume().extend());
+        var late = new StepReport(EDITION, done, StepReport.Meaning.COMPLETE, done,
+                List.of(StudioReview.HELD_REPLY), report.receipts(), 1);
+        assertNoSupplement(first.finish(first.pending().id(), late).extend());
+        var unanswered = new ResearchRun.InstructionReceipt(first.pending().calls().coordinator(), false, List.of());
+        assertNoSupplement(first.finish(first.pending().id(), report)
+                .withInstructionReceipt(first.pending(), unanswered).extend());
+    }
+
     @Test void activitiesFollowTheCurrentReservationWithoutInventingTheReviewersRole() {
         var ready = reviewed(receipt(Check.REVIEW));
         var sent = ready.dispatch(EDITION, "rules");

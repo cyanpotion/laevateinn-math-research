@@ -105,6 +105,11 @@ final class StudioStepChecklist {
                     out.append("\n  ").append(StudioReview.SOURCE_NOTICE);
                     continue;
                 }
+                String supplement = StudioReview.supplementaryReview(run, review);
+                if (!supplement.isEmpty()) {
+                    out.append("\n  ").append(supplement);
+                    continue;
+                }
                 String transport = StudioReview.transportNotice(run);
                 appendGaps(out, lastDecision[step], run.gaps(),
                         transport.isEmpty() ? "当前待核 " + run.gaps().size() + " 项" : transport);
