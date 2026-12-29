@@ -172,6 +172,15 @@ public final class ResearchAgent implements AutoCloseable {
             else if (restore) Thread.currentThread().interrupt();
         }
 
+        void reportFailure(RoundFailure failure) {
+            if (failureObserver == null) return;
+            try {
+                failureObserver.accept(failure.delivery(), failure.diagnostic());
+            } catch (RuntimeException ignored) {
+                // A diagnostic sink cannot replace the original delivery decision.
+            }
+        }
+
         void terminal(CodexAppServer.Completion result) {
             failureKind = result.failureKind();
             if (!result.successful()) {
@@ -375,7 +384,7 @@ public final class ResearchAgent implements AutoCloseable {
         return id.length() == 36 && id.matches("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}");
     }
 
-    /** Optional nonblocking observer for this agent's automatic round. No diagnostic is persisted. */
+    /** Observe failed automatic rounds of this agent, including subsequent coordinator turns. No payloads. */
     public synchronized void observeFailures(BiConsumer<Delivery, FailureDiagnostic> observer) {
         if (stage != Stage.NEW) throw new IllegalStateException("当前研究已启动或关闭，不能更改失败观察器。");
         failureObserver = Objects.requireNonNull(observer);
@@ -451,13 +460,7 @@ public final class ResearchAgent implements AutoCloseable {
         try {
             return completeRound(message, timeout, delta, round);
         } catch (RoundFailure failure) {
-            if (round.failureObserver != null) {
-                try {
-                    round.failureObserver.accept(failure.delivery(), failure.diagnostic());
-                } catch (RuntimeException ignored) {
-                    // A diagnostic sink cannot replace the original delivery decision.
-                }
-            }
+            round.reportFailure(failure);
             throw failure;
         }
     }
@@ -486,7 +489,12 @@ public final class ResearchAgent implements AutoCloseable {
             throws IOException, InterruptedException {
         var round = new RoundState(clock.nanoTime(), Objects.requireNonNull(tools), true,
                 Objects.requireNonNull(approval), Objects.requireNonNull(request), List.of());
-        return executeLiveTurn(message, timeout, ignored -> {}, round);
+        try {
+            return executeLiveTurn(message, timeout, ignored -> {}, round);
+        } catch (RoundFailure failure) {
+            round.reportFailure(failure);
+            throw failure;
+        }
     }
 
     private MeteredRound executeLiveTurn(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
@@ -608,7 +616,8 @@ public final class ResearchAgent implements AutoCloseable {
         invoked = true;
         // Only the invocation claiming this agent may report its outcome.
         round.failureObserver = failureObserver;
-        failureObserver = null;
+        // A retained coordinator uses the same agent for one paper delegation only.
+        if (round.coordinatorRequest == null) failureObserver = null;
         activeCoordinator = round.coordinatorRequest;
         worker = Thread.currentThread();
         stage = Stage.STARTING;
@@ -984,6 +993,7 @@ public final class ResearchAgent implements AutoCloseable {
             }
             worker = null;
             pendingTurn = null;
+            failureObserver = null;
             target = session;
             session = null;
         }

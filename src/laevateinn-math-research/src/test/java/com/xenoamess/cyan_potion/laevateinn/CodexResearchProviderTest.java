@@ -142,6 +142,46 @@ class CodexResearchProviderTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void reportCoordinatorFailureExactlyOnceEvenAfterAnEarlierSuccess(boolean retained) throws Exception {
+        var observations = new java.util.ArrayList<ResearchAgent.FailureDiagnostic>();
+        var event = """
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"%s","status":"failed","items":[],\
+                "error":{"message":"private material","codexErrorInfo":"internalServerError"}}}}
+                """.formatted(retained ? "B" : "A");
+        server.events = retained ? completed("accepted") : event;
+        try (var paper = new CodexResearchProvider(request -> {
+            var agent = binding.bind(request);
+            agent.observeFailures((delivery, diagnostic) -> {
+                assertEquals(ResearchAgent.Delivery.UNKNOWN, delivery);
+                observations.add(diagnostic);
+                throw new IllegalStateException("private observer error");
+            });
+            return agent;
+        }, new NetworkProxy(home), true, true)) {
+            if (retained) {
+                try (var first = paper.open(coordinator("initial"))) {
+                    first.execute(control);
+                    assertTrue(observations.isEmpty());
+                }
+                server.pipe.send("""
+                        {"id":3,"result":{"turn":{"id":"B"}}}
+                        """ + event);
+            }
+            try (var session = paper.open(coordinator("final"))) {
+                var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+                assertEquals(Delivery.UNKNOWN, failure.delivery());
+                assertEquals(Unavailable.Issue.SERVICE, failure.issue());
+                assertFalse(failure.getMessage().contains("private"));
+            }
+        }
+        assertEquals(1, bindings);
+        assertEquals(1, observations.size());
+        var info = assertInstanceOf(ResearchAgent.FailureDiagnostic.Turn.class, observations.getFirst());
+        assertEquals("TEMPORARY", info.kind().name());
+        assertFalse(info.toString().contains("private"));
+    }
+
     @ParameterizedTest @ValueSource(strings = {"revoke", "budget", "network", "duplicate", "failed"})
     void theNextPaperTurnCannotBypassItsOwnGrantOrClaim(String stop) throws Exception {
         var network = new NetworkProxy(home);
