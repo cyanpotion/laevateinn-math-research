@@ -2,16 +2,20 @@ package com.xenoamess.cyan_potion.laevateinn.bibliography;
 
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -27,9 +31,6 @@ import java.util.stream.Collectors;
  * coverage, bibliographic accuracy or reference-audit completion.
  */
 public final class BibliographyIndex {
-    private static final int MAX_BYTES = 8 * 1024 * 1024;
-    private static final int MAX_RECORDS = 100_000;
-
     /**
      * One-based physical source coordinates.
      *
@@ -161,9 +162,13 @@ public final class BibliographyIndex {
 
     private BibliographyIndex() {}
 
+    private record Input(String text, String digest) {
+        @Override public String toString() { return "Input[private]"; }
+    }
+
     @FunctionalInterface
     private interface Source {
-        byte[] read(int limit) throws IOException;
+        Input read() throws IOException;
     }
 
     /**
@@ -171,13 +176,19 @@ public final class BibliographyIndex {
      *
      * @param latex source text as entered
      * @return the lexical inventory with a digest of its UTF-8 encoding
-     * @throws IOException for invalid or oversized input
+     * @throws IOException for invalid input or insufficient resources to build the full index
      */
     public static Report scanText(String latex) throws IOException {
-        if (latex.length() > MAX_BYTES || !StandardCharsets.UTF_8.newEncoder().canEncode(latex)) {
-            throw new IOException("请提供不超过 8 MiB 的 UTF-8 文本稿件");
-        }
-        return readSources(Map.of("main.tex", limit -> latex.getBytes(StandardCharsets.UTF_8)));
+        return readSources(Map.of("main.tex", () -> {
+            // Validate every code point and hash the original line endings without creating a
+            // second complete manuscript just to decode it back to the caller's string.
+            var hash = sha256();
+            try (var writer = new BufferedWriter(new OutputStreamWriter(
+                    new DigestOutputStream(OutputStream.nullOutputStream(), hash), StandardCharsets.UTF_8.newEncoder()))) {
+                writer.write(latex);
+            }
+            return new Input(latex, HexFormat.of().formatHex(hash.digest()));
+        }));
     }
 
     /**
@@ -186,10 +197,10 @@ public final class BibliographyIndex {
      * @param directory trusted root for this frozen manuscript
      * @param files explicit relative .tex and .bib names, including selected chapters and databases
      * @return immutable inventory plus a digest for each original byte stream
-     * @throws IOException for unreadable, redirected, oversized, duplicate or unsupported inputs
+     * @throws IOException for unreadable, redirected, duplicate or unsupported inputs or insufficient resources
      */
     public static Report scan(Path directory, Collection<String> files) throws IOException {
-        if (files.isEmpty() || files.size() > 256) throw new IOException("请选择 1 到 256 个稿件源文件");
+        if (files.isEmpty()) throw new IOException("请至少选择一个稿件源文件");
         // Resolving the root first would silently approve the target of a redirected directory.
         Path root = directory.toAbsolutePath().normalize();
         if (!RecoveryFiles.attributes(root).isDirectory()) throw new IOException("请选择本地稿件目录");
@@ -211,35 +222,42 @@ public final class BibliographyIndex {
             }
             Path approved = file;
             // The shared reader validates parent components, link count, size and identity around the read.
-            sources.put(normalized, limit -> RecoveryFiles.read(approved, limit));
+            sources.put(normalized, () -> {
+                byte[] bytes = RecoveryFiles.read(approved);
+                String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+                return new Input(text, HexFormat.of().formatHex(sha256().digest(bytes)));
+            });
         }
         return readSources(sources);
     }
 
     private static Report readSources(Map<String, Source> sources) throws IOException {
+        try {
+            return inventory(sources);
+        } catch (OutOfMemoryError insufficient) {
+            // Like RecoveryFiles.read, fail the entire request if a complete snapshot cannot fit.
+            throw new IOException("本机可用内存不足，无法完整建立书目与引文索引。", insufficient);
+        }
+    }
+
+    private static Report inventory(Map<String, Source> sources) throws IOException {
         var hashes = new LinkedHashMap<String, String>();
         List<Entry> entries = new ArrayList<>();
         List<Citation> citations = new ArrayList<>();
         List<Issue> issues = new ArrayList<>();
         List<Link> links = new ArrayList<>();
-        int remaining = MAX_BYTES;
         for (var source : sources.entrySet()) {
-            byte[] bytes = source.getValue().read(remaining + 1);
-            remaining -= bytes.length;
-            if (remaining < 0) throw new IOException("本次索引的稿件文件总量超过 8 MiB");
-            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            Input input = source.getValue().read();
+            String text = input.text();
             if (text.indexOf('\0') >= 0) throw new IOException("请提供 UTF-8 文本稿件");
             if (text.startsWith("\ufeff")) text = text.substring(1);
             String file = source.getKey();
-            hashes.put(file, digest(bytes));
+            hashes.put(file, input.digest());
             var reader = new SourceScanner(file, text.replace("\r\n", "\n").replace('\r', '\n'), sources.keySet(),
                     entries, citations, issues, links);
-            reader.scan(MAX_RECORDS);
+            reader.scan();
         }
         if (!links.isEmpty()) checkLinks(entries, links, issues);
-        if (entries.size() + citations.size() + issues.size() + links.size() > MAX_RECORDS) {
-            throw new IOException("索引项目过多，请按交付件分别清点");
-        }
         return new Report(hashes, entries, citations, issues, links);
     }
 
@@ -273,9 +291,9 @@ public final class BibliographyIndex {
         }
     }
 
-    private static String digest(byte[] bytes) {
+    private static MessageDigest sha256() {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException required) {
             throw new AssertionError(required);
         }

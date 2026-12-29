@@ -11,7 +11,10 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.StringJoiner;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -246,7 +249,63 @@ class BibliographyIndexTest {
         assertTrue(report.incomplete());
         assertTrue(report.unresolved().isEmpty());
         assertThrows(IOException.class, () -> BibliographyIndex.scanText("\ud800"));
-        assertThrows(IOException.class, () -> BibliographyIndex.scanText("a".repeat(8 * 1024 * 1024 + 1)));
+        assertThrows(IOException.class, () -> BibliographyIndex.scanText("a\u0000b"));
+    }
+
+    @Test void aCitationBeyondEightMiBIsIncludedInBothInventoriesAndBadTrailingBytesAreRejected() throws IOException {
+        String manuscript = "a".repeat(8 * 1024 * 1024 + 1) + "\r\n\\cite{tail}";
+        var file = Files.writeString(root.resolve("main.tex"), manuscript);
+        var selected = List.of("main.tex");
+        var index = BibliographyIndex.scanText(manuscript);
+        assertEquals(List.of(new Citation("tail", "cite", new Location("main.tex", 2, 1),
+                new Location("main.tex", 2, 7))), index.unresolved());
+        assertEquals(index, BibliographyIndex.scan(root, selected));
+        Files.write(file, new byte[]{(byte) 0xc3}, StandardOpenOption.APPEND);
+        assertThrows(IOException.class, () -> BibliographyIndex.scan(root, selected));
+    }
+
+    @Test void everyRepeatedCitationAndTheFinalMissingKeyRemainVisibleAcrossLargeInventories() throws IOException {
+        Files.writeString(root.resolve("main.tex"), "\\cite{seen}\n".repeat(100_000)
+                + "\\cite{also-seen,missing}\n\\bibliography{first,last}");
+        Files.writeString(root.resolve("first.bib"), "@book{seen,}@article{also-seen,}");
+        Files.writeString(root.resolve("last.bib"), "@misc{seen,}");
+        var report = BibliographyIndex.scan(root, List.of("main.tex", "first.bib", "last.bib"));
+        assertFalse(report.incomplete());
+        assertEquals(100_002, report.citations().size());
+        assertEquals(List.of(new Citation("missing", "cite", new Location("main.tex", 100_001, 1),
+                new Location("main.tex", 100_001, 17))), report.unresolved());
+        assertEquals(List.of("first.bib", "last.bib"),
+                report.duplicates().stream().map(item -> item.location().file()).toList());
+    }
+
+    @Test void databaseListKeepsTheLastSelectedFileWithoutOpeningUnselectedNeighbors() throws IOException {
+        var files = new ArrayList<>(List.of("main.tex"));
+        var command = new StringJoiner(",", "\\bibliography{", "}");
+        for (int i = 1; i <= 258; i++) {
+            String name = "part" + i;
+            command.add(name);
+            files.add(name + ".bib");
+            Files.writeString(root.resolve(name + ".bib"), "@book{key" + i + ",}");
+        }
+        Files.writeString(root.resolve("main.tex"), command + "\n\\cite{key258}");
+        var all = BibliographyIndex.scan(root, files);
+        assertFalse(all.incomplete());
+        assertEquals(258, all.entries().size());
+        assertTrue(all.unresolved().isEmpty());
+        files.removeLast();
+        var subset = BibliographyIndex.scan(root, files);
+        assertEquals(1, subset.issues().size());
+        assertEquals("key258", subset.unresolved().getFirst().key());
+        assertFalse(subset.sha256().containsKey("part258.bib"));
+    }
+
+    @Test void longXdataListStillReportsItsMissingLastParent() throws IOException {
+        var report = index("\\cite{child}", "@book{child,xdata={" + "known,".repeat(100_001)
+                + "unknown}}@xdata{known,}");
+        assertEquals(100_002, report.links().size());
+        assertEquals("unknown", report.links().getLast().parent());
+        assertEquals(1, report.issues().size());
+        assertEquals(report.links().getLast().location(), report.issues().getFirst().location());
     }
 
     @Test void unresolvedIncludesWrongCaseAndMissingNocite() throws IOException {

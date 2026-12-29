@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /** One forward-only scan. Treat commands and file names as text, never as executable input. */
@@ -33,7 +34,8 @@ final class SourceScanner {
     private static final Pattern KEY = Pattern.compile("[\\p{L}\\p{M}\\p{N}_:.+/@!?-]+");
     private static final Pattern LITERAL_VALUE = Pattern.compile("\\{([^{}\\\\]*)}|\"([^\"{}\\\\]*)\"");
     private static final Pattern REFERENCES = Pattern.compile("(?im)^\\h*# References\\h*$");
-    private static final Pattern NUMBER = Pattern.compile("\\[([1-9][0-9]{0,3})]");
+    private static final Pattern ARTICLE_HEADER = Pattern.compile("% Mathematical Days article v[1-9][0-9]*+\\n");
+    private static final Pattern NUMBER = Pattern.compile("\\[([1-9][0-9]*+)]");
     private static final Pattern NUMBERED_ROW = Pattern.compile(NUMBER.pattern() + "\\h+\\S");
     private static final Pattern UNCLEAR = Pattern.compile("\\[\\h*[0-9?]|\\?\\?");
     private final String file;
@@ -43,7 +45,7 @@ final class SourceScanner {
     private final List<Citation> citations;
     private final List<Issue> issues;
     private final List<Link> links;
-    private int pos, line = 1, first, maximum;
+    private int pos, line = 1, first;
 
     SourceScanner(String file, String text, Set<String> files, List<Entry> entries,
                   List<Citation> citations, List<Issue> issues, List<Link> links) {
@@ -56,8 +58,7 @@ final class SourceScanner {
         this.links = links;
     }
 
-    void scan(int maximum) throws IOException {
-        this.maximum = maximum;
+    void scan() throws IOException {
         if (file.toLowerCase(Locale.ROOT).endsWith(".bib")) bib();
         else if (!numberedArticle()) tex();
     }
@@ -97,21 +98,30 @@ final class SourceScanner {
         }
     }
 
-    private void reserve() throws IOException {
-        if (entries.size() + citations.size() + issues.size() + links.size() >= maximum) {
-            throw new IOException("索引项目过多，请按交付件分别清点");
-        }
+    private void issue(Location at, String reason) {
+        issues.add(new Issue(at, reason));
     }
 
-    private void issue(Location at, String reason) throws IOException {
-        reserve();
-        issues.add(new Issue(at, reason));
+    // Keep empty list members visible, including the last. A single-file command can have a
+    // literal comma in the name. Process one part at a time without allocating a split array.
+    private static void values(String input, boolean multiple, Consumer<String> visit) {
+        int start = 0;
+        if (multiple) {
+            for (int comma; (comma = input.indexOf(',', start)) >= 0; start = comma + 1) {
+                visit.accept(input.substring(start, comma).strip());
+            }
+        }
+        visit.accept(input.substring(start).strip());
     }
 
     // ReferenceDesk supplies the original English body. StudioChecks supplies the compiled edition's
     // main.tex. Count the same markers, but retain positions in the actual text each caller displays.
     private boolean numberedArticle() throws IOException {
         var article = ArticleSource.read(text);
+        if (article.isEmpty() && ARTICLE_HEADER.matcher(text).lookingAt()) {
+            issue(here(), "未能完整还原本版排版稿，请核对源码和编号书目。");
+            return false;
+        }
         String body = article.isPresent() ? article.get().body().replace("\r\n", "\n").replace('\r', '\n') : text;
         var heading = REFERENCES.matcher(body);
         if (!heading.find()) return false;
@@ -127,11 +137,15 @@ final class SourceScanner {
             // An example inside an arbitrary TeX document must never switch off the TeX scanner.
             try {
                 ArticleSource.write("Index", text);
-            } catch (IOException unsupported) {
+            } catch (ArticleSource.LineError unsupported) {
+                return false;
+            } catch (IOException unavailable) {
+                issue(here(), "未能完整检查编号稿件，请核对正文和本机可用内存。");
                 return false;
             }
         }
-        int headingLine = line + (int) body.substring(0, heading.start()).lines().count();
+        int headingLine = line;
+        for (int i = 0; i < heading.start(); i++) if (body.charAt(i) == '\n') headingLine++;
         numberedCitations(headingLine, end);
         numberedEntries(headingLine, end);
         return true;
@@ -150,14 +164,18 @@ final class SourceScanner {
             String close = text.startsWith("$$", pos) ? "$$" : current() == '$' ? "$"
                     : text.startsWith("\\(", pos) ? "\\)" : text.startsWith("\\[", pos) ? "\\]" : null;
             if (close != null) {
-                int stop = text.indexOf(close, pos + close.length());
+                int start = pos + close.length();
+                int stop = text.indexOf(close, start);
+                // Keep the same formula boundaries as ArticleSource, including a literal \$.
+                while (current() == '$' && stop > start && text.charAt(stop - 1) == '\\') {
+                    stop = text.indexOf(close, stop + 1);
+                }
                 if (stop < 0 || stop >= end) {
                     issue(here(), "无法区分公式下标与引文");
                     return;
                 }
                 while (pos < stop + close.length()) advance();
             } else if (current() == '[' && number.region(pos, end).lookingAt()) {
-                reserve();
                 citations.add(new Citation(number.group(1), "numbered", here(), here()));
                 while (pos < number.end()) advance();
             } else {
@@ -179,9 +197,9 @@ final class SourceScanner {
             }
             if (line > headingLine) {
                 if (row.region(pos, end).lookingAt()) {
-                    reserve();
-                    entries.add(new Entry(row.group(1), "numbered", here()));
-                    if (Integer.parseInt(row.group(1)) != ++rows) issue(here(), "书目编号不连续或重复");
+                    String key = row.group(1);
+                    entries.add(new Entry(key, "numbered", here()));
+                    if (!key.equals(Integer.toString(++rows))) issue(here(), "书目编号不连续或重复");
                 } else {
                     issue(here(), "书目应每行一条，以 [1] 等编号开头");
                 }
@@ -271,13 +289,11 @@ final class SourceScanner {
                 String suffix = name.equals("bibliography") || name.equals("addbibresource") ? ".bib" : ".tex";
                 String reference = name.equals("input") && current() != '{'
                         ? bareInput() : group('{', '}', at);
-                String[] parts = name.equals("bibliography") ? reference.split(",", 257) : new String[]{reference};
-                for (String part : parts) {
-                    String path = part.strip();
+                values(reference, name.equals("bibliography"), path -> {
                     if (!path.toLowerCase(Locale.ROOT).endsWith(suffix)) path += suffix;
                     if (path.startsWith("./")) path = path.substring(2);
                     if (!files.contains(path)) issue(at, "文件引用未在本轮清单中解析，未自动读取");
-                }
+                });
             } else if (name.equals("defcitealias")) {
                 // Defining a natbib alias does not cite the work. Count each use below its own key.
                 spaces();
@@ -451,7 +467,6 @@ final class SourceScanner {
                 issue(at, "未闭合的引用或无效的 bibitem 键");
                 return;
             }
-            reserve();
             if (dynamic) {
                 issue(keyAt, "动态或嵌套引用键");
             } else if (!KEY.matcher(key).matches() && !(command.equals("nocite") && key.equals("*"))) {
@@ -501,7 +516,6 @@ final class SourceScanner {
                 if (!KEY.matcher(key).matches() || (current() != ',' && current() != close)) {
                     issue(keyAt, "无法确认 BibTeX 键");
                 } else {
-                    reserve();
                     entries.add(new Entry(key, type, keyAt));
                     child = key;
                 }
@@ -520,17 +534,14 @@ final class SourceScanner {
                 while (pos < literal.end()) advance();
                 spaces();
                 if (current() == ',' || current() == close) {
-                    String[] targets = value.split(",", maximum + 1);
-                    if (targets.length == 1 || field.equals("xdata")) {
-                        for (String target : targets) {
-                            reserve();
-                            String key = target.strip();
+                    if (field.equals("xdata") || value.indexOf(',') < 0) {
+                        values(value, true, key -> {
                             if (KEY.matcher(key).matches()) {
                                 links.add(new Link(child, key, field, at));
                             } else {
                                 issue(at, "书目关联键无效");
                             }
-                        }
+                        });
                         return;
                     }
                 }

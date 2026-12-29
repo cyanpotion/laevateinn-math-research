@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.bibliography;
 
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Citation;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Location;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -13,6 +14,33 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CitationEdgeTest {
+    @Test void longNumbersAndEscapedFormulaDollarsAgreeInTheDraftAndTheRenderedSource() throws IOException {
+        var manuscript = new StringBuilder("Cost $\\text{\\$5}[2]$ and [10000][10001].\n# References\n");
+        for (int i = 1; i <= 10_001; i++) manuscript.append('[').append(i).append("] Source\n");
+        String body = manuscript.toString();
+        for (String text : List.of(body, ArticleSource.write("Sources", body))) {
+            var report = BibliographyIndex.scanText(text);
+            assertFalse(report.incomplete(), report.issues().toString());
+            assertEquals(10_001, report.entries().size());
+            assertEquals("10001", report.entries().getLast().key());
+            assertEquals(List.of("10000", "10001"), report.citations().stream().map(Citation::key).toList());
+            assertTrue(report.unresolved().isEmpty());
+        }
+    }
+
+    @Test void invalidHugeOrdinalAndAnUnreadableArticleCannotSilentlyDropTheLastClaim() throws IOException {
+        String huge = "9".repeat(1000);
+        var report = BibliographyIndex.scanText("See [2].\n# References\n[" + huge + "] Broken\n[2] Last");
+        assertTrue(report.incomplete());
+        assertEquals("2", report.entries().getLast().key());
+        assertTrue(report.unresolved().isEmpty());
+        String source = ArticleSource.write("Title", "See [1].\n# References\n[1] Source");
+        var damaged = BibliographyIndex.scanText(source.substring(0, source.lastIndexOf("%!"))
+                .replace("See [1]", "See [1] \\cite{still-visible}"));
+        assertTrue(damaged.incomplete());
+        assertEquals("still-visible", damaged.citations().getFirst().key());
+    }
+
     @Test void equivalenceIsNotAConditionalAndCitationsInMathTextKeepTheirPositions() throws IOException {
         String line = "  A[7] \\iff B[3] \\quad \\text{see \\cite{proof}}";
         var report = BibliographyIndex.scanText("\ufeff\\begin{equation*}\r\n" + line
