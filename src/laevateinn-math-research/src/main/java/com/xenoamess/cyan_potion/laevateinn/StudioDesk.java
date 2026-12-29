@@ -5,6 +5,8 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics2D;
@@ -15,6 +17,7 @@ import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.text.AttributedString;
 import java.text.BreakIterator;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -174,10 +177,16 @@ final class StudioDesk {
         if (run.status() == ResearchRun.Status.READY || run.status() == ResearchRun.Status.PENDING)
             c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
         c.button("note", "插入指令", 764, 578, 180, 52, true, true);
-        String previous = proofProgress(run);
-        if (previous.isEmpty() || run.gaps().equals(List.of(ResearchRun.REVISION_PROOF_GAP))) {
-            String caption = StudioResearch.proofCaption(run, edition);
-            if (!caption.isEmpty()) previous = caption;
+        String previous;
+        if (run.step() == 5) {
+            activity = reviewActivity(run, activity);
+            previous = reviewProgress(run, edition);
+        } else {
+            previous = proofProgress(run);
+            if (previous.isEmpty() || run.gaps().equals(List.of(ResearchRun.REVISION_PROOF_GAP))) {
+                String caption = StudioResearch.proofCaption(run, edition);
+                if (!caption.isEmpty()) previous = caption;
+            }
         }
         if (previous.isEmpty()) {
             c.lines(activity, 764, 671, 585, 18, 2, INK);
@@ -203,11 +212,84 @@ final class StudioDesk {
     }
 
     static String deskStatus(ResearchRun run, boolean active) {
-        if (active && run.step() == 4) {
-            if (run.status() == ResearchRun.Status.PENDING) return proofStatus(run);
+        if (active && (run.step() == 4 || run.step() == 5)) {
+            if (run.status() == ResearchRun.Status.PENDING) return run.step() == 4 ? proofStatus(run) : "本轮审稿中";
             if (run.status() == ResearchRun.Status.READY) return "已委托，等待派发";
         }
         return label(run.status());
+    }
+
+    // Activity arrives separately from the checkpoint. A stale message may still describe proof work.
+    static String reviewActivity(ResearchRun run, String activity) {
+        if (run.step() != 5 || run.status() != ResearchRun.Status.PENDING
+                && run.status() != ResearchRun.Status.READY) return "";
+        String turn = "第 5 步 · 第 " + run.group() + " 组 · 第 " + (run.used() + 1) + " 轮 · ";
+        if (!activity.startsWith(turn)) return run.pending() == null ? "等待调度" : "等待本轮活动更新";
+        if (run.pending() == null) return turn + "准备审稿";
+        return switch (activity.substring(turn.length())) {
+            case "独立只读复核与公开检索" -> turn + "独审进行中 · 只读复核与公开检索";
+            case "主笔复核审稿意见" -> turn + "主笔正在复核审稿意见";
+            default -> activity;
+        };
+    }
+
+    private static WeakReference<ResearchRun> lastReview = new WeakReference<>(null);
+    private static int reviewEdition;
+    private static String reviewText;
+
+    static synchronized String reviewProgress(ResearchRun run, int edition) {
+        if (run.step() != 5 || edition < 1 || run.status() != ResearchRun.Status.PENDING
+                && run.status() != ResearchRun.Status.READY) return "";
+        if (!lastReview.refersTo(run) || edition != reviewEdition) {
+            String proof = StudioResearch.proofCaption(run, edition);
+            String caption = proof.isEmpty() ? "当前稿件 · 第 " + edition + " 版" : proof;
+            reviewText = caption + previousReview(run, edition);
+            lastReview = new WeakReference<>(run);
+            reviewEdition = edition;
+        }
+        return reviewText;
+    }
+
+    // Only local, unique receipts on the same frozen manuscript establish a review result.
+    private static String previousReview(ResearchRun run, int edition) {
+        for (var event : run.history().reversed()) {
+            if (event.step() != 5 || !event.gaps().equals(run.gaps())) return "";
+            switch (event.action()) {
+                case DISPATCH, EXTEND, PAUSE, STOP, RESUME -> { continue; }
+                case RETRY -> { }
+                default -> { return ""; }
+            }
+            var report = event.report();
+            var attempt = event.attempt();
+            if (report == null || attempt == null || attempt.step() != 5 || attempt.group() != event.group()
+                    || !report.revision().equals(attempt.revision())
+                    || !report.revision().matches("v" + edition + "-[0-9a-f]{64}")) return "";
+            if (run.pending() != null && (!report.revision().equals(run.pending().revision())
+                    || !attempt.rulesVersion().equals(run.pending().rulesVersion()))) return "";
+            return reviewReceipts(report);
+        }
+        return "";
+    }
+
+    private static String reviewReceipts(StepReport report) {
+        var seen = EnumSet.noneOf(Check.class);
+        var invalid = EnumSet.noneOf(Check.class);
+        for (var receipt : report.receipts()) {
+            if (!seen.add(receipt.check()) || !report.revision().equals(receipt.revision())) invalid.add(receipt.check());
+        }
+        seen.removeAll(invalid);
+        var missing = EnumSet.copyOf(StepReport.required(5));
+        missing.removeAll(seen);
+        if (missing.isEmpty()) return "";
+        String reason = seen.contains(Check.REVIEW) && seen.contains(Check.NO_IMPROVEMENTS)
+                && missing.contains(Check.EQUAL_REVIEWS)
+                ? "\n上轮无待修项，仍须确认连续两轮原分逐项相同。" : "";
+        var names = new java.util.StringJoiner("、");
+        if (missing.contains(Check.REVIEW)) names.add("独审原分");
+        if (missing.contains(Check.EQUAL_REVIEWS)) names.add("连续同分");
+        if (missing.contains(Check.NO_IMPROVEMENTS)) names.add("无待修项");
+        if (missing.contains(Check.RECHECKED)) names.add("改动补验");
+        return reason + "\n上轮待核回执 · " + names;
     }
 
     // Show references to manuscript locations only. The author and independent reviewer
