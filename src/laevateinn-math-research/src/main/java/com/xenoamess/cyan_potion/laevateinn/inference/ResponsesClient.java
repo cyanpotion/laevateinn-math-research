@@ -806,13 +806,14 @@ public final class ResponsesClient implements AutoCloseable {
 
     private static final Pattern LOCAL_HOST = Pattern.compile(
             "\\.(?:localhost|local|localdomain|lan|internal|intranet|corp|home|arpa|onion|[0-9]+|0x[0-9a-f]+)$");
-    private static final String SENSITIVE_TEXT = "密码|口令|令牌|凭据|密钥|私钥|账号|帐号|邮箱|授权"
+    private static final String SENSITIVE_LABEL = "密码|口令|令牌|凭据|密钥|私钥|账号|帐号|邮箱|授权"
+            + "|(?:token|password|passwd|secret|bearer|cookie|authorization|api[ _-]?key|private[ _-]?key|"
+            + "signature|credential|session(?:id)?)(?=$|[^a-z0-9])";
+    private static final String SENSITIVE_TEXT = SENSITIVE_LABEL
             + "|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{6,}"
             // Any later eyJ in the same run has the same dot separators. Check the first
             // occurrence only, so repeated prefixes cannot cause quadratic rescanning.
-            + "|(?<![\\w-])(?>[\\w-]*?eyJ)[\\w-]++\\.[\\w-]++\\.[\\w-]++"
-            + "|(?:token|password|passwd|secret|bearer|cookie|authorization|api[ _-]?key|private[ _-]?key|"
-            + "signature|credential|session(?:id)?)(?=$|[^a-z0-9])";
+            + "|(?<![\\w-])(?>[\\w-]*?eyJ)[\\w-]++\\.[\\w-]++\\.[\\w-]++";
     private static final Pattern PRIVATE_PAGE = Pattern.compile(
             "(?i)[@%?#\\\\\\p{C}\\p{Zl}\\p{Zp}\\uFFFD]|" + SENSITIVE_TEXT
             + "|(?<![a-z0-9])(?:auth|oauth2?|signed|login|sig|key|account|"
@@ -822,22 +823,81 @@ public final class ResponsesClient implements AutoCloseable {
             + "x-(?:amz|goog)-(?:signature|credential)|signature|sig|session(?:id)?|cookie|密码|口令|令牌|凭据|密钥)\\h*[=:])");
     private static final Pattern ESCAPE = Pattern.compile("%[a-fA-F0-9]{2}");
 
-    private static final Pattern PROGRESS_SPACES = Pattern.compile("[\\t\\r\\n\\p{Z}]++");
     private static final Pattern PROGRESS_CONTROLS = Pattern.compile("[\\p{C}\\uFFFD&&[^\\t\\r\\n]]++");
+    private static final Pattern SENTENCE_MARKS = Pattern.compile("[，；！？]");
+    private static final Pattern GRAPHEME = Pattern.compile("\\X");
+    private static final String HIDDEN_PROGRESS = "（内容已隐藏）";
+    private static final String PROGRESS_VALUE = "[^\\h\\v,;<>\"'`()\\[\\]。、“”‘’《》【】]++";
+    private static final String QUOTED_VALUE =
+            "\"[^\"\\v]*+\"|'[^'\\v]*+'|`[^`\\v]*+`|“[^”\\v]*+”|‘[^’\\v]*+’|<[^>\\v]*+>";
+    private static final String PROGRESS_KEY = SENSITIVE_LABEL
+            + "|(?<![a-z0-9_-])(?:[a-z0-9_-]*token|oauth2?|auth|login|e-?mail|account|username|key|sig|uid|user|code)(?![a-z0-9])";
+    private static final String LOCAL_PATH = "(?:(?<![a-z])[a-z]:[/\\\\]|(?:~|\\.\\.?)[/\\\\]"
+            + "|[/\\\\]{2}(?=[^\\h\\v/\\\\]++[/\\\\])|/(?:home|users|tmp|mnt|etc)/"
+            + "|(?<![\\p{L}\\p{N}])/(?=[\\p{L}_.][^/\\h\\v]*+/))";
     private static final Pattern PRIVATE_PROGRESS = Pattern.compile(
-            "(?i)" + SENSITIVE_TEXT + "|@|%[a-f0-9]{2}|%[a-z_]+%|(?:file|data):|://|[a-z]:[/\\\\]|[/\\\\]{2}"
-            + "|(?<![\\p{L}\\p{N}])/(?:[\\p{L}_.])|(?:~|\\.\\.?)[/\\\\]|/(?:home|users|tmp|mnt|etc)/"
-            + "|(?<![a-z0-9])(?:localhost|private|oauth2?|auth|login|e-?mail|account|username)(?![a-z0-9])"
-            + "|(?<![a-z0-9])(?:key|sig|uid|user|code)\\s*[:=]|(?:\\d{1,3}\\.){3}\\d{1,3}");
+            "(?i)(?<page>(?:https?://|ftp://|(?<![a-z])(?:file|data):)[^\\h\\v<>\"'`()。、“”‘’《》【】]++)"
+            + "|[“\"'`]" + LOCAL_PATH + "[^\\v”\"'`]++[”\"'`]"
+            + "|" + LOCAL_PATH + "(?:[^\\\\/\\v,;:<>\"'`。、“”‘’]++\\\\)*+(?:" + PROGRESS_VALUE + ")?"
+            + "|(?:://|(?<![a-z0-9])localhost\\b|%[a-z_]+%)(?:" + PROGRESS_VALUE + ")?"
+            + "|(?<![\\p{L}\\p{M}\\p{N}._%+-])[\\p{L}\\p{M}\\p{N}._%+-]*+@[\\p{L}\\p{M}\\p{N}_.@-]++"
+            + "|(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d++)?(?:/" + PROGRESS_VALUE + ")?"
+            + "|(?:" + PROGRESS_KEY + ")[\"']?\\s*+[:=]\\s*+(?:(?:bearer|basic)\\s++)?"
+            + "(?:" + QUOTED_VALUE + "|" + PROGRESS_VALUE + ")"
+            + "|(?:" + SENSITIVE_LABEL + "|(?<![a-z0-9])(?:username|login|oauth2?|auth|account|e-?mail))"
+            + "\\s++(?:" + QUOTED_VALUE + "|" + PROGRESS_VALUE + ")"
+            + "|" + SENSITIVE_TEXT
+            + "|%[a-f0-9]{2}" + PROGRESS_VALUE);
+
+    // Compatibility folding catches disguised labels and addresses. A single displayed
+    // symbol (e.g. ½ or a mathematical letter) may occupy a different number of code units.
+    private static int[] originalOffsets(String visible, String folded) {
+        int[] offsets = new int[folded.length() + 1];
+        var symbols = GRAPHEME.matcher(visible);
+        int cursor = 0;
+        while (symbols.find()) {
+            int start = symbols.start();
+            String value = Normalizer.normalize(symbols.group(), Normalizer.Form.NFKC);
+            // Compatibility Jamo, for example, can compose across a grapheme boundary.
+            while (!folded.startsWith(value, cursor) && symbols.find()) {
+                value = Normalizer.normalize(visible.substring(start, symbols.end()), Normalizer.Form.NFKC);
+            }
+            int end = cursor + value.length();
+            Arrays.fill(offsets, cursor, end, start);
+            cursor = end;
+        }
+        offsets[cursor] = visible.length();
+        return offsets;
+    }
 
     /** Public draw commentary and search terms only. Never pass prompts or raw event payloads here. */
     public static Optional<String> publicProgress(String text) {
         if (text == null) return Optional.empty();
         String visible = PROGRESS_CONTROLS.matcher(text).replaceAll("");
-        visible = PROGRESS_SPACES.matcher(visible).replaceAll(" ").strip();
-        if (visible.isEmpty() || PRIVATE_PROGRESS.matcher(Normalizer.normalize(visible, Normalizer.Form.NFKC)).find())
-            return Optional.empty();
-        return Optional.of(visible);
+        if (visible.isBlank()) return Optional.empty();
+        // Keep full-width sentence boundaries distinct from URL and credential punctuation.
+        String source = SENTENCE_MARKS.matcher(visible).replaceAll("。");
+        String folded = Normalizer.normalize(source, Normalizer.Form.NFKC);
+        var fields = PRIVATE_PROGRESS.matcher(folded);
+        if (!fields.find()) return Optional.of(visible);
+        int[] offsets = folded.equals(source) ? null : originalOffsets(source, folded);
+        var result = new StringBuilder();
+        int cursor = 0;
+        boolean publicText = false;
+        do {
+            int start = offsets == null ? fields.start() : offsets[fields.start()];
+            int end = offsets == null ? fields.end() : offsets[fields.end()];
+            while (end > start && ".!?,;".indexOf(visible.charAt(end - 1)) >= 0) end--;
+            String before = visible.substring(cursor, start);
+            result.append(before);
+            publicText |= !before.isBlank();
+            String page = fields.group("page") == null ? null : publicPage(visible.substring(start, end)).orElse(null);
+            publicText |= page != null;
+            result.append(page == null ? HIDDEN_PROGRESS : page);
+            cursor = end;
+        } while (fields.find());
+        String tail = visible.substring(cursor);
+        return publicText || !tail.isBlank() ? Optional.of(result.append(tail).toString()) : Optional.empty();
     }
 
     /**

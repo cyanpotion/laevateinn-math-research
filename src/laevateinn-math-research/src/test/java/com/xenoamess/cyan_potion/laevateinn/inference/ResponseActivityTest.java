@@ -189,6 +189,36 @@ class ResponseActivityTest {
         assertEquals(1, requests.get());
     }
 
+    @Test void separateDrawItemsKeepIdenticalPublicWordsAndOnlyTheirOwnSnapshotIsSkipped() throws Exception {
+        String search = """
+                {"type":"web_search_call","status":"completed","action":{"type":"search",
+                "query":"χ(G)  ≤  3","queries":["χ(G)  ≤  3"]}}""".replace("\n", "");
+        String comment = """
+                {"type":"message","role":"assistant","status":"completed","phase":"commentary","content":[
+                {"type":"output_text","text":"核对  地址\\nhttps://example.test/paper?q=hidden，api_"},
+                {"type":"output_text","text":"key=fixture，继续。"}]}""".replace("\n", "");
+        String named = comment.replaceFirst("\\{", "{\"id\":\"c\",");
+        String stream = CREATED + """
+                data: {"type":"response.output_item.done","output_index":0,"item":%s}
+
+                data: {"type":"response.output_item.done","item":%s}
+
+                data: {"type":"response.output_item.done","output_index":2,"item":%s}
+
+                data: {"type":"response.output_item.done","output_index":3,"item":%s}
+
+                """.formatted(search, named, search, comment);
+        String terminal = COMPLETED.replace("{\"type\":\"web_search_call\",\"status\":\"completed\"}",
+                String.join(",", search, named, search, comment));
+        try (var client = new ResponsesClient(open(body -> body.write((stream + terminal).getBytes(UTF_8))))) {
+            assertEquals("公开", client.respondDraw("fixture", "chosen", "high", "rules", "question", listener, null).text());
+        }
+        String note = "note 核对  地址\nhttps://example.test/paper，（内容已隐藏），继续。";
+        assertEquals(List.of("query χ(G)  ≤  3", note, "query χ(G)  ≤  3", note, "note aside"), progress);
+        assertEquals(List.of("公开"), previews);
+        assertEquals(1, requests.get());
+    }
+
     @Test void privateItemsAndUnverifiedActionsCannotSupplyDrawProgress() throws Exception {
         String events = CREATED + """
                 data: {"type":"response.reasoning_summary_text.delta","delta":"hidden summary"}

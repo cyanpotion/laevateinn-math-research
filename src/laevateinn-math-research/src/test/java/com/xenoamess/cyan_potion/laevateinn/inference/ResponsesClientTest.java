@@ -700,15 +700,36 @@ class ResponsesClientTest {
 
     @Test
     void publicProgressKeepsMathematicsAndRejectsSensitiveValuesAfterCleaning() {
-        assertEquals("核对 χ(G) ≤ 3？", ResponsesClient.publicProgress(" \u202e核对\tχ(G) ≤ 3？\u0000").orElseThrow());
-        assertEquals("Erdős 12% bound", ResponsesClient.publicProgress("Erdős\r\n12% bound").orElseThrow());
-        assertEquals("比值 α/β", ResponsesClient.publicProgress("比值 \u200B α/β").orElseThrow());
+        assertEquals(" 核对\tχ(G) ≤ 3？", ResponsesClient.publicProgress(" \u202e核对\tχ(G) ≤ 3？\u0000").orElseThrow());
+        assertEquals("比值  α/β", ResponsesClient.publicProgress("比值 \u200B α/β").orElseThrow());
+        String original = "  Erdős\r\n12% bound\n\nA @ B  ⇔  χ(G) ≤ 3？ α/β, α /β, ½𝔽  ";
+        assertEquals(original, ResponsesClient.publicProgress(original).orElseThrow());
         assertTrue(ResponsesClient.publicProgress(null).isEmpty());
         for (String value : List.of("\u202e", "a＠example.test", "api_\u200Bkey=fixture", "sk-test_fixture",
-                "Bearer fixture", "C:\\Users\\fixture", "read /home/test", "~/notes", "\\\\machine\\archive",
-                "file:///tmp/abc", "http://127.0.0.1/path", "see https://example.test/?q=unpublished",
+                "Bearer fixture", "C:\\Users\\fixture", "/home/test", "~/notes", "\\\\machine\\archive",
+                "file:///tmp/abc", "http://127.0.0.1/path", "https://example.test/?token=unpublished",
                 "账号：甲", "密钥=合成样例")) {
             assertTrue(ResponsesClient.publicProgress(value).isEmpty());
+        }
+    }
+
+    @Test
+    void publicProgressRetainsEverySafeFragmentAndDoesNotExposePrivateSpansOnRedisplay() {
+        String publicPart = "½𝔽  χ(G)\r\n核对 https://example.test/Graph，继续。";
+        assertEquals(publicPart, ResponsesClient.publicProgress(
+                "½𝔽  χ(G)\r\n核对 HTTPS://EXAMPLE.test:443/Graph?q=hidden#section，继续。").orElseThrow());
+        assertEquals("ㄱㅏ https://example.test/？继续。", ResponsesClient.publicProgress(
+                "ㄱㅏ https://example.test/?q=hidden？继续。").orElseThrow());
+        String cleaned = publicPart + "\n（内容已隐藏）  next";
+        for (String value : List.of("mail＠example.test", "sk-test_fixture", "api_\u200Bkey=fixture",
+                "Authorization: Bearer fixture", "密钥＝合成样例", "C:\\Users\\fixture", "/home/test",
+                "api_key=<fixture>", "%USERNAME%", "username fixture", "localhost",
+                "用户＠本地.示例", "api_key=“two words”", "C:\\Users\\Test Name\\file", "data:text/plain;base64,QUJDRA==",
+                "\"C:\\Users\\Test Name\\file\"", "~/private", "https://example.test/path?access_token=fixture",
+                "http://127.0.0.1/test", "http://[::1]/test", "https://user:password@example.test/path")) {
+            String actual = ResponsesClient.publicProgress(publicPart + "\n" + value + "  next").orElseThrow();
+            assertEquals(cleaned, actual);
+            assertEquals(actual, ResponsesClient.publicProgress(actual).orElseThrow());
         }
     }
 

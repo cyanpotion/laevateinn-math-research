@@ -4,34 +4,38 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 
 /** Display-only progress from one draw stream. Never added to the answer, evidence or reconnect draft. */
 final class ResponseDrawPreview {
     private final ResponseActivity listener;
-    private final Set<String> queries = new HashSet<>(), pages = new HashSet<>(), comments = new HashSet<>();
-    private final Set<String> privateIds = new HashSet<>();
-    private final Set<Integer> privateIndices = new HashSet<>();
+    private final Set<String> closedIds = new HashSet<>();
+    private final Set<Integer> closedIndices = new HashSet<>();
 
     ResponseDrawPreview(ResponseActivity listener) {
         this.listener = listener;
     }
 
-    // The terminal output may repeat a done item with or without an ID. Deduplicate the
-    // public values, including query/queries overlap, without keeping the raw payloads.
+    // Keep both identities for private items and for items already shown. The terminal
+    // snapshot may omit an ID. Different items can legitimately repeat the same words.
+    private void close(int index, String id) {
+        if (id != null && !id.isBlank()) closedIds.add(id);
+        if (index >= 0) closedIndices.add(index);
+    }
+
     void item(int index, JsonNode item, boolean done) {
         String id = item.path("id").textValue();
         String type = item.path("type").textValue();
         boolean search = "web_search_call".equals(type);
         if (!search && !("message".equals(type) && "assistant".equals(item.path("role").textValue()))) {
-            if (id != null && !id.isBlank()) privateIds.add(id);
-            if (index >= 0) privateIndices.add(index);
+            close(index, id);
             return;
         }
-        if (!done || privateIds.contains(id) || privateIndices.contains(index)
+        if (!done || closedIds.contains(id) || closedIndices.contains(index)
                 || !"completed".equals(item.path("status").textValue()) || ResponseTransport.invalidItem(item)) return;
         if (search) {
-            action(item.path("action"));
+            if (action(item.path("action"))) close(index, id);
         } else if ("commentary".equals(item.path("phase").textValue()) && item.path("content").isArray()) {
             var text = new StringBuilder();
             for (var part : item.path("content")) {
@@ -39,30 +43,35 @@ final class ResponseDrawPreview {
                         || !part.path("text").isTextual()) return;
                 text.append(part.path("text").textValue());
             }
-            ResponsesClient.publicProgress(text.toString()).filter(comments::add).ifPresent(listener::drawCommentary);
+            ResponsesClient.publicProgress(text.toString()).ifPresent(comment -> {
+                close(index, id);
+                listener.drawCommentary(comment);
+            });
         }
     }
 
-    private void action(JsonNode action) {
-        if (ResponseTransport.invalidItem(action)) return;
-        switch (action.path("type").asText("")) {
+    private boolean action(JsonNode action) {
+        if (ResponseTransport.invalidItem(action)) return false;
+        return switch (action.path("type").asText("")) {
             case "search" -> {
-                query(action.path("query"));
+                var queries = new LinkedHashSet<String>();
+                ResponsesClient.publicProgress(action.path("query").textValue()).ifPresent(queries::add);
                 if (action.path("queries").isArray()) {
-                    for (var term : action.path("queries")) query(term);
+                    for (var term : action.path("queries")) {
+                        ResponsesClient.publicProgress(term.textValue()).ifPresent(queries::add);
+                    }
                 }
+                queries.forEach(listener::searchQuery);
+                yield !queries.isEmpty();
             }
             case "open_page" -> {
                 // Removing a query could name a different document. Do not present that as an opened page.
                 String url = action.path("url").textValue();
-                ResponsesClient.publicPage(url).filter(page -> URI.create(url).getRawQuery() == null)
-                        .filter(pages::add).ifPresent(listener::openedPage);
+                var page = ResponsesClient.publicPage(url).filter(value -> URI.create(url).getRawQuery() == null);
+                page.ifPresent(listener::openedPage);
+                yield page.isPresent();
             }
-            default -> { }
-        }
-    }
-
-    private void query(JsonNode term) {
-        ResponsesClient.publicProgress(term.textValue()).filter(queries::add).ifPresent(listener::searchQuery);
+            default -> false;
+        };
     }
 }
