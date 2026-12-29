@@ -147,6 +147,49 @@ class StudioSubmissionsTest {
         assertEquals(1, ledger.statistics().publishedPapers());
     }
 
+    @Test void longArticleAndEvidenceLinksSurviveCorrectionAndStayOutOfReports() throws IOException {
+        save(opening());
+        save(form("录用"));
+        String page = "https://journal.example/" + "section/".repeat(5_000) + "private-result?lang=en&part=2#proof";
+        String source = "https://ranking.example/" + "a".repeat(3_000) + "/private-reference";
+        String publication = form("发表").replace("文章页=", "文章页=" + page)
+                .replace("\n依据=", "\n依据=" + source).replace("\n已核对=否", "\n已核对=是")
+                .replace("分区体系=", "分区体系=测试").replace("学科=", "学科=数学")
+                .replace("年份=", "年份=2026").replace("分区=", "分区=1")
+                .replace("分区依据=", "分区依据=" + source).replace("分区已核对=否", "分区已核对=是");
+        save(publication);
+        var posted = new SubmissionLedger(profile).timelines().getFirst().events().getLast();
+        assertEquals(page, posted.article().articlePage());
+        assertEquals(source, posted.evidence().reference());
+        assertEquals(source, posted.article().ranking().source().reference());
+        String corrected = page.replace("part=2", "part=3");
+        save(form("发表").replace("文章页=", "文章页=" + corrected)
+                .replace("\n依据=", "\n依据=" + source).replace("\n已核对=否", "\n已核对=是")
+                .replace("更正序号=", "更正序号=1.3").replace("原因=", "原因=核对文章页"));
+        var ledger = new SubmissionLedger(profile);
+        var timeline = ledger.timelines().getFirst();
+        assertEquals(posted, timeline.history().get(2).event());
+        assertEquals(corrected, timeline.events().getLast().article().articlePage());
+        assertEquals(1, ledger.statistics().publishedPapers());
+        assertFalse(StudioSubmissions.report(profile, "book").contains("private-"));
+    }
+
+    @Test void aLongPrefixCannotHideAnUnsafeArticlePageOrPrivateParameter() throws IOException {
+        save(opening());
+        save(form("录用"));
+        String suffix = "article/".repeat(500) + "private-item";
+        String form = form("发表");
+        for (String unsafe : new String[]{"http://journal.example/" + suffix,
+                "https://private-name@journal.example/" + suffix, "https://127.0.0.1/" + suffix,
+                "https://journal.example/" + suffix + "?section=3&access_token=private-token",
+                "https://journal.example/" + suffix + "#signature=private-secret",
+                "https://journal.example/" + suffix + "\tprivate-detail",
+                "https://arxiv.org/abs/" + suffix, "https://doi.org/10.5281/zenodo." + suffix}) {
+            invalid(form.replace("文章页=", "文章页=" + unsafe), "文章页");
+        }
+        invalid(form.replace("\n依据=", "\n依据=" + suffix + "\tprivate-detail"), "依据");
+    }
+
     @Test void concurrentOrMisaddressedFormsCannotAmendTheWrongPaper() throws Exception {
         String opening = opening();
         assertTrue(StudioSubmissions.record(profile, "another", opening).startsWith("未登记"));

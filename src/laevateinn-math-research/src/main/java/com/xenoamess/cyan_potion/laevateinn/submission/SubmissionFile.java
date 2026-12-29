@@ -1,11 +1,15 @@
 package com.xenoamess.cyan_potion.laevateinn.submission;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Change;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Registration;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Timeline;
@@ -31,9 +35,10 @@ import static java.nio.file.StandardOpenOption.WRITE;
 
 /** Only registrations and manual events are authoritative. Derived statuses are never deserialized. */
 final class SubmissionFile {
-    private static final int LIMIT = 16 * 1024 * 1024;
     private static final Object WRITER = new Object();
-    private static final JsonMapper JSON = JsonMapper.builder()
+    private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE - 8).build())
+            .build())
             .addModule(new JavaTimeModule())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
@@ -129,10 +134,8 @@ final class SubmissionFile {
         if (Files.notExists(folder, NOFOLLOW_LINKS)) return new Snapshot(List.of(), List.of(), Set.of());
         checkFolder();
         if (Files.notExists(file, NOFOLLOW_LINKS)) return new Snapshot(List.of(), List.of(), Set.of());
-        try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
-            require(Files.isRegularFile(file, NOFOLLOW_LINKS) && file.toRealPath().equals(file));
-            byte[] bytes = input.readNBytes(LIMIT + 1);
-            require(bytes.length <= LIMIT);
+        try {
+            byte[] bytes = RecoveryFiles.read(file, Formalization.readBudget());
             return validate(JSON.readValue(bytes, Archive.class));
         } catch (IOException | RuntimeException invalid) {
             // A parsing diagnostic may include reviewer or author details.
@@ -172,11 +175,13 @@ final class SubmissionFile {
     }
 
     private void save(Archive archive) throws IOException {
-        byte[] bytes = JSON.writeValueAsBytes(archive);
-        if (bytes.length > LIMIT) throw new IOException("投稿档案超出大小限制");
         Path temporary = Files.createTempFile(folder, "save-", ".tmp");
         try {
-            Files.write(temporary, bytes, NOFOLLOW_LINKS, WRITE);
+            try (var output = Files.newOutputStream(temporary, NOFOLLOW_LINKS, WRITE)) {
+                JSON.writeValue(output, archive);
+            }
+            if (Files.size(temporary) > Formalization.readBudget())
+                throw new IOException("当前可用内存不足以回读投稿档案，未保存。");
             Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(temporary);

@@ -217,10 +217,12 @@ final class StudioSubmissions {
     }
 
     static Map<String, String> parse(String form) {
-        if (form == null || form.isBlank() || form.length() > 32768) throw new FormError("请使用本篇的登记表。");
+        if (form == null || form.isBlank()) throw new FormError("请使用本篇的登记表。");
         Map<String, String> fields = new HashMap<>();
         int row = 0;
-        for (String line : form.lines().map(String::strip).toList()) {
+        var lines = form.lines().iterator();
+        while (lines.hasNext()) {
+            String line = lines.next().strip();
             row++;
             if (line.isEmpty() || line.startsWith("#")) continue;
             String[] pair = line.split("=", 2);
@@ -236,8 +238,8 @@ final class StudioSubmissions {
     static String required(Map<String, String> f, String key) {
         String value = f.get(key);
         if (value.isBlank()) throw new FormError("请填写“" + key + "”。");
-        if (value.length() > 2048 || value.codePoints().anyMatch(Character::isISOControl))
-            throw new FormError("“" + key + "”请限于 2048 字符内，去掉制表符等控制字符。");
+        if (value.codePoints().anyMatch(Character::isISOControl))
+            throw new FormError("请去掉“" + key + "”中的制表符等控制字符。");
         return value;
     }
 
@@ -270,8 +272,9 @@ final class StudioSubmissions {
                     Integer.parseInt(f.get("分区")), proof);
         }
         if (rank == null && f.get("文章页").isEmpty() && f.get("期刊DOI").isEmpty()) return null;
+        Article article;
         try {
-            return new Article(f.get("文章页"), f.get("期刊DOI"), rank);
+            article = new Article(f.get("文章页"), f.get("期刊DOI"), rank);
         } catch (IllegalArgumentException invalid) {
             try {
                 new Article(f.get("文章页"), "", null);
@@ -280,6 +283,9 @@ final class StudioSubmissions {
             }
             throw new FormError("“期刊DOI”请填正式期刊 DOI，去掉网址前缀。");
         }
+        if (article.conflictingReference())
+            throw new FormError("请核对“文章页”和“期刊DOI”，使用正式发表的公开链接，勿填预印本或私人参数。");
+        return article;
     }
 
     private static ZonedDateTime time(Map<String, String> f, String key) {

@@ -280,6 +280,21 @@ class SubmissionLedgerTest {
         assertEquals(1, new SubmissionLedger(profile).statistics().publishedPapers());
     }
 
+    @Test void completeArticleLinkSurvivesTheArchiveAndJsonStringBoundaries() throws IOException {
+        var ledger = new SubmissionLedger(profile);
+        var registration = attempt("book", "Journal");
+        ledger.open(registration, delivery(SUBMITTED, 1, 0));
+        ledger.record(registration.id(), response(ACCEPTED, 1));
+        String page = "https://journal.example/article?section=" + "a".repeat(20_000_001) + "&end=4";
+        ledger.record(registration.id(), new Event(UUID.randomUUID(), PUBLISHED, DATE.plusDays(2),
+                null, null, LETTER, new Article(page, "", null)));
+        var restored = new SubmissionLedger(profile).timelines().getFirst().events().getLast();
+        assertTrue(page.equals(restored.article().articlePage()));
+        Path archive = profile.resolve("submissions/ledger.json");
+        Files.writeString(archive, "\n{}", java.nio.file.StandardOpenOption.APPEND);
+        assertThrows(IOException.class, ledger::timelines);
+    }
+
     @Test void correctedExtensionAndResubmissionDoNotOverwriteALaterRoundOrConfirmItsDecision() throws Exception {
         var ledger = new SubmissionLedger(profile);
         var a = attempt("p", "A");

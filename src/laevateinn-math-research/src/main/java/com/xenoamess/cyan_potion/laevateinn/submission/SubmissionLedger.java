@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.submission;
 
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Path;
@@ -78,10 +80,12 @@ public final class SubmissionLedger {
                     && !journalDoi.startsWith("10.5281/zenodo."));
         }
 
-        // Keep older sandbox DOIs and resolver links readable so players can correct them.
-        boolean conflictingReference() {
+        /** Flag unsafe or conflicting references while keeping older entries readable for correction. */
+        public boolean conflictingReference() {
             if (preprintDoi(journalDoi)) return true;
             if (articlePage.isEmpty()) return false;
+            // Only check eligibility. A journal may identify the article by its query or fragment.
+            if (ResponsesClient.publicPage(articlePage.strip()).isEmpty()) return true;
             URI url = URI.create(articlePage.strip());
             String host = url.getHost().toLowerCase(Locale.ROOT).replaceFirst("\\.$", "");
             if (host.equals("zenodo.org") || host.endsWith(".zenodo.org")
@@ -365,8 +369,7 @@ public final class SubmissionLedger {
     }
 
     private static String field(String value) {
-        require(value != null && !value.isBlank() && value.length() <= 2048
-                && value.codePoints().noneMatch(Character::isISOControl));
+        require(value != null && !value.isBlank() && value.codePoints().noneMatch(Character::isISOControl));
         return value.strip();
     }
 
