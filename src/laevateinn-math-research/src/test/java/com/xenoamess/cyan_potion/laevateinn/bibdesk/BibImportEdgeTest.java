@@ -17,6 +17,23 @@ final class BibImportEdgeTest {
         return BibDesk.save(null, "", 0, home, home, text);
     }
 
+    @Test void lateBibtexKeyConflictRejectsTheEntireBatchWithBothOriginalLines() throws IOException {
+        var library = new LocalLibrary(home);
+        library.add(new BibText("@book{Base,title={Existing}}").parse());
+        var file = home.resolve("bibdesk/library.bib");
+        String before = Files.readString(file);
+        var input = new StringBuilder();
+        for (int i = 1; i <= 10_001; i++) {
+            input.append("@book{Key").append(i).append(",title={Volume ").append(i).append("}}\r\n");
+        }
+        input.append("@book{key10001,title={private_detail}}");
+        var records = new BibText(input.toString()).entries();
+        var conflict = assertThrows(BibText.Invalid.class, () -> library.addBatch(records));
+        assertTrue(conflict.getMessage().contains("Key10001（第 10001 行）  key10001（第 10002 行）"));
+        assertFalse(conflict.getMessage().contains("private_detail"));
+        assertEquals(before, Files.readString(file));
+    }
+
     @Test void longDoiLinksKeepDistinctSuffixesAcrossBibTeXAndRisRoundTrips() throws IOException {
         String prefix = "10.1234/" + "chapter-".repeat(600);
         String title = "A study of " + "finite trees and ".repeat(150) + "paths";

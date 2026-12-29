@@ -49,6 +49,22 @@ final class RisTextTest {
         return BibDesk.save(null, "", 0, profile, profile, template + input);
     }
 
+    @Test void longRisBatchKeepsTheLastEntryAndFindsALaterDuplicate() throws IOException {
+        var input = new StringBuilder();
+        for (int i = 1; i <= 10_001; i++) {
+            input.append("TY  - BOOK\nTI  - Volume ").append(i).append("\nER  -\n");
+        }
+        input.append("TY  - BOOK\nTI  - Volume 10001\nER  -\n");
+        var entries = RisText.entries(input.toString());
+        assertEquals(30_004, entries.getLast().line());
+        assertEquals(entries.get(10_000).work(), entries.getLast().work());
+        var result = new LocalLibrary(profile).addBatch(entries);
+        assertTrue(result.contains("新增 10001 条，重复 1 条"), result);
+        var restored = new LocalLibrary(profile).read();
+        assertEquals(10_001, restored.size());
+        assertEquals(entries.getLast().work(), restored.lastEntry().getValue());
+    }
+
     @Test void windowsPasteSupportsSearchAndCitationAfterReopenWithoutPrivateData() throws IOException {
         String result = submit("\ufeff" + (PAPER + CHAPTER).replace("\n", "\r\n"));
         assertTrue(result.contains("新增 2 条"), result);

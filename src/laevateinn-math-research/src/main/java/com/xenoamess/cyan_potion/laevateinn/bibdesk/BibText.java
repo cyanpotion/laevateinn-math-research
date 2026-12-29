@@ -83,6 +83,18 @@ final class BibText {
 
     List<Located> entries() {
         var works = new ArrayList<Located>();
+        for (Located entry; (entry = next()) != null;) works.add(entry);
+        return works;
+    }
+
+    // Library records have an exact boundary. Never parse an injected second entry as part of one.
+    Work single() {
+        var entry = next();
+        if (entry == null || i != input.length()) throw syntax();
+        return entry.work();
+    }
+
+    private Located next() {
         skip();
         while (i < input.length()) {
             // Each pasted BibTeX export can carry a BOM, including after the editor's help lines.
@@ -103,7 +115,6 @@ final class BibText {
                 skip();
                 continue;
             }
-            if (works.size() == 10_000) throw new Invalid("最多可收录 10000 条书目。");
             skip();
             int keyLine = lineNumber();
             int start = i;
@@ -137,11 +148,10 @@ final class BibText {
                 }
             }
             if (!fields.containsKey("title")) throw new Invalid("第 " + keyLine + " 行的文献须提供非空 title 字段。");
-            works.add(new Located(new Work(type, key, java.util.Collections.unmodifiableMap(fields)), keyLine,
-                    fieldLines.getOrDefault("doi", 0)));
-            skip();
+            return new Located(new Work(type, key, java.util.Collections.unmodifiableMap(fields)), keyLine,
+                    fieldLines.getOrDefault("doi", 0));
         }
-        return works;
+        return null;
     }
 
     private int lineNumber() {

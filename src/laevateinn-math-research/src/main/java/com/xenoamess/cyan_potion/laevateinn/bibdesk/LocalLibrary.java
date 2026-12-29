@@ -4,8 +4,9 @@ import com.xenoamess.cyan_potion.laevateinn.bibdesk.BibText.Invalid;
 import com.xenoamess.cyan_potion.laevateinn.bibdesk.BibText.Located;
 import com.xenoamess.cyan_potion.laevateinn.bibdesk.BibText.Work;
 
+import java.io.BufferedReader;
 import java.io.IOException;
-import java.nio.ByteBuffer;
+import java.io.InputStreamReader;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,7 +26,6 @@ import static java.nio.file.StandardOpenOption.WRITE;
 
 /** Append-only personal library. All changes in a paste succeed together or leave the old library intact. */
 final class LocalLibrary {
-    private static final int LIMIT = 8 * 1024 * 1024;
     private static final Object WRITER = new Object();
     private final Path folder;
     private final Path file;
@@ -49,33 +49,59 @@ final class LocalLibrary {
         if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || !file.toRealPath().equals(file)) {
             throw new IOException("文献库需要普通文件。");
         }
-        try (var stream = Files.newInputStream(file, NOFOLLOW_LINKS)) {
-            byte[] raw = stream.readNBytes(LIMIT + 1);
-            if (raw.length > LIMIT) throw new IOException("文献库超过 8 MiB。");
-            String content = UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
-            // Windows backup tools may have changed the encoding marker and line endings.
-            // Queries must not rewrite that file. Keep the canonical comparison for every field.
-            if (content.startsWith("\ufeff")) content = content.substring(1);
-            content = content.replace("\r\n", "\n");
+        try (var stream = Files.newInputStream(file, NOFOLLOW_LINKS);
+             var reader = new BufferedReader(new InputStreamReader(stream, UTF_8.newDecoder()))) {
             var keys = new HashSet<String>();
             var editions = new HashSet<BibText.Signature>();
-            for (Work item : new BibText(content).parse()) {
+            for (Work item; (item = readEntry(reader, works.isEmpty())) != null;) {
                 if (!keys.add(item.key().toLowerCase(Locale.ROOT)) || !editions.add(item.identity())) {
                     throw new IOException("文献库存在冲突的引用键或重复收录的版本，请核对备份。");
                 }
                 works.put(item.key(), item);
             }
-            if (works.isEmpty() || !text(works).equals(content)) throw new IOException("文献库已损坏或被外部改写。");
+            if (works.isEmpty()) throw damaged();
         } catch (Invalid error) {
             throw new IOException("现有文献库无法解析，未改动旧档。");
         }
         return works;
     }
 
-    private static String text(LinkedHashMap<String, Work> works) {
-        var text = new StringBuilder();
-        works.values().forEach(work -> text.append(work.bib()).append("\n\n"));
-        return text.toString();
+    // Canonical fields never contain line breaks. Accept Windows restores with one initial
+    // BOM and CRLF, but require every blank separator, including the final one, on disk.
+    private static Work readEntry(BufferedReader reader, boolean first) throws IOException {
+        int c = reader.read();
+        if (first && c == '\ufeff') c = reader.read();
+        if (c < 0) return null;
+        if (c != '@') throw damaged();
+        var record = new StringBuilder();
+        boolean newline = false;
+        for (; c >= 0; c = reader.read()) {
+            if (c == '\r') {
+                c = reader.read();
+                if (c != '\n') throw damaged();
+            }
+            if (newline && c == '\n') {
+                record.setLength(record.length() - 1);
+                Work work = new BibText(record.toString()).single();
+                if (!work.bib().contentEquals(record)) throw damaged();
+                return work;
+            }
+            if (newline && c == '@' || c != '\n' && Character.isISOControl(c)) throw damaged();
+            if (record.length() == record.capacity()) {
+                // A damaged record may have no separator. Leave room for growth, conversion,
+                // the parsed fields and the canonical comparison before extending its buffer.
+                var vm = Runtime.getRuntime();
+                long available = vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
+                if (16L * record.length() > available) throw new IOException("本机内存不足以核对这条书目。");
+            }
+            record.append((char) c);
+            newline = c == '\n';
+        }
+        throw damaged();
+    }
+
+    private static IOException damaged() {
+        return new IOException("文献库已损坏或被外部改写。");
     }
 
     String add(List<Work> batch) throws IOException {
@@ -180,15 +206,18 @@ final class LocalLibrary {
     }
 
     private void write(LinkedHashMap<String, Work> works) throws IOException {
-        String content = text(works);
-        byte[] bytes = content.getBytes(UTF_8);
-        if (works.size() > 10_000 || bytes.length > LIMIT) throw new Invalid("文献库已超过 10000 条或 8 MiB。");
-        if (!new BibText(content).parse().equals(List.copyOf(works.values()))) {
-            throw new Invalid("字段无法完整保存，请检查转义及括号。");
-        }
         Path next = Files.createTempFile(folder, "library-", ".tmp");
         try {
-            Files.write(next, bytes, NOFOLLOW_LINKS, WRITE);
+            try (var out = Files.newBufferedWriter(next, UTF_8, NOFOLLOW_LINKS, WRITE)) {
+                for (var work : works.values()) {
+                    Work checked = new BibText(work.bib()).single();
+                    if (!checked.equals(work)) {
+                        throw new Invalid("字段无法完整保存，请检查转义及括号。");
+                    }
+                    out.write(checked.bib());
+                    out.write("\n\n");
+                }
+            }
             Files.move(next, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(next);

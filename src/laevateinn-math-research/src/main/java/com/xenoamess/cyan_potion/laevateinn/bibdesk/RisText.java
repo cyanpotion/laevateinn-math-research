@@ -68,7 +68,6 @@ final class RisText {
             String value = match.group(2).strip();
             if (tag.equals("TY")) {
                 if (current != null) throw invalid(number, "前一条缺少 ER 结束行。");
-                if (entries.size() == 10_000) throw invalid(number, "最多可收录 10000 条书目。");
                 current = new RisText(number, value);
             } else if (current == null) {
                 throw invalid(number, "每条记录必须从 TY 开始。");
@@ -162,7 +161,7 @@ final class RisText {
         var data = Collections.unmodifiableMap(fields);
         var work = new Work(type, key(new Work(type, "ris", data).bib()), data);
         try {
-            if (new BibText(work.bib()).parse().equals(List.of(work))) return new Located(work, line, doiLine);
+            if (new BibText(work.bib()).single().equals(work)) return new Located(work, line, doiLine);
         } catch (Invalid malformed) {
             // Report the position in the pasted RIS instead of the internal BibTeX conversion.
         }
