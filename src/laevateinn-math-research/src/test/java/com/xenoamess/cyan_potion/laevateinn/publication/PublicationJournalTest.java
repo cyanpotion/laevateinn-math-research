@@ -5,9 +5,11 @@ import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Receipt;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Stage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -16,6 +18,8 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -401,6 +405,67 @@ class PublicationJournalTest {
         assertThrows(IOException.class, () -> reopen().checkpoint(receipt(Stage.CREATE_REJECTED)));
         assertEquals(Recovery.LOCATE_DRAFT, reopen().recovery());
         assertEquals(5, reopen().history().size());
+    }
+
+    @Test @Timeout(20)
+    void competingCheckDuringReadbackCannotTurnTheSuccessfulReservationIntoAFailure() throws Exception {
+        deny();
+        var path = file();
+        var saved = new CountDownLatch(1);
+        var reply = new CountDownLatch(1);
+        var requests = new AtomicInteger();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var result = executor.submit(() -> reopen().publish(DIGEST, save -> {
+                save.accept(receipt(Stage.CREATING));
+                requests.incrementAndGet();
+                saved.countDown();
+                try {
+                    assertTrue(reply.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    throw new AssertionError(interrupted);
+                }
+                return receipt(Stage.CREATING);
+            }));
+            try {
+                assertTrue(saved.await(5, TimeUnit.SECONDS));
+                // A stale contender takes the exclusive lock to compare its prior history.
+                try (var channel = FileChannel.open(path, StandardOpenOption.WRITE);
+                     var ignored = channel.lock()) {
+                    reply.countDown();
+                    assertThrows(TimeoutException.class, () -> result.get(100, TimeUnit.MILLISECONDS));
+                }
+                assertEquals(receipt(Stage.CREATING), result.get(5, TimeUnit.SECONDS));
+            } finally {
+                reply.countDown();
+            }
+        }
+        assertEquals(1, requests.get());
+        assertEquals(3, reopen().history().size());
+        assertEquals(Recovery.LOCATE_DRAFT, reopen().recovery());
+    }
+
+    @Test @Timeout(15)
+    void cancellingACompetingWriterDoesNotAppendOrDiscardTheExistingReservation() throws Exception {
+        reopen().checkpoint(receipt(Stage.CREATING));
+        var started = new CountDownLatch(1);
+        var writer = new AtomicReference<Thread>();
+        try (var channel = FileChannel.open(file(), StandardOpenOption.READ);
+             var ignored = channel.lock(0, Long.MAX_VALUE, true);
+             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var pending = executor.submit(() -> {
+                var journal = reopen();
+                writer.set(Thread.currentThread());
+                started.countDown();
+                assertThrows(IOException.class, () -> journal.checkpoint(receipt(Stage.DRAFT)));
+                return Thread.currentThread().isInterrupted();
+            });
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> pending.get(100, TimeUnit.MILLISECONDS));
+            writer.get().interrupt();
+            assertTrue(pending.get(5, TimeUnit.SECONDS));
+        }
+        assertEquals(1, reopen().history().size());
+        assertEquals(Recovery.LOCATE_DRAFT, reopen().recovery());
     }
 
     @Test

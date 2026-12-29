@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
@@ -30,9 +31,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -96,7 +99,15 @@ public final class PublicationJournal {
     private static final int MAX_BYTES = 16 * 1024;
     // Even in format 2, five progress rows under 300 bytes and one verified row under 360 fit.
     private static final int RELEASE_BYTES = 2 * 1024;
+    // Opening a second channel in this JVM can release the first channel's lock when closed.
+    // Serialize only individual local reads and appends, never callbacks or network requests.
+    private static final Object[] GUARDS = new Object[64];
+    static {
+        Arrays.setAll(GUARDS, ignored -> new Object());
+    }
+    private static final long LOCK_WAIT_NANOS = TimeUnit.SECONDS.toNanos(2);
     private final Path file;
+    private final Object guard;
     private final Object directoryKey;
     private final Site site;
     private final String paperId;
@@ -138,6 +149,7 @@ public final class PublicationJournal {
             if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw new IOException();
             directoryKey = RecoveryFiles.fileKey(root);
             file = root.resolve(edition + ".jsonl");
+            guard = GUARDS[Math.floorMod(file.hashCode(), GUARDS.length)];
             observed = !Files.notExists(file, LinkOption.NOFOLLOW_LINKS);
         } catch (IOException | SecurityException unsafe) {
             throw new IOException("无法核对本机玩家档案目录。请检查原目录及其权限，勿重复提交。");
@@ -195,10 +207,15 @@ public final class PublicationJournal {
      * @throws IOException if the journal is unavailable, inconsistent or bound to another account or PDF
      */
     public List<Checkpoint> history() throws IOException {
+        synchronized (guard) {
+            return readHistory();
+        }
+    }
+
+    private List<Checkpoint> readHistory() throws IOException {
         checkStorage(false);
-        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
-            observed = true;
-            checkStorage(true);
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+             var ignored = acquire(channel, true)) {
             return read(channel);
         } catch (NoSuchFileException absent) {
             checkStorage(false);
@@ -210,6 +227,34 @@ public final class PublicationJournal {
             // Never expose parser excerpts, private paths or guessed remote identifiers.
             throw new IOException(CHECK_ORIGINAL);
         }
+    }
+
+    // Windows refuses a read during another process's exclusive checkpoint. A competing
+    // reservation can briefly hold that lock even when it will be rejected as stale.
+    private FileLock acquire(FileChannel channel, boolean shared) throws IOException {
+        observed = true;
+        Object key = RecoveryFiles.fileKey(file);
+        long start = System.nanoTime();
+        do {
+            if (Thread.currentThread().isInterrupted()) throw new IOException(CHECK_ORIGINAL);
+            try {
+                FileLock lock = channel.tryLock(0, Long.MAX_VALUE, shared);
+                if (lock != null) {
+                    checkStorage(false);
+                    if (!key.equals(RecoveryFiles.fileKey(file))) throw new IOException(CHECK_ORIGINAL);
+                    return lock;
+                }
+            } catch (OverlappingFileLockException busy) {
+                // A different local file user holds the lock. Wait just as for a peer JVM.
+            }
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+                throw new IOException(CHECK_ORIGINAL);
+            }
+        } while (System.nanoTime() - start < LOCK_WAIT_NANOS);
+        throw new IOException(CHECK_ORIGINAL);
     }
 
     /**
@@ -378,6 +423,12 @@ public final class PublicationJournal {
     }
 
     private Checkpoint checkpoint(Receipt receipt, String supplement, List<Checkpoint> prior) throws IOException {
+        synchronized (guard) {
+            return append(receipt, supplement, prior);
+        }
+    }
+
+    private Checkpoint append(Receipt receipt, String supplement, List<Checkpoint> prior) throws IOException {
         validate(receipt);
         String attemptBinding = binding(supplement);
         boolean first = receipt.stage() == Stage.CREATING && prior.isEmpty();
@@ -388,12 +439,7 @@ public final class PublicationJournal {
         try (FileChannel channel = first
                 ? FileChannel.open(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
                 : FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
-             var lock = channel.tryLock()) {
-            observed = true;
-            if (lock == null) {
-                throw new IOException("发布日志正在使用中。");
-            }
-            checkStorage(true);
+             var ignored = acquire(channel, false)) {
             if (!first) {
                 List<Checkpoint> saved = read(channel);
                 if ((receipt.stage() == Stage.CREATING || receipt.stage() == Stage.CREATE_REJECTED)
@@ -426,7 +472,7 @@ public final class PublicationJournal {
             channel.force(true);
             checkStorage(true);
             return new Checkpoint(Instant.ofEpochMilli(entry.millis), receipt, supplement);
-        } catch (FileAlreadyExistsException | OverlappingFileLockException conflict) {
+        } catch (FileAlreadyExistsException conflict) {
             throw new IOException("本版发布操作已登记或正在执行。请先核对原记录。");
         } catch (IOException | SecurityException failed) {
             throw new IOException(CHECK_ORIGINAL);
