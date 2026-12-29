@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.StudioReviewScores;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
@@ -183,8 +184,8 @@ final class StudioDesk {
             c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
         c.button("note", "插入指令", 764, 578, 180, 52, true, true);
         String previous;
-        if (run.step() == 5) {
-            activity = reviewActivity(run, activity);
+        if (run.step() == 5 || run.step() == 6) {
+            if (run.step() == 5) activity = reviewActivity(run, activity);
             previous = reviewProgress(run, edition);
         } else {
             previous = proofProgress(run);
@@ -259,7 +260,7 @@ final class StudioDesk {
     }
 
     static synchronized String reviewProgress(ResearchRun run, int edition) {
-        if (run.step() != 5 || edition < 1 || run.status() != ResearchRun.Status.PENDING
+        if ((run.step() != 5 && run.step() != 6) || edition < 1 || run.status() != ResearchRun.Status.PENDING
                 && run.status() != ResearchRun.Status.READY) return "";
         if (!lastReview.refersTo(run) || edition != reviewEdition) {
             String proof = StudioResearch.proofCaption(run, edition);
@@ -273,23 +274,15 @@ final class StudioDesk {
 
     // Only local, unique receipts on the same frozen manuscript establish a review result.
     private static String previousReview(ResearchRun run, int edition) {
-        for (var event : run.history().reversed()) {
-            if (event.step() != 5 || !event.gaps().equals(run.gaps())) return "";
-            switch (event.action()) {
-                case DISPATCH, EXTEND, PAUSE, STOP, RESUME -> { continue; }
-                case RETRY -> { }
-                default -> { return ""; }
-            }
-            var report = event.report();
-            var attempt = event.attempt();
-            if (report == null || attempt == null || attempt.step() != 5 || attempt.group() != event.group()
-                    || !report.revision().equals(attempt.revision())
-                    || !report.revision().matches("v" + edition + "-[0-9a-f]{64}")) return "";
-            if (run.pending() != null && (!report.revision().equals(run.pending().revision())
-                    || !attempt.rulesVersion().equals(run.pending().rulesVersion()))) return "";
-            return reviewReceipts(report);
-        }
-        return "";
+        var event = StudioReview.recentReview(run);
+        if (event == null || event.action() != ResearchRun.Action.RETRY) return "";
+        var report = event.report();
+        var attempt = event.attempt();
+        if (attempt.step() != run.step() || attempt.group() != event.group()
+                || !report.revision().equals(attempt.revision())
+                || !report.revision().matches("v" + edition + "-[0-9a-f]{64}")) return "";
+        if (ResearchPilot.missingSourceRetry(event)) return "\n" + StudioReview.SOURCE_NOTICE;
+        return run.step() == 5 ? reviewReceipts(report) : "";
     }
 
     private static String reviewReceipts(StepReport report) {

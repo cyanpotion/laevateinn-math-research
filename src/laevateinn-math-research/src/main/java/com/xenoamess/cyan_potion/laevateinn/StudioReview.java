@@ -624,27 +624,37 @@ final class StudioReview {
         return new ReviewCounts(size - report.localGapCount(), report.localGapCount(), event.gaps().size() - size);
     }
 
+    static final String SOURCE_NOTICE = "上轮缺少可核对的网页检索来源，意见未采用";
+
     static String reviewNotice(ResearchRun run) {
-        if (run.step() != 5 || run.gaps().isEmpty()) return "";
+        var event = recentReview(run);
+        if (event == null) return "";
+        if (ResearchPilot.missingSourceRetry(event)) return SOURCE_NOTICE;
+        var counts = reviewCounts(event);
+        return counts == null ? "" : "上轮审稿待核 · " + counts.summary();
+    }
+
+    static ResearchRun.Event recentReview(ResearchRun run) {
+        if ((run.step() != 5 && run.step() != 6) || run.gaps().isEmpty()) return null;
         for (var event : run.history().reversed()) {
-            if (event.step() != 5 || !event.gaps().equals(run.gaps())) return "";
+            if (event.step() != run.step() || !event.gaps().equals(run.gaps())) return null;
             switch (event.action()) {
                 case PAUSE, STOP, RESUME, DISPATCH, EXTEND, RECOVER -> { continue; }
                 default -> {
-                    var counts = reviewCounts(event);
-                    if (counts == null || run.pending() != null
+                    if (event.report() == null || event.attempt() == null || run.pending() != null
                             && (!event.report().revision().equals(run.pending().revision())
-                            || !event.attempt().rulesVersion().equals(run.pending().rulesVersion()))) return "";
-                    return "上轮审稿待核 · " + counts.summary();
+                            || !event.attempt().rulesVersion().equals(run.pending().rulesVersion()))) return null;
+                    return event;
                 }
             }
         }
-        return "";
+        return null;
     }
 
     private static String roundResult(ResearchRun.Event event) {
         var report = event.report();
         if (report == null) return "缺少本轮报告，请核对研究记录";
+        if (ResearchPilot.missingSourceRetry(event)) return "缺少可核对的网页检索来源，意见未采用";
         String verdict = switch (report.meaning()) {
             case COMPLETE -> "答复称已完成，验收条件不足";
             case INCOMPLETE -> "答复明确未完成";
@@ -712,6 +722,10 @@ final class StudioReview {
             text.append("# 上次回执 · 第 ").append(event.group()).append(" 组");
             if (event.attempt() != null) text.append("第 ").append(event.attempt().number()).append(" 次");
             text.append("，仅核对该轮稿件。\n");
+            if (ResearchPilot.missingSourceRetry(event)) {
+                text.append("# 未取得网页检索证据，仍须重新检索并核对原文。\n");
+                return;
+            }
             var report = event.report();
             boolean covered = covered(event);
             if (covered) {

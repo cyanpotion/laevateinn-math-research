@@ -37,6 +37,41 @@ final class StudioDeskReviewProgressTest {
         return review.finish(review.pending().id(), report);
     }
 
+    private static final String SEARCH = "独立复核缺少可核对的网页来源，未采纳本轮意见。请重新检索并核对公开原文。";
+    private static final String NOTICE = "上轮缺少可核对的网页检索来源，意见未采用";
+
+    private static ResearchRun missing(int step, String reason, int localCount, boolean paired) {
+        var turn = ResearchRun.start("paper", step, 1)
+                .dispatch(EDITION, "rules", paired ? ResearchRun.CallIds.random() : null);
+        return turn.finish(turn.pending().id(), new StepReport(EDITION, reason,
+                StepReport.Meaning.INCOMPLETE, reason, List.of(reason), List.of(), localCount));
+    }
+
+    @Test void missingSearchIsDistinctFromAnAssessmentInBothReviewSteps() {
+        for (int step : List.of(5, 6)) {
+            var limited = missing(step, SEARCH, 1, true);
+            var ready = limited.extend();
+            var pending = ready.dispatch(EDITION, "rules", ResearchRun.CallIds.random());
+            for (var run : List.of(limited, ready, pending, pending.pause())) {
+                assertEquals(NOTICE, StudioReview.stepNotice(run));
+                assertTrue(StudioStepChecklist.report(run).contains(NOTICE));
+                String record = StudioReview.template(run);
+                assertTrue(record.contains(NOTICE));
+                assertFalse(record.contains("主任务缺少明确"));
+                assertFalse(record.contains("答复明确未完成"));
+            }
+            assertTrue(StudioDesk.reviewProgress(pending, 3).contains(NOTICE));
+            for (var changed : List.of(ready.dispatch(OTHER, "rules"), ready.dispatch(EDITION, "new"),
+                    ready.instruct("id", PRIVATE), missing(step, SEARCH, 0, true), missing(step, SEARCH, 1, false))) {
+                assertFalse(StudioReview.stepNotice(changed).contains(NOTICE));
+                assertFalse(StudioDesk.reviewProgress(changed, 3).contains(NOTICE));
+            }
+            assertFalse(StudioDesk.reviewProgress(pending, 2).contains(NOTICE));
+        }
+        var citation = missing(6, "引用核验缺少可核对的网页来源，未采纳本轮答复。请重新检索并核对公开原文。", 1, true);
+        assertEquals(NOTICE, StudioReview.stepNotice(citation));
+    }
+
     @Test void activitiesFollowTheCurrentReservationWithoutInventingTheReviewersRole() {
         var ready = reviewed(receipt(Check.REVIEW));
         var sent = ready.dispatch(EDITION, "rules");

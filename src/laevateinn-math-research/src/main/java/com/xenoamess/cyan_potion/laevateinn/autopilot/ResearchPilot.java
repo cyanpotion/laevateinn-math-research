@@ -1303,6 +1303,11 @@ public final class ResearchPilot implements AutoCloseable {
         return new StepReport(revision, issue, StepReport.Meaning.INCOMPLETE, issue, List.of(issue), List.of(), 1);
     }
 
+    /** The desktop uses the same local verdict as the review and citation checkpoints. */
+    public static boolean missingSourceRetry(ResearchRun.Event event) {
+        return event.attempt() != null && missingSourceRetry(event, event.attempt().revision());
+    }
+
     /** Only a locally generated report with no adopted reply or receipt can keep a prior seal. */
     static boolean missingSourceRetry(ResearchRun.Event event, String revision) {
         return event.action() == ResearchRun.Action.RETRY && event.attempt() != null

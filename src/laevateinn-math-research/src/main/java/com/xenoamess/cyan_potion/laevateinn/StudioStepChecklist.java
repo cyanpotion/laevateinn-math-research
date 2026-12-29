@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -99,6 +100,11 @@ final class StudioStepChecklist {
                 var gaps = skips[step].gaps();
                 appendGaps(out, lastDecision[step], gaps, "跳过时待核 " + gaps.size() + " 项");
             } else if (step == run.step()) {
+                var review = StudioReview.recentReview(run);
+                if (review != null && ResearchPilot.missingSourceRetry(review)) {
+                    out.append("\n  ").append(StudioReview.SOURCE_NOTICE);
+                    continue;
+                }
                 String transport = StudioReview.transportNotice(run);
                 appendGaps(out, lastDecision[step], run.gaps(),
                         transport.isEmpty() ? "当前待核 " + run.gaps().size() + " 项" : transport);
