@@ -455,6 +455,33 @@ class ResearchAgentTest {
         }
     }
 
+    @Test void onlyTheApprovedPublicationRequestCanSteerAndTheProcessRetiresAfterOneTurn() throws Exception {
+        var message = new ResearchInstructions.Message("Publication.", "question");
+        var checks = new AtomicInteger();
+        session.waiting = true;
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            var pending = pool.submit(() -> agent.executePublicationTurn(message, LIMIT, IGNORE, checks::incrementAndGet));
+            try {
+                assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+                assertEquals(2, checks.get());
+                assertThrows(IOException.class, () -> agent.steer("unbound"));
+                assertThrows(IOException.class, () -> agent.steer(UUID.randomUUID(), "wrong request"));
+                assertThrows(RoundFailure.class, () -> agent.executeChatTurn(message, LIMIT, IGNORE, () -> fail()));
+                agent.steer(request, "correction");
+                assertEquals(4, checks.get());
+            } finally {
+                session.finish.countDown();
+            }
+            assertEquals("final", pending.get(5, TimeUnit.SECONDS).text());
+            assertEquals(5, checks.get());
+            assertFalse(agent.canContinueChat());
+            assertThrows(IOException.class, () -> agent.steer(request, "late"));
+            assertThrows(RoundFailure.class, () -> agent.executePublicationTurn(message, LIMIT, IGNORE, () -> fail()));
+            assertEquals(List.of("round:chosen", "turn:xhigh", "await", "steer:correction", "closed"), session.events);
+            assertEquals(1, session.released);
+        }
+    }
+
     @Test void concurrentAutomaticRoundsReturnOnlyTheirOwnCountsAndKeepProposalTextPrivate() throws Exception {
         var message = new ResearchInstructions.Message("role", "input");
         session.result = new Completion("completed", "private proposal", FailureKind.NONE, 0, 11, 7);

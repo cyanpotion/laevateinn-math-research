@@ -123,6 +123,7 @@ public final class ResearchAgent implements AutoCloseable {
         final Runnable turnApproval;
         final UUID coordinatorRequest;
         final List<Turn> initialHistory;
+        final Stage idleStage;
         final CountDownLatch finished = new CountDownLatch(1);
         Thread watchdog;
         volatile boolean interruptedByDeadline;
@@ -138,22 +139,18 @@ public final class ResearchAgent implements AutoCloseable {
         }
 
         RoundState(long started, ResearchTools tools, boolean stageReply) {
-            this(started, tools, stageReply, null, null, List.of());
+            this(started, tools, stageReply, null, null, List.of(), null);
         }
 
         RoundState(long started, ResearchTools tools, boolean stageReply, Runnable turnApproval, UUID coordinatorRequest,
-                   List<Turn> initialHistory) {
+                   List<Turn> initialHistory, Stage idleStage) {
             this.started = started;
             this.tools = tools;
             this.stageReply = stageReply;
             this.turnApproval = turnApproval;
             this.coordinatorRequest = coordinatorRequest;
             this.initialHistory = List.copyOf(initialHistory);
-        }
-
-        Stage idleStage() {
-            if (turnApproval == null) return null;
-            return coordinatorRequest == null ? Stage.CHAT_IDLE : Stage.COORDINATOR_IDLE;
+            this.idleStage = idleStage;
         }
 
         // Join even on cancellation. A late timer must never interrupt the caller's next job.
@@ -217,7 +214,8 @@ public final class ResearchAgent implements AutoCloseable {
     private final boolean webSearch;
     private boolean chatCitations;
     private String chatInstructions;
-    private UUID activeCoordinator;
+    private UUID steerRequest;
+    private Runnable publicationApproval;
     private long contextWindow;
     private long autoCompactTokenLimit;
     private final Function<CodexNetwork, ResearchSession.Provider> provider;
@@ -479,8 +477,21 @@ public final class ResearchAgent implements AutoCloseable {
     public MeteredRound executeChatTurn(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
                                         Runnable approval, List<Turn> initialHistory)
             throws IOException, InterruptedException {
-        var round = new RoundState(clock.nanoTime(), null, false, Objects.requireNonNull(approval), null, initialHistory);
+        var round = new RoundState(clock.nanoTime(), null, false, Objects.requireNonNull(approval), null,
+                initialHistory, Stage.CHAT_IDLE);
         return executeLiveTurn(message, timeout, delta, round);
+    }
+
+    /**
+     * A reviewed submission or preprint exchange uses the chat context limits, but closes after one turn.
+     * Only a steer addressed to this agent's request ID can add to the approved material.
+     */
+    public MeteredRound executePublicationTurn(ResearchInstructions.Message message, Duration timeout,
+                                                Consumer<String> delta, Runnable approval) throws IOException {
+        if (webSearch) throw new Notice("投稿与预印本对话须使用未开启检索的独立会话。");
+        var round = new RoundState(clock.nanoTime(), null, false, Objects.requireNonNull(approval), null,
+                List.of(), null);
+        return completeRound(message, timeout, delta, round);
     }
 
     /** Each approved coordinator turn retains its own durable claim, grant, receipt and steer destination. */
@@ -488,7 +499,7 @@ public final class ResearchAgent implements AutoCloseable {
                                                 ResearchTools tools, Runnable approval)
             throws IOException, InterruptedException {
         var round = new RoundState(clock.nanoTime(), Objects.requireNonNull(tools), true,
-                Objects.requireNonNull(approval), Objects.requireNonNull(request), List.of());
+                Objects.requireNonNull(approval), Objects.requireNonNull(request), List.of(), Stage.COORDINATOR_IDLE);
         try {
             return executeLiveTurn(message, timeout, ignored -> {}, round);
         } catch (RoundFailure failure) {
@@ -518,9 +529,9 @@ public final class ResearchAgent implements AutoCloseable {
                     throw round.failure("本轮请求已停止。");
                 }
                 pendingTurn = null;
-                activeCoordinator = null;
+                steerRequest = null;
                 worker = null;
-                stage = round.idleStage();
+                stage = round.idleStage;
                 idle = true;
             }
             return result;
@@ -604,7 +615,7 @@ public final class ResearchAgent implements AutoCloseable {
     }
 
     private synchronized void begin(RoundState round) throws RoundFailure {
-        if (stage != Stage.NEW && stage != round.idleStage()) {
+        if (stage != Stage.NEW && stage != round.idleStage) {
             if (invoked) round.delivery = Delivery.UNKNOWN;
             throw round.failure("本次研究请求已经使用或取消，不能重复提交。");
         }
@@ -618,7 +629,8 @@ public final class ResearchAgent implements AutoCloseable {
         round.failureObserver = failureObserver;
         // A retained coordinator uses the same agent for one paper delegation only.
         if (round.coordinatorRequest == null) failureObserver = null;
-        activeCoordinator = round.coordinatorRequest;
+        publicationApproval = round.idleStage == null ? round.turnApproval : null;
+        steerRequest = publicationApproval == null ? round.coordinatorRequest : requestId;
         worker = Thread.currentThread();
         stage = Stage.STARTING;
     }
@@ -629,7 +641,7 @@ public final class ResearchAgent implements AutoCloseable {
         if (!validInput(input, timeout, delta)) {
             throw new IllegalArgumentException("请提供研究资料、正数时限和回复接收器。");
         }
-        if (round.turnApproval == null) begin(round);
+        if (round.idleStage == null) begin(round);
         String proposal;
         CodexAppServer.Completion result;
         ResearchSession completed;
@@ -694,7 +706,7 @@ public final class ResearchAgent implements AutoCloseable {
                         + discussion.prompt().header() + proposal;
             }
         } finally {
-            if (round.turnApproval == null) shutdown();
+            if (round.idleStage == null) shutdown();
         }
         // Closing the process and releasing the advisor may race with logout or cancellation.
         requireGrant(completed);
@@ -885,7 +897,7 @@ public final class ResearchAgent implements AutoCloseable {
         synchronized (controls) {
             ResearchSession target;
             synchronized (this) {
-                if (!running() || chatInstructions != null || !Objects.equals(request, activeCoordinator)) {
+                if (!running() || chatInstructions != null || !Objects.equals(request, steerRequest)) {
                     throw new IOException("当前没有可补充说明的研究请求。");
                 }
                 if (Thread.currentThread().isInterrupted()) throw new IOException("本次补充说明已取消，未发送。");
@@ -894,6 +906,7 @@ public final class ResearchAgent implements AutoCloseable {
             }
             try {
                 requireSendGrant(target);
+                if (publicationApproval != null) publicationApproval.run();
                 if (!running()) throw new IOException();
                 // A sender interrupted while waiting for the controls or grant has sent nothing.
                 // Leave the paper running so it can receive a later approved instruction.
@@ -901,6 +914,7 @@ public final class ResearchAgent implements AutoCloseable {
                     target.steer(approvedText);
                     if (!running()) throw new IOException();
                     requireGrant(target);
+                    if (publicationApproval != null) publicationApproval.run();
                     // The grant lookup may have waited while the turn was cancelled or expired.
                     if (!running()) throw new IOException();
                     return;

@@ -42,7 +42,10 @@ final class StudioSubmissionModel {
     private final Advisor.Choice choice;
     private final Model model;
     private final String route;
+    private final UUID request = UUID.randomUUID();
     private final AtomicBoolean sent = new AtomicBoolean();
+    private final AtomicBoolean steering = new AtomicBoolean();
+    private volatile ResearchAgent active;
 
     // Codex startup can outlive both a version change and a journal registration in another window.
     private record Manuscript(Notebook book, String id, int edition, String registration) {
@@ -120,6 +123,26 @@ final class StudioSubmissionModel {
         }
     }
 
+    /** A UI hint only. The worker rechecks the native turn and the original approval before dispatch. */
+    boolean canSteer() {
+        var agent = active;
+        return agent != null && agent.running() && !steering.get();
+    }
+
+    void steer(String text) throws IOException {
+        if (!safe(text)) throw new IOException("请核对插话内容，移除凭据、本机路径或内部标记。");
+        var agent = active;
+        if (agent == null || !agent.running() || !steering.compareAndSet(false, true))
+            throw new IOException("当前没有可插话的对话。");
+        try {
+            if (!agent.canAwaitTurn()) throw new IOException("无法核实当前轮次或授权，插话未发送。");
+            // The agent holds completion until the matching turn/steer receipt and both approval checks.
+            agent.steer(request, text);
+        } finally {
+            steering.set(false);
+        }
+    }
+
     String send(String instructions, String prompt, Consumer<String> delta) throws IOException, InterruptedException {
         return send(instructions, prompt, delta, (owner, state, request, selected, search) -> {
             Path executable = room.codex.verified();
@@ -137,14 +160,14 @@ final class StudioSubmissionModel {
         verify();
         var preview = new Preview(delta);
         String answer;
-        try (var agent = codex.open(account.id(), room.profile.resolve("submission-codex"),
-                UUID.randomUUID(), choice, false)) {
+        try (var agent = codex.open(account.id(), room.profile.resolve("submission-codex"), request, choice, false)) {
             agent.useChatContext(model.contextWindow(), model.autoCompactTokenLimit());
             synchronized (room.network) {
                 if (room.network.damaged() || !room.network.setting().equals(route)) throw new IOException(CHANGED);
                 agent.useNetwork(room.network);
             }
-            answer = agent.executeChatTurn(new Message(instructions, prompt), ResearchAgent.UNTIL_COMPLETION,
+            active = agent;
+            answer = agent.executePublicationTurn(new Message(instructions, prompt), ResearchAgent.UNTIL_COMPLETION,
                     preview, this::checkTurn).text();
         } catch (ResearchAgent.RoundFailure failure) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -154,6 +177,8 @@ final class StudioSubmissionModel {
         } catch (IOException | RuntimeException failure) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             throw new IOException("请核对随包原版 Codex、账号授权和网络。游戏未改用其他通道。");
+        } finally {
+            active = null;
         }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         if (!safe(answer)) throw new IOException("回复可能含凭据、本机路径或内部标记，未采用。");

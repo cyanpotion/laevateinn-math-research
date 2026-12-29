@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
@@ -32,6 +33,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.xenoamess.cyan_potion.laevateinn.StudioExecution.Feature.CHAT;
@@ -53,6 +56,10 @@ class StudioSubmissionModelTest {
             请根据上次的讨论补充英文亮点。
             """;
     private static final String ANSWER = "这是完整回复。";
+    private static final String CORRECTION = "  请更正通讯作者邮箱为 new@example.test。\n";
+    private static final String ACK = """
+            {"id":3,"result":{"turnId":"A"}}
+            """;
     private static final String STREAM = """
             {"method":"item/reasoning/textDelta","params":{"threadId":"T","turnId":"A","delta":"private"}}
             {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"正在起草。"}}
@@ -118,6 +125,101 @@ class StudioSubmissionModelTest {
 
     private String send(StudioSubmissionModel model) throws IOException, InterruptedException {
         return model.send(RULES, PROMPT, preview::append, launch());
+    }
+
+    private FutureTask<String> streaming(StudioSubmissionModel model) throws Exception {
+        codex.events = STREAM;
+        var ready = new CountDownLatch(1);
+        var task = new FutureTask<>(() -> model.send(RULES, PROMPT, part -> ready.countDown(), launch()));
+        Thread.startVirtualThread(task);
+        assertTrue(ready.await(5, TimeUnit.SECONDS));
+        assertTrue(model.canSteer());
+        return task;
+    }
+
+    private FutureTask<Void> pendingSteer(StudioSubmissionModel model) throws Exception {
+        var steer = new FutureTask<Void>(() -> {
+            model.steer(CORRECTION);
+            return null;
+        });
+        Thread.startVirtualThread(steer);
+        var frame = codex.pipe.pendingControl();
+        assertEquals("turn/steer", frame.path("method").textValue());
+        assertEquals("T", frame.at("/params/threadId").textValue());
+        assertEquals("A", frame.at("/params/expectedTurnId").textValue());
+        assertEquals(1, frame.at("/params/input").size());
+        assertEquals(CORRECTION, frame.at("/params/input/0/text").textValue());
+        assertFalse(model.canSteer());
+        return steer;
+    }
+
+    @Test void onlyOneApprovedSteerAtATimeCanReachThisTurn() throws Exception {
+        var model = StudioSubmissionModel.prepare(room);
+        assertFalse(model.canSteer());
+        assertThrows(IOException.class, () -> model.steer("尚未开始"));
+        codex.beforeTurn = () -> assertFalse(model.canSteer());
+        var task = streaming(model);
+        try {
+            for (String text : List.of(" ", "password=private", "C:\\Users\\me", "<<<DRAFT>>>"))
+                assertThrows(IOException.class, () -> model.steer(text));
+            var steer = pendingSteer(model);
+            assertThrows(IOException.class, () -> model.steer("重复点击"));
+            codex.pipe.send(ACK + COMPLETED);
+            steer.get();
+            assertEquals(ANSWER, task.get());
+            assertFalse(model.canSteer());
+            assertThrows(IOException.class, () -> model.steer("本轮已结束"));
+            assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(3));
+            assertFalse(codex.pipe.isAlive());
+        } finally {
+            task.cancel(true);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"grant", "usage", "model", "route", "pending-ack"})
+    void changedApprovalBeforeDispatchOrDuringAcknowledgementCannotApproveASteer(String change) throws Exception {
+        var model = StudioSubmissionModel.prepare(room);
+        var task = streaming(model);
+        try {
+            var steer = change.equals("pending-ack") ? pendingSteer(model) : null;
+            switch (change) {
+                case "grant" -> {
+                    room.advisor.logout(owner);
+                    login();
+                }
+                case "usage" -> SyntheticAccounts.open(room.profile).markUsageLimited(owner);
+                case "route" -> new NetworkProxy(room.profile).save("127.0.0.1:5432");
+                default -> room.advisor.select("chosen", "xhigh");
+            }
+            if (steer != null) {
+                codex.pipe.send(ACK + COMPLETED);
+                assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, steer::get).getCause());
+            } else {
+                assertThrows(IOException.class, () -> model.steer(CORRECTION));
+                assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(2));
+            }
+            assertThrows(ExecutionException.class, task::get);
+            assertFalse(model.canSteer());
+            assertFalse(codex.pipe.isAlive());
+        } finally {
+            task.cancel(true);
+        }
+    }
+
+    @Test void wrongTurnReceiptStopsTheExchangeWithoutStartingAnotherTurn() throws Exception {
+        var model = StudioSubmissionModel.prepare(room);
+        var task = streaming(model);
+        try {
+            var steer = pendingSteer(model);
+            codex.pipe.send(ACK.replace("\"A\"", "\"B\"") + COMPLETED);
+            assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, steer::get).getCause());
+            assertThrows(ExecutionException.class, task::get);
+            assertFalse(model.canSteer());
+            assertFalse(codex.pipe.isAlive());
+            assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(3));
+        } finally {
+            task.cancel(true);
+        }
     }
 
     @Test void isolatedOneShotUsesTheSelectedModelAndWindowAndKeepsChatUntouched() throws Exception {
@@ -308,6 +410,60 @@ class StudioSubmissionModelTest {
         assertInstanceOf(InterruptedException.class, assertThrows(ExecutionException.class, task::get).getCause());
         assertFalse(codex.pipe.isAlive());
         assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(2));
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
+    void bundledCodexKeepsBothCorrectionsOnTheOpenTurn(@TempDir Path root) throws Exception {
+        var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
+        accounts.select(owner);
+        room.advisor.select("gpt-5.4", "high");
+        var model = StudioSubmissionModel.prepare(room);
+        var posts = new LinkedBlockingQueue<HttpExchange>();
+        String reminder = "请保留原始稿号。";
+        String partial = """
+                data: {"type":"response.created","response":{"id":"resp_old","status":"in_progress"}}
+
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_old","role":"assistant","phase":"final_answer","content":[]}}
+
+                data: {"type":"response.output_text.delta","item_id":"msg_old","output_index":0,"content_index":0,"delta":"正在起草。"}
+
+                """;
+        CodexRoundProbeTest.runLocal(root, accounts.accessToken(owner), posts::add, server -> {
+            var deltas = new LinkedBlockingQueue<String>();
+            var result = new FutureTask<>(() -> model.send(RULES, PROMPT, deltas::add,
+                    (id, state, request, choice, search) -> SyntheticDiscussion.bind(accounts, id,
+                            state.resolve(id.toString()), request, new RuleLoader(root.resolve("unused")), server)));
+            Thread.startVirtualThread(result);
+            try (var first = posts.poll(10, TimeUnit.SECONDS)) {
+                assertNotNull(first);
+                CodexRoundProbeTest.checkRequest(root, JSON.readTree(first.getRequestBody()), RULES, PROMPT);
+                CodexRoundProbeTest.stream(first, partial);
+                assertEquals("正在起草。", deltas.poll(10, TimeUnit.SECONDS));
+                assertTrue(model.canSteer());
+                model.steer(CORRECTION);
+                try (var second = posts.poll(10, TimeUnit.SECONDS)) {
+                    assertNotNull(second);
+                    CodexRoundProbeTest.checkRequest(root, JSON.readTree(second.getRequestBody()), RULES, PROMPT, CORRECTION);
+                    CodexRoundProbeTest.stream(second, partial.replace("正在起草", "正在修改"));
+                    assertEquals("正在修改。", deltas.poll(10, TimeUnit.SECONDS));
+                    assertTrue(model.canSteer());
+                    model.steer(reminder);
+                    try (var last = posts.poll(10, TimeUnit.SECONDS)) {
+                        assertNotNull(last);
+                        CodexRoundProbeTest.checkRequest(root, JSON.readTree(last.getRequestBody()),
+                                RULES, PROMPT, CORRECTION, reminder);
+                        CodexRoundProbeTest.stream(last, CodexWebSearchProbeTest.chatResponse(ANSWER, null, null));
+                    }
+                }
+                assertEquals(ANSWER, result.get(10, TimeUnit.SECONDS));
+                assertFalse(model.canSteer());
+                assertFalse(server.connected());
+                assertTrue(posts.isEmpty());
+            } finally {
+                result.cancel(true);
+            }
+        });
     }
 
     @Test
