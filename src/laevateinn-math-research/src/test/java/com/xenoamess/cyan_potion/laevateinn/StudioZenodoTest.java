@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -117,6 +118,87 @@ final class StudioZenodoTest {
                 + "授权公开到沙盒 " + sha.substring(0, 12);
     }
 
+    private SubmissionHistory.Log preprints() throws IOException {
+        return SubmissionHistory.readPreprints(home, book.collection(), id);
+    }
+
+    @Test void aNewMessageDuringDataSelectionOrReadbackInvalidatesOnlyThatConfirmation() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var selection = setup(credentials);
+            signIn(credentials);
+            book.saveRun(id, pass(sha));
+            var first = new StudioZenodo.Conversation(selection, home);
+            assertTrue(selection.preview(null).fresh());
+            SubmissionHistory.appendPreprint(home, book.collection(), id, null, 1, "PLAYER", "我想修改附件。");
+            var finalPreview = selection.preview();
+            assertTrue(first.execute(finalPreview, confirm(finalPreview)).contains("对话已变化"));
+            assertTrue(server.requests.isEmpty());
+            assertFalse(Files.exists(home.resolve("player/zenodo-contributions")));
+            var missing = selection.preview();
+            assertTrue(new StudioZenodo.Conversation(selection, home).execute(missing, missing.form())
+                    .contains("未确认"));
+            assertEquals(1, preprints().size());
+            assertTrue(server.requests.isEmpty());
+
+            var release = new StudioZenodo.Conversation(selection, home);
+            var preview = selection.preview();
+            server.lost = true;
+            assertTrue(release.execute(preview, confirm(preview)).contains("发布结果待确认"));
+            int sent = server.requests.size();
+            var retry = new StudioZenodo.Conversation(selection, home);
+            var recovery = selection.preview();
+            SubmissionHistory.appendPreprint(home, book.collection(), id, preprints().head(), 1, "PLAYER", "先等等。");
+            String query = "仅查询沙盒 " + sha.substring(0, 12);
+            assertTrue(retry.execute(recovery, recovery.form() + query).contains("对话已变化"));
+            assertEquals(sent, server.requests.size());
+            var active = selection.preview();
+            var read = new StudioZenodo.Conversation(selection, home);
+            assertTrue(read.execute(active, active.form() + query).contains("10.5072/zenodo.123"));
+            assertTrue(server.requests.subList(sent, server.requests.size()).stream().allMatch(r -> r.startsWith("GET ")));
+            var entries = preprints().entries();
+            assertEquals(List.of("PLAYER", "APPROVED", "RESULT", "PLAYER", "PUBLISH", "RESULT"),
+                    entries.stream().map(SubmissionHistory.Entry::kind).toList());
+            assertTrue(entries.get(1).text().contains("授权"));
+            assertTrue(entries.get(2).text().contains("发布结果待确认"));
+            assertFalse(entries.get(2).text().contains("DOI"));
+            assertTrue(entries.get(4).text().contains("只读核对"));
+            assertFalse(entries.get(4).text().contains("授权"));
+            assertTrue(entries.getLast().text().contains("10.5072/zenodo.123"));
+            assertTrue(entries.getLast().text().contains("沙盒"));
+            for (var row : entries) {
+                assertEquals(1, row.edition());
+                for (var hidden : List.of("local", "mock-test", "Test, Alice", "private-check", "本人核查过程",
+                        "确认=", home.toString(), STATEMENT, sha.substring(0, 12))) assertFalse(row.text().contains(hidden));
+            }
+            assertTrue(SubmissionHistory.read(home, book.collection(), id).entries().isEmpty());
+        }
+    }
+
+    @Test void conversationChangeDuringReleaseStopsNextWriteAndKeepsTheRealJournalOutcome() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var source = setup(credentials);
+            signIn(credentials);
+            book.saveRun(id, pass(sha));
+            var selection = new StudioZenodo.Selection(book, id, 1, HOME, source.profile(), credentials,
+                    (notebook, paper, event) -> {
+                        source.archive().verify(notebook, paper, event);
+                        if (server.requests.isEmpty()) return;
+                        var log = preprints();
+                        assertEquals("APPROVED", log.entries().getLast().kind());
+                        SubmissionHistory.appendPreprint(home, book.collection(), id, log.head(), 1, "PLAYER", "暂停上传。");
+                    });
+            var conversation = new StudioZenodo.Conversation(selection, home);
+            var preview = selection.preview();
+            String report = conversation.execute(preview, confirm(preview));
+            assertTrue(report.contains("编号 123") && report.contains("已有草稿") && report.contains("未写入"), report);
+            assertEquals(List.of("POST /api/deposit/depositions"), server.requests);
+            assertEquals(List.of("APPROVED", "PLAYER"),
+                    preprints().entries().stream().map(SubmissionHistory.Entry::kind).toList());
+            var journal = new PublicationJournal(source.profile().resolve("publications"), "local", SANDBOX, id, "v1", sha);
+            assertEquals(PublicationJournal.Recovery.INSPECT_DRAFT, journal.recovery());
+        }
+    }
+
     private void recordStepFourPass() throws Exception {
         String revision = LessonBook.revision(book.store(), id);
         var step = ResearchRun.start(id, 4, 10).dispatch(revision, "rules");
@@ -137,7 +219,11 @@ final class StudioZenodoTest {
             var preview = selection.preview();
             assertFalse(preview.form().contains("同版有全文结论清单和全量本机通过回执"));
             assertTrue(preview.form().contains("暂无可核实的本版全量通过回执"));
-            assertTrue(preview.execute(confirm(preview)).contains("10.5072/zenodo.123"));
+            var conversation = new StudioZenodo.Conversation(selection, home);
+            assertTrue(conversation.execute(preview, confirm(preview)).contains("10.5072/zenodo.123"));
+            assertEquals(List.of("APPROVED", "RESULT"),
+                    preprints().entries().stream().map(SubmissionHistory.Entry::kind).toList());
+            assertTrue(preprints().entries().getLast().text().contains("本版 DOI 10.5072/zenodo.123"));
         }
     }
 
@@ -810,8 +896,12 @@ final class StudioZenodoTest {
             assertEquals(writesDone, server.requests.size());
             query(room);
             assertTrue(room.report.contains("403") && room.report.contains("令牌"), room.report);
+            var failed = preprints().entries();
+            assertEquals(List.of("PUBLISH", "RESULT"), failed.stream().map(SubmissionHistory.Entry::kind).toList());
+            assertTrue(failed.getLast().text().contains("未完成"));
+            assertFalse(failed.getLast().text().contains("403") || failed.getLast().text().contains("令牌"));
             assertEquals(history, journal.history());
-            press(room, "report_close");
+            assertTrue(room.input("ui_key", JSON.createObjectNode().put("key", "ESCAPE")).path("ok").asBoolean());
             assertEquals(ResearchSession.Screen.RESEARCH, room.screen);
             click(room, "preprint_open");
             click(room, "zenodo_credentials");
@@ -820,6 +910,11 @@ final class StudioZenodoTest {
             query(room);
             assertTrue(room.report.contains("主 PDF 和 research.zip") && room.report.contains("未续传或发布"),
                     room.report);
+            var recovered = preprints().entries();
+            assertEquals(List.of("PUBLISH", "RESULT", "PUBLISH", "RESULT"),
+                    recovered.stream().map(SubmissionHistory.Entry::kind).toList());
+            assertTrue(recovered.getLast().text().contains("已有草稿"));
+            assertFalse(recovered.getLast().text().contains("DOI"));
             assertEquals(history, journal.history());
             assertEquals(id, room.paper.id());
             assertEquals(1, room.edition);

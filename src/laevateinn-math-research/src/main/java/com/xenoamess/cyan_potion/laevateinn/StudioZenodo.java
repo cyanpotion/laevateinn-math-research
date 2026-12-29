@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
 import com.xenoamess.cyan_potion.laevateinn.preprints.ResearchSupplement;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk.Publication;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.SubmissionHistory;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -33,7 +34,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -43,6 +46,7 @@ final class StudioZenodo {
     private static final String CHANGED = "稿件、规范、证据或账号已变化，请重新核对发布预览。";
     private static final String INCOMPLETE = "请先核对本版正式 PDF、公开元数据、署名和第 6 步引用回执。";
     private static final String INTERRUPTED = "操作未能完成。请在预印本预检中核对已有草稿和发布记录，勿重复提交。";
+    private static final String THREAD_CHANGED = "预印本对话已变化或无法核对，请重新打开后再确认。";
     private static final String RIGHTS = "我已逐页核对正文、图片和作者，取得全体作者授权，确认材料权利、许可、AI 披露与期刊政策，接受已列风险。";
 
     private StudioZenodo() {}
@@ -120,30 +124,39 @@ final class StudioZenodo {
     }
 
     static void request(ResearchSession s, Path home, Path profile) throws IOException {
-        request(s, home, profile, null);
+        request(s, home, profile, () -> {});
     }
 
-    private static void request(ResearchSession s, Path home, Path profile, List<Path> data) {
+    static void request(ResearchSession s, Path home, Path profile, Runnable refresh) throws IOException {
+        var selection = new Selection(s.notebook, s.paper.id(), s.edition, home, profile, s.zenodoCredentials);
+        request(s, selection, null, null, refresh);
+    }
+
+    private static void request(ResearchSession s, Selection selection, Conversation previous, List<Path> data,
+                                Runnable refresh) {
         var paper = s.paper;
         var report = s.report;
-        var selection = new Selection(s.notebook, paper.id(), s.edition, home, profile, s.zenodoCredentials);
+        BooleanSupplier visible = () -> s.screen == ResearchSession.Screen.REPORT && s.report == report
+                && s.paper == paper && s.notebook == selection.book && s.edition == selection.edition;
         s.async("核对本版归档、引用回执与本机发布日志，尚未联网…", () -> {
+            Conversation conversation;
             Preview preview;
             try {
+                // Adding public data opens a second dialog. Only the initial request captures the log head.
+                conversation = previous == null ? new Conversation(selection, selection.home) : previous;
                 preview = selection.preview(data);
             } catch (IOException | IllegalArgumentException invalid) {
                 String notice = safe(invalid, INCOMPLETE);
                 return () -> s.message = notice;
             }
             return () -> {
-                if (s.screen != ResearchSession.Screen.REPORT || s.report != report || s.paper != paper
-                        || s.notebook != selection.book || s.edition != selection.edition) return;
+                if (!visible.getAsBoolean()) return;
                 if (preview.fresh() && data == null) {
                     String hint = "# 将公开归档主稿、源码和同版可核对的证明材料。下一页逐项核对。\n"
                             + "# 需要附上数据时，每行填一个公开数据文件的绝对路径。没有数据可直接确认。\n"
                             + "# 请勿填写账号、令牌、工作区或私人资料。确认发布前不会上传。\n";
                     s.edit("发布预印本  ·  添加公开数据", hint, value -> {
-                        if (value == null || s.report != report) return;
+                        if (value == null || !visible.getAsBoolean()) return;
                         List<Path> files;
                         try {
                             files = value.lines().map(String::strip).filter(line -> !line.isEmpty() && !line.startsWith("#"))
@@ -153,12 +166,12 @@ final class StudioZenodo {
                             s.message = "每行填写一个完整的本机文件路径，或留空。";
                             return;
                         }
-                        request(s, home, profile, files);
+                        request(s, selection, conversation, files, refresh);
                     });
                     return;
                 }
                 s.edit(preview.caption(), preview.form(), form -> {
-                    if (s.report != report) {
+                    if (!visible.getAsBoolean()) {
                         s.message = CHANGED;
                         return;
                     }
@@ -176,20 +189,14 @@ final class StudioZenodo {
                     }
                     s.async(preview.fresh() ? "正在核对本次公开授权，请勿重复操作…"
                             : "只读核对原记录，不重复创建或发布…", () -> {
-                        String message;
-                        try {
-                            message = preview.execute(form);
-                        } catch (IOException | IllegalArgumentException failure) {
-                            message = preview.failure(failure);
-                        }
-                        String result = message;
+                        String result = conversation.execute(preview, form);
                         return () -> {
-                            if (s.report == report && s.screen == ResearchSession.Screen.REPORT
-                                    && s.paper == paper && s.edition == selection.edition && s.notebook == selection.book) {
+                            if (visible.getAsBoolean()) {
                                 s.report = result;
                                 s.reportPage = 0;
                                 s.reportTitle = "Zenodo 预印本";
                                 s.message = "请核对本次处理结果。预印本不计入期刊录用。";
+                                refresh.run();
                             } else {
                                 s.message = "请回到原稿件的预印本预检查看记录。";
                             }
@@ -213,6 +220,95 @@ final class StudioZenodo {
     private static final class Notice extends IOException {
         private static final long serialVersionUID = 1L;
         Notice(String message) { super(message); }
+    }
+
+    /** One native operation. The private report may contain draft details, only journal receipts may enter chat. */
+    private record Reply(String report, Receipt receipt) {
+        @Override public String toString() { return "ZenodoReply"; }
+    }
+
+    static final class Conversation {
+        private final Selection selection;
+        private final Path installation;
+        private UUID head;
+        private boolean started;
+
+        Conversation(Selection selection, Path installation) throws IOException {
+            this.selection = selection;
+            this.installation = installation;
+            head = latest();
+        }
+
+        private UUID latest() throws IOException {
+            try {
+                return SubmissionHistory.readPreprints(installation, selection.book.collection(), selection.id).head();
+            } catch (IOException unavailable) {
+                throw new Notice(THREAD_CHANGED);
+            }
+        }
+
+        private void check() throws IOException {
+            if (!Objects.equals(head, latest())) throw new Notice(THREAD_CHANGED);
+        }
+
+        private void append(String kind, String text) throws IOException {
+            try {
+                head = SubmissionHistory.appendPreprint(installation, selection.book.collection(), selection.id,
+                        head, selection.edition, kind, text).head();
+            } catch (IOException unavailable) {
+                throw new Notice(THREAD_CHANGED);
+            }
+        }
+
+        private void begin(Preview preview) throws IOException {
+            String site = "Zenodo " + preview.site();
+            if (preview.fresh()) append("APPROVED", "作者已核对材料并授权本次公开到 " + site + "。");
+            else append("PUBLISH", "正在只读核对 " + site + " 的原记录，不上传或发布。");
+            started = true;
+        }
+
+        String execute(Preview preview, String input) {
+            if (selection != preview.selection || started) return CHANGED;
+            Reply result;
+            try {
+                result = preview.execute(input, this);
+            } catch (IOException | RuntimeException failure) {
+                if (!started) return preview.failure(failure);
+                // Read the durable checkpoint and save only the local receipt after cancellation.
+                boolean interrupted = Thread.interrupted();
+                try {
+                    return finish(preview.failed(failure), true);
+                } finally {
+                    if (interrupted) Thread.currentThread().interrupt();
+                }
+            }
+            return finish(result, false);
+        }
+
+        private String finish(Reply result, boolean failed) {
+            try {
+                String status = result.receipt == null ? "未能确认发布状态，请核对原站点，勿重复提交。"
+                        : summary(result.receipt);
+                append("RESULT", (failed ? "本次操作未完成。" : "") + status);
+                return result.report;
+            } catch (IOException unavailable) {
+                return result.report + "\n本次结果未写入预印本对话，请以原站点和本机发布日志为准，勿重复提交。";
+            }
+        }
+
+        private static String summary(Receipt receipt) {
+            String site = receipt.site() == Site.SANDBOX ? "Zenodo 沙盒（仅测试）" : "Zenodo 正式站";
+            return site + " · " + switch (receipt.stage()) {
+                case CREATE_REJECTED -> "创建草稿被拒。";
+                case CREATING -> "创建结果未知，请核对原草稿，勿重复创建。";
+                case DRAFT -> "已有草稿，尚未确认公开。";
+                case UPLOADED -> "附件已上传，尚未确认公开。";
+                case PUBLISHING -> "发布结果待确认，请只读核对原记录。";
+                case PENDING -> "已受理，等待公开记录与 DOI 核验。";
+                case VERIFIED -> "已核验公开记录，本版 DOI " + receipt.doi()
+                        + (receipt.conceptDoi().isEmpty() ? "" : "，系列 DOI " + receipt.conceptDoi()) + "。";
+            };
+        }
     }
 
     @FunctionalInterface
@@ -538,25 +634,35 @@ final class StudioZenodo {
         }
 
         String failure(Exception cause) {
+            return failed(cause).report;
+        }
+
+        private Reply failed(Exception cause) {
             String note = safe(cause, INTERRUPTED);
             try {
                 var history = journal.history();
                 // Restoring a backup can bring back a denial from before an uncertain publication.
                 if (history.size() < confirmedHistory.size()
                         || !history.subList(0, confirmedHistory.size()).equals(confirmedHistory)) {
-                    return note + "\n本机发布记录与预览不符，请在原站点核对，勿重复提交。";
+                    return new Reply(note + "\n本机发布记录与预览不符，请在原站点核对，勿重复提交。", null);
                 }
-                if (!history.isEmpty() && history.getLast().receipt().stage() == Stage.CREATE_REJECTED) {
-                    note = safe(cause, "");
-                }
-                return history.isEmpty() ? note : note + "\n最近一次本机记录\n" + outcome(history.getLast().receipt());
+                // A retry that stopped before the reservation has no result of its own.
+                if (history.isEmpty() || fresh() && history.equals(confirmedHistory)) return new Reply(note, null);
+                var last = history.getLast().receipt();
+                if (last.stage() == Stage.CREATE_REJECTED) note = safe(cause, "");
+                return new Reply(note + "\n最近一次本机记录\n" + outcome(last), last);
             } catch (IOException unreadable) {
-                return note + "\n本机日志无法核对，请保留原日志并在原站点核对。";
+                return new Reply(note + "\n本机日志无法核对，请保留原日志并在原站点核对。", null);
             }
         }
 
         String execute(String input) throws IOException {
+            return execute(input, null).report;
+        }
+
+        private Reply execute(String input, Conversation conversation) throws IOException {
             if (input == null || verified() || !used.compareAndSet(false, true)) throw new Notice(CHANGED);
+            if (conversation != null) conversation.check();
             String answer = input.replace("\r\n", "\n");
             recheck();
             if (fresh() && supplement == null) throw new Notice("请确认本次公开材料清单后再发布。");
@@ -566,7 +672,10 @@ final class StudioZenodo {
             var destination = pub.destination();
             try (var client = selection.credentials.open(destination.site(), destination.account(), token)) {
                 var plan = client.prepare(selection.id, "v" + selection.edition, pub.pdf(), pub.metadata(),
-                        prior == null ? null : prior.receipt(), prior == null ? 0 : prior.size(), this::recheck);
+                        prior == null ? null : prior.receipt(), prior == null ? 0 : prior.size(), () -> {
+                            recheck();
+                            if (conversation != null) conversation.check();
+                        });
                 if (!plan.sha256().equals(pub.sha256()) || plan.size() != pub.size()) throw new Notice(CHANGED);
                 if (prior != null) plan = plan.withPreviousSupplement(prior.supplement());
                 if (!supplementHash.isEmpty()) {
@@ -575,6 +684,11 @@ final class StudioZenodo {
                     plan = plan.withSupplement(zip);
                     if (fresh()) ProfileFiles.savePublicationZip(selection.profile, supplementHash, zip);
                 }
+                if (conversation != null) {
+                    recheck();
+                    if (fresh() && !confirmedHistory.equals(journal.history())) throw new Notice(CHANGED);
+                    conversation.begin(this);
+                }
                 if (!fresh()) {
                     if (current.depositId() == 0) {
                         String candidates = client.locateDrafts(plan);
@@ -582,20 +696,21 @@ final class StudioZenodo {
                         // Never present candidates selected using the superseded journal.
                         recheck();
                         String host = destination.site() == Site.SANDBOX ? "sandbox.zenodo.org" : "zenodo.org";
-                        return "第 " + selection.edition + " 版 · " + outcome(current) + previousRecord() + "\n" + candidates
+                        return new Reply("第 " + selection.edition + " 版 · " + outcome(current) + previousRecord()
+                                + "\n" + candidates
                                 + "\n请登录 " + host + " 的原账号，在上传列表的草稿中按编号查找。"
                                 + (prior == null ? "" : "先核对原版和系列，系列不一致时请停止。")
-                                + "核对题名、作者与附件。候选编号和预留 DOI 均不能证明本版已公开。";
+                                + "核对题名、作者与附件。候选编号和预留 DOI 均不能证明本版已公开。", current);
                     }
                     var status = journal.verifyPublic(client, plan, confirmedHistory);
                     if (status.stage() == Stage.DRAFT || status.stage() == Stage.UPLOADED) {
-                        return outcome(status) + "\n" + client.inspectDraft(plan, status.depositId());
+                        return new Reply(outcome(status) + "\n" + client.inspectDraft(plan, status.depositId()), status);
                     }
-                    return outcome(status);
+                    return new Reply(outcome(status), status);
                 }
                 var review = new ZenodoClient.Review(pub.sha256(), contribution, evidence.audit, true);
-                return outcome(journal.publish(client, plan, review, ZenodoClient.Confirmation.PUBLIC_RELEASE,
-                        confirmedHistory));
+                var status = journal.publish(client, plan, review, ZenodoClient.Confirmation.PUBLIC_RELEASE, confirmedHistory);
+                return new Reply(outcome(status), status);
             }
         }
 
