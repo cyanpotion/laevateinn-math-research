@@ -93,6 +93,9 @@ class ReferenceBlindResumeTest {
                 if (independent && message.instructions().contains("仅修复上一份最终交付的格式")) {
                     assertFalse(search);
                     assertNotEquals(readers.getLast(), request);
+                    assertTrue(message.instructions().contains("你本人在本次独立审阅中尚未交付完毕的答复"));
+                    assertTrue(message.input().contains("独立读者的依据"));
+                    assertFalse((message.instructions() + message.input()).contains("初核独有的检索笔记"));
                     fixes++;
                     return new Response(complete(audit("独立读者的依据", ORIGIN)), List.of());
                 }

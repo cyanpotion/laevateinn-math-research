@@ -910,7 +910,7 @@ public final class ResearchPilot implements AutoCloseable {
                     accepted = true;
                     reviewFailure = Unavailable.Issue.INDEPENDENT_FORMAT;
                     try {
-                        var fixed = FormatRepair.read(blind, raw.text(),
+                        var fixed = FormatRepair.readBlind(blind, raw.text(),
                                 text -> {
                                     var received = receive(stage, repaired(raw, text), request, started, true, true, round,
                                             policies, optionalScores);
