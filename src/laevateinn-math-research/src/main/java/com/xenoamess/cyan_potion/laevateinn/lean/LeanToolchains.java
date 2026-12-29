@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.BooleanNode;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import java.io.File;
@@ -42,6 +43,7 @@ public final class LeanToolchains {
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final String ORIGIN = "leanprover/lean4:";
+    private static final String CACHE = "lean-stable.txt";
     private static final String VERSION = "v4\\.(?:0|[1-9]\\d{0,7})\\.(?:0|[1-9]\\d{0,7})";
     private static final Pattern RELEASE = Pattern.compile(VERSION);
     private static final Pattern EXPLICIT = Pattern.compile(VERSION + "(?:-rc[1-9]\\d{0,7})?");
@@ -131,13 +133,13 @@ public final class LeanToolchains {
             }
         }
 
-        /** Empty for cached lists and when the player has not opted in to a refresh. */
+        /** Only a check completed in this session can establish the current release. */
         public Optional<String> latestStable() {
             return verified ? Optional.of(versions.getFirst()) : Optional.empty();
         }
     }
 
-    /** Initial state. No requests occur until an explicit refresh. */
+    /** Initial state before the first successful release check. */
     public static Catalog offline() {
         return new Catalog(List.of(), null, false);
     }
@@ -147,7 +149,32 @@ public final class LeanToolchains {
         return new Catalog(previous.versions(), previous.checkedAt(), false);
     }
 
-    /** Blocking, opt-in metadata refresh. Fetches no executables, credentials or project data. */
+    /** Display the last successful check without treating a saved value as fresh release evidence. */
+    public static Catalog cached(Path profile) {
+        try {
+            var bytes = ProfileFiles.read(profile, "studio", CACHE, 128);
+            if (bytes.isPresent()) {
+                String[] fields = new String(bytes.get(), UTF_8).split("\t", -1);
+                if (fields.length == 2 && RELEASE.matcher(fields[0]).matches()) {
+                    Instant checkedAt = Instant.parse(fields[1]);
+                    if (!checkedAt.isBefore(Instant.EPOCH) && !checkedAt.isAfter(Instant.now())) {
+                        return new Catalog(List.of(fields[0]), checkedAt, false);
+                    }
+                }
+            }
+        } catch (IOException | RuntimeException invalid) {
+            // A damaged display cache must not prevent the player from opening the room.
+        }
+        return offline();
+    }
+
+    /** Persist only the confirmed stable tag and time, separately from the player's Lean preference. */
+    public static void saveCache(Path profile, Catalog fresh) throws IOException {
+        String tag = fresh.latestStable().orElseThrow(() -> new IOException("本次未确认 Lean 正式版。"));
+        ProfileFiles.update(profile, "studio", CACHE, current -> (tag + "\t" + fresh.checkedAt()).getBytes(UTF_8));
+    }
+
+    /** Blocking metadata refresh for a background worker. Fetches no executables, credentials or project data. */
     public static Catalog fetchOfficial() throws IOException, InterruptedException {
         return fetchOfficial(ProxySelector.getDefault());
     }
@@ -280,7 +307,7 @@ public final class LeanToolchains {
         var existing = readLock(store.open(paperId).directory());
         if (existing.isPresent()) return existing.get();
         String pin = resolve(choice, catalog).orElseThrow(() ->
-                new IOException("请先联网核对最新正式版，或为本篇选择确切的 Lean 版本"));
+                new IOException("本次尚未确认最新正式版，请稍后再试或为本篇选择确切的 Lean 版本。"));
         store.saveEvidence(paperId, "lean/lean-toolchain", Optional.empty(), (pin + "\n").getBytes(UTF_8));
         return pin;
     }

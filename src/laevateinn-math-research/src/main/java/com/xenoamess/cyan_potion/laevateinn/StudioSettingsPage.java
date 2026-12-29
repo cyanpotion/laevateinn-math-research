@@ -33,12 +33,12 @@ final class StudioSettingsPage {
         c.text(fit(c.metrics(17), s.collection.toString(), FULL, true), LEFT, 278, 17, INK);
 
         section(c, "02", "研究环境", 319);
-        action(c, 0, 333, "lean", "选择版本", false, ready);
-        action(c, 1, 333, "releases", "联网核对", false, ready);
+        if (ready) c.button("lean", "选择 Lean 版本", LEFT, 333, HALF, HEIGHT, false, true);
+        else c.disabledButton("选择 Lean 版本", LEFT, 333, HALF, HEIGHT);
         action(c, 2, 333, "schedule", "研究调度", false, drawSettings);
         action(c, 3, 333, "proof_settings", "证明环境", false, idle);
         String version = s.lean.version().equals("stable")
-                ? "最新正式版 · " + s.releases.latestStable().orElse("待联网核对")
+                ? s.leanRefresh.description(s.releases)
                 : s.lean.version() + (s.lean.prerelease() ? " · 预发行" : "");
         c.lines("新论文的 Lean 版本    " + version, LEFT, 402, FULL, 18, 1, INK);
 

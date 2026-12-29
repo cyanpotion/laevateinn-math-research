@@ -729,7 +729,7 @@ public final class Notebook {
     public String correctLeanPin(Paper paper, ResearchRun progress, String oldPin,
                                  LeanToolchains.Selection selection, LeanToolchains.Catalog catalog) throws IOException {
         String next = LeanToolchains.resolve(selection, catalog)
-                .orElseThrow(() -> new IOException("请先联网核对最新正式版，或填写确切版本。"));
+                .orElseThrow(() -> new IOException("本次尚未确认最新正式版，请稍后再试或填写确切版本。"));
         String file = "lean/lean-toolchain";
         var before = store.readEvidence(paper.id(), file, 256);
         if (before.isEmpty()) throw new IOException("原版本锁已不存在，请重新核对。");

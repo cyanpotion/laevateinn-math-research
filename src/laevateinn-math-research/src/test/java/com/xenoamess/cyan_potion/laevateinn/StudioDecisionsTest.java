@@ -430,7 +430,7 @@ final class StudioDecisionsTest {
             var dialog = new Dialog();
             StudioDecisions.handle(s, profile, "pin_lean", dialog);
             dialog.accept.accept("stable");
-            assertTrue(s.message.contains("联网核对"));
+            assertTrue(s.message.contains("自动核对"));
             dialog.accept.accept("v4.29.0-rc1");
             assertTrue(dialog.text.contains("预发布"));
             var dir = s.paper.directory();
@@ -442,6 +442,20 @@ final class StudioDecisionsTest {
             assertEquals("leanprover/lean4:v4.29.0-rc1", dialog.text);
             dialog.accept.accept(dialog.text);
             assertTrue(s.message.contains("已固定"));
+        }
+    }
+
+    @Test void aStableCheckThatFinishesDuringEditingIsFrozenAtConfirmation() throws IOException {
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "pin_lean", dialog);
+            assertEquals("stable", dialog.text);
+            s.releases = new LeanToolchains.Catalog(List.of("v4.29.0"), java.time.Instant.now(), true);
+            dialog.accept.accept("stable");
+            assertTrue(dialog.text.contains("leanprover/lean4:v4.29.0"));
+            s.releases = new LeanToolchains.Catalog(List.of("v4.30.0"), java.time.Instant.now(), true);
+            dialog.accept.accept(dialog.text);
+            assertEquals("leanprover/lean4:v4.29.0", LeanToolchains.readLock(s.paper.directory()).orElseThrow());
         }
     }
 }

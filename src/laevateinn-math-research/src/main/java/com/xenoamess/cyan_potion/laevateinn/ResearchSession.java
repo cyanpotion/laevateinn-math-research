@@ -320,7 +320,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     Notebook notebook;
     Path collection;
     LeanToolchains.Selection lean;
-    LeanToolchains.Catalog releases = LeanToolchains.offline();
+    LeanToolchains.Catalog releases;
+    final StudioLeanReleases leanRefresh = new StudioLeanReleases();
     List<Card> cards = List.of();
     StudioTopicFilter topicFilter = StudioTopicFilter.ALL;
     int poolTotal;
@@ -364,6 +365,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         budget = new StudioBudget(this.profile);
         ledger = new com.xenoamess.cyan_potion.laevateinn.dispatch.DiscussionLedger(this.profile);
         lean = LeanToolchains.choose(Preference.LEAN.read(this.profile).orElse("stable"));
+        releases = LeanToolchains.cached(this.profile);
         collection = Path.of(Preference.COLLECTION.read(this.profile).orElse(this.home.resolve("researches").toString()));
         notebook = new Notebook(this.home, this.profile, collection);
         queue.attach();
@@ -400,6 +402,19 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         message = preferences.damaged() ? ROOM_OPTIONS_DAMAGED
                 : settingsOk ? welcome() : "部分日常设置或记录未能读取，研究笔记仍可打开。";
+    }
+
+    /** Called once by the game launcher, after loading the local profile and network route. */
+    public void startLeanReleaseCheck() {
+        startLeanReleaseCheck(LeanToolchains::fetchOfficial);
+    }
+
+    void startLeanReleaseCheck(StudioLeanReleases.Query query) {
+        leanRefresh.start(profile, network, query, result -> updates.add(() -> {
+            if (quit || !leanRefresh.accept(result)) return;
+            if (result.catalog() != null) releases = result.catalog();
+            revision++;
+        }));
     }
 
     private static final String ROOM_OPTIONS_DAMAGED =
@@ -2184,16 +2199,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         lean = choice;
                         message = "已保存新论文使用的版本偏好，现有论文的锁定版本保持不变。";
                     });
-            case "releases" -> {
-                releases = LeanToolchains.offline(releases);
-                async("正在核对官方 Lean 版本", () -> {
-                    var catalog = LeanToolchains.fetchOfficial(network);
-                    return () -> {
-                        releases = catalog;
-                        message = "已核实最新正式版 " + catalog.latestStable().orElseThrow() + "。";
-                    };
-                });
-            }
             case "models" -> accounts.press(this, id);
             case "watch_settings" -> watch.settings(this);
             case "watch_check" -> watch.check(this);
@@ -2984,6 +2989,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     @Override public void close() {
+        leanRefresh.close();
         closeSubmission();
         leaveReading();
         zenodoSettingsVisit = null;

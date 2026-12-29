@@ -146,7 +146,7 @@ final class StudioLeanTest extends ProofLaunchSettings {
         String stable = inspect(LeanToolchains.latest());
         assertTrue(stable.contains("stable 跟随最新正式版"));
         assertTrue(stable.contains("待配置"));
-        assertTrue(stable.contains("固定 Lean") && stable.contains("联网核对"));
+        assertTrue(stable.contains("固定 Lean") && stable.contains("启动时会自动核对"));
         assertTrue(inspect(LeanToolchains.choose("4.10.0")).contains("待配置"));
         assertFalse(Files.exists(paper.resolve("lean")));
         assertFalse(Files.exists(paper.resolve("research")));

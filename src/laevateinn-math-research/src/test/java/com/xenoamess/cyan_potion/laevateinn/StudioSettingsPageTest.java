@@ -23,7 +23,7 @@ final class StudioSettingsPageTest {
     private static final Rectangle PANEL = new Rectangle(58, 115, 807, 598);
     private static final Set<String> NAVIGATION = Set.of("rule_library", "literature_watch", "accounts", "network");
     private static final Set<String> OFFLINE = Set.of("identity", "collection", "legacy_preview", "copy_collection",
-            "zenodo_settings", "proof_settings", "lean", "releases", "schedule", "execution_settings", "verify_codex");
+            "zenodo_settings", "proof_settings", "lean", "schedule", "execution_settings", "verify_codex");
 
     @Test void inProgressSettingsKeepNavigationAndDimLockedActionsInPlace(@TempDir Path home) throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
@@ -32,6 +32,11 @@ final class StudioSettingsPageTest {
             var actions = new HashSet<>(OFFLINE);
             actions.addAll(NAVIGATION);
             var open = paint(s, actions);
+            assertNull(open.find("releases"));
+            var version = open.find("lean");
+            var second = open.find("collection");
+            assertEquals(open.find("identity").x(), version.x());
+            assertEquals(second.x() + second.w(), version.x() + version.w());
             // An update remains queued until tick(), so the research lock is deterministic.
             s.async("", () -> () -> { });
             var locked = Set.of("proof_settings", "copy_collection", "execution_settings");

@@ -149,7 +149,7 @@ final class StudioLean {
         if (locked == null) {
             text.append("\n本篇版本锁  ·  待配置。请打开最新可编辑稿的「研究记录 → 固定 Lean」，填写确切版本。");
             if (preference.version().equals("stable")) {
-                text.append("若选 stable，先在「研究设置」点「联网核对」。联网失败时可直接指定确切版本。");
+                text.append("若选 stable，启动时会自动核对最新正式版，可在「研究设置」查看结果。离线时可直接指定确切版本。");
             }
             return;
         }

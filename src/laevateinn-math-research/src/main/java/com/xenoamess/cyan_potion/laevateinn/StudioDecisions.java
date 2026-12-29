@@ -301,10 +301,9 @@ final class StudioDecisions {
                     return;
                 }
             }
-            var catalog = s.releases;
-            String suggested = existing.orElseGet(() -> LeanToolchains.resolve(s.lean, catalog).orElse("stable"));
-            String title = existing.isPresent() ? "更正本篇 Lean 版本  ·  填写确切版本或已联网核对的 stable"
-                    : "仅本篇  ·  填写确切 Lean 版本或已联网核对的 stable";
+            String suggested = existing.orElseGet(() -> LeanToolchains.resolve(s.lean, s.releases).orElse("stable"));
+            String title = existing.isPresent() ? "更正本篇 Lean 版本  ·  填写确切版本或已自动核对的 stable"
+                    : "仅本篇  ·  填写确切 Lean 版本或已自动核对的 stable";
             dialog.edit(title, suggested, input -> {
                 if (!current()) return;
                 LeanToolchains.Selection selected;
@@ -314,9 +313,11 @@ final class StudioDecisions {
                     s.message = "请填写正式版、明确的预发布版或 stable。";
                     return;
                 }
+                // Startup can finish while the first dialog is open. Freeze the version at confirmation.
+                var catalog = s.releases;
                 var exact = LeanToolchains.resolve(selected, catalog);
                 if (exact.isEmpty()) {
-                    s.message = "请在设置中联网核对最新正式版，或为本篇填写确切版本。";
+                    s.message = "启动时自动核对的最新正式版尚未确认，请稍后再试或为本篇填写确切版本。";
                     return;
                 }
                 if (existing.equals(exact)) {
