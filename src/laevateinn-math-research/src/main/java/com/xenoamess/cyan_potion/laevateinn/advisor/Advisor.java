@@ -530,7 +530,8 @@ public final class Advisor implements AutoCloseable {
         }
         synchronized (this) {
             checkActive();
-            if (request != fetching || !Objects.equals(owner, selectedId) || !planEnabled() || usageLimited()) {
+            if (request != fetching || !Objects.equals(owner, selectedId) || !planEnabled() || usageLimited()
+                    || !sameResponseGrant(grant)) {
                 throw new Notice("账号状态或目录刷新请求已变化，本次模型目录未采用。");
             }
             catalog = Catalog.of(fresh);
@@ -1346,6 +1347,12 @@ public final class Advisor implements AutoCloseable {
                 .flatMap(Profile::identity).orElse(null), revision);
     }
 
+    // Disabling a registration affects future dispatch only. Switching away, signing in again
+    // or stopping for usage retires the active grant even if the same UUID is selected again.
+    private boolean sameResponseGrant(Grant grant) {
+        return accounts == null || selectedProfile().isPresent() && accounts.selectedGrantRevision() == grant.revision();
+    }
+
     private boolean sameGrant(Grant original) {
         Grant current = captureGrant();
         return original.login() != null && original.login() == current.login()
@@ -1395,7 +1402,7 @@ public final class Advisor implements AutoCloseable {
             snapshot = catalog;
             grant = captureGrant();
         }
-        Consumer<String> textPreview = guarded(request, round, delta);
+        Consumer<String> textPreview = presentation(request, grant, round, delta);
         ResponseActivity listener = delta instanceof ResponseActivity activity ? activity : null;
         Consumer<String> preview = new ResponsesClient.StreamObserver() {
             private final Consumer<Phase> phases = listener == null ? ignored -> {}
@@ -1406,7 +1413,7 @@ public final class Advisor implements AutoCloseable {
                     listener instanceof ResponsesClient.StreamObserver observer
                             ? guarded(request, round, observer::stopped) : ignored -> {};
             private final Consumer<List<String>> opened = listener == null ? ignored -> {}
-                    : guarded(request, round, listener::chatOpenedPages);
+                    : presentation(request, grant, round, listener::chatOpenedPages);
 
             @Override public UUID clientRequestId() {
                 return listener != null && currentRequest() == request ? listener.clientRequestId() : null;
@@ -1475,7 +1482,7 @@ public final class Advisor implements AutoCloseable {
             }
             synchronized (this) {
                 checkActive();
-                if (!Objects.equals(owner, selectedId) || !planEnabled()) {
+                if (!Objects.equals(owner, selectedId) || !planEnabled() || !sameResponseGrant(grant)) {
                     throw new Notice("原账号的选择或授权已变化，本轮回复未采用。");
                 }
             }
@@ -1497,6 +1504,13 @@ public final class Advisor implements AutoCloseable {
             }
             throw failure;
         }
+    }
+
+    // Keep phases, receipts and stop diagnostics with the original request for reconciliation.
+    private <T> Consumer<T> presentation(Request request, Grant grant, RoundState round, Consumer<T> listener) {
+        return guarded(request, round, value -> {
+            if (sameResponseGrant(grant)) listener.accept(value);
+        });
     }
 
     // Text and connection updates belong to one request, even if a worker is reused.
