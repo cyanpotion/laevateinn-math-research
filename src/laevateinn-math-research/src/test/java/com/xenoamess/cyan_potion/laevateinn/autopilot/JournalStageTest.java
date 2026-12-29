@@ -42,7 +42,10 @@ class JournalStageTest {
     }
 
     private Stage.Context pendingSurvey(String title, String question) throws IOException {
-        String id = book.start(book.topics().add(title, question).id(), "stable").id();
+        return pendingSurvey(book.start(book.topics().add(title, question).id(), "stable").id());
+    }
+
+    private Stage.Context pendingSurvey(String id) throws IOException {
         book.store().saveDraft(id, "A tree has a unique path between any two vertices.", null);
         String revision = Stage.revisionOf(book, id);
         var run = book.run(id).orElseThrow().dispatch(revision, "opening");
@@ -393,13 +396,12 @@ class JournalStageTest {
     }
 
     @Test void skippingDoesNotCreditAPreviousAttemptOrPreventAnExplicitLaterChoice() throws IOException {
+        id = book.start(book.topics().add("Rooted trees", "Is the root unique?").id(), "stable", 1).id();
+        context = pendingSurvey(id);
         // A complete table can exist even when the coordinator failed the separate reply gate.
         assertTrue(apply(sample()).gaps().isEmpty());
         var progress = context.run();
-        for (int i = 0; i < progress.limit(); i++) {
-            if (i > 0) progress = progress.dispatch(context.revision(), context.run().pending().rulesVersion());
-            progress = progress.finish(progress.pending().id(), StepReport.unverified(context.revision(), "未确认"));
-        }
+        progress = progress.finish(progress.pending().id(), StepReport.unverified(context.revision(), "未确认"));
         var skipped = progress.skip();
         book.saveRun(id, skipped);
         var next = new Stage.Context(book, HOME, profile, skipped, 1, 70, context.revision());

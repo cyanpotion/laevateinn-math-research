@@ -548,14 +548,11 @@ class OptimizeStageTest {
 
     @Test void explicitSkipAllowsOnlyMainlineClosureWithoutAnotherVerifiedSelection() throws Exception {
         var book = new Notebook(HOME, profile, profile.resolve("collection"));
-        var id = book.start(book.topics().add(TITLE, "Is a path unique?").id(), "stable").id();
+        var id = book.start(book.topics().add(TITLE, "Is a path unique?").id(), "stable", 1).id();
         book.saveDraft(id, TITLE, BODY);
         var revision = Stage.revisionOf(book, id);
-        var run = ResearchRun.start(id, 2);
-        for (int i = 0; i < run.limit(); i++) {
-            run = run.dispatch(revision, "journal");
-            run = run.finish(run.pending().id(), StepReport.unverified(revision, "未确认"));
-        }
+        var run = ResearchRun.start(id, 2, 1).dispatch(revision, "journal");
+        run = run.finish(run.pending().id(), StepReport.unverified(revision, "未确认"));
         run = run.skip().dispatch(revision, "optimize");
         book.saveRun(id, run);
         var context = new Stage.Context(book, HOME, profile, run, 1, 35, revision);

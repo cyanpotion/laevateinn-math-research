@@ -1740,7 +1740,7 @@ class ReferenceStageTest {
         assumeTrue(TexCompiler.available());
         var profile = root.resolve("profile");
         var book = new Notebook(root, profile);
-        String id = book.start(book.topics().add("Trees", "Is it connected?").id(), "", 10).id();
+        String id = book.start(book.topics().add("Trees", "Is it connected?").id(), "").id();
         book.saveArticle(id, 0, "Trees", BODY);
         var initial = pending(book, profile, ResearchRun.start(id, 6));
         var issues = Set.of("I1-C1-MATHEMATICS");

@@ -14,6 +14,7 @@ import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprint;
 import com.xenoamess.cyan_potion.laevateinn.sources.PublicPreprintTest;
@@ -625,12 +626,16 @@ final class FullJourneyTest {
         }
     }
 
-    private Card drawAndStart(Article plan, String version, int count) throws Exception {
+    private Card drawAndStart(Article plan, String version, int count, int limit) throws Exception {
         article = plan;
         AuditJourneyTest.copyRules(home, 0);
         profile = home.resolve("profile");
         book = new Notebook(home, profile);
         Preference.LEAN.save(profile, version);
+        if (limit != ResearchRun.UNLIMITED) {
+            ProfileFiles.write(profile, "studio", "schedule.txt",
+                    ("并行论文=不限\n每步轮次=" + limit + "\n").getBytes(UTF_8));
+        }
         if (direct) ResponsesJourney.selectDirect(profile);
         id = FullJourneyDraw.start(home, profile, article.title(), article.question(), AuditJourneyTest.ORIGIN, count);
         var reviews = book.topics().batches();
@@ -649,14 +654,14 @@ final class FullJourneyTest {
         assertEquals(AuditJourneyTest.ORIGIN, card.source());
         assertEquals(review.id(), card.batchId());
         assertEquals(card, book.origin(id).orElseThrow());
-        assertEquals(ResearchRun.start(id, 1, 10), book.run(id).orElseThrow());
+        assertEquals(ResearchRun.start(id, 1, limit), book.run(id).orElseThrow());
         assertTrue(ProofEnvironment.load(profile).isEmpty());
         return card;
     }
 
     @Test @Timeout(480)
     void reopeningTheDrawnCardOfflineResumesTheSamePaperBeforeAnyCompilation() throws Exception {
-        var card = drawAndStart(paths(), "stable", 10);
+        var card = drawAndStart(paths(), "stable", 10, ResearchRun.UNLIMITED);
         try (var room = new ResearchSession(home, profile, false)) {
             room.execute("press", JSON.createObjectNode().put("id", "pool"));
             room.execute("filter_topics", JSON.createObjectNode().put("conditions", "来源=抽取\n开题=是"));
@@ -669,11 +674,12 @@ final class FullJourneyTest {
         }
         assertEquals(1, book.store().list().size());
         assertEquals(card, book.origin(id).orElseThrow());
-        assertEquals(ResearchRun.start(id, 1, 10), book.run(id).orElseThrow());
+        assertEquals(ResearchRun.start(id, 1), book.run(id).orElseThrow());
     }
 
     private void journey(Article plan, String version, int count) throws Exception {
-        var card = drawAndStart(plan, version, count);
+        int limit = nativeProof ? ResearchRun.UNLIMITED : 10;
+        var card = drawAndStart(plan, version, count, limit);
         String revised = article.revised();
         var stages = Map.<Integer, Stage>of(1, new OpeningStage(), 2, new JournalStage(), 3, new OptimizeStage(),
                 4, new ProofStage(), 5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
@@ -690,7 +696,7 @@ final class FullJourneyTest {
             if (direct) responses.verifyTurns();
             assertEquals(List.of(1, 2, 3, 3), script.author.steps);
             assertEquals(revised, book.draft(id, 2).orElseThrow().body());
-            assertEquals(10, result.limit());
+            assertEquals(limit, result.limit());
             if (nativeProof) {
                 finished = result;
             } else {

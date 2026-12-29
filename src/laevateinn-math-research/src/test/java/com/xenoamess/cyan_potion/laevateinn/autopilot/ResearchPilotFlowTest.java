@@ -80,7 +80,11 @@ final class ResearchPilotFlowTest {
         }
         profile = home.resolve("profile");
         notebook = new Notebook(home, profile);
-        startPaper("Tree boundaries", QUESTION, 10);
+        startPaper("Tree boundaries", QUESTION, ResearchRun.UNLIMITED);
+    }
+
+    private void startBoundedPaper(int limit) throws IOException {
+        startPaper("A tree without edges", "Can a singleton tree have any edges?", limit);
     }
 
     private void startPaper(String title, String question, int limit) throws IOException {
@@ -704,7 +708,7 @@ final class ResearchPilotFlowTest {
     })
     void completedBlindSearchWithoutSourcesRequiresANewReaderBeforeCoordination(
             int step, ResearchPilot.Unavailable.Issue missing, int limit, boolean renew) throws Exception {
-        if (limit == 1) startPaper("A tree without edges", "Can a singleton tree have any edges?", limit);
+        startBoundedPaper(limit);
         notebook.saveRun(id, ResearchRun.start(id, step, limit).instruct("review", STEER));
         var channel = new LocalChannel() {
             @Override public boolean continueVerification() { return renew; }
@@ -763,9 +767,10 @@ final class ResearchPilotFlowTest {
 
     private void prepareFinalAuditAttempt() throws IOException {
         // Start with nine recorded unsuccessful audits. Exercise the final pair through the real scheduler.
+        startBoundedPaper(10);
         String rules = new RuleLoader(home.resolve("math_research_public"))
                 .snapshot(6, RuleLoader.Role.COORDINATOR).digest();
-        var audit = ResearchRun.start(id, 6);
+        var audit = ResearchRun.start(id, 6, 10);
         for (int i = 1; i < audit.limit(); i++) {
             audit = audit.dispatch(revision, rules);
             audit = audit.finish(audit.pending().id(), StepReport.unverified(revision, "缺独立复核。"));
@@ -811,6 +816,7 @@ final class ResearchPilotFlowTest {
     }
 
     @Test void earlyStopsConsumeExactlyOneGroupAndOnlyAnExplicitExtensionAllowsAnotherRequest() throws Exception {
+        startBoundedPaper(10);
         var channel = new LocalChannel() {
             @Override String answer(int step, Message message) {
                 if (main.size() > 1) assertTrue(message.input().contains("验收未通过"));

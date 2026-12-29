@@ -69,7 +69,10 @@ class LessonsStageTest {
     }
 
     private Context reserve(String title, boolean skipAudit, String body) throws IOException {
-        var ready = afterAudit(title, skipAudit, body);
+        return reserve(afterAudit(title, skipAudit, body));
+    }
+
+    private Context reserve(Context ready) throws IOException {
         String prompt = stage.context(ready);
         assertFalse(prompt.contains(ready.id()));
         assertFalse(prompt.contains(home.toString()));
@@ -81,23 +84,24 @@ class LessonsStageTest {
     }
 
     private Context afterAudit(String title, boolean skipAudit, String body) throws IOException {
+        return afterAudit(title, skipAudit, body, skipAudit ? 1 : ResearchRun.UNLIMITED);
+    }
+
+    private Context afterAudit(String title, boolean skipAudit, String body, int limit) throws IOException {
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var card = book.topics().add(title, title + " · How many edges?");
-        String id = book.start(card.id(), "").id();
+        String id = book.start(card.id(), "", limit).id();
         book.saveDraft(id, 0, title, body);
         String revision = LessonBook.revision(book.store(), id);
         String policy = auditPolicy();
-        var audit = ResearchRun.start(id, 6).dispatch(revision, policy);
+        var audit = ResearchRun.start(id, 6, limit).dispatch(revision, policy);
         var receipts = StepReport.required(6).stream().map(check -> new StepReport.Receipt(check, revision,
                 "test-" + check.name(), "test-record-" + check.name())).toList();
         ResearchRun ready;
         if (skipAudit) {
-            do {
-                audit = audit.finish(audit.pending().id(), StepReport.unverified(revision, "No report"));
-                if (audit.status() == ResearchRun.Status.LIMIT) break;
-                audit = audit.dispatch(revision, policy);
-            } while (true);
+            audit = audit.finish(audit.pending().id(), StepReport.unverified(revision, "No report"));
+            assertEquals(ResearchRun.Status.LIMIT, audit.status());
             ready = LegacySkip.skip(audit);
         } else {
             String conclusion = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
@@ -610,15 +614,12 @@ class LessonsStageTest {
     }
 
     @Test void lastLessonBlockedByAuditChangeKeepsTheWarningOnReopenAndSkip() throws Exception {
-        var fixture = reserve("Synthetic trees");
+        var fixture = reserve(afterAudit("Synthetic trees", false, BODY, 2));
         var book = fixture.notebook();
         String id = fixture.id();
-        var run = fixture.run();
-        do {
-            run = run.finish(run.pending().id(), StepReport.unverified(fixture.revision(), "请重新整理经验"));
-            if (run.used() == run.limit() - 1) break;
-            run = run.dispatch(fixture.revision(), "test-lessons");
-        } while (true);
+        var run = fixture.run().finish(fixture.run().pending().id(),
+                StepReport.unverified(fixture.revision(), "请重新整理经验"));
+        assertEquals(run.limit() - 1, run.used());
         book.saveRun(id, run);
         var calls = new AtomicInteger();
         try (var pilot = new ResearchPilot(book, home, fixture.profile(), 1, Map.of(7, stage), ignored -> {})) {
