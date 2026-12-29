@@ -407,7 +407,7 @@ public final class ReviewStage implements Stage {
             receipts.add(new Receipt(Check.EQUAL_REVIEWS, c.revision(),
                     main.data().has("adjudication") ? StepReport.ADJUDICATION : "ReviewScorer", round.location()));
         } else {
-            gaps.add("请在同一冻结稿上独立复审，核对两轮证据基准、原分、精确综合分与本轮新增复核依据。");
+            gaps.add("请在同一冻结稿上独立复审，按同一量表核对证据与评分。若附有原分分歧，须逐项裁定。");
         }
         if (round.manualPending())
             return new Evidence(c.revision(), receipts, List.of("请在审稿桌处理手录意见后再继续自动审稿。"), true);

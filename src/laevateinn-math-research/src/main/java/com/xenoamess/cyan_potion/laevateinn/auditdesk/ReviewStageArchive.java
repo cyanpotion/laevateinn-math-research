@@ -145,7 +145,7 @@ public final class ReviewStageArchive {
             before = prior.result().input().reviewId();
             equal = prior.edition() == current.edition() && prior.result().input().revision().equals(result.input().revision())
                     && ScoreForm.missingReasons(old.scores()) == 0 && !old.unfinished()
-                    && ScoreForm.freshEvidence(old.scores(), sheet.scores()) && matches(notebook, id, prior);
+                    && ReviewDesk.freshReview(prior, current.edition(), old, sheet) && matches(notebook, id, prior);
             if (equal && ruling != null) {
                 try {
                     ruling.verifyExcerpt(notebook.draft(id, current.edition()).orElseThrow(IOException::new).body());

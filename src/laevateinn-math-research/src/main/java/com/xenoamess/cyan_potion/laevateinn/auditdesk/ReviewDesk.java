@@ -269,14 +269,17 @@ public final class ReviewDesk {
         if (!dimensions(previous).equals(dimensions(last))) {
             return rounds + "无法比较，请核对两轮适用维度。";
         }
-        if (last.sameScores()) return "";
         try {
             var sheet = Sheet.read(history.getLast().comments());
+            var prior = Sheet.read(before.comments());
+            boolean automaticPair = before.edition() == edition && prior.decision() != null && sheet.decision() != null;
+            if (automaticPair && (!ReviewStageArchive.matches(notebook, paperId, before)
+                    || !ReviewStageArchive.matches(notebook, paperId, history.getLast()))) {
+                return rounds + "未能复核两轮独审的 Git 记录，请检查本版证据。";
+            }
+            if (last.sameScores()) return "";
             var ruling = ReviewAdjudication.read(sheet.comments());
-            if (ruling != null && sheet.decision() != null && before.edition() == edition
-                    && Sheet.read(before.comments()).decision() != null
-                    && ReviewStageArchive.matches(notebook, paperId, before)
-                    && ReviewStageArchive.matches(notebook, paperId, history.getLast())) {
+            if (ruling != null && automaticPair) {
                 ruling.verifyExcerpt(notebook.draft(paperId, edition).orElseThrow(IOException::new).body());
                 if (ReviewPairScorer.consistent(new ReviewScorer(gameHome, profile), previous, last, ruling)) return "";
                 return rounds + "按同一量表重新裁定后仍有分歧，请继续核查。";
@@ -391,7 +394,17 @@ public final class ReviewDesk {
         return gaps.size();
     }
 
-    private static boolean freshReview(Entry prior, int edition, Sheet previous, Sheet current) {
+    static boolean freshReview(Entry prior, int edition, Sheet previous, Sheet current) {
+        // Two independent reads of the same manuscript can cite the same passage in the same words.
+        // The automatic gate also checks both committed sheets and the associated dispatches.
+        var first = previous.decision();
+        var second = current.decision();
+        if (prior.edition() == edition && first != null && second != null) {
+            return first.complete() && second.complete()
+                    && !first.reviewer().equals(second.reviewer()) && !first.reviewer().equals(second.coordinator())
+                    && !first.coordinator().equals(second.reviewer()) && !first.coordinator().equals(second.coordinator());
+        }
+        // Manual and legacy sheets have no pair of request-bound decisions to check.
         return ScoreForm.freshEvidence(previous.scores(), current.scores())
                 || prior.edition() < edition && ReviewIssues.hasDisposition(current.comments());
     }
