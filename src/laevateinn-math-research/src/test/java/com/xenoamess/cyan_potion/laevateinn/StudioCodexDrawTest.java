@@ -226,6 +226,26 @@ class StudioCodexDrawTest {
         assertEquals(List.of("summary 第一段", "summary 第二段", "summary 第三段", ANSWER), events);
     }
 
+    @Test void repeatedNativeSnapshotsReportOneTurnEvenWhenTheCandidateCannotBeVerified() throws Exception {
+        var trace = new StudioDrawRequest(room.profile, output, true, 1);
+        String counts = """
+                {"inputTokens":91,"cachedInputTokens":22,"outputTokens":9,"reasoningOutputTokens":3,"totalTokens":100}""";
+        String meter = """
+                {"method":"thread/tokenUsage/updated","params":{"threadId":"T","turnId":"A","tokenUsage":{"total":%1$s,"last":%1$s}}}
+                """.formatted(counts);
+        var draw = draw(1, meter + meter, trace);
+        var received = new ArrayList<ResponseActivity.DrawUsage>();
+        trace.bind(draw.requestId(), received::add);
+        var result = draw.run(draw.preview(), ignored -> {});
+        assertEquals(0, result.batch().registered());
+        assertEquals(1, launches);
+        assertEquals(List.of(new ResponseActivity.DrawUsage(91, 9)), received);
+        trace.drawUsage(new ResponseActivity.DrawUsage(500, 100));
+        trace.finish();
+        trace.drawUsage(new ResponseActivity.DrawUsage(500, 100));
+        assertEquals(1, received.size());
+    }
+
     @Test void onlyTheFinalAttemptSuppliesOpenedPagesEvenIfTheAnswerNamesAnotherSource() throws Exception {
         var trace = new StudioDrawRequest(room.profile, output, true, 1);
         var draw = draw(1, OPEN.formatted("https://example.org/old") + """

@@ -33,6 +33,7 @@ final class StudioDrawRequest implements ResponseActivity, DrawDiagnostics {
     private final boolean codex;
     private final int count;
     private final BooleanSupplier authorized;
+    private Consumer<DrawUsage> meter;
     private UUID id;
     private String request = "", response = "", thread = "", turn = "";
     private long sequence = -1, persisted = -1;
@@ -56,9 +57,12 @@ final class StudioDrawRequest implements ResponseActivity, DrawDiagnostics {
         this.authorized = Objects.requireNonNull(authorized);
     }
 
-    synchronized void bind(UUID value) {
+    void bind(UUID value) { bind(value, null); }
+
+    synchronized void bind(UUID value, Consumer<DrawUsage> meter) {
         if (id != null || finished) throw new IllegalStateException();
         id = Objects.requireNonNull(value);
+        this.meter = meter;
     }
 
     @Override public synchronized UUID clientRequestId() { return id; }
@@ -96,6 +100,14 @@ final class StudioDrawRequest implements ResponseActivity, DrawDiagnostics {
 
     @Override public synchronized void drawSummary(String text) {
         if (active() && output instanceof ResponseActivity listener) listener.drawSummary(text);
+    }
+
+    // One reservation can span several transport attempts. Only its terminal count is local usage.
+    @Override public synchronized void drawUsage(DrawUsage usage) {
+        if (!active() || meter == null) return;
+        var once = meter;
+        meter = null;
+        once.accept(usage);
     }
 
     private boolean active() { return !finished && id != null && !retrying; }
@@ -209,6 +221,7 @@ final class StudioDrawRequest implements ResponseActivity, DrawDiagnostics {
     synchronized String finish(Stop stop) {
         if (finished) return "";
         finished = true;
+        meter = null;
         if (!started) return "";
         // A cancelled worker is already interrupted. Let its final local writes finish and
         // restore cancellation before returning to the caller.

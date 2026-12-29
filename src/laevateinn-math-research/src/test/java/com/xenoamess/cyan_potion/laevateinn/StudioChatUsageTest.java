@@ -59,6 +59,32 @@ class StudioChatUsageTest {
         assertEquals("", new StudioChatUsage().detail(next));
     }
 
+    @Test void theCardCombinesDrawAndChatOnceAndTheDetailKeepsTheirCountsSeparate() {
+        var usage = new StudioChatUsage();
+        var first = login(UUID.randomUUID());
+        var second = login(UUID.randomUUID());
+        var current = List.of(first, second);
+        usage.completed(first, current, 3, 4);
+        usage.drawCompleted(first, current::reversed, 11, 2);
+        usage.drawCompleted(second, () -> current, -1, -1);
+        assertEquals("20", usage.card(first));
+        assertEquals("未知", usage.card(second));
+        assertTrue(usage.detail(first).contains("已完成聊天 1 轮\n输入 token  3  ·  输出 token  4"));
+        assertTrue(usage.detail(first).contains("已收到抽卡回复 1 次\n输入 token  11  ·  输出 token  2"));
+        usage.drawCompleted(first, () -> current, -1, 6);
+        assertEquals("已报 26", usage.card(first));
+        assertTrue(usage.detail(first).contains("输入 token  已报 11，1 次未知  ·  输出 token  8"));
+
+        var next = login(first.id());
+        var replaced = List.of(next, second);
+        assertEquals("", usage.card(next));
+        usage.completed(next, replaced, 13, 0);
+        usage.drawCompleted(first, () -> replaced, 300, 200);
+        assertEquals("13", usage.card(next));
+        assertFalse(usage.detail(next).contains("抽卡"));
+        assertEquals("", usage.card(first));
+    }
+
     @Test void cardsShowChatCountsWithOrWithoutAWindowAndLeaveControlsAndReadingsUntouched() throws Exception {
         var canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();

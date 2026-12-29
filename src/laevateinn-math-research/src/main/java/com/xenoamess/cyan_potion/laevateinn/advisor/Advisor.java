@@ -1452,6 +1452,8 @@ public final class Advisor implements AutoCloseable {
                     : presentation(request, grant, round, listener::drawCommentary);
             private final Consumer<String> summaries = listener == null || lookup != Lookup.DRAW ? ignored -> {}
                     : presentation(request, grant, round, listener::drawSummary);
+            private final Consumer<DrawUsage> drawMeter = listener == null || lookup != Lookup.DRAW ? ignored -> {}
+                    : presentation(request, grant, round, listener::drawUsage);
 
             @Override public UUID clientRequestId() {
                 return listener != null && currentRequest() == request ? listener.clientRequestId() : null;
@@ -1482,6 +1484,7 @@ public final class Advisor implements AutoCloseable {
             @Override public void openedPage(String url) { pages.accept(url); }
             @Override public void drawCommentary(String text) { commentary.accept(text); }
             @Override public void drawSummary(String text) { summaries.accept(text); }
+            @Override public void drawUsage(DrawUsage usage) { drawMeter.accept(usage); }
             @Override public void accept(String text) { textPreview.accept(text); }
             @Override public void activity(Phase phase) { phases.accept(phase); }
         };

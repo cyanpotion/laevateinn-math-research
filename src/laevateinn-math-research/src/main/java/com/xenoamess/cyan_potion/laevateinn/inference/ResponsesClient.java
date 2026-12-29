@@ -593,6 +593,11 @@ public final class ResponsesClient implements AutoCloseable {
             }
             in = addTokens(in, sent);
             out = addTokens(out, received);
+            // Draws have one terminal response even after a reconnect. Record it before
+            // checking the search evidence so a withheld proposal still has its receipt.
+            if (opened != null && delta instanceof ResponseActivity listener) {
+                listener.drawUsage(new ResponseActivity.DrawUsage(sent, received));
+            }
             // The transport has verified the terminal response event. A later source or
             // answer check can withhold the proposal without losing this request's service counts.
             if (progress instanceof RoundProgress observer && sent >= 0 && received >= 0

@@ -9,8 +9,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 
-/** Game-thread totals for accepted chat turns only. No transcripts or account labels are retained. */
+/** Run-local chat and draw counts for the current login. No transcripts or account labels are retained. */
 final class StudioChatUsage {
     private final Map<UUID, Totals> registrations = new HashMap<>();
 
@@ -23,17 +24,36 @@ final class StudioChatUsage {
             else reported = reported.add(BigInteger.valueOf(tokens));
         }
 
-        private String detail(long turns) {
+        private String detail(long turns, String unit) {
             if (missing == 0) return reported.toString();
-            String unknown = missing + " 轮未知";
+            String unknown = missing + " " + unit + "未知";
             return missing == turns ? unknown : "已报 " + reported + "，" + unknown;
         }
     }
 
-    private static final class Totals {
-        private final WeakReference<Account> login;
+    private static final class Usage {
         private final Count input = new Count(), output = new Count();
         private long turns;
+
+        void add(long sent, long received) {
+            turns++;
+            input.add(sent);
+            output.add(received);
+        }
+
+        String detail(String source, String unit) {
+            return "本次运行 · 当前登录" + source + " " + turns + " " + unit + "\n输入 token  "
+                    + input.detail(turns, unit) + "  ·  输出 token  " + output.detail(turns, unit);
+        }
+
+        boolean known() { return input.missing < turns || output.missing < turns; }
+        boolean partial() { return input.missing > 0 || output.missing > 0; }
+        BigInteger reported() { return input.reported.add(output.reported); }
+    }
+
+    private static final class Totals {
+        private final WeakReference<Account> login;
+        private final Usage chat = new Usage(), draw = new Usage();
 
         private Totals(Account identity) {
             login = new WeakReference<>(identity);
@@ -42,15 +62,23 @@ final class StudioChatUsage {
 
     // As with usage windows, compare login instances. Equal labels and the same registration UUID
     // do not identify the same login after signing out and back in.
-    void completed(Profile approved, List<Profile> current, long input, long output) {
+    private Totals registration(Profile approved, List<Profile> current) {
         var login = approved.identity().orElse(null);
         if (login == null || current.stream().noneMatch(row -> row.id().equals(approved.id())
-                && row.identity().orElse(null) == login)) return;
-        var totals = registrations.compute(approved.id(), (id, prior) ->
+                && row.identity().orElse(null) == login)) return null;
+        return registrations.compute(approved.id(), (id, prior) ->
                 prior != null && prior.login.refersTo(login) ? prior : new Totals(login));
-        totals.turns++;
-        totals.input.add(input);
-        totals.output.add(output);
+    }
+
+    synchronized void completed(Profile approved, List<Profile> current, long input, long output) {
+        var totals = registration(approved, current);
+        if (totals != null) totals.chat.add(input, output);
+    }
+
+    // A background draw can finish while the game thread is replacing a registration's login.
+    synchronized void drawCompleted(Profile approved, Supplier<List<Profile>> current, long input, long output) {
+        var totals = registration(approved, current.get());
+        if (totals != null) totals.draw.add(input, output);
     }
 
     private Totals current(Profile profile) {
@@ -59,18 +87,19 @@ final class StudioChatUsage {
                 ? totals : null;
     }
 
-    String detail(Profile profile) {
+    synchronized String detail(Profile profile) {
         var totals = current(profile);
         if (totals == null) return "";
-        return "本次运行 · 当前登录已完成聊天 " + totals.turns + " 轮\n输入 token  "
-                + totals.input.detail(totals.turns) + "  ·  输出 token  " + totals.output.detail(totals.turns);
+        String chat = totals.chat.turns == 0 ? "" : totals.chat.detail("已完成聊天", "轮");
+        if (totals.draw.turns == 0) return chat;
+        return chat + (chat.isEmpty() ? "" : "\n") + totals.draw.detail("已收到抽卡回复", "次");
     }
 
-    String card(Profile profile) {
+    synchronized String card(Profile profile) {
         var totals = current(profile);
         if (totals == null) return "";
-        if (totals.input.missing == totals.turns && totals.output.missing == totals.turns) return "未知";
-        var amount = totals.input.reported.add(totals.output.reported);
-        return totals.input.missing == 0 && totals.output.missing == 0 ? amount.toString() : "已报 " + amount;
+        if (!totals.chat.known() && !totals.draw.known()) return "未知";
+        var amount = totals.chat.reported().add(totals.draw.reported());
+        return totals.chat.partial() || totals.draw.partial() ? "已报 " + amount : amount.toString();
     }
 }

@@ -640,6 +640,37 @@ class StudioAccountsTest {
         assertTrue(paint(canvas, List.of(stopped), 0).containsAll(Set.of("account_limits", "account_resume_0")));
     }
 
+    @Test void combinedUsageKeepsTheLoginNoteAndCodexWindowsClearEvenWhenTotalsNeedTheReport()
+            throws IOException {
+        var now = Instant.now();
+        var rows = List.of(profile("甲", AUTHORIZED, false, false), twoWindows(now, "20", 1));
+        var canvas = new StudioCanvas();
+        var controls = paint(canvas, rows, 0);
+        int[] before = canvas.frame.getRGB(0, 0, 900, 612, null, 0, 900);
+        var usage = new StudioChatUsage();
+        for (var row : rows) {
+            usage.completed(row, rows, 8, 4);
+            usage.drawCompleted(row, () -> rows, Long.MAX_VALUE, -1);
+        }
+        assertEquals(controls, paint(canvas, rows, 0, ignored -> false, ignored -> "", usage));
+        var changes = List.of(new Rectangle(655, StudioAccounts.TOP, 181, 34),
+                new Rectangle(384, StudioAccounts.TOP + StudioAccounts.STEP + 34, 100, 50));
+        var after = canvas.frame.getRGB(0, 0, 900, 612, null, 0, 900);
+        var touched = new HashSet<Rectangle>();
+        for (int i = 0; i < before.length; i++) {
+            if (before[i] == after[i]) continue;
+            int x = i % 900, y = i / 900;
+            touched.add(changes.stream().filter(rect -> rect.contains(x, y)).findFirst().orElseThrow());
+        }
+        assertEquals(Set.copyOf(changes), touched);
+        var report = StudioAccounts.usageReport(rows, now, ignored -> "", null, usage);
+        assertTrue(report.contains("当前登录的聊天和抽卡用量"));
+        assertTrue(report.contains("只计服务已报数量") && report.contains("不能据此推算订阅余额"));
+        assertEquals(2, report.lines().filter(line -> line.contains("输入 token  8  ·  输出 token  4")).count());
+        assertEquals(2, report.lines().filter(line -> line.contains("输入 token  " + Long.MAX_VALUE
+                + "  ·  输出 token  1 次未知")).count());
+    }
+
     @Test void settingsShowTheFirstEligibleAliasAndNeverUseTheBrowserLabel() throws IOException {
         var c = new StudioCanvas();
         var g = c.frame.createGraphics();
@@ -686,12 +717,17 @@ class StudioAccountsTest {
 
     private static Set<String> paint(StudioCanvas canvas, List<Profile> rows, int page, Predicate<UUID> remembered,
                                      Function<UUID, String> refreshStatus) {
+        return paint(canvas, rows, page, remembered, refreshStatus, null);
+    }
+
+    private static Set<String> paint(StudioCanvas canvas, List<Profile> rows, int page, Predicate<UUID> remembered,
+                                     Function<UUID, String> refreshStatus, StudioChatUsage usage) {
         canvas.controls.clear();
         canvas.g = canvas.frame.createGraphics();
         try {
             canvas.g.setColor(new Color(0xFFFBEC));
             canvas.g.fill(PANEL);
-            StudioAccounts.paint(canvas, rows, page, remembered, refreshStatus);
+            StudioAccounts.paint(canvas, rows, page, remembered, refreshStatus, false, usage);
         } finally {
             canvas.g.dispose();
         }

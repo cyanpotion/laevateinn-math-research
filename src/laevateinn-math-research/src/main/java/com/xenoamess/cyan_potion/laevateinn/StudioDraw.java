@@ -323,7 +323,8 @@ final class StudioDraw {
         var plan = new TopicDraw(notebook.topics(), owner, collection, n, focus, pending == null ? weights : java.util.Map.of(),
                 notebook.topicShelf(), authorized, search, attempts, pending,
                 () -> new TopicDraw.Sources(trace.searchSources(), trace.searchReferences()));
-        trace.bind(plan.requestId());
+        trace.bind(plan.requestId(), usage -> room.accounts.chatUsage.drawCompleted(selected, advisor::profiles,
+                usage.inputTokens(), usage.outputTokens()));
         boolean recheck = pending != null;
         if (output instanceof Output panel) {
             panel.bind(plan.requestId(), codex);

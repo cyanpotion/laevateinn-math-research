@@ -64,6 +64,10 @@ public interface ResponseActivity extends Consumer<String> {
     /** Provider's public summary, separate from answer text and from any private reasoning. */
     default void drawSummary(String text) { }
 
+    /** One terminal draw response. A missing input or output count is -1, never an estimate. */
+    record DrawUsage(long inputTokens, long outputTokens) { }
+    default void drawUsage(DrawUsage usage) { }
+
     /** Text is provisional until COMPLETED, which requires a validated terminal result. */
     void activity(Phase phase);
 }

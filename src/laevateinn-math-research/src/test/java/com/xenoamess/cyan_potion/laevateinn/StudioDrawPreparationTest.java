@@ -8,6 +8,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -49,7 +51,7 @@ class StudioDrawPreparationTest {
         if (catalog != null) catalog.stop(0);
     }
 
-    @Test void directFailureAfterOneReconnectReportsTheActualAttemptAndDiscardsTheOldPreview() throws Exception {
+    private void drawRules() throws IOException {
         var rules = home.resolve("math_research_public");
         Files.createDirectories(rules.resolve("analysis"));
         String scorer = "analysis/review_topics.py";
@@ -58,6 +60,56 @@ class StudioDrawPreparationTest {
         Files.writeString(rules.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":[],"steps":{"0":["draw.md","analysis/review_topics.py"]}}
                 """);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"input_tokens\":11,\"output_tokens\":7,\"total_tokens\":18}|18",
+            "{\"input_tokens\":11}|已报 11",
+            "{\"input_tokens\":11,\"output_tokens\":7,\"total_tokens\":19}|未知",
+            "{}|未知"
+    })
+    void onlyTheDirectDrawTerminalReportsUsageAfterReconnect(String usage, String expected) throws Exception {
+        drawRules();
+        var profile = home.resolve("player");
+        try (var room = open(profile)) {
+            var owner = room.advisor.addAccount("合成注册");
+            room.advisor.login(owner);
+            room.advisor.selectAccount(owner);
+            var approved = room.advisor.profiles().getFirst();
+            var ids = new CopyOnWriteArrayList<String>();
+            catalog.createContext("/v1/responses", exchange -> {
+                try (exchange) {
+                    exchange.getRequestBody().readAllBytes();
+                    ids.add(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"));
+                    String frame = ids.size() == 1 ? """
+                            data: {"type":"response.created","response":{"id":"resp_first","usage":{"input_tokens":999}}}
+
+                            """ : """
+                            data: {"type":"response.completed","response":{"id":"resp_next","status":"completed","output":[
+                            data: {"type":"web_search_call","status":"completed","action":{"type":"search","query":"cube"}},
+                            data: {"type":"message","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"{}"}]}],"usage":%s}}
+
+                            """.formatted(usage);
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    byte[] bytes = frame.getBytes(UTF_8);
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                }
+            });
+            var draw = StudioDraw.prepare(room, profile, 1, "图论", 1);
+            assertEquals("", room.accounts.chatUsage.card(approved));
+            var result = draw.run(draw.preview(), ignored -> {});
+            assertEquals(2, ids.size(), result::message);
+            assertEquals(ids.getFirst(), ids.getLast());
+            assertTrue(room.advisor.profiles().getFirst().windows().isEmpty());
+            assertEquals(expected, room.accounts.chatUsage.card(approved), result::message);
+            assertTrue(room.accounts.chatUsage.detail(approved).contains("已收到抽卡回复 1 次"));
+        }
+    }
+
+    @Test void directFailureAfterOneReconnectReportsTheActualAttemptAndDiscardsTheOldPreview() throws Exception {
+        drawRules();
         var profile = home.resolve("player");
         try (var room = open(profile)) {
             var owner = room.advisor.addAccount("合成注册");
@@ -91,6 +143,7 @@ class StudioDrawPreparationTest {
             assertEquals(ids.getFirst(), ids.getLast());
             assertTrue(result.message().contains("已尝试自动接续 1 次，未补抽"), result::message);
             assertFalse(result.message().contains("未自动重发"));
+            assertEquals("", room.accounts.chatUsage.card(room.advisor.profiles().getFirst()));
             assertEquals("", output.finishTranscript());
             assertTrue(room.notebook.topics().batches().isEmpty());
         }

@@ -60,6 +60,7 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
             activity(Phase.CONNECTING);
             var preview = new Preview();
             var reply = agent.executeMeteredRound(message, ResearchAgent.UNTIL_COMPLETION, preview);
+            usage(reply.inputTokens(), reply.outputTokens());
             // Keep a public draft visible even if this turn lacks verified search receipts.
             preview.complete(reply.text());
             // Only the native tool receipts count. A URL in the candidate JSON proves nothing.
@@ -71,7 +72,17 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
             activity(Phase.COMPLETED);
             return reply.text();
         } catch (ResearchAgent.RoundFailure failure) {
+            // A local rejection after a successful native turn can retain its verified counts.
+            if (failure.inputTokens() >= 0 && failure.outputTokens() >= 0) {
+                usage(failure.inputTokens(), failure.outputTokens());
+            }
             throw new SearchFailure(problem(failure.diagnostic()));
+        }
+    }
+
+    private void usage(long input, long outputTokens) {
+        if (output instanceof ResponseActivity listener) {
+            listener.drawUsage(new ResponseActivity.DrawUsage(input, outputTokens));
         }
     }
 
