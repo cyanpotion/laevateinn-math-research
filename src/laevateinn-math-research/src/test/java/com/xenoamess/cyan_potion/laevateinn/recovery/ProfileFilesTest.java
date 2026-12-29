@@ -120,6 +120,31 @@ class ProfileFilesTest {
         assertThrows(IOException.class, () -> ProfileFiles.updateLessonDraft(profile(), file, old -> fail()));
     }
 
+    @Test void largeRevisionCandidatesStayBoundToCanonicalFilesInTheirOwnCategory() throws IOException {
+        String digest = "ab".repeat(32);
+        String file = digest + ".bin";
+        assertTrue(ProfileFiles.readRevisionCandidate(profile(), file).isEmpty());
+        for (String bad : List.of("", digest, digest + ".txt", "A".repeat(64) + ".bin", "../" + file)) {
+            assertThrows(IOException.class, () -> ProfileFiles.readRevisionCandidate(profile(), bad));
+            assertThrows(IOException.class, () -> ProfileFiles.updateRevisionCandidate(profile(), bad, old -> fail()));
+        }
+        assertTrue(Files.notExists(profile()));
+        ProfileFiles.write(profile(), "revision-recovery", file, new byte[]{1});
+        int ordinary = 16 * 1024 * 1024;
+        byte[] draft = new byte[ordinary + 1];
+        draft[ordinary] = 7;
+        ProfileFiles.updateRevisionCandidate(profile(), file, old -> {
+            assertArrayEquals(new byte[]{1}, old.orElseThrow());
+            return draft;
+        });
+        assertArrayEquals(draft, ProfileFiles.readRevisionCandidate(profile(), file).orElseThrow());
+        assertThrows(IOException.class, () -> ProfileFiles.read(profile(), "revision-recovery", file, ordinary));
+        assertThrows(IOException.class, () -> ProfileFiles.readFormalization(profile(), "revision-recovery", file));
+        Files.createLink(temp.resolve("alias"), profile().resolve("revision-recovery").resolve(file));
+        assertThrows(IOException.class, () -> ProfileFiles.readRevisionCandidate(profile(), file));
+        assertThrows(IOException.class, () -> ProfileFiles.updateRevisionCandidate(profile(), file, old -> fail()));
+    }
+
     @Test void completeTopicHistoryUsesOnlyTheOriginalRecordAndRejectsLinks() throws IOException {
         assertTrue(ProfileFiles.readPastShelves(profile()).isEmpty());
         assertTrue(Files.notExists(profile()));

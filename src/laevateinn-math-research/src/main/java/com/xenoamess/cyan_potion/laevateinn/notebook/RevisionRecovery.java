@@ -16,7 +16,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Local editor recovery for an uncommitted revision. Nothing here advances the workflow. */
 public final class RevisionRecovery {
     private static final String CATEGORY = "revision-recovery";
-    private static final int LIMIT = 4 * 1024 * 1024;
     private static final int MAGIC = 0x52564301;
     private static final int HEADER = Integer.BYTES + 32;
     private static final String DAMAGED = "本机修订候选无法核对，请检查玩家档案。";
@@ -33,8 +32,8 @@ public final class RevisionRecovery {
         byte[] base = binding(book, id, edition, profile);
         if (base == null) throw new IOException(STALE);
         var record = ByteBuffer.allocate(HEADER + payload.length).putInt(MAGIC)
-                .put(checksum(base, payload)).put(payload);
-        ProfileFiles.write(profile, CATEGORY, name(base), record.array());
+                .put(checksum(base, ByteBuffer.wrap(payload))).put(payload);
+        ProfileFiles.updateRevisionCandidate(profile, name(base), ignored -> record.array());
         if (!MessageDigest.isEqual(base, binding(book, id, edition, profile))) throw new IOException(STALE);
     }
 
@@ -42,21 +41,27 @@ public final class RevisionRecovery {
     public static Optional<Notebook.Draft> load(Notebook book, String id, int edition, Path profile) throws IOException {
         byte[] base = binding(book, id, edition, profile);
         if (base == null) return Optional.empty();
-        var data = ProfileFiles.read(profile, CATEGORY, name(base), LIMIT);
+        var data = ProfileFiles.readRevisionCandidate(profile, name(base));
         if (data.isEmpty()) return Optional.empty();
         var record = ByteBuffer.wrap(data.get());
         if (record.remaining() <= HEADER || record.getInt() != MAGIC) throw new IOException(DAMAGED);
         byte[] expected = new byte[32];
         record.get(expected);
-        byte[] payload = new byte[record.remaining()];
-        record.get(payload);
-        if (!MessageDigest.isEqual(expected, checksum(base, payload))) throw new IOException(DAMAGED);
-        String text = UTF_8.newDecoder().decode(ByteBuffer.wrap(payload)).toString();
-        int split = text.indexOf('\n');
-        if (split <= 0) throw new IOException(DAMAGED);
-        var draft = new Notebook.Draft(text.substring(0, split), text.substring(split + 1));
+        if (!MessageDigest.isEqual(expected, checksum(base, record.asReadOnlyBuffer()))) throw new IOException(DAMAGED);
+        var draft = decode(record);
         checked(draft);
         return MessageDigest.isEqual(base, binding(book, id, edition, profile)) ? Optional.of(draft) : Optional.empty();
+    }
+
+    private static Notebook.Draft decode(ByteBuffer payload) throws IOException {
+        try {
+            String text = UTF_8.newDecoder().decode(payload).toString();
+            int split = text.indexOf('\n');
+            if (split <= 0) throw new IOException(DAMAGED);
+            return new Notebook.Draft(text.substring(0, split), text.substring(split + 1));
+        } catch (OutOfMemoryError unavailable) {
+            throw new IOException("本机内存不足以完整载入修订候选，请释放内存后重试。", unavailable);
+        }
     }
 
     // ArticleSource requires a single-line title. The first LF therefore preserves the entire body,
@@ -75,21 +80,22 @@ public final class RevisionRecovery {
         }
         var store = book.store();
         if (edition < 1 || store.open(id).versions().size() != edition) return null;
-        String source = store.readVersion(id, edition, LIMIT);
+        String source = store.readVersion(id, edition);
         if (!source.equals(store.readDraft(id)) || store.open(id).versions().size() != edition
                 || book.kind(id) == Notebook.Kind.IMPORTED || DraftSource.read(source).isEmpty()) return null;
-        return checksum((id + "\n" + edition + "\n").getBytes(UTF_8), source.getBytes(UTF_8));
+        return checksum((id + "\n" + edition + "\n").getBytes(UTF_8), ByteBuffer.wrap(source.getBytes(UTF_8)));
     }
 
     private static String name(byte[] base) {
         return HexFormat.of().formatHex(base) + ".bin";
     }
 
-    private static byte[] checksum(byte[] prefix, byte[] content) {
+    private static byte[] checksum(byte[] prefix, ByteBuffer content) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             digest.update(prefix);
-            return digest.digest(content);
+            digest.update(content);
+            return digest.digest();
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }

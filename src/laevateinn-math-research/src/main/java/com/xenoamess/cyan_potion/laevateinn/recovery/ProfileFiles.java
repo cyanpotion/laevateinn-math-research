@@ -197,6 +197,21 @@ public final class ProfileFiles {
         return file(profile, "lesson-drafts", filename);
     }
 
+    /** Read an entire revision candidate. The editor checks the base, checksum and manuscript. */
+    public static Optional<byte[]> readRevisionCandidate(Path profile, String filename) throws IOException {
+        return readComplete(revisionFile(profile, filename));
+    }
+
+    /** Atomically replace a candidate under the original revision-recovery lock. */
+    public static void updateRevisionCandidate(Path profile, String filename, Edit edit) throws IOException {
+        updateFile(revisionFile(profile, filename), edit, true);
+    }
+
+    private static Path revisionFile(Path profile, String filename) throws IOException {
+        if (filename == null || !filename.matches("[0-9a-f]{64}\\.bin")) throw new IOException("修订候选标识无效。");
+        return file(profile, "revision-recovery", filename);
+    }
+
     /** Read the complete private chat archive without creating a directory or lock in an older profile. */
     public static Optional<byte[]> readChats(Path profile) throws IOException {
         return readComplete(chatFile(profile));
