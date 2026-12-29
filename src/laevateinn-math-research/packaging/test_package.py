@@ -64,6 +64,40 @@ class PackageTest(unittest.TestCase):
                 self.assertEqual(sha256, package.digest(supplied / name))
                 self.assertTrue(any(f"]({name})" in row and sha256 in row for row in index))
 
+    def test_proggyclean_license_and_source_match_both_native_nuklear_entries(self):
+        package.proggy_notices(self.root)
+        license_file = "licenses/font/ProggyClean-LICENSE.txt"
+        source_file = "licenses/font/ProggyClean-SOURCES.md"
+        sha256 = "fe61d069df303c697e04200f5f8232c2cb09dd3572f4357b323469f7d592d142"
+        self.assertEqual(sha256, package.digest(self.root / license_file))
+        self.assertIn("Copyright (c) 2004, 2005 Tristan Grimmer", (self.root / license_file).read_text("utf-8"))
+        index = (self.root / source_file).read_text("utf-8")
+        self.assertIn(sha256, index)
+        self.assertIn("](ProggyClean-LICENSE.txt)", index)
+        lwjgl = "licenses/script/LWJGL3/LICENSE.md"
+        for platform in ("windows", "linux"):
+            native = f"lwjgl-nuklear-3.4.3-natives-{platform}.jar"
+            self.assertIn(f"lib/{native}!/{platform}/x64/", index)
+            self.assertCountEqual([lwjgl, license_file, source_file],
+                                  package.license_locations(Path(native), []).split(", "))
+        for name in ("lwjgl-nuklear-3.4.3.jar", "lwjgl-stb-3.4.3-natives-linux.jar"):
+            self.assertEqual(lwjgl, package.license_locations(Path(name), []))
+
+    def test_missing_or_replaced_proggyclean_notices_block_staging(self):
+        original = self.root / "input"
+        package.proggy_notices(original)
+        for relative in ("licenses/font/ProggyClean-LICENSE.txt", "licenses/font/ProggyClean-SOURCES.md"):
+            with self.subTest(relative=relative), patch.object(package, "HERE", original):
+                path = original / relative
+                data = path.read_bytes()
+                path.unlink()
+                with self.assertRaises((OSError, ValueError)):
+                    package.proggy_notices(self.root / ("missing-" + path.name))
+                path.write_bytes(b"!" + data[1:])
+                with self.assertRaisesRegex(ValueError, "Unexpected ProggyClean notice"):
+                    package.proggy_notices(self.root / ("changed-" + path.name))
+                path.write_bytes(data)
+
     def test_public_list_excludes_extra_files_and_does_not_expand_on_manifest_change(self):
         public = self.root / "public"
         for name in package.PUBLIC:
@@ -74,6 +108,8 @@ class PackageTest(unittest.TestCase):
         with patch.object(package.rules, "PUBLIC", public):
             stage = self.root / "clean"
             package.public_assets(stage)
+            for name in ("ProggyClean-LICENSE.txt", "ProggyClean-SOURCES.md"):
+                self.assertTrue((stage / "licenses/font" / name).is_file())
             copied = stage / "math_research_public"
             self.assertEqual(package.PUBLIC, {p.relative_to(copied).as_posix() for p in copied.rglob("*") if p.is_file()})
             config = public / "rules.json"

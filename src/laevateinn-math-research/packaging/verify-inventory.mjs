@@ -10,6 +10,7 @@ const controlled = new Set([...roots, ...top].map(name => name.toLowerCase()));
 const codexVersion = '0.180.0';
 const codexRoot = `runtime/codex/${codexVersion}`;
 const codexBinary = `${codexRoot}/bin/codex.exe`;
+const proggyNotices = ['licenses/font/ProggyClean-LICENSE.txt', 'licenses/font/ProggyClean-SOURCES.md'];
 // package.py adds these notices to both platforms independently of the official runtime archive.
 const codexNotices = [
   'Apache-2.0.txt', 'NOTICE', 'SOURCES.md', 'Ratatui-LICENSE.txt', 'WezTerm-LICENSE.txt',
@@ -39,7 +40,7 @@ const javaNotices = module => ['LICENSE', 'ASSEMBLY_EXCEPTION', 'ADDITIONAL_LICE
 const commonFiles = [
   'LICENSE', 'README.txt', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
   'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv',
-  'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE',
+  'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE', ...proggyNotices,
   'licenses/font/source-han-sans/url.txt', 'licenses/script/LWJGL3/url.txt',
   'licenses/script/log4j/LICENSE', 'licenses/script/slf4j/LICENSE',
   'licenses/script/LWJGL3/LICENSE.md', 'licenses/script/JOML/LICENSE', 'licenses/script/JXINPUT/LICENSE',
@@ -152,7 +153,13 @@ export function checkDependencyInventory(index, inventory) {
   for (const row of rows) {
     const fields = row.split('\t');
     assert.ok(fields.length === 2 && fields[1] && jars.delete(fields[0]), 'Unexpected dependency index entry');
-    for (const location of fields[1].split(', ')) {
+    const locations = fields[1].split(', ');
+    if (fields[0].startsWith('lib/lwjgl-nuklear-') && fields[0].includes('-natives-')) {
+      for (const notice of ['licenses/script/LWJGL3/LICENSE.md', ...proggyNotices]) {
+        assert.ok(locations.includes(notice), 'Missing Nuklear dependency notice: ' + notice);
+      }
+    }
+    for (const location of locations) {
       if (location.startsWith('licenses/')) {
         assert.ok(inventory.has(location), 'Missing dependency notice or source: ' + location);
       } else {

@@ -58,6 +58,10 @@ def digest(file):
 
 
 # Keep notices versioned with the verified release. Never copy arbitrary local files.
+PROGGY_NOTICES = {
+    "licenses/font/ProggyClean-LICENSE.txt": "fe61d069df303c697e04200f5f8232c2cb09dd3572f4357b323469f7d592d142",
+    "licenses/font/ProggyClean-SOURCES.md": "49cb72c553965598d9b35b9b04c6dbe8e736dc4070b531cff0070e827eac5025",
+}
 CODEX_NOTICES = (
     "Apache-2.0.txt", "NOTICE", "SOURCES.md", "Ratatui-LICENSE.txt", "WezTerm-LICENSE.txt",
     "NATIVE-SOURCES.md", "V8-LICENSE.txt", "rusty_v8-LICENSE.txt", "OpenSSL-LICENSE.txt",
@@ -72,6 +76,13 @@ def codex_notices(stage):
         notice = copy(HERE / "licenses/codex" / name, stage / "licenses/codex" / name)
         if not notice.stat().st_size:
             raise ValueError(f"Empty Codex notice: {name}")
+
+
+def proggy_notices(stage):
+    """Nuklear includes a compressed copy of ProggyClean inside each native library."""
+    for relative, checksum in PROGGY_NOTICES.items():
+        if digest(copy(HERE / relative, stage / relative)) != checksum:
+            raise ValueError(f"Unexpected ProggyClean notice: {relative}")
 
 
 def stage_public_rules(public):
@@ -115,6 +126,7 @@ def public_assets(stage):
         raise ValueError("Expected the Source Han Sans font collection, not a Git LFS pointer.")
     copy(ROOT / "LICENSE", stage / "LICENSE")
     copy(ENGINE / "LICENSE", stage / "licenses/cyan_potion/LICENSE")
+    proggy_notices(stage)
     for path in ("font/source-han-sans/LICENSE", "font/source-han-sans/url.txt",
                  "script/LWJGL3/LICENSE.md", "script/LWJGL3/url.txt", "script/JOML/LICENSE",
                  "script/JXINPUT/LICENSE", "script/log4j/LICENSE", "script/slf4j/LICENSE"):
@@ -219,6 +231,8 @@ def license_locations(source, names):
                          ("joml-", "script/JOML/LICENSE"), ("JXInput-", "script/JXINPUT/LICENSE")):
         if source.name.startswith(prefix):
             notices.append("licenses/" + path)
+    if source.name.startswith("lwjgl-nuklear-") and "-natives-" in source.name:
+        notices.extend(PROGGY_NOTICES)
     notices.extend("jar!/" + name for name in sorted(names) if re.fullmatch(
         r"(?i)(?:META-INF/|license/)?(?:[\w.+-]+-)?(?:licen[cs]e|notice|copying|copyright)(?:[._-][\w.-]+)?"
         r"|META-INF/licenses/[\w.+-]+", name))

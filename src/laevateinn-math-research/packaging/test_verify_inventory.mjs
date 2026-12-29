@@ -35,8 +35,9 @@ const extra = 'lib/sample.jar';
 const journalRules = ['math_research_public/docs/research/JOURNAL_POOL.md',
   'math_research_public/docs/research/TOPIC_SELECTION.md'];
 // Check the packaging inputs independently of the verifier's list, including the original Windows voice notices.
+const proggyNotices = ['licenses/font/ProggyClean-LICENSE.txt', 'licenses/font/ProggyClean-SOURCES.md'];
 const engineAndRuntimeNotices = [
-  'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE',
+  'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE', ...proggyNotices,
   'licenses/script/LWJGL3/LICENSE.md', 'licenses/script/JOML/LICENSE', 'licenses/script/JXINPUT/LICENSE',
   'runtime/java/release', 'runtime/java/NOTICE', 'runtime/java/legal/java.base/LICENSE',
   'runtime/java/legal/java.base/ADDITIONAL_LICENSE_INFO', 'runtime/java/legal/java.base/ASSEMBLY_EXCEPTION',
@@ -108,6 +109,22 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     'licenses/dependencies/commonx-java9/AtomicBooleanx.java', 'runtime/java/conf/management/jmxremote.password.template',
     'runtime/java/conf/security/policy/unlimited/default_US_export.policy', 'runtime/java/legal/java.base/asm.md'];
   const sums = names.map(row).join('\n') + '\n';
+  test(platform + ' requires the Nuklear font notices on disk and in the native jar entry', async t => {
+    const { source } = await fixture(t, [], []);
+    await mkdir(source);
+    const jar = 'lib/lwjgl-nuklear-3.4.3-natives-' + platform + '.jar';
+    const notices = ['licenses/script/LWJGL3/LICENSE.md', ...proggyNotices];
+    const inventory = new Set([jar, ...notices]);
+    const index = listed => 'jar\tlicense or notice\n' + jar + '\t' + listed.join(', ') + '\n';
+    checkDependencyInventory(index(notices), inventory);
+    for (const missing of notices) {
+      await writeFile(join(source, 'SHA256SUMS'), sums.replace(row(missing) + '\n', ''));
+      await assert.rejects(verifyInventory(source, platform), { message: 'Missing required release file: ' + missing });
+      assert.throws(() => checkDependencyInventory(index(notices.filter(name => name !== missing)), inventory),
+        { message: 'Missing Nuklear dependency notice: ' + missing });
+    }
+  });
+
   test(platform + ' requires each bundled Codex notice independently of the checksum list', async t => {
     const { source } = await fixture(t, [], []);
     await mkdir(source);
