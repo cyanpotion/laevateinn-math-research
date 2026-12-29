@@ -13,6 +13,7 @@ import java.io.File;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -20,6 +21,8 @@ import static org.lwjgl.util.nfd.NativeFileDialog.*;
 
 /** Native single-file selection. The importer remains responsible for validating the PDF. */
 public final class PdfFilePicker {
+    private static final AtomicBoolean OPEN = new AtomicBoolean();
+
     private PdfFilePicker() {}
 
     /** Deliver a normalized absolute path once, or null if no PDF was selected. */
@@ -89,8 +92,17 @@ public final class PdfFilePicker {
     private static final Selection UNAVAILABLE = new Selection(null, "无法使用文件选择器，请填写 PDF 的绝对路径。");
 
     static void choose(Reply callback, Supplier<Dialog> dialogs) {
+        // A form can be discarded while its native window is still open. Claim the picker before
+        // posting to the EDT so a new request cannot queue a second modal window behind it.
+        if (!OPEN.compareAndSet(false, true)) {
+            CompletableFuture.runAsync(() -> callback.complete(null, "已有文件选择窗口，请先完成或取消选择。"));
+            return;
+        }
         var result = new CompletableFuture<Selection>();
-        result.thenAccept(selected -> callback.complete(selected.path(), selected.warning()));
+        result.thenAccept(selected -> {
+            OPEN.set(false);
+            callback.complete(selected.path(), selected.warning());
+        });
         try {
             EventQueue.invokeLater(() -> result.complete(selection(dialogs)));
         } catch (RuntimeException | AWTError | LinkageError unavailable) {

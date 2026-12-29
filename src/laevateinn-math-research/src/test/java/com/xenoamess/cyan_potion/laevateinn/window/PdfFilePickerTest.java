@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -52,11 +53,48 @@ class PdfFilePickerTest {
     }
 
     @Test void onlyOnePdfIsReturnedAndThePathIsAbsoluteAndNormalized() throws Exception {
-        var path = choose(() -> new File[]{new File("drafts/../论文 1.PdF")}, false);
-        assertEquals(new Result(Path.of("论文 1.PdF").toAbsolutePath(), ""), path);
-        Path deep = Path.of("很长的文件夹/".repeat(45), "同名 文件.PDF").toAbsolutePath();
+        var path = choose(() -> new File[]{new File("drafts/../资料 (中文)/论文 1（甲）.PdF")}, false);
+        assertEquals(new Result(Path.of("资料 (中文)", "论文 1（甲）.PdF").toAbsolutePath(), ""), path);
+        Path deep = Path.of("很长的文件夹/".repeat(45), "同名 文件 (𝑥).PDF").toAbsolutePath();
         assertTrue(deep.toString().length() > 260);
         assertEquals(new Result(deep, ""), choose(() -> new File[]{deep.toFile()}, false));
+    }
+
+    @Test void aSecondRequestDuringSelectionCannotQueueAnotherDialogBehindTheFirst() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var first = new CompletableFuture<Result>();
+        var second = new CompletableFuture<Result>();
+        var opened = new AtomicInteger();
+        PdfFilePicker.choose((path, warning) -> first.complete(new Result(path, warning)), () -> {
+            opened.incrementAndGet();
+            return new PdfFilePicker.Dialog() {
+                @Override public File[] select() {
+                    entered.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException();
+                    } catch (InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException();
+                    }
+                    return new File[0];
+                }
+                @Override public void close() {}
+            };
+        });
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            PdfFilePicker.choose((path, warning) -> second.complete(new Result(path, warning)), () -> {
+                opened.incrementAndGet();
+                throw new IllegalStateException();
+            });
+        } finally {
+            release.countDown();
+        }
+        assertEquals(new Result(null, ""), first.get(5, TimeUnit.SECONDS));
+        assertWarning(second.get(5, TimeUnit.SECONDS));
+        EventQueue.invokeAndWait(() -> assertEquals(1, opened.get()));
+        assertNotNull(choose(() -> new File[]{new File("retry.pdf")}, false).path());
     }
 
     private static void assertWarning(Result reply) {

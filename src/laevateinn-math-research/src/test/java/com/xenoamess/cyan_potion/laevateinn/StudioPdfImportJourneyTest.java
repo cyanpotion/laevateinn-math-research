@@ -32,8 +32,9 @@ final class StudioPdfImportJourneyTest {
     @Test void theEditablePathSurvivesPickerCancellationAndOnlyConfirmationArchivesTheChosenBytes() throws Exception {
         byte[] first = PaperPdf.draft("First", "The first manuscript.");
         byte[] revised = PaperPdf.draft("Second", "The revised manuscript.");
-        Path source = Files.write(root.resolve("私有稿件 Læ.pdf"), first);
-        Path revision = Files.write(root.resolve("私有稿件 Læ 修订.pdf"), revised);
+        Path folder = Files.createDirectory(root.resolve("资料 (第 1 组)"));
+        Path source = Files.write(folder.resolve("私有稿件 Læ（初版）.pdf"), first);
+        Path revision = Files.write(folder.resolve("私有稿件 Læ（初版） 修订.pdf"), revised);
         String id;
         try (var room = open()) {
             click(room, "library");
@@ -70,7 +71,7 @@ final class StudioPdfImportJourneyTest {
             assertFalse(room.formOpen());
             assertEquals(ResearchSession.Screen.DESK, room.screen, () -> room.message);
             assertEquals(Notebook.Kind.IMPORTED, room.kind);
-            assertEquals("私有稿件 Læ 修订", room.paper.title());
+            assertEquals("私有稿件 Læ（初版） 修订", room.paper.title());
             assertEquals(1, room.notebook.store().list().size());
             id = room.paper.id();
             Path archive = room.notebook.store().pdf(id, 1).orElseThrow();
@@ -90,6 +91,29 @@ final class StudioPdfImportJourneyTest {
             assertFalse(visible(room, "edit"));
             assertArrayEquals(revised, Files.readAllBytes(room.notebook.store().pdf(id, 1).orElseThrow()));
             assertTrue(replies.isEmpty());
+        }
+    }
+
+    @Test void latePickerCannotReleaseOrReplaceANewerPendingSelection() throws Exception {
+        Path discarded = Files.write(root.resolve("已取消 (1).pdf"), PaperPdf.draft("Old", "Old source."));
+        byte[] expected = PaperPdf.draft("Selected", "New source.");
+        Path selected = Files.write(root.resolve("新文档 (2).PDF"), expected);
+        try (var room = open()) {
+            click(room, "library", "import", "form_choose_pdf");
+            var previous = replies.remove();
+            click(room, "form_cancel", "import", "form_choose_pdf");
+            var current = replies.remove();
+            Thread.startVirtualThread(() -> previous.accept(discarded)).join();
+            room.tick();
+            assertFalse(visible(room, "form_choose_pdf"));
+            assertFalse(visible(room, "form_confirm"));
+            current.accept(selected);
+            previous.accept(discarded);
+            room.tick();
+            assertTrue(visible(room, "form_confirm"));
+            assertTrue(room.notebook.store().list().isEmpty());
+            click(room, "form_confirm");
+            assertArrayEquals(expected, Files.readAllBytes(room.notebook.store().pdf(room.paper.id(), 1).orElseThrow()));
         }
     }
 
