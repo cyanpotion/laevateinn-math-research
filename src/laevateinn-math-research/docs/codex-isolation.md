@@ -43,6 +43,16 @@
 
 ## 游戏如何运行研究命令
 
+### 哪个进程可以联网
+
+[AppContainer](https://learn.microsoft.com/zh-cn/windows/win32/secauthz/appcontainer-isolation) 是 Windows 为进程分配受限身份的机制。系统可以单独授予互联网、局域网等访问能力。当前游戏为每个研究副本建一个临时身份，启动命令后检查身份和能力列表。网络限制针对在副本中运行的命令，不会切断游戏和模型服务的连接。
+
+- 主笔在本机执行命令时能改副本和试编已有的 Lean 文件。没有给命令进程网络权限，目的是防止无人值守期间运行的脚本把未公开稿件传往任意地址，或调用本机其他服务。代价是这些命令也无法自行下载 PDF、安装缺少的依赖或连接本机论文服务器。
+- 允许网页搜索的轮次，游戏在[原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)启用 `web_search='live'`，在[直连 Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java)注册 `web_search`。[OpenAI 的网页搜索工具](https://developers.openai.com/api/docs/guides/tools-web-search/)接收查询并返回公开来源。查询可能透露研究方向。搜到来源不代表原件已下载到副本，也不代表核验已经通过。
+- 第 5、6 步获准的主笔还可按公开 DOI 调用 [`publication_updates`](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/PublicationUpdates.java)。游戏向 Crossref 查更正、撤稿等记录。该入口不能请求任意网址。其他网络操作见[接入清单](access-inventory.md)。
+
+Windows 的[本机回环测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/WindowsResearchProcessTest.java)先建立临时监听端口。普通进程运行 `curl` 能收到 HTTP 204，同机 AppContainer 内的 `curl` 无法连通。另测副本内创建文件成功，读取和改写相邻目录中的测试文件均失败。这些结果覆盖指定样本。
+
 两条通道都通过 [PaperWorkspace](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java) 提供 `list_files`、`search_files`、`read_file`、`read_files`、`write_file`、`apply_patch`、`run_shell`。工作副本包含本轮材料，工具只接收相对文件路径。命令另由平台进程执行，不调用 `thread/shellCommand`。下表说明代码如何配置进程，完整隔离效果仍需逐项实测。
 
 | 平台 | 命令执行与隔离配置 |
