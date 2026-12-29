@@ -38,7 +38,7 @@
 | 入口 | 模型请求 | 能否改变论文 |
 | --- | --- | --- |
 | [和博士聊聊](manual/desk-and-chat.md#让博士接着上一轮回答) | 默认参考同一对话中连续、完整且通过检查的问答，可切到「仅发本条」。新对话默认「自动搜索」，允许按需查公开网页。不自动附论文，不调用本机工具 | 只在聊天页显示，不写稿、不改变研究指令 |
-| [思维池抽题](thought-pool.md#确认一次抽卡请求) | 游戏每批只启动一次。Codex 只发一次 `turn/start`，允许[原版内部重试](#原版-codex-如何重试)。[直连在本轮内接续](#直连抽卡如何接续)最多 5 次。两条通道都须完成公开检索 | 本机收录全部合格题卡。待核题和 [F 废牌](thought-pool.md#查看和捞回-f-废牌)一起揭晓，不为凑数补抽。玩家选卡后才能开题 |
+| [思维池抽题](thought-pool.md#确认一次抽卡请求) | 游戏每批只启动一次。Codex 只发一次 `turn/start`，允许[原版内部重试](#原版-codex-如何重试)。[直连抽卡](#直连抽卡如何接续)的 HTTP 重试和流接续分别计数。两条通道都须完成公开检索 | 本机收录全部合格题卡。待核题和 [F 废牌](thought-pool.md#查看和捞回-f-废牌)一起揭晓，不为凑数补抽。玩家选卡后才能开题 |
 | 问博士 | 本篇通道，按预览发送资料，不可插话。第 1 步开题和第 2 步[选刊](venues-desktop.md#在研究桌手动选刊)必须联网检索，第 3 至 7 步不检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
 | 论文讨论 | 本篇通道，每次确认另开只读请求，不检索。仅 Codex 可插话 | 完整草稿可另行采纳，不计入自动轮次 |
 | [中文伴读](access-inventory.md#中文伴读会发送什么) | 已开题论文沿用本篇通道，导入稿按预览时的「新论文」设置。两路均用当前账号默认模型和推理强度，每段另开只读请求，不检索、不可插话 | 译注保存在本机玩家档案，不改稿、不开题、不占研究轮次。[每段请求占用研究预算](#中文伴读怎样计次和停止) |
@@ -68,24 +68,50 @@
 
 | 配置 | 作用 |
 | --- | --- |
-| `request_max_retries=4` | 请求失败时，原版客户端按错误类型判断能否重新发送该请求，重试上限为 4 次 |
-| `stream_max_retries=5` | 回复流遇到可恢复的错误时，原版按[流式重试规则](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/responses_retry.rs)处理，流式重试上限设为 5 次 |
+| `request_max_retries=4` | [原版请求策略](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/model-provider-info/src/lib.rs#L514-L520)允许对 HTTP 5xx 和部分传输故障最多重试 4 次，HTTP 429 不在此列 |
+| `stream_max_retries=5` | 回复流遇到可恢复的错误时，原版按[流式重试规则](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/responses_retry.rs#L177-L206)处理，流式重试上限设为 5 次 |
 
-[原版的轮次执行代码](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/turn.rs)可以在同一轮中再次请求模型。两项设置分别作用于不同环节，不能相加得出本轮的 POST 总数。一次 `turn/start` 可能对应多次模型 POST，产生额外用量。重试后不保证从断开的字句接写，也不能保证多次尝试只计费一次。游戏按任务登记的[本机请求数](#本机预算和中断记录)无法反推出实际 POST 次数或费用。
+[原版的轮次执行代码](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/turn.rs#L2123-L2128)可以在同一轮中再次请求模型。两项设置分别作用于不同环节，不能相加得出本轮的 POST 总数。一次 `turn/start` 可能对应多次模型 POST，产生额外用量。重试后不保证从断开的字句接写，也不能保证多次尝试只计费一次。游戏按任务登记的[本机请求数](#本机预算和中断记录)无法反推出实际 POST 次数或费用。
 
 **每批抽卡只启动一轮。** 原版在当前轮内部重试时，游戏仍等待同一线程、同一轮的结果。收到终止状态、取消或超时后，游戏不再发第二个 `turn/start`，也不另开一批。
 
 ## 直连如何接续
 
-**所有 Responses 直连生成请求都可在当前轮内自动接续。** 包括聊天、抽卡、测试连接、论文讨论、自动研究、独立复核和中文伴读。每次生成请求在首次发送之外最多接续 5 次。回传工具结果会发起下一次生成请求，单独计算接续上限。每次额外发送都可能消耗方案额度。
+**临时 HTTP 5xx 和回复流中断分别计数。** 聊天、抽卡、测试连接、论文讨论、自动研究、独立复核和中文伴读都遵循下表。首次发送不算重试。回传工具结果会发起下一次生成，两项次数都从头计算。每次额外发送都可能消耗方案额度。
 
-1. **判断能否继续。** [传输层](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransport.java)在接收响应头或正文时断线、等待响应进展超时，或流结束时缺少完成事件，才会考虑重连。依次等待 250、500、1,000、2,000、4,000 毫秒，每次等待后[复核本轮授权](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)。玩家取消、授权失效、服务明确报错（包括 HTTP 429 和 5xx）、事件格式冲突或只收到 `[DONE]` 时停止接续。答复没通过本机验收也不会触发网络重连。
-2. **传回已有进度。** [接续请求](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseContinuation.java)保留原任务和已回传的工具结果。若有可用的公开草稿或已完成检索的公开网址，游戏将它们作为临时线索追加到 `input`，请模型按原要求交回完整答复。没有可用进度时沿用原输入。模型可能改写草稿，最终检索证据仍须在恢复后的响应中核验。
-3. **核对完成事件。** 收到并核验完整的 [`response.completed` 事件](https://developers.openai.com/api/docs/guides/streaming-responses)后，游戏结束本次读取，不等 HTTP 连接关闭，也不再处理尾部事件。单独的 `response.output_text.done` 或工具提议不能确认整份答复完成。只有完整响应中的工具调用通过授权和参数检查后才能在本机执行。回传结果途中断线时，游戏复用已有结果，不因重连再次执行该操作。
+| [直连传输层](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransport.java)遇到的情况 | 本轮如何继续 | 等待时间 |
+| --- | --- | --- |
+| 服务返回可重试的 HTTP 5xx，如临时 503 | 原样重发当前请求体，最多重试 **4 次**。不占流接续次数。若当前请求已带接续材料或工具结果，一并保留 | 优先采用有效的 `Retry-After`。否则依次等待 200、400、800、1,600 毫秒。等待达到或超过流空闲时限就停止 |
+| 接收响应头或正文时断线、流停滞、缺少完成事件，或收到可恢复的 [`response.failed`](#十二组原版回环对照) | 每次生成最多接续 **5 次**。每开始一次流接续，HTTP 5xx 的 4 次重试额度重新计算 | 依次等待 250、500、1,000、2,000、4,000 毫秒 |
 
-[ChatGPT 方案的 HTTP 通道](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)使用 `stream=true`、`store=false`。每次接续都会发起新的 `POST /v1/responses`，无法按事件序号续读原响应。默认沿用客户端请求编号，纳入[本机预算](#本机预算和中断记录)的自动研究和中文伴读每次另取编号。退出游戏后不会在后台重发。
+例如，[本机回环测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseReceiptTest.java)先收到 4 次 503，第 5 次 POST 显示部分文字后断流。接续又遇到 4 次 503，随后还有 4 次断流，第 14 次 POST 才取得完整答复。全程共 8 次 HTTP 重试和 5 次流接续。只看一个计数无法推算本轮发送总数。
 
-**刷新模型目录**使用 `GET /v1/models`，不发起推理。手动刷新与后台轮询遇到传输中断时也可接续，首次之外最多 5 次。等待和重新请求共用 5 秒时限。
+**何时停止。** 等待后[复核本轮授权](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)。取消、授权失效、HTTP 429、明确的额度或权限拒绝、事件冲突或只收到 `[DONE]` 时停止。检索未核实、答复未通过本机验收也不会触发传输重试。
+
+**传回已有进度。** [接续请求](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseContinuation.java)保留原任务和已回传的工具结果。若有可用的公开草稿或已完成检索的公开网址，游戏将它们作为临时线索追加到 `input`，请模型按原要求交回完整答复。没有可用进度时沿用原输入。模型可能改写草稿，最终检索证据仍须在恢复后的响应中核验。
+
+**核对完成事件。** 收到并核验完整的 [`response.completed` 事件](https://developers.openai.com/api/docs/guides/streaming-responses)后，游戏结束本次读取，不等 HTTP 连接关闭，也不再处理尾部事件。单独的 `response.output_text.done` 或工具提议不能确认整份答复完成。只有完整响应中的工具调用通过授权和参数检查后才能在本机执行。回传结果途中断线时，游戏复用已有结果，不因重连再次执行该操作。
+
+[ChatGPT 方案的 HTTP 通道](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)使用 `stream=true`、`store=false`。HTTP 重试和流接续都会发起新的 `POST /v1/responses`，无法按事件序号续读原响应。默认沿用客户端请求编号，纳入[本机预算](#本机预算和中断记录)的自动研究和中文伴读每次另取编号。退出游戏后不会在后台重发。
+
+**刷新模型目录**使用 `GET /v1/models`，不发起推理。手动刷新和后台轮询都按单次查询计数。临时 HTTP 5xx 最多重试 4 次，传输中断最多重连 5 次。途中重连不会重置 HTTP 重试次数，等待和请求共用[原有的 5 秒时限](../src/test/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransportTimeoutTest.java)。
+
+### 十二组原版回环对照
+
+在 Windows 上使用随包原版 Codex 0.180.0 和游戏直连，分别向本机模拟服务发送合成问题。首个 POST 均返回 HTTP 200 事件流，按表注入错误。若客户端再次请求，第二个 POST 返回成功。两路的错误帧一致，成功帧按各自协议提供完整回答。表中数字包含首次 POST。没有访问真实账号或消耗订阅额度。
+
+| 首次响应中的事件 | 组数 | 原版 POST 数和结果 | 直连 POST 数和结果 |
+| --- | ---: | --- | --- |
+| `response.failed` 的 `response.error` 分别为 `code=null` 且 `type=invalid_request_error` 并带文字消息、空对象、未知码且 `param` 为对象 | 3 | 各 2 次，成功 | 各 2 次，成功 |
+| 顶层 `type=error` 通知含 `error.code=server_error`，随后正常结束但缺完成帧，或正文中途断开 | 2 | 各 2 次，成功 | 各 2 次，成功 |
+| 同样的 `server_error` 通知之后，原流继续返回完整答复 | 1 | 1 次，成功 | 1 次，成功 |
+| `response.failed` 内含 `response.error.code=server_error`，原流后面仍有完整答复 | 1 | 2 次，成功 | 2 次，成功 |
+| `server_is_overloaded`。失败帧后结束、通知后结束、通知后继续返回完整答复 | 3 | 各 1 次，停止 | 各 1 次，停止 |
+| `invalid_prompt`。失败帧后结束、通知后继续返回完整答复 | 2 | 各 1 次，停止 | 各 1 次，停止 |
+
+**同一错误码要看事件类型。** 原版分别处理[错误通知](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/sse/responses.rs#L426-L430)和[失败事件](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/sse/responses.rs#L491-L495)。像表中 `server_error` 这样不带状态码的[普通通知](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/sse/responses_error.rs#L32-L52)允许继续读原流。通知本身不触发重发，随后断流或缺少完成事件时才按中断处理。[`response.failed`](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/sse/responses_error.rs#L55-L93)结束当前流，按 `response.error` 决定是否另发请求。[明确拒绝](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/error.rs#L140-L256)会停止。直连先核对响应编号、事件序号、状态与错误对象。缺少嵌套错误的失败帧、裸 `error` 对象及 `response.error` 事件均不能触发接续，见[直连回归用例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/inference/ChatTurnsTest.java)。
+
+**仍有差异。** 这 12 组只比较 POST 次数和成败。原版[请求退避带随机浮动](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-client/src/retry.rs#L22-L52)，还可能[从 WebSocket 切到 HTTPS](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/responses_retry.rs#L177-L206)。游戏直连使用 HTTP，连接中断计入流接续。直连还会阻止编号冲突或错误结构不合规的帧触发重试，并按任务核对授权、预算和检索证据。实际等待时长、诊断提示和计费仍可能不同。
 
 ### 直连抽卡如何接续
 
@@ -175,9 +201,9 @@
 
 [BudgetLog](../src/main/java/com/xenoamess/cyan_potion/laevateinn/budget/BudgetLog.java)把限额和请求记录保存到玩家档案 `research-budget/requests.bin`。调用前先记为结果未知，结束时再写入结果。已登记的未受理、失败或未知请求仍占累计预算。中途退出只计到最后一次保存的时间，重启不清空用量。记录不可安全读写或其他窗口持有写锁时，停止新的派发。
 
-自动研究和中文伴读走直连时，[直连适配器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java)把预算记录的随机请求编号写入对应 POST 的 `X-Client-Request-Id`。主请求、独立复核、每段翻译、回传工具结果和断线后接续的每次发送，都要先核对授权和预算，分别取号、单独记账。工具回传和断线接续不另占步骤轮次。编号仅供排查，不能据此找回响应或授权重发。旧版记录保留原编号。原版 Codex 的内部重试由随包客户端管理，不另占本机请求次数。
+自动研究和中文伴读走直连时，[直连适配器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java)把预算记录的随机请求编号写入对应 POST 的 `X-Client-Request-Id`。主请求、独立复核、每段翻译、回传工具结果、HTTP 重试和流接续的每次发送，都要先核对授权和预算，分别取号、单独记账。工具回传和这两种重试不另占步骤轮次。编号仅供排查，不能据此找回响应或授权重发。旧版记录保留原编号。原版 Codex 的内部重试由随包客户端管理，不另占本机请求次数。
 
-**重连前先结算上一笔。** [StudioToolPosts](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioToolPosts.java)把已确认受理后断流的请求记为失败，无法确认受理的记为结果未知。后一次发送成功不会改写前一笔。若本机预算不允许再次派发，游戏停止接续。
+**HTTP 重试或流接续前先结算上一笔。** [StudioToolPosts](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioToolPosts.java)把已确认受理后中断的请求记为失败，无法确认受理的记为结果未知。后一次发送成功不会改写前一笔。若本机预算不允许再次派发，游戏停止接续。
 
 | 自动研究中断位置 | 工作流如何记录 |
 | --- | --- |
@@ -193,7 +219,7 @@
 
 在「更多功能 → 研究状态 → 研究预算」设限。先从书架打开论文，即可设置本篇额度，**导入 PDF 也可单独设限**。同一论文编号的各版本共用额度。没打开论文时只能改全室限额。「用量记录」按全室或当前论文列出最近 20 次请求，翻译标为「中文伴读」。离线重读、手动修订、预览和确认前取消都不计次。
 
-**一次确认，逐段派发。** [伴读通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioReadingChannel.java)按预览顺序逐段申请预算，不提前占完整批次的额度。每段首次发送、直连断线后的每次接续和主动重译分别计次。例如全室只剩 2 次，首段直连中断后又发 1 次才成功，就没有余量发送第二段。原版 Codex 的[单轮内部重试](#原版-codex-如何重试)仍可能额外消耗方案用量。
+**一次确认，逐段派发。** [伴读通道](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioReadingChannel.java)按预览顺序逐段申请预算，不提前占完整批次的额度。每段首次发送、每次直连 HTTP 重试或流接续和主动重译分别计次。例如全室只剩 2 次，首段直连中断后又发 1 次才成功，就没有余量发送第二段。原版 Codex 的[单轮内部重试](#原版-codex-如何重试)仍可能额外消耗方案用量。
 
 **授权只覆盖本次预览。** [伴读程序](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioReading.java)在确认后复核 PDF 摘要，只发送预览时准备的原文。每段发送前和保存前都会检查阅读位置及 PDF、`paper.json` 的文件标识、大小和修改时间。论文、账号授权及关联、模型、推理强度、通道、代理或预算设置变化时，原预览可能失效。若收到回复后复查授权失败，本段不采用，已登记的用量保留。
 
