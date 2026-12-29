@@ -274,7 +274,7 @@ final class StudioKnowledgeTest {
         }
     }
 
-    private static void register(Notebook book, String id, String statement, List<KnowledgeIndex.Use> uses)
+    private static KnowledgeIndex.Pin register(Notebook book, String id, String statement, List<KnowledgeIndex.Use> uses)
             throws Exception {
         var paper = book.store().open(id);
         var source = Files.readAllBytes(paper.versions().getLast().source());
@@ -283,6 +283,7 @@ final class StudioKnowledgeTest {
                 "", List.of(), List.of("p.4"), new KnowledgeIndex.Evidence("notes", "author", digest), uses);
         var manifest = new KnowledgeIndex.Manuscript(id, paper.versions().size(), digest, List.of(claim));
         book.store().saveEvidence(id, "research/claims.json", JSON.writeValueAsBytes(manifest));
+        return claim.pin(id, manifest.edition());
     }
 
     @Test void privateProofNavigationRestoresEachSourcePageAndPreservesTheOpenEdition() throws Exception {
@@ -357,6 +358,53 @@ final class StudioKnowledgeTest {
             click(room, "report_close");
             assertSame(desk, room.paper);
             assertEquals(1, room.edition);
+        }
+    }
+
+    @Test void returningToAClaimRestoresItsDependencySelectionAcrossMenuPages() throws Exception {
+        Path game = Files.isDirectory(Path.of("math_research_public")) ? Path.of("") : Path.of("src/laevateinn-math-research");
+        Path profile = Files.createDirectories(home.resolve("profile"));
+        Files.writeString(profile.resolve("collection.txt"), home.resolve("papers").toString());
+        try (var room = new ResearchSession(game, profile, false)) {
+            room.nativeEditor();
+            var book = room.notebook;
+            var store = book.store();
+            var uses = new java.util.ArrayList<KnowledgeIndex.Use>();
+            for (int i = 0; i < 8; i++) {
+                String id = "lemma" + i;
+                store.create(id, "Lemma " + i);
+                store.saveDraft(id, "A lemma.", null);
+                var pin = register(book, id, "Private lemma " + i, List.of());
+                uses.add(new KnowledgeIndex.Use(pin, KnowledgeIndex.Purpose.RESULT, "p.8", Map.of(), "checked"));
+            }
+            store.create("main", "Theorem");
+            store.saveDraft("main", "A theorem.", null);
+            register(book, "main", "Private theorem.\n".repeat(20), uses);
+            click(room, "library");
+            submit(room, "范围=书架\n类型=结论卡\n词句=theorem");
+            String results = room.report;
+            click(room, "knowledge_source");
+            click(room, "choice_0");
+            await(room);
+            click(room, "report_next");
+            click(room, "knowledge_links");
+            click(room, "choice_next");
+            click(room, "choice_7");
+            await(room);
+            assertTrue(room.report.contains("Private lemma 7"), room.report);
+            click(room, "knowledge_source");
+            await(room);
+            assertEquals(1, room.reportPage);
+            click(room, "knowledge_links");
+            assertTrue(visible(room, "choice_7"));
+            assertTrue(room.input("ui_key", JSON.createObjectNode().put("key", "ENTER")).path("ok").asBoolean());
+            await(room);
+            assertTrue(room.report.contains("Private lemma 7"), room.report);
+            click(room, "knowledge_source");
+            await(room);
+            click(room, "knowledge_source");
+            assertSame(results, room.report);
+            assertNull(room.paper);
         }
     }
 

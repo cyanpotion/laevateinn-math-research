@@ -12,18 +12,18 @@ final class StudioKnowledge {
     private static final String RESULTS = "数学知识库", SOURCE = "知识库来源";
     private static final int X = 265, Y = 122, WIDTH = 394, HEIGHT = 42;
     private ShelfResults results;
-    private record Visit(ShelfResults.Position position, int page) {}
+    private record Visit(ShelfResults.Position position, int page, int dependency) {}
     private final ArrayDeque<Visit> history = new ArrayDeque<>();
     private ShelfResults.Position source;
     private StudioKnowledgeComparison comparison;
-    private int returnPage, selected;
+    private int returnPage, selected, selectedDependency;
 
     void clear() {
         results = null;
         source = null;
         comparison = null;
         history.clear();
-        returnPage = selected = 0;
+        returnPage = selected = selectedDependency = 0;
     }
 
     boolean reading(ResearchSession s) {
@@ -91,7 +91,7 @@ final class StudioKnowledge {
         if (!reading(s) || source == null || !s.progress.isEmpty()) return;
         var origin = source;
         var book = s.notebook;
-        s.picker.open("依赖哪些结论 · 用于哪些论文", origin.dependencies(), 0, X, Y, WIDTH, HEIGHT, index -> {
+        s.picker.open("依赖哪些结论 · 用于哪些论文", origin.dependencies(), selectedDependency, X, Y, WIDTH, HEIGHT, index -> {
             if (source == origin && s.notebook == book && reading(s)) openSource(s, index, null);
         });
     }
@@ -146,11 +146,12 @@ final class StudioKnowledge {
                     returnPage = s.reportPage;
                     selected = index;
                 } else if (back == null) {
-                    history.push(new Visit(origin, s.reportPage));
+                    history.push(new Visit(origin, s.reportPage, index));
                 } else {
                     history.pop();
                 }
                 source = next;
+                selectedDependency = back == null ? 0 : back.dependency;
                 s.report = content;
                 s.reportTitle = SOURCE;
                 s.reportPage = back == null ? 0 : back.page;
