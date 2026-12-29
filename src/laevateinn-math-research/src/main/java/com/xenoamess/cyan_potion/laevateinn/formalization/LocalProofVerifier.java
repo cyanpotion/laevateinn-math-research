@@ -14,8 +14,10 @@ import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
@@ -265,6 +267,7 @@ public final class LocalProofVerifier {
         for (var step : List.of("build_challenge", "build_solution", "export_challenge", "export_solution")) {
             if (!success(report.path(step))) return false;
         }
+        if (comparisonTargets(config).isEmpty()) return false;
         var returned = report.path("config");
         var compared = report.path("compare_statements");
         if (!(firstFormat ? success(compared) : compared.size() == 1 && success(compared.path("comparator")))) {
@@ -278,6 +281,16 @@ public final class LocalProofVerifier {
                 && !returned.hasNonNull("external_kernels") && !returned.hasNonNull("enable_nanoda");
     }
 
+    private static Set<String> comparisonTargets(JsonNode config) {
+        var names = config.path("theorem_names");
+        if (!names.isArray()) return Set.of();
+        var targets = new HashSet<String>();
+        for (var name : names) {
+            if (!DeclarationNames.source(name.textValue()) || !targets.add(name.textValue())) return Set.of();
+        }
+        return targets;
+    }
+
     // Older Lake/CLI/Check.lean. Require the complete ordered trace from the fixed clean project.
     // A success sentence or a successful exit alone never establishes target coverage.
     static boolean acceptedProgress(String output, Tool tool, JsonNode config) {
@@ -289,21 +302,29 @@ public final class LocalProofVerifier {
         if (tool == Tool.LEAN) {
             index = after(lines, index, "Building and exporting");
         } else {
+            var targets = comparisonTargets(config);
+            if (targets.isEmpty()) return false;
             for (String module : List.of("Challenge", "Solution")) {
+                String suffix = " from " + module;
+                if (lines.stream().filter(line -> line.startsWith("Exporting ") && line.endsWith(suffix)).count() != 1)
+                    return false;
                 index = after(lines, index, "Building " + module);
                 if (index < 0) return false;
                 do {
                     index++;
                     if (index >= lines.size()) return false;
-                } while (!lines.get(index).startsWith("Exporting ") || !lines.get(index).endsWith(" from " + module));
+                } while (!lines.get(index).startsWith("Exporting ") || !lines.get(index).endsWith(suffix));
                 String export = lines.get(index);
-                int start = "Exporting ".length(), end = export.length() - (" from " + module).length();
+                int start = "Exporting ".length(), end = export.length() - suffix.length();
                 if (end <= start) return false;
                 String exported = export.substring(start, end);
-                var names = List.of(exported.replaceAll("^#?\\[|]$", "").split(",\\s*"));
-                for (JsonNode target : config.path("theorem_names")) {
-                    if (!names.contains(target.textValue())) return false;
+                if ((exported.startsWith("#[") || exported.startsWith("[")) != exported.endsWith("]")) return false;
+                // Older Lake releases include dependencies. Each registered theorem must appear exactly once.
+                var seen = new HashSet<String>();
+                for (String name : exported.replaceAll("^#?\\[|]$", "").split(",\\s*", -1)) {
+                    if (name.isBlank() || targets.contains(name) && !seen.add(name)) return false;
                 }
+                if (!seen.equals(targets)) return false;
             }
         }
         index = after(lines, index, "Running Lean default kernel on solution");

@@ -159,7 +159,17 @@ class LocalProofVerifierTest {
         String kernel = "Running Lean default kernel on solution\nLean default kernel accepts the solution\n";
         String trace = "Resolving dependencies\nBuilding Challenge\nExporting #[True, Result.self] from Challenge\n"
                 + "Building Solution\nExporting #[True, Result.self] from Solution\n" + kernel + "Your solution is okay!";
+        for (String names : List.of("[]", "[\"Result.self\",\"Result.self\"]")) {
+            var config = JSON.readTree(CONFIG.replace("[\"Result.self\"]", names));
+            var report = JSON.readTree(COMPARATOR.replace("[\"Result.self\"]", names));
+            assertFalse(LocalProofVerifier.accepted(report, Formalization.Tool.COMPARATOR, config));
+            assertFalse(LocalProofVerifier.acceptedProgress(trace, Formalization.Tool.COMPARATOR, config));
+        }
         for (String comparison : List.of(trace, trace.replace("Result.self", "Another.target"),
+                trace.replace("Result.self] from Challenge", "Result.self, Result.self] from Challenge"),
+                trace.replace("Result.self] from Solution", "Result.self from Solution"),
+                trace.replace("Building Solution", "Building Solution\nExporting #[Other] from Challenge"),
+                trace.replace(kernel, "Exporting #[Other] from Solution\n" + kernel),
                 trace.replace("Building Solution", "Skipped"), trace.replace(kernel, ""), "Your solution is okay!")) {
             var legacy = LocalProofVerifier.verify(root, inventory, (argv, bytes) -> ok(switch (String.join(" ", argv)) {
                 case "lake help comparator" -> HELP;
