@@ -153,7 +153,7 @@ final class StudioChannelAuthorizationTest {
         var revision = Stage.revisionOf(book, id);
         var calls = ResearchRun.CallIds.random();
         var policy = new RuleLoader(Path.of("math_research_public")).snapshot(6, RuleLoader.Role.COORDINATOR).digest();
-        book.saveRun(id, ResearchRun.start(id, 6).dispatch(revision, policy, calls));
+        book.saveRun(id, ResearchRun.start(id, 6, 10).dispatch(revision, policy, calls));
         try (var fresh = new StudioChannel(room, id, profile, 70, 6)) {
             assertTrue(fresh.description().contains("引用核验时，主笔可向 Crossref"));
             var request = reserved ? calls.coordinator() : UUID.randomUUID();
@@ -290,7 +290,7 @@ final class StudioChannelAuthorizationTest {
         ClaimDesk.propose(book, id, 1, profile, rows);
         var revision = Stage.revisionOf(book, id);
         String policy = book.rules().snapshot(4, RuleLoader.Role.COORDINATOR).digest();
-        var first = ResearchRun.start(id, 4).dispatch(revision, policy);
+        var first = ResearchRun.start(id, 4, 10).dispatch(revision, policy);
         var report = new StepReport(revision, "仍未完成", StepReport.Meaning.INCOMPLETE, "未完成",
                 List.of("待续"), List.of());
         var run = first.finish(first.pending().id(), report).dispatch(revision, policy);
