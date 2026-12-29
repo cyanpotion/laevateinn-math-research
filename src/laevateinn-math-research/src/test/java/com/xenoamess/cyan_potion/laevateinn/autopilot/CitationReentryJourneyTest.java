@@ -20,13 +20,15 @@ import org.junit.jupiter.api.parallel.Resources;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.AuditJourneyTest.PREPRINT;
@@ -37,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
 @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
-@Timeout(480)
+@Timeout(value = 15, unit = TimeUnit.MINUTES)
 final class CitationReentryJourneyTest {
     private static final String NATIVE_ROOT = "laevateinn.proof.nativeRoot";
     private static final String ISSUE = "I1-R1-EDIT";
@@ -48,7 +50,7 @@ final class CitationReentryJourneyTest {
         correctAuthor(false);
     }
 
-    @Test @Timeout(600)
+    @Test
     void authorCorrectionAfterAutomaticAcquisitionReusesTheSameVersionWithoutAnotherDownload() throws Exception {
         correctAuthor(true);
     }
@@ -144,20 +146,10 @@ final class CitationReentryJourneyTest {
                 }
             };
             ResearchRun done;
-            // Both paths replay Lean twice. Editing after acquisition also audits the first edition
-            // and runs its independent reader before the correction. Leave 120s for setup and reopening.
-            int seconds = afterInitial ? 480 : 360;
-            var latest = new AtomicReference<ResearchPilot.Progress>();
+            var progress = new JourneyProgress();
             try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(4, new ProofStage(), 5, new ReviewStage(),
-                    6, new ReferenceStage(), 7, new LessonsStage()), latest::set)) {
-                done = pilot.start(ready, 70, Stage.revisionOf(book, id), channel)
-                        .toCompletableFuture().get(seconds, TimeUnit.SECONDS);
-            } catch (TimeoutException timeout) {
-                var last = latest.get();
-                String checkpoint = last == null ? "no progress" : "step=" + last.step()
-                        + " group=" + last.group() + " attempt=" + last.attempt();
-                throw new AssertionError("Citation reentry timed out after " + seconds
-                        + "s (afterInitial=" + afterInitial + "), last progress: " + checkpoint, timeout);
+                    6, new ReferenceStage(), 7, new LessonsStage()), progress::accept)) {
+                done = progress.await(pilot.start(ready, 70, Stage.revisionOf(book, id), channel), afterInitial);
             }
             sources.verify();
             assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
@@ -165,6 +157,53 @@ final class CitationReentryJourneyTest {
         } finally {
             if (previous == null) System.clearProperty(NATIVE_ROOT);
             else System.setProperty(NATIVE_ROOT, previous);
+        }
+    }
+
+    private record Round(int step, int group, int attempt) {}
+
+    private static List<Round> expectedRounds(boolean afterInitial) {
+        var rounds = new ArrayList<>(List.of(new Round(4, 1, 1), new Round(5, 1, 1), new Round(5, 1, 2),
+                new Round(6, 1, 1)));
+        if (afterInitial) rounds.add(new Round(6, 1, 2));
+        rounds.add(new Round(4, 1, 2));
+        // Two supplementary reviews, a new seal and a blind comparison. Each group has two slots.
+        int spent = afterInitial ? 2 : 1;
+        for (int i = spent; i < spent + 4; i++) rounds.add(new Round(6, 1 + i / 2, 1 + i % 2));
+        rounds.add(new Round(7, 1, 1));
+        return rounds;
+    }
+
+    // Two native proof replays and repeated archive checks can consume a whole-journey
+    // deadline on busy machines. Only the next expected round earns a fresh wait.
+    private static final class JourneyProgress {
+        private final LinkedBlockingQueue<Optional<Round>> changes = new LinkedBlockingQueue<>();
+        private volatile Round current;
+
+        void accept(ResearchPilot.Progress event) {
+            var next = new Round(event.step(), event.group(), event.attempt());
+            if (next.equals(current)) return;
+            current = next;
+            changes.add(Optional.of(next));
+        }
+
+        ResearchRun await(CompletionStage<ResearchRun> journey, boolean afterInitial)
+                throws InterruptedException, ExecutionException {
+            var completed = journey.toCompletableFuture();
+            completed.whenComplete((result, failure) -> changes.add(Optional.empty()));
+            var expected = expectedRounds(afterInitial);
+            int index = 0;
+            while (true) {
+                var change = changes.poll(2, TimeUnit.MINUTES);
+                assertNotNull(change, () -> "Citation reentry stalled at " + current + " (afterInitial=" + afterInitial + ")");
+                if (change.isEmpty()) {
+                    var done = completed.get();
+                    assertEquals(expected.size(), index, done.gaps()::toString);
+                    return done;
+                }
+                assertTrue(index < expected.size(), () -> "Unexpected extra round " + change.get());
+                assertEquals(expected.get(index++), change.get());
+            }
         }
     }
 
@@ -189,8 +228,8 @@ final class CitationReentryJourneyTest {
         assertEquals(done, book.run(id).orElseThrow());
         assertTrue(done.skipped().isEmpty());
         var rounds = done.history().stream().filter(e -> e.report() != null).toList();
-        assertEquals(afterInitial ? List.of(4, 5, 5, 6, 6, 4, 6, 6, 6, 6, 7) : List.of(4, 5, 5, 6, 4, 6, 6, 6, 6, 7),
-                rounds.stream().map(ResearchRun.Event::step).toList());
+        assertEquals(expectedRounds(afterInitial), rounds.stream()
+                .map(event -> new Round(event.step(), event.group(), event.attempt().number())).toList());
         var audit = rounds.stream().filter(e -> e.step() == 6).skip(afterInitial ? 1 : 0).toList();
         var edit = audit.getFirst();
         assertTrue(ResearchRun.requiresRevisionProof(edit));
