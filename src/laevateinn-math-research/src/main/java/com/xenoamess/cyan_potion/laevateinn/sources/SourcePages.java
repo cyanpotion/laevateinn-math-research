@@ -9,6 +9,7 @@ import org.apache.pdfbox.text.TextPosition;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.text.Normalizer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.StringJoiner;
@@ -185,20 +186,56 @@ final class SourcePages extends PDFTextStripper {
                 && embedded.getCharStringsDict().containsKey(name);
     }
 
-    @Override protected void endPage(PDPage current) throws IOException {
-        super.endPage(current);
-        String line = normalize(page.toString());
-        page.getBuffer().setLength(0);
-        if (line.isEmpty()) return;
-        extracted++;
-        if (quotePages == null) {
-            if (term.matcher(line.toLowerCase(Locale.ROOT)).find()) hits.add(Integer.toString(getCurrentPageNo()));
+    // Sideways version stamps otherwise come out as one line per glyph. Keep the original
+    // reading order of the body (often two columns), and never join it to a margin label.
+    @Override protected void writePage() throws IOException {
+        var articles = getCharactersByArticle();
+        if (articles.size() != 1 || articles.getFirst().stream().allMatch(p -> p.getDir() == 0)) {
+            super.writePage();
+            recordPage(List.of(takeText()));
             return;
         }
-        if (!hasContent(line)) return;
-        searchable = true;
-        // Compare the same single-page text as the exact check. PDFBox wraps long lines.
-        if (spacing != null && matchedPage == 0) spacing.accept(line);
-        if (term != null && term.matcher(line).find()) matchedPage = matchedPage == 0 ? getCurrentPageNo() : -1;
+        var original = articles.getFirst();
+        var groups = new TreeMap<Float, List<TextPosition>>();
+        for (var position : original)
+            groups.computeIfAbsent(position.getDir(), key -> new ArrayList<>()).add(position);
+        var blocks = new ArrayList<String>();
+        try {
+            for (var group : groups.entrySet()) {
+                articles.set(0, group.getValue());
+                setSortByPosition(group.getKey() != 0);
+                super.writePage();
+                blocks.add(takeText());
+            }
+        } finally {
+            articles.set(0, original);
+            setSortByPosition(false);
+        }
+        recordPage(blocks);
+    }
+
+    private String takeText() {
+        String line = normalize(page.toString());
+        page.getBuffer().setLength(0);
+        return line;
+    }
+
+    private void recordPage(List<String> blocks) {
+        if (blocks.stream().allMatch(String::isEmpty)) return;
+        extracted++;
+        for (var line : blocks) {
+            if (quotePages == null) {
+                if (!term.matcher(line.toLowerCase(Locale.ROOT)).find()) continue;
+                hits.add(Integer.toString(getCurrentPageNo()));
+                return;
+            }
+            if (!hasContent(line)) continue;
+            searchable = true;
+            if (spacing != null && matchedPage == 0) spacing.accept(line);
+            if (term != null && term.matcher(line).find()) {
+                matchedPage = matchedPage == 0 ? getCurrentPageNo() : -1;
+                return;
+            }
+        }
     }
 }
