@@ -5,6 +5,8 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Approval;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Material;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -97,6 +99,74 @@ class ExportChecksTest {
         var failure = assertThrows(IOException.class, () -> ExportChecks.disclosure(Map.of(Material.PDF, unsafe)));
         assertTrue(failure.getMessage().contains("凭据"));
         assertFalse(failure.getMessage().contains(secret));
+    }
+
+    private static byte[] longPaper(int pages, int lines, String lastLine) throws IOException {
+        try (var doc = new PDDocument(); var buffer = new ByteArrayOutputStream()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.COURIER);
+            String row = "Lemma ".repeat(166) + "QED.";
+            for (int i = 1; i <= pages; i++) {
+                var page = new PDPage();
+                doc.addPage(page);
+                try (var stream = new PDPageContentStream(doc, page)) {
+                    stream.beginText();
+                    stream.setFont(font, 1);
+                    stream.newLineAtOffset(5, 770);
+                    stream.setLeading(10);
+                    for (int j = 0; j < lines; j++) {
+                        stream.showText(row);
+                        stream.newLine();
+                    }
+                    if (i == pages) stream.showText(lastLine);
+                    stream.endText();
+                }
+            }
+            doc.save(buffer);
+            return buffer.toByteArray();
+        }
+    }
+
+    @Test void checksTheEntireDensePage() throws IOException {
+        byte[] clean = longPaper(1, 51, "End of proof.");
+        assertEquals(ReproductionBundle.DISCLOSURE, ExportChecks.disclosure(Map.of(Material.PDF, clean)));
+    }
+
+    @Test void rejectsACredentialAtTheEndOfADensePage() throws IOException {
+        String secret = "X".repeat(32);
+        byte[] unsafe = longPaper(1, 51, "api_key=" + secret);
+        assertFalse(new String(unsafe, java.nio.charset.StandardCharsets.ISO_8859_1).contains(secret));
+        var failure = assertThrows(IOException.class, () -> ExportChecks.disclosure(Map.of(Material.PDF, unsafe)));
+        assertTrue(failure.getMessage().contains("凭据"));
+        assertFalse(failure.getMessage().contains(secret));
+    }
+
+    @Test void checksLaterPagesAfterMoreThanAMillionCharacters() throws IOException {
+        byte[] pdf = longPaper(23, 48, "private@example.invalid /home/fixture/file");
+        String warning = ExportChecks.disclosure(Map.of(Material.PDF, pdf));
+        assertFalse(warning.contains("未能完整核对"), warning);
+        assertTrue(warning.contains("第 23 页含疑似身份或联系信息"), warning);
+        assertTrue(warning.contains("第 23 页含疑似本机路径"), warning);
+        assertFalse(warning.contains("private"), warning);
+        assertFalse(warning.contains("fixture"), warning);
+    }
+
+    @Test void textReviewChecksAllPagesOfALongBookIncludingMissingText() throws IOException {
+        var lines = new Line[301];
+        java.util.Arrays.fill(lines, new Line(50, "Proof."));
+        assertEquals(ReproductionBundle.DISCLOSURE, ExportChecks.disclosure(Map.of(Material.PDF, pages(lines))));
+        lines[300] = new Line(50, "  ");
+        String warning = ExportChecks.disclosure(Map.of(Material.PDF, pages(lines)));
+        assertTrue(warning.contains("未能完整核对"), warning);
+    }
+
+    @Test void aShortDeclaredPageCountCannotCertifyAPartialScan() throws IOException {
+        var pdf = pages(new Line(50, "Proof."), new Line(50, "More text."));
+        try (var document = Loader.loadPDF(pdf); var buffer = new ByteArrayOutputStream()) {
+            document.getPages().getCOSObject().setInt(COSName.COUNT, 1);
+            document.save(buffer);
+            String warning = ExportChecks.disclosure(Map.of(Material.PDF, buffer.toByteArray()));
+            assertTrue(warning.contains("未能完整核对"), warning);
+        }
     }
 
     @Test void crossPlatformLeafNames() {

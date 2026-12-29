@@ -1,14 +1,18 @@
 package com.xenoamess.cyan_potion.laevateinn.reproduce;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PdfDisclosure;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Material;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
-import org.apache.pdfbox.io.RandomAccessReadBuffer;
-import org.apache.pdfbox.pdfparser.PDFParser;
+import org.apache.pdfbox.contentstream.operator.Operator;
+import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
+import org.apache.pdfbox.util.Matrix;
+import org.apache.pdfbox.util.Vector;
 
 import java.io.IOException;
 import java.io.StringWriter;
@@ -77,14 +81,15 @@ final class ExportChecks {
         }
         if (!selection.containsKey(Material.PDF)) return true;
         var pages = new TextCheck();
-        try (var bytes = new RandomAccessReadBuffer(selection.get(Material.PDF));
-             var document = new PDFParser(bytes).parse(false)) {
-            int count = document.getNumberOfPages();
-            if (document.isEncrypted() || count < 1 || count > 300) return false;
-            pages.setEndPage(count);
-            pages.setShouldSeparateByBeads(false);
-            pages.writeText(document, pages.text);
-            pages.complete &= pages.visited == count;
+        try {
+            // Check the full page tree before trusting the declared count, including long books.
+            pages.complete = PaperPdf.readBook(selection.get(Material.PDF), document -> {
+                int count = document.getNumberOfPages();
+                pages.setEndPage(count);
+                pages.setShouldSeparateByBeads(false);
+                pages.writeText(document, pages.text);
+                return pages.complete && pages.visited == count;
+            });
         } catch (IOException | RuntimeException incomplete) {
             // Preserve the old snapshot format and disclose unreadable text without repeating parser output.
             pages.complete = false;
@@ -101,26 +106,50 @@ final class ExportChecks {
         return pages.complete;
     }
 
-    // Bound both PDFBox's per-page layout buffer and the total work. No OCR, attachment or script execution.
+    // PDFBox keeps positions and overlap indexes for one page. Reserve space for those objects,
+    // extracted strings and layout work afresh on each page, including invisible text.
     private static final class TextCheck extends PDFTextStripper {
         private final StringWriter text = new StringWriter();
         private final LinkedHashSet<Integer> overflow = new LinkedHashSet<>();
-        private int pageSize, total, visited;
-        private int identityPage, locationPage;
+        private long remaining;
+        private int visited, identityPage, locationPage;
         private boolean complete = true;
-        private boolean suspect;
+        private boolean suspect, mapped;
+
+        @Override protected void startPage(PDPage page) throws IOException {
+            super.startPage(page);
+            var vm = Runtime.getRuntime();
+            remaining = vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
+        }
+
+        private void reserve(long bytes) {
+            if (bytes > remaining || Thread.currentThread().isInterrupted()) throw new IllegalArgumentException();
+            remaining -= bytes;
+        }
+
+        @Override protected void processOperator(Operator operator, List<COSBase> operands) throws IOException {
+            reserve(64);
+            super.processOperator(operator, operands);
+        }
+
+        @Override protected void showGlyph(Matrix matrix, PDFont font, int code, Vector displacement) throws IOException {
+            reserve(512);
+            mapped = false;
+            super.showGlyph(matrix, font, code, displacement);
+            // An unmapped glyph can bypass processTextPosition entirely.
+            if (!mapped) complete = false;
+        }
 
         @Override protected void processTextPosition(TextPosition position) {
             String glyph = position.getUnicode();
-            int length = glyph == null ? 1 : Math.max(1, glyph.length());
-            if (length > 50_000 - pageSize || length > 1_100_000 - total || Thread.currentThread().isInterrupted()) {
-                throw new IllegalArgumentException();
+            mapped = glyph != null && !glyph.isEmpty();
+            if (mapped && overflow.size() < 4 && !glyph.isBlank() && outsidePage(position)) {
+                overflow.add(getCurrentPageNo());
             }
-            pageSize += length;
-            total += length;
-            if (glyph == null || glyph.isEmpty()) complete = false;
-            else if (!glyph.isBlank() && outsidePage(position)) overflow.add(getCurrentPageNo());
             super.processTextPosition(position);
+            // ActualText can expand a single glyph into a much longer replacement during extraction.
+            String extracted = position.getUnicode();
+            reserve(16L * Math.max(mapped ? glyph.length() : 0, extracted == null ? 0 : extracted.length()));
         }
 
         // PDFBox reports advances relative to the crop box. Allow one point of rounding
@@ -144,7 +173,7 @@ final class ExportChecks {
             visited++;
             String content = text.toString();
             text.getBuffer().setLength(0);
-            pageSize = 0;
+            text.getBuffer().trimToSize();
             if (content.isBlank()) complete = false;
             if (identityPage == 0 && IDENTITY.matcher(content).find()) identityPage = getCurrentPageNo();
             if (locationPage == 0 && LOCATION.matcher(content).find()) locationPage = getCurrentPageNo();
