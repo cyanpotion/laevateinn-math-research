@@ -143,6 +143,8 @@ final class StudioForm implements ResearchSession.Prompt {
 
     private void cancel() {
         if (!discard && !original.equals(body.text())) {
+            // Keep the picker busy until its reply, but never replace a draft awaiting discard.
+            if (pendingPick != 0) nextScope();
             discard = true;
             hint = "尚有未保存的修改。继续编辑或点「放弃修改」。";
         } else clear();

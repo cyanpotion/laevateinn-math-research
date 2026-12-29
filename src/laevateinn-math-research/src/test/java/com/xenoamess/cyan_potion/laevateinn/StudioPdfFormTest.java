@@ -80,6 +80,24 @@ final class StudioPdfFormTest {
         assertEquals(List.of("manual.pdf"), submitted);
     }
 
+    @Test void cancellingADirtyFormIgnoresALateSelectionAndItsDuplicateDuringRetry() throws Exception {
+        form.request(TITLE, "", submitted::add);
+        form.pdfPicker(picks::add);
+        form.type("manual.pdf");
+        click(CHOOSE);
+        click("form_cancel");
+        assertTrue(form.showing());
+        assertNull(paint().find(CHOOSE));
+        assertNull(canvas.find("form_confirm"));
+        picks.getFirst().accept(home.resolve("late.pdf"));
+        click(CHOOSE);
+        picks.getFirst().accept(home.resolve("duplicate.pdf"));
+        assertNull(paint().find("form_confirm"));
+        picks.getLast().accept(null);
+        click("form_confirm");
+        assertEquals(List.of("manual.pdf"), submitted);
+    }
+
     @Test void choosingAFileIsOneUndoableEditAndNeverSubmits() throws Exception {
         form.request(TITLE, "manual.pdf", submitted::add);
         form.pdfPicker(picks::add);
