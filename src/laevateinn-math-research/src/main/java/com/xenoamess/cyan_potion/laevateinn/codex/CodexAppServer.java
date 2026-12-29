@@ -351,9 +351,11 @@ public final class CodexAppServer implements AutoCloseable {
     /** The fixed namespace is rebound only after the prior turn's consumer retired its grant. */
     public synchronized void startCoordinatorTurn(String instructions, String text, String effort, ResearchTools tools)
             throws IOException {
-        if (coordinatorModel == null || turn != null || !connected() || instructions == null || instructions.isBlank()) {
+        if (coordinatorModel == null || turn != null || instructions == null || instructions.isBlank()) {
             throw new IllegalStateException("Expected an idle coordinator thread");
         }
+        // The previous turn can retire while the game rechecks the next grant.
+        if (!connected()) throw new CodexExchangeException(Stage.BEFORE_WRITE, Reason.DISCONNECTED);
         researchTools.bind(tools);
         try {
             startTurn(input(text), effort, instructions);
@@ -373,6 +375,7 @@ public final class CodexAppServer implements AutoCloseable {
             params.put("collaborationMode", Map.of("mode", "default", "settings", Map.of(
                     "model", coordinatorModel, "reasoning_effort", effort, "developer_instructions", instructions)));
         }
+        if (!rpc.connected()) throw new CodexExchangeException(Stage.BEFORE_WRITE, Reason.DISCONNECTED);
         var reply = rpc.requestFrame("turn/start", params);
         try {
             lastSteer = 0;
@@ -731,6 +734,15 @@ public final class CodexAppServer implements AutoCloseable {
         if (!interruptRequested && onDelta instanceof ResponseActivity listener) listener.activity(phase);
     }
 
+    private CodexExchangeException interruptedCollection(CodexExchangeException failure, long lastRetry,
+                                                         long lastTool, CodexWebEvidence searches) {
+        // A terminal frame normally settles delivery. On a broken pipe require a completed
+        // tool in the current attempt, independently of any optional preview listener.
+        long after = Math.max(turnStarted, Math.max(lastRetry, lastSteer));
+        return lastTool > after || searches != null && searches.searched(after, Long.MAX_VALUE)
+                ? failure.afterCompletedTool() : failure;
+    }
+
     private Completion collect(String active, Duration timeout, Consumer<String> onDelta) throws IOException {
         long deadline = System.nanoTime() + timeout.toNanos();
         var usage = new TurnUsage(tokenBaseline);
@@ -758,7 +770,12 @@ public final class CodexAppServer implements AutoCloseable {
         boolean accepted = false;
         Completion notification = null;
         while (true) {
-            var frame = rpc.event(deadline - System.nanoTime());
+            CodexStdio.Frame frame;
+            try {
+                frame = rpc.event(deadline - System.nanoTime());
+            } catch (CodexExchangeException failure) {
+                throw interruptedCollection(failure, lastRetry, lastTool, searches);
+            }
             JsonNode event = frame.body();
             JsonNode params = event.path("params");
             String method = event.path("method").textValue();
@@ -769,7 +786,7 @@ public final class CodexAppServer implements AutoCloseable {
                 if (interruptRequested) continue;
                 if (!researchTools.reply(rpc, event, deadline)) return stopRestricted();
                 accepted = true;
-                lastTool = frame.sequence();
+                if (!interruptRequested) lastTool = frame.sequence();
                 continue;
             }
             if (CodexStdio.RATE_LIMITS.equals(method)) {
@@ -821,7 +838,8 @@ public final class CodexAppServer implements AutoCloseable {
                 }
                 String status = turn.path("status").textValue();
                 if (!"completed".equals(status) && !"failed".equals(status) && !"interrupted".equals(status)) {
-                    throw new CodexExchangeException(Stage.COMPLETION, Reason.MALFORMED);
+                    throw interruptedCollection(new CodexExchangeException(Stage.COMPLETION, Reason.MALFORMED),
+                            lastRetry, lastTool, searches);
                 }
                 // Wait for the complete series. A later contradictory snapshot invalidates the receipt.
                 accepted |= usage.confirmedWork(turnStarted);

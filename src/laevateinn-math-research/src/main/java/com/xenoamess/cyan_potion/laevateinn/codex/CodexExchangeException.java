@@ -10,8 +10,8 @@ import java.io.Serial;
 public final class CodexExchangeException extends IOException {
     @Serial private static final long serialVersionUID = 1L;
 
-    /** Which operation could not be confirmed. A write may have reached the peer in part. */
-    public enum Stage { WRITE, REPLY, COMPLETION }
+    /** BEFORE_WRITE is local to turn/start. Once WRITE begins the peer may have received data. */
+    public enum Stage { BEFORE_WRITE, WRITE, REPLY, COMPLETION }
 
     /** Only a matching JSON-RPC error is an explicit rejection. No server text is retained. */
     public enum Reason {
@@ -21,17 +21,30 @@ public final class CodexExchangeException extends IOException {
     private final Stage stage;
     private final Reason reason;
     private final boolean inputTooLong;
+    private final boolean completedTool;
 
     CodexExchangeException(Stage stage, Reason reason) {
         this(stage, reason, false);
     }
 
     CodexExchangeException(Stage stage, Reason reason, boolean inputTooLong) {
+        this(stage, reason, inputTooLong, false);
+    }
+
+    private CodexExchangeException(Stage stage, Reason reason, boolean inputTooLong, boolean completedTool) {
         super("Codex " + stage + " " + reason);
         this.stage = stage;
         this.reason = reason;
         this.inputTooLong = inputTooLong;
+        this.completedTool = completedTool;
     }
+
+    CodexExchangeException afterCompletedTool() {
+        return new CodexExchangeException(stage, reason, inputTooLong, true);
+    }
+
+    /** Verified execution in this attempt can settle acceptance without authorizing any answer. */
+    public boolean completedTool() { return completedTool; }
 
     /** Operation awaiting evidence. */
     public Stage stage() { return stage; }

@@ -849,6 +849,11 @@ public final class ResearchAgent implements AutoCloseable {
             var reply = error instanceof CodexExchangeException failure ? failure : null;
             if (reply != null) {
                 round.diagnostic = new FailureDiagnostic.Exchange(reply.stage(), reply.reason(), reply.inputTooLong());
+                if (reply.completedTool()) round.delivery = Delivery.ACCEPTED;
+                if (attempted && stage == Stage.STARTING && reply.stage() == CodexExchangeException.Stage.BEFORE_WRITE) {
+                    round.delivery = Delivery.REJECTED;
+                    throw new Notice("本机 Codex 已断开，本轮请求未发出。请核对连接后再继续。");
+                }
             }
             boolean rejected = attempted && stage == Stage.STARTING && reply != null
                     && reply.stage() == CodexExchangeException.Stage.REPLY
