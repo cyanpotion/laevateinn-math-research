@@ -2010,10 +2010,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     try {
                         schedule = shown.save(profile, value);
                         if (pilot != null) pilot.capacity(schedule.parallel());
-                        message = "最多并行 " + schedule.parallel() + " 篇。新论文每步每组最多 "
-                                + schedule.attempts() + " 轮。";
+                        message = StudioResources.limits(schedule);
                     } catch (IOException invalid) {
-                        message = "未更新。并行论文填 1 到 64，每步轮次填 1 到 999，请核对本机设置。";
+                        message = "未更新。并行论文和每步轮次可填「不限」或正整数，请核对本机设置。";
                     }
                 });
             }
@@ -2476,7 +2475,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         };
         return """
                 %s
-                仅委托本篇，从第 %d 步自动研究到上架。目标 %d%%。第 %d 组最多 %d 轮，已用 %d 轮。新组默认 %d 轮。
+                仅委托本篇，从第 %d 步自动研究到上架。目标 %d%%。%s
                 %s
                 执行方式　%s
                 %s
@@ -2497,8 +2496,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 %s
                 %s
 
-                %s""".formatted(StudioResearch.authorizationHeading(expected.step()), expected.step(), goal, expected.group(), expected.groupLimit(),
-                        expected.used(), expected.limit(), StudioApproval.researchLimits(expected.step()), channel.description(),
+                %s""".formatted(StudioResearch.authorizationHeading(expected.step()), expected.step(), goal,
+                        expected.unlimited() ? "本步已用 " + expected.used() + " 轮。"
+                                : "第 %d 组最多 %d 轮，已用 %d 轮。新组默认 %d 轮。".formatted(
+                                        expected.group(), expected.groupLimit(), expected.used(), expected.limit()),
+                        StudioApproval.researchLimits(expected.step(), expected.unlimited()), channel.description(),
                         usage.roomLine(), usage.paperLine(), StudioResearch.SOURCE_CONSENT, continuation, paper.title(), question, String.join("\n", notes), manuscript);
     }
 

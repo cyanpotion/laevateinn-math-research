@@ -180,6 +180,19 @@ final class StudioApprovalJourneyTest {
         unchanged(null);
     }
 
+    @Test void ordinaryOpeningDisclosesUnlimitedRoundsAndHonorsSeparateRequestBudget() throws IOException {
+        assertTrue(initial.unlimited());
+        try (var channel = new StudioChannel(room, initial.id(), room.profile, 70, 1)) {
+            String text = room.authorizationText(initial, 70, channel);
+            assertTrue(text.contains("本步已用 0 轮"));
+            assertTrue(text.contains("每步轮次不限"));
+            assertTrue(text.contains("每次请求都可能消耗订阅用量"));
+            assertFalse(text.contains("-1 轮"));
+            assertFalse(text.contains("达到本组轮次上限"));
+        }
+        unchanged(null);
+    }
+
     @Test void previewLimitsAutomaticExtensionsToRepairableChecksInThisDelegation() throws IOException {
         for (int step : List.of(1, 4, 5, 6, 7)) {
             var run = ResearchRun.start(initial.id(), step, 2);
