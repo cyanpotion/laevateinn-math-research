@@ -892,6 +892,12 @@ final class ResponseTransport implements AutoCloseable {
                     }
                     case "response.output_text.done" ->
                             stream.part(event, event.path("content_index").asInt(0), event.path("text").textValue(), true);
+                    case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done",
+                            "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done" -> {
+                        // Never route summary text through part(), which also supplies the reconnect draft.
+                        if (stream.drawPreview != null) stream.drawPreview.summary(type, itemIndex(event), event);
+                        stream.signal(Phase.HEARTBEAT);
+                    }
                     case "response.web_search_call.in_progress", "response.web_search_call.searching",
                             "response.web_search_call.completed" -> {
                         items.searchSignal(event);
@@ -988,7 +994,10 @@ final class ResponseTransport implements AutoCloseable {
 
     // Never coerce malformed or overflowing indices into an existing item's position.
     private static int itemIndex(JsonNode event) {
-        JsonNode index = event.path("output_index");
+        return nonnegativeIndex(event.path("output_index"));
+    }
+
+    static int nonnegativeIndex(JsonNode index) {
         return index.isIntegralNumber() && index.canConvertToInt() && index.intValue() >= 0 ? index.intValue() : -1;
     }
 

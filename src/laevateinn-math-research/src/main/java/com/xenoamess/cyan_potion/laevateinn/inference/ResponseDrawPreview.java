@@ -3,8 +3,12 @@ package com.xenoamess.cyan_potion.laevateinn.inference;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.net.URI;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Display-only progress from one draw stream. Never added to the answer, evidence or reconnect draft. */
@@ -12,6 +16,9 @@ final class ResponseDrawPreview {
     private final ResponseActivity listener;
     private final Set<String> closedIds = new HashSet<>();
     private final Set<Integer> closedIndices = new HashSet<>();
+    private final Map<Integer, Summary> summaryByIndex = new HashMap<>();
+    private final Map<String, Summary> summaryById = new HashMap<>();
+    private final Summary withheld = new Summary();
 
     ResponseDrawPreview(ResponseActivity listener) {
         this.listener = listener;
@@ -27,6 +34,25 @@ final class ResponseDrawPreview {
     void item(int index, JsonNode item, boolean done) {
         String id = item.path("id").textValue();
         String type = item.path("type").textValue();
+        boolean reasoning = "reasoning".equals(type);
+        if (reasoning && index >= 0 && id != null && !id.isBlank() && !item.hasNonNull("role")
+                && !item.hasNonNull("error") && !item.hasNonNull("incomplete_details")
+                && (!item.has("status") || "completed".equals(item.path("status").textValue())
+                || !done && "in_progress".equals(item.path("status").textValue()))) {
+            close(index, id);
+            var summary = summaryByIndex.get(index);
+            if (summary == withheld || summary != summaryById.get(id)) return;
+            if (summary == null) {
+                summary = new Summary();
+                summaryById.put(id, summary);
+                summaryByIndex.put(index, summary);
+            }
+            if (done) summary.complete(item.path("summary"));
+            return;
+        }
+        // An index or ID used by any other item cannot be relabelled as reasoning.
+        if (id != null && !id.isBlank()) summaryById.put(id, withheld);
+        if (index >= 0) summaryByIndex.put(index, withheld);
         boolean search = "web_search_call".equals(type);
         if (!search && !("message".equals(type) && "assistant".equals(item.path("role").textValue()))) {
             close(index, id);
@@ -47,6 +73,59 @@ final class ResponseDrawPreview {
                 close(index, id);
                 listener.drawCommentary(comment);
             });
+        }
+    }
+
+    void summary(String type, int index, JsonNode event) {
+        var summary = summaryByIndex.get(index);
+        int part = ResponseTransport.nonnegativeIndex(event.path("summary_index"));
+        if (summary == null || summary == withheld || summary.finished || part < 0
+                || summary != summaryById.get(event.path("item_id").textValue()) || ResponseTransport.invalidItem(event)
+                || summary.shown.contains(part)) return;
+        switch (type) {
+            case "response.reasoning_summary_text.delta" -> {
+                String delta = event.path("delta").textValue();
+                if (delta != null) summary.drafts.computeIfAbsent(part, ignored -> new StringBuilder()).append(delta);
+            }
+            case "response.reasoning_summary_text.done" -> summary.show(part, event.path("text").textValue());
+            case "response.reasoning_summary_part.added" -> {
+                String text = summaryText(event.path("part"));
+                if (text != null) summary.drafts.putIfAbsent(part, new StringBuilder(text));
+                else summary.shown.add(part);
+            }
+            case "response.reasoning_summary_part.done" -> summary.show(part, summaryText(event.path("part")));
+        }
+    }
+
+    private static String summaryText(JsonNode part) {
+        return "summary_text".equals(part.path("type").textValue()) && !ResponseTransport.invalidItem(part)
+                ? part.path("text").textValue() : null;
+    }
+
+    // Each public summary part can appear as deltas, text.done, part.done, item.done and
+    // a terminal snapshot. Sanitize the whole part so split sensitive values stay hidden.
+    private final class Summary {
+        final Map<Integer, StringBuilder> drafts = new LinkedHashMap<>();
+        final Set<Integer> shown = new HashSet<>();
+        boolean finished;
+
+        void show(int part, String text) {
+            drafts.remove(part);
+            if (text != null && !text.isBlank() && shown.add(part)) {
+                ResponsesClient.publicProgress(text).ifPresent(listener::drawSummary);
+            }
+        }
+
+        void complete(JsonNode parts) {
+            finished = true;
+            if (parts.isArray()) {
+                int index = 0;
+                for (var part : parts) show(index++, summaryText(part));
+            }
+            if (parts.isArray() || parts.isMissingNode()) {
+                for (int part : List.copyOf(drafts.keySet())) show(part, drafts.get(part).toString());
+            }
+            drafts.clear();
         }
     }
 

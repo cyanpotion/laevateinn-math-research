@@ -199,6 +199,33 @@ class StudioCodexDrawTest {
         assertEquals(List.of("mail me at （内容已隐藏）", note, note, ANSWER), events);
     }
 
+    @Test void publicSummarySectionsAreShownOnceAndKeptOutOfTheAnswer() throws Exception {
+        var events = new ArrayList<String>();
+        var preview = new ResponseActivity() {
+            @Override public void activity(Phase phase) { }
+            @Override public void accept(String text) { events.add(text); }
+            @Override public void drawSummary(String text) { events.add("summary " + text); }
+        };
+        var draw = draw(1, """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"reasoning","id":"r","summary":[],"content":["private"]}}}
+                {"method":"item/reasoning/summaryPartAdded","params":{"threadId":"T","turnId":"A","itemId":"r","summaryIndex":0}}
+                {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"A","itemId":"r","summaryIndex":0,"delta":"第一"}}
+                {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"X","turnId":"A","itemId":"r","summaryIndex":0,"delta":"foreign"}}
+                {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"B","itemId":"r","summaryIndex":0,"delta":"foreign"}}
+                {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"A","itemId":"r","summaryIndex":-1,"delta":"invalid"}}
+                {"method":"item/reasoning/textDelta","params":{"threadId":"T","turnId":"A","itemId":"r","summaryIndex":0,"delta":"private"}}
+                {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"A","itemId":"r","summaryIndex":0,"delta":"段"}}
+                {"method":"item/reasoning/summaryPartAdded","params":{"threadId":"T","turnId":"A","itemId":"r","summaryIndex":1}}
+                {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"A","itemId":"r","summaryIndex":1,"delta":"第二"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"reasoning","id":"r","summary":["第一段","第二段"],"content":["private"]}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"reasoning","id":"s","summary":[],"content":["private"]}}}
+                {"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"A","itemId":"s","summaryIndex":0,"delta":"第三段"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"reasoning","id":"s","summary":[],"content":["private"]}}}
+                """ + OPEN.formatted(PAGE), preview);
+        draw.run(draw.preview(), ignored -> {});
+        assertEquals(List.of("summary 第一段", "summary 第二段", "summary 第三段", ANSWER), events);
+    }
+
     @Test void onlyTheFinalAttemptSuppliesOpenedPagesEvenIfTheAnswerNamesAnotherSource() throws Exception {
         var trace = new StudioDrawRequest(room.profile, output, true, 1);
         var draw = draw(1, OPEN.formatted("https://example.org/old") + """

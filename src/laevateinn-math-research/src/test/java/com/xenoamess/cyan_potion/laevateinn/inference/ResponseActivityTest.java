@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -50,6 +51,7 @@ class ResponseActivityTest {
     private static final String TERMINAL = COMPLETED.substring(0, COMPLETED.indexOf("data: [DONE]"));
 
     private final AtomicInteger requests = new AtomicInteger();
+    private final List<String> posted = new CopyOnWriteArrayList<>();
     private final CountDownLatch release = new CountDownLatch(1);
     private final List<Phase> phases = new ArrayList<>();
     private final List<String> previews = new ArrayList<>();
@@ -73,6 +75,11 @@ class ResponseActivityTest {
 
         @Override public void searchQuery(String text) { progress.add("query " + text); }
         @Override public void drawCommentary(String text) { progress.add("note " + text); }
+        @Override public void drawSummary(String text) {
+            assertSame(caller, Thread.currentThread());
+            progress.add("summary " + text);
+            release.countDown();
+        }
         @Override public void openedPage(String url) {
             progress.add("page " + url);
             release.countDown();
@@ -90,7 +97,7 @@ class ResponseActivityTest {
         server.createContext("/v1/responses", exchange -> {
             requests.incrementAndGet();
             try (exchange) {
-                exchange.getRequestBody().readAllBytes();
+                posted.add(new String(exchange.getRequestBody().readAllBytes(), UTF_8));
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 exchange.sendResponseHeaders(200, 0);
                 reply.send(exchange.getResponseBody());
@@ -219,11 +226,136 @@ class ResponseActivityTest {
         assertEquals(1, requests.get());
     }
 
+    private static final String REASONING = """
+            data: {"type":"response.output_item.added","output_index":1,"item":{"type":"reasoning","id":"rs","status":"in_progress","summary":[]}}
+
+            """;
+
+    @Test void drawShowsEachPublicSummaryPartOnceWithoutMixingItIntoAnswersOrSearchEvidence() throws Exception {
+        String item = """
+                {"id":"rs","type":"reasoning","encrypted_content":"opaque","content":[{"type":"reasoning_text","text":"hidden"}],
+                "summary":[{"type":"summary_text","text":"核对  χ(G)\\n出处"},{"type":"summary_text","text":"核对  χ(G)\\n出处"}]}
+                """.replace("\n", "");
+        String stream = CREATED + REASONING + """
+                data: {"type":"response.reasoning_summary_part.added","item_id":"rs","output_index":1,"summary_index":0,"part":{"type":"summary_text","text":""}}
+
+                data: {"type":"response.reasoning_summary_text.delta","item_id":"rs","output_index":1,"summary_index":0,"delta":"核对  χ(G)"}
+
+                data: {"type":"response.reasoning_summary_text.done","item_id":"rs","output_index":1,"summary_index":0,"text":"核对  χ(G)\\n出处"}
+
+                """;
+        String rest = """
+                data: {"type":"response.reasoning_summary_part.done","item_id":"rs","output_index":1,"summary_index":0,"part":{"type":"summary_text","text":"核对  χ(G)\\n出处"}}
+
+                data: {"type":"response.reasoning_summary_part.done","item_id":"rs","output_index":1,"summary_index":1,"part":{"type":"summary_text","text":"核对  χ(G)\\n出处"}}
+
+                data: {"type":"response.output_item.done","output_index":1,"item":%s}
+
+                """.formatted(item) + COMPLETED.replace("{\"type\":\"reasoning\",\"encrypted_content\":\"secret\"}", item);
+        var base = open(body -> {
+            body.write(stream.getBytes(UTF_8));
+            body.flush();
+            if (release.await(3, TimeUnit.SECONDS)) body.write(rest.getBytes(UTF_8));
+        });
+        try (var client = new ResponsesClient(base)) {
+            var result = client.respondDraw("fixture", "chosen", "high", "rules", "question", listener, null);
+            assertEquals("公开", result.text());
+            assertTrue(result.opened().isEmpty());
+            assertTrue(result.references().isEmpty());
+        }
+        assertEquals(List.of("summary 核对  χ(G)\n出处", "summary 核对  χ(G)\n出处", "note aside"), progress);
+        assertEquals("auto", ResponseTransport.JSON.readTree(posted.getFirst()).at("/reasoning/summary").textValue());
+        assertEquals(List.of("公开"), previews);
+        assertEquals(1, requests.get());
+    }
+
+    @Test void drawSummariesCanFinishWithJustDeltasOrOnlyATerminalArray() throws Exception {
+        String longText = "完整  𝔽".repeat(4097);
+        String events = CREATED + REASONING + """
+                data: {"type":"response.reasoning_summary_text.delta","item_id":"rs","output_index":1,"summary_index":0,"delta":"进度 api_"}
+
+                data: {"type":"response.reasoning_summary_text.delta","item_id":"rs","output_index":1,"summary_index":0,"delta":"key=fixture，继续"}
+
+                data: {"type":"response.output_item.done","output_index":1,"item":{"type":"reasoning","id":"rs","summary":[]}}
+
+                """ + COMPLETED.replace("{\"type\":\"reasoning\",\"encrypted_content\":\"secret\"}", """
+                {"type":"reasoning","id":"rs","summary":[]},
+                {"type":"reasoning","id":"other","summary":[{"type":"summary_text","text":"%s"}]}
+                """.formatted(longText).replace("\n", ""));
+        try (var client = new ResponsesClient(open(body -> body.write(events.getBytes(UTF_8))))) {
+            assertEquals("公开", client.respondDraw("fixture", "chosen", "high", "rules", "question", listener, null).text());
+        }
+        assertEquals(List.of("summary 进度 （内容已隐藏），继续", "summary " + longText, "note aside"), progress);
+        assertEquals(List.of("公开"), previews);
+    }
+
+    @Test void publicSummariesAreNotForwardedOutsideDraws() throws Exception {
+        String events = CREATED + REASONING + """
+                data: {"type":"response.reasoning_summary_text.done","item_id":"rs","output_index":1,"summary_index":0,"text":"summary for display"}
+
+                """ + COMPLETED.replace("\"encrypted_content\":\"secret\"",
+                "\"id\":\"rs\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"summary for display\"}]");
+        assertEquals("公开", send(events));
+        assertTrue(ResponseTransport.JSON.readTree(posted.getFirst()).at("/reasoning/summary").isMissingNode());
+        assertTrue(progress.isEmpty());
+        assertEquals(List.of("公开"), previews);
+    }
+
+    @Test void summariesRejectMissingOrBorrowedIdentitiesInvalidPartsAndHiddenFields() throws Exception {
+        String events = CREATED + REASONING + """
+                data: {"type":"response.reasoning_text.delta","output_index":1,"item_id":"rs","summary_index":0,"delta":"raw"}
+
+                data: {"type":"response.reasoning_summary_text.done","output_index":1,"item_id":"foreign","summary_index":0,"text":"other id"}
+
+                data: {"type":"response.reasoning_summary_text.done","output_index":2,"item_id":"rs","summary_index":0,"text":"other item"}
+
+                data: {"type":"response.reasoning_summary_text.done","output_index":1,"item_id":"rs","summary_index":4294967296,"text":"overflow"}
+
+                data: {"type":"response.reasoning_summary_text.done","output_index":1,"item_id":"rs","text":"missing index"}
+
+                data: {"type":"response.reasoning_summary_part.added","output_index":1,"item_id":"rs","summary_index":0,"part":{"type":"reasoning_text","text":"private"}}
+
+                data: {"type":"response.reasoning_summary_text.done","output_index":1,"item_id":"rs","summary_index":0,"text":"wrong part"}
+
+                data: {"type":"response.reasoning_summary_part.done","output_index":1,"item_id":"rs","summary_index":1,"part":{"type":"summary_text","status":"failed","text":"failed part"}}
+
+                data: {"type":"response.reasoning_summary_text.done","output_index":1,"item_id":"rs","summary_index":2,"text":"    "}
+
+                data: {"type":"response.output_item.done","output_index":1,"item":{"id":"rs","type":"reasoning","encrypted_content":"secret","content":[{"type":"summary_text","text":"wrong field"}],"summary":[{"type":"reasoning_text","text":"private"},{"type":"summary_text","text":42},{"type":"summary_text","text":"confirmed"}]}}
+
+                data: {"type":"response.output_item.done","output_index":3,"item":{"id":"rs","type":"reasoning","summary":[{"type":"summary_text","text":"wrong index"}]}}
+
+                """ + COMPLETED.replace("\"encrypted_content\":\"secret\"",
+                "\"id\":\"foreign\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"terminal id mismatch\"}]");
+        try (var client = new ResponsesClient(open(body -> body.write(events.getBytes(UTF_8))))) {
+            assertEquals("公开", client.respondDraw("fixture", "chosen", "high", "rules", "question", listener, null).text());
+        }
+        assertEquals(List.of("summary confirmed", "note aside"), progress);
+        assertEquals(List.of("公开"), previews);
+    }
+
+    @Test void displayedSummaryNeverSuppliesAReconnectDraft() throws Exception {
+        String interrupted = CREATED + REASONING + """
+                data: {"type":"response.reasoning_summary_text.done","item_id":"rs","output_index":1,"summary_index":0,"text":"summary before disconnect"}
+
+                """;
+        var base = open(body -> body.write((requests.get() == 1 ? interrupted : TERMINAL).getBytes(UTF_8)));
+        try (var transport = new ResponseTransport(base, null, Duration.ofSeconds(3), Duration.ZERO)) {
+            var stream = new ResponseTransport.Stream(listener, ignored -> { }, false, true, ResponseBounds.Capacity.HEAP);
+            var request = ResponseTransport.JSON.createObjectNode();
+            request.putArray("input").addObject().put("role", "user").put("content", "question");
+            transport.respond("fixture", request, stream, null);
+            assertEquals(List.of(request.toString(), request.toString()), posted);
+        }
+        assertEquals(List.of("summary summary before disconnect"), progress);
+        assertTrue(previews.isEmpty());
+    }
+
     @Test void privateItemsAndUnverifiedActionsCannotSupplyDrawProgress() throws Exception {
         String events = CREATED + """
                 data: {"type":"response.reasoning_summary_text.delta","delta":"hidden summary"}
 
-                data: {"type":"response.output_item.done","output_index":0,"item":{"id":"r","type":"reasoning","encrypted_content":"opaque","summary":[{"type":"summary_text","text":"hidden"}]}}
+                data: {"type":"response.output_item.done","output_index":0,"item":{"id":"r","type":"reasoning","encrypted_content":"opaque","content":[{"type":"summary_text","text":"hidden"}],"summary":[{"type":"reasoning_text","text":"hidden"}]}}
 
                 data: {"type":"response.output_item.done","output_index":1,"item":{"id":"r","type":"message","role":"assistant","phase":"commentary","status":"completed","content":[{"type":"output_text","text":"borrowed id"}]}}
 

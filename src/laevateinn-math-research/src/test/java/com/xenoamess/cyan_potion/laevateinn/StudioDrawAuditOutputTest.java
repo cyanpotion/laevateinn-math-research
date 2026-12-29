@@ -27,6 +27,18 @@ final class StudioDrawAuditOutputTest {
     private static final List<String> ISSUES = IntStream.rangeClosed(1, 17)
             .mapToObj(i -> "T" + i + " 与前作的重合情况待核").toList();
 
+    @Test void aSummaryBetweenTwoHalvesOfASymbolDoesNotLoseTheSymbolOnReplay() {
+        var output = new StudioDraw.Output();
+        var panel = new StudioDrawWait(1, 0);
+        output.accept("题\uD83D");
+        output.drawSummary("查文献");
+        assertEquals("题", output.drainTo(panel));
+        output.accept("\uDD0E末");
+        assertEquals("🔎末", output.drainTo(panel));
+        String transcript = output.finishTranscript(reviewed(UUID.randomUUID(), 1, List.of()));
+        assertTrue(transcript.endsWith("题\n模型摘要  ·  查文献\n🔎末"));
+    }
+
     private static TopicDraw.Result reviewed(UUID id, int count, List<String> issues) {
         var cards = IntStream.range(0, count).mapToObj(i -> new Card(UUID.randomUUID().toString(),
                 "已收录题目 " + i, "问题", "图论", "来源", "B", false, false, "", "证据", "依据", "条件",

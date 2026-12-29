@@ -41,7 +41,8 @@ final class CodexStdio implements AutoCloseable {
     private static final Set<String> EVENTS = Set.of("item/started", "item/agentMessage/delta", "item/completed",
             "turn/started", "turn/completed", "error", "item/autoApprovalReview/completed", "item/commandExecution/outputDelta",
             "item/commandExecution/terminalInteraction", "item/fileChange/outputDelta", "item/fileChange/patchUpdated",
-            "item/mcpToolCall/progress", "thread/tokenUsage/updated");
+            "item/mcpToolCall/progress", "thread/tokenUsage/updated",
+            CodexDrawSummaries.PART, CodexDrawSummaries.DELTA);
 
     // A terminal event may be consumed before the sender resumes. Publish a matching
     // successful reply on the reader thread, before it queues any later notifications.

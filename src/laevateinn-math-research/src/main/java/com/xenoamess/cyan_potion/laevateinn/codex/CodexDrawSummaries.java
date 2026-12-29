@@ -1,0 +1,82 @@
+package com.xenoamess.cyan_potion.laevateinn.codex;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+/** Only app-server's public summary sections. Never consume reasoning content or raw model frames. */
+final class CodexDrawSummaries {
+    static final String PART = "item/reasoning/summaryPartAdded";
+    static final String DELTA = "item/reasoning/summaryTextDelta";
+
+    private final CodexAppServer.DrawPreview view;
+    private final Map<String, Section> open = new HashMap<>();
+    private final Set<String> closed = new HashSet<>();
+    private final Set<String> interrupted = new HashSet<>();
+
+    private static final class Section {
+        final TreeMap<Integer, StringBuilder> parts = new TreeMap<>();
+        int shown = -1;
+    }
+
+    CodexDrawSummaries(CodexAppServer.DrawPreview view) { this.view = view; }
+
+    void retry() {
+        interrupted.addAll(open.keySet());
+        interrupted.addAll(closed);
+        open.clear();
+        closed.clear();
+    }
+
+    void start(JsonNode item) {
+        String id = item.path("id").textValue();
+        if (id == null || id.isBlank() || closed.contains(id)) return;
+        interrupted.remove(id);
+        open.computeIfAbsent(id, ignored -> new Section());
+    }
+
+    void part(String method, JsonNode params) {
+        var section = open.get(params.path("itemId").textValue());
+        var index = params.path("summaryIndex");
+        if (section == null || !index.isIntegralNumber() || !index.canConvertToInt()
+                || index.intValue() < 0 || index.intValue() <= section.shown) return;
+        int n = index.intValue();
+        if (PART.equals(method)) {
+            // The next section closes the previous one, even before the item completes.
+            var earlier = section.parts.headMap(n, false);
+            earlier.forEach((number, text) -> {
+                emit(text.toString());
+                section.shown = number;
+            });
+            earlier.clear();
+        } else if (DELTA.equals(method) && params.path("delta").isTextual()) {
+            section.parts.computeIfAbsent(n, ignored -> new StringBuilder()).append(params.path("delta").textValue());
+        }
+    }
+
+    void complete(JsonNode item) {
+        String id = item.path("id").textValue();
+        if (id == null || id.isBlank() || interrupted.contains(id) || !closed.add(id)) return;
+        Section section = open.remove(id);
+        if (item.hasNonNull("error") || item.hasNonNull("incomplete_details")
+                || item.hasNonNull("status") && !"completed".equals(item.path("status").textValue())) return;
+        JsonNode summaries = item.path("summary");
+        if (summaries.isArray() && !summaries.isEmpty()) {
+            if (!summaries.valueStream().allMatch(JsonNode::isTextual)) return;
+            for (int i = section == null ? 0 : section.shown + 1; i < summaries.size(); i++) {
+                emit(summaries.get(i).textValue());
+            }
+        } else if (section != null && (summaries.isArray() || summaries.isMissingNode())) {
+            section.parts.values().forEach(text -> emit(text.toString()));
+        }
+    }
+
+    private void emit(String text) {
+        ResponsesClient.publicProgress(text).ifPresent(view::drawSummary);
+    }
+}

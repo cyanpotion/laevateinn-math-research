@@ -152,6 +152,10 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
         @Override public void drawCommentary(String text) {
             if (output instanceof ResponseActivity listener) listener.drawCommentary(text);
         }
+
+        @Override public void drawSummary(String text) {
+            if (output instanceof ResponseActivity listener) listener.drawSummary(text);
+        }
     }
 
     private static final class SearchFailure extends IOException implements TopicDraw.SearchNotice {

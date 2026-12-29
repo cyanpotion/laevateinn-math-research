@@ -61,6 +61,9 @@ public interface ResponseActivity extends Consumer<String> {
     default void openedPage(String url) { }
     default void drawCommentary(String text) { }
 
+    /** Provider's public summary, separate from answer text and from any private reasoning. */
+    default void drawSummary(String text) { }
+
     /** Text is provisional until COMPLETED, which requires a validated terminal result. */
     void activity(Phase phase);
 }

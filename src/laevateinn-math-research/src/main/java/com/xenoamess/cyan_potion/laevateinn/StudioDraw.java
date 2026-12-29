@@ -29,7 +29,9 @@ final class StudioDraw {
         private int attemptStart;
 
         private void detail(String text) {
-            var mark = new Mark(written, null, 0, text);
+            // A tool event may arrive between two UTF-16 halves. Keep the pair together in replay.
+            int offset = written > attemptStart && Character.isHighSurrogate(at(written - 1)) ? written - 1 : written;
+            var mark = new Mark(offset, null, 0, text);
             pending.add(mark);
             replay.add(mark);
         }
@@ -44,6 +46,10 @@ final class StudioDraw {
 
         @Override public synchronized void drawCommentary(String text) {
             if (!finished) ResponsesClient.publicProgress(text).ifPresent(message -> detail("模型说明  ·  " + message));
+        }
+
+        @Override public synchronized void drawSummary(String text) {
+            if (!finished) ResponsesClient.publicProgress(text).ifPresent(message -> detail("模型摘要  ·  " + message));
         }
         private boolean stalled, direct, recheck;
         private String requestId = "";
@@ -85,10 +91,14 @@ final class StudioDraw {
         private ArrayList<char[]> blocks = new ArrayList<>();
         private int written, drained;
         private String header;
+        private final ArrayDeque<Heading> headings = new ArrayDeque<>();
+        private record Heading(int from, int to) {}
+
         private boolean visible, finished;
 
         private void discard() {
             pending.clear();
+            headings.clear();
             replay.clear();
             blocks = new ArrayList<>();
             attemptStart = written = drained = 0;
@@ -104,9 +114,11 @@ final class StudioDraw {
             if (finished || text.isEmpty()) return;
             if (!visible && !text.isBlank()) visible = true;
             if (header != null) {
+                int start = written;
                 append("\n── ");
                 append(header);
                 append(" ──\n");
+                headings.add(new Heading(start, written));
                 header = null;
             }
             append(text);
@@ -131,16 +143,29 @@ final class StudioDraw {
             while (!pending.isEmpty() && pending.getFirst().position() <= end) {
                 var mark = pending.removeFirst();
                 if (drained < mark.position()) {
-                    panel.append(read(drained, mark.position(), null));
+                    paintRange(panel, mark.position());
                 }
                 if (mark.detail() != null) panel.detail(mark.detail());
                 else if (mark.phase() == Phase.RETRYING) panel.retry(direct, mark.time());
                 else panel.activity(mark.phase(), mark.time());
             }
-            String tail = read(drained, end, null);
-            if (!tail.isEmpty()) panel.append(tail);
+            String tail = paintRange(panel, end);
             if (from >= end) return "";
             return tail.length() == end - from ? tail : read(from, end, new StringBuilder());
+        }
+
+        // Keep request headings in replay only. They already appear above the live transcript.
+        private String paintRange(StudioDrawWait panel, int end) {
+            while (!headings.isEmpty() && headings.getFirst().from() < end) {
+                var heading = headings.getFirst();
+                if (drained < heading.from()) panel.append(read(drained, heading.from(), null));
+                drained = Math.max(drained, Math.min(heading.to(), end));
+                if (heading.to() > end) break;
+                headings.removeFirst();
+            }
+            String tail = read(drained, end, null);
+            if (!tail.isEmpty()) panel.append(tail);
+            return tail;
         }
 
         synchronized String drain() {

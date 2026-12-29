@@ -39,6 +39,7 @@ final class StudioDrawWait {
         PAGE("已打开", 0x315894, 0xE0E9FC),
         SOURCE("来源", 0x315894, 0xE0E9FC),
         NOTE("模型说明", 0x68438B, 0xF0E5F6),
+        SUMMARY("模型摘要", 0x8A365F, 0xF8E0EC),
         INFO("进展", 0x775324, 0xF7EACD),
         BODY("正文", 0x143E37, 0xE0EFE0),
         INTERRUPTED("已中断", 0x8B4E3C, 0xF6E3D5),
@@ -77,7 +78,8 @@ final class StudioDrawWait {
         if (cancelling || text == null || text.isBlank()) return;
         hasDetails = true;
         Tone tone = text.startsWith("检索词") ? Tone.QUERY : text.startsWith("已打开") ? Tone.PAGE
-                : text.startsWith("来源") ? Tone.SOURCE : text.startsWith("模型说明") ? Tone.NOTE : Tone.INFO;
+                : text.startsWith("来源") ? Tone.SOURCE : text.startsWith("模型说明") ? Tone.NOTE
+                : text.startsWith("模型摘要  ·  ") ? Tone.SUMMARY : Tone.INFO;
         // Move only the local transport label into the margin. Never trim the public payload.
         String label = tone.label + "  ·  ";
         timeline.append(tone, text.startsWith(label) ? text.substring(label.length()) : text, null);
@@ -282,14 +284,7 @@ final class StudioDrawWait {
         if (cancelling || delta.isEmpty()) return;
         Long arrived = generatingAt;
         generatingAt = null;
-        // The local heading is not evidence of a model answer. Keep its spacing and every
-        // character of the first delta so the next chunk continues at the original column.
-        boolean content = !delta.isBlank();
-        if (textAt == null && delta.startsWith("\n── ")) {
-            String label = "\n── " + progress + " ──\n";
-            if (delta.startsWith(label)) content = !delta.substring(label.length()).isBlank();
-        }
-        if (content) {
+        if (!delta.isBlank()) {
             // A later stage may have replaced GENERATING before the game thread drained the text.
             textAt = arrived == null ? System.nanoTime() : arrived;
         }

@@ -518,7 +518,8 @@ public final class ResponsesClient implements AutoCloseable {
                 opened != null, capacity);
         ObjectNode request = ResponseTransport.JSON.createObjectNode()
                 .put("model", slug).put("stream", true).put("store", false).put("instructions", instructions);
-        request.putObject("reasoning").put("effort", effort);
+        var reasoning = request.putObject("reasoning").put("effort", effort);
+        if (opened != null) reasoning.put("summary", "auto");
         ArrayNode input = request.putArray("input");
         ChatTurns.append(input, history, prompt, instructions.length(), stream.bounds.requestBytes);
         if (materials != null && !materials.images().isEmpty()) {

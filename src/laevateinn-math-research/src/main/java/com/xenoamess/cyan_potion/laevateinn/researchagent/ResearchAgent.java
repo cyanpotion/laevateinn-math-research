@@ -907,6 +907,10 @@ public final class ResearchAgent implements AutoCloseable {
             @Override public void drawCommentary(String text) {
                 progress(() -> listener.drawCommentary(text));
             }
+
+            @Override public void drawSummary(String text) {
+                progress(() -> listener.drawSummary(text));
+            }
         }
         return new Draw();
     }

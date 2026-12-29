@@ -94,6 +94,10 @@ final class StudioDrawRequest implements ResponseActivity, DrawDiagnostics {
         if (active() && output instanceof ResponseActivity listener) listener.drawCommentary(text);
     }
 
+    @Override public synchronized void drawSummary(String text) {
+        if (active() && output instanceof ResponseActivity listener) listener.drawSummary(text);
+    }
+
     private boolean active() { return !finished && id != null && !retrying; }
 
     // Keep page evidence separate from the durable request identifiers and the public text stream.

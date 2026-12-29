@@ -86,6 +86,44 @@ final class StudioDrawWaitTest {
         return pixels(107, 267 + index * 28, 704, 27);
     }
 
+    @Test void publicSummaryKeepsParagraphsAndItsOwnColorWithoutBecomingAnswerText() {
+        var output = new StudioDraw.Output();
+        wait.press("draw_live");
+        output.activity(Phase.ACCEPTED, START);
+        output.drawSummary("正在核对题目的适用范围。\r\n\r\n    正在核对边界条件。");
+        assertEquals("", output.drainTo(wait));
+        body(wait);
+        assertNull(canvas.find("draw_text"));
+        assertTrue(wait.status().contains("等待正文"));
+        int[] blank = pixels(191, 267 + 2 * 28, 615, 27);
+        assertTrue(Arrays.stream(blank).allMatch(p -> p == blank[0]));
+        var indented = pixels(191, 267 + 3 * 28, 615, 27);
+        assertFalse(Arrays.equals(blank, indented));
+
+        output.activity(Phase.SEARCHING, START + 1);
+        output.searchQuery("paths");
+        output.drawCommentary("找到相关的路径计数结果。");
+        assertEquals("", output.drainTo(wait));
+        wait.detail("进展  ·  等待回复。");
+        output.accept("本次公开正文。");
+        assertEquals("本次公开正文。", output.drainTo(wait));
+        var timeline = body(wait);
+        var colors = new java.util.HashSet<Integer>();
+        for (int row : new int[]{0, 1, 4, 5, 6, 7, 8}) colors.add(canvas.frame.getRGB(114, 271 + row * 28));
+        assertEquals(7, colors.size());
+        var reference = new StudioDrawWait(1, START);
+        reference.press("draw_live");
+        reference.detail("模型摘要  ·      正在核对边界条件。");
+        body(reference);
+        assertArrayEquals(indented, pixels(191, 267, 615, 27));
+
+        wait.press("draw_text");
+        assertArrayEquals(expected("本次公开正文。"), body(wait));
+        wait.press("draw_events");
+        assertArrayEquals(timeline, body(wait));
+        assertEquals("本次公开正文。", output.finishTranscript());
+    }
+
     @Test void oneTimelineInterleavesDistinctPublicEntriesAndUnabridgedParagraphs() {
         wait.press("draw_live");
         wait.activity(Phase.ACCEPTED, START);
@@ -345,8 +383,21 @@ final class StudioDrawWaitTest {
         output.accept("正文第一行");
         assertEquals("正文第一行", output.drainTo(wait));
         wait.press("draw_text");
-        assertArrayEquals(expected(header + "正文第一行"), body(wait));
+        assertArrayEquals(expected("  \n\t  正文第一行"), body(wait));
         assertEquals(header + "正文第一行", output.finishTranscript());
+    }
+
+    @Test void onlyTheLocalHeadingIsHiddenWhenTheModelWritesAnIdenticalLine() {
+        var output = new StudioDraw.Output();
+        wait.progress("正在检索");
+        output.next(wait.progress);
+        String model = "\n── 正在检索 ──\n";
+        output.accept(model);
+        output.accept("模型原文");
+        output.drainTo(wait);
+        wait.press("draw_live");
+        assertArrayEquals(expected(model + "模型原文"), body(wait));
+        assertEquals(model + model + "模型原文", output.finishTranscript());
     }
 
     private static String lines(int first, int limit) {

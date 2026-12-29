@@ -736,6 +736,7 @@ public final class CodexAppServer implements AutoCloseable {
         var usage = new TurnUsage(tokenBaseline);
         var searches = webSearch ? new CodexWebEvidence() : null;
         var draw = onDelta instanceof DrawPreview preview ? preview : null;
+        var summaries = draw == null ? null : new CodexDrawSummaries(draw);
         var citations = chatCitations ? new CodexChatCitations() : null;
         String answerId = null;
         var pendingSearches = new HashMap<String, Long>();
@@ -812,6 +813,10 @@ public final class CodexAppServer implements AutoCloseable {
                     if (searches != null && "webSearch".equals(item.path("type").textValue())) {
                         searches.observe(item, method, frame.sequence());
                     } else if (!allowedItem(item)) return stopRestricted();
+                    if (summaries != null && !interruptRequested && "completed".equals(turn.path("status").textValue())
+                            && !turn.hasNonNull("error") && "reasoning".equals(item.path("type").textValue())) {
+                        summaries.complete(item);
+                    }
                     accepted |= modelMessage(item);
                 }
                 String status = turn.path("status").textValue();
@@ -912,6 +917,7 @@ public final class CodexAppServer implements AutoCloseable {
             } else if ("error".equals(method)) {
                 if (params.path("willRetry").booleanValue()) {
                     lastRetry = frame.sequence();
+                    if (summaries != null) summaries.retry();
                     pendingSearches.clear();
                     // Native retries can reuse both IDs. Require a new page and answer even
                     // when the interrupted attempt already emitted both item completions.
@@ -928,6 +934,10 @@ public final class CodexAppServer implements AutoCloseable {
                     signal(onDelta, Phase.RETRYING);
                 } else {
                     notification = failed(params.path("error").path("codexErrorInfo"));
+                }
+            } else if (CodexDrawSummaries.PART.equals(method) || CodexDrawSummaries.DELTA.equals(method)) {
+                if (summaries != null && !interruptRequested && frame.sequence() > progressAfter) {
+                    summaries.part(method, params);
                 }
             } else if ("item/agentMessage/delta".equals(method)) {
                 String id = params.path("itemId").textValue();
@@ -965,6 +975,11 @@ public final class CodexAppServer implements AutoCloseable {
                     continue;
                 }
                 if (!allowedItem(item)) return stopRestricted();
+                if (summaries != null && !interruptRequested && frame.sequence() > progressAfter
+                        && "reasoning".equals(item.path("type").textValue())) {
+                    if ("item/started".equals(method)) summaries.start(item);
+                    else summaries.complete(item);
+                }
                 if ("agentMessage".equals(item.path("type").textValue())) {
                     String id = item.path("id").textValue();
                     if ("item/started".equals(method)) {
