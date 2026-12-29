@@ -108,6 +108,26 @@ class LaunchTest(unittest.TestCase):
             with self.subTest(args=args):
                 self.check_launch(game, *args)
 
+    def test_cmd_reopens_headless_with_encoded_paths_in_a_chinese_installation(self):
+        def encoded(path):
+            return base64.b64encode(str(path).encode("utf-8")).decode("ascii")
+
+        game = self.stage("中文 研究室 Læ")
+        launcher = game / "Laevateinn.cmd"
+        shutil.copyfile(Path(__file__).with_name(launcher.name), launcher)
+        self.env["LAEVATEINN_START"] = str(launcher)
+        profile = encoded(self.root / "合成 档案")
+        for session in ("首开 会话.json", "重开 会话.json"):
+            self.output.unlink(missing_ok=True)
+            args = ["--headless", "--profile-base64", profile, "--session-base64", encoded(self.root / session)]
+            self.invoke(f'"{os.environ["ComSpec"]}" /d /v:off /s /c ""%LAEVATEINN_START%" {" ".join(args)}"', 37)
+            cwd, _, *actual = self.output.read_text("utf-8").splitlines()
+            self.assertEqual([f"-Djava.io.tmpdir={self.root}", "@app/classpath.args",
+                              "--home-base64", encoded(game), *args], actual)
+            if Path(cwd) != game:
+                self.assertEqual(self.root, Path(cwd).parent)
+                self.assertFalse(Path(cwd).exists())
+
 
 # This probe only presses the game's own registered AWT menu item. The private desktop
 # has no Explorer notification area, so icon placement and shell clicks remain manual.
