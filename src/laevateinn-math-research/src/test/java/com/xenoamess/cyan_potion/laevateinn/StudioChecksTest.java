@@ -84,10 +84,21 @@ class StudioChecksTest {
         assertFalse(report.contains("SECRET"));
     }
 
+    @Test void preflightReportsAllTwoHundredAndFiftyErrorsWithoutALimitWarning() {
+        String report = StudioChecks.preflight("\\documentclass{article}\n\\begin{document}\n"
+                + "} % ignored\n".repeat(250) + "\\end{document}");
+        assertFalse(report.contains("本次预检未完成"));
+        assertTrue(report.contains("正文结构与公式  ·  250 处"));
+        for (int line = 3; line <= 252; line++) {
+            assertTrue(report.contains("第 " + line + " 行  缺少配对的左花括号。"));
+        }
+    }
+
     @Test void truncatedPreflightWarnsBeforeShowingAnyPerLineFindings() {
-        String report = StudioChecks.preflight("} % ignored\n".repeat(250));
+        String report = StudioChecks.preflight("}\n" + "{".repeat(2_000));
         assertTrue(report.contains("本次预检未完成"));
-        assertTrue(report.contains("正文结构与公式  ·  200 处"));
+        assertTrue(report.contains("第 2 行") && report.contains("嵌套过深"));
+        assertTrue(report.contains("正文结构与公式  ·  1 处"));
         assertTrue(report.indexOf("本次预检未完成") < report.indexOf("第 1 行"));
     }
 
