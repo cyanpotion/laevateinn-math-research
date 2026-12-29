@@ -530,6 +530,64 @@ class ResponsesResearchToolsTest {
         replies.add(completed("resp_two", CALL.replace("fc_1", "fc_2").replace("call_1", "call_2")));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void lateIndexedCompletionCannotRedirectAnUnlabelledDeltaAfterTwoTools(boolean commentary) throws Exception {
+        twoToolReplies();
+        replies.add("""
+                data: {"type":"response.output_item.added","output_index":0,
+                data: "item":{"id":"a","type":"message","role":"assistant"}}
+
+                data: {"type":"response.output_text.delta","item_id":"a","delta":"甲"}
+
+                data: {"type":"response.output_item.added","output_index":1,
+                data: "item":{"id":"b","type":"message","role":"assistant","phase":"%s"}}
+
+                data: {"type":"response.output_item.done","output_index":0,
+                data: "item":{"id":"a","type":"message","role":"assistant","status":"completed",
+                data: "content":[{"type":"output_text","text":"甲"}]}}
+
+                data: {"type":"response.output_text.delta","delta":"乙"}
+
+                data: {"type":"response.output_text.done","item_id":"b","output_index":1,"text":"乙"}
+
+                """.formatted(commentary ? "commentary" : "final_answer"));
+        replies.add(completed("resp_final", ANSWER));
+        assertEquals("done", ask(3).text());
+        assertEquals(2, actions.stream().filter("lean_compile"::equals).count());
+        assertEquals(4, requests.size());
+        var posts = List.copyOf(requests);
+        JsonNode original = posts.get(2).body().required("input");
+        JsonNode resumed = posts.getLast().body().required("input");
+        assertEquals("call_1", original.at("/2/call_id").textValue());
+        assertEquals("call_2", original.at("/4/call_id").textValue());
+        for (int i = 0; i < original.size(); i++) assertEquals(original.get(i), resumed.get(i));
+        assertEquals(original.size() + 2, resumed.size());
+        assertEquals(commentary ? "甲" : "甲乙", resumed.get(original.size()).required("content").textValue());
+        assertEquals(commentary ? List.of("甲", "done") : List.of("甲", "乙", "done"), previews);
+    }
+
+    @Test void ordinaryPreviewAlsoWithholdsCommentaryBeforeReconnecting() throws Exception {
+        twoToolReplies();
+        replies.add("""
+                data: {"type":"response.output_item.added","output_index":0,
+                data: "item":{"id":"a","type":"message","role":"assistant","phase":"commentary"}}
+
+                data: {"type":"response.output_text.delta","item_id":"a","delta":"private"}
+
+                data: {"type":"response.output_item.added","output_index":1,
+                data: "item":{"id":"b","type":"message","role":"assistant","phase":"final_answer"}}
+
+                data: {"type":"response.output_text.delta","item_id":"b","delta":"public"}
+
+                """);
+        replies.add(completed("resp_final", ANSWER));
+        var result = client.respondWithTools("fixture", "chosen", "high", "instructions", "question",
+                tools, 3, previews::add, progress, null);
+        assertEquals("done", result.text());
+        assertEquals(List.of("public"), previews);
+    }
+
     @Test void cancellingTheThirdConnectionBeforeDispatchDoesNotReportAnUnknownPost() {
         twoToolReplies();
         var cancel = new ResponseActivity() {

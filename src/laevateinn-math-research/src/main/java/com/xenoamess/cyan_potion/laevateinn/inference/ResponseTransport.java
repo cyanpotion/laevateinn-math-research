@@ -551,6 +551,7 @@ final class ResponseTransport implements AutoCloseable {
         private final Map<String, Integer> messageIndices = new HashMap<>();
         private Preview displayed;
         private int outputIndex;
+        private boolean itemOpen;
         private int available;
         private Phase search;
         private StreamEnd end;
@@ -600,6 +601,7 @@ final class ResponseTransport implements AutoCloseable {
             withheld.clear();
             messageIndices.clear();
             outputIndex = 0;
+            itemOpen = false;
             displayed = new Preview();
             if (listener != null) listener.receipt(trace);
             signal(Phase.CONNECTING);
@@ -638,37 +640,44 @@ final class ResponseTransport implements AutoCloseable {
             return index;
         }
 
-        private void part(JsonNode event, int content, String value, boolean snapshot) {
+        private void part(JsonNode event, int content, String value, boolean snapshot) throws Failure {
             if (value == null || value.isEmpty()) return;
             String id = event.path("item_id").textValue();
             if (id == null) id = event.path("item").path("id").textValue();
             int index = previewIndex(event, id);
             if (index < 0 || withheld.contains(index)) return;
-            if (event.has("output_index")) outputIndex = index;
+            if (!itemOpen && event.has("output_index")) outputIndex = index;
+            // Plain delta consumers must pass the same visibility check as activity listeners.
+            if (!snapshot) bounds.accept(value);
             Part key = new Part(index, content);
             var shown = parts.computeIfAbsent(key, ignored -> new Preview());
             text(snapshot ? shown.suffix(value) : value, shown);
         }
 
-        private void content(JsonNode event, int index, JsonNode part) {
+        private void content(JsonNode event, int index, JsonNode part) throws Failure {
             if ("output_text".equals(part.path("type").textValue())) {
                 part(event, index, part.path("text").textValue(), true);
             }
         }
 
-        private void item(JsonNode event, JsonNode item, boolean finished) {
+        private void item(JsonNode event, JsonNode item, boolean finished) throws Failure {
             String id = item.path("id").textValue();
-            if (!"message".equals(item.path("type").textValue()) || !"assistant".equals(item.path("role").textValue())
-                    || item.hasNonNull("phase") && !"final_answer".equals(item.path("phase").textValue())) {
+            boolean visible = "message".equals(item.path("type").textValue())
+                    && "assistant".equals(item.path("role").textValue())
+                    && (!item.hasNonNull("phase") || "final_answer".equals(item.path("phase").textValue()));
+            int index = visible ? previewIndex(event, id) : itemIndex(event);
+            // A delayed snapshot belongs to its own item. It cannot take over the
+            // unlabelled deltas of a newer, still open message (including commentary).
+            if (!finished || !itemOpen || index == outputIndex) {
+                outputIndex = index;
+                itemOpen = !finished;
+            }
+            if (!visible) {
                 // An output_text label cannot make a known reasoning or tool item public.
-                int index = itemIndex(event);
                 if (id != null && !id.isBlank()) messageIndices.put(id, -1);
                 if (index >= 0) withheld.add(index);
-                outputIndex = index;
                 return;
             }
-            // Some deltas omit the index present on the enclosing message.
-            if (event.has("output_index")) outputIndex = previewIndex(event, id);
             if (!finished || !"completed".equals(item.path("status").textValue())) return;
             JsonNode content = item.path("content");
             if (content.isArray()) {
@@ -829,7 +838,6 @@ final class ResponseTransport implements AutoCloseable {
                     case "response.output_text.delta" -> {
                         if (!event.path("delta").isTextual()) throw receipt.protocol(ProtocolIssue.INVALID_DELTA);
                         String delta = event.path("delta").textValue();
-                        stream.bounds.accept(delta);
                         stream.part(event, event.path("content_index").asInt(0), delta, false);
                     }
                     case "response.output_text.done" ->
