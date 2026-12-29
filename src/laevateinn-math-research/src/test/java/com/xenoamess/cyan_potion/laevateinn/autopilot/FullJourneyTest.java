@@ -30,6 +30,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
@@ -37,6 +38,7 @@ import org.junit.jupiter.api.parallel.Resources;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -44,7 +46,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -55,7 +60,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Steps 0–7 on one local paper with synthetic search results, model replies and cited material. */
-@Timeout(480)
 final class FullJourneyTest {
     private static final JsonMapper JSON = new JsonMapper();
     private static final String TARGET = "Paths.degreeSum";
@@ -484,12 +488,42 @@ final class FullJourneyTest {
                 && "4.37.1".equals(System.getProperty("laevateinn.test.nativeVersion", "4.37.1"));
     }
 
+    // A Windows source replay provisions separate AppContainers. Repair also repeats the
+    // proof submission and the citation audit, for 19 simulated turns instead of 15.
+    private static int waitSeconds(boolean workspace, boolean repair) {
+        if (isolatedWorkspace(workspace)) return repair ? 1200 : 900;
+        return workspace && repair ? 420 : 240;
+    }
+
+    static void workspaceJourney(boolean repair, Executable journey) {
+        // Allow for the draw, teardown and verification of the reopened shelf outside the pilot.
+        int seconds = isolatedWorkspace(true) ? waitSeconds(true, repair) + 120 : 660;
+        assertTimeoutPreemptively(Duration.ofSeconds(seconds), journey);
+    }
+
+    static ResearchRun awaitJourney(CompletionStage<ResearchRun> pending, Notebook book, String id,
+                                     boolean workspace, boolean repair) throws InterruptedException, ExecutionException {
+        int seconds = waitSeconds(workspace, repair);
+        try {
+            return pending.toCompletableFuture().get(seconds, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            String checkpoint;
+            try {
+                checkpoint = book.run(id).map(run -> "step=" + run.step() + " group=" + run.group()
+                        + " used=" + run.used() + " status=" + run.status()).orElse("no saved run");
+            } catch (IOException | RuntimeException unavailable) {
+                checkpoint = "saved run unreadable";
+            }
+            throw new AssertionError("Research pilot timed out after " + seconds + "s (repair=" + repair
+                    + "), last checkpoint: " + checkpoint, timeout);
+        }
+    }
+
     private ResearchRun send(ResearchPilot pilot, ResearchPilot.Channel channel) throws Exception {
         var ready = book.run(id).orElseThrow();
         assertEquals(Status.READY, ready.status());
-        var settled = pilot.start(ready, 35, Stage.revisionOf(book, id), channel)
-                // The Windows source journey now provisions nine separate AppContainers, including the two exports.
-                .toCompletableFuture().get(isolatedWorkspace(direct) ? 600 : direct && repairErrors ? 420 : 240, TimeUnit.SECONDS);
+        var pending = pilot.start(ready, 35, Stage.revisionOf(book, id), channel);
+        var settled = awaitJourney(pending, book, id, direct, repairErrors);
         assertFalse(pilot.busy());
         assertFalse(channel.valid());
         assertEquals(settled, book.run(id).orElseThrow());
@@ -522,7 +556,8 @@ final class FullJourneyTest {
         assertEquals(Set.of(4), skipped.skipped());
     }
 
-    @Test void fromTopicToReopenedSecondEditionWithALegacyUnverifiedProofSkip() throws Exception {
+    @Test @Timeout(480)
+    void fromTopicToReopenedSecondEditionWithALegacyUnverifiedProofSkip() throws Exception {
         assumeTrue(TexCompiler.available(), "Requires local MiKTeX or TeX Live");
         journey(paths(), "stable", 10);
     }
@@ -531,6 +566,7 @@ final class FullJourneyTest {
     @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @Timeout(480)
     void fromSingleDrawThroughNativeProofToReopenedShelfWithoutSkippingAnyStage() throws Exception {
         nativeJourney();
     }
@@ -539,6 +575,7 @@ final class FullJourneyTest {
     @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @Timeout(480)
     void singleAuthorizationRepairsNativeProofAndUnsupportedBlindQuoteThroughReopenedShelf() throws Exception {
         repairErrors = true;
         nativeJourney();
@@ -548,10 +585,9 @@ final class FullJourneyTest {
     @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
-    @Timeout(660)
-    void directResponsesFromSingleDrawThroughWorkspaceAndAutomaticProofToReopenedShelf() throws Exception {
+    void directResponsesFromSingleDrawThroughWorkspaceAndAutomaticProofToReopenedShelf() {
         direct = true;
-        nativeJourney();
+        workspaceJourney(repairErrors, this::nativeJourney);
     }
 
     @Test
@@ -559,11 +595,10 @@ final class FullJourneyTest {
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
-    @Timeout(660)
-    void directResponsesRepairsWorkspaceProofAndUnsupportedBlindQuoteThroughReopenedShelf() throws Exception {
+    void directResponsesRepairsWorkspaceProofAndUnsupportedBlindQuoteThroughReopenedShelf() {
         direct = true;
         repairErrors = true;
-        nativeJourney();
+        workspaceJourney(repairErrors, this::nativeJourney);
     }
 
     private void nativeJourney() throws Exception {
@@ -614,7 +649,8 @@ final class FullJourneyTest {
         return card;
     }
 
-    @Test void reopeningTheDrawnCardOfflineResumesTheSamePaperBeforeAnyCompilation() throws Exception {
+    @Test @Timeout(480)
+    void reopeningTheDrawnCardOfflineResumesTheSamePaperBeforeAnyCompilation() throws Exception {
         var card = drawAndStart(paths(), "stable", 10);
         try (var room = new ResearchSession(home, profile, false)) {
             room.execute("press", JSON.createObjectNode().put("id", "pool"));

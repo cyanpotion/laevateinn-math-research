@@ -12,7 +12,6 @@ import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -23,7 +22,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ManuscriptJourneyTest.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -32,7 +30,6 @@ import static org.junit.jupiter.api.Assertions.*;
 @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
 @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
-@Timeout(660)
 final class CodexFullJourneyTest {
     private static final String NATIVE_ROOT = "laevateinn.proof.nativeRoot";
     private static final String TOTAL = "For each natural edge count $m$, $(1 + 1)m = m + m$.";
@@ -104,23 +101,23 @@ final class CodexFullJourneyTest {
         var ready = book.run(id).orElseThrow();
         var channel = server.channel(id, 35, ready.step(), this::answer);
         var offline = repairErrors ? new FullJourneyTest.OfflineSources(channel) : null;
-        var result = pilot.start(ready, 35, Stage.revisionOf(book, id), offline == null ? channel : offline)
-                .toCompletableFuture().get(FullJourneyTest.isolatedWorkspace(true) ? 600 : repairErrors ? 420 : 240, TimeUnit.SECONDS);
+        var pending = pilot.start(ready, 35, Stage.revisionOf(book, id), offline == null ? channel : offline);
+        var result = FullJourneyTest.awaitJourney(pending, book, id, true, repairErrors);
         assertFalse(channel.valid());
         assertEquals(result, book.run(id).orElseThrow());
         if (offline != null) offline.verify();
         return result;
     }
 
-    @Test void defaultCodexFromSingleDrawThroughNativeProofAndReopenedShelf() throws Exception {
-        journey();
+    @Test void defaultCodexFromSingleDrawThroughNativeProofAndReopenedShelf() {
+        FullJourneyTest.workspaceJourney(repairErrors, this::journey);
     }
 
     @Test
     @EnabledIfSystemProperty(named = "laevateinn.test.leanWorkspace", matches = "true")
-    void codexRepairsWorkspaceProofAndUnsupportedBlindQuoteThroughReopenedShelf() throws Exception {
+    void codexRepairsWorkspaceProofAndUnsupportedBlindQuoteThroughReopenedShelf() {
         repairErrors = true;
-        journey();
+        FullJourneyTest.workspaceJourney(repairErrors, this::journey);
     }
 
     private void journey() throws Exception {
