@@ -626,7 +626,7 @@ public final class ResearchPilot implements AutoCloseable {
             // Open questions do not invalidate a sheet. Repair its format on the original
             // evidence. A progress report without a sheet needs a new search instead.
             boolean partialSheet = effective == 5 && reply.meaning() == StepReport.Meaning.INCOMPLETE
-                    && (blind ? data.has("scores") : data.has("clear") || data.has("replacement"));
+                    && (blind ? data.has("scores") : data.has("clear") || data.has("replacement") || data.has("adjudication"));
             if (reply.meaning() != StepReport.Meaning.COMPLETE && !partialSheet) {
                 if (reply.meaning() == StepReport.Meaning.INCOMPLETE && effective == 6 && !blind)
                     ReferenceSubmission.progress(data);
@@ -916,11 +916,12 @@ public final class ResearchPilot implements AutoCloseable {
             if (reviewMaterials != null && !reviewMaterials.equals(ReviewMaterials.freeze(ctx)))
                 throw new RulesChanged();
             boolean proofFiles = useSources(stage, ctx, grant);
-            var coordination = scorecard ? ReviewStage.CoordinatorSheet.freeze(ctx, frozenBody,
+            var coordination = scorecard ? ReviewStage.CoordinatorSheet.freeze(ctx, frozenBody, second.answer(),
                     policies.supplementary() ? policies.review() : null) : null;
             var principal = format(ctx, round.coordinator(), stage, false, second, proofFiles);
             if (coordination != null) {
-                principal = new Message(principal.instructions() + coordination.instructions(), principal.input());
+                principal = new Message(principal.instructions() + coordination.instructions(),
+                        principal.input() + coordination.comparisonMaterial());
             }
             if (grant.channel.workspaces() && Set.of(1, 3, 5, 6).contains(run.step())) {
                 principal = new Message(principal.instructions() + "\n"

@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewPair;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -35,6 +36,36 @@ final class ReviewScoreContractTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String SENTENCE = "A singleton tree has no edges.";
     private static final String ISSUE = "请在命题一前明确简单图假设，以排除自环。";
+
+    @Test void coordinatorCanRepairRulingOrReportUnresolvedDifferencesBeforeArchiving() throws Exception {
+        String previous = "auto-" + UUID.randomUUID();
+        String label = "基础·成果深度";
+        var pair = new ReviewPair(previous, Map.of(label, "前轮 2、本轮 2.5，须对照证明核实。"));
+        var sheet = new ReviewStage.CoordinatorSheet(8, SENTENCE, null, Map.of(), old -> fail(), pair);
+        assertTrue(sheet.instructions().contains("data.adjudication"));
+        assertFalse(sheet.instructions().contains(previous));
+        assertTrue(sheet.comparisonMaterial().contains(previous));
+        var data = JSON.createObjectNode().put("clear", true).put("excerpt", SENTENCE);
+        var main = new Stage.Answer(data, "coordinator", true, Instant.EPOCH, Instant.EPOCH, false,
+                StepReport.Meaning.COMPLETE, List.of(), null, "a".repeat(64));
+        assertTrue(assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(main, null))
+                .getMessage().contains("adjudication"));
+        sheet.checkDelivery(new Stage.Answer(data, "coordinator", true, Instant.EPOCH, Instant.EPOCH, false,
+                StepReport.Meaning.INCOMPLETE, List.of(), null, "a".repeat(64)), null);
+        data.put("clear", false);
+        sheet.checkDelivery(main, null);
+        data.put("clear", true);
+        var diff = data.putObject("adjudication").put("previous", previous).putObject("differences");
+        var row = diff.putObject(label).put("previous", 2).put("current", 2.5)
+                .put("reason", "两轮对单点情形的贡献评价仍有差异。").put("excerpt", "Not in the draft");
+        assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(main, null));
+        row.put("excerpt", SENTENCE);
+        sheet.checkDelivery(main, null);
+        diff.set("基础·研究新颖性", row.deepCopy());
+        assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(main, null));
+        diff.remove(label);
+        assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(main, null));
+    }
 
     @Test void coordinatorSeesTheLiveOlderIdsWithoutEchoingAnyIssueOrReconstructingScores() {
         var sheet = new ReviewStage.CoordinatorSheet(8, SENTENCE, null, Map.of(

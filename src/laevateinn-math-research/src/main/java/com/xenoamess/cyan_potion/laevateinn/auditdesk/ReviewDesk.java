@@ -103,7 +103,7 @@ public final class ReviewDesk {
         }
         out.append("最近登记 · 第 ").append(last.edition()).append(" 版\n")
                 .append(issues.summary()).append('\n').append(issues.followUp(first + 1)).append('\n');
-        String gap = comparisonGap(notebook, paperId, edition, revision, history);
+        String gap = comparisonGap(notebook, paperId, edition, revision, history, gameHome, profile);
         boolean pair = gap.isEmpty();
         if (!pair) out.append(gap).append('\n');
         var currentSheet = Sheet.read(last.comments());
@@ -136,7 +136,13 @@ public final class ReviewDesk {
             }
         }
         if (missing > 0) out.append("近两轮缺少 ").append(missing).append(" 处评分理由或定位。\n");
-        if (!pair) out.append("待补两轮相同口径、原分与精确综合分逐项相等的审稿。\n");
+        if (!pair) out.append("待补同稿两轮可比审稿。原分有分歧时按证据逐项裁定。\n");
+        if (pair && !result.sameScores()) {
+            out.append("主笔逐项裁定后同分，以下保留两份独立原分。\n");
+            ReviewAdjudication.read(currentSheet.comments()).differences().forEach((label, item) ->
+                    out.append(label).append("　裁定 ").append(item.previous()).append(" → ").append(item.current())
+                            .append("　").append(item.reason()).append("\n原文　").append(item.excerpt()).append('\n'));
+        }
         if (currentWork && reviewed && currentRules && history.size() - first >= 2 && pair && fresh && missing == 0
                 && issues.clear() && issues.improvementsExhausted()) {
             out.append("登记分数与意见满足初筛条件，仍需核实证据。\n");
@@ -156,7 +162,7 @@ public final class ReviewDesk {
         out.append("\n第 ").append(last.edition()).append(" 版评分\n").append(result.summary(!comparisonShown));
         if (history.size() > 1) {
             out.append("\n\n最近各轮综合分 · 依各轮登记时的量表显示，不能按舍入值判定同分");
-            for (int i = history.size() - 1; i >= Math.max(0, history.size() - 10); i--) {
+            for (int i = history.size() - 1; i >= 0; i--) {
                 var entry = history.get(i);
                 out.append("\n第 ").append(i + 1).append(" 轮 · 第 ").append(entry.edition()).append(" 版");
                 if (!Objects.equals(entry.result().rulesDigest(), result.rulesDigest())) out.append(" · 与末轮规范不同");
@@ -202,7 +208,7 @@ public final class ReviewDesk {
             if (!sheet.id().equals(last.result().input().reviewId())) return "";
             var selected = history.subList(0, end);
             var issues = ReviewIssues.evaluate(comments(selected));
-            String gap = comparisonGap(notebook, paperId, edition, revision, selected);
+            String gap = comparisonGap(notebook, paperId, edition, revision, selected, gameHome, profile);
             String prior = "";
             if (end > 1) {
                 var before = selected.get(end - 2);
@@ -228,7 +234,7 @@ public final class ReviewDesk {
 
     // Fixed messages only. The stored score differences may include comments from a local rubric.
     private static String comparisonGap(Notebook notebook, String paperId, int edition, String revision,
-                                        List<Entry> history) {
+                                        List<Entry> history, Path gameHome, Path profile) {
         int end = history.size();
         if (history.getLast().edition() != edition) return "本版缺审稿，无法与旧版比较。";
         if (end < 2) return "仅有一轮，尚无相邻两轮可比较。";
@@ -263,7 +269,22 @@ public final class ReviewDesk {
         if (!dimensions(previous).equals(dimensions(last))) {
             return rounds + "无法比较，请核对两轮适用维度。";
         }
-        return last.sameScores() ? "" : rounds + "未确认逐项同分，请核对原表并重新审阅。";
+        if (last.sameScores()) return "";
+        try {
+            var sheet = Sheet.read(history.getLast().comments());
+            var ruling = ReviewAdjudication.read(sheet.comments());
+            if (ruling != null && sheet.decision() != null && before.edition() == edition
+                    && Sheet.read(before.comments()).decision() != null
+                    && ReviewStageArchive.matches(notebook, paperId, before)
+                    && ReviewStageArchive.matches(notebook, paperId, history.getLast())) {
+                ruling.verifyExcerpt(notebook.draft(paperId, edition).orElseThrow(IOException::new).body());
+                if (ReviewPairScorer.consistent(new ReviewScorer(gameHome, profile), previous, last, ruling)) return "";
+                return rounds + "按同一量表重新裁定后仍有分歧，请继续核查。";
+            }
+        } catch (IOException | IllegalArgumentException unavailable) {
+            return rounds + "未能复核两份原表及裁定依据，请检查本版记录。";
+        }
+        return rounds + "未确认逐项同分，请核对原表并重新审阅。";
     }
 
     private static Set<String> dimensions(ReviewScorer.Result result) {
@@ -309,6 +330,8 @@ public final class ReviewDesk {
     static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile,
                        String form, boolean automatic) throws IOException {
         var sheet = Sheet.read(form);
+        var ruling = ReviewAdjudication.read(sheet.comments());
+        if (ruling != null && sheet.decision() == null) throw ReviewDecision.invalid();
         if (!automatic && sheet.decision() != null) {
             throw new IllegalArgumentException("手录表单不能填写自动审稿的判断记录。");
         }
@@ -337,6 +360,13 @@ public final class ReviewDesk {
             previous = null;
         }
         var result = scorer.evaluate(input, previous);
+        if (ruling != null) {
+            if (previous == null || Sheet.read(history.getLast().comments()).decision() == null)
+                throw ReviewDecision.invalid();
+            ruling.verifyExcerpt(notebook.draft(paperId, edition).orElseThrow(IOException::new).body());
+            // A valid disagreement remains an archived review. Never replace the blind scorecard.
+            ReviewPairScorer.consistent(scorer, previous, result, ruling);
+        }
         if (!rules.digest().equals(result.rulesDigest()) || !rules.digest().equals(scorer.snapshot().digest())
                 || !revision.equals(ReviewRevision.current(notebook, paperId, edition))) {
             throw new IOException("评分期间稿件或规范发生变化，请核对后重试。");

@@ -103,7 +103,7 @@ public final class ReviewScorer {
             scores.forEach(score -> lines.add(score.label + "  " + score.value()));
             missing.forEach(item -> lines.add("待补 · " + item));
             if (includeDifferences) differences.forEach(item -> lines.add("对照 · " + item));
-            lines.add(sameScores ? "两轮原分与精确综合分一致" : "尚未确认两轮同口径评分一致");
+            lines.add(sameScores ? "两轮原分与精确综合分一致" : "两轮独立原分尚未确认一致");
             return lines.add("仍需独立核验审稿记录、改进意见和改动补验。").toString();
         }
     }

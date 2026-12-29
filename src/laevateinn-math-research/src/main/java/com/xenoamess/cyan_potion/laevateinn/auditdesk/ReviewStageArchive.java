@@ -92,7 +92,7 @@ public final class ReviewStageArchive {
         String location = path(reviewId);
         notebook.store().saveEvidence(id, location, Optional.empty(), bytes(current));
         require(matches(notebook, id, current) && archive.snapshot().digest().equals(snapshot.digest()));
-        return status(notebook, id, history);
+        return status(notebook, id, history, scorer);
     }
 
     /** Recheck a single saved sheet if the subsequent revision failed. This never writes another review. */
@@ -126,11 +126,11 @@ public final class ReviewStageArchive {
                 || !matches(notebook, id, last)
                 || !new ReviewScorer(home, profile).isCurrent(
                         last.result(), id, ReviewRevision.current(notebook, id, edition))) return false;
-        var round = status(notebook, id, history);
+        var round = status(notebook, id, history, new ReviewScorer(home, profile));
         return round.complete() && round.clear() && round.equal() && round.previousId().equals(previousId);
     }
 
-    private static Round status(Notebook notebook, String id, List<Entry> history) throws IOException {
+    private static Round status(Notebook notebook, String id, List<Entry> history, ReviewScorer scorer) throws IOException {
         var current = history.getLast();
         var result = current.result();
         var sheet = ReviewDesk.Sheet.read(current.comments());
@@ -138,13 +138,23 @@ public final class ReviewStageArchive {
                 && !sheet.unfinished();
         String before = "";
         boolean equal = false;
-        if (complete && result.sameScores() && history.size() > 1) {
+        var ruling = ReviewAdjudication.read(sheet.comments());
+        if (complete && (result.sameScores() || ruling != null) && history.size() > 1) {
             var prior = history.get(history.size() - 2);
             var old = ReviewDesk.Sheet.read(prior.comments());
             before = prior.result().input().reviewId();
             equal = prior.edition() == current.edition() && prior.result().input().revision().equals(result.input().revision())
                     && ScoreForm.missingReasons(old.scores()) == 0 && !old.unfinished()
                     && ScoreForm.freshEvidence(old.scores(), sheet.scores()) && matches(notebook, id, prior);
+            if (equal && ruling != null) {
+                try {
+                    ruling.verifyExcerpt(notebook.draft(id, current.edition()).orElseThrow(IOException::new).body());
+                    equal = old.decision() != null && sheet.decision() != null
+                            && ReviewPairScorer.consistent(scorer, prior.result(), result, ruling);
+                } catch (IllegalArgumentException invalid) {
+                    equal = false;
+                }
+            }
         }
         var issues = issues(history);
         boolean manualPending = issues.pending().stream().anyMatch(number -> {
