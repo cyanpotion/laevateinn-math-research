@@ -37,6 +37,18 @@ final class PaperGit {
     }
 
     private void verifyRepository() throws IOException {
+        // Git can write to any loose object bucket. Check each one and recheck the original
+        // directories before handing control to Git, even when no loose objects exist yet.
+        try (var scan = new PaperStore.DirectoryScan(root, ".git/objects");
+             var objects = Files.newDirectoryStream(scan.directory())) {
+            verifyMetadata();
+            for (Path child : objects) scan.check(child);
+        } catch (java.nio.file.DirectoryIteratorException failure) {
+            throw failure.getCause();
+        }
+    }
+
+    private void verifyMetadata() throws IOException {
         for (String name : List.of("config", "HEAD", "index", "refs/heads/master", "logs/HEAD",
                 "logs/refs/heads/master", "objects/info/alternates", "objects/pack", "commondir")) {
             PaperStore.inside(root, ".git/" + name);
@@ -53,12 +65,6 @@ final class PaperGit {
                 || !CONFIG.equals(Files.readString(root.resolve(".git/config")))
                 || !"ref: refs/heads/master\n".equals(Files.readString(root.resolve(".git/HEAD")))) {
             throw new IOException("论文仓库配置或当前分支已变更，暂停写入");
-        }
-        // Loose objects are written one level below objects/. Do not let a linked bucket redirect writes.
-        try (var objects = Files.list(root.resolve(".git/objects"))) {
-            for (Path directory : objects.toList()) {
-                PaperStore.inside(root, ".git/objects/" + directory.getFileName());
-            }
         }
     }
 

@@ -1280,15 +1280,62 @@ public final class PaperStore {
         for (Path component : Path.of(relative)) {
             cursor = cursor.resolve(component);
             try {
-                var attrs = Files.readAttributes(cursor, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                if (attrs.isSymbolicLink() || attrs.isOther() || !cursor.toRealPath().equals(cursor)) {
-                    throw new IOException("拒绝通过链接访问论文文件 " + cursor);
-                }
+                checkComponent(cursor);
             } catch (NoSuchFileException absent) {
                 break;
             }
         }
         return root.resolve(relative);
+    }
+
+    private static void checkComponent(Path path) throws IOException {
+        var attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (attrs.isSymbolicLink() || attrs.isOther() || !path.toRealPath().equals(path)) {
+            throw new IOException("拒绝通过链接访问论文文件 " + path);
+        }
+    }
+
+    // Share ancestor checks only while enumerating one directory. Close before invoking Git.
+    static final class DirectoryScan implements AutoCloseable {
+        private final Path root, directory;
+        private final List<Object> original;
+
+        DirectoryScan(Path root, String relative) throws IOException {
+            this.root = root;
+            directory = root.resolve(relative);
+            if (Path.of(relative).getRoot() != null || !directory.startsWith(root) || directory.equals(root)
+                    || !directory.normalize().equals(directory)) throw new IOException("无效的论文子目录");
+            original = identities();
+        }
+
+        Path directory() { return directory; }
+
+        void check(Path child) throws IOException {
+            if (!directory.equals(child.getParent()) || !child.normalize().equals(child)) {
+                throw new IOException("论文目录项越界");
+            }
+            if (java.io.File.separatorChar == '\\'
+                    && ((int) Files.getAttribute(child, "dos:attributes", LinkOption.NOFOLLOW_LINKS) & 0x400) != 0) {
+                throw new IOException("拒绝通过重解析点访问论文文件 " + child);
+            }
+            // Unlike a prospective write target, an entry returned by this scan must still exist.
+            checkComponent(child);
+        }
+
+        private List<Object> identities() throws IOException {
+            var keys = new ArrayList<>();
+            for (Path path = directory; ; path = path.getParent()) {
+                var entry = RecoveryFiles.inspect(path);
+                if (!entry.attributes().isDirectory()) throw new IOException("论文目录已变化");
+                keys.add(entry.key());
+                if (path.equals(directory)) keys.add(entry.attributes().lastModifiedTime());
+                if (path.equals(root)) return keys;
+            }
+        }
+
+        @Override public void close() throws IOException {
+            if (!original.equals(identities())) throw new IOException("扫描期间论文目录已变化，请重新核对");
+        }
     }
 
     private static void replace(Path root, Path target, byte[] bytes) throws IOException {
