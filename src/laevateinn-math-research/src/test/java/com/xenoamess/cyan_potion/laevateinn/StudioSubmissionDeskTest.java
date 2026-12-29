@@ -159,6 +159,38 @@ class StudioSubmissionDeskTest {
         }
     }
 
+    @Test void syncBackfillsOnlyMissingEntriesWithoutSettlingANewerClick() throws Exception {
+        try (var s = room()) {
+            String id = s.paper.id();
+            String form = StudioSubmissions.template(s.profile, id).replace("\n事件=\n", "\n事件=投稿\n")
+                    .replace("\n版本=\n", "\n版本=1\n").replace("\n期刊=\n", "\n期刊=Test Journal\n")
+                    .replace("\n稿号=", "\n稿号=J-747")
+                    .replace("\n依据=", "\n依据=private-receipt-alias").replace("\n已核对=否", "\n已核对=是");
+            assertTrue(StudioSubmissions.record(s.profile, id, form).startsWith("已在本机登记"));
+            var thread = new StudioSubmissionThread(s);
+            assertTrue(thread.history().entries().isEmpty());
+            thread.note("CLICKED", "等待另一次网页核对");
+            click(s, "help_submit");
+            assertTrue(visible(s, "submit_check"));
+            click(s, "submit_reload");
+            assertTrue(s.message.contains("补录 1 条"), s.message);
+            assertTrue(visible(s, "submit_check"));
+            assertFalse(s.state().toString().contains("J-747"));
+            var loaded = new StudioSubmissionThread(s);
+            assertEquals(2, loaded.history().size());
+            assertEquals("RECORDED", loaded.history().entries().getLast().kind());
+            var preview = loaded.preview("核对登记", null).body();
+            assertTrue(preview.contains("J-747"));
+            assertFalse(preview.contains("private-receipt-alias"));
+            assertTrue(loaded.uncertain());
+            click(s, "submit_reload");
+            assertEquals(loaded.history(), new StudioSubmissionThread(s).history());
+            click(s, "report_close");
+            click(s, "help_submit");
+            assertTrue(visible(s, "submit_check"));
+        }
+    }
+
     @Test void verifiedReceiptImmediatelyResolvesTheUncertainClickAndRemainsAfterReopening() throws Exception {
         try (var s = room()) {
             var thread = new StudioSubmissionThread(s);

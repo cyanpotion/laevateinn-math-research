@@ -200,7 +200,7 @@ final class StudioSubmissionExport {
                 if (s.submissionOpen()) s.submission.receiptSaved();
                 if (s.screen == ResearchSession.Screen.REPORT) s.reportPage = Integer.MAX_VALUE;
             } catch (IOException | RuntimeException unavailable) {
-                status = "投稿主账已登记，工作区回执副本未能确认。请查看「投稿记录」，勿重复登记。";
+                status = "投稿主账已登记，工作区副本待确认。请到「帮我投稿」点「同步记录」，勿重复登记。";
             }
             if (s.screen != ResearchSession.Screen.REPORT) {
                 try {

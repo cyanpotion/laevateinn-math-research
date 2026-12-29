@@ -88,11 +88,21 @@ final class StudioSubmissionDesk implements AutoCloseable {
     }
 
     private void reload() {
-        s.async("正在重读本篇投稿记录…", () -> {
+        s.async("正在核对本篇投稿记录和历史…", () -> {
+            String result;
+            try {
+                int added = StudioSubmissionReceipt.sync(thread);
+                result = added == 0 ? "已同步投稿历史，未执行网页操作。"
+                        : "已从本机补录 " + added + " 条进展。请另行核对待确认的网页操作。";
+            } catch (IOException | RuntimeException unavailable) {
+                result = "未能确认全部记录。请核对「投稿记录」，稍后再同步，勿重复登记。";
+            }
             thread.reload();
+            String message = result;
             return () -> {
+                if (!active()) return;
                 s.reportPage = Integer.MAX_VALUE;
-                s.message = "已同步投稿历史，未执行网页操作。";
+                s.message = message;
             };
         });
     }
