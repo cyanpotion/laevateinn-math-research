@@ -251,14 +251,19 @@ public final class ReviewStage implements Stage {
     // The same selection is read before and after reservation. Only forward fixed local
     // diagnostics for this edition, never the rejected text or a compiler message.
     private static String correctionHint(Context c) {
-        if (c.run().step() != 5) return "";
+        int step = c.run().step();
+        if (step != 5 && step != 6) return "";
         var history = c.run().history();
         int last = history.size() - 1;
         if (last >= 0 && history.get(last).action() == ResearchRun.Action.DISPATCH) last--;
+        // An extension changes only the round allowance. An instruction or an intervening
+        // proof/revision must still break the chain, even for a supplementary review.
+        if (last >= 0 && history.get(last).action() == ResearchRun.Action.EXTEND
+                && history.get(last).step() == step) last--;
         if (last < 0) return "";
         var event = history.get(last);
         var report = event.report();
-        if (event.step() != 5 || event.action() != ResearchRun.Action.RETRY || report == null
+        if (event.step() != step || event.action() != ResearchRun.Action.RETRY || report == null
                 || !c.revision().equals(report.revision())) return "";
         for (String gap : report.localGaps()) {
             if (correctionNotice(gap)) return "\n上轮本机核对未通过，请重新审阅并修正。" + gap;

@@ -276,6 +276,29 @@ class ReviewStageTest {
         assertEquals(c.revision(), retry.revision());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {5, 6})
+    void renewedReviewKeepsOnlyTheLocalCorrectionUntilNewInstructions(int step) throws Exception {
+        var c = start(false, 1);
+        var rejected = submit(c, review(c, SECOND), coordination("This rejected quote is private."));
+        var gap = rejected.gaps().getFirst();
+        assertTrue(gap.contains("data.excerpt"));
+        var run = step == 5 ? c.run() : ResearchRun.start(c.id(), step, 1)
+                .dispatch(c.revision(), c.run().pending().rulesVersion());
+        String reply = "Private reviewer answer.";
+        var report = new StepReport(c.revision(), reply, StepReport.Meaning.INCOMPLETE, reply,
+                List.of("private comment", gap), List.of(), 1);
+        var ready = run.finish(run.pending().id(), report).extend();
+        var pending = ready.dispatch(c.revision(), run.pending().rulesVersion());
+        for (var next : List.of(ready, pending, ready.instruct("new", "改查另一处"))) {
+            var context = new Context(c.notebook(), HOME, root, next, c.edition(), 70, c.revision());
+            String feedback = stage.context(context);
+            assertEquals(next.instructions().isEmpty(), feedback.contains(gap));
+            assertFalse(feedback.contains("private"));
+            assertFalse(feedback.contains(reply));
+        }
+    }
+
     @Test void anUnmatchedCoordinatorQuoteRequiresAFreshPairAndForwardsOnlyTheLocalDiagnosis() throws Exception {
         var c = start();
         var invalid = submit(c, review(c, SECOND), coordination("The rejected sentence is private."));
