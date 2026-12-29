@@ -76,6 +76,8 @@ public final class ReferenceStage implements Stage {
     @Override public String format(boolean independent) {
         if (independent) return """
                 仅独立只读全量盲核，先交自己的表，不修稿，不读取初核表和历史结论。
+                同一论述可能在不同页重复，公式排版和空格也可能不同。请对照所填页的提取文本，
+                不要沿用另一页的写法。可分段摘录同页的前提和结论，在 basis 说明联系，不得省略必要条件。
                 只评价本版独立核验是否完整。全部查完才填 COMPLETE，不得代替协调者宣告通过。
                 已查实的错误如实列入表内。尚有未查明事项则填 INCOMPLETE，列出具体编号和缺口。
                 """ + AUDIT;
@@ -172,6 +174,21 @@ public final class ReferenceStage implements Stage {
         return valid(answer, true) && answer.meaning() == Meaning.COMPLETE && ReferenceSubmission.isAudit(answer.data())
                 && !answer.searchSources().isEmpty() && answer.searchSources().stream()
                         .allMatch(page -> ResponsesClient.publicPage(page).filter(page::equals).isPresent());
+    }
+
+    /** Only the current reader's submission and the frozen manuscript enter this formatting check. */
+    static void checkBlindSpacing(Context c, Answer answer) throws IOException {
+        if (!completeBlind(answer) || !answer.data().path("omissions").isEmpty()) return;
+        try {
+            var index = ReferenceStageInventory.read(c);
+            var freeze = new Freeze(c.id(), c.revision(), c.run().pending().id(), index.manifest());
+            ReferenceStageTable.read(c, index, freeze, answer, digest(answer.data()));
+        } catch (SourceMismatch mismatch) {
+            String correction = mismatch.blindSpacing();
+            if (!correction.isEmpty()) throw new StageReply.Invalid(correction);
+        } catch (ReferenceStageInventory.Missing | UnavailableBuild | ReferenceStageSources.OutsideRegistration unavailable) {
+            // Missing originals and substantive findings still go through the regular audit.
+        }
     }
 
     /** Never infer a successful search from the quotes or from the coordinator's request.txt. */

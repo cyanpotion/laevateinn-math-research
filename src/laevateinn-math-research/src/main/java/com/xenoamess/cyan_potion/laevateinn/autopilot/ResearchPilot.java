@@ -916,8 +916,10 @@ public final class ResearchPilot implements AutoCloseable {
                                             policies, optionalScores);
                                     if (scorecard) ReviewStage.checkBlindDelivery(received.answer(), frozenBody,
                                             editionCode, policies.supplementary() ? policies.review() : null);
-                                    else if (stage instanceof ReferenceStage)
+                                    else if (stage instanceof ReferenceStage) {
                                         ReferenceStage.checkOmissionDelivery(ctx, null, received.answer());
+                                        ReferenceStage.checkBlindSpacing(ctx, received.answer());
+                                    }
                                     return received;
                                 },
                                 corrector(ctx, round, grant, policies, true));

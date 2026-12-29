@@ -61,7 +61,7 @@ class ReferenceSpacingJourneyTest {
         return ReferenceStageTable.read(c, index, freeze, answer, ReferenceStageArchive.digest(answer.data()));
     }
 
-    private static byte[] withSecondPage(byte[] first, String text) throws IOException {
+    static byte[] withSecondPage(byte[] first, String text) throws IOException {
         try (var document = Loader.loadPDF(first);
              var second = Loader.loadPDF(PublicPreprintTest.stamped(VERSION, text))) {
             document.importPage(second.getPage(0));

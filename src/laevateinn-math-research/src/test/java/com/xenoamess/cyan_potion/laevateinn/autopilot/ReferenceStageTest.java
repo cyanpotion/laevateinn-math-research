@@ -1055,6 +1055,96 @@ class ReferenceStageTest {
         delegatedPublicAudit(false);
     }
 
+    @Test void onlyAnObservedBlindSearchAndAnExplicitPublicPageCanTriggerSpacingRepair() throws Exception {
+        var ready = ready(true, BODY.replace(ORIGIN, ARXIV));
+        var c = pending(ready.notebook(), ready.profile(), ready.run());
+        var data = auditAt(ARXIV);
+        var parts = ((ObjectNode) data.at("/rows/1")).put("locator", "Section A").putArray("quote");
+        var passage = parts.addObject().put("page", 1).put("text", "Claim x + y = z");
+        var now = Instant.now();
+        var observed = new Answer(data, "reader", true, now, now, true, Meaning.COMPLETE, List.of(ARXIV));
+        ReferenceStage.checkBlindSpacing(c, observed); // Unregistered. Leave it to the source workflow.
+        assertTrue(SourceDesk.registerPublic(c.notebook(), c.id(), 1, c.profile(), ARXIV, "2401.12345v2",
+                PublicPreprintTest.stamped("2401.12345v2", QUOTE + ".\nClaim x+ y = z")));
+        ReferenceStage.checkBlindSpacing(c, new Answer(data, "reader", true, now, now, true, Meaning.COMPLETE));
+        ReferenceStage.checkBlindSpacing(c, new Answer(data, "reader", false, now, now, true,
+                Meaning.COMPLETE, List.of(ARXIV)));
+        String advice = assertThrows(StageReply.Invalid.class, () -> ReferenceStage.checkBlindSpacing(c, observed))
+                .getMessage();
+        assertTrue(advice.contains("C1 的 quote 第 1 段") && advice.contains("第 7 个字符后删一个空格"));
+        assertFalse(advice.contains("Claim") || advice.contains(ARXIV));
+        passage.put("text", "A different statement");
+        ReferenceStage.checkBlindSpacing(c, observed);
+        passage.put("text", "Claim x + y = z").put("page", 99);
+        ReferenceStage.checkBlindSpacing(c, observed);
+    }
+
+    @Test void aRepeatedPassageCanBeCorrectedByTheBlindReaderBeforeTheOnlyComparison() throws Exception {
+        AuditJourneyTest.copyRules(root, 6);
+        var c = ready(true, BODY.replace(ORIGIN, ARXIV), 2);
+        String exact = "Claim x+ y = z", repeated = "Claim x + y = z";
+        var first = PublicPreprintTest.stamped("2401.12345v2", QUOTE + ". CacheOnly.\n" + exact);
+        assertTrue(SourceDesk.registerPublic(c.notebook(), c.id(), 1, c.profile(), ARXIV, "2401.12345v2",
+                ReferenceSpacingJourneyTest.withSecondPage(first, repeated)));
+        var initial = auditAt(ARXIV);
+        ((ObjectNode) initial.at("/rows/1/checks/MATHEMATICS")).put("basis", "CoordinatorOnly");
+        var blind = auditAt(ARXIV);
+        ((ObjectNode) blind.at("/rows/1")).put("locator", "PDF p.1").put("quote", repeated);
+        var corrected = blind.deepCopy();
+        ((ObjectNode) corrected.at("/rows/1")).put("quote", exact);
+        var calls = new ArrayList<String>();
+        var script = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
+                                                                  boolean independent, int step) throws IOException {
+                return new ResearchPilot.Response(send(request, message, search, independent, step),
+                        search ? List.of(ARXIV) : List.of());
+            }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                String input = message.input(), instructions = message.instructions();
+                String role = step == 7 ? "lesson" : independent ? search ? "blind"
+                        : instructions.contains("仅修复上一份最终交付的格式") ? "spacing" : "opinion"
+                        : calls.isEmpty() ? "initial" : "compare";
+                calls.add(role);
+                return switch (role) {
+                    case "initial" -> journeyReply(INITIAL, initial);
+                    case "blind" -> {
+                        assertTrue(instructions.contains("不同页重复"));
+                        assertFalse(input.contains("CoordinatorOnly"));
+                        yield journeyReply(BLIND, blind);
+                    }
+                    case "spacing" -> {
+                        assertTrue(input.contains(repeated));
+                        assertTrue(instructions.contains("第 7 个字符后删一个空格"));
+                        for (String secret : List.of("CoordinatorOnly", "CacheOnly", exact, "第 2 页", "sha256:"))
+                            assertFalse((input + instructions).contains(secret));
+                        yield journeyReply(BLIND, corrected);
+                    }
+                    case "compare" -> {
+                        assertTrue(input.contains(exact) && !input.contains(repeated));
+                        yield journeyReply(FINISHED, compare());
+                    }
+                    case "opinion" -> ReferenceVerdictTest.pass(input);
+                    default -> lessonReply(input, QUOTE);
+                };
+            }
+        };
+        try (var pilot = new ResearchPilot(c.notebook(), root, c.profile(), 1,
+                Map.of(6, stage, 7, new LessonsStage()), ignored -> {})) {
+            var done = pilot.start(c.run(), 70, c.revision(), script).toCompletableFuture().get(180, TimeUnit.SECONDS);
+            assertEquals(List.of("initial", "blind", "spacing", "compare", "opinion", "lesson"), calls,
+                    done.gaps()::toString);
+            assertEquals(ResearchRun.Status.SHELVED, done.status());
+            var event = done.history().stream().filter(e -> e.step() == 6 && e.action() == ResearchRun.Action.PASS)
+                    .findFirst().orElseThrow();
+            var audit = ReferenceStage.verifiedPublication(new Notebook(root, c.profile()), c.id(), event);
+            assertEquals(exact, audit.comparison().at("/blind/data/rows/1/quote").textValue());
+            assertEquals(1, audit.comparison().at("/blind/correctionSearch/sourceCount").intValue());
+            assertEquals(event.attempt().calls().independent().toString(), audit.comparison().at("/blind/session").textValue());
+        }
+    }
+
     private void delegatedPublicAudit(boolean repair) throws Exception {
         AuditJourneyTest.copyRules(root, 6);
         var c = ready(true, BODY.replace(ORIGIN, ARXIV), repair ? 4 : 2);

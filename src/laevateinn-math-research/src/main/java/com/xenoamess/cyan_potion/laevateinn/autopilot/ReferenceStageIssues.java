@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Metric;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -94,17 +95,35 @@ final class ReferenceStageIssues {
 
         private static String spacingHint(JsonNode edits) {
             if (!edits.isArray() || edits.isEmpty()) return "";
+            var positions = new ArrayList<Integer>(edits.size());
+            for (var edit : edits) {
+                if (!edit.isInt()) return "";
+                positions.add(edit.intValue());
+            }
+            return spacingHint(positions);
+        }
+
+        private static String spacingHint(List<Integer> edits) {
+            if (edits.isEmpty()) return "";
             int previous = 0;
             var changes = new java.util.StringJoiner("，");
             for (var edit : edits) {
-                if (!edit.isInt()) return "";
-                int at = Math.abs(edit.intValue());
+                int at = Math.abs(edit);
                 if (at <= previous) return "";
                 previous = at;
-                changes.add("第 " + at + " 个字符后" + (edit.intValue() > 0 ? "加一个空格" : "删一个空格"));
+                changes.add("第 " + at + " 个字符后" + (edit > 0 ? "加一个空格" : "删一个空格"));
             }
             return "请核对公共原文的空格。按上次该段引文从 1 起算的 Unicode 码点位置，建议在"
                     + changes + "。仅供核对，须按原文重新提交并通过逐字定位。";
+        }
+
+        String blindSpacing() {
+            if (page <= 0 || !subject(id) || kind != Kind.QUOTE && kind != Kind.PAGE) return "";
+            String spacing = spacingHint(spaces);
+            if (spacing.isEmpty()) return "";
+            String part = position == 0 ? "quote" : "quote 第 " + position + " 段";
+            return "请只核对本轮盲核表 " + id + " 的 " + part + "，你填写的是来源 PDF 第 " + page + " 页。"
+                    + spacing + "沿用本轮已查证的原文、页序和判断，仅修正摘录空格。无法确认时请如实列为待核。";
         }
 
         static String hint(JsonNode packet, String gap) {
