@@ -48,10 +48,14 @@ final class ResearchSupplementTest {
         assertArrayEquals(source.getBytes(UTF_8), files.get("paper/main.tex"));
         String readme = new String(files.get("README.md"), UTF_8);
         assertTrue(readme.contains(hash(pdf)));
-        assertTrue(readme.contains("MiKTeX") && readme.contains("--disable-write18"));
-        assertTrue(readme.contains("TeX Live") && readme.contains("-no-shell-escape"));
-        assertEquals(2, readme.lines().filter(line -> line.endsWith(
-                "\"\\DeclareTextSymbol{\\textdollar}{OT1}{36}\\input{main.tex}\"")).count());
+        assertTrue(readme.contains("MiKTeX") && readme.contains("TeX Live"));
+        String input = "\"\\DeclareTextSymbol{\\textdollar}{OT1}{36}\\input{main.tex}\"";
+        assertEquals(List.of(
+                "pdflatex --miktex-disable-maintenance --miktex-disable-diagnose "
+                        + "--disable-installer --disable-write18 --dont-parse-first-line "
+                        + "-halt-on-error -interaction=nonstopmode " + input,
+                "pdflatex -no-shell-escape -no-parse-first-line -halt-on-error -interaction=nonstopmode " + input),
+                readme.lines().map(String::strip).filter(line -> line.startsWith("pdflatex ")).toList());
         assertTrue(snapshot.description().contains("缺少可核对的同版 Lean"));
         assertTrue(snapshot.description().contains("未附支撑数据"));
         assertFalse(new String(snapshot.zip(), UTF_8).contains("private"));

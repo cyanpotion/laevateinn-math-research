@@ -286,7 +286,7 @@ public final class ResearchSupplement {
 
                 MiKTeX
 
-                    pdflatex --disable-installer --disable-write18 --dont-parse-first-line -halt-on-error -interaction=nonstopmode %1$s
+                    pdflatex --miktex-disable-maintenance --miktex-disable-diagnose --disable-installer --disable-write18 --dont-parse-first-line -halt-on-error -interaction=nonstopmode %1$s
 
                 TeX Live
 

@@ -27,13 +27,14 @@ class ReproductionCleanRoomTest {
     private static final String TITLE = "A \\$12 example";
     private static final String BODY = "For $x=1$, the total is \\$20.";
     private static final String INPUT = "\"\\DeclareTextSymbol{\\textdollar}{OT1}{36}\\input{main.tex}\"";
+    private static final String MIKTEX_OPTIONS = "--miktex-disable-maintenance --miktex-disable-diagnose ";
     @TempDir Path root;
 
     @Test void manualCommandsUseTheCompilersFontWithoutEditingTheReviewedSource() throws Exception {
         Path archive = pack("costs.zip", TITLE, BODY);
         String instructions = new String(entry(archive, "README.md"), UTF_8);
         assertEquals(List.of(
-                "pdflatex --disable-installer --disable-write18 --dont-parse-first-line "
+                "pdflatex " + MIKTEX_OPTIONS + "--disable-installer --disable-write18 --dont-parse-first-line "
                         + "-halt-on-error -interaction=nonstopmode " + INPUT,
                 "pdflatex -no-shell-escape -no-parse-first-line -halt-on-error -interaction=nonstopmode " + INPUT),
                 instructions.lines().map(String::strip).filter(line -> line.startsWith("pdflatex ")).toList());
@@ -43,10 +44,19 @@ class ReproductionCleanRoomTest {
 
     @Test void legacyCurrencyInstructionsAreRecognizedButAnArbitraryRehashedReadmeIsRejected() throws Exception {
         Path ordinary = pack("ordinary.zip", "Counting edges", "A path on $n$ vertices has $n-1$ edges.");
-        byte[] legacy = entry(ordinary, "README.md");
+        String plain = new String(entry(ordinary, "README.md"), UTF_8);
+        assertTrue(plain.contains("pdflatex " + MIKTEX_OPTIONS + "--disable-installer"));
+        byte[] legacy = plain.replace(MIKTEX_OPTIONS, "").getBytes(UTF_8);
         // Exact schema 2 instructions from before the font override was documented.
         assertEquals("00132df1fc62231d46829d1fdb719fc4895f5e418d271facc6ba16fd624ba5d4", RebuiltZip.digest(legacy));
         Path current = pack("currency.zip", TITLE, BODY);
+        byte[] earlier = new String(entry(current, "README.md"), UTF_8).replace(MIKTEX_OPTIONS, "").getBytes(UTF_8);
+        assertEquals("e868140650dbc2983b2036f2bab74c07c6429239498b02891557557ae6773f0d", RebuiltZip.digest(earlier));
+        Path currency = withReadme(current, "earlier.zip", earlier);
+        assertEquals(new Notebook.Draft(TITLE, BODY), RebuiltZip.read(currency, RebuiltZip.fileDigest(currency)).draft);
+        Path mixed = withReadme(ordinary, "mixed.zip", earlier);
+        String mixedDigest = RebuiltZip.fileDigest(mixed);
+        assertThrows(IOException.class, () -> RebuiltZip.read(mixed, mixedDigest));
         Path previous = withReadme(current, "previous.zip", legacy);
         assertEquals(new Notebook.Draft(TITLE, BODY), RebuiltZip.read(previous, RebuiltZip.fileDigest(previous)).draft);
         Path edited = withReadme(current, "edited.zip", (new String(legacy, UTF_8) + "Extra line\n").getBytes(UTF_8));

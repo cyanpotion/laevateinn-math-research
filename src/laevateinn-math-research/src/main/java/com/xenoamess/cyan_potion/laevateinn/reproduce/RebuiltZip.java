@@ -44,7 +44,7 @@ final class RebuiltZip {
                Run the appropriate command there once, with shell escape disabled.%1$s
 
                MiKTeX
-               pdflatex --disable-installer --disable-write18 --dont-parse-first-line -halt-on-error -interaction=nonstopmode %2$s
+               pdflatex %3$s--disable-installer --disable-write18 --dont-parse-first-line -halt-on-error -interaction=nonstopmode %2$s
 
                TeX Live
                pdflatex -no-shell-escape -no-parse-first-line -halt-on-error -interaction=nonstopmode %2$s
@@ -61,13 +61,25 @@ final class RebuiltZip {
             supplied script. Experiments, citations, mathematics and formal proofs remain
             unverified. No additional data, proof environment or submission materials are included.
             """;
-    private static final byte[] README = INSTRUCTIONS.formatted("", "main.tex").getBytes(UTF_8);
-    // Match TexCompiler's OT1 startup for literal dollar signs while preserving the archived v1 source.
-    private static final byte[] DOLLAR_README = INSTRUCTIONS.formatted(
-            "\n   Keep the quoted argument intact. It selects the same font as the packaged PDF\n"
-                    + "   for literal dollar signs before reading main.tex.",
-            "\"\\DeclareTextSymbol{\\textdollar}{OT1}{36}\\input{main.tex}\"")
-            .getBytes(UTF_8);
+    private static final String MIKTEX_OPTIONS = "--miktex-disable-maintenance --miktex-disable-diagnose ";
+    private static final byte[] LEGACY = instructions(false, "");
+    private static final byte[] LEGACY_DOLLAR = instructions(true, "");
+
+    // Match TexCompiler's OT1 startup for literal dollars. Keep both earlier schema 2 guides readable.
+    private static byte[] instructions(boolean dollar, String options) {
+        String note = dollar ? "\n   Keep the quoted argument intact. It selects the same font as the packaged PDF\n"
+                + "   for literal dollar signs before reading main.tex." : "";
+        String input = dollar ? "\"\\DeclareTextSymbol{\\textdollar}{OT1}{36}\\input{main.tex}\"" : "main.tex";
+        return INSTRUCTIONS.formatted(note, input, options).getBytes(UTF_8);
+    }
+
+    private static byte[] readme(String tex, byte[] archived) {
+        // The first schema 2 guide used the plain command for all articles, even those with currency.
+        if (Arrays.equals(archived, LEGACY)) return LEGACY;
+        boolean dollar = tex.contains("\\$");
+        if (dollar && Arrays.equals(archived, LEGACY_DOLLAR)) return LEGACY_DOLLAR;
+        return instructions(dollar, MIKTEX_OPTIONS);
+    }
 
     private record Manifest(int schema, int edition, String engine, String rulesSha256, List<Entry> files) { }
 
@@ -86,11 +98,11 @@ final class RebuiltZip {
 
     RebuiltZip(int edition, String rules, String engine, Notebook.Draft draft, byte[] pdf, String archived)
             throws IOException {
-        this(edition, rules, engine, draft, pdf, archived, false);
+        this(edition, rules, engine, draft, pdf, archived, null);
     }
 
     private RebuiltZip(int edition, String rules, String engine, Notebook.Draft draft, byte[] pdf,
-                       String archived, boolean legacyInstructions) throws IOException {
+                       String archived, byte[] archivedReadme) throws IOException {
         if (edition < 1 || !rules.matches("[a-f0-9]{64}") || !Set.of("MiKTeX-pdflatex", "TeX-Live-pdflatex").contains(engine)
                 || pdf.length < 8) throw new IOException();
         this.edition = edition;
@@ -100,7 +112,7 @@ final class RebuiltZip {
         this.pdf = pdf;
         String tex = ArticleSource.regenerate(draft.title(), draft.body(), archived);
         source = tex.getBytes(UTF_8);
-        readme = !legacyInstructions && tex.contains("\\$") ? DOLLAR_README : README;
+        readme = readme(tex, archivedReadme);
         manifest = JSON.writeValueAsBytes(new Manifest(2, edition, engine, rules, List.of(
                 describe("README.md", "text/markdown", readme),
                 describe(Material.SOURCE.path, Material.SOURCE.type, source),
@@ -139,14 +151,12 @@ final class RebuiltZip {
             if (!archive.digest().equals(expected) || archive.materials().size() != 2) throw new IOException();
             var metadata = JSON.readTree(archive.manifest());
             if (metadata == null) throw new IOException();
-            // Earlier schema 2 packages always included the plain command, even for currency.
-            boolean legacy = Arrays.equals(archive.readme(), README);
             byte[] tex = archive.materials().get(Material.SOURCE);
             String source = UTF_8.newDecoder().decode(ByteBuffer.wrap(tex)).toString();
             var draft = ArticleSource.read(source).orElseThrow(IOException::new);
             byte[] pdf = archive.materials().get(Material.PDF);
             var rebuilt = new RebuiltZip(metadata.path("edition").asInt(), metadata.path("rulesSha256").asText(),
-                    metadata.path("engine").asText(), draft, pdf, source, legacy);
+                    metadata.path("engine").asText(), draft, pdf, source, archive.readme());
             // Reject alternate local/central names, appended payloads and even harmless-looking extra fields.
             var digest = sha256();
             rebuilt.write(new DigestOutputStream(OutputStream.nullOutputStream(), digest));
