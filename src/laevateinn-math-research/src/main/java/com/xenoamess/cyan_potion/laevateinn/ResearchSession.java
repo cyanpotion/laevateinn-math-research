@@ -2002,7 +2002,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "zenodo_credentials" -> StudioPreprintEntry.credentials(this);
             case "help_submit" -> StudioSubmissionDesk.open(this);
             case "submit_ask", "submit_browser", "submit_receipt", "submit_check", "submit_review",
-                    "submit_reload", "submit_path" -> submission.press(id);
+                    "submit_reload", "submit_path", "submit_note" -> submission.press(id);
             case "preprint_open" -> StudioPreprintEntry.open(this);
             case "preprint_edit" -> StudioPreprintEntry.edit(this);
             case "zenodo_publish" -> StudioPreprintEntry.publish(this);

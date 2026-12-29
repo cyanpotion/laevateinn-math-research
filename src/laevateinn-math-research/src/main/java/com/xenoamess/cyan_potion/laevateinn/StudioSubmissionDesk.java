@@ -75,6 +75,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
             }
             case "submit_receipt" -> StudioSubmissionReceipt.open(s);
             case "submit_check" -> checkResult();
+            case "submit_note" -> recordProgress();
             case "submit_review" -> review();
             case "submit_reload" -> reload();
             case "submit_path" -> s.edit("投稿历史  ·  可复制本机目录", thread.history().directory().toString(), ignored -> {});
@@ -197,6 +198,24 @@ final class StudioSubmissionDesk implements AutoCloseable {
         });
     }
 
+    private void recordProgress() {
+        s.edit("记录手动进展  ·  只保存到本篇，续聊时可预览  ·  勿填登录凭据", "", text -> {
+            if (text == null || !active()) return;
+            if (!StudioSubmissionModel.safe(text)) {
+                s.message = "未记录。请填写进展，移除凭据和本机路径。";
+                return;
+            }
+            s.async("正在保存本篇的手动进展…", () -> {
+                try {
+                    thread.recordProgress(text);
+                    return () -> s.message = "进展已保存，未联网。若期刊已收稿，请另行登记回执。";
+                } catch (IOException changed) {
+                    return () -> s.message = "未记录。请重新打开最新版，核对本篇历史与上次操作。";
+                }
+            });
+        });
+    }
+
     private void checkResult() {
         s.edit("记录核对结果  ·  如已收稿请改用「登记回执」", "", answer -> {
             if (!active() || !StudioSubmissionModel.safe(answer) || !thread.uncertain()) return;
@@ -226,6 +245,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
                 case "RECORDED" -> "本机登记";
                 case "PROPOSED" -> "博士建议";
                 case "CHECKED" -> "作者核对";
+                case "MANUAL" -> "手动进展";
                 case "ACTION_APPROVED" -> "已授权";
                 default -> "操作记录";
             };
@@ -289,7 +309,7 @@ final class StudioSubmissionDesk implements AutoCloseable {
         if (waiting) c.disabledButton("处理中…", x, 555, w, 47);
         else if (pending) c.button("submit_check", "记录核对结果", x, 555, w, 47, true, true);
         else if (plan != null && linked()) c.button("submit_review", "核对并授权这一步", x, 555, w, 47, true, true);
-        else c.disabledButton("暂无待授权操作", x, 555, w, 47);
+        else c.button("submit_note", "记录手动进展", x, 555, w, 47, false, true);
         c.button("submit_receipt", "登记回执", x, 618, w, 47, false, true);
         c.text("仅凭点击不会记为投稿成功。", x, 700, 17, MUTED);
     }

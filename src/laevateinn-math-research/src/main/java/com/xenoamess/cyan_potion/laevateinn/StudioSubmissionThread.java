@@ -108,6 +108,13 @@ final class StudioSubmissionThread {
             throw new IOException("投稿登记已经更新，请重新打开。");
     }
 
+    /** Local notes can never serve as receipts or resolve a pending operation. */
+    void recordProgress(String text) throws IOException {
+        if (uncertain() || plan != null || !StudioSubmissionModel.safe(text)) throw new IOException();
+        currentPaper();
+        note("MANUAL", text.strip());
+    }
+
     boolean uncertain() {
         for (var row : log.entries().reversed()) {
             switch (row.kind()) {

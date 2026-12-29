@@ -119,6 +119,46 @@ class StudioSubmissionDeskTest {
         }
     }
 
+    @Test void offlineManualProgressAppearsInTheNextPreviewWithoutBecomingAReceipt() throws Exception {
+        try (var s = room()) {
+            click(s, "help_submit");
+            byte[] mask = s.screenshot();
+            click(s, "submit_note");
+            s.form.key(GLFW_KEY_ESCAPE, 0);
+            click(s, "submit_note");
+            s.form.type("password=do-not-save");
+            s.form.key(GLFW_KEY_ENTER, GLFW_MOD_CONTROL);
+            settle(s);
+            assertTrue(new StudioSubmissionThread(s).history().entries().isEmpty());
+
+            String progress = "Saved the revised cover letter on the journal site";
+            click(s, "submit_note");
+            s.form.type(progress);
+            s.form.key(GLFW_KEY_ENTER, GLFW_MOD_CONTROL);
+            settle(s);
+            assertTrue(s.message.contains("未联网"), s.message);
+            assertFalse(s.state().toString().contains(progress));
+            assertArrayEquals(mask, s.screenshot());
+            click(s, "report_close");
+            click(s, "help_submit");
+            var thread = new StudioSubmissionThread(s);
+            var entries = thread.history().entries();
+            assertEquals(1, entries.size());
+            assertEquals("MANUAL", entries.getFirst().kind());
+            assertEquals(1, entries.getFirst().edition());
+            assertTrue(thread.preview("What is left?", null).body().contains(progress));
+
+            var other = new StudioSubmissionThread(s);
+            other.note("CLICKED", "核对上次递交");
+            assertThrows(IOException.class, () -> thread.recordProgress("must not append with stale history"));
+            assertThrows(IOException.class, () -> other.recordProgress("must not resolve an unconfirmed click"));
+            click(s, "submit_reload");
+            assertFalse(visible(s, "submit_note"));
+            assertTrue(visible(s, "submit_check"));
+            assertEquals(2, new StudioSubmissionThread(s).history().size());
+        }
+    }
+
     @Test void verifiedReceiptImmediatelyResolvesTheUncertainClickAndRemainsAfterReopening() throws Exception {
         try (var s = room()) {
             var thread = new StudioSubmissionThread(s);
