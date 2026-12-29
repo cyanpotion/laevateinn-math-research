@@ -173,13 +173,14 @@ class StudioLongTaskTest {
 
     private void settle() throws Exception {
         release.countDown();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        while (room.researchInProgress() && System.nanoTime() < deadline) {
+        // Five backoffs alone take 7.75 s. Allow all six durable reservations and the final
+        // paper checkpoint to finish under the test's @Timeout, even on a busy runner.
+        while (room.researchInProgress()) {
             room.tick();
             Thread.sleep(10);
         }
-        assertFalse(room.researchInProgress());
         room.tick();
+        assertFalse(room.researchInProgress());
     }
 
     private void checkPosts(BudgetLog log, String paper, Outcome expected, int reconnects) throws IOException {
