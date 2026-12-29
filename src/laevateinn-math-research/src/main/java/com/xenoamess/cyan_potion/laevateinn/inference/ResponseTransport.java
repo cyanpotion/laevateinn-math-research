@@ -203,7 +203,8 @@ final class ResponseTransport implements AutoCloseable {
                         : ResponseContinuation.recoverable(failure, reconnects));
                 if (stream.listener instanceof ResponsesClient.StreamObserver observer) {
                     var cause = failure.streamCause();
-                    if (cause.isPresent()) observer.stopped(new ResponsesClient.StreamStop(id, cause.get(), reconnect));
+                    if (cause.isPresent()) observer.stopped(new ResponsesClient.StreamStop(
+                            id, failure.recordedCause(cause.get(), reconnect), reconnect));
                 }
                 if (!reconnect) throw failure;
                 checkActive();
@@ -766,12 +767,27 @@ final class ResponseTransport implements AutoCloseable {
                         throw receipt.protocol(ProtocolIssue.CONFLICTING_EVENT);
                     }
                     Failure failure = receipt.serviceFailure(response, type);
-                    failure.retryableFailedResponse = ResponseContinuation.retryableError(failure, response.get("error"));
+                    failure.stopReason = ResponseContinuation.stopReason(failure, response.get("error"));
+                    failure.retryableFailedResponse = failure.stopReason == null;
                     throw failure;
                 }
                 if (response.hasNonNull("error") || event.hasNonNull("error")
                         || "error".equals(type) || "response.error".equals(type) || "response.failed".equals(type)) {
-                    throw receipt.serviceFailure(response.hasNonNull("error") ? response : event, type);
+                    Failure failure = receipt.serviceFailure(response.hasNonNull("error") ? response : event, type);
+                    // Like Codex, a statusless error notification can precede valid output on
+                    // the same stream. It does not establish admission or authorize a new POST.
+                    if ("error".equals(event.path("type").textValue()) && event.path("error").isObject()
+                            && !event.hasNonNull("status") && !event.hasNonNull("response")
+                            && !event.hasNonNull("code")) {
+                        failure.stopReason = ResponseContinuation.stopReason(failure, event.get("error"));
+                        if (failure.stopReason == null) {
+                            responseId = bound;
+                            if (event.hasNonNull("sequence_number"))
+                                sequence = receipt.nextSequence(sequence, event.get("sequence_number"));
+                            continue;
+                        }
+                    }
+                    throw failure;
                 }
                 // A keepalive's sequence counts connection traffic, not response events.
                 if ("keepalive".equals(type) || "ping".equals(type) && event.size() == 1 && event.has("type")) {

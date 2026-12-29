@@ -136,6 +136,37 @@ class ChatTurnsTest {
         assertEquals(List.of(id, id), List.copyOf(clientIds));
     }
 
+    @Test void failedResponsesFollowTheNativeDecoderForOptionalFields() throws Exception {
+        for (String details : List.of("{}", "{\"type\":\"invalid_request_error\",\"code\":null,\"message\":\"x\"}",
+                "{\"code\":\"custom\",\"param\":{\"key\":\"extension\"}}")) {
+            replies.add("data: {\"type\":\"response.failed\",\"response\":{\"error\":" + details + "}}\n\n");
+            replies.add(completed(MESSAGE));
+            assertEquals("最终回答", ask(List.of(), "追问", false).text());
+            assertEquals(2, requests.size());
+            assertEquals(requests.remove(), requests.remove());
+        }
+    }
+
+    @Test void aStatuslessNotificationIsNotTheEndOfTheStream() throws Exception {
+        String notice = "data: {\"type\":\"error\",\"error\":{\"code\":\"server_error\"}}\n\n";
+        replies.add(notice + completed(MESSAGE));
+        assertEquals("最终回答", ask(List.of(), "问题", false).text());
+        assertEquals(1, requests.size());
+        requests.clear();
+        replies.add(notice);
+        replies.add(completed(MESSAGE));
+        assertEquals("最终回答", ask(List.of(), "问题", false).text());
+        assertEquals(2, requests.size());
+        assertEquals(requests.remove(), requests.remove());
+        for (String stop : List.of("invalid_prompt", "server_is_overloaded", "insufficient_quota",
+                "subscription_sharing_usage_limit_exceeded", "content_policy_violation", "invalid_api_key")) {
+            replies.add(notice.replace("server_error", stop) + completed(MESSAGE));
+            assertThrows(Failure.class, () -> ask(List.of(), "问题", false));
+            assertEquals(1, requests.size());
+            requests.clear();
+        }
+    }
+
     @Test void refusalsAndInvalidFramesCannotAuthorizeAnotherPost() {
         String nested = failed("server_error");
         String prefix = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_one\"},\"sequence_number\":1}\n\n";

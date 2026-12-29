@@ -101,7 +101,8 @@ public final class ResponsesClient implements AutoCloseable {
 
     /** Local classifications for HTTP 200 streams. Never persist a server's code, text or event name. */
     public enum StreamCause {
-        STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR, SEARCH_UNVERIFIED, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT
+        STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR, SEARCH_UNVERIFIED, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT,
+        ERROR_EVENT, INVALID_FAILURE, LIMIT_REPORTED, POLICY_REJECTED, REQUEST_REJECTED, BUSY, RETRIES_EXHAUSTED
     }
 
     /** Eligibility at the transport boundary. A new POST still needs a valid grant and ticket. */
@@ -109,8 +110,10 @@ public final class ResponsesClient implements AutoCloseable {
         public StreamStop {
             Objects.requireNonNull(request);
             Objects.requireNonNull(cause);
-            if (reconnectAllowed && cause == StreamCause.SEARCH_UNVERIFIED)
-                throw new IllegalArgumentException("Unverified search");
+            if (reconnectAllowed && switch (cause) {
+                case STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT -> false;
+                default -> true;
+            }) throw new IllegalArgumentException("Unrecoverable stream");
         }
 
         @Override public String toString() { return "StreamStop[" + cause + ", reconnectAllowed=" + reconnectAllowed + "]"; }
@@ -142,6 +145,16 @@ public final class ResponsesClient implements AutoCloseable {
         private boolean outputStarted;
         // Set only by the SSE parser after checking the envelope, identifiers and sequence.
         boolean retryableFailedResponse;
+        StreamCause stopReason;
+
+        // Keep the current turn's diagnostic separate from the decision for one POST.
+        StreamCause recordedCause(StreamCause category, boolean reconnect) {
+            if (reconnect || category != StreamCause.STREAM_UNKNOWN_ERROR
+                    && category != StreamCause.STREAM_TEMPORARY) return category;
+            if (retryableFailedResponse) return StreamCause.RETRIES_EXHAUSTED;
+            if (stopReason != null) return stopReason;
+            return "response.failed".equals(shape) ? StreamCause.INVALID_FAILURE : StreamCause.ERROR_EVENT;
+        }
 
         Failure(Kind kind, String code) {
             this(kind, code, "", 0, "", "local", "");

@@ -156,6 +156,7 @@ class StudioDrawPreparationTest {
             var draw = StudioDraw.prepare(room, profile, 10, "随机树", 2);
             assertTrue(draw.description().startsWith("仅发起 1 轮检索，不自动补抽"));
             assertTrue(draw.description().contains("同一批、同一模型最多自动接续 5 次"));
+            assertTrue(draw.description().contains("临时 HTTP 5xx 时可另重试 4 次"));
             assertTrue(draw.description().contains("可能额外消耗额度"));
             assertFalse(draw.description().contains("Codex"));
             String preview = draw.preview();

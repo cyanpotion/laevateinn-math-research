@@ -27,7 +27,7 @@ final class StudioBudget {
     private static final String BUSY = "另一窗口正在使用本档案的研究预算。请在原窗口操作。";
     private static final String INVALID = "请保留预算字段和最后一行，填写非负整数或「不限」。";
     private static final String SHARED = "自动研究与中文伴读共用预算。伴读按段发起请求，离线重读和手动修订不计次。";
-    static final String DIRECT_RECONNECT = "直连请求中断后最多自动接续 5 次，每次接续单独计入本机请求预算，可能额外消耗订阅用量。";
+    static final String DIRECT_RECONNECT = "直连断流或可恢复的失败最多接续 5 次。每次发送遇到临时 HTTP 5xx 时可另重试 4 次。每次额外发送均单独计入本机请求预算，可能消耗订阅用量。";
     private static final String RECONNECT_COST = DIRECT_RECONNECT + "\n原版 Codex 在同一轮内重连，本机预算仍只计 1 次。";
     private static final String CORRECTION_COST = """
             交付格式有误时，原角色每份最多再修正 10 次。
@@ -536,6 +536,13 @@ final class StudioBudget {
             String cause = switch (stop.cause()) {
                 case STREAM_TEMPORARY -> "回复流报告临时服务异常";
                 case STREAM_UNKNOWN_ERROR -> "回复流报告未识别的错误";
+                case ERROR_EVENT -> "收到单独的错误通知，缺少可接续的失败回执";
+                case INVALID_FAILURE -> "失败回执缺少错误对象或字段类型不符";
+                case LIMIT_REPORTED -> "服务报告额度或频率限制";
+                case POLICY_REJECTED -> "服务拒绝了这次请求";
+                case REQUEST_REJECTED -> "请检查请求参数、账号授权和可用模型";
+                case BUSY -> "服务暂时没有可用容量";
+                case RETRIES_EXHAUSTED -> "本轮自动接续后服务仍返回失败";
                 case SEARCH_UNVERIFIED -> "未确认检索完成";
                 case MISSING_COMPLETION -> "未收到成功完成事件";
                 case TRUNCATED_EVENT -> "回复流在事件中途结束";

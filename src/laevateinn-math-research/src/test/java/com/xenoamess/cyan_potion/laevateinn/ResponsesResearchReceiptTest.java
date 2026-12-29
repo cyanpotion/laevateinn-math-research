@@ -87,7 +87,18 @@ final class ResponsesResearchReceiptTest {
                 data: {"type":"response.failed","sequence_number":3,"response":{"id":"resp_research","status":"failed","error":{
                 data: "code":"%s","message":"PRIVATE_MESSAGE","param":"PRIVATE_PARAM"}}}
 
-                """.formatted(code), home);
+                """.formatted(code), home, complete ? cause : StreamCause.RETRIES_EXHAUSTED);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"invalid_prompt,REQUEST_REJECTED", "server_is_overloaded,BUSY",
+            "insufficient_quota,LIMIT_REPORTED", "content_policy_violation,POLICY_REJECTED"})
+    void terminalFailuresKeepOnlyTheFixedReason(String code, StreamCause reason, @TempDir Path home) throws Exception {
+        verify(1, false, false, StreamCause.STREAM_UNKNOWN_ERROR, """
+                data: {"type":"response.failed","sequence_number":3,"response":{"id":"resp_research","status":"failed",
+                data: "error":{"code":"%s","message":"PRIVATE_MESSAGE"}}}
+
+                """.formatted(code), home, reason);
     }
 
     @Test void cleanEofCanReconnectButDoneAloneStops(@TempDir Path home) throws Exception {
@@ -98,6 +109,11 @@ final class ResponsesResearchReceiptTest {
 
     private static void verify(int attempts, boolean complete, boolean blocked, StreamCause cause,
                                String interrupted, Path home) throws Exception {
+        verify(attempts, complete, blocked, cause, interrupted, home, cause);
+    }
+
+    private static void verify(int attempts, boolean complete, boolean blocked, StreamCause cause,
+                               String interrupted, Path home, StreamCause last) throws Exception {
         Path profile = Files.createDirectory(home.resolve("profile"));
         Path records = profile.resolve("research-session-receipts");
         if (blocked) Files.writeString(records, "unrelated");
@@ -162,7 +178,7 @@ final class ResponsesResearchReceiptTest {
             if (blocked) continue;
             var stop = BudgetLog.responseStop(profile, id);
             if (answered) assertTrue(stop.isEmpty());
-            else assertEquals(new StreamStop(id, cause, i + 1 < attempts), stop.orElseThrow());
+            else assertEquals(new StreamStop(id, i + 1 < attempts ? cause : last, i + 1 < attempts), stop.orElseThrow());
             var value = BudgetLog.response(profile, id).orElseThrow();
             assertEquals(new Receipt(id, "", "resp_research_" + (i + 1), answered ? 3 : 2), value);
             String row = Files.readString(records.resolve(id.toString()));

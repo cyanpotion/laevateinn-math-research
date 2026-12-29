@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.StreamCause;
 
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -54,36 +55,45 @@ final class ResponseContinuation {
         };
     }
 
-    // Codex 0.180.0 parse_failed_response treats unrecognized service errors as retryable.
-    // Keep the game's explicit account, route and model rejections final as well.
-    static boolean retryableError(Failure failure, JsonNode error) {
-        if (failure.kind() != Kind.FAILED
-                && !(failure.kind() == Kind.TEMPORARY && failure.code().equals("server_error"))) return false;
-        if (!error.isObject()) return false;
-        for (String field : new String[]{"code", "type", "message", "param", "plan_type"}) {
-            if (error.hasNonNull(field) && !error.get(field).isTextual()) return false;
+    // Called only for response.failed with matching IDs, sequence and status. The 0.180.0
+    // decoder accepts an empty error object and ignores extensions such as param. A generic
+    // type like invalid_request_error alone does not identify a terminal provider error.
+    static StreamCause stopReason(Failure failure, JsonNode error) {
+        if (!error.isObject()) return StreamCause.INVALID_FAILURE;
+        for (String field : new String[]{"code", "type", "message", "plan_type"}) {
+            if (error.hasNonNull(field) && !error.get(field).isTextual()) return StreamCause.INVALID_FAILURE;
         }
         if (error.hasNonNull("resets_at") && (!error.get("resets_at").isIntegralNumber()
-                || !error.get("resets_at").canConvertToLong())) return false;
-        if (failure.code().isBlank() && error.path("message").asText("").isBlank()) return false;
-        return !terminal(failure.code()) && !terminal(error.path("type").asText(""));
+                || !error.get("resets_at").canConvertToLong())) return StreamCause.INVALID_FAILURE;
+        var cause = terminal(failure.code());
+        if (cause != null) return cause;
+        if (failure.kind() != Kind.FAILED
+                && !(failure.kind() == Kind.TEMPORARY && failure.code().equals("server_error"))) {
+            return StreamCause.REQUEST_REJECTED;
+        }
+        return terminal(error.path("type").asText(""));
     }
 
-    private static boolean terminal(String value) {
+    // Neither service codes nor messages are safe to display.
+    private static StreamCause terminal(String value) {
         String code = value.strip().toLowerCase(Locale.ROOT);
-        if (code.startsWith("subscription_sharing_") || code.startsWith("chatpass_")
-                || code.startsWith("invalid_") || code.startsWith("unsupported_")) return true;
+        if (code.startsWith("subscription_sharing_") || code.startsWith("chatpass_"))
+            return StreamCause.REQUEST_REJECTED;
         return switch (code) {
             case "insufficient_quota", "credit_balance_exhausted", "usage_not_included", "budget_reached",
                     "api_key_spend_limit_exceeded", "project_spend_limit_exceeded", "organization_spend_limit_exceeded",
-                    "rate_limit_exceeded", "slow_down", "policy_capacity_unavailable", "server_is_overloaded",
-                    "flex_unavailable", "inference_hook_denied", "misalignment_policy_violation",
-                    "content_policy_violation", "cyber_policy", "bio_policy", "daybreak_red_strong_session_required",
-                    "access_program_not_enabled", "context_length_exceeded", "model_not_found",
-                    "audio_too_large", "audio_too_short", "missing_audio_sample_rate",
-                    "authentication_error", "permission_denied", "unauthorized", "forbidden", "refusal",
-                    "content_filter", "web_search_unverified", "max_output_tokens" -> true;
-            default -> false;
+                    "rate_limit_exceeded", "slow_down" -> StreamCause.LIMIT_REPORTED;
+            case "policy_capacity_unavailable", "server_is_overloaded", "flex_unavailable" -> StreamCause.BUSY;
+            case "inference_hook_denied", "misalignment_policy_violation", "content_policy_violation",
+                    "cyber_policy", "bio_policy", "refusal", "content_filter" -> StreamCause.POLICY_REJECTED;
+            case "invalid_prompt", "invalid_access_program", "unsupported_access_program",
+                    "invalid_value", "invalid_request", "invalid_parameter", "unsupported_value", "unsupported_parameter",
+                    "daybreak_red_strong_session_required", "access_program_not_enabled", "context_length_exceeded",
+                    "model_not_found", "audio_too_large", "audio_too_short", "missing_audio_sample_rate",
+                    "invalid_api_key", "invalid_token", "authentication_error", "permission_denied",
+                    "unauthorized", "forbidden",
+                    "web_search_unverified", "max_output_tokens" -> StreamCause.REQUEST_REJECTED;
+            default -> null;
         };
     }
 

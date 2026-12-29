@@ -299,7 +299,7 @@ final class StudioDraw {
 
     String description() {
         String route = codex ? "原版 Codex · 必须检索并逐一打开公开网页"
-                : "Responses 直连 · 必须进行网页检索。断线后同一批、同一模型最多自动接续 5 次，可能额外消耗额度。"
+                : "Responses 直连 · 必须进行网页检索。断流或可恢复的失败后，同一批、同一模型最多自动接续 5 次。每次发送遇到临时 HTTP 5xx 时可另重试 4 次，可能额外消耗额度。"
                 + "接续时会带上本轮已收到的公开草稿和网页线索";
         String scope = recheck ? "只复核原题，发起 1 轮检索" : "仅发起 1 轮检索，不自动补抽";
         return scope + previous + " · " + route + " · " + model.slug() + " · " + model.effort()
