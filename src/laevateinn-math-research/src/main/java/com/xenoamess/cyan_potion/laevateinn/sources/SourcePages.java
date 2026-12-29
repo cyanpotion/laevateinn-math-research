@@ -2,12 +2,14 @@ package com.xenoamess.cyan_potion.laevateinn.sources;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
 
 import java.io.IOException;
 import java.io.StringWriter;
 import java.text.Normalizer;
+import java.util.List;
 import java.util.Locale;
 import java.util.StringJoiner;
 import java.util.TreeMap;
@@ -18,6 +20,7 @@ final class SourcePages extends PDFTextStripper {
     private static final Pattern SPACE = Pattern.compile("(?U)\\s+");
     private static final Pattern PAGE_NUMBER = Pattern.compile(
             "(?iU)(?:pdf\\h++)?(?:page\\h++|p\\.\\h*+|第\\h*+)?\\d++(?:\\h*+(?:of|/)\\h*+\\d++)?(?:\\h*+页)?\\.?");
+    private static final Pattern AMS_A = Pattern.compile("(?:[A-Z]{6}\\+)?MSAM(?:5|6|7|8|9|10)");
     private final Pattern term;
     private final Ranges quotePages;
     private SourceSpacing spacing;
@@ -141,6 +144,45 @@ final class SourcePages extends PDFTextStripper {
         characters += position.getUnicode() == null ? 1 : Math.max(1, position.getUnicode().length());
         if (characters > capacity || Thread.currentThread().isInterrupted()) throw new IllegalArgumentException();
         super.processTextPosition(position);
+    }
+
+    // Older TeX PDFs omit ToUnicode. PDFBox can fall back to the literal slot byte,
+    // turning AMSa 0x36 and 0x3e into a digit or a strict inequality. Never infer from prose.
+    @Override protected void writeString(String text, List<TextPosition> positions) throws IOException {
+        if (text.indexOf('6') < 0 && text.indexOf('>') < 0) {
+            super.writeString(text, positions);
+            return;
+        }
+        StringBuilder decoded = null;
+        int offset = 0;
+        for (var glyph : positions) {
+            String value = glyph.getUnicode();
+            if (value == null || !text.startsWith(value, offset)) {
+                super.writeString(text, positions);
+                return;
+            }
+            if (value.equals("6") || value.equals(">")) {
+                char slot = value.charAt(0);
+                if (slantedRelation(glyph, slot)) {
+                    if (decoded == null) decoded = new StringBuilder(text);
+                    decoded.setCharAt(offset, slot == '6' ? '⩽' : '⩾');
+                }
+            }
+            offset += value.length();
+        }
+        super.writeString(decoded != null && offset == text.length() ? decoded.toString() : text, positions);
+    }
+
+    private static boolean slantedRelation(TextPosition glyph, char slot) {
+        if (!(glyph.getFont() instanceof PDType1Font font) || !font.isEmbedded()
+                || font.getCOSObject().containsKey("ToUnicode") || font.getType1Font() == null
+                || font.getEncoding() == null || font.getType1Font().getEncoding() == null
+                || glyph.getCharacterCodes().length != 1 || glyph.getCharacterCodes()[0] != slot) return false;
+        var embedded = font.getType1Font();
+        if (embedded.getName() == null || !AMS_A.matcher(embedded.getName()).matches()) return false;
+        String name = slot == '6' ? "lessorequalslant" : "greaterorequalslant";
+        return name.equals(font.getEncoding().getName(slot)) && name.equals(embedded.getEncoding().getName(slot))
+                && embedded.getCharStringsDict().containsKey(name);
     }
 
     @Override protected void endPage(PDPage current) throws IOException {
