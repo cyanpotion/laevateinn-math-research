@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer.Score;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -14,6 +15,27 @@ import java.util.List;
 /** Read-only explanation for the live desk. It never supplies evidence to the next reviewer. */
 public final class StudioReviewScores {
     private StudioReviewScores() { }
+
+    public enum Match { NONE, RAW, ADJUDICATED }
+
+    /** Only describes the score receipt. Outstanding comments and the recheck remain separate. */
+    public static Match match(StepReport report) {
+        StepReport.Receipt review = null, equal = null;
+        for (var receipt : report.receipts()) {
+            if (receipt.check() == Check.REVIEW) {
+                if (review != null || !report.revision().equals(receipt.revision())) return Match.NONE;
+                review = receipt;
+            } else if (receipt.check() == Check.EQUAL_REVIEWS) {
+                if (equal != null || !report.revision().equals(receipt.revision())) return Match.NONE;
+                equal = receipt;
+            }
+        }
+        if (review == null || equal == null || !equal.location().equals(review.location())
+                || !review.location().equals("research/reviews/" + review.source() + ".json")) return Match.NONE;
+        if ("ReviewScorer".equals(equal.source())) return Match.RAW;
+        return StepReport.ADJUDICATION.equals(equal.source()) && ReviewStageArchive.automatic(review.source())
+                ? Match.ADJUDICATED : Match.NONE;
+    }
 
     public static String comparison(Notebook book, Path profile, ResearchRun run, int edition) {
         if (run.step() != 5 || edition < 1 || run.status() != ResearchRun.Status.PENDING
@@ -39,7 +61,9 @@ public final class StudioReviewScores {
             if (next != null && (!attempt.revision().equals(next.revision())
                     || !attempt.rulesVersion().equals(next.rulesVersion()))) return "";
             if (latest == null) {
-                if (report.receipts().stream().anyMatch(r -> r.check() == Check.EQUAL_REVIEWS)) return "";
+                // A ruling settles the comparison without replacing the two original scorecards.
+                if (report.receipts().stream().anyMatch(r -> r.check() == Check.EQUAL_REVIEWS)
+                        && match(report) != Match.ADJUDICATED) return "";
                 latest = event;
                 continue;
             }

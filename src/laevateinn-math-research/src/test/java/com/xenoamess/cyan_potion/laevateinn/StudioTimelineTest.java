@@ -22,8 +22,9 @@ class StudioTimelineTest {
     private static final String PRIVATE = "Bearer not-for-the-screen";
     private static final String OPTIMIZATION = "需核实同刊估计达标或主线已讲透且无可执行改进";
 
-    @Test
-    void matchingScoresDoNotHideUnresolvedReviewComments(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"ReviewScorer", StepReport.ADJUDICATION})
+    void matchingScoresDoNotHideUnresolvedReviewComments(String source, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
         var book = new Notebook(root, root);
         String id = book.start(book.topics().add("Trees", "How many leaves?").id(), "", 3).id();
         book.saveDraft(id, "Trees", "Consider a finite tree.");
@@ -46,11 +47,13 @@ class StudioTimelineTest {
         String latest = "auto-" + UUID.randomUUID();
         String location = "research/reviews/" + latest + ".json";
         var receipts = List.of(new StepReport.Receipt(StepReport.Check.REVIEW, revision, latest, location),
-                new StepReport.Receipt(StepReport.Check.EQUAL_REVIEWS, revision, "ReviewScorer", location));
+                new StepReport.Receipt(StepReport.Check.EQUAL_REVIEWS, revision, source, location));
         var report = new StepReport(revision, PRIVATE, StepReport.Meaning.COMPLETE, PRIVATE, List.of(), receipts);
         var reviewed = book.saveRun(id, request.finish(request.pending().id(), report));
         String display = StudioTimeline.report(reviewed, book, root);
-        assertTrue(display.contains("上次审稿已取得同版同分回执"), display);
+        boolean adjudicated = StepReport.ADJUDICATION.equals(source);
+        assertEquals(!adjudicated, display.contains("上次审稿已取得同版同分回执"), display);
+        assertEquals(adjudicated, display.contains("上次审稿原分不同，主笔逐项裁定后同分"), display);
         assertTrue(display.contains("待核对的旧版意见 1 条，本版意见 0 条"), display);
         assertFalse(display.contains(comment) || display.contains(PRIVATE) || display.contains(latest));
         assertFalse(StudioTimeline.report(request, book, root).contains("待核对的旧版意见"));
@@ -68,8 +71,21 @@ class StudioTimelineTest {
             var retry = request.finish(request.pending().id(), report);
             String text = StudioTimeline.report(retry);
             assertEquals(missing, text.contains("研究助手 → 审稿轮次"));
+            assertEquals(missing, text.contains("主笔按证据逐项裁定"));
             assertFalse(text.contains(PRIVATE));
         }
+    }
+
+    @Test void oldReviewGapLabelsAreTranslatedOnlyInTheLocalVerifierSuffix() {
+        String old = "缺少核验 · 相邻可比审稿原分逐项相同";
+        String current = "缺少核验 · " + StepReport.Check.EQUAL_REVIEWS.description();
+        var report = new StepReport("v1", PRIVATE, StepReport.Meaning.INCOMPLETE, "", List.of(old), List.of());
+        var saved = new ResearchRun.Event(ResearchRun.Action.RETRY, 5, 1, null, null, report,
+                List.of(old, old, "回执重复 · 相邻可比审稿原分逐项相同"), null);
+        assertEquals(List.of(current, "回执重复 · " + StepReport.Check.EQUAL_REVIEWS.description()),
+                StudioReview.localChecks(saved));
+        assertEquals(old, saved.gaps().get(1));
+        assertEquals(List.of(old), report.unresolved());
     }
 
     private static ResearchRun optimization(List<String> unresolved, int localCount) {

@@ -296,10 +296,12 @@ final class StudioDesk {
         seen.removeAll(invalid);
         var missing = EnumSet.copyOf(StepReport.required(5));
         missing.removeAll(seen);
-        if (missing.isEmpty()) return "";
-        String reason = seen.contains(Check.REVIEW) && seen.contains(Check.NO_IMPROVEMENTS)
+        String reason = StudioReviewScores.match(report) == StudioReviewScores.Match.ADJUDICATED
+                ? "\n上轮" + StudioReview.ADJUDICATED + "。"
+                : seen.contains(Check.REVIEW) && seen.contains(Check.NO_IMPROVEMENTS)
                 && missing.contains(Check.EQUAL_REVIEWS)
-                ? "\n上轮无待修项，仍须确认连续两轮原分逐项相同。" : "";
+                ? "\n上轮无待修项，需确认两轮原分相同或主笔逐项裁定后同分。" : "";
+        if (missing.isEmpty()) return reason;
         var names = new java.util.StringJoiner("、");
         if (missing.contains(Check.REVIEW)) names.add("独审原分");
         if (missing.contains(Check.EQUAL_REVIEWS)) names.add("连续同分");

@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewAdjudication;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.StudioReviewScores;
@@ -13,9 +14,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -39,6 +42,11 @@ final class StudioReviewScoresTest {
     }
 
     private String review(String basis, String proof, String contribution, String efficiency) throws IOException {
+        return review(basis, proof, contribution, efficiency, null);
+    }
+
+    private String review(String basis, String proof, String contribution, String efficiency,
+                          ReviewAdjudication ruling) throws IOException {
         var calls = ResearchRun.CallIds.random();
         String reviewer = ResearchRun.automaticReviewer(calls.independent().toString());
         String form = ReviewDesk.template(book, run.id(), 1, HOME, profile)
@@ -51,13 +59,18 @@ final class StudioReviewScoresTest {
                 .replace("基础·研究效率=4", "基础·研究效率=" + efficiency)
                 .replace("无建设性意见=", "无建设性意见=是")
                 .replace("无实质改进空间=", "无实质改进空间=是");
+        if (ruling != null) form = form.replace(PRIVATE, PRIVATE + "，另核实空边集情形。") + "\n" + ruling.marker();
         var saved = ReviewStageArchive.save(book, run.id(), 1, HOME, profile, reviewer,
-                ReviewStageArchive.withDecision(form, reviewer, "auto-" + UUID.randomUUID(), true,
+                ReviewStageArchive.withDecision(form, reviewer, ResearchRun.automaticReviewer(calls.coordinator().toString()), true,
                         "a".repeat(64), "b".repeat(64)));
         assertTrue(saved.complete());
+        if (ruling != null) assertTrue(saved.equal());
         var sent = run.dispatch(revision, rules, calls);
-        var receipts = List.of(new StepReport.Receipt(StepReport.Check.REVIEW, revision, reviewer, saved.location()),
-                new StepReport.Receipt(StepReport.Check.NO_IMPROVEMENTS, revision, reviewer, saved.location()));
+        var receipts = new ArrayList<StepReport.Receipt>();
+        receipts.add(new StepReport.Receipt(StepReport.Check.REVIEW, revision, reviewer, saved.location()));
+        receipts.add(new StepReport.Receipt(StepReport.Check.NO_IMPROVEMENTS, revision, reviewer, saved.location()));
+        if (ruling != null) receipts.add(new StepReport.Receipt(StepReport.Check.EQUAL_REVIEWS, revision,
+                StepReport.ADJUDICATION, saved.location()));
         var report = new StepReport(revision, PRIVATE, StepReport.Meaning.COMPLETE, PRIVATE,
                 List.of("原分 11 项全部为 0", PRIVATE), receipts, 1);
         run = sent.finish(sent.pending().id(), report);
@@ -74,7 +87,7 @@ final class StudioReviewScoresTest {
         assertSame(read, StudioDesk.reviewScores(book, profile, active, 1));
         String notice = read.get(20, TimeUnit.SECONDS);
         assertEquals("近两轮原分 11 项中 2 项不同 · 证明完整度 3.5→4.5、贡献新颖性 4.5→3.5", notice);
-        assertTrue(StudioDesk.reviewProgress(active, 1).contains("仍须确认连续两轮原分逐项相同"));
+        assertTrue(StudioDesk.reviewProgress(active, 1).contains("需确认两轮原分相同或主笔逐项裁定后同分"));
         var canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();
         try {
@@ -93,6 +106,36 @@ final class StudioReviewScoresTest {
         assertEquals("", StudioReviewScores.comparison(book, profile, mismatched, 1));
         book.store().saveEvidence(run.id(), first, new byte[]{0});
         assertEquals("", StudioDesk.reviewScores(book, profile, active, 1).get(20, TimeUnit.SECONDS));
+    }
+
+    @Test void adjudicationLeavesOriginalScoresVisibleWhileTheRecheckIsPending() throws Exception {
+        review("same", "3.5", "4", "不适用");
+        var prior = run;
+        var four = BigDecimal.valueOf(4);
+        var ruling = new ReviewAdjudication(prior.history().getLast().report().receipts().getFirst().source(),
+                Map.of("基础·证明完整度", new ReviewAdjudication.Finding(four, four, "finite tree", PRIVATE)));
+        String location = review("same", "4", "4", "不适用", ruling);
+        var latest = run.history().getLast();
+        var ready = run.extend();
+        String status = StudioDesk.reviewProgress(ready, 1);
+        assertTrue(status.contains("原分不同，主笔逐项裁定后同分"), status);
+        assertTrue(status.contains("上轮待核回执 · 改动补验"), status);
+        assertTrue(StudioReview.template(ready).contains("同版记录 · 原分不同，主笔逐项裁定后同分"));
+        assertEquals("近两轮原分 11 项中 1 项不同 · 证明完整度 3.5→4",
+                StudioReviewScores.comparison(book, profile, ready, 1));
+        var sent = prior.dispatch(revision, rules, latest.attempt().calls());
+        var receipts = latest.report().receipts();
+        var match = receipts.getLast();
+        for (var invalid : List.of(match, new StepReport.Receipt(match.check(), "old", match.source(), location),
+                new StepReport.Receipt(match.check(), revision, match.source(), "research/reviews/other.json"))) {
+            var altered = new ArrayList<>(receipts);
+            if (invalid == match) altered.add(match);
+            else altered.set(2, invalid);
+            var changed = new StepReport(revision, PRIVATE, StepReport.Meaning.INCOMPLETE, "", List.of(PRIVATE), altered, 1);
+            assertEquals(StudioReviewScores.Match.NONE, StudioReviewScores.match(changed));
+            assertFalse(StudioDesk.reviewProgress(sent.finish(sent.pending().id(), changed).extend(), 1)
+                    .contains("上轮原分不同，主笔逐项裁定后同分"));
+        }
     }
 
     @Test void aDifferentBasisOrApplicableSetCannotBeReportedAsScoreMovement() throws Exception {

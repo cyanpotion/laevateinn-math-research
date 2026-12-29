@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.StudioReviewScores;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -81,7 +82,8 @@ final class StudioTimeline {
             text.append("\n\n本步缺口与待核记录  ·  ").append(gaps.count()).append(" 项");
             appendGaps(text, gaps);
             if (run.step() == 5 && gaps.checks().contains("缺少核验 · " + StepReport.Check.EQUAL_REVIEWS.description())) {
-                text.append("\n到「研究助手 → 审稿轮次」核对相邻两轮。原分和精确综合分都要逐项相同。");
+                text.append("\n到「研究助手 → 审稿轮次」核对同版相邻两轮。原分不同可由主笔按证据逐项裁定。")
+                        .append("两轮原分或裁定后的分数及精确综合分须逐项相同。");
             }
         }
 
@@ -90,6 +92,8 @@ final class StudioTimeline {
         if (target.size() > EVENTS) appendEarlierIssues(text, target.subList(0, target.size() - EVENTS));
         text.append("\n\n最近记录  ·  从新到旧");
         boolean priorAudit = false;
+        var supplementary = run.step() == 6 ? StudioReview.recentReview(run) : null;
+        String supplement = StudioReview.supplementaryReview(run, supplementary);
         for (int i = size; i > Math.max(0, size - EVENTS); i--) {
             var event = run.history().get(i - 1);
             if (event.action() == ResearchRun.Action.REAUDIT) priorAudit = true;
@@ -103,7 +107,8 @@ final class StudioTimeline {
                 }
                 text.append(" 轮");
             }
-            text.append("  ·  ").append(describe(run.history(), i - 1, instructions));
+            text.append("  ·  ").append(event == supplementary && !supplement.isEmpty()
+                    ? supplement : describe(run.history(), i - 1, instructions));
             if (event.action() == ResearchRun.Action.EXTEND) {
                 int rounds = event.nextLimit() == null ? run.limit() : event.nextLimit();
                 if (rounds == ResearchRun.UNLIMITED) text.append("，轮次不限");
@@ -127,7 +132,11 @@ final class StudioTimeline {
             if (current == 0 || pending.values().stream().anyMatch(issue -> issue.edition() > current)) return;
             long prior = pending.values().stream().filter(issue -> issue.edition() < current).count();
             text.append("\n自动审稿  ·  ");
-            if (lastReviewMatched(target, revision)) text.append("上次审稿已取得同版同分回执。");
+            switch (lastReviewMatch(target, revision)) {
+                case RAW -> text.append("上次审稿已取得同版同分回执。");
+                case ADJUDICATED -> text.append("上次审稿").append(StudioReview.ADJUDICATED).append("。");
+                case NONE -> { }
+            }
             text.append("待核对的旧版意见 ").append(prior).append(" 条，本版意见 ")
                     .append(pending.size() - prior).append(" 条。");
             text.append("\n可在「研究助手 → 审稿轮次」查看意见。主笔复核后才能逐条关闭。");
@@ -136,21 +145,16 @@ final class StudioTimeline {
         }
     }
 
-    private static boolean lastReviewMatched(List<ResearchRun.Event> target, String revision) {
+    private static StudioReviewScores.Match lastReviewMatch(List<ResearchRun.Event> target, String revision) {
         for (var event : target.reversed()) {
-            if (event.step() != 5) return false;
+            if (event.step() != 5) break;
             if (event.report() == null) continue;
             var last = event.report();
             if (event.action() != ResearchRun.Action.RETRY || !revision.equals(last.revision())
-                    || event.attempt() == null || !revision.equals(event.attempt().revision())) return false;
-
-            return last.receipts().stream().anyMatch(r -> r.check() == StepReport.Check.EQUAL_REVIEWS
-                    && "ReviewScorer".equals(r.source()) && revision.equals(r.revision())
-                    && last.receipts().stream().anyMatch(sheet -> sheet.check() == StepReport.Check.REVIEW
-                    && revision.equals(sheet.revision()) && r.location().equals(sheet.location())
-                    && sheet.location().equals("research/reviews/" + sheet.source() + ".json")));
+                    || event.attempt() == null || !revision.equals(event.attempt().revision())) break;
+            return StudioReviewScores.match(last);
         }
-        return false;
+        return StudioReviewScores.Match.NONE;
     }
 
     // Only the edition number from a canonical archived revision is safe to show. Compare the full keys.
@@ -347,9 +351,9 @@ final class StudioTimeline {
             case INTERRUPT -> "受理后中断，未取得结果" + StudioReview.transportReason(history, index);
             case INSTRUCT -> "记录第 " + instruction + " 条本地指令";
             case QUARANTINE -> "版本或指令已变，隔离旧提案";
-            case RETRY -> retryLabel(event) + "，仍有 " + summary(event).count() + " 项待核";
+            case RETRY -> retryLabel(event) + scoreNote(event) + "，仍有 " + summary(event).count() + " 项待核";
             case BLOCK -> "收到答复，本轮遇到阻碍";
-            case PASS -> "本步验收通过";
+            case PASS -> "本步验收通过" + scoreNote(event);
             case PAUSE -> "暂停研究";
             case STOP -> "停止研究";
             case RESUME -> event.attempt() == null ? "恢复研究" : "恢复研究，保留原请求，未重发";
@@ -363,6 +367,13 @@ final class StudioTimeline {
             case DERIVE -> "撞题后改找衍生问题，重新开题，原目标的跳过记录不沿用";
             case ABANDON -> "撞题后结束本篇，保留稿件和证据，未上架";
         };
+    }
+
+    private static String scoreNote(ResearchRun.Event event) {
+        return event.step() == 5 && event.report() != null && event.attempt() != null
+                && event.attempt().revision().equals(event.report().revision())
+                && StudioReviewScores.match(event.report()) == StudioReviewScores.Match.ADJUDICATED
+                ? "，" + StudioReview.ADJUDICATED : "";
     }
 
     private static String retryLabel(ResearchRun.Event event) {

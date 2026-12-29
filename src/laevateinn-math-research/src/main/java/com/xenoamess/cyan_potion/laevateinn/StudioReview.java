@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.StudioReviewScores;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalDraft;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.LessonsStage;
@@ -663,6 +664,7 @@ final class StudioReview {
     }
 
     static final String SOURCE_NOTICE = "上轮缺少可核对的网页检索来源，意见未采用";
+    static final String ADJUDICATED = "原分不同，主笔逐项裁定后同分";
 
     static String reviewNotice(ResearchRun run) {
         var event = recentReview(run);
@@ -688,7 +690,7 @@ final class StudioReview {
         while (last >= 0 && history.get(last) != latest) last--;
         if (!supplementaryRound(history, last)) return "";
         if (latest.report().receipts().size() == 2) {
-            return "本版补审无待修项，需再独立复审一次，核对两轮原分是否逐项相同";
+            return "本版补审无待修项，需再独立复审。原分不同可由主笔按证据逐项裁定";
         }
         // The current seal binds both replies, but the comparison also needs the previous scorecard.
         for (int i = last - 2; i >= 1; i--) {
@@ -701,7 +703,9 @@ final class StudioReview {
                             || !event.report().revision().equals(latest.report().revision())
                             || !event.attempt().rulesVersion().equals(latest.attempt().rulesVersion())
                             || event.attempt().calls().independent().equals(latest.attempt().calls().independent())) return "";
-                    return "本版补审已通过，接下来先做引用初核，再做盲核";
+                    return StudioReviewScores.match(latest.report()) == StudioReviewScores.Match.ADJUDICATED
+                            ? "本版补审已通过。" + ADJUDICATED + "。接着初核引用，再盲核"
+                            : "本版补审已通过，接下来先做引用初核，再做盲核";
                 }
             }
         }
@@ -738,9 +742,8 @@ final class StudioReview {
         }
         if (matches.size() == 2) return report.localGapCount() == 1 && report.unresolved().size() == 1;
         if (!matches.keySet().equals(StepReport.required(5)) || !report.gaps(5).isEmpty()) return false;
-        var equal = matches.get(Check.EQUAL_REVIEWS);
         var binding = report.reviewBinding();
-        return equal.source().equals("ReviewScorer") && equal.location().equals(path)
+        return StudioReviewScores.match(report) != StudioReviewScores.Match.NONE
                 && binding.coordinator().equals(ResearchRun.automaticReviewer(calls.coordinator().toString()))
                 && !binding.coordinatorDigest().isEmpty();
     }
@@ -799,7 +802,15 @@ final class StudioReview {
         var issues = event.report().unresolved();
         var gaps = event.gaps();
         if (gaps.size() < issues.size() || !gaps.subList(0, issues.size()).equals(issues)) return List.of();
-        return gaps.subList(issues.size(), gaps.size());
+        var checks = gaps.subList(issues.size(), gaps.size());
+        // Older journals stored these verifier labels verbatim. Leave the journal and quoted replies intact.
+        if (event.step() != 5 && event.step() != 6) return checks;
+        return checks.stream().map(check -> switch (check) {
+            case "缺少核验 · 相邻可比审稿原分逐项相同" -> "缺少核验 · " + Check.EQUAL_REVIEWS.description();
+            case "回执版本不符 · 相邻可比审稿原分逐项相同" -> "回执版本不符 · " + Check.EQUAL_REVIEWS.description();
+            case "回执重复 · 相邻可比审稿原分逐项相同" -> "回执重复 · " + Check.EQUAL_REVIEWS.description();
+            default -> check;
+        }).toList();
     }
 
     private static boolean covered(ResearchRun.Event event) {
@@ -862,7 +873,15 @@ final class StudioReview {
             }
             for (var receipt : matches.values()) {
                 if (covered && receipt.check() != Check.OVERLAP) continue;
-                text.append("# 同版记录 · ").append(receipt.check().description());
+                String label = receipt.check().description();
+                if (receipt.check() == Check.EQUAL_REVIEWS && (event.step() == 5 || supplement)) {
+                    label = switch (StudioReviewScores.match(report)) {
+                        case RAW -> "同版相邻两轮原分逐项相同";
+                        case ADJUDICATED -> ADJUDICATED;
+                        case NONE -> label;
+                    };
+                }
+                text.append("# 同版记录 · ").append(label);
                 String location = receipt.location();
                 if (ambiguous.contains(receipt.check())) {
                     text.append(" · 回执重复，请核对位置");
