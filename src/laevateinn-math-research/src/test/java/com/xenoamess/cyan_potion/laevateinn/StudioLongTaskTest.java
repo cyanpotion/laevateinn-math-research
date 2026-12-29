@@ -1,11 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
@@ -18,10 +20,12 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -33,11 +37,12 @@ import static org.junit.jupiter.api.Assertions.*;
 class StudioLongTaskTest {
     private enum Ending { EXIT, DISCONNECT, ACCEPTED_EOF, FORBIDDEN }
     private record Prompt(String form, Consumer<String> approve) {}
+    private record Post(UUID id, boolean authorized, ObjectNode body, BudgetLog reserved) {}
 
     @TempDir Path home;
     private final CountDownLatch received = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
-    private final AtomicInteger sends = new AtomicInteger();
+    private final List<Post> posts = new CopyOnWriteArrayList<>();
     private HttpServer server;
     private Path profile;
     private UUID owner;
@@ -57,7 +62,11 @@ class StudioLongTaskTest {
         exchange.getResponseBody().write(bytes);
     }
 
-    private void start(Ending ending) throws Exception {
+    private static String fragment(int post) { return "unverified fragment" + ".".repeat(post); }
+
+    private void start(Ending ending) throws Exception { start(ending, null); }
+
+    private void start(Ending ending, Integer budget) throws Exception {
         profile = home.resolve("profile");
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
@@ -76,8 +85,12 @@ class StudioLongTaskTest {
         });
         server.createContext("/v1/responses", exchange -> {
             try (exchange) {
-                exchange.getRequestBody().readAllBytes();
-                sends.incrementAndGet();
+                var headers = exchange.getRequestHeaders();
+                var id = UUID.fromString(headers.getFirst("X-Client-Request-Id"));
+                boolean authorized = List.of("Bearer synthetic-" + owner).equals(headers.get("Authorization"));
+                var body = JSON.readValue(exchange.getRequestBody(), ObjectNode.class);
+                posts.add(new Post(id, authorized, body, BudgetLog.load(profile)));
+                int post = posts.size();
                 received.countDown();
                 try {
                     if (!release.await(30, TimeUnit.SECONDS)) throw new IOException("Missing test signal");
@@ -88,11 +101,11 @@ class StudioLongTaskTest {
                 switch (ending) {
                     case EXIT, DISCONNECT -> { /* Close without a status or admission signal. */ }
                     case ACCEPTED_EOF -> reply(exchange, 200, """
-                            data: {"type":"response.created","response":{"status":"in_progress"}}
+                            data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_partial_%d","status":"in_progress"}}
 
-                            data: {"type":"response.output_text.delta","delta":"unverified fragment"}
+                            data: {"type":"response.output_text.delta","sequence_number":1,"delta":"%s"}
 
-                            """);
+                            """.formatted(post, fragment(post)));
                     case FORBIDDEN -> reply(exchange, 403, """
                             {"error":{"code":"insufficient_permissions","message":"private diagnostic"}}
                             """);
@@ -106,8 +119,17 @@ class StudioLongTaskTest {
         room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "How many edges?"));
         press("start");
         room.execute("save_draft", JSON.createObjectNode().put("title", "Trees").put("body", "A path is a tree."));
+        if (budget != null) {
+            press("more");
+            press("resources");
+            var settings = preview("budget_settings");
+            settings.approve().accept(settings.form().replace("本篇累计请求=不限", "本篇累计请求=" + budget));
+        }
         press("research_record");
         var proposal = preview("auto_start");
+        assertTrue(proposal.form().contains(StudioBudget.DIRECT_RECONNECT));
+        if (budget != null) assertTrue(proposal.form().contains("累计 0/" + budget));
+        assertTrue(posts.isEmpty());
         proposal.approve().accept(proposal.form());
         assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.message);
         room.tick();
@@ -115,6 +137,7 @@ class StudioLongTaskTest {
         assertEquals(Status.PENDING, room.run.status());
         attempt = room.run.pending();
         assertNotNull(attempt);
+        assertEquals(1, posts.size());
         assertEquals(Outcome.UNKNOWN, BudgetLog.load(profile).receipts().getFirst().usage().outcome());
         room.audioVisible(false);
     }
@@ -159,14 +182,60 @@ class StudioLongTaskTest {
         room.tick();
     }
 
-    private void restart(Outcome expected) throws Exception {
+    private void checkPosts(BudgetLog log, String paper, Outcome expected, int reconnects) throws IOException {
+        assertEquals(1 + reconnects, posts.size());
+        var rows = log.receipts();
+        assertEquals(posts.size(), rows.size());
+        var ids = new HashSet<UUID>();
+        var first = posts.getFirst().body();
+        assertEquals("gpt-6-astra", first.path("model").asText());
+        assertEquals(1, first.path("input").size());
+        for (int i = 0; i < posts.size(); i++) {
+            var post = posts.get(i);
+            assertTrue(post.authorized());
+            assertTrue(ids.add(post.id()), "Each research POST needs its own reservation");
+            var row = rows.get(i);
+            assertEquals(BudgetLog.request(owner, paper, attempt.step(), false, "gpt-6-astra", post.id()), row.request());
+            assertEquals(i == 0 ? null : posts.get(i - 1).id(), row.reconnectOf());
+            assertEquals(new Usage(expected, -1, -1), row.usage());
+
+            // The server sees a durable reservation and all earlier outcomes before receiving this POST.
+            var before = post.reserved().receipts();
+            assertEquals(i + 1, before.size());
+            assertEquals(rows.subList(0, i), before.subList(0, i));
+            assertEquals(row.request(), before.getLast().request());
+            assertEquals(row.reconnectOf(), before.getLast().reconnectOf());
+            assertEquals(Outcome.UNKNOWN, before.getLast().usage().outcome());
+
+            var position = BudgetLog.response(profile, post.id());
+            if (expected == Outcome.FAILED) {
+                var saved = position.orElseThrow();
+                assertEquals("resp_partial_" + (i + 1), saved.responseId());
+                assertEquals(1, saved.sequenceNumber());
+            } else assertTrue(position.isEmpty());
+            if (i == 0) continue;
+            if (expected != Outcome.FAILED) {
+                assertEquals(first, post.body());
+            } else {
+                var input = post.body().path("input");
+                assertEquals(3, input.size());
+                assertEquals(first.at("/input/0"), input.get(0));
+                assertEquals("assistant", input.at("/1/role").asText());
+                assertEquals(fragment(i), input.at("/1/content").asText());
+                assertEquals("user", input.at("/2/role").asText());
+                assertTrue(input.at("/2/content").asText().contains("接着"));
+                assertEquals(first.deepCopy().without("input"), post.body().deepCopy().without("input"));
+            }
+        }
+    }
+
+    private BudgetLog restart(Outcome expected, int reconnects) throws Exception {
         String paper = room.paper.id();
         room.close();
         room = null;
         release.countDown();
         var log = BudgetLog.load(profile);
-        assertEquals(1, log.receipts().size());
-        assertEquals(expected, log.receipts().getFirst().usage().outcome());
+        checkPosts(log, paper, expected, reconnects);
         login();
         press("library");
         press("book_0");
@@ -175,12 +244,14 @@ class StudioLongTaskTest {
         for (int i = 0; i < 5; i++) room.tick();
         assertFalse(room.researchInProgress());
         assertNull(control("auto_start"));
-        assertEquals(1, sends.get());
+        assertEquals(log.receipts().size(), posts.size());
         assertEquals(log, BudgetLog.load(profile));
-        assertEquals(1, room.run.history().stream().filter(e -> e.action() == Action.DISPATCH).count());
+        assertEquals(List.of(attempt), room.run.history().stream().filter(e -> e.action() == Action.DISPATCH)
+                .map(ResearchRun.Event::attempt).toList());
+        return log;
     }
 
-    private void keepUnknown() throws Exception {
+    private void keepUnknown(BudgetLog original) throws Exception {
         assertEquals(attempt, room.run.pending());
         var review = preview("reconcile");
         review.approve().accept(review.form().replaceFirst("选择=", "选择=保持未知"));
@@ -190,29 +261,41 @@ class StudioLongTaskTest {
         assertEquals(0, saved.used());
         assertEquals(attempt, saved.pending());
         assertNull(control("auto_start"));
-        assertEquals(1, sends.get());
+        assertEquals(original.receipts().size(), posts.size());
+        assertEquals(original, BudgetLog.load(profile));
     }
 
     @Test void exitingDuringTheFirstResponseWaitKeepsTheOriginalReservation() throws Exception {
         start(Ending.EXIT);
-        restart(Outcome.UNKNOWN);
-        keepUnknown();
+        keepUnknown(restart(Outcome.UNKNOWN, 0));
     }
 
     @Test void aPausedConnectionLossSurvivesReauthorizationAndResumeWithoutReplay() throws Exception {
         start(Ending.DISCONNECT);
         press("pause");
         settle();
-        restart(Outcome.UNKNOWN);
+        var original = restart(Outcome.UNKNOWN, 5);
         assertEquals(Status.PAUSED, room.run.status());
         press("resume");
-        keepUnknown();
+        keepUnknown(original);
     }
 
-    @Test void anAdmittedButIncompleteStreamIsChargedOnceAndCannotAdvance() throws Exception {
+    @Test void admittedReconnectsConsumeSeparatePostsButOnlyOneWorkflowTurn() throws Exception {
         start(Ending.ACCEPTED_EOF);
         settle();
-        restart(Outcome.FAILED);
+        restart(Outcome.FAILED, 5);
+        interrupted();
+    }
+
+    @Test void anAdmittedStreamCannotReconnectPastTheApprovedPaperBudget() throws Exception {
+        start(Ending.ACCEPTED_EOF, 2);
+        settle();
+        restart(Outcome.FAILED, 1);
+        interrupted();
+        assertTrue(room.run.gaps().stream().anyMatch(reason -> reason.contains("预算")));
+    }
+
+    private void interrupted() {
         assertEquals(Status.BLOCKED, room.run.status());
         assertEquals(1, room.run.used());
         assertEquals(Action.INTERRUPT, room.run.history().getLast().action());
@@ -223,7 +306,7 @@ class StudioLongTaskTest {
     @Test void aPermissionRefusalBeforeAdmissionConsumesNoStepAndDoesNotRetry() throws Exception {
         start(Ending.FORBIDDEN);
         settle();
-        restart(Outcome.REJECTED);
+        restart(Outcome.REJECTED, 0);
         assertEquals(Status.BLOCKED, room.run.status());
         assertEquals(0, room.run.used());
         assertEquals(Action.REJECT, room.run.history().getLast().action());
