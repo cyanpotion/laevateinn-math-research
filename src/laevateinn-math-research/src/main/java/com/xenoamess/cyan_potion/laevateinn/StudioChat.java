@@ -417,7 +417,7 @@ final class StudioChat {
                 if (!approval.documents().isEmpty()) {
                     preview.append("本轮附件 · ").append(approval.documents().size()).append(" 份\n");
                     for (var label : attachments().labels()) preview.append(label).append('\n');
-                    preview.append("将发送文字、图片和 PDF 当前页，博士可按页查阅整份 PDF。不会发送本机路径。\n")
+                    preview.append("将发送文字、图片和 PDF 当前页，博士可按页查阅整份 PDF。不会发送本机路径或短号。\n")
                             .append("如需移除材料，请取消并打开「附件」。\n\n");
                 }
                 if (confirmHistory) preview.append("本次将把以下 ").append(history.size()).append(dialogue.restored()

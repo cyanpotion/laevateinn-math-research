@@ -14,7 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.StringJoiner;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
+import java.util.function.IntFunction;
 
 /** Per-conversation snapshots. Only the game thread mutates the selection. */
 final class StudioChatAttachments {
@@ -25,8 +25,14 @@ final class StudioChatAttachments {
         @Override public String toString() { return "Key[local]"; }
     }
     private record Reading(Key key, Notebook library, Origin origin, Passage passage) {}
-    private record Selection(ChatDocument document, Supplier<String> prefix) {
-        String display() { return prefix.get() + label(document); }
+    private record Selection(ChatDocument document, IntFunction<String> prefix) {
+        String display(int number) { return prefix.apply(number) + label(document); }
+
+        static Selection numberedFile(ChatDocument document) {
+            // The number follows the current manifest. The content code follows the file across reselection.
+            String code = document.digest().substring(0, 8);
+            return new Selection(document, number -> "第 " + number + " 份 · 本机 #" + code + " · ");
+        }
     }
 
     private enum Failure {
@@ -57,7 +63,17 @@ final class StudioChatAttachments {
     Consumer<ChatFilePicker.Reply> chooser = ChatFilePicker::choose;
 
     List<ChatDocument> documents() { return selected.values().stream().map(Selection::document).toList(); }
-    List<String> labels() { return selected.values().stream().map(Selection::display).toList(); }
+    List<String> labels() { return labels(0, count()); }
+    private List<String> labels(int offset, int limit) {
+        var labels = new ArrayList<String>();
+        int number = 0;
+        for (var item : selected.values()) {
+            if (++number <= offset) continue;
+            labels.add(item.display(number));
+            if (labels.size() == limit) break;
+        }
+        return List.copyOf(labels);
+    }
     ChatDocument automatic() { return reading == null ? null : selected.get(reading.key()).document(); }
     Origin origin() { return reading == null ? Origin.NONE : reading.origin(); }
     Passage passage() { return reading == null ? null : reading.passage(); }
@@ -96,13 +112,12 @@ final class StudioChatAttachments {
     }
     String summary() {
         if (selected.isEmpty()) return "";
-        return (count() > 1 ? "共 " + count() + " 份 · " : "") + selected.firstEntry().getValue().display();
+        return (count() > 1 ? "共 " + count() + " 份 · " : "") + selected.firstEntry().getValue().display(1);
     }
     List<String> rows() {
         if (shelf) return choices.stream().skip((long) page * ROWS).limit(ROWS)
                 .map(book -> prefix(catalog, book) + title(book, book.versions().size())).toList();
-        return selected.values().stream().skip((long) page * ROWS).limit(ROWS)
-                .map(Selection::display).toList();
+        return labels(page * ROWS, ROWS);
     }
     boolean checked(int row) {
         if (!shelf) return true;
@@ -116,8 +131,16 @@ final class StudioChatAttachments {
     }
 
     void add(ChatDocument document) {
-        if (selected.values().stream().noneMatch(other -> other.document().digest().equals(document.digest())))
-            selected.put(Key.file(document), new Selection(document, () -> ""));
+        if (selected.values().stream().anyMatch(other -> other.document().digest().equals(document.digest()))) return;
+        boolean sameName = false;
+        for (var entry : selected.entrySet()) {
+            var other = entry.getValue().document();
+            if (entry.getKey().directory() != null || !other.title().equals(document.title())) continue;
+            // Leave the code on the surviving snapshot after removal so the player can check which one remains.
+            entry.setValue(Selection.numberedFile(other));
+            sameName = true;
+        }
+        selected.put(Key.file(document), sameName ? Selection.numberedFile(document) : new Selection(document, _ -> ""));
     }
 
     private int start(String message) {
@@ -200,7 +223,7 @@ final class StudioChatAttachments {
                         notice = "阅读位置或稿件已变化，请重新打开本篇核对。";
                         return;
                     }
-                    var selection = new Selection(doc, () -> collection.equals(s.notebook.collection())
+                    var selection = new Selection(doc, _ -> collection.equals(s.notebook.collection())
                             ? prefix : "其他论文库 · " + prefix);
                     selected.remove(Key.file(doc));
                     if (fromDesk) {

@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 import static com.xenoamess.cyan_potion.laevateinn.StudioChatAttachments.Origin.*;
@@ -100,11 +101,10 @@ final class StudioChatAttachmentsTest {
         assertFalse(room.approval.showing());
     }
 
-    @Test void readerTargetsTheSelectedOriginalAndClearsItWhenThePageChanges() throws Exception {
-        var file = home.resolve("paper.pdf");
+    private static Path paper(Path file, String... pages) throws IOException {
         try (var pdf = new PDDocument()) {
             var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
-            for (String text : List.of("Opening paragraph.", "Proof. Every edge has two ends.")) {
+            for (String text : pages) {
                 var page = new PDPage();
                 pdf.addPage(page);
                 try (var out = new PDPageContentStream(pdf, page)) {
@@ -117,7 +117,11 @@ final class StudioChatAttachmentsTest {
             }
             pdf.save(file.toFile());
         }
-        room.notebook.importPdf(file);
+        return file;
+    }
+
+    @Test void readerTargetsTheSelectedOriginalAndClearsItWhenThePageChanges() throws Exception {
+        room.notebook.importPdf(paper(home.resolve("paper.pdf"), "Opening paragraph.", "Proof. Every edge has two ends."));
         click("library", "book_0", "reader", "reading_open", "reading_next");
         assertEquals("讲解这一段", StudioCanvas.chatLabel(room));
         click("chat");
@@ -142,6 +146,52 @@ final class StudioChatAttachmentsTest {
         assertNull(attachments.passage());
         assertEquals(0, attachments.count());
         assertTrue(room.chat.dialogue.context().isEmpty());
+    }
+
+    @Test void sameNamedLocalPdfsKeepTheirCodesWhileNumbersFollowTheSelectedList() throws Exception {
+        String name = "图论讲义".repeat(14) + ".pdf";
+        var star = paper(Files.createDirectory(home.resolve("hidden-a")).resolve(name), "Intro", "Star");
+        var grid = paper(Files.createDirectory(home.resolve("hidden-b")).resolve(name), "Intro", "Grid");
+        room.notebook.importPdf(paper(home.resolve("图论讲义.pdf"), "Intro", "Cycle"));
+        click("chat", "chat_attachments", "chat_shelf", "chat_attach_0", "chat_selected");
+        var shelf = attachments.rows().getFirst();
+        attachments.chooser = reply -> reply.complete(List.of(star, grid, star), "");
+        click("chat_files");
+        assertEquals(3, attachments.count());
+        String starCode = attachments.documents().get(1).digest().substring(0, 8);
+        String gridCode = attachments.documents().get(2).digest().substring(0, 8);
+        String suffix = " · 第 1 / 2 页 · " + name;
+        assertEquals(List.of(shelf, "第 2 份 · 本机 #" + starCode + suffix, "第 3 份 · 本机 #" + gridCode + suffix),
+                attachments.rows());
+        assertEquals(attachments.rows(), attachments.labels());
+
+        click("chat_attach_1");
+        assertEquals("第 2 份 · 本机 #" + gridCode + suffix, attachments.rows().getLast());
+        var more = new ArrayList<Path>();
+        for (int i = 0; i < 4; i++) more.add(Files.writeString(home.resolve(i + ".txt"), "note " + i));
+        more.add(star);
+        attachments.chooser = reply -> reply.complete(more, "");
+        click("chat_files");
+        assertEquals(List.of("第 7 份 · 本机 #" + starCode + suffix), attachments.rows());
+        assertEquals(attachments.labels().getLast(), attachments.rows().getFirst());
+        click("chat_attach_prev", "chat_attach_0");
+        assertEquals("第 1 份 · 本机 #" + gridCode + suffix, attachments.rows().getFirst());
+        assertEquals("第 6 份 · 本机 #" + starCode + suffix, attachments.rows().getLast());
+        assertTrue(attachments.summary().contains(gridCode));
+        assertEquals(attachments.rows(), attachments.labels());
+
+        var materials = new ChatMaterials(attachments.documents(), () -> {});
+        String prompt = materials.prompt("核对两份讲义");
+        for (String local : List.of("hidden-", "本机 #", starCode, gridCode)) {
+            assertFalse(prompt.contains(local));
+            assertFalse(room.state().toString().contains(local));
+        }
+        for (int number : List.of(1, 6)) {
+            var read = materials.tools().invoke("read" + number, "read_attachment",
+                    JSON.readTree("""
+                            {"document":%d,"pages":[2],"format":"text"}""".formatted(number)));
+            assertEquals(number == 1 ? "Grid" : "Star", JSON.readTree(read.text()).at("/0/text").asText().strip());
+        }
     }
 
     @Test void duplicateTitlesUseTheCoverNumbersEvenWhenTheShelfOmitsAnUnwrittenPaper() throws Exception {

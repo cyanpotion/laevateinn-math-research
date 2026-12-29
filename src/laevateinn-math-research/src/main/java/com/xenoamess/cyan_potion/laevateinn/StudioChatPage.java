@@ -183,7 +183,7 @@ final class StudioChatPage {
         if (busy) c.disabledButton("正在读取…", 604, 153, 207, 48);
         else c.button("chat_files", "＋ 选择本机文件", 604, 153, 207, 48, true, true);
         c.text(shelf ? "勾选论文后点「完成」。翻页时会保留选择。"
-                : "可一次选择多个文件。点「移除」只会取消选择。", 80, 239, 18, MUTE);
+                : "本机文件可多选，按添加顺序排列。同名文件可按短号核对，移除不会删除原件。", 80, 239, 18, MUTE);
         var rows = files.rows();
         if (rows.isEmpty()) {
             emblem(395);
