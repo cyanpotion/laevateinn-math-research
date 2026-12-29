@@ -14,6 +14,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -176,7 +178,10 @@ final class ManuscriptJourneyTest {
         }
     }
 
-    @Test void anUnapprovedRevisionCannotReplaceTheArticleButAnAcceptedIntermediateVersionCan() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anUnapprovedRevisionCannotReplaceTheArticleButAnAcceptedIntermediateVersionCan(
+            boolean contradictoryCompletion) throws Exception {
         assumeTrue(TexCompiler.available(), "Requires a local MiKTeX or TeX Live installation");
         var collection = profile.resolve("researches");
         var book = new Notebook(HOME, profile, collection);
@@ -195,13 +200,20 @@ final class ManuscriptJourneyTest {
                     data.put("before", BEFORE);
                     var checks = (ObjectNode) data.get("selfCheck");
                     if (script.steps.size() == 3) {
-                        checks.put("argument", false);
+                        if (contradictoryCompletion) {
+                            data.put("stop", "continue");
+                            checks.put("stopping", false);
+                            reply.putArray("gaps").add("本轮报告与修订状态冲突。");
+                        } else {
+                            checks.put("argument", false);
+                        }
                     } else {
                         assertEquals(1, book.store().open(id).versions().size());
                         var last = book.run(id).orElseThrow().history().reversed().stream()
                                 .filter(e -> e.step() == 3 && e.report() != null).findFirst().orElseThrow();
                         assertEquals(Action.RETRY, last.action());
-                        assertTrue(last.gaps().stream().anyMatch(g -> g.contains("论证")));
+                        String reason = contradictoryCompletion ? "修订状态冲突" : "论证";
+                        assertTrue(last.gaps().stream().anyMatch(g -> g.contains(reason)), last.gaps()::toString);
                         assertTrue(last.report().receipts().isEmpty());
                         data.put("stop", "continue");
                         checks.put("stopping", false);

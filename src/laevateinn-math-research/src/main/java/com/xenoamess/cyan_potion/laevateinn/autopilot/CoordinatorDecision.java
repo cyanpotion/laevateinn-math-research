@@ -17,13 +17,13 @@ record CoordinatorDecision(String key, String requirement) {
                 new CoordinatorDecision("cost", "费用和可行路线有据，未将未知费用当作免费"),
                 new CoordinatorDecision("fit", "本版首投建议、估计依据及不确定性与候选刊的实际要求相符"));
         if (stage instanceof OptimizeStage) return List.of(
-                new CoordinatorDecision("argument", "正文完整，结论与证明成立，旧稿问题没有遗留到本版"),
-                new CoordinatorDecision("impact", "已逐项核对改动和实际效果，估计依据及风险与本版一致"),
+                new CoordinatorDecision("argument", "正文完整，论证与结论成立，本版可以采纳"),
+                new CoordinatorDecision("impact", "改动效果或同版复核有据，已按本版和同刊同路线的个案证据核实估计的采用、沿用或撤回及风险"),
                 new CoordinatorDecision("stopping", "已达到同刊目标，或核对后确无可执行的实质改进，符合所选收束理由"));
         if (stage instanceof LessonsStage) return List.of(
                 new CoordinatorDecision("evidence", "经验与本版原文或已核实的修订对照相符，没有编造经历"),
                 new CoordinatorDecision("scope", "适用边界准确，已区分猜想、已证结论和未验证事项"),
-                new CoordinatorDecision("nextAction", "已给出下一篇可执行的检查办法，未泄露稿件或私人信息"));
+                new CoordinatorDecision("nextAction", "已给出下一篇可执行的检查办法，本稿没有被延后的遗留问题，未泄露稿件或私人信息"));
         return List.of();
     }
 

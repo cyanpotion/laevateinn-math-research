@@ -747,7 +747,11 @@ public final class ResearchPilot implements AutoCloseable {
                                     boolean search, boolean independent, Round round, Policies policies,
                                     Map<String, Boolean> optionalScores) throws IOException {
         StageReply reply = StageReply.parse(raw.text(), round.step(), independent);
+        if (stage instanceof OpeningStage && !independent) reply = OpeningStage.reconcile(reply);
         var meaning = reply.meaning();
+        // A contradictory completion report is not consent to adopt an intermediate edition.
+        boolean intermediate = stage instanceof OptimizeStage && !independent
+                && meaning == StepReport.Meaning.INCOMPLETE;
         var data = (ObjectNode) reply.data();
         int task = policies.supplementary() ? 5 : round.step();
         boolean scorecard = stage instanceof ReviewStage || policies.supplementary();
@@ -759,18 +763,14 @@ public final class ResearchPilot implements AutoCloseable {
             reply = new StageReply(meaning, reply.summary(), reply.quote(), reply.gaps(), data);
         }
         submission(stage, reply, data, task, independent, raw, optionalScores);
-        boolean progress = stage instanceof OptimizeStage && !independent
-                && "continue".equals(data.path("stop").textValue()) && data.hasNonNull("body") && verdict != null
-                && (meaning == StepReport.Meaning.INCOMPLETE || meaning == StepReport.Meaning.COMPLETE);
+        boolean progress = intermediate && "continue".equals(data.path("stop").textValue())
+                && data.hasNonNull("body") && verdict != null;
         if (progress) {
-            if (meaning == StepReport.Meaning.INCOMPLETE) {
-                try {
-                    ManuscriptSubmission.validate(3, data);
-                } catch (IOException field) {
-                    throw new StageReply.Invalid(field.getMessage());
-                }
+            try {
+                ManuscriptSubmission.validate(3, data);
+            } catch (IOException field) {
+                throw new StageReply.Invalid(field.getMessage());
             }
-            meaning = StepReport.Meaning.INCOMPLETE;
         }
         if (!checks.isEmpty() && (meaning == StepReport.Meaning.COMPLETE || progress)) {
             var gaps = CoordinatorDecision.assess(checks, verdict, progress);
