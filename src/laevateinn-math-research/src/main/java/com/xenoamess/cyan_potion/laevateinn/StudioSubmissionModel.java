@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
@@ -16,6 +19,7 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /** One approved submission exchange. Its history is the reviewed input, never a parked chat or paper thread. */
@@ -34,6 +38,9 @@ final class StudioSubmissionModel {
             + "|(?:^|[\\s(=\"'])/[\\p{L}._-]+/|(?:^|[\\s(=\"'])\\./"
             + "|<<<(?:END_)?DRAFT>>>|<\\|(?:system|developer|im_start|im_end)\\|>"
             + "|(?:paper[_ -]?id|论文编号|本篇获准资料|冻结原始材料|玩家补充指令)[\"']?\\s*+[:=]");
+
+    private static final JsonFactory JSON = JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(Integer.MAX_VALUE).build()).build();
 
     private final ResearchSession room;
     private final Manuscript manuscript;
@@ -79,6 +86,28 @@ final class StudioSubmissionModel {
         String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC)
                 .replace("\\textbackslash{}", "\\").replace("\\_", "_");
         return !PRIVATE.matcher(normalized).find();
+    }
+
+    // Validate each decoded value, including fields that do not appear in the conversation.
+    // Two backslashes on the wire can mean one TeX command. A real UNC path still has two after decoding.
+    static boolean safeAnswer(String value, Predicate<String> allowed) {
+        if (value == null || !value.stripLeading().startsWith("{")) return allowed.test(value);
+        try (var parser = JSON.createParser(value)) {
+            JsonToken token;
+            while ((token = parser.nextToken()) != null) {
+                if (token != JsonToken.FIELD_NAME && token != JsonToken.VALUE_STRING) continue;
+                String decoded = parser.getText();
+                if (!decoded.isBlank() && !allowed.test(decoded)) return false;
+            }
+            return allowed.test(escapedJson(value));
+        } catch (IOException malformed) {
+            return allowed.test(value);
+        }
+    }
+
+    // Only for serialized data whose individual fields have already been checked.
+    static String escapedJson(String value) {
+        return value.replace("\\\\", "\\u005c").replace("..", "\\u002e\\u002e");
     }
 
     static StudioSubmissionModel prepare(ResearchSession room) throws IOException {
@@ -181,7 +210,7 @@ final class StudioSubmissionModel {
             active = null;
         }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        if (!safe(answer)) throw new IOException("回复可能含凭据、本机路径或内部标记，未采用。");
+        if (!safeAnswer(answer, StudioSubmissionModel::safe)) throw new IOException("回复可能含凭据、本机路径或内部标记，未采用。");
         try {
             preview.flush();
         } catch (RuntimeException rejected) {
@@ -196,12 +225,17 @@ final class StudioSubmissionModel {
     private static final class Preview implements ResponseActivity {
         private final Consumer<String> output;
         private final StringBuilder pending = new StringBuilder();
+        private boolean started, structured;
 
         Preview(Consumer<String> output) { this.output = output; }
 
         @Override public void accept(String part) {
             for (int i = 0; i < part.length(); i++) {
                 char c = part.charAt(i);
+                if (!started && !Character.isWhitespace(c)) {
+                    started = true;
+                    structured = c == '{';
+                }
                 pending.append(c);
                 if ("。！？\n".indexOf(c) >= 0 || Character.isWhitespace(c) && pending.length() > 1
                         && ".!?".indexOf(pending.charAt(pending.length() - 2)) >= 0) flush();
@@ -209,14 +243,19 @@ final class StudioSubmissionModel {
         }
 
         @Override public void activity(Phase phase) {
-            if (phase == Phase.RETRYING) pending.setLength(0);
+            if (phase == Phase.RETRYING) {
+                pending.setLength(0);
+                started = structured = false;
+            }
             if (output instanceof ResponseActivity listener) listener.activity(phase);
         }
 
         void flush() {
             if (pending.isEmpty()) return;
             String text = pending.toString();
-            if (!text.isBlank() && !safe(text)) throw new CancellationException();
+            // Phrases can end inside a JSON string. Keep the original bytes for the streaming decoder.
+            if (!text.isBlank() && !safe(text) && !(structured && safe(text.replace("\\\\", "\\"))))
+                throw new CancellationException();
             output.accept(text);
             pending.setLength(0);
         }

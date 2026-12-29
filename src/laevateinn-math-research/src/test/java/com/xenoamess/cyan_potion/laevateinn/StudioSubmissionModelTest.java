@@ -407,6 +407,22 @@ class StudioSubmissionModelTest {
         assertTrue(preview.isEmpty());
     }
 
+    @Test void escapedMathStreamsButAPathInAnyDecodedFieldFails() throws Exception {
+        var json = com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+        String math = "附信可写 \\(x\\in\\mathbb{R}\\)。";
+        String response = json.writeValueAsString(java.util.Map.of("reply", math));
+        String encoded = json.writeValueAsString(response);
+        codex.events = STREAM.replace("\"正在起草。\"", encoded) + COMPLETED.replace("\"" + ANSWER + "\"", encoded);
+        assertEquals(response, send(StudioSubmissionModel.prepare(room)));
+        assertEquals(math, StudioPublicationTimeline.streamingReply(preview.toString()));
+        for (String secret : java.util.List.of("\\\\server\\private", "token=private", "C:\\Users\\private")) {
+            String unsafe = json.writeValueAsString(java.util.Map.of("reply", math, "extra", secret))
+                    .replace("private", "pri\\u0076ate").replace("token", "\\u0074oken");
+            codex.events = COMPLETED.replace("\"" + ANSWER + "\"", json.writeValueAsString(unsafe));
+            assertThrows(IOException.class, () -> send(StudioSubmissionModel.prepare(room)));
+        }
+    }
+
     @Test void nativeRetryReplacesTheOldPreviewWithoutStartingAnotherTurn() throws Exception {
         codex.events = """
                 {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"First. unfinished"}}

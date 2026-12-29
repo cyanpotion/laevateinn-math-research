@@ -163,13 +163,16 @@ final class StudioSubmissionThread {
         if (paper.versions().get(edition - 1).pdf().isPresent()) files.add("main.pdf");
         if (book.kind(id) != Notebook.Kind.IMPORTED) files.add("main.tex");
         for (var entry : state.entries()) {
-            if (!StudioSubmissionModel.safe(entry.text())) throw new IOException("请核对投稿历史中的敏感信息。");
+            boolean safe = entry.kind().equals("CODEX")
+                    ? StudioSubmissionModel.safeAnswer(entry.text(), StudioSubmissionModel::safe)
+                    : StudioSubmissionModel.safe(entry.text());
+            if (!safe) throw new IOException("请核对投稿历史中的敏感信息。");
         }
         var records = state.entries().stream().map(e -> Map.of("time", e.time().toString(), "version", e.edition(),
                 "role", e.kind(), "text", e.text())).toList();
         // Scan each original above. Use the equivalent JSON escape for backslashes so that
         // replaying a TeX formula cannot turn two escaped commands into a UNC path.
-        String history = JSON.writeValueAsString(records).replace("\\\\", "\\u005c");
+        String history = StudioSubmissionModel.escapedJson(JSON.writeValueAsString(records));
         String body = "本篇题目  " + paper.title() + "\n归档版次  " + edition
                 + "\n登记期刊  " + target.journal() + "\n稿型  " + target.type()
                 + "\n可用归档文件  " + files
@@ -200,7 +203,7 @@ final class StudioSubmissionThread {
         try {
             result = model.ask(INSTRUCTIONS, prompt.body(), progress);
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            if (!StudioSubmissionModel.safe(result)) throw new IOException("回复未采用。");
+            if (!StudioSubmissionModel.safeAnswer(result, StudioSubmissionModel::safe)) throw new IOException("回复未采用。");
         } catch (IOException | InterruptedException | RuntimeException stopped) {
             // FileChannel writes abort with the worker's interrupt flag set. Only the local
             // interruption receipt may finish here. Never retry the model or a browser action.

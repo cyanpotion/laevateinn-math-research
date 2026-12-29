@@ -112,6 +112,18 @@ class StudioSubmissionThreadTest {
         assertFalse(cold.history().entries().stream().anyMatch(e -> "PROPOSED".equals(e.kind())));
     }
 
+    @Test void aFormulaInTheModelReplySurvivesAColdFollowUp() throws Exception {
+        String formula = "在附信中可写 \\(x\\in\\mathbb{R}\\)，也可以给出 \\ldots。";
+        String result = JSON.writeValueAsString(java.util.Map.of("reply", formula));
+        var prompt = desk.preview("可以写...吗？", null);
+        desk.answer(prompt, prompt.body(), (rules, body, preview) -> result, ignored -> {});
+        var cold = open(paper, 1);
+        assertEquals(result, cold.history().entries().getLast().text());
+        String body = cold.preview("继续。", null).body();
+        String history = body.split("本篇投稿历史\n", 2)[1].split("\n当前网页  ", 2)[0];
+        assertEquals(formula, StudioSubmissionThread.visible(JSON.readTree(history).at("/1/text").textValue()));
+    }
+
     @Test void aMathQuestionRemainsReplayableAfterJsonEscapingAndColdReopen() throws Exception {
         String question = "附信中能写 \\(x\\in\\mathbb{R}\\) 吗？";
         var prompt = desk.preview(question, null);

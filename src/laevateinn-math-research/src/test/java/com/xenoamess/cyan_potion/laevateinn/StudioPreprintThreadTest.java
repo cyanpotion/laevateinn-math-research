@@ -103,6 +103,16 @@ class StudioPreprintThreadTest {
         assertTrue(template().contains("Two vertices."));
     }
 
+    @Test void mathInBothReplyAndSuggestedAbstractCanBeReviewedAndDiscussed() throws Exception {
+        String formula = "\\(x\\in\\mathbb{R}\\)";
+        String response = JSON.writeValueAsString(java.util.Map.of("reply", formula, "draft", "摘要=Let " + formula + "."));
+        ask(response);
+        assertTrue(thread.draft().contains("摘要=Let " + formula + "."));
+        var reopened = new StudioPreprintThread(room);
+        assertEquals(response, reopened.history().entries().getLast().text());
+        assertTrue(reopened.preview("可否只用文字？").body().contains("mathbb"));
+    }
+
     @Test void theFullConversationFollowsThePaperAcrossEditionsButNeverCarriesAnApproval() throws Exception {
         new StudioSubmissionThread(room).note("PLAYER", "private-journal");
         var other = start("Triangles");

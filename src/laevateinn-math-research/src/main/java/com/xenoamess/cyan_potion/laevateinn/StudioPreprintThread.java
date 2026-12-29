@@ -74,7 +74,8 @@ final class StudioPreprintThread {
     }
 
     synchronized void note(String kind, String text) throws IOException {
-        check(text);
+        if ("CODEX".equals(kind)) checkAnswer(text);
+        else check(text);
         pending = null;
         draftSource = null;
         draft = null;
@@ -82,8 +83,17 @@ final class StudioPreprintThread {
         log = SubmissionHistory.appendPreprint(room.installation(), book.collection(), id, log.head(), edition, kind, text);
     }
 
+    private static boolean allowed(String text) {
+        return StudioSubmissionModel.safe(text) && !TOKEN.matcher(text).find();
+    }
+
+    private static void checkAnswer(String text) throws IOException {
+        if (!StudioSubmissionModel.safeAnswer(text, StudioPreprintThread::allowed))
+            throw new IOException("请移除凭据、本机路径或内部标记。");
+    }
+
     private static void check(String text) throws IOException {
-        if (!StudioSubmissionModel.safe(text) || TOKEN.matcher(text).find())
+        if (!allowed(text))
             throw new IOException("请移除凭据、本机路径或内部标记。");
     }
 
@@ -127,7 +137,8 @@ final class StudioPreprintThread {
         var source = current();
         boolean unanswered = false;
         for (var entry : log.entries()) {
-            check(entry.text());
+            if ("CODEX".equals(entry.kind())) checkAnswer(entry.text());
+            else check(entry.text());
             switch (entry.kind()) {
                 case "PLAYER" -> unanswered = true;
                 case "CODEX", "INTERRUPTED" -> unanswered = false;
@@ -137,7 +148,7 @@ final class StudioPreprintThread {
         var records = log.entries().stream().map(e -> Map.of("time", e.time().toString(), "version", e.edition(),
                 "role", e.kind(), "text", e.text())).toList();
         // JSON escaping can turn TeX into an apparent UNC path, or a quoted ellipsis into a parent path.
-        String history = JSON.writeValueAsString(records).replace("\\\\", "\\u005c").replace("..", "\\u002e\\u002e");
+        String history = StudioSubmissionModel.escapedJson(JSON.writeValueAsString(records));
         String body = source.context() + (unanswered ? "\n上轮尚未保存完整回复，请勿推断结果。" : "")
                 + "\n本篇预印本历史\n" + history + "\n作者本轮说\n" + question;
         check(body);
@@ -159,7 +170,6 @@ final class StudioPreprintThread {
         try {
             String result = model.ask(INSTRUCTIONS, approved, progress);
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            check(result);
             String proposal = propose(prompt.source().template(), result);
             synchronized (this) {
                 if (running != prompt || !prompt.source().equals(current())) throw new IOException(CHANGED);
