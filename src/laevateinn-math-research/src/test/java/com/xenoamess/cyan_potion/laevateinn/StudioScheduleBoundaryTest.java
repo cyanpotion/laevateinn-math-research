@@ -14,6 +14,14 @@ import static org.junit.jupiter.api.Assertions.*;
 class StudioScheduleBoundaryTest {
     @TempDir Path profile;
 
+    @Test void longCommentsDoNotChangeTheAcceptedValuesOrHideExtraSettings() throws IOException {
+        String note = "# " + "调度说明".repeat(1024) + "\n";
+        var saved = StudioSchedule.INITIAL.save(profile, note + "并行论文=不限\n每步轮次=１０００");
+        assertEquals(new StudioSchedule(-1, 1000), saved);
+        assertThrows(IOException.class, () -> saved.save(profile, saved.template() + note + "并行论文=3"));
+        assertEquals("并行论文=不限\n每步轮次=1000\n", Files.readString(profile.resolve("studio/schedule.txt")));
+    }
+
     @Test void commentsCannotSwallowAnInvalidDuplicateAfterALineBreak() throws IOException {
         var saved = StudioSchedule.INITIAL.save(profile, "并行论文=1\u2028每步轮次=1");
         for (var lineBreak : List.of("\n", "\r\n", "\r", "\u2028", "\u2029", "\u0085")) {
@@ -23,31 +31,33 @@ class StudioScheduleBoundaryTest {
         }
     }
 
-    @Test void restartShowsBothUpperBoundsAndInvalidEditsKeepBothLimits(@TempDir Path home) throws IOException {
-        var maximum = StudioSchedule.INITIAL.save(profile, "并行论文=６４\r\n每步轮次=９９９");
-        assertEquals(new StudioSchedule(64, 999), maximum);
+    @Test void restartShowsValuesAboveTheOldBoundsAndInvalidEditsKeepBothLimits(@TempDir Path home) throws IOException {
+        var saved = StudioSchedule.INITIAL.save(profile, "并行论文=６５\r\n每步轮次=１０００");
+        assertEquals(new StudioSchedule(65, 1000), saved);
+        assertEquals("并行论文=65\n每步轮次=1000\n", Files.readString(profile.resolve("studio/schedule.txt")));
         try (var room = new ResearchSession(home, profile, false)) {
-            assertEquals(maximum, room.schedule);
+            assertEquals(saved, room.schedule);
             room.execute("press", JSON.createObjectNode().put("id", "settings"));
             var button = room.state().path("controls").valueStream()
                     .filter(c -> "schedule".equals(c.path("id").asText())).findFirst().orElseThrow();
             var at = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
-            for (var invalid : List.of("并行论文=６５\n每步轮次=1", "并行论文=1\n每步轮次=１０００", "")) {
+            for (var invalid : List.of("并行论文=０\n每步轮次=1", "并行论文=1\n每步轮次=２１４７４８３６４８", "")) {
                 room.editor = (title, form, accept) -> {
-                    assertEquals(maximum.template(), form);
+                    assertEquals(saved.template(), form);
                     accept.accept(invalid);
                 };
                 assertTrue(room.input("ui_click", at).path("ok").asBoolean());
                 assertTrue(room.message.contains("未更新"));
-                assertEquals(maximum, room.schedule);
-                assertEquals(maximum, StudioSchedule.load(profile));
+                assertEquals(saved, room.schedule);
+                assertEquals(saved, StudioSchedule.load(profile));
             }
         }
     }
 
     @Test void damagedRecordsCannotBeReplacedFromStartupFallback() throws IOException {
         var file = Files.createDirectories(profile.resolve("studio")).resolve("schedule.txt");
-        for (var damaged : List.of("", "并行论文=2\n每步轮次=10", "并行论文=65\n每步轮次=10\n", "x".repeat(129))) {
+        for (var damaged : List.of("", "并行论文=2\n每步轮次=10", "并行论文=-1\n每步轮次=不限\n",
+                "并行论文=不限\n每步轮次=０\n", "x".repeat(129))) {
             Files.writeString(file, damaged);
             assertThrows(IOException.class, () -> StudioSchedule.load(profile));
             assertThrows(IOException.class,
