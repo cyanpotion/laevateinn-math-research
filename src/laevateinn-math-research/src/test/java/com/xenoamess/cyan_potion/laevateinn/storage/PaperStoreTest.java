@@ -282,16 +282,42 @@ class PaperStoreTest {
         assertTrue(changed.source().isEmpty());
         assertArrayEquals(state, changed.workflow().orElseThrow());
         Files.writeString(archive, "latest");
-        try (var tooLarge = FileChannel.open(root.resolve(WORKFLOW), StandardOpenOption.WRITE)) {
-            tooLarge.write(java.nio.ByteBuffer.wrap(new byte[]{1}), 4 * 1024 * 1024);
-        }
-        var oversized = store.readShelf(1).getFirst();
-        assertTrue(oversized.incomplete());
-        assertTrue(oversized.workflow().isEmpty());
-        assertEquals(Optional.of("latest"), oversized.source());
+        Files.createLink(temp.resolve("aliased-state.json"), root.resolve(WORKFLOW));
+        var aliased = store.readShelf(1).getFirst();
+        assertTrue(aliased.incomplete());
+        assertTrue(aliased.workflow().isEmpty());
+        assertEquals(Optional.of("latest"), aliased.source());
         store.create("b", "empty");
         assertEquals(List.of("a"), store.readShelf(1).stream().map(PaperStore.ShelfItem::id).toList());
         assertEquals(List.of("a", "b"), store.readShelf(2).stream().map(PaperStore.ShelfItem::id).toList());
+    }
+
+    @Test
+    void topicComparisonsReadCompleteLargeEditionsWorkflowsAndDerivativeGoals() throws IOException {
+        var store = new PaperStore(temp);
+        store.create("paper", TITLE);
+        String body = "a".repeat(4 * 1024 * 1024);
+        String source = body + "末稿";
+        byte[] state = ("{\"history\":\"" + body + "最后一步\"}").getBytes(StandardCharsets.UTF_8);
+        String location = "research/opening/goal-" + "a".repeat(64) + ".txt";
+        byte[] goal = ("g".repeat(8192) + "目标").getBytes(StandardCharsets.UTF_8);
+        var saved = store.saveDraft("paper", source, null).versions().getFirst();
+        store.saveEvidence("paper", WORKFLOW, state);
+        store.saveEvidence("paper", location, goal);
+
+        var archive = store.topicArchives().getFirst();
+        assertEquals(source, archive.source(1));
+        assertArrayEquals(state, archive.workflow().orElseThrow());
+        assertArrayEquals(goal, archive.goal(location).orElseThrow());
+        assertThrows(IOException.class, () -> archive.goal(WORKFLOW));
+        var item = store.readShelf(1).getFirst();
+        assertFalse(item.incomplete());
+        assertEquals(source, item.source().orElseThrow());
+        assertArrayEquals(state, item.workflow().orElseThrow());
+
+        Files.writeString(saved.source(), body + "改稿");
+        assertThrows(IOException.class, () -> archive.source(1));
+        assertTrue(store.readShelf(1).getFirst().incomplete());
     }
 
     @Test

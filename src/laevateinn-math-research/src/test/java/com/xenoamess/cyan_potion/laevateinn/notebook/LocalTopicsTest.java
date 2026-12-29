@@ -60,7 +60,7 @@ class LocalTopicsTest {
         assertEquals(new Notebook.LocalTopic(imported.id(), "Other", "", "", false), topics.get(imported.id()));
     }
 
-    @Test void earlierSourcesDoNotConsumeTheReadBudgetForLaterTopicFields() throws Exception {
+    @Test void bothShelfReadsKeepAllTopicFieldsBeyondThirtyTwoMiB() throws Exception {
         var book = new Notebook(home, home.resolve("profile"));
         var card = book.topics().add("Latest title", "How many leaves?");
         var paper = book.start(card.id(), "");
@@ -74,7 +74,14 @@ class LocalTopicsTest {
                     {"schema":1,"paper_id":"earlier-%d","title":"Previous","versions":[{"number":1,"sourceSha256":"%s"}]}
                     """.formatted(i, digest));
         }
-        assertTrue(book.store().readShelf(10).getLast().incomplete());
+        var items = book.store().readShelf(10);
+        assertEquals(10, items.size());
+        for (var item : items) {
+            assertFalse(item.incomplete());
+            assertTrue(item.source().isPresent());
+        }
+        assertEquals(card.title(), items.getLast().title());
+        assertTrue(items.getLast().workflow().isPresent());
         assertEquals(new Notebook.LocalTopic(paper.id(), card.title(), card.question(), "Last notebook", false,
                 "Counting leaves."), book.localTopics(10).getLast());
     }

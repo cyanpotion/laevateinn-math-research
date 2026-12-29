@@ -94,7 +94,7 @@ final class PriorShelf {
         var out = new StringBuilder("本机书架  ·  排除本篇后比对 ").append(papers.size()).append(" 项，近似线索 ")
                 .append(hits.size()).append(" 项。");
         if (directories > papers.size()) out.append("\n同一论文编号有多个副本，按篇计数并保留最高分线索。请核对工作副本。");
-        if (incomplete > 0) out.append("\n有 ").append(incomplete).append(" 项材料损坏、缺失或超出读取限额。");
+        if (incomplete > 0) out.append("\n有 ").append(incomplete).append(" 项材料损坏、缺失或无法完整读取。");
         if (lacking > 0) out.append("\n有 ").append(lacking).append(" 项仅用书架题名比对。");
         if (current.manuscriptTitle().isBlank()) out.append("\n本篇没有可提取的笔记标题。");
         if (current.question().isBlank()) out.append("\n本篇没有关联题卡问题。");

@@ -45,8 +45,6 @@ public final class PaperStore {
     private static final int MAX_METADATA_SIZE = 8 * 1024 * 1024;
     private static final int MAX_BUILD_BYTES = 64 * 1024;
     private static final String BUILD = "build.json";
-    private static final int MAX_TOPIC_INPUT = 4 * 1024 * 1024;
-    private static final int MAX_TOPIC_TOTAL = 32 * 1024 * 1024;
     private static final String TEX = "manuscript/main.tex";
     private static final String PDF = "manuscript/main.pdf";
     private static final String HISTORY = "research/legacy";
@@ -428,7 +426,7 @@ public final class PaperStore {
         return papers;
     }
 
-    /** Fixed, bounded inputs from one registered archive. Callers cannot supply their own root or file names. */
+    /** Read complete comparison inputs from registered editions and known evidence paths only. */
     public static final class TopicArchive {
         private final Path root;
         private final Manifest manifest;
@@ -446,17 +444,16 @@ public final class PaperStore {
         }
 
         public String source(int edition) throws IOException {
-            var current = registered(manifest, edition);
-            return decode(verified(readBounded(current.source(root), MAX_TOPIC_INPUT), current.sourceSha256));
+            return readVersion(root, manifest, edition, Integer.MAX_VALUE - 8);
         }
 
         public Optional<byte[]> workflow() throws IOException {
-            return readEvidence(root, WORKFLOW, MAX_TOPIC_INPUT);
+            return readEvidence(root, WORKFLOW, Integer.MAX_VALUE - 8);
         }
 
         public Optional<byte[]> goal(String location) throws IOException {
             if (!location.matches("research/opening/goal-[a-f0-9]{64}\\.txt")) throw new IOException("衍生目标路径无效");
-            return readEvidence(root, location, 8192);
+            return readEvidence(root, location, Integer.MAX_VALUE - 8);
         }
     }
 
@@ -780,68 +777,49 @@ public final class PaperStore {
 
     /**
      * Read up to the requested number of recognized papers in one scan, without consulting mutable drafts.
-     * Each workflow or manuscript is capped at 4 MiB and the combined payload at 32 MiB.
      * Missing optional inputs are empty. Other read failures mark the item incomplete.
      */
     public List<ShelfItem> readShelf(int limit) throws IOException {
-        return scan(null, limit, new ShelfBatch()::read, true);
+        return readShelf(limit, Function.identity());
     }
 
     /**
      * Extract compact comparison fields one paper at a time. Do not retain the raw inputs in the result.
-     * Each paper gets its own read budget because earlier sources and checkpoints can be released.
      */
     public <T> List<T> readShelf(int limit, Function<ShelfItem, T> extract) throws IOException {
-        return scan(null, limit, (root, manifest) -> extract.apply(new ShelfBatch().read(root, manifest)), true);
+        return scan(null, limit, (root, manifest) -> extract.apply(readShelfItem(root, manifest)), true);
     }
 
-    private static final class ShelfBatch {
-        private int remaining = MAX_TOPIC_TOTAL;
-
-        private byte[] load(Path file) throws IOException {
-            byte[] bytes = RecoveryFiles.read(file, Math.min(MAX_TOPIC_INPUT, remaining));
-            remaining -= bytes.length;
-            return bytes;
+    private static ShelfItem readShelfItem(Path root, Manifest manifest) {
+        var archive = new TopicArchive(root, manifest);
+        boolean incomplete = false;
+        Optional<byte[]> workflow = Optional.empty();
+        Optional<String> source = Optional.empty();
+        try {
+            workflow = archive.workflow();
+        } catch (IOException unavailable) {
+            incomplete = true;
         }
-
-        ShelfItem read(Path root, Manifest manifest) {
-            int titleBytes = manifest.title.getBytes(StandardCharsets.UTF_8).length;
-            boolean incomplete = titleBytes > remaining;
-            String title = incomplete ? "" : manifest.title;
-            if (!incomplete) remaining -= titleBytes;
-            byte[] workflow = null;
-            String source = null;
+        if (archive.versions() > 0) {
             try {
-                Path state = evidence(root, "research/workflow/state.json");
-                if (!Files.notExists(state, LinkOption.NOFOLLOW_LINKS)) {
-                    workflow = load(state);
-                }
+                source = Optional.of(archive.source(archive.versions()));
             } catch (IOException unavailable) {
                 incomplete = true;
             }
-            if (!manifest.versions.isEmpty()) {
-                try {
-                    Edition latest = manifest.versions.getLast();
-                    source = decode(verified(load(latest.source(root)), latest.sourceSha256));
-                } catch (IOException unavailable) {
-                    incomplete = true;
-                }
-            }
-            try {
-                // Do not pair a newer paper's workflow with an older archive after a concurrent save.
-                if (!manifest.equals(metadata(root))
-                        || !Files.notExists(inside(root, PENDING), LinkOption.NOFOLLOW_LINKS) && !committedDraft(root)
-                        || !Files.notExists(inside(root, PENDING_EVIDENCE), LinkOption.NOFOLLOW_LINKS) && !committedEvidence(root)) {
-                    workflow = null;
-                    incomplete = true;
-                }
-            } catch (IOException unavailable) {
-                workflow = null;
+        }
+        try {
+            // Do not pair a newer paper's workflow with an older archive after a concurrent save.
+            if (!manifest.equals(metadata(root))
+                    || !Files.notExists(inside(root, PENDING), LinkOption.NOFOLLOW_LINKS) && !committedDraft(root)
+                    || !Files.notExists(inside(root, PENDING_EVIDENCE), LinkOption.NOFOLLOW_LINKS) && !committedEvidence(root)) {
+                workflow = Optional.empty();
                 incomplete = true;
             }
-            return new ShelfItem(manifest.id, title, Optional.ofNullable(workflow),
-                    Optional.ofNullable(source), incomplete);
+        } catch (IOException unavailable) {
+            workflow = Optional.empty();
+            incomplete = true;
         }
+        return new ShelfItem(archive.id(), archive.title(), workflow, source, incomplete);
     }
 
     /** Record one file under research/, lean/, references/ or experiments/. An identical save is a no-op. */
