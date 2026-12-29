@@ -722,7 +722,7 @@ public final class ResponsesClient implements AutoCloseable {
                 }
                 Result result = new Result(answer, response.path("id").asText(""), round, in, out, reads,
                         List.copyOf(sources));
-                transport.finish(stream, answer, searched);
+                transport.finish(stream, answer, searched, response.path("output"));
                 if (chatOpened != null && !chatOpened.isEmpty() && delta instanceof ResponseActivity listener) {
                     listener.chatOpenedPages(List.copyOf(chatOpened));
                 }
@@ -806,19 +806,39 @@ public final class ResponsesClient implements AutoCloseable {
 
     private static final Pattern LOCAL_HOST = Pattern.compile(
             "\\.(?:localhost|local|localdomain|lan|internal|intranet|corp|home|arpa|onion|[0-9]+|0x[0-9a-f]+)$");
-    private static final Pattern PRIVATE_PAGE = Pattern.compile(
-            "(?i)[@%?#\\\\\\p{C}\\p{Zl}\\p{Zp}\\uFFFD]|密码|口令|令牌|凭据|密钥|私钥|账号|帐号|邮箱|授权"
+    private static final String SENSITIVE_TEXT = "密码|口令|令牌|凭据|密钥|私钥|账号|帐号|邮箱|授权"
             + "|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{6,}"
             // Any later eyJ in the same run has the same dot separators. Check the first
             // occurrence only, so repeated prefixes cannot cause quadratic rescanning.
             + "|(?<![\\w-])(?>[\\w-]*?eyJ)[\\w-]++\\.[\\w-]++\\.[\\w-]++"
             + "|(?:token|password|passwd|secret|bearer|cookie|authorization|api[ _-]?key|private[ _-]?key|"
-            + "signature|credential|session(?:id)?|(?<![a-z0-9])(?:auth|oauth2?|signed|login|sig|key|account|"
-            + "user(?:s|name)?|e-?mail))(?=$|[^a-z0-9])");
+            + "signature|credential|session(?:id)?)(?=$|[^a-z0-9])";
+    private static final Pattern PRIVATE_PAGE = Pattern.compile(
+            "(?i)[@%?#\\\\\\p{C}\\p{Zl}\\p{Zp}\\uFFFD]|" + SENSITIVE_TEXT
+            + "|(?<![a-z0-9])(?:auth|oauth2?|signed|login|sig|key|account|"
+            + "user(?:s|name)?|e-?mail)(?=$|[^a-z0-9])");
     private static final Pattern PRIVATE_PARAMETER = Pattern.compile(
             "(?i)(?:^|[?&#;])\\h*(?:(?:[a-z0-9_-]*token|api[_-]?key|secret|passwd|password|auth(?:orization)?|"
             + "x-(?:amz|goog)-(?:signature|credential)|signature|sig|session(?:id)?|cookie|密码|口令|令牌|凭据|密钥)\\h*[=:])");
     private static final Pattern ESCAPE = Pattern.compile("%[a-fA-F0-9]{2}");
+
+    private static final Pattern PROGRESS_SPACES = Pattern.compile("[\\t\\r\\n\\p{Z}]++");
+    private static final Pattern PROGRESS_CONTROLS = Pattern.compile("[\\p{C}\\uFFFD&&[^\\t\\r\\n]]++");
+    private static final Pattern PRIVATE_PROGRESS = Pattern.compile(
+            "(?i)" + SENSITIVE_TEXT + "|@|%[a-f0-9]{2}|%[a-z_]+%|(?:file|data):|://|[a-z]:[/\\\\]|[/\\\\]{2}"
+            + "|(?<![\\p{L}\\p{N}])/(?:[\\p{L}_.])|(?:~|\\.\\.?)[/\\\\]|/(?:home|users|tmp|mnt|etc)/"
+            + "|(?<![a-z0-9])(?:localhost|private|oauth2?|auth|login|e-?mail|account|username)(?![a-z0-9])"
+            + "|(?<![a-z0-9])(?:key|sig|uid|user|code)\\s*[:=]|(?:\\d{1,3}\\.){3}\\d{1,3}");
+
+    /** Public draw commentary and search terms only. Never pass prompts or raw event payloads here. */
+    public static Optional<String> publicProgress(String text) {
+        if (text == null) return Optional.empty();
+        String visible = PROGRESS_CONTROLS.matcher(text).replaceAll("");
+        visible = PROGRESS_SPACES.matcher(visible).replaceAll(" ").strip();
+        if (visible.isEmpty() || PRIVATE_PROGRESS.matcher(Normalizer.normalize(visible, Normalizer.Form.NFKC)).find())
+            return Optional.empty();
+        return Optional.of(visible);
+    }
 
     /**
      * Shared, offline comparison key for a public search page. Drop ordinary search parameters

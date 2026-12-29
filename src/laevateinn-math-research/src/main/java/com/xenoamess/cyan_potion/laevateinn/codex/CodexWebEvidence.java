@@ -4,9 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 
 import java.net.URI;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** One attempt only. Codex 0.180.0 reports even failed page opens as completed UI items. */
 final class CodexWebEvidence {
@@ -21,6 +23,7 @@ final class CodexWebEvidence {
         Fault fault;
         boolean pageAction;
         boolean uncertainLink;
+        Set<String> shownQueries;
         long finish;
         Call(long start) { this.start = start; }
     }
@@ -92,6 +95,34 @@ final class CodexWebEvidence {
             call.page = normalized;
             call.finish = sequence;
         }
+    }
+
+    // Display only the UI's public search terms and paired page actions. Raw source lists, tool
+    // results and arguments never become transcript text. This does not certify a final citation.
+    void preview(JsonNode item, long after, CodexAppServer.DrawPreview listener) {
+        var call = calls.get(item.path("id").textValue());
+        if (call == null || call.fault != null || call.start <= after) return;
+        if (call.raw && call.completed && call.page != null && !call.uncertainLink) {
+            listener.openedPage(call.page);
+            return;
+        }
+        var action = item.path("action");
+        if (!"webSearch".equals(item.path("type").textValue())
+                || item.hasNonNull("action") && !"search".equals(action.path("type").textValue())
+                || item.hasNonNull("error") || item.hasNonNull("incomplete_details")
+                || action.hasNonNull("error") || action.hasNonNull("incomplete_details"))
+            return;
+        if (call.shownQueries == null) call.shownQueries = new HashSet<>();
+        var queries = action.path("queries");
+        if (queries.isArray() && !queries.isEmpty()) {
+            for (var query : queries) showQuery(call, query, listener);
+        } else {
+            showQuery(call, action.hasNonNull("query") ? action.get("query") : item.path("query"), listener);
+        }
+    }
+
+    private static void showQuery(Call call, JsonNode query, CodexAppServer.DrawPreview listener) {
+        ResponsesClient.publicProgress(query.textValue()).filter(call.shownQueries::add).ifPresent(listener::searchQuery);
     }
 
     private java.util.stream.Stream<Call> successful(long after, long answerStarted) {

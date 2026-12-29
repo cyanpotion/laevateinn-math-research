@@ -827,6 +827,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     void tickDraw(long clockNanos, StudioDraw.Output output) {
         String previous = drawBackground && screen == Screen.POOL ? drawWait.status() : null;
         String observedStage = !drawBackground && drawWait.observing() ? drawWait.stage() : null;
+        long details = drawWait.detailRevision();
         String text = output == null ? "" : output.drainTo(drawWait);
         if (!text.isEmpty()) drawWait.append(text);
         // Retain deltas in the tray without painting a hidden transcript on each token.
@@ -839,7 +840,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 ? 1_000_000_000L : 33_333_333L);
         // Reconnecting clears the previous preview even when no new text arrived this tick.
         if ((attentive && frame != drawFrame)
-                || observedStage != null && (!text.isEmpty() || !observedStage.equals(drawWait.stage()))) {
+                || observedStage != null && (!text.isEmpty() || details != drawWait.detailRevision()
+                        || !observedStage.equals(drawWait.stage()))) {
             drawFrame = frame;
             revision++;
         }

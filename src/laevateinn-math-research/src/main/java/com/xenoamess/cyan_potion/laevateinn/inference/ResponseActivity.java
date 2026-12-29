@@ -8,7 +8,7 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
- * Receives visible text and payload-free activity updates on the requesting thread.
+ * Receives visible text, public tool progress and payload-free activity updates on the requesting thread.
  * Each POST gets five minutes for the first complete SSE data event, including
  * response headers, then five minutes between events. A data heartbeat counts
  * for liveness only. Comments and partial frames never extend the wait.
@@ -55,6 +55,11 @@ public interface ResponseActivity extends Consumer<String> {
 
     /** Confirmed page actions in a successful chat only. Never inferred from citations or progress. */
     default void chatOpenedPages(List<String> pages) { }
+
+    /** Display only. These public draw events never contribute to a reply or its evidence. */
+    default void searchQuery(String text) { }
+    default void openedPage(String url) { }
+    default void drawCommentary(String text) { }
 
     /** Text is provisional until COMPLETED, which requires a validated terminal result. */
     void activity(Phase phase);

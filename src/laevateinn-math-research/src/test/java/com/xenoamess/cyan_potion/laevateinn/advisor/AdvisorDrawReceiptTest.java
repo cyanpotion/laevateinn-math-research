@@ -54,6 +54,10 @@ class AdvisorDrawReceiptTest {
         int reconnects;
         boolean withdrawn;
         final List<List<String>> pages = new ArrayList<>();
+        final List<String> visible = new ArrayList<>();
+        @Override public void searchQuery(String text) { visible.add("query " + text); }
+        @Override public void openedPage(String url) { visible.add("open " + url); }
+        @Override public void drawCommentary(String text) { visible.add("note " + text); }
         @Override public void beforeDrawReconnect() throws IOException {
             reconnects++;
             if (withdrawn) throw new IOException("synthetic refusal");
@@ -125,7 +129,25 @@ class AdvisorDrawReceiptTest {
         assertEquals("https://example.org/claimed", draw(200, CREATED + response, trace));
         assertEquals(List.of(List.of("https://example.org/page"), List.of("https://example.org/hit")), trace.pages);
         assertEquals("https://example.org/claimed", preview.toString());
+        assertTrue(trace.visible.isEmpty());
         assertTrue(phases.contains(Phase.COMPLETED));
+    }
+
+    @Test void terminalDrawForwardsOnlyPublicSearchAndCommentaryApartFromTheAnswer() throws Exception {
+        var trace = new DrawTrace();
+        String output = """
+                {"type":"web_search_call","status":"completed","action":{"type":"search","query":"graph diameter"}},
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://example.org/graph#test"}},
+                {"type":"message","status":"completed","role":"assistant","phase":"commentary",
+                 "content":[{"type":"output_text","text":"checking the theorem"}]}
+                """.replace("\n", "");
+        String response = COMPLETED.replace("\"role\":\"assistant\"", "\"role\":\"assistant\",\"phase\":\"final_answer\"")
+                .replace("{\"type\":\"web_search_call\",\"status\":\"completed\"}", output);
+        assertEquals("one answer", draw(200, CREATED + response, trace));
+        assertEquals(List.of("query graph diameter", "open https://example.org/graph", "note checking the theorem"),
+                trace.visible);
+        assertEquals("one answer", preview.toString());
+        assertEquals(List.of(List.of("https://example.org/graph"), List.of()), trace.pages);
     }
 
     @Test void forwardsTheSameIdAndReceiptsWithoutAddingThemToTheAnswer() throws Exception {

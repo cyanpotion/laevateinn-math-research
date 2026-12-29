@@ -167,6 +167,32 @@ class ResponsesClientTest {
         assertTrue(requests.isEmpty());
     }
 
+    @Test void reconnectDoesNotReplayDrawProgressAsDraftOrSuppressTheNextAttemptsEvents() throws Exception {
+        var events = new ArrayList<String>();
+        var listener = new ResponseActivity() {
+            @Override public void activity(Phase phase) { if (phase == Phase.RETRYING) events.add("retry"); }
+            @Override public void accept(String text) { preview.add(text); }
+            @Override public void searchQuery(String text) { events.add(text); }
+            @Override public void drawCommentary(String text) { events.add(text); }
+        };
+        String search = SEARCH.replace("question", "four color theorem");
+        String note = message("commentary", "核对定理");
+        String items = """
+                data: {"type":"response.output_item.done","output_index":0,"item":%s}
+
+                data: {"type":"response.output_item.done","output_index":1,"item":%s}
+
+                """.formatted(search, note);
+        replies.add(new Reply(200, items));
+        replies.add(new Reply(200, items + completed(String.join(",", search, note, message("final_answer", "result")))));
+        var result = client.respondDraw(TOKEN, "chosen", "high", "rules", "question", listener, null);
+        assertEquals("result", result.text());
+        assertEquals(List.of("result"), preview);
+        assertEquals(List.of("four color theorem", "核对定理", "retry", "four color theorem", "核对定理"), events);
+        assertEquals(2, requests.size());
+        assertEquals(requests.remove().body(), requests.remove().body());
+    }
+
     @Test void drawSearchMetadataAndCitationsCannotStandInForAnOpenedPage() throws Exception {
         replies.add(new Reply(200, completed("""
                 {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[
@@ -670,6 +696,20 @@ class ResponsesClientTest {
 
     private ResponsesClient.Result round() throws IOException, InterruptedException {
         return client.respondRound(TOKEN, "chosen", "high", "rules", "question", true, preview::add, ignored -> { });
+    }
+
+    @Test
+    void publicProgressKeepsMathematicsAndRejectsSensitiveValuesAfterCleaning() {
+        assertEquals("核对 χ(G) ≤ 3？", ResponsesClient.publicProgress(" \u202e核对\tχ(G) ≤ 3？\u0000").orElseThrow());
+        assertEquals("Erdős 12% bound", ResponsesClient.publicProgress("Erdős\r\n12% bound").orElseThrow());
+        assertEquals("比值 α/β", ResponsesClient.publicProgress("比值 \u200B α/β").orElseThrow());
+        assertTrue(ResponsesClient.publicProgress(null).isEmpty());
+        for (String value : List.of("\u202e", "a＠example.test", "api_\u200Bkey=fixture", "sk-test_fixture",
+                "Bearer fixture", "C:\\Users\\fixture", "read /home/test", "~/notes", "\\\\machine\\archive",
+                "file:///tmp/abc", "http://127.0.0.1/path", "see https://example.test/?q=unpublished",
+                "账号：甲", "密钥=合成样例")) {
+            assertTrue(ResponsesClient.publicProgress(value).isEmpty());
+        }
     }
 
     @Test

@@ -578,6 +578,7 @@ final class ResponseTransport implements AutoCloseable {
 
         final ResponseBounds bounds;
         private final boolean draw;
+        private ResponseDrawPreview drawPreview;
         private ResponseContinuation continuation;
         private boolean accepted;
         // Unlike admission to one POST, evidence of generation survives transport reconnects.
@@ -644,6 +645,7 @@ final class ResponseTransport implements AutoCloseable {
             outputIndex = 0;
             itemOpen = false;
             displayed = new Preview();
+            if (draw && listener != null) drawPreview = new ResponseDrawPreview(listener);
             if (listener != null) listener.receipt(trace);
             signal(Phase.CONNECTING);
         }
@@ -702,6 +704,7 @@ final class ResponseTransport implements AutoCloseable {
         }
 
         private void item(JsonNode event, JsonNode item, boolean finished) throws Failure {
+            if (drawPreview != null) drawPreview.item(itemIndex(event), item, finished);
             String id = item.path("id").textValue();
             boolean visible = "message".equals(item.path("type").textValue())
                     && "assistant".equals(item.path("role").textValue())
@@ -727,10 +730,16 @@ final class ResponseTransport implements AutoCloseable {
         }
     }
 
-    void finish(Stream stream, String answer, boolean searched) throws Failure, InterruptedException {
+    void finish(Stream stream, String answer, boolean searched, JsonNode output) throws Failure, InterruptedException {
         checkActive();
         if (stream.listener == null) return;
         if (searched) stream.confirmSearch();
+        if (stream.drawPreview != null) {
+            for (int i = 0; i < output.size(); i++) {
+                stream.drawPreview.item(i, output.get(i), true);
+                checkActive();
+            }
+        }
         stream.text(stream.displayed.suffix(answer), null);
         // A listener may cancel from the terminal preview, just as it may from a delta.
         checkActive();

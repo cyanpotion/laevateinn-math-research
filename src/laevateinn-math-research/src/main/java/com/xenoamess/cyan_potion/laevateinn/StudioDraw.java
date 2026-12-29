@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.preferences.TopicPreferences;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
@@ -20,6 +21,19 @@ final class StudioDraw {
     /** Live ticks and the one-time transcript share the current draw's in-memory public stream. */
     static final class Output implements ResponseActivity {
         private Phase phase, pendingSearch;
+        private final ArrayList<String> details = new ArrayList<>();
+
+        @Override public synchronized void searchQuery(String text) {
+            if (!finished) ResponsesClient.publicProgress(text).ifPresent(query -> details.add("检索词  ·  " + query));
+        }
+
+        @Override public synchronized void openedPage(String url) {
+            if (!finished) ResponsesClient.publicPage(url).ifPresent(page -> details.add("已打开  ·  " + page));
+        }
+
+        @Override public synchronized void drawCommentary(String text) {
+            if (!finished) ResponsesClient.publicProgress(text).ifPresent(message -> details.add("模型说明  ·  " + message));
+        }
         private Long pendingAcceptance, pendingRetry;
         private long lastEvent, lastPhase, searchAt;
         private boolean stalled, direct, recheck;
@@ -98,6 +112,7 @@ final class StudioDraw {
         private boolean visible, finished;
 
         private void discard() {
+            details.clear();
             blocks = new ArrayList<>();
             written = drained = 0;
             visible = false;
@@ -135,6 +150,8 @@ final class StudioDraw {
         // Take progress and the matching prefix under one lock, even when a retry races a tick.
         synchronized String drainTo(StudioDrawWait panel) {
             drainActivity(panel);
+            details.forEach(panel::detail);
+            details.clear();
             return read(drained, drained + Math.min(BLOCK, written - drained), null);
         }
 

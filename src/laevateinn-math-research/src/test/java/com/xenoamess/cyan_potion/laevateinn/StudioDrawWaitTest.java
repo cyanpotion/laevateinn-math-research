@@ -12,7 +12,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioDrawWaitTest {
@@ -274,6 +276,132 @@ final class StudioDrawWaitTest {
         var text = new StringBuilder();
         for (int i = first; i < limit; i++) text.append("公开文本第 ").append(i).append(" 行\n");
         return text.toString();
+    }
+
+    @Test void publicEntriesAppearBeforeTextWithoutCountingAsTextOrChangingTheTransportClock() {
+        wait.press("draw_live");
+        var pending = body(wait);
+        wait.activity(Phase.ACCEPTED, START);
+        wait.activity(Phase.SEARCHING, START + 2_000_000_000L);
+        var searching = body(wait);
+        assertFalse(Arrays.equals(pending, searching));
+        long revision = wait.detailRevision();
+        wait.detail("检索词    路径图的独立集");
+        var query = body(wait);
+        assertFalse(Arrays.equals(searching, query));
+        wait.detail("来源    https://example.invalid/paths");
+        var source = body(wait);
+        assertFalse(Arrays.equals(query, source));
+        wait.detail("   ");
+        wait.append(" \n ");
+        assertEquals(revision + 2, wait.detailRevision());
+        assertArrayEquals(source, body(wait));
+        assertEquals("受理后已等待 00:07", wait.transcriptHeader(START + 7_000_000_000L));
+        assertEquals("最近一次服务事件 · 5 秒前", wait.eventAge(START + 7_000_000_000L));
+        assertNull(canvas.find("draw_text"));
+        var records = pixels(98, 319, 708, 228);
+
+        wait.activity(Phase.GENERATING, START + 8_000_000_000L);
+        wait.append("第一行公开正文");
+        assertArrayEquals(expected("第一行公开正文"), body(wait));
+        assertNotNull(canvas.find("draw_events"));
+        wait.press("draw_events");
+        body(wait);
+        assertNotNull(canvas.find("draw_text"));
+        assertArrayEquals(records, pixels(98, 319, 708, 228));
+        wait.append("，第二个片段");
+        body(wait);
+        assertArrayEquals(records, pixels(98, 319, 708, 228));
+        wait.press("draw_text");
+        assertArrayEquals(expected("第一行公开正文，第二个片段"), body(wait));
+        assertFalse(canvas.controls.toString().contains("example.invalid"));
+    }
+
+    @Test void readingPublicSearchHistoryAndReadingTheAnswerKeepSeparateScrollPositions() {
+        for (int i = 0; i < 150; i++) wait.detail("检索词    图论中的公开问题 " + i);
+        wait.press("draw_live");
+        body(wait);
+        wait.scroll(2);
+        body(wait);
+        var history = pixels(98, 319, 708, 228);
+        assertNotNull(canvas.find("draw_latest"));
+        wait.detail("公开说明    已补充一条网页来源");
+        wait.append(lines(0, 100));
+        body(wait);
+        assertNull(canvas.find("draw_latest"));
+        wait.scroll(1);
+        var answer = body(wait);
+        wait.press("draw_events");
+        wait.press("draw_animation");
+        wait.press("draw_live");
+        body(wait);
+        assertArrayEquals(history, pixels(98, 319, 708, 228));
+        wait.press("draw_latest");
+        body(wait);
+        assertFalse(Arrays.equals(history, pixels(98, 319, 708, 228)));
+        assertNull(canvas.find("draw_latest"));
+        wait.press("draw_text");
+        assertArrayEquals(answer, body(wait));
+        assertNotNull(canvas.find("draw_latest"));
+    }
+
+    @Test void samePhasePublicSearchUpdatesRepaintImmediatelyWithoutExposingThemToAutomation() throws Exception {
+        var output = new StudioDraw.Output();
+        room.execute("press", JSON.createObjectNode().put("id", "pool"));
+        room.startDraw(1, output, progress -> {
+            new CountDownLatch(1).await();
+            throw new AssertionError();
+        });
+        var live = room.state().path("controls").valueStream()
+                .filter(c -> "draw_live".equals(c.path("id").asText())).findFirst().orElseThrow();
+        assertTrue(room.input("ui_click", JSON.createObjectNode()
+                .put("x", live.path("x").asInt()).put("y", live.path("y").asInt())).path("ok").asBoolean());
+        byte[] mask = room.screenshot();
+        long now = System.nanoTime();
+        output.activity(Phase.SEARCHING, now);
+        room.tickDraw(now, output);
+        var rows = room.render().getRGB(98, 319, 708, 228, null, 0, 708);
+        output.searchQuery("图论合成检索");
+        output.openedPage("https://example.invalid/paths");
+        output.drawCommentary("公开的检索说明");
+        long revision = room.revision();
+        room.tickDraw(now, output);
+        assertEquals(revision + 1, room.revision());
+        assertFalse(Arrays.equals(rows, room.render().getRGB(98, 319, 708, 228, null, 0, 708)));
+        room.tickDraw(now, output);
+        assertEquals(revision + 1, room.revision());
+        assertArrayEquals(mask, room.screenshot());
+        String state = room.state().toString();
+        assertFalse(state.contains("图论合成检索") || state.contains("example.invalid") || state.contains("公开的检索说明"));
+        assertEquals("", output.drain(), "Public activity cannot stand in for a completed answer");
+    }
+
+    @Test void retryClearsFailedAttemptDetailsAndCancellationSuppressesLatePublicEntries() {
+        wait.press("draw_live");
+        wait.activity(Phase.ACCEPTED, START);
+        wait.detail("公开说明    仅属于第一次接收");
+        wait.activity(Phase.HEARTBEAT, START + 1);
+        assertFalse(wait.activityDetail(START + 2).contains("尚无检索进度"));
+        wait.append("失败尝试的文字");
+        wait.press("draw_events");
+        wait.retry(true, START + 3);
+        var restarted = new StudioDrawWait(10, START);
+        restarted.press("draw_live");
+        restarted.retry(true, START + 3);
+        assertArrayEquals(body(restarted), body(wait));
+        wait.detail("检索词    新的尝试");
+        assertFalse(Arrays.equals(body(restarted), body(wait)));
+        assertTrue(wait.requestCancel());
+        wait.paint(canvas, room, START + 4);
+        var cancelled = pixels(98, 261, 708, 286);
+        long revision = wait.detailRevision();
+        wait.detail("来源    取消后到达的公开页面");
+        wait.activity(Phase.SEARCHED, START + 5);
+        wait.paint(canvas, room, START + 6);
+        assertEquals(revision, wait.detailRevision());
+        assertArrayEquals(cancelled, pixels(98, 261, 708, 286));
+        assertNull(canvas.find("draw_text"));
+        assertNull(canvas.find("draw_events"));
     }
 
     @Test void followsUntilScrolledAndKeepsTheSameRowsAcrossViewsAndBlocks() {

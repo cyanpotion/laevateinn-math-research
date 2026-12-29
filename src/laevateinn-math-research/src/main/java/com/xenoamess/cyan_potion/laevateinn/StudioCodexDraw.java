@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.DrawSources;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
@@ -59,12 +60,13 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
             activity(Phase.CONNECTING);
             var preview = new Preview();
             var reply = agent.executeMeteredRound(message, ResearchAgent.UNTIL_COMPLETION, preview);
+            // Keep a public draft visible even if this turn lacks verified search receipts.
+            preview.complete(reply.text());
             // Only the native tool receipts count. A URL in the candidate JSON proves nothing.
             if (reply.searchSources().isEmpty()
                     || reply.searchSources().stream().anyMatch(url -> ResponsesClient.publicPage(url).isEmpty())) {
                 throw new SearchFailure(DrawProblem.SEARCH_UNVERIFIED);
             }
-            if (!preview.visible) preview.accept(reply.text());
             if (output instanceof DrawSources trace) trace.drawSources(reply.searchSources(), List.of());
             activity(Phase.COMPLETED);
             return reply.text();
@@ -116,21 +118,39 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
         if (output instanceof ResponseActivity listener) listener.activity(phase);
     }
 
-    private final class Preview implements ResponseActivity {
-        private boolean visible;
+    private final class Preview implements CodexAppServer.DrawPreview {
+        private final StringBuilder draft = new StringBuilder();
 
         @Override public void activity(Phase phase) {
-            if (phase == Phase.RETRYING) visible = false;
+            if (phase == Phase.RETRYING) draft.setLength(0);
             // Only public text and the verified final reply can establish these two stages.
             if (phase != Phase.GENERATING && phase != Phase.COMPLETED) StudioCodexDraw.this.activity(phase);
         }
 
         @Override public void accept(String text) {
-            if (!text.isBlank()) {
-                visible = true;
-                StudioCodexDraw.this.activity(Phase.GENERATING);
-            }
+            draft.append(text);
+            if (!text.isBlank()) StudioCodexDraw.this.activity(Phase.GENERATING);
             output.accept(text);
+        }
+
+        void complete(String answer) {
+            // A final item can arrive with no deltas or only a streamed prefix. Commentary and
+            // search events never consume any of the final answer's prefix.
+            if (answer.contentEquals(draft)) return;
+            if (answer.startsWith(draft.toString())) accept(answer.substring(draft.length()));
+            else accept("\n" + answer);
+        }
+
+        @Override public void searchQuery(String query) {
+            if (output instanceof ResponseActivity listener) listener.searchQuery(query);
+        }
+
+        @Override public void openedPage(String url) {
+            if (output instanceof ResponseActivity listener) listener.openedPage(url);
+        }
+
+        @Override public void drawCommentary(String text) {
+            if (output instanceof ResponseActivity listener) listener.drawCommentary(text);
         }
     }
 

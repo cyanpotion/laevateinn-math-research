@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.provider.ChatMaterials;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
@@ -719,6 +720,9 @@ public final class CodexAppServer implements AutoCloseable {
         boolean resetOnSteer();
     }
 
+    /** Draws keep commentary and search activity separate from the streamed candidate JSON. */
+    public interface DrawPreview extends ResponseActivity { }
+
     private void signal(Consumer<String> onDelta, Phase phase) {
         if (!interruptRequested && onDelta instanceof ResponseActivity listener) listener.activity(phase);
     }
@@ -727,6 +731,7 @@ public final class CodexAppServer implements AutoCloseable {
         long deadline = System.nanoTime() + timeout.toNanos();
         var usage = new TurnUsage(tokenBaseline);
         var searches = webSearch ? new CodexWebEvidence() : null;
+        var draw = onDelta instanceof DrawPreview preview ? preview : null;
         var citations = chatCitations ? new CodexChatCitations() : null;
         String answerId = null;
         var pendingSearches = new HashMap<String, Long>();
@@ -877,6 +882,7 @@ public final class CodexAppServer implements AutoCloseable {
             if (!active.equals(params.path("turnId").textValue())) {
                 continue;
             }
+            long progressAfter = Math.max(turnStarted, Math.max(lastRetry, lastSteer));
             if ("rawResponseItem/completed".equals(method)) {
                 if (searches == null) return stopRestricted();
                 JsonNode item = params.path("item");
@@ -885,8 +891,9 @@ public final class CodexAppServer implements AutoCloseable {
                     continue;
                 }
                 searches.observe(item, method, frame.sequence());
+                if (draw != null && !interruptRequested) searches.preview(item, progressAfter, draw);
                 // 0.180.0 also emits item/completed for failed page opens. Only the raw
-                // notification supplies the tool's status. Do not forward its contents.
+                // notification supplies the tool's status. Never forward the raw event.
                 Long started = pendingSearches.remove(item.path("id").textValue());
                 if (started != null && started > lastSteer
                         && "completed".equals(item.path("status").textValue())
@@ -924,6 +931,13 @@ public final class CodexAppServer implements AutoCloseable {
                 String delta = params.path("delta").textValue();
                 if (delta != null && !delta.isEmpty()) {
                     accepted = true;
+                    // A missing phase can still turn out to be commentary. In a draw only a
+                    // declared answer streams directly. The verified terminal text fills any gaps.
+                    if (draw != null) {
+                        var start = starts.get(id);
+                        if (start == null || !"final_answer".equals(start.phase()) || start.sequence() <= progressAfter)
+                            continue;
+                    }
                     if (!interruptRequested && frame.sequence() > previewAfter) onDelta.accept(delta);
                 }
             } else if ("item/started".equals(method) || "item/completed".equals(method)) {
@@ -935,9 +949,10 @@ public final class CodexAppServer implements AutoCloseable {
                 }
                 if (searches != null && "webSearch".equals(item.path("type").textValue())) {
                     searches.observe(item, method, frame.sequence());
+                    if (draw != null && !interruptRequested) searches.preview(item, progressAfter, draw);
                     String id = item.path("id").textValue();
                     if (onDelta instanceof ResponseActivity && "item/started".equals(method)
-                            && frame.sequence() > Math.max(turnStarted, Math.max(lastRetry, lastSteer))
+                            && frame.sequence() > progressAfter
                             && id != null && !id.isBlank()
                             && pendingSearches.putIfAbsent(id, frame.sequence()) == null) {
                         signal(onDelta, Phase.SEARCHING);
@@ -962,6 +977,14 @@ public final class CodexAppServer implements AutoCloseable {
                     accepted |= modelMessage(item);
                     var started = starts.remove(id);
                     long firstFrame = started == null ? frame.sequence() : started.sequence();
+                    // Check complete public messages so a secret split across deltas cannot leak.
+                    if (draw != null && !interruptRequested && firstFrame > progressAfter
+                            && "commentary".equals(item.path("phase").textValue())
+                            && (started == null || started.phase() == null || "commentary".equals(started.phase()))
+                            && !item.hasNonNull("error") && !item.hasNonNull("incomplete_details")
+                            && (!item.hasNonNull("status") || "completed".equals(item.path("status").textValue()))) {
+                        ResponsesClient.publicProgress(item.path("text").textValue()).ifPresent(draw::drawCommentary);
+                    }
                     if (!phased && item.hasNonNull("phase")) {
                         phased = true;
                         finalMessage = null;

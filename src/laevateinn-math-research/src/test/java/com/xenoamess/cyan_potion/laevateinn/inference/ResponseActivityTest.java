@@ -53,6 +53,7 @@ class ResponseActivityTest {
     private final CountDownLatch release = new CountDownLatch(1);
     private final List<Phase> phases = new ArrayList<>();
     private final List<String> previews = new ArrayList<>();
+    private final List<String> progress = new ArrayList<>();
     private HttpServer server;
 
     private final ResponseActivity listener = new ResponseActivity() {
@@ -68,6 +69,13 @@ class ResponseActivityTest {
             assertSame(caller, Thread.currentThread());
             assertEquals(GENERATING, phases.getLast());
             previews.add(value);
+        }
+
+        @Override public void searchQuery(String text) { progress.add("query " + text); }
+        @Override public void drawCommentary(String text) { progress.add("note " + text); }
+        @Override public void openedPage(String url) {
+            progress.add("page " + url);
+            release.countDown();
         }
     };
 
@@ -133,6 +141,82 @@ class ResponseActivityTest {
         assertEquals("公开", send(COMPLETED));
         assertEquals(List.of(CONNECTING, CONNECTED, ACCEPTED, SEARCHED, GENERATING, Phase.COMPLETED), phases);
         assertEquals(List.of("公开"), previews);
+        assertTrue(progress.isEmpty());
+    }
+
+    @Test void drawPublishesCompletedActionsAndCommentaryBeforeTheAnswerWithoutRepeatingSnapshots() throws Exception {
+        String search = """
+                {"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search",
+                "query":"图论","queries":["图论","树的直径","a@example.test",42],
+                "sources":[{"type":"url","url":"https://example.test/hit"}]}}""".replace("\n", "");
+        String page = """
+                {"id":"ws_2","type":"web_search_call","status":"completed",
+                "action":{"type":"open_page","url":"https://EXAMPLE.test/paper#section"}}""".replace("\n", "");
+        String comment = """
+                {"id":"m","type":"message","role":"assistant","status":"completed","phase":"commentary",
+                "content":[{"type":"output_text","text":"核对"},{"type":"output_text","text":"出处"}]}""".replace("\n", "");
+        String stream = CREATED + """
+                data: {"type":"response.web_search_call.searching","item_id":"ws_1","query":"unconfirmed"}
+
+                data: {"type":"response.output_item.done","output_index":0,"item":%s}
+
+                data: {"type":"response.output_item.added","output_index":1,"item":{"id":"m","type":"message","role":"assistant","phase":"commentary"}}
+
+                data: {"type":"response.output_text.delta","output_index":1,"item_id":"m","delta":"核对"}
+
+                data: {"type":"response.output_item.done","output_index":1,"item":%s}
+
+                data: {"type":"response.output_item.done","output_index":2,"item":%s}
+
+                """.formatted(search, comment, page);
+        String terminal = COMPLETED.replace("{\"type\":\"web_search_call\",\"status\":\"completed\"}",
+                String.join(",", search, comment, page));
+        var base = open(body -> {
+            body.write(stream.getBytes(UTF_8));
+            body.flush();
+            // Do not send the final snapshot until the live page event has reached the caller.
+            if (release.await(3, TimeUnit.SECONDS)) body.write(terminal.getBytes(UTF_8));
+        });
+        try (var client = new ResponsesClient(base)) {
+            var result = client.respondDraw("fixture", "chosen", "high", "rules", "question", listener, null);
+            assertEquals("公开", result.text());
+            assertEquals(List.of("https://example.test/paper"), result.opened());
+            assertEquals(List.of("https://example.test/hit"), result.references());
+        }
+        assertEquals(List.of("query 图论", "query 树的直径", "note 核对出处", "page https://example.test/paper",
+                "note aside"), progress);
+        assertEquals(List.of("公开"), previews);
+        assertEquals(1, requests.get());
+    }
+
+    @Test void privateItemsAndUnverifiedActionsCannotSupplyDrawProgress() throws Exception {
+        String events = CREATED + """
+                data: {"type":"response.reasoning_summary_text.delta","delta":"hidden summary"}
+
+                data: {"type":"response.output_item.done","output_index":0,"item":{"id":"r","type":"reasoning","encrypted_content":"opaque","summary":[{"type":"summary_text","text":"hidden"}]}}
+
+                data: {"type":"response.output_item.done","output_index":1,"item":{"id":"r","type":"message","role":"assistant","phase":"commentary","status":"completed","content":[{"type":"output_text","text":"borrowed id"}]}}
+
+                data: {"type":"response.output_item.done","output_index":2,"item":{"type":"message","role":"user","phase":"commentary","status":"completed","content":[{"type":"output_text","text":"prompt"}]}}
+
+                data: {"type":"response.output_item.done","output_index":3,"item":{"type":"web_search_call","status":"completed","action":{"type":"search","status":"failed","query":"failed search"}}}
+
+                data: {"type":"response.output_item.done","output_index":4,"item":{"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"http://127.0.0.1/test"}}}
+
+                data: {"type":"response.output_item.done","output_index":5,"item":{"type":"web_search_call","status":"completed","action":{"type":"find_in_page","url":"https://example.test/reference"}}}
+
+                data: {"type":"response.output_item.done","output_index":6,"item":{"type":"message","role":"assistant","phase":"commentary","status":"completed","content":[{"type":"output_text","text":"api_"},{"type":"output_text","text":"key=fixture"}]}}
+
+                data: {"type":"response.output_item.done","output_index":7,"item":{"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://example.test/paper?id=42"}}}
+
+                """;
+        String end = COMPLETED.replace("\"commentary\"", "\"partial_answer\"");
+        try (var client = new ResponsesClient(open(body -> body.write((events + end).getBytes(UTF_8))))) {
+            assertEquals("公开", client.respondDraw("fixture", "chosen", "high", "rules", "question", listener, null).text());
+        }
+        assertTrue(progress.isEmpty());
+        assertEquals(List.of("公开"), previews);
+        assertEquals(1, requests.get());
     }
 
     @Test void textDoneWithoutDeltaShowsOnceEvenWhenTheTerminalAnswerIsIdentical() throws Exception {

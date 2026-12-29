@@ -27,6 +27,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -109,10 +110,75 @@ class StudioCodexDrawTest {
                 room.notebook.topicShelf(), () -> approved, search, 2);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void publicProgressNeverConsumesTheFinalDraftAndPartialDeltasAreCompletedOnce(boolean prefix) throws Exception {
+        var events = new ArrayList<String>();
+        var draft = new ArrayList<String>();
+        var preview = new ResponseActivity() {
+            @Override public void accept(String text) { draft.add(text); }
+            @Override public void activity(Phase phase) { }
+            @Override public void drawCommentary(String text) { events.add("note " + text); }
+            @Override public void searchQuery(String query) { events.add("search " + query); }
+            @Override public void openedPage(String url) { events.add("open " + url); }
+        };
+        var draw = draw(1, "", preview);
+        var json = new ObjectMapper();
+        String first = ANSWER.substring(0, 15);
+        var stream = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"n","phase":"commentary"}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"n","delta":"Compare "}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"n","phase":"commentary","text":"Compare cube graphs."}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"s","action":{"type":"search","query":"cube graphs"}}}}
+                {"method":"rawResponseItem/completed","params":{"threadId":"T","turnId":"A","item":{"type":"web_search_call","id":"s","status":"completed","action":{"type":"search","query":"raw arguments","sources":[{"url":"https://example.org/raw"}]}}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"s","action":{"type":"search","queries":["cube graphs","cube coloring","a@example.org"]}}}}
+                """;
+        String answer = """
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":%s}}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+                """.formatted(json.writeValueAsString(ANSWER));
+        String partial = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer"}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m","delta":%s}}
+                """.formatted(json.writeValueAsString(first));
+        server.events = stream + OPEN.formatted(PAGE) + (prefix ? partial : "") + answer;
+        var result = draw.run(draw.preview(), ignored -> {});
+        assertEquals(1, result.batch().registered(), result.message());
+        assertEquals(List.of("note Compare cube graphs.", "search cube graphs", "search cube coloring",
+                "open " + PAGE), events);
+        assertEquals(prefix ? List.of(first, ANSWER.substring(first.length())) : List.of(ANSWER), draft);
+    }
+
+    @Test void privateOrForeignMessagesAndUnpairedPageEventsDoNotReachTheDraw() throws Exception {
+        var events = new ArrayList<String>();
+        var preview = new ResponseActivity() {
+            @Override public void activity(Phase phase) { }
+            @Override public void accept(String text) { events.add(text); }
+            @Override public void drawCommentary(String text) { events.add(text); }
+            @Override public void searchQuery(String query) { events.add(query); }
+            @Override public void openedPage(String url) { events.add(url); }
+        };
+        var draw = draw(1, """
+                {"method":"item/completed","params":{"threadId":"T","turnId":"B","item":{"type":"agentMessage","phase":"commentary","text":"other turn"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"reasoning","summary":["hidden"],"text":"never shown"}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"c","phase":"commentary"}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"c","delta":"mail me at "}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"c","delta":"example.test"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"c","phase":"commentary","text":"mail me at x@example.test"}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"missing"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"missing","action":{"type":"openPage","url":"https://example.org/missing"}}}}
+                """ + OPEN.formatted("https://example.org/hidden?token=private"), preview);
+        var result = draw.run(draw.preview(), ignored -> {});
+        assertEquals(0, result.batch().registered());
+        assertEquals(List.of(ANSWER), events);
+    }
+
     @Test void onlyTheFinalAttemptSuppliesOpenedPagesEvenIfTheAnswerNamesAnotherSource() throws Exception {
         var trace = new StudioDrawRequest(room.profile, output, true, 1);
         var draw = draw(1, OPEN.formatted("https://example.org/old") + """
                 {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true,"error":{"message":"private"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"progress","phase":"commentary","text":"Checking the cube."}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"q","query":"cube graph","action":null}}}
                 """ + OPEN.formatted("https://example.org/open#page"), trace);
         trace.bind(draw.requestId());
         var result = draw.run(draw.preview(), ignored -> {});
@@ -120,6 +186,11 @@ class StudioCodexDrawTest {
         assertEquals(1, result.batch().registered(), result.message());
         assertEquals(List.of("https://example.org/open"), trace.searchSources());
         assertTrue(trace.searchReferences().isEmpty());
+        var panel = new StudioDrawWait(1, System.nanoTime());
+        output.drainActivity(panel);
+        long before = panel.detailRevision();
+        assertEquals(ANSWER, output.drainTo(panel));
+        assertEquals(before + 3, panel.detailRevision(), "Only this attempt's commentary, query and page");
         assertEquals(ANSWER, output.finishTranscript());
     }
 

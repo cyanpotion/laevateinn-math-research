@@ -878,7 +878,7 @@ public final class ResearchAgent implements AutoCloseable {
             if (previewAllowed(opened, round)) delta.accept(part);
         };
         if (!(delta instanceof ResponseActivity listener)) return text;
-        return new CodexAppServer.SteerPreview() {
+        class Preview implements CodexAppServer.SteerPreview {
             @Override public boolean resetOnSteer() { return publicationApproval != null; }
             @Override public void accept(String part) { text.accept(part); }
 
@@ -886,14 +886,29 @@ public final class ResearchAgent implements AutoCloseable {
                 if (chatCitations && previewAllowed(opened, round)) listener.chatOpenedPages(pages);
             }
 
-            @Override public void activity(Phase phase) {
+            void progress(Runnable display) {
                 try {
-                    if (previewAllowed(opened, round)) listener.activity(phase);
+                    if (previewAllowed(opened, round)) display.run();
                 } catch (RuntimeException ignored) {
                     // Optional progress cannot establish acceptance or interrupt collection of the receipt.
                 }
             }
-        };
+
+            @Override public void activity(Phase phase) { progress(() -> listener.activity(phase)); }
+        }
+        if (!(listener instanceof CodexAppServer.DrawPreview)) return new Preview();
+        class Draw extends Preview implements CodexAppServer.DrawPreview {
+            @Override public void searchQuery(String query) {
+                progress(() -> listener.searchQuery(query));
+            }
+            @Override public void openedPage(String url) {
+                progress(() -> listener.openedPage(url));
+            }
+            @Override public void drawCommentary(String text) {
+                progress(() -> listener.drawCommentary(text));
+            }
+        }
+        return new Draw();
     }
 
     private boolean previewAllowed(ResearchSession opened, RoundState round) {

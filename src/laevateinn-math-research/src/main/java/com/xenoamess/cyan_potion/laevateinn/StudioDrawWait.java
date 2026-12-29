@@ -13,7 +13,7 @@ import java.util.StringJoiner;
 final class StudioDrawWait {
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x86501C),
             MUTED = new Color(0x51645B), RULE = new Color(0xC8AB70);
-    private static final int TEXT = 19, WIDTH = 708, VISIBLE = 10;
+    private static final int TEXT = 19, WIDTH = 708, VISIBLE = 10, EVENT_ROWS = 8;
     private static final int MAX_ROW = 256;
     private static final long SECOND = 1_000_000_000L;
 
@@ -27,8 +27,10 @@ final class StudioDrawWait {
     private Long acceptedAt, heartbeatAt, searchAt, generatingAt, textAt;
     private long lastEvent;
     private boolean received, discardedText, direct, reconnecting;
-    private boolean observing, cancelling;
-    private Transcript transcript = new Transcript();
+    private boolean observing, cancelling, reviewingEvents, hasDetails;
+    private long detailRevision;
+    private Transcript transcript = new Transcript(VISIBLE);
+    private Transcript events = new Transcript(EVENT_ROWS);
 
     StudioDrawWait(int count, long startNanos) {
         this(count, startNanos, false);
@@ -44,6 +46,31 @@ final class StudioDrawWait {
     boolean rechecking() { return recheck; }
 
     boolean observing() { return observing; }
+
+    // The frame clock can repaint new search terms immediately, even within one transport phase.
+    long detailRevision() { return detailRevision; }
+
+    /** A single public entry selected by the transport. Never pass raw frames or private reasoning. */
+    void detail(String text) {
+        if (cancelling || text == null || text.isBlank()) return;
+        hasDetails = true;
+        events.append(text.strip() + "\n");
+        detailRevision++;
+    }
+
+    private void milestone(long instant, String label) {
+        events.append(clock(Math.max(0, instant - start) / SECOND) + "    " + label + "\n");
+        detailRevision++;
+    }
+
+    private Transcript current() { return transcript.empty() || reviewingEvents ? events : transcript; }
+
+    private void clearPreview() {
+        if (!events.empty() || !transcript.empty()) detailRevision++;
+        transcript = new Transcript(VISIBLE);
+        events = new Transcript(EVENT_ROWS);
+        hasDetails = reviewingEvents = false;
+    }
 
     void progress(String text) {
         // The status label belongs to this request. Only transport events reset its clocks.
@@ -62,7 +89,8 @@ final class StudioDrawWait {
             case GENERATING -> "正在接收公开正文";
             case COMPLETED -> "已收到回复，等待审核结果";
             case STALLED -> "等待服务进展超时";
-            case null, default -> acceptedAt == null ? null : "服务已受理，等待检索进度";
+            case null, default -> hasDetails ? "收到公开进展，等待正文"
+                    : acceptedAt == null ? null : "服务已受理，等待检索进度";
         };
         if (milestone == null) return progress;
         if (recheck) milestone = "复核原题，" + milestone;
@@ -80,7 +108,7 @@ final class StudioDrawWait {
         // Both routes replay the answer from the start. Drop the failed attempt even when the player
         // was reading an older row or had never opened the transcript. Keep this turn's clocks.
         discardedText |= textAt != null;
-        transcript = new Transcript();
+        clearPreview();
         heartbeatAt = searchAt = generatingAt = textAt = null;
         lastSearch = null;
     }
@@ -95,6 +123,8 @@ final class StudioDrawWait {
     }
 
     void activity(Phase next, long nowNanos) {
+        if (cancelling) return;
+        boolean firstPulse = heartbeatAt == null && searchAt == null && textAt == null && !hasDetails;
         // Establishing the transport and a local timeout are not progress events.
         if (next == Phase.CONNECTING || next == Phase.CONNECTED) {
             if (!reconnecting) resetActivity();
@@ -118,8 +148,15 @@ final class StudioDrawWait {
             lastEvent = nowNanos;
             received = true;
         }
+        Phase previous = phase;
         if (next != Phase.HEARTBEAT || phase == null || phase == Phase.CONNECTING || phase == Phase.CONNECTED) {
             phase = next;
+        }
+        // Repeated heartbeats are liveness only. GENERATING can precede a whitespace-only delta.
+        if (next == Phase.HEARTBEAT) {
+            if (firstPulse) milestone(nowNanos, "收到保活信号，服务仍有回应");
+        } else if (next != Phase.GENERATING && (previous != next || next == Phase.RETRYING)) {
+            milestone(nowNanos, next == Phase.ACCEPTED ? "服务已受理请求" : stage());
         }
     }
 
@@ -151,7 +188,7 @@ final class StudioDrawWait {
 
     private boolean onlyHeartbeats() {
         return acceptedAt != null && heartbeatAt != null && heartbeatAt >= acceptedAt
-                && searchAt == null && textAt == null;
+                && searchAt == null && textAt == null && !hasDetails;
     }
 
     // Heartbeats may include private activity. They never prove that a search ran or text arrived.
@@ -162,6 +199,7 @@ final class StudioDrawWait {
                     : "等待连接恢复后接收本轮公开正文。";
         }
         if (searchAt == null && textAt == null) {
+            if (hasDetails) return "已收到公开进展，正在等待正文。";
             if (acceptedAt == null) return "";
             return "受理后已等待 " + clock(Math.max(0, now - acceptedAt) / SECOND) + "  ·  尚无检索进度或公开正文";
         }
@@ -189,7 +227,7 @@ final class StudioDrawWait {
     boolean requestCancel() {
         if (cancelling) return false;
         cancelling = true;
-        transcript = new Transcript();
+        clearPreview();
         return true;
     }
 
@@ -197,14 +235,16 @@ final class StudioDrawWait {
         switch (id) {
             case "draw_live" -> observing = true;
             case "draw_animation" -> observing = false;
-            case "draw_latest" -> transcript.follow();
+            case "draw_latest" -> current().follow();
+            case "draw_events" -> reviewingEvents = true;
+            case "draw_text" -> reviewingEvents = false;
             default -> throw new IllegalArgumentException();
         }
     }
 
     void scroll(double offset) {
         if (!observing || !Double.isFinite(offset) || offset == 0) return;
-        transcript.scroll(offset);
+        current().scroll(offset);
     }
 
     void append(String delta) {
@@ -275,12 +315,15 @@ final class StudioDrawWait {
 
     private static final class Transcript {
         private final ArrayList<Block> blocks = new ArrayList<>();
+        private final int visible;
         private long length;
         private boolean carriage;
         private char high;
         private FontMetrics metrics;
         private Row reading; // null follows the latest row
         private double fraction;
+
+        Transcript(int visible) { this.visible = visible; }
 
         boolean empty() { return blocks.isEmpty(); }
 
@@ -323,7 +366,7 @@ final class StudioDrawWait {
 
         private Row bottom() {
             int last = blocks.size() - 1;
-            return move(new Row(last, block(last).rows - 1), 1 - VISIBLE);
+            return move(new Row(last, block(last).rows - 1), 1 - visible);
         }
 
         private long position(Row row) {
@@ -352,7 +395,7 @@ final class StudioDrawWait {
             }
         }
 
-        void paint(StudioCanvas c) {
+        void paint(StudioCanvas c, int y) {
             metrics = c.metrics(TEXT);
             Row bottom = bottom();
             Row top = reading == null ? bottom : reading;
@@ -361,11 +404,11 @@ final class StudioDrawWait {
             var g = c.g;
             var clip = g.getClip();
             try {
-                g.clipRect(98, 261, WIDTH, 286);
+                g.clipRect(98, y, WIDTH, visible * 29 - 4);
                 int page = top.block, index = top.index;
-                for (int i = 0; i < VISIBLE && page < blocks.size(); i++) {
+                for (int i = 0; i < visible && page < blocks.size(); i++) {
                     Block current = block(page);
-                    c.text(current.row(index), 98, 281 + i * 29, TEXT, INK);
+                    c.text(current.row(index), 98, y + 20 + i * 29, TEXT, INK);
                     if (++index == current.rows) {
                         index = 0;
                         page++;
@@ -376,11 +419,12 @@ final class StudioDrawWait {
             }
             long end = position(bottom);
             if (end > 0) {
-                int thumb = Math.max(22, (int) (270 * (length - end) / length));
+                int track = visible * 29 - 20;
+                int thumb = Math.max(22, (int) (track * (length - end) / length));
                 g.setColor(new Color(0xE6D9B9));
-                g.fillRoundRect(820, 269, 5, 270, 5, 5);
+                g.fillRoundRect(820, y + 8, 5, track, 5, 5);
                 g.setColor(new Color(0x618577));
-                g.fillRoundRect(820, 269 + (int) (position(top) * (270 - thumb) / end), 5, thumb, 5, 5);
+                g.fillRoundRect(820, y + 8 + (int) (position(top) * (track - thumb) / end), 5, thumb, 5, 5);
             }
         }
     }
@@ -471,17 +515,33 @@ final class StudioDrawWait {
         g.drawRoundRect(74, 211, 770, 349, 16, 16);
         g.drawLine(96, 255, 821, 255);
         c.title("灵感实录", 96, 243, 23, INK);
-        String scope = transcriptHeader(now);
+        String scope = reviewingEvents ? "本轮服务事件" : transcriptHeader(now);
         c.text(scope, 821 - c.width(scope, 17), 242, 17, MUTED);
-        if (transcript.empty()) {
-            boolean waiting = waitingForText();
-            centered(c, discardedText && waiting ? "等待重新接收本轮正文" : "暂未收到公开文字",
-                    waiting ? 350 : 383, 23, INK);
-            centered(c, emptyHint(), waiting ? 395 : 426, 18, MUTED);
-            if (waiting) centered(c, backgroundHint(now), 451, 18, GOLD);
+        if (!events.empty() && !transcript.empty()) {
+            c.button(reviewingEvents ? "draw_text" : "draw_events", reviewingEvents ? "看正文" : "看进度",
+                    357, 218, 89, 32, false, true);
+        }
+        if (current() == transcript) {
+            transcript.paint(c, 261);
             return;
         }
-        transcript.paint(c);
+        if (cancelling) {
+            centered(c, emptyHint(), 408, 20, MUTED);
+            return;
+        }
+        g.setColor(new Color(0xE7EFE6));
+        g.fillRoundRect(96, 265, 726, 43, 12, 12);
+        c.text("公开进度", 110, 294, 20, INK);
+        String guide = reviewingEvents ? "点「看正文」回到刚才的阅读位置。"
+                : waitingForText() ? "收到公开正文后自动切换。" : "题卡以本机审核结果为准。";
+        c.text(guide, 805 - c.width(guide, 17), 293, 17, MUTED);
+        if (events.empty()) {
+            centered(c, stage(), 362, 21, INK);
+            centered(c, emptyHint(), 401, 19, MUTED);
+            centered(c, backgroundHint(now), 449, 18, GOLD);
+        } else {
+            events.paint(c, 319);
+        }
     }
 
     private void footer(StudioCanvas c, long now) {
@@ -498,16 +558,16 @@ final class StudioDrawWait {
         }
         c.button(observing ? "draw_animation" : "draw_live", observing ? "返回动画" : "灵感实录",
                 590, 615, 110, 42, true, true);
-        boolean empty = observing && transcript.empty();
-        if (empty && searchAt == null) {
+        boolean empty = observing && current().empty();
+        if (empty) {
             centered(c, "按 Esc 返回动画。取消无法撤回已发出的请求。", 699, 17, GOLD);
             return;
         }
         String detail = activityDetail(now);
         if (detail.isEmpty()) detail = observing ? "题卡以本机审核结果为准。"
-                : "动画中的牌背仅作示意。打开「灵感实录」可查看公开文字。";
+                : "动画中的牌背仅作示意。打开「灵感实录」可查看公开进度和正文。";
         centered(c, detail, 687, 17, MUTED);
-        String help = observing ? (empty ? "" : "用滚轮回看，滚到底部恢复跟随。") + "按 Esc 返回动画。" : backgroundHint(now);
+        String help = observing ? "用滚轮回看，滚到底部恢复跟随。按 Esc 返回动画。" : backgroundHint(now);
         centered(c, help + "取消无法撤回已发出的请求。", 716, 17, GOLD);
     }
 

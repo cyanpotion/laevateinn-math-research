@@ -1444,6 +1444,12 @@ public final class Advisor implements AutoCloseable {
                             ? guarded(request, round, observer::stopped) : ignored -> {};
             private final Consumer<List<String>> opened = listener == null ? ignored -> {}
                     : presentation(request, grant, round, listener::chatOpenedPages);
+            private final Consumer<String> queries = listener == null || lookup != Lookup.DRAW ? ignored -> {}
+                    : presentation(request, grant, round, listener::searchQuery);
+            private final Consumer<String> pages = listener == null || lookup != Lookup.DRAW ? ignored -> {}
+                    : presentation(request, grant, round, listener::openedPage);
+            private final Consumer<String> commentary = listener == null || lookup != Lookup.DRAW ? ignored -> {}
+                    : presentation(request, grant, round, listener::drawCommentary);
 
             @Override public UUID clientRequestId() {
                 return listener != null && currentRequest() == request ? listener.clientRequestId() : null;
@@ -1470,6 +1476,9 @@ public final class Advisor implements AutoCloseable {
             @Override public void receipt(Receipt value) { receipts.accept(value); }
             @Override public void stopped(ResponsesClient.StreamStop stop) { stops.accept(stop); }
             @Override public void chatOpenedPages(List<String> pages) { opened.accept(pages); }
+            @Override public void searchQuery(String text) { queries.accept(text); }
+            @Override public void openedPage(String url) { pages.accept(url); }
+            @Override public void drawCommentary(String text) { commentary.accept(text); }
             @Override public void accept(String text) { textPreview.accept(text); }
             @Override public void activity(Phase phase) { phases.accept(phase); }
         };
