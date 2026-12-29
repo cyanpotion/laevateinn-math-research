@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -48,6 +49,8 @@ final class LessonRevisionTest {
         var card = book.topics().add("Trees", "When does a finite tree contain an edge?");
         var id = book.start(card.id(), "", 1).id();
         String quote = variant.equals("private") ? "Contact the author at private@example.org." : BEFORE;
+        if (variant.startsWith("short")) quote = "n > 0";
+        if (variant.equals("numbers")) quote = "1 > 0";
         boolean wrapped = variant.startsWith("wrapped");
         if (wrapped) quote = WRAPPED_BEFORE;
         if (variant.equals("wrapped-blank")) quote = quote.replace("\n", "\n\n");
@@ -55,9 +58,9 @@ final class LessonRevisionTest {
         String original = PRIVATE + "\n\n" + quote;
         if (variant.equals("wrapped-duplicate")) original += "\n" + BEFORE;
         if (variant.equals("wrapped-private")) original += " private@example.org";
-        if (variant.equals("duplicate")) original += "\n" + quote;
+        if (variant.equals("duplicate") || variant.equals("short-duplicate")) original += "\n" + quote;
         if (variant.equals("whole")) original = quote;
-        if (variant.equals("attribution")) original = PRIVATE + "\nAuthor: " + quote;
+        if (variant.equals("attribution") || variant.equals("short-attribution")) original = PRIVATE + "\nAuthor: " + quote;
         book.saveDraft(id, 0, "Trees", original);
         String old = Stage.revisionOf(book, id);
         var run = ResearchRun.start(id, 3, 1).dispatch(old, "test-optimization");
@@ -113,7 +116,31 @@ final class LessonRevisionTest {
         verifyOptimization(WRAPPED_BEFORE, WRAPPED_AFTER, "7至8");
     }
 
+    @Test void aShortRevisedHypothesisSurvivesOptimizationAndAutomaticShelving() throws Exception {
+        var ready = optimize("A tree on $n$ vertices contains an edge if $n > 0$.", "n > 0", "n > 1", true);
+        verifyShelving(ready, "n > 0", 7, "n > 1", 7);
+    }
+
+    @Test void aShortQuoteStillRequiresTheExactArchivedTextAndEdition() throws Exception {
+        var c = reserve(ready("short"));
+        String prompt = stage.context(c);
+        String locator = "【第1版正文第3行】n > 0";
+        assertTrue(prompt.contains(locator));
+        for (var wrong : List.of("【第1版正文第3行】n>0", "【第2版正文第3行】n > 0", "【第1版正文第3行】n > 1")) {
+            var response = new Stage.Answer(data(prompt).put("anchor", wrong), "local", false);
+            assertTrue(stage.apply(c, response, null).receipts().isEmpty());
+        }
+        assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
+    }
+
     private void verifyOptimization(String before, String after, String lines) throws Exception {
+        var ready = optimize(before, before, after, false);
+        String material = stage.context(ready);
+        assertTrue(material.contains("【第1版正文第" + lines + "行】" + BEFORE));
+        assertTrue(material.contains("【第2版正文第" + lines + "行】" + AFTER));
+    }
+
+    private Stage.Context optimize(String statement, String before, String after, boolean approved) throws Exception {
         assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
         copyRules(2);
         var profile = home.resolve("profile");
@@ -122,7 +149,7 @@ final class LessonRevisionTest {
         var id = book.start(card.id(), "", 1).id();
         String support = "Any path joining two distinct vertices uses at least one edge.";
         String body = "# Abstract\nWe study edge existence.\n\n# Introduction\nWe use finite trees as in [1].\n\n"
-                + "Theorem. " + before + "\n\n# Proof\n" + support
+                + "Theorem. " + statement + "\n\n# Proof\n" + support
                 + "\n\n# References\n[1] Synthetic example, Trees (2020). https://example.org/trees";
         book.saveDraft(id, 0, "Trees", body);
         String old = Stage.revisionOf(book, id);
@@ -135,11 +162,14 @@ final class LessonRevisionTest {
         assertTrue(code.find());
         var data = JSON.createObjectNode().put("binding", code.group(1)).putNull("journal").putNull("route")
                 .put("targetPercent", 50).put("title", "Trees").put("body", body.replace(before, after))
-                .put("claim", after).put("support", support).put("before", before).put("after", after)
+                .put("claim", statement.replace(before, after)).put("support", support)
+                .put("before", before).put("after", after)
                 .put("question", "有限树何时至少有一条边").put("deferred", "暂缓无限图上的类似问题")
                 .put("weakness", "此前遗漏单点树").put("impact", "排除单个顶点的情形")
                 .put("assessment", "补足必要的顶点数假设").putNull("estimate").put("stop", "continue");
-        var edit = optimization.apply(c, new Stage.Answer(data, "synthetic", false), null);
+        var answer = approved ? new Stage.Answer(data, "synthetic", true, Instant.now(), Instant.now(), false,
+                StepReport.Meaning.INCOMPLETE, List.of(), null, null, true) : new Stage.Answer(data, "synthetic", false);
+        var edit = optimization.apply(c, answer, null);
         assertTrue(edit.receipts().stream().anyMatch(r -> r.check() == Check.REVISIONS), edit.gaps()::toString);
         assertTrue(book.articleBuildVerified(id, 2));
         var report = new StepReport(edit.revision(), "继续修订", StepReport.Meaning.INCOMPLETE,
@@ -150,10 +180,10 @@ final class LessonRevisionTest {
             run = LegacySkip.skip(sent.finish(sent.pending().id(), StepReport.unverified(edit.revision(), PRIVATE)));
         }
         book.saveRun(id, run);
-        String material = stage.context(new Stage.Context(book, home, profile, run, 2, 50, edit.revision()));
-        assertTrue(material.contains("【第1版正文第" + lines + "行】" + BEFORE));
-        assertTrue(material.contains("【第2版正文第" + lines + "行】" + AFTER));
+        var ready = new Stage.Context(book, home, profile, run, 2, 50, edit.revision());
+        String material = stage.context(ready);
         assertFalse(material.contains("此前遗漏单点树") || material.contains(support));
+        return ready;
     }
 
     private void copyRules(int step) throws Exception {
@@ -161,13 +191,21 @@ final class LessonRevisionTest {
         for (String name : new RuleLoader(rules).snapshot(step, RuleLoader.Role.COORDINATOR).paths()) {
             var file = home.resolve(rules).resolve(name);
             Files.createDirectories(file.getParent());
-            Files.copy(rules.resolve(name), file);
+            if (Files.notExists(file)) Files.copy(rules.resolve(name), file);
         }
     }
 
     @Test void pilotUsesOnlyCommittedExcerptsAndStoresOnlyTheTwoVerifiedLocations() throws Exception {
-        var ready = ready("valid");
+        verifyShelving(ready("valid"), BEFORE, 3, AFTER, 2);
+    }
+
+    private void verifyShelving(Stage.Context ready, String before, int from, String after, int to) throws Exception {
         copyRules(7);
+        String old = "【第1版正文第" + from + "行】" + before;
+        String revised = "【第2版正文第" + to + "行】" + after;
+        String prompt = stage.context(ready);
+        assertTrue(prompt.contains(old));
+        assertTrue(prompt.contains(revised));
         String summary = "研究经验整理完成。如果下次要证明一棵树至少有一条边，先检查单顶点情形。";
         var calls = new AtomicInteger();
         var channel = new ResearchPilot.Channel() {
@@ -176,11 +214,11 @@ final class LessonRevisionTest {
                 assertEquals(1, calls.incrementAndGet());
                 assertEquals(7, step);
                 assertFalse(search || independent);
-                assertTrue(message.input().contains(ANCHOR));
-                assertTrue(message.input().contains("【第2版正文第2行】" + AFTER));
+                assertTrue(message.input().contains(old));
+                assertTrue(message.input().contains(revised));
                 assertFalse(message.input().contains(PRIVATE));
                 assertFalse(message.input().contains(PATH));
-                var fields = data(message.input());
+                var fields = data(message.input()).put("anchor", old);
                 fields.putObject("selfCheck").put("evidence", true).put("scope", true).put("nextAction", true);
                 return """
                         {"status":"COMPLETE","summary":"%s","quote":"整理完成","gaps":[],"data":%s}
@@ -200,11 +238,15 @@ final class LessonRevisionTest {
         assertEquals(ResearchRun.Action.PASS, last.action());
         assertEquals(summary, last.report().reply());
         assertTrue(last.report().gaps(7).isEmpty());
-        var lesson = new LessonBook(home).inspect(reopened.store(), ready.id(), 3).lessons().getFirst();
-        assertEquals("第 1 版正文第 3 行，修订后第 2 版正文第 2 行", lesson.evidence());
+        assertEquals(Notebook.Kind.COMPLETED, reopened.kind(ready.id()));
+        var savedBook = new LessonBook(home).inspect(reopened.store(), ready.id(), ready.edition());
+        assertTrue(savedBook.indexed() && savedBook.checklistReady());
+        assertEquals(1, savedBook.lessons().size());
+        assertEquals("第 1 版正文第 " + from + " 行，修订后第 2 版正文第 " + to + " 行",
+                savedBook.lessons().getFirst().evidence());
         for (String file : List.of(ready.id() + ".md", "README.md", "paper_checklist.md")) {
             String text = Files.readString(home.resolve("paper_lessons_learned").resolve(file));
-            assertFalse(text.contains(BEFORE) || text.contains(AFTER) || text.contains(PRIVATE));
+            assertFalse(text.contains(before) || text.contains(after) || text.contains(PRIVATE));
         }
     }
 
@@ -256,7 +298,7 @@ final class LessonRevisionTest {
     @ParameterizedTest
     @ValueSource(strings = {"foreign", "version", "invented", "restored", "private", "attribution", "duplicate", "whole",
             "wrapped-blank", "wrapped-splice", "wrapped-mismatch", "wrapped-duplicate", "wrapped-private",
-            "wrapped-contact"})
+            "wrapped-contact", "short-duplicate", "short-attribution", "numbers"})
     void unverifiedAmbiguousPrivateOrRestoredExcerptsAreNeverOfferedOrAccepted(String variant) throws Exception {
         var c = reserve(ready(variant));
         var prompt = stage.context(c);

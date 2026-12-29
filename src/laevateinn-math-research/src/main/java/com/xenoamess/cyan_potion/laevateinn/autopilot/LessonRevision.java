@@ -29,6 +29,8 @@ record LessonRevision(Anchor before, Anchor after, String source) {
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final Pattern VERSION = Pattern.compile("v([1-9][0-9]*)-[a-f0-9]{64}");
+    private static final Pattern ENGLISH_LETTER = Pattern.compile("[A-Za-z]");
+    private static final Pattern HAN = Pattern.compile("\\p{IsHan}");
 
     @Override public String toString() { return "LessonRevision[local]"; }
 
@@ -125,9 +127,11 @@ record LessonRevision(Anchor before, Anchor after, String source) {
     }
 
     private static boolean eligible(String quote) {
+        // A single variable can identify the revised condition. The archived texts below
+        // establish its location and the change, even for an excerpt such as "n > 0".
         return quote != null && !quote.endsWith("\n") && !quote.endsWith("\r")
                 && quote.lines().allMatch(LessonSubmission::singleLine)
-                && OptimizeStageProposal.quoteFormat(quote) && safe(quote);
+                && ENGLISH_LETTER.matcher(quote).find() && !HAN.matcher(quote).find() && safe(quote);
     }
 
     private static boolean safe(String text) {
