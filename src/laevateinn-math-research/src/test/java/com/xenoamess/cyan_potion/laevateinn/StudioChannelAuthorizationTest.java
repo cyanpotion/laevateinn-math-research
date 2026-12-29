@@ -126,6 +126,7 @@ final class StudioChannelAuthorizationTest {
         var id = book.startReviewed(book.topics().add("Trees", "Count edges."), "", 10, Notebook.Harness.DIRECT).id();
         book.saveDraft(id, 0, "Trees", "A singleton tree has no edges.");
         try (var fresh = new StudioChannel(room, id, profile, 70, step)) {
+            assertTrue(fresh.description().contains("Crossref"));
             var result = fresh.coordinateReview(UUID.randomUUID(), new Message("Check.", "Examine the boundary."),
                     false, step, Stage.revisionOf(book, id), null);
             assertEquals("done", result.text());
@@ -135,6 +136,8 @@ final class StudioChannelAuthorizationTest {
             assertEquals("web_search", sent.get().at("/tools/0/type").asText());
             assertEquals("research_tools", sent.get().at("/tools/1/name").asText());
             assertTrue(sent.get().required("instructions").asText().contains("按需使用 web_search"));
+            // No approved frozen materials on this call.
+            assertFalse(sent.get().path("tools").toString().contains("publication_updates"));
             assertEquals(Outcome.COMPLETED, BudgetLog.load(profile).receipts().getLast().usage().outcome());
         }
     }

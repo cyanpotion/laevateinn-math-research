@@ -88,6 +88,15 @@ public final class ResearchTools {
                 ? evidence.read(name, args) : handler.invoke(name, args), proofInventory, seen);
     }
 
+    public ResearchTools withPublicationUpdates(PublicationUpdates updates) {
+        if (readOnlyReview()) throw new IllegalStateException("Independent review has no local network tools");
+        Objects.requireNonNull(updates);
+        var tools = new ArrayList<>(definitions);
+        tools.add(PublicationUpdates.definition());
+        return new ResearchTools(tools, (name, args) -> PublicationUpdates.NAME.equals(name)
+                ? updates.call(args) : handler.invoke(name, args), proofInventory, seen);
+    }
+
     public List<Definition> definitions() { return definitions; }
 
     public boolean proofInventory() { return proofInventory; }

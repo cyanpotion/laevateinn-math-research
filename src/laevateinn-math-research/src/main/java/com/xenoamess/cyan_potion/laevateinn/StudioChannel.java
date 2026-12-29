@@ -9,7 +9,9 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.RevisionProof;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.provider.PublicationUpdates;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
+import com.xenoamess.cyan_potion.laevateinn.tracking.PublicLiteratureService;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ManuscriptScratch;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.PaperWorkspace;
 import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch;
@@ -219,7 +221,8 @@ final class StudioChannel implements ResearchPilot.Channel {
             if (routes.coordinatorCanSearch()) {
                 text.append("\n按需检索　").append(coordinator).append("　");
                 if (firstStep <= 5) text.append("第 5 步协调修稿、");
-                text.append("第 6 步补审主笔。可不检索，检索来源保存在本篇本机记录中。");
+                text.append("第 6 步补审主笔。可不检索，检索来源保存在本篇本机记录中。")
+                        .append("\n主笔可向 Crossref 匿名查询公开期刊 DOI 的更正和撤稿记录，结果发回模型。");
             }
             text.append("\n不检索　").append(coordinator).append("　");
             text.append(firstStep <= 4 ? "第 4 步形式化、" : "修稿后按需回到第 4 步形式化、");
@@ -474,15 +477,32 @@ final class StudioChannel implements ResearchPilot.Channel {
                 try {
                     if (activity != null) work.onProofActivity(activity);
                     var tools = work.tools(step >= 4 && step <= 6, proofFiles);
+                PublicationUpdates updates = null;
                     if (review != null) {
                         if (!revision.equals(review.revision()) || !canReadReview(review, step, request, false))
                             throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
                         if (!review.documents().isEmpty())
                             tools = tools.withEvidence(review.documents(), () -> canReadReview(review, step, request, false));
                         instructions = withReview(instructions, review);
+                    if (search == WebSearch.OPTIONAL && routes.coordinatorCanSearch()) {
+                        updates = new PublicationUpdates(new PublicLiteratureService(network),
+                                () -> approvedRoute.equals(network.setting()) && canReadReview(review, step, request, false));
+                        tools = tools.withPublicationUpdates(updates);
+                        instructions = new Message(instructions.instructions() + """
+
+                                查证更正和撤稿时，可用 research_tools.publication_updates 查询 Crossref。
+                                只填从公开来源核实过的期刊 DOI。根据题名核对版本，按 updated-by 找通知，
+                                再查通知 DOI 的 update-to 核实对应关系。结合原文判断影响，记录来源和查证范围。
+                                查不到更新只表示该索引未列出。返回的 url 可原样用于 sourceUrls。
+                                这些记录不能代替引用原文或第 6 步的独立核验。
+                                """, instructions.input());
+                    }
                     }
                     sending = true;
                     response = sendObserved(request, instructions, search, false, step, tools);
+                // Only optional coordinator sources. Never satisfy a required web search with local metadata.
+                if (updates != null) response = new ResearchPilot.Response(response.text(),
+                        updates.includeIn(response.searchSources()), response.sources(), response.manuscript());
                 } catch (IOException failure) {
                     // A tool can finish before a continuation loses its connection or budget. Recover
                     // the local edits while keeping the original delivery outcome for the scheduler.

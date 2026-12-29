@@ -168,6 +168,14 @@ public final class ResponsesJourney implements AutoCloseable {
                 "run_shell", "search_files", "write_file"));
         if (proofTrial) expected.add("apply_patch_and_check");
         if (evidence) expected.add("read_evidence");
+        if (evidence && !independent) {
+            expected.add("publication_updates");
+            var update = definitions.valueStream().filter(d -> "publication_updates".equals(d.path("name").asText()))
+                    .findFirst().orElseThrow().path(schema);
+            assertFalse(update.path("additionalProperties").asBoolean(true));
+            assertEquals(List.of("doi"), update.path("required").valueStream().map(JsonNode::asText).toList());
+            assertEquals("string", update.at("/properties/doi/type").asText());
+        }
         assertEquals(expected.stream().sorted().toList(),
                 definitions.valueStream().map(tool -> tool.path("name").asText()).sorted().toList());
         if (evidence) {
