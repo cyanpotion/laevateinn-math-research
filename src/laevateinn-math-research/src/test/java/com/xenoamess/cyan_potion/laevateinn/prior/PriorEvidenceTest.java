@@ -53,6 +53,15 @@ class PriorEvidenceTest {
         assertNotEquals(key("https://example.org/A?a=1"), key("https://example.org/A?a=2"));
     }
 
+    @Test void indexesLongPublicUrlsUsingTheEntirePathAndQuery() {
+        String path = "/journal/" + "volume/".repeat(400) + "paper?edition=";
+        String url = "HTTPS://JOURNAL.EXAMPLE.ORG:443" + path;
+        assertEquals("https://journal.example.org" + path + "1", key(url + "1#proof"));
+        assertNotEquals(key(url + "1"), key(url + "2"));
+        assertThrows(IllegalArgumentException.class, () -> key("https://user@journal.example.org" + path));
+        assertThrows(IllegalArgumentException.class, () -> key(url + "1\u202E"));
+    }
+
     @Test void unknownRevisionsAreFlaggedAndOnlySameVersionLocatorsCanConflict() {
         var rows = parse("""
                 题名=Paths

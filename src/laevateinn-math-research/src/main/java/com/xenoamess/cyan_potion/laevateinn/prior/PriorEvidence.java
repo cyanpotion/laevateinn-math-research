@@ -15,6 +15,7 @@ final class PriorEvidence {
     private static final Set<String> FIELDS = Set.of("题名", "来源", "定位", "范围", "差异", "关系");
     private static final Set<String> RELATIONS = Set.of("待核", "已覆盖", "部分重合", "不同");
     private static final int MAX_FORM = 131_072;
+    private static final int MAX_BARE_IDENTIFIER = 2048;
     private static final Pattern PRIVATE_PARAMETER = Pattern.compile(
             "(?i)(?:^|[?&#;])\\s*(?:(?:access|refresh|id)[_-]?token|token|api[_-]?key|"
                     + "x-(?:amz|goog)-signature|signature|sig|authorization|password)\\s*=");
@@ -27,7 +28,7 @@ final class PriorEvidence {
 
     // Enforce this at save time only, so players can still open and repair older private sheets.
     static boolean hasPrivateLink(Entry entry) {
-        if (!entry.source().regionMatches(true, 0, "https://", 0, 8)) return false;
+        if (!isHttps(entry.source())) return false;
         URI uri = URI.create(entry.source());
         return (uri.getQuery() != null && PRIVATE_PARAMETER.matcher(uri.getQuery()).find())
                 || (uri.getFragment() != null && PRIVATE_PARAMETER.matcher(uri.getFragment()).find());
@@ -36,7 +37,7 @@ final class PriorEvidence {
     record Entry(String title, String source, String location, String scope, String difference, String relation) {
         Entry {
             title = field(title, 512);
-            source = field(source, 2048);
+            source = sourceField(source);
             location = field(location, 256);
             scope = field(scope, 1024);
             difference = field(difference, 1024);
@@ -50,6 +51,15 @@ final class PriorEvidence {
         String version() {
             return identify(source).version();
         }
+    }
+
+    private static boolean isHttps(String source) {
+        return source.regionMatches(true, 0, "https://", 0, 8);
+    }
+
+    private static String sourceField(String value) {
+        // Keep full paths and queries for indexing and credential checks within the sheet budget.
+        return field(value, value != null && isHttps(value.stripLeading()) ? MAX_FORM : MAX_BARE_IDENTIFIER);
     }
 
     private static String field(String value, int max) {
@@ -117,8 +127,8 @@ final class PriorEvidence {
     private record Source(String key, String version) {}
 
     private static Source identify(String source) {
-        String id = field(source, 2048);
-        if (id.regionMatches(true, 0, "https://", 0, 8)) {
+        String id = sourceField(source);
+        if (isHttps(id)) {
             URI url;
             try {
                 url = new URI(id);

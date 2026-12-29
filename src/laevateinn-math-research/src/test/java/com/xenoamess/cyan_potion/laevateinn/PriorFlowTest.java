@@ -63,6 +63,31 @@ final class PriorFlowTest {
         assertEquals(1, reopened.store().open(first).versions().size());
     }
 
+    @Test void longJournalUrlSurvivesReopeningButLateCredentialsStayOut(@TempDir Path home) throws IOException {
+        Path profile = Files.createDirectory(home.resolve("profile"));
+        var notebook = new Notebook(home, profile);
+        String id = start(notebook, "Paths", "Count edges.");
+        String source = "https://journal.example.org/" + "volume/".repeat(400)
+                + "article?sections=" + "A%2F".repeat(16_384) + "&view=appendix#lemma-3";
+        String form = StudioAssistantActions.template("prior", notebook, id, 1, home, profile)
+                .replace("题名=", "题名=Earlier counts").replace("来源=", "来源=" + source);
+        String saved = StudioAssistantActions.save("prior", notebook, id, 1, home, profile, form);
+        assertTrue(saved.contains("1 条前作已保存在本机"), saved);
+        assertFalse(saved.contains("appendix"));
+
+        var reopened = new Notebook(home, profile);
+        String edit = StudioAssistantActions.template("prior", reopened, id, 1, home, profile);
+        assertTrue(edit.contains("来源=" + source + "\n"));
+        String report = StudioAssistantActions.report("prior", reopened, id, 1, home, profile);
+        assertTrue(report.contains("journal.example.org"));
+        assertFalse(report.contains("appendix"));
+        String signed = edit.replace("#lemma-3", "&access%5Ftoken=mock-only#lemma-3");
+        String rejected = StudioAssistantActions.save("prior", reopened, id, 1, home, profile, signed);
+        assertTrue(rejected.contains("未保存。来源链接含访问凭据"), rejected);
+        assertFalse(rejected.contains("mock-only"));
+        assertEquals(edit, StudioAssistantActions.template("prior", reopened, id, 1, home, profile));
+    }
+
     private static String start(Notebook notebook, String title, String question) throws IOException {
         var card = notebook.topics().add(title, question);
         var paper = notebook.start(card.id(), "stable");
