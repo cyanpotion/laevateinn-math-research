@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.workflow;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -641,6 +642,70 @@ class ResearchRunTest {
         var second = assessed("复审完成", receipts);
         assertEquals(6, send(once, second).step());
         assertEquals(5, send(once.instruct("m1", "改变假设"), second).step());
+    }
+
+    private static Receipt reviewSheet(ResearchRun pending) {
+        String reader = ResearchRun.automaticReviewer(pending.pending().calls().independent().toString());
+        return new Receipt(Check.REVIEW, "v1", reader, "research/reviews/" + reader + ".json");
+    }
+
+    private static ResearchRun firstClearReview() {
+        var sent = ResearchRun.start("p", 5).dispatch("v1", "rules", ResearchRun.CallIds.random());
+        var sheet = reviewSheet(sent);
+        var report = new StepReport("v1", "本轮协调复核完成。未发现需要改稿的实质问题，无新增待修事项。",
+                Meaning.COMPLETE, "本轮协调复核完成", List.of("请在同一冻结稿上独立复审。"),
+                List.of(sheet, new Receipt(Check.NO_IMPROVEMENTS, "v1", sheet.source(), sheet.location())), 1);
+        return sent.finish(sent.pending().id(), report);
+    }
+
+    @Test
+    void firstClearReviewOnlyRequestsTheOutstandingChecksAfterReopening() throws Exception {
+        var once = reload(firstClearReview());
+        var event = once.history().getLast();
+        assertEquals(Action.RETRY, event.action());
+        assertEquals(5, once.step());
+        assertEquals(Status.READY, once.status());
+        assertEquals(List.of("请在同一冻结稿上独立复审。", "缺少核验 · " + Check.EQUAL_REVIEWS.description(),
+                "缺少核验 · " + Check.RECHECKED.description(), "须在两次独立轮次分别提交审稿记录"), once.gaps());
+        assertEquals(once.gaps(), event.gaps());
+        assertFalse(event.report().positiveConclusion(5));
+    }
+
+    @Test
+    void aSecondIndependentReviewOnTheSameEditionPassesOnlyWithTheLocalRecheck() throws Exception {
+        var once = reload(firstClearReview());
+        var sent = once.dispatch("v1", "rules", ResearchRun.CallIds.random());
+        var sheet = reviewSheet(sent);
+        var receipts = new ArrayList<>(List.of(sheet,
+                new Receipt(Check.EQUAL_REVIEWS, "v1", "ReviewScorer", sheet.location()),
+                new Receipt(Check.NO_IMPROVEMENTS, "v1", sheet.source(), sheet.location())));
+        String summary = "同版复审完成。无新增待修事项。";
+        var unchecked = assessed(summary, receipts);
+        assertThrows(IllegalArgumentException.class,
+                () -> unchecked.withReviewDecision("a".repeat(64), "b".repeat(64)));
+        assertEquals(5, sent.finish(sent.pending().id(), unchecked).step());
+
+        String main = ResearchRun.automaticReviewer(sent.pending().calls().coordinator().toString());
+        receipts.add(new Receipt(Check.RECHECKED, "v1", main, sheet.location()));
+        var approved = assessed(summary, receipts).withReviewDecision("a".repeat(64), "b".repeat(64));
+        var passed = reload(sent.finish(sent.pending().id(), approved));
+        assertEquals(Action.PASS, passed.history().getLast().action());
+        assertEquals(6, passed.step());
+        assertTrue(passed.gaps().isEmpty());
+        assertEquals(once.history(), passed.history().subList(0, once.history().size()));
+    }
+
+    @Test
+    void reopeningAnOlderReviewPreservesItsOriginalDiagnostics() throws Exception {
+        var mapper = new ObjectMapper();
+        var archive = mapper.valueToTree(firstClearReview());
+        String original = "回复仍含条件或未完成事项，请核对全文";
+        ((ArrayNode) archive.path("gaps")).insert(1, original);
+        ((ArrayNode) archive.at("/history/1/gaps")).insert(1, original);
+        var restored = reload(mapper.treeToValue(archive, ResearchRun.class));
+        assertEquals(original, restored.gaps().get(1));
+        assertEquals(restored.gaps(), restored.history().getLast().gaps());
+        assertEquals(5, restored.step());
     }
 
     @Test
