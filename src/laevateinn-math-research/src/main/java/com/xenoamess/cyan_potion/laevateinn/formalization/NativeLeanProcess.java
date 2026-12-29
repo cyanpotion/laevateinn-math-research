@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -36,13 +37,17 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 
 /** Local replay of canonical data only. No project directory, inherited command search or user build files. */
 final class NativeLeanProcess {
-    private static final int LOG_LIMIT = 512 * 1024;
+    private static final int VERSION_LIMIT = 512 * 1024;
+    static final String DIAGNOSTIC_OVERFLOW = "本机输出超过当前内存或回执读取预算，未能保存完整诊断。";
     private static final long EXPORT_LIMIT = 128L << 20;
     private static final long MODULE_LIMIT = 256L << 20;
     private static final Duration TIMEOUT = Duration.ofSeconds(120);
     private static final boolean WINDOWS = File.separatorChar == '\\';
     private static final Pattern LOCATION = Pattern.compile(
             "(?:^|[/\\\\])((?:Solution|Audit|Challenge)\\.lean:[1-9][0-9]*+:[0-9]++: (?:error|warning)(?:\\([\\w.]+\\))?:).*");
+    private static final Pattern TERM_OPERATOR = Pattern.compile(
+            "(?<=[\\p{L}\\p{N}_)] )/(?= [\\p{L}\\p{N}_(])|(?<=\\[|\\(|⊢ |  )@(?=[A-Z]\\w*+\\.\\w[\\w.]*+[ ),\\]])");
+    private static final Pattern LOCAL_BINDING = Pattern.compile("(?:[\\p{L}_][\\p{L}\\p{M}\\p{N}_'✝.]*+ )++: .++");
     private static final Pattern PRIVATE = Pattern.compile(
             "(?i)[/\\\\@\\p{Cc}\\p{Cf}]|\\b(?:authorization|bearer|cookie|credential|secret|private|passwd|password"
                     + "|token|api[_ -]?key|sk-|gh[pousr]_|github_pat_|AKIA)"
@@ -62,33 +67,70 @@ final class NativeLeanProcess {
 
     private static final class Capture {
         Integer exitCode;
+        boolean started;
         boolean timedOut;
-        int stdoutLimit = LOG_LIMIT;
-        String stdout = "";
-        // Keep bounded chunks already received even if a timeout closes the pipe before EOF.
+        private final int budget;
+        private volatile boolean overflow;
+        // The two pipes share a budget. Keep already received bytes even if a timeout precedes EOF.
+        final ByteArrayOutputStream stdout = new ByteArrayOutputStream();
         final ByteArrayOutputStream stderr = new ByteArrayOutputStream();
 
-        String stderrSha256() {
-            byte[] bytes = stderr.toByteArray();
-            return bytes.length == 0 || bytes.length > LOG_LIMIT ? "" : ProofInputs.sha256(bytes);
+        Capture() { this(Formalization.readBudget()); }
+
+        Capture(int budget) { this.budget = budget; }
+
+        void read(InputStream source, ByteArrayOutputStream pipe) throws IOException {
+            byte[] buffer = new byte[8192];
+            for (int n; (n = source.read(buffer)) != -1;) {
+                synchronized (this) {
+                    if (n > budget - stdout.size() - stderr.size()) {
+                        overflow = true;
+                        throw new IOException();
+                    }
+                    pipe.write(buffer, 0, n);
+                }
+            }
         }
 
-        void checkCompiler(boolean challenge) throws IOException {
-            ProofExecution.diagnostics(stdout, challenge);
+        String stderrSha256() {
+            return overflow || stderr.size() == 0 ? "" : ProofInputs.sha256(stderr.toByteArray());
+        }
+
+        void checkCompiler(String output, boolean challenge) throws IOException {
+            ProofExecution.diagnostics(output, challenge);
             ProofExecution.diagnostics(stderr.toString(UTF_8), challenge);
         }
 
         String diagnostics() {
-            String out = filterDiagnostics(stdout);
-            String err = filterDiagnostics(stderr.toString(UTF_8));
-            return out.isEmpty() ? err : err.isEmpty() ? out : out + "\n" + err;
+            if (overflow) return DIAGNOSTIC_OVERFLOW;
+            if (!started) return "未能启动本机命令，请核对工具链和运行环境。";
+            String detail = filterDiagnostics(stdout.toString(UTF_8), stderr.toString(UTF_8));
+            if (!detail.isEmpty()) return detail;
+            if (timedOut) return "命令超时，未取得可安全转交的源码定位。请检查证明搜索和计算开销。";
+            if (exitCode == null) return "未取得命令的完整输出和退出状态，请核对本机工具链。";
+            return exitCode == 0 ? "" : "命令异常退出，未取得可安全转交的源码定位。请核对导入和依赖。";
         }
+    }
+
+    private static int diagnosticBudget() {
+        // The journal stores the diagnostic as one JSON string with a local command heading.
+        return Math.min(Formalization.readBudget(), Formalization.JSON.getFactory().streamReadConstraints()
+                .getMaxStringLength() - 128);
+    }
+
+    static String filterDiagnostics(String stdout, String stderr) {
+        String out = filterDiagnostics(stdout);
+        String err = filterDiagnostics(stderr);
+        if (DIAGNOSTIC_OVERFLOW.equals(out) || DIAGNOSTIC_OVERFLOW.equals(err)
+                || out.length() + 1L + err.length() > diagnosticBudget()) return DIAGNOSTIC_OVERFLOW;
+        return out.isEmpty() ? err : err.isEmpty() ? out : out + "\n" + err;
     }
 
     /** Keep compiler locations and explanatory lines. Exclude command output, audit rows and local paths. */
     static String filterDiagnostics(String output) {
         if (output == null || output.isEmpty()) return "";
         var result = new StringBuilder();
+        int budget = diagnosticBudget();
         boolean inMessage = false;
         var lines = output.lines().iterator();
         while (lines.hasNext()) {
@@ -101,21 +143,26 @@ final class NativeLeanProcess {
             } else {
                 if (!inMessage || line.isBlank()) continue;
                 if (!line.startsWith(" ") && !line.startsWith("⊢ ") && !line.startsWith("case ")
-                        && !line.startsWith("is not definitionally equal")) {
+                        && !line.startsWith("is not definitionally equal")
+                        && !line.equals("has type") && !line.equals("but is expected to have type")
+                        && !line.startsWith("of sort `") && !line.equals("in the application")
+                        && !line.equals("in the target expression") && !LOCAL_BINDING.matcher(line).matches()) {
                     inMessage = false;
                     continue;
                 }
                 if (!shareable(line)) continue;
             }
-            if (line.length() + 1 > LOG_LIMIT - result.length()) break;
+            if (line.length() + 1L > budget - result.length()) return DIAGNOSTIC_OVERFLOW;
             if (!result.isEmpty()) result.append('\n');
             result.append(line);
         }
         return result.toString();
     }
 
-    private static boolean shareable(String line) {
-        if (PRIVATE.matcher(line).find()) return false;
+    static boolean shareable(String line) {
+        if (line.indexOf('\ufffd') >= 0) return false;
+        String normalized = Normalizer.normalize(line, Normalizer.Form.NFKC);
+        if (PRIVATE.matcher(TERM_OPERATOR.matcher(normalized).replaceAll("")).find()) return false;
         try {
             OutboundMaterial.check(line, true);
             return true;
@@ -228,8 +275,11 @@ final class NativeLeanProcess {
         builder.environment().clear();
         builder.environment().putAll(env);
         Path output = action.output().isEmpty() ? null : work.resolve(action.output());
-        var capture = new Capture();
-        capture.stdoutLimit = stdoutLimit(action.name(), targets);
+        int budget = Formalization.readBudget();
+        if (action.name().equals("leanVersion") || action.name().equals("lakeVersion")) {
+            budget = Math.min(budget, VERSION_LIMIT);
+        }
+        var capture = new Capture(budget);
         String module = "";
         boolean complete = false;
         long start = System.nanoTime();
@@ -245,7 +295,8 @@ final class NativeLeanProcess {
             }
             var result = collect(child, output, limit, capture);
             if (action.name().equals("audit") || action.name().equals("solution") || action.name().equals("challenge"))
-                capture.checkCompiler(action.name().equals("challenge"));
+                capture.checkCompiler(result.output(), action.name().equals("challenge"));
+            if (action.name().equals("audit") && targets.isEmpty() && !result.output().isBlank()) throw new IOException();
             if (action.name().equals("challenge")) module = compiled(work.resolve("Challenge.olean"));
             if (action.name().equals("solution")) module = compiled(work.resolve("Solution.olean"));
             complete = true;
@@ -255,19 +306,6 @@ final class NativeLeanProcess {
             steps.add(new Step(action.name(), elapsed, capture.exitCode, capture.timedOut, module,
                     capture.stderrSha256(), complete ? "" : capture.diagnostics()));
         }
-    }
-
-    // Only frozen targets earn extra room for one axiom report or one expected Challenge warning apiece.
-    private static int stdoutLimit(String step, List<String> targets) {
-        long bytes = LOG_LIMIT;
-        if (step.equals("audit")) {
-            int fixed = "'' depends on axioms: []\r\n".length() + String.join(", ", Formalization.AXIOMS).length();
-            for (String name : targets) bytes += fixed + name.length();
-        } else if (step.equals("challenge")) {
-            int fixed = "Challenge.lean:2147483647:2147483647: warning: declaration uses 'sorry'\r\n".length();
-            bytes += (long) targets.size() * fixed;
-        } else return LOG_LIMIT;
-        return (int) Math.min(bytes, Math.max(LOG_LIMIT, Formalization.readBudget()));
     }
 
     private static String compiled(Path module) throws IOException, InterruptedException {
@@ -337,19 +375,17 @@ final class NativeLeanProcess {
 
     private static Observation collect(Process process, Path output, Duration limit, Capture capture,
                                        boolean trialDiagnostics) throws IOException, InterruptedException {
+        capture.started = true;
         var stdout = new FutureTask<>(() -> {
             try (var source = process.getInputStream()) {
                 if (output != null) return export(source, output);
-                return UTF_8.newDecoder().decode(ByteBuffer.wrap(log(source, capture.stdoutLimit))).toString();
+                capture.read(source, capture.stdout);
+                return null;
             }
         });
         var stderr = new FutureTask<>(() -> {
             try (var source = process.getErrorStream()) {
-                var buffer = new byte[8192];
-                for (int n; (n = source.read(buffer)) != -1;) {
-                    capture.stderr.write(buffer, 0, n);
-                    if (capture.stderr.size() > LOG_LIMIT) throw new IOException();
-                }
+                capture.read(source, capture.stderr);
             }
             return null;
         });
@@ -370,10 +406,11 @@ final class NativeLeanProcess {
             capture.exitCode = process.exitValue();
             stderr.get(2, TimeUnit.SECONDS);
             String result = stdout.get(2, TimeUnit.SECONDS);
-            if (output == null) capture.stdout = result;
             if (trialDiagnostics && capture.stderr.size() != 0) throw new IOException();
-            if (trialDiagnostics && capture.exitCode == 0) capture.checkCompiler(false);
             if (capture.exitCode != 0 && !(trialDiagnostics && capture.exitCode == 1)) throw new IOException();
+            if (output == null) result = decode(capture.stdout);
+            if (capture.stderr.size() > 0) decode(capture.stderr);
+            if (trialDiagnostics && capture.exitCode == 0) capture.checkCompiler(result, false);
             return new Observation(capture.exitCode, false, result);
         } catch (TimeoutException failure) {
             capture.timedOut = true;
@@ -392,10 +429,10 @@ final class NativeLeanProcess {
         }
     }
 
-    private static byte[] log(InputStream source, int limit) throws IOException {
-        byte[] bytes = source.readNBytes(limit + 1);
-        if (bytes.length > limit) throw new IOException();
-        return bytes;
+    private static String decode(ByteArrayOutputStream bytes) throws IOException {
+        var text = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
+        if (text.indexOf('\0') >= 0) throw new IOException();
+        return text;
     }
 
     private static String export(InputStream source, Path output) throws IOException, NoSuchAlgorithmException {

@@ -16,6 +16,8 @@ public final class AutomaticLeanTrial {
     private static final Pattern STATUS = Pattern.compile("exit=(-?[0-9]++)( timeout)?( truncated)?");
     private static final Pattern UNFINISHED = Pattern.compile("\\b(?:sorry(?:Ax)?|admit|IO\\.Process\\.exit)\\b|#exit\\b");
     private static final Pattern DECLARATION = Pattern.compile("\\b(?:theorem|lemma|example)\\b");
+    private static final Pattern NATIVE_HEADING = Pattern.compile(
+            "本机诊断 [A-Za-z]++ exit=(?:null|-?[0-9]++) timeout=(?:true|false)，以下内容仅供排错。\\n");
     private static final Pattern PRIVATE = Pattern.compile(
             "(?i)(?:^|[\\s\"'(:=\\[])(?:~?/\\S|\\\\\\\\|[a-z]:[/\\\\])"
                     + "|(?:\\b|_)(?:account|user|login|e-?mail|token|secret|key|credentials?|账号|账户|用户名|凭据)"
@@ -74,6 +76,12 @@ public final class AutomaticLeanTrial {
     static String shareableDiagnostics(NativeLeanProcess.Step step) {
         String detail = step.diagnostics();
         return detail.isBlank() || safe(detail) ? detail : HIDDEN;
+    }
+
+    /** Only the verifier's filtered compiler messages can contain mathematical / and explicit Lean @ terms. */
+    public static boolean shareableNativeFeedback(String message) {
+        var heading = NATIVE_HEADING.matcher(message);
+        return heading.lookingAt() && safe(message) && message.lines().allMatch(NativeLeanProcess::shareable);
     }
 
     public static Result check(Path paper, String solution) throws InterruptedException {

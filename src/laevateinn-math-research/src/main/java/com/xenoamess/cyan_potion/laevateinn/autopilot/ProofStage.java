@@ -1040,8 +1040,9 @@ public final class ProofStage implements Stage {
     }
 
     private static boolean safe(String gap) {
-        if (gap.isBlank() || gap.contains("/") || gap.contains("\\") || gap.contains("@")
-                || gap.contains("独立清单未核对稿源") || gap.contains("请复核清单疑点")) return false;
+        if (gap.isBlank() || gap.contains("独立清单未核对稿源") || gap.contains("请复核清单疑点")) return false;
+        if (gap.startsWith("本机诊断 ")) return AutomaticLeanTrial.shareableNativeFeedback(gap);
+        if (gap.contains("/") || gap.contains("\\") || gap.contains("@")) return false;
         try {
             OutboundMaterial.check(gap, true);
             return true;

@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.provider.workspace.StageHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -364,6 +365,11 @@ class ProofStageTest {
         submit(c, template.replace("全文核定=否", "全文核定=是") + rows);
         String detail = "Solution.lean:11:2: error: type mismatch\n  " + "Nat → ".repeat(80) + "Bool";
         diagnostics.add(detail);
+        String header = "本机诊断 solution exit=1 timeout=false，以下内容仅供排错。\n";
+        String compiler = header + "Solution.lean:12:2: error: Type mismatch\n"
+                + "  n / 2\nhas type\n  Nat\nbut is expected to have type\n  Bool\n".repeat(9400)
+                + "Solution.lean:13:4: error: unsolved goals\n⊢ @List.range_succ n = ys";
+        diagnostics.add(compiler);
         var expected = new ArrayList<String>();
         var stage = new ProofStage((root, inventory) -> {
             byte[] bytes = JSON.writeValueAsBytes(inventory);
@@ -377,18 +383,30 @@ class ProofStageTest {
             issues.add(detail);
             issues.add(checked.gaps().getFirst());
             issues.addAll(List.of("C:\\private", "/home/private", "private@example.org", "请复核清单疑点 · private",
-                    "独立清单未核对稿源", "API_KEY=private"));
+                    "独立清单未核对稿源", "API_KEY=private", header + "Solution.lean:14:1: error: file /opt/local",
+                    header + "Audit.lean:1:2: error: user@example.org", header + "Solution.lean:9:2: error: token=test"));
             var result = new Result(checked.inventoryVerified(), checked.known(), checked.lean(), checked.comparator(),
                     checked.both(), issues, checked.receipts(), checked.isolation());
             return new LocalProofVerifier.Outcome(result, bytes, replay);
         });
         var evidence = stage.apply(c, proposal(EMPTY), null);
+        assertTrue(evidence.gaps().contains(compiler));
         assertEquals(expected, evidence.gaps());
         var report = new StepReport(c.revision(), COMPLETE, StepReport.Meaning.BLOCKED, COMPLETE,
                 evidence.gaps(), evidence.receipts(), evidence.gaps().size());
         c.notebook().saveRun(c.id(), c.run().finish(c.run().pending().id(), report));
         var reopened = new Notebook(home, home).run(c.id()).orElseThrow();
         assertEquals(expected, reopened.history().getLast().report().localGaps());
+        var account = UUID.randomUUID().toString();
+        for (var harness : Notebook.Harness.values()) {
+            var findings = String.join("\n", evidence.gaps());
+            StageHistory.append(c.profile(), c.id(), 4, account, harness.name(), UUID.randomUUID().toString(),
+                    c.revision(), COMPLETE, findings);
+            var history = StageHistory.indexed(c.profile(), c.id(), 4, account, harness.name());
+            assertEquals(findings, history.diagnostics());
+            assertTrue(history.text().endsWith(findings + "\n\n"));
+            assertTrue(history.feedback(history.text(), c.revision()).contains("request.txt offset="));
+        }
     }
 
     @Test void reopeningAfterComparatorFailuresCarriesOnlyTheLastLocalDiagnosis() throws Exception {

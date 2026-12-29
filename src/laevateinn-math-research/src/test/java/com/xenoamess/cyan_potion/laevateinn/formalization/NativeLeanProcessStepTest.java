@@ -20,6 +20,9 @@ import static org.junit.jupiter.api.Assertions.*;
 final class NativeLeanProcessStepTest {
     private static final Duration LIMIT = Duration.ofSeconds(20);
     private static final String WARNING = "PRIVATE diagnostic α\n";
+    private static final String LARGE = "Solution.lean:2:1: error: Type mismatch\n  n / 2\nhas type\n  Nat\n"
+            + "but is expected to have type\n  Bool\n";
+    private static final String LAST = "Audit.lean:11999:4: error: unsolved goals\n⊢ @List.range_succ n = ys";
     @TempDir Path work;
     private final List<NativeLeanProcess.Step> steps = new ArrayList<>();
 
@@ -41,6 +44,15 @@ final class NativeLeanProcessStepTest {
                     System.err.write("Solution.lean:3:1: error: Type mismatch\n".getBytes(UTF_8));
                     System.exit(1);
                 }
+                case "longFailure" -> {
+                    System.out.write((LARGE.repeat(6000) + LAST + "\n").getBytes(UTF_8));
+                    System.err.write((LARGE.repeat(6000) + "Solution.lean:12000:0: error: final\n").getBytes(UTF_8));
+                    System.exit(1);
+                }
+                case "longSuccess" -> {
+                    Files.writeString(Path.of("Solution.olean"), "checked");
+                    System.out.write("Solution.lean:2:4: warning: unused variable n\n".repeat(12_000).getBytes(UTF_8));
+                }
                 case "placeholder" -> {
                     Files.writeString(Path.of("Challenge.olean"), "question");
                     Files.writeString(Path.of("Solution.olean"), "answer");
@@ -59,6 +71,8 @@ final class NativeLeanProcessStepTest {
                     System.exit(19);
                 }
                 case "wait" -> {
+                    System.out.write((LAST + "\n").getBytes(UTF_8));
+                    System.out.flush();
                     System.err.write(WARNING.getBytes(UTF_8));
                     System.err.flush();
                     Thread.sleep(30_000);
@@ -117,6 +131,19 @@ final class NativeLeanProcessStepTest {
         assertEquals("", new NativeLeanProcess.Step("audit", 1, 1, false, "", "").diagnostics());
     }
 
+    @Test void longCompilerErrorsSurviveBothPipesAndTheArchivedReceipt() throws Exception {
+        assertThrows(IOException.class, () -> exercise("solution", "longFailure", LIMIT));
+        var step = steps.getFirst();
+        String err = LARGE.repeat(6000) + "Solution.lean:12000:0: error: final\n";
+        String expected = LARGE.repeat(6000) + LAST + "\n" + err.stripTrailing();
+        assertTrue(err.length() > 512 * 1024);
+        assertEquals(1, step.exitCode());
+        assertEquals(sha256(err.getBytes(UTF_8)), step.stderrSha256());
+        assertEquals(expected.length(), step.diagnostics().length());
+        assertEquals(expected, AutomaticLeanTrial.shareableDiagnostics(step));
+        assertEquals(step, Formalization.JSON.readValue(Formalization.JSON.writeValueAsBytes(step), NativeLeanProcess.Step.class));
+    }
+
     @Test void placeholdersAreRefusedEvenAtExitZeroExceptInTheChallenge() throws Exception {
         assertTrue(exercise("challenge", "placeholder", LIMIT).ok());
         assertThrows(IOException.class, () -> exercise("solution", "placeholder", LIMIT));
@@ -139,7 +166,11 @@ final class NativeLeanProcessStepTest {
                 NativeLeanProcess.filterDiagnostics(text));
     }
 
-    @Test void onlyExpectedAuditOutputCanGrowWithTheNumberOfFrozenTargets() throws Exception {
+    @Test void largeObservationsMustStillHaveTheirMatchingTargetsAndArtifacts() throws Exception {
+        var clean = exercise("solution", "longSuccess", LIMIT);
+        assertTrue(clean.ok() && clean.output().length() > 512 * 1024);
+        assertEquals(12_000, clean.output().lines().count());
+        Files.delete(work.resolve("Solution.olean"));
         var names = IntStream.range(0, 20_001).mapToObj(i -> "Example.term" + i).toList();
         assertThrows(IOException.class, () -> exercise("audit", "many", LIMIT));
         assertThrows(IOException.class, () -> exercise("solution", "many", LIMIT, names));
@@ -148,6 +179,28 @@ final class NativeLeanProcessStepTest {
         assertEquals(names.size(), audit.output().lines().count());
         assertTrue(audit.output().endsWith("'Example.term20000' does not depend on any axioms\n"));
         assertTrue(steps.getLast().diagnostics().isEmpty());
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    void aRealTypeMismatchKeepsItsLocationAndTheActualDivisionTerm() throws Exception {
+        Path tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
+        String compiler = tools.resolve("bin").resolve(File.separatorChar == '\\' ? "lean.exe" : "lean").toString();
+        Files.writeString(work.resolve("Solution.lean"), """
+                import Init
+                theorem trial (n : Nat) : False := by exact (n / 2 : Nat)
+                theorem next (n : Nat) : n = 1 := by rw [Nat.add_comm]
+                """);
+        var build = new NativeLeanCommands.Invocation("solution", List.of(compiler, "Solution.lean"), "");
+        assertThrows(IOException.class, () -> NativeLeanProcess.runStep(build, work,
+                NativeLeanProcess.environment(tools, work), LIMIT, steps));
+        var step = steps.getFirst();
+        assertEquals(1, step.exitCode());
+        String message = AutomaticLeanTrial.shareableDiagnostics(step);
+        assertTrue(message.startsWith("Solution.lean:2:") && message.contains("n / 2")
+                && message.contains("Nat") && message.contains("False"), message);
+        assertTrue(message.contains("in the target expression") && message.contains("n : Nat")
+                && message.contains("⊢ n = 1"), message);
+        assertFalse(message.contains(work.toString()));
     }
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
@@ -213,6 +266,8 @@ final class NativeLeanProcessStepTest {
         assertThrows(IOException.class, () -> exercise("replay", "wait", Duration.ofSeconds(3)));
         assertEquals(3, steps.size());
         assertEquals(19, steps.get(0).exitCode());
+        assertTrue(steps.get(0).diagnostics().contains("命令异常退出"));
+        assertFalse(steps.get(0).diagnostics().contains("PRIVATE"));
         assertEquals(sha256(WARNING.getBytes(UTF_8)), steps.get(0).stderrSha256());
         assertFalse(steps.get(0).timedOut());
         assertEquals(0, steps.get(1).exitCode());
@@ -221,6 +276,7 @@ final class NativeLeanProcessStepTest {
         assertTrue(steps.get(2).timedOut());
         assertTrue(steps.get(2).elapsedMillis() >= 3000);
         assertEquals(sha256(WARNING.getBytes(UTF_8)), steps.get(2).stderrSha256());
+        assertEquals(LAST, steps.get(2).diagnostics());
         assertTrue(steps.stream().allMatch(step -> step.oleanSha256().isEmpty()));
         assertFalse(steps.toString().contains("PRIVATE"));
     }
@@ -232,6 +288,8 @@ final class NativeLeanProcessStepTest {
         assertEquals(1, steps.size());
         var step = steps.getFirst();
         assertEquals("leanVersion", step.name());
+        assertTrue(step.diagnostics().contains("未能启动本机命令"));
+        assertFalse(step.diagnostics().contains(work.toString()));
         assertNull(step.exitCode());
         assertFalse(step.timedOut());
         assertFalse(step.toString().contains("PRIVATE") || step.toString().contains(work.toString()));
