@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -73,7 +74,12 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     }
 
     /** Local coordinator evidence only. Never copy an instruction or an answer into the receipt. */
-    public record InstructionReceipt(UUID coordinator, boolean answered, List<UUID> sameTurn) {
+    public record InstructionReceipt(UUID coordinator, boolean answered, List<UUID> sameTurn,
+                                     @JsonInclude(JsonInclude.Include.NON_NULL) UUID resumedReview) {
+        public InstructionReceipt(UUID coordinator, boolean answered, List<UUID> sameTurn) {
+            this(coordinator, answered, sameTurn, null);
+        }
+
         public InstructionReceipt {
             Objects.requireNonNull(coordinator);
             sameTurn = List.copyOf(sameTurn);
@@ -265,6 +271,80 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Accepted but irrecoverable. Never interpret stream fragments as a response. */
     public ResearchRun interrupted(String attemptId, String reason) {
         return matches(attemptId) ? change(Action.INTERRUPT, Status.BLOCKED, used + 1, null, withGap(reason), null) : this;
+    }
+
+    /**
+     * Return the original independent request to look up for this reservation. The caller must
+     * separately verify the saved answer and its authorization. No new call ID is allocated here.
+     */
+    public Optional<UUID> interruptedReview() {
+        if (status() != Status.PENDING || step != 5) return Optional.empty();
+        return interruptedReview(history.size() - 1, pending);
+    }
+
+    private Optional<UUID> interruptedReview(int dispatch, Attempt next) {
+        if (!reviewDispatch(dispatch, next) || next.instructionCount != instructions().size()) return Optional.empty();
+        UUID origin = null;
+        while (dispatch > 0) {
+            // Only the recovery of this interruption and a possible group rollover may intervene.
+            int i = dispatch - 1;
+            boolean extended = history.get(i).action == Action.EXTEND;
+            int priorGroup = extended ? next.group - 1 : next.group;
+            if (extended && !reviewControl(history.get(i--), priorGroup)) return Optional.empty();
+            boolean resumed = i >= 0 && history.get(i).action == Action.RESUME;
+            if (resumed && !reviewControl(history.get(i--), priorGroup)) return Optional.empty();
+            if (i < 0 || history.get(i).action != Action.RECOVER || !reviewControl(history.get(i--), priorGroup))
+                return Optional.empty();
+            if (!resumed && i >= 0 && history.get(i).action == Action.RESUME) {
+                resumed = true;
+                if (!reviewControl(history.get(i--), priorGroup)) return Optional.empty();
+            }
+            if (i < 1) return Optional.empty();
+            var interrupted = history.get(i--);
+            var prior = interrupted.attempt;
+            if (interrupted.action != Action.INTERRUPT || interrupted.step != 5 || interrupted.group != priorGroup
+                    || interrupted.report != null || interrupted.instruction != null || prior == null
+                    || prior.group != priorGroup || !prior.revision.equals(next.revision)
+                    || !prior.rulesVersion.equals(next.rulesVersion) || prior.instructionCount != next.instructionCount
+                    || !interrupted.gaps.equals(history.get(dispatch).gaps)) return Optional.empty();
+            if (extended ? next.number != 1 || prior.number != groupLimit(5, priorGroup)
+                    : next.number != prior.number + 1) return Optional.empty();
+            if (resumed) {
+                // A held request can settle before the player resumes and clears the block.
+                var held = history.get(i--);
+                if (held.action != Action.PAUSE && held.action != Action.STOP || held.step != 5
+                        || held.group != priorGroup || !prior.equals(held.attempt) || held.report != null
+                        || held.instruction != null || held.instructionReceipt != null) return Optional.empty();
+            }
+            if (!reviewDispatch(i, prior)) return Optional.empty();
+            var receipt = interrupted.instructionReceipt;
+            if (receipt != null && (receipt.answered || !prior.calls.coordinator.equals(receipt.coordinator)
+                    || !receipt.sameTurn.isEmpty()))
+                return Optional.empty();
+            if (receipt == null || receipt.resumedReview == null) {
+                UUID request = prior.calls.independent;
+                return origin == null || origin.equals(request) ? Optional.of(request) : Optional.empty();
+            }
+            if (origin != null && !origin.equals(receipt.resumedReview)) return Optional.empty();
+            origin = receipt.resumedReview;
+            next = prior;
+            dispatch = i;
+        }
+        return Optional.empty();
+    }
+
+    private boolean reviewDispatch(int index, Attempt attempt) {
+        if (index < 0 || attempt.step != 5 || attempt.calls == null || attempt.group < 1 || attempt.number < 1
+                || !attempt.id.equals(id + "-attempt-" + (index + 1))) return false;
+        var sent = history.get(index);
+        return sent.action == Action.DISPATCH && sent.step == 5 && sent.group == attempt.group
+                && attempt.equals(sent.attempt) && sent.report == null && sent.instruction == null
+                && sent.instructionReceipt == null;
+    }
+
+    private static boolean reviewControl(Event event, int group) {
+        return event.step == 5 && event.group == group && event.attempt == null && event.report == null
+                && event.instruction == null && event.instructionReceipt == null;
     }
 
     /** Restored in-flight requests need reconciliation. Clear a known blocker only once resolved. */
@@ -487,6 +567,12 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         var meaning = retry.report.meaning();
         if (meaning != StepReport.Meaning.INCOMPLETE && meaning != StepReport.Meaning.COMPLETE) return false;
 
+        var receipt = retry.instructionReceipt;
+        UUID resumed = receipt == null ? null : receipt.resumedReview;
+        if (resumed != null && (!receipt.answered || attempt.calls == null
+                || !attempt.calls.coordinator.equals(receipt.coordinator) || !receipt.sameTurn.isEmpty()
+                || interruptedReview(history.size() - 2, attempt).filter(resumed::equals).isEmpty())) return false;
+
         boolean revised = requiresRevisionProof(retry) && !skipped().contains(4);
         if (retry.step != step) {
             // A mid-group edit returned to a proof group whose last slot had already passed.
@@ -499,12 +585,11 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         if (step != 5) return true;
 
         // A saved automatic review still needs its second opinion or further work on earlier issues.
-        // Only the response pair for this reservation can renew the active delegation.
-        var receipt = retry.instructionReceipt;
+        // Bind this coordinator to either its own review or the original interrupted request.
         if (attempt.calls == null || receipt == null || !receipt.answered
                 || !attempt.calls.coordinator.equals(receipt.coordinator)) return false;
         var review = retry.report.uniqueCurrent(StepReport.Check.REVIEW);
-        String reviewer = automaticReviewer(attempt.calls.independent.toString());
+        String reviewer = automaticReviewer((resumed == null ? attempt.calls.independent : resumed).toString());
         return review != null && review.source().equals(reviewer)
                 && review.location().equals("research/reviews/" + reviewer + ".json")
                 && (retry.report.uniqueCurrent(StepReport.Check.EQUAL_REVIEWS) == null
