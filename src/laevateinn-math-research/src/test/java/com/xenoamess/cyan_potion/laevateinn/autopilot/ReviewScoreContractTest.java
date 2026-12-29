@@ -25,7 +25,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -287,12 +289,14 @@ final class ReviewScoreContractTest {
         var row = (ObjectNode) reply.required("data").required("scores").required("基础·数学正确性");
         row.set("score", JSON.readTree(score));
         var sent = new ArrayList<UUID>();
+        var rounds = new LinkedBlockingQueue<Optional<UUID>>();
         var channel = new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
 
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
                 assertEquals(task, step);
                 assertTrue(independent);
+                assertTrue(sent.size() < 11 * ready.limit(), "Unexpected extra review request");
                 int attempt = sent.size() % 11;
                 assertEquals(attempt == 0, search);
                 if (attempt > 0) {
@@ -302,6 +306,7 @@ final class ReviewScoreContractTest {
                 }
                 assertFalse(sent.contains(request));
                 sent.add(request);
+                if (attempt == 10) rounds.add(Optional.of(sent.get(sent.size() - 11)));
                 return reply.toString();
             }
 
@@ -317,14 +322,26 @@ final class ReviewScoreContractTest {
         };
         Stage stage = task == 5 ? new ReviewStage() : new ReferenceStage();
         try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(task, stage), ignored -> { })) {
-            var stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            var done = pilot.start(ready, 70, revision, channel).toCompletableFuture();
+            done.whenComplete((run, failure) -> rounds.add(Optional.empty()));
+            // Only a fresh independent search followed by all ten checked corrections renews the wait.
+            var reviewers = new ArrayList<UUID>();
+            while (true) {
+                var next = rounds.poll(90, TimeUnit.SECONDS);
+                assertNotNull(next, () -> "Review stalled after " + reviewers.size() + " correction rounds");
+                if (next.isEmpty()) break;
+                reviewers.add(next.get());
+            }
+            var stopped = done.get();
             assertFalse(Files.exists(profile.resolve("reviews")));
             assertFalse(Files.exists(book.store().open(id).directory().resolve("research/reviews")));
             assertEquals(11 * ready.limit(), sent.size());
             assertEquals(ResearchRun.Status.LIMIT, stopped.status());
             assertEquals(ready.limit(), stopped.used());
             assertEquals(task, stopped.step());
-            assertEquals(ready.limit(), stopped.history().stream().filter(e -> e.action() == ResearchRun.Action.RETRY).count());
+            assertEquals(ready.limit(), reviewers.size());
+            assertEquals(reviewers, stopped.history().stream().filter(e -> e.action() == ResearchRun.Action.RETRY)
+                    .map(e -> e.attempt().calls().independent()).toList());
             assertEquals(ResearchRun.Action.RETRY, stopped.history().getLast().action());
             assertTrue(stopped.gaps().getFirst().contains(".score 应为 0 至 5 的半分数值"));
         }
