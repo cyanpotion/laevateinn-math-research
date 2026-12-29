@@ -11,10 +11,10 @@ final class StudioApprovalPanel {
     private static final int LEFT = 78, WIDTH = 766, TEXT = 18, ROWS = 14;
     static final String PORTAL_ACTION = "期刊网站操作";
     static final String RESEARCH_REMINDER = "请核对账号和材料。复核和格式修正另计请求。";
+    private static final String SEND_ATTACHMENTS = "确认发送附件";
 
     private final String heading, title, payload;
     private final boolean rebind;
-    private final boolean continueChat;
     private final StudioPreviewLayout layout = new StudioPreviewLayout();
     private int page, pages = 1;
     private boolean presented;
@@ -23,8 +23,8 @@ final class StudioApprovalPanel {
         this.heading = heading;
         this.title = title;
         this.payload = payload;
-        this.rebind = rebind;
-        continueChat = rebind && (heading.equals("换号后续聊") || heading.equals("恢复后续聊"));
+        // Chat also requests an explicit review for ordinary attachments on the current account.
+        this.rebind = rebind && !SEND_ATTACHMENTS.equals(heading);
     }
 
     void turn(int delta) {
@@ -98,7 +98,20 @@ final class StudioApprovalPanel {
         // click on either approval lands on the other panel's notice, never on an action.
         c.button("approval_cancel", "取消", LEFT, 659, 138, 50, false, true);
         boolean portal = PORTAL_ACTION.equals(heading);
-        String confirm = portal ? "确认执行这一步" : continueChat ? "确认续聊" : rebind ? "确认换号并授权" : "确认授权";
+        String confirm, reminder;
+        if (SEND_ATTACHMENTS.equals(heading)) {
+            confirm = "确认发送";
+            reminder = "取消后保留草稿和附件，不发送消息。";
+        } else if (rebind && (heading.equals("换号后续聊") || heading.equals("恢复后续聊"))) {
+            confirm = "确认续聊";
+            reminder = "取消后保留草稿和历史，不发送消息。";
+        } else {
+            confirm = portal ? "确认执行这一步" : rebind ? "确认换号并授权" : "确认授权";
+            reminder = rebind ? "取消将保留原账号关联。" : switch (heading) {
+                case "委托自动研究", "批量委托" -> RESEARCH_REMINDER;
+                default -> "请核对账号和全部材料。";
+            };
+        }
         if (!layout.ready()) c.disabledButton(confirm, rebind ? 644 : 236, 659, 200, 50);
         else c.button("approval_confirm", confirm, rebind ? 644 : 236, 659, 200, 50, true, true);
         int notice = rebind ? 242 : 468;
@@ -107,11 +120,6 @@ final class StudioApprovalPanel {
             c.text("执行后可能立即向期刊递交材料。", notice, 703, 18, ALERT);
             return;
         }
-        String reminder = continueChat ? "取消后保留草稿和历史，不发送消息。" : rebind ? "取消将保留原账号关联。"
-                : switch (heading) {
-                    case "委托自动研究", "批量委托" -> RESEARCH_REMINDER;
-                    default -> "请核对账号和全部材料。";
-                };
         c.text(reminder, notice, 677, 17, MUTED);
         c.text("授权后可能消耗 ChatGPT 方案用量。", notice, 703, 18, rebind ? ALERT : GOLD);
     }
