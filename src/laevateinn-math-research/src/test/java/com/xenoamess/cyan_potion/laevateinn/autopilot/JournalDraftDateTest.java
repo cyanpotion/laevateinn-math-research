@@ -104,7 +104,8 @@ final class JournalDraftDateTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"S2O / 常规均未注明截止日", "Aims / Scope 提及组合数学", "费用表 2025 / 2026 年版"})
+    @ValueSource(strings = {"S2O / 常规均未注明截止日", "Aims / Scope 提及组合数学", "费用表 2025 / 2026 年版",
+            "Aims / Scope: findings", "Aims / Scope：条款", "Aims / Scope; fees"})
     void publicSectionLabelsCanUseASpacedSeparatorInFindings(String finding) throws IOException {
         var data = withFeeSource(finding, CHECKED, "未注明");
         assertEquals(data, JournalDraftFields.clean(data));
@@ -113,7 +114,7 @@ final class JournalDraftDateTest {
     @Test void aMissingDeadlineAndPublicHeadingCannotMaskAnotherLocationOrIdentity() {
         for (String text : List.of("A / C:\\Users\\private", "A / https://example.org/private", "A / /Users/private",
                 "A /home/private", "A /local", "A /", "A / ~/private", "A / profile/private", "A / ../private",
-                "A / data:text/plain,secret", "A / secret@example.org", "A / token=private", "A / 作者：private")) {
+                "A / memo.md", "A / data:text/plain,secret", "A / secret@example.org", "A / token=private", "A / 作者：private")) {
             var data = withFeeSource("Aims / Scope " + text, CHECKED, "未注明");
             var failure = assertThrows(IOException.class, () -> JournalDraftFields.clean(data));
             assertTrue(JournalDraftFields.isDiagnostic(failure.getMessage()));

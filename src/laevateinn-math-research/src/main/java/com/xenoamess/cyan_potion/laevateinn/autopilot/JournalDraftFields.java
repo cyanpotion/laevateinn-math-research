@@ -52,7 +52,7 @@ final class JournalDraftFields {
             + "|(?:^|[\\s(\\[:=])(?:\\.git|\\.codex|\\.laevateinn|researches|manuscript|private|profiles?)/");
     // A public heading may separate words with a spaced slash, as in "Aims / Scope".
     private static final Pattern HEADING_SEPARATOR = Pattern.compile(
-            "(?<=[\\p{L}0-9] )/(?= [\\p{L}0-9]+(?: |$|[,，。；、]))");
+            "(?<=[\\p{L}0-9] )/(?= [\\p{L}0-9]+(?: |$|[,。、;]|:[ \\p{IsHan}]))");
 
     private JournalDraftFields() {}
 
