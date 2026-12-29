@@ -3,8 +3,6 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.cos.COSBase;
-import org.apache.pdfbox.io.RandomAccessReadBuffer;
-import org.apache.pdfbox.pdfparser.PDFParser;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
@@ -12,6 +10,7 @@ import org.apache.pdfbox.text.TextPosition;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.io.StringWriter;
+import java.io.UncheckedIOException;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,10 +20,6 @@ import java.util.regex.Pattern;
 
 /** Worker-only search of one authorized PDF snapshot. No OCR, filesystem lookup or retained text. */
 final class StudioReaderIndex {
-    private static final int PAGE_LIMIT = 50_000;
-    private static final int DOCUMENT_LIMIT = 1_100_000;
-    private static final int OPERATOR_LIMIT = 2_000_000;
-
     private StudioReaderIndex() {}
 
     // Baselines are fractions of the displayed crop height. Keep no glyphs or search text.
@@ -36,10 +31,6 @@ final class StudioReaderIndex {
     }
 
     static Result find(byte[] pdf, String query) throws IOException {
-        return find(pdf, query, false);
-    }
-
-    static Result find(byte[] pdf, String query, boolean compiled) throws IOException {
         checkCancelled();
         if (query == null || query.length() > 160 || query.codePointCount(0, query.length()) > 80
                 || query.codePoints().anyMatch(cp -> Character.getType(cp) == Character.SURROGATE
@@ -49,23 +40,16 @@ final class StudioReaderIndex {
         String term = normalize(query, false);
         if (term.isEmpty()) throw new IOException("请填写要查找的文字。");
         try {
-            if (compiled) PaperPdf.validateCompiled(pdf);
-            else PaperPdf.validate(pdf);
-            checkCancelled();
-            try (var source = new RandomAccessReadBuffer(pdf); var document = new PDFParser(source).parse(false)) {
+            return PaperPdf.readBook(pdf, document -> {
                 var reader = new Pages(term);
-                try {
-                    reader.writeText(document, reader.text);
-                } catch (Limit stop) {
-                    reader.partial = true;
-                }
+                reader.writeText(document, reader.text);
                 checkCancelled();
                 return new Result(reader.hits, reader.partial || reader.searchable < document.getNumberOfPages(),
-                        reader.searchable > 0 || reader.sawText, reader.baselines);
-            }
+                        reader.searchable > 0, reader.baselines);
+            });
         } catch (IOException | RuntimeException | StackOverflowError malformed) {
             checkCancelled();
-            throw new IOException("无法读取此 PDF 的文字层，请检查文件是否完整、未加密且在阅读限制内。");
+            throw new IOException("无法读取此 PDF 的文字层，请检查文件是否完整、未加密及可用内存是否充足。");
         }
     }
 
@@ -73,11 +57,12 @@ final class StudioReaderIndex {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("已取消本篇查找。");
     }
 
-    private static String normalize(String value, boolean keepWraps) {
+    private static String normalize(String value, boolean keepWraps) throws InterruptedIOException {
         String input = Normalizer.normalize(value, Normalizer.Form.NFC);
         var text = new StringBuilder(input.length());
         boolean space = false, wrapped = false;
         for (int i = 0; i < input.length();) {
+            checkCancelled();
             int cp = input.codePointAt(i);
             i += Character.charCount(cp);
             if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
@@ -108,52 +93,85 @@ final class StudioReaderIndex {
         return Pattern.compile(pattern.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     }
 
-    // PDFBox's glyph callback cannot throw a checked exception. Stop without using the unfinished page.
-    private static final class Limit extends RuntimeException {
-        private static final long serialVersionUID = 1L;
+    // PDFBox keeps its overlap map for an entire page. Give dense pages a fresh map per
+    // block, while the main stripper still handles marked content, accents and layout.
+    private static final class Overprints extends PDFTextStripper {
+        private final List<TextPosition> accepted = new ArrayList<>(1);
+
+        Overprints(List<TextPosition> previous) {
+            setShouldSeparateByBeads(false);
+            charactersByArticle.add(accepted);
+            // A second printing of a bold word can start in the next block.
+            for (var position : previous) {
+                if (!position.getUnicode().isEmpty()) duplicate(position);
+            }
+        }
+
+        boolean duplicate(TextPosition position) {
+            accepted.clear();
+            super.processTextPosition(position);
+            return accepted.isEmpty();
+        }
     }
 
     private static final class Pages extends PDFTextStripper {
+        // Bound PDFBox's live glyph geometry, not the length of the searchable page.
+        private static final int BLOCK = 16_384;
         private final Pattern term;
+        private final int overlap;
         private final List<Integer> hits = new ArrayList<>();
         private final Map<Integer, Float> baselines = new HashMap<>();
         private final List<Float> lines = new ArrayList<>();
         private final StringWriter text = new StringWriter();
-        private int pageSize, total, operators, searchable;
-        private boolean partial, sawText, lineStarted;
+        private Overprints overprints;
+        private int searchable;
+        private boolean partial, lineStarted;
 
         Pages(String phrase) {
             term = phrasePattern(phrase);
+            // Each literal can consume a surrogate pair preceded by an optional wrap.
+            overlap = 3 * phrase.codePointCount(0, phrase.length());
             setShouldSeparateByBeads(false);
+            setPageEnd("");
         }
 
         @Override protected void processOperator(Operator operator, List<COSBase> operands) throws IOException {
             checkCancelled();
-            if (++operators > OPERATOR_LIMIT) throw new Limit();
             super.processOperator(operator, operands);
         }
 
         @Override protected void processTextPosition(TextPosition position) {
-            if (Thread.currentThread().isInterrupted()) throw new Limit();
+            try {
+                checkCancelled();
+                var positions = getCharactersByArticle().getFirst();
+                if (positions.size() >= BLOCK) flushBlock(positions);
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
             String glyph = position.getUnicode();
-            int size = glyph == null ? 1 : Math.max(1, glyph.length());
-            if (size > DOCUMENT_LIMIT - total) throw new Limit();
-            total += size;
             if (glyph == null || glyph.isEmpty()) {
                 partial = true;
                 return;
             }
-            if (size > PAGE_LIMIT - pageSize) {
-                partial = true;
-                pageSize = PAGE_LIMIT;
-                return;
-            }
-            pageSize += size;
             if (glyph.indexOf('\ufffd') >= 0) partial = true;
-            // An oversized first page may exhaust the document budget before PDFBox emits its first line.
-            if (!sawText) sawText = glyph.codePoints().anyMatch(cp -> !Character.isWhitespace(cp)
-                    && !Character.isSpaceChar(cp) && !Character.isISOControl(cp) && cp != 0xfffd);
-            super.processTextPosition(position);
+            if (overprints == null || !overprints.duplicate(position)) super.processTextPosition(position);
+        }
+
+        private void flushBlock(List<TextPosition> positions) throws IOException {
+            var last = positions.getLast();
+            super.writePage();
+            setSuppressDuplicateOverlappingText(false);
+            overprints = new Overprints(positions);
+            positions.clear();
+            // Preserve the previous glyph for PDFBox's word gap and line wrap detection.
+            // Do not split or duplicate a ligature substituted by the layout pass.
+            String glyph = last.getUnicode();
+            var buffer = text.getBuffer();
+            int start = buffer.length() - glyph.length();
+            if (start >= 0 && !glyph.isEmpty() && buffer.substring(start).equals(glyph)) {
+                buffer.setLength(start);
+                positions.add(last);
+            }
         }
 
         @Override protected void writeLineSeparator() throws IOException {
@@ -173,14 +191,26 @@ final class StudioReaderIndex {
         @Override protected void endPage(PDPage page) throws IOException {
             super.endPage(page);
             checkCancelled();
+            setSuppressDuplicateOverlappingText(true);
+            overprints = null;
             String source = text.toString();
             text.getBuffer().setLength(0);
-            pageSize = 0;
+            if (source.length() > BLOCK) text.getBuffer().trimToSize();
             String words = normalize(source, true);
             if (!words.isEmpty()) {
                 searchable++;
                 var match = term.matcher(words);
-                if (match.find()) recordHit(page, words, match.start());
+                // Allow cancellation during an expensive miss without splitting a possible match.
+                for (int start = 0; start < words.length();) {
+                    checkCancelled();
+                    int end = start + Math.min(BLOCK, words.length() - start);
+                    int through = end + Math.min(overlap, words.length() - end);
+                    if (match.region(start, through).find() && match.start() < end) {
+                        recordHit(page, words, match.start());
+                        break;
+                    }
+                    start = end;
+                }
             }
             lines.clear();
             lineStarted = false;

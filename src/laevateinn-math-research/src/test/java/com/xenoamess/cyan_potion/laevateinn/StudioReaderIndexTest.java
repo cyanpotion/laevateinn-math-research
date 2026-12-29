@@ -11,12 +11,17 @@ import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -117,18 +122,79 @@ class StudioReaderIndexTest {
         assertEquals(List.of(1, 3), mixed.pages());
     }
 
-    @Test void longPageIsBoundedWithoutDroppingLaterPages() throws Exception {
+    @Test void findsTheEndOfADensePageAndContinuesToTheNextPage() throws Exception {
         var result = StudioReaderIndex.find(pdf("needle", "x".repeat(51_000) + " needle", "needle"), "needle");
-        assertEquals(List.of(0, 2), result.pages());
+        assertEquals(List.of(0, 1, 2), result.pages());
+        assertEquals(result.baselines().get(0), result.baselines().get(1));
         assertTrue(result.hasText());
-        assertTrue(result.partial());
+        assertFalse(result.partial());
     }
 
-    @Test void documentBudgetStopsBeforeAnotherPageWithoutReportingAnImageOnlyFile() throws Exception {
-        var result = StudioReaderIndex.find(pdf("x".repeat(1_100_001), "needle"), "needle");
-        assertTrue(result.pages().isEmpty());
+    @Test void findsTheEndOfAMillionGlyphPageAndTheFollowingPage() throws Exception {
+        var result = StudioReaderIndex.find(pdf("x".repeat(1_100_001) + "\nNeedle", "needle"), "needle");
+        assertEquals(List.of(0, 1), result.pages());
+        assertEquals(56 / 792f, result.baselines().get(0));
+        assertEquals(42 / 792f, result.baselines().get(1));
         assertTrue(result.hasText());
-        assertTrue(result.partial());
+        assertFalse(result.partial());
+    }
+
+    @Test void searchesTheWholeBookBeyondThreeHundredPages() throws Exception {
+        var contents = new String[321];
+        Arrays.fill(contents, "x".repeat(3500));
+        contents[0] = "Needle";
+        contents[320] = "Last needle";
+        var result = StudioReaderIndex.find(pdf(contents), "needle");
+        assertEquals(List.of(0, 320), result.pages());
+        assertFalse(result.partial());
+    }
+
+    @Test void layoutAndSearchBlocksPreserveWrappedMatchesButNeverJoinRealSpaces() throws Exception {
+        String prefix = "x".repeat(16_384 - 3);
+        byte[] bytes = pdf(prefix + "Needle", prefix + "Nee\ndle", prefix + "Nee dle");
+        var result = StudioReaderIndex.find(bytes, "needle");
+        assertEquals(List.of(0, 1), result.pages());
+        assertEquals(42 / 792f, result.baselines().get(1));
+        assertEquals(List.of(1, 2), StudioReaderIndex.find(bytes, "nee dle").pages());
+        assertFalse(result.partial());
+    }
+
+    @ParameterizedTest @ValueSource(ints = {16_384 - 6, 51_000})
+    void overlappingBoldTextIsNotCountedTwiceAcrossOrWithinBlocks(int prefix) throws Exception {
+        try (var doc = new PDDocument()) {
+            var page = new PDPage();
+            doc.addPage(page);
+            try (var writer = new PDPageContentStream(doc, page)) {
+                writer.beginText();
+                writer.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 10);
+                writer.newLineAtOffset(45, 750);
+                writer.showText("x".repeat(prefix));
+                writer.newLineAtOffset(0, -14);
+                writer.showText("Needle");
+                writer.newLineAtOffset(0, 0);
+                writer.showText("Needle");
+                writer.endText();
+            }
+            assertTrue(StudioReaderIndex.find(save(doc), "needlenee").pages().isEmpty());
+        }
+    }
+
+    @Test void cancellingMidPageDoesNotReturnEarlierHitsAsACompleteResult() throws Exception {
+        var bytes = pdf("needle", "x".repeat(100_000));
+        var search = new FutureTask<>(() -> {
+            assertThrows(InterruptedIOException.class, () -> StudioReaderIndex.find(bytes, "needle"));
+            return Thread.currentThread().isInterrupted();
+        });
+        // Deliver the interrupt during extraction without depending on an elapsed time or a race.
+        var worker = new Thread(search) {
+            private int checks;
+            @Override public boolean isInterrupted() {
+                if (++checks == 30_000) interrupt();
+                return super.isInterrupted();
+            }
+        };
+        worker.start();
+        assertTrue(search.get(30, TimeUnit.SECONDS));
     }
 
     @Test void acceptsEightyCodePointsAndRejectsEmptyInvalidOrOverlongQueries() throws Exception {
@@ -141,7 +207,7 @@ class StudioReaderIndexTest {
         }
     }
 
-    @Test void invalidEncryptedAndOutOfBoundsDocumentsFailWithoutEchoingTheInput() throws Exception {
+    @Test void invalidAndEncryptedDocumentsFailWithoutEchoingTheInput() throws Exception {
         assertThrows(IOException.class, () -> StudioReaderIndex.find(null, "term"));
         for (byte[] bytes : List.of(new byte[0], "%PDF-1.6 private-text".getBytes(UTF_8), new byte[(32 << 20) + 1])) {
             var failure = assertThrows(IOException.class, () -> StudioReaderIndex.find(bytes, "private-query"));
@@ -152,11 +218,6 @@ class StudioReaderIndexTest {
             doc.protect(new StandardProtectionPolicy("owner", "reader", new AccessPermission()));
             var encrypted = save(doc);
             assertThrows(IOException.class, () -> StudioReaderIndex.find(encrypted, "term"));
-        }
-        try (var doc = new PDDocument()) {
-            for (int i = 0; i < 301; i++) doc.addPage(new PDPage());
-            var huge = save(doc);
-            assertThrows(IOException.class, () -> StudioReaderIndex.find(huge, "term"));
         }
     }
 

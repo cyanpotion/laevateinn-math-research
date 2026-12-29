@@ -168,7 +168,7 @@ final class StudioReadTools {
             try {
                 var snapshot = book.readingPdf(key.paper(), key.edition());
                 if (!key.hash().equals(hash(snapshot.bytes()))) throw new IOException();
-                found = StudioReaderIndex.find(snapshot.bytes(), query, snapshot.compiled());
+                found = StudioReaderIndex.find(snapshot.bytes(), query);
             } catch (InterruptedIOException cancelled) {
                 throw new InterruptedException();
             } catch (IOException | RuntimeException unavailable) {
@@ -193,7 +193,7 @@ final class StudioReadTools {
                 if (!found.hasText()) s.message = "没有提取到可查找的文字。扫描图像需要另行识别。";
                 else s.message = (hitCount() == 0 ? "未找到匹配。" : "共 " + hitCount() + " 页匹配，可循环查看。")
                         + (found.baselines().isEmpty() ? "" : "可定位的页以金色箭头标出首处匹配行。")
-                        + (found.partial() ? "部分页面无文字或超过读取上限，结果可能不全。" : "");
+                        + (found.partial() ? "部分页面缺少可提取的文字，结果可能不全。" : "");
             };
         });
     }
