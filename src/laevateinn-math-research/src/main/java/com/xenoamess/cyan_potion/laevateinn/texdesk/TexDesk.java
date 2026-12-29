@@ -42,6 +42,7 @@ public final class TexDesk {
     private static final String BOUNDARY = "手写源码独立保存。书架仍显示原笔记预览，未编译或更新 PDF。";
     private static final String MISSING = "请先在研究桌保存一版英文草稿，再打开「TeX 原稿」。";
     private static final String READ_ONLY = "当前稿仅供阅读。请在最新可编辑的英文草稿上保存手写源码。";
+    private static final String BUSY = "另一个窗口正在保存或上架本篇，请稍后重试。";
     private static final String CHANGED = "稿件或手写源码已变化。请先复制当前编辑内容，再重新打开并核对。";
     private static final String UNAVAILABLE = "无法核对所选存档或手写源码。请检查论文目录、存档摘要和文件权限。";
 
@@ -176,11 +177,13 @@ public final class TexDesk {
             Path root = notebook.store().open(paperId).directory();
             Path local = root.resolve(".local");
             if (!regular(local, true)) throw new IOException();
-            try (var channel = FileChannel.open(local.resolve("texdesk.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
-                 var lock = channel.tryLock()) {
-                if (lock == null) return "另一个窗口正在保存本篇英文原稿，请稍后重试。";
-                // Serialize the final edition check and append with saveDraft on this notebook.
-                synchronized (notebook) {
+            // Match Notebook's lock order for draft saves and shelving. Keep the TeX lock for older editors.
+            synchronized (notebook) {
+                try (var editions = FileChannel.open(local.resolve("edition.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
+                     var editionLock = editions.tryLock();
+                     var copies = FileChannel.open(local.resolve("texdesk.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
+                     var copyLock = copies.tryLock()) {
+                    if (editionLock == null || copyLock == null) return BUSY;
                     Snapshot s = load(notebook, paperId, edition);
                     if (!s.directory.equals(root) || !s.marker().equals(form.substring(0, newline).stripTrailing())) {
                         return "未保存。" + CHANGED + "\n当前所选笔记第 " + edition + " 版"
@@ -199,7 +202,7 @@ public final class TexDesk {
                 }
             }
         } catch (OverlappingFileLockException busy) {
-            return "另一个窗口正在保存本篇英文原稿，请稍后重试。";
+            return BUSY;
         } catch (IOException | SecurityException failure) {
             throw new IOException("未确认保存完成。请核对本篇 Git、磁盘上的手写稿和版本后再试。");
         }

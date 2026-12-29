@@ -6,8 +6,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
@@ -172,6 +174,21 @@ class TexDeskTest {
         }
         assertEquals(before, head());
         assertEquals(next, receipt(show(1)));
+    }
+
+    @Test
+    void editionChangeInAnotherWindowBlocksTheAppendUntilTheLockIsReleased() throws Exception {
+        draft();
+        String edit = form(1, TEX);
+        String before = head();
+        try (var channel = FileChannel.open(paper.resolve(".local/edition.lock"), StandardOpenOption.WRITE);
+             var lock = channel.lock()) {
+            String result = save(1, edit);
+            assertTrue(result.contains("稍后重试"), result);
+            assertEquals(before, head());
+            assertFalse(Files.exists(paper.resolve("research/texdesk")));
+        }
+        assertTrue(receipt(save(1, edit)).contains("v001/r0001-"));
     }
 
     @Test
