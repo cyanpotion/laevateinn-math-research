@@ -85,6 +85,22 @@ class ReferenceStageIssuesTest {
         assertFalse(hint(packet).contains("删一个空格"));
     }
 
+    @Test void aLegacyOrUnrecognizedSheetCannotAttributeTheFailureToOneReader() {
+        var packet = JSON.createObjectNode().put("gap", "R1 缺原文");
+        packet.putObject("manuscriptSites").put("R1", "1:1 P1");
+        packet.putObject("blind");
+        packet.putObject("coordinator").putObject("data").put("mode", "compare");
+        var repair = packet.putObject("sourceRepair").put("kind", "QUOTE").put("id", "R1").put("position", 0);
+        String legacy = hint(packet);
+        assertTrue(legacy.contains("未注明哪张表有误") && legacy.contains("R1 缺原文"));
+        repair.put("sheet", "PrivateSheet");
+        assertEquals(legacy, hint(packet));
+        repair.put("sheet", "SEALED");
+        assertTrue(hint(packet).contains("封存初核表中的摘录"));
+        packet.remove("blind");
+        assertFalse(hint(packet).contains("封存初核表中的摘录"));
+    }
+
     @Test void ambiguousTextWrongPageAndRegistrationFailuresStayDistinct() throws Exception {
         var packet = JSON.createObjectNode().put("gap", "C4 缺原文");
         packet.putObject("manuscriptSites").put("C4", "P42");

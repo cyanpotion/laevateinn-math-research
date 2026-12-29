@@ -53,6 +53,7 @@ class ReferenceSearchRecoveryTest {
                 if (request.equals(calls.independent())) {
                     assertTrue(independent && search);
                     assertFalse(message.input().contains("初核独有的检索笔记"));
+                    assertFalse(message.instructions().contains("独立复核缺少可核对的网页来源"));
                     if (missing == null) {
                         missing = request;
                         throw Unavailable.accepted(Unavailable.Issue.NO_SOURCE);
@@ -62,6 +63,8 @@ class ReferenceSearchRecoveryTest {
                 } else if (request.equals(calls.coordinator())) {
                     assertNotNull(repeated, "缺少来源后应保留封存初核表并先重做盲核");
                     assertTrue(search && !independent);
+                    assertTrue(message.instructions().contains("独立复核缺少可核对的网页来源"));
+                    assertTrue(message.instructions().contains("完整 HTTPS"));
                     assertTrue(message.input().contains("初核独有的检索笔记"));
                     assertTrue(message.input().contains("新盲核依据"));
                 } else {

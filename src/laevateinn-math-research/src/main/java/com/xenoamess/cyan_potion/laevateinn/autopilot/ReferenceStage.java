@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageArchive.Previous;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.UnavailableBuild;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageIssues.SourceMismatch;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -36,6 +37,8 @@ public final class ReferenceStage implements Stage {
             "(?im)(?:^|[\\s(\"'=：，])(?:/[^/\\s]+/|\\\\\\\\[^\\\\\\s]+\\\\)"
                     + "|(?<![\\w-])(?:account|(?:account|session|request|user)[ _-]?id|账号|帐号|请求号|会话号)[\"']?\\h*+[:=：]");
     private static final String AUDIT = """
+            初核、盲核和对照须各自在本轮检索并打开公开原文。可从冻结稿索引 R 行的完整 HTTPS 链接查起。
+            若用 Codex，请把完整网址交给 open_page，勿只传搜索结果编号。重连或收到新指令后请重新打开并核对。
             逐篇打开一手来源，全文核对漏引及每个主张。发现一标多主张时列为待核，修订时拆成多个标记。
             用冻结稿索引逐条回到正文和书目，自行复点并查漏引。索引的 P 是本稿页序，不能填作所引原文页码。
             登记的来源 PDF 仅在本机核对，不随请求发送。请依法查阅同版公开原文及上下文，不能以检索摘要替代。
@@ -118,13 +121,34 @@ public final class ReferenceStage implements Stage {
 
     @Override public String format(Context c, boolean independent) throws IOException {
         // Pin the citation reservation before attaching a proof draft or supplementary review policy.
-        ReferenceStageArchive.currentAuditRules(c);
-        if (!reviewDue(c)) return format(independent) + (independent ? "" : ReviewStage.proofInstructions(c));
+        String rules = ReferenceStageArchive.currentAuditRules(c);
+        if (!reviewDue(c)) return independent ? format(true)
+                : searchRetry(c, rules) + format(false) + ReviewStage.proofInstructions(c);
         var policy = reviewPolicy(c, independent);
         return "第 6 步内本轮仅补审本版论文。按下列第 5 步规则和表格审稿，"
                 + "本轮完成结论也只按第 5 步要求填写。引用全量核验另轮执行，不得声称已完成。\n" + policy.text()
                 + "\n" + new ReviewStage().format(c, independent)
                 + (policy.privateSource() ? "" : "\n本轮补审在外层 data 另加 reviewRules 字符串，与 excerpt 同级，原样填写本轮规范摘要 " + policy.digest());
+    }
+
+    // A missing-source retry has no audit packet. Keep its local diagnosis alongside any older
+    // seal or quotation repair, without showing a fresh blind reader prior outcomes.
+    private static String searchRetry(Context c, String rules) {
+        for (var event : c.run().history().reversed()) {
+            if (event.step() != 6) break;
+            switch (event.action()) {
+                case DISPATCH, PAUSE, STOP, RESUME, EXTEND, REJECT -> { continue; }
+                default -> { }
+            }
+            if (ResearchPilot.missingSourceRetry(event, c.revision())
+                    && rules.equals(event.attempt().rulesVersion())
+                    && event.attempt().instructionCount() == c.run().instructions().size()) {
+                return event.report().localGaps().getFirst() + "\n"
+                        + "旧表、检索摘要、Crossref 查询或本机命令均不能补足本轮的网页记录。\n";
+            }
+            break;
+        }
+        return "";
     }
 
     @Override public boolean needsIndependent(Context context) throws IOException {
@@ -267,7 +291,7 @@ public final class ReferenceStage implements Stage {
             var blocked = index == null ? List.<String>of() : ReferenceStageSources.gaps(c, index, failure);
             var gaps = blocked.isEmpty() ? List.of(failure.getMessage()) : blocked;
             if (!blocked.isEmpty()) blocked.forEach(packet.putArray("sourceGaps")::add);
-            else if (failure instanceof ReferenceStageIssues.SourceMismatch mismatch) mismatch.record(packet);
+            else if (failure instanceof SourceMismatch mismatch) mismatch.record(packet);
             boolean requiresPlayer = !blocked.isEmpty() || failure instanceof UnavailableBuild;
             return failed(c, packet, gaps, requiresPlayer);
         }
@@ -344,16 +368,23 @@ public final class ReferenceStage implements Stage {
         require(main.meaning() == Meaning.COMPLETE, "本版对照未明确完成，请逐项裁决并复查所有问题。");
         require(index.manifest().equals(previous.manifest()), "稿件或构建已变化，请重新初核。");
         var freeze = new Freeze(c.id(), c.revision(), previous.attempt(), previous.manifest());
-        var initial = ReferenceStageTable.read(c, index, freeze, previous.initial(), previous.digest());
-        for (var page : initial.locations().entrySet()) {
-            require(page.getValue().equals(previous.pages().path(page.getKey()).textValue()),
-                    "原文版本或页码已变化，请重新初核。");
+        var sheet = SourceMismatch.Sheet.SEALED;
+        try {
+            var initial = ReferenceStageTable.read(c, index, freeze, previous.initial(), previous.digest());
+            for (var page : initial.locations().entrySet()) {
+                require(page.getValue().equals(previous.pages().path(page.getKey()).textValue()),
+                        "原文版本或页码已变化，请重新初核。");
+            }
+            sheet = SourceMismatch.Sheet.BLIND;
+            var review = ReferenceStageTable.read(c, index, freeze, blind, digest(packet.path("blind")));
+            sheet = SourceMismatch.Sheet.COMPARISON;
+            var challenged = ReferenceOmissions.rechecks(c, previous, blind.data(), main.data(), index);
+            var comparison = initial.compare(c, index, review, main, digest(packet.path("coordinator")), challenged);
+            var inventory = index.inventory(freeze, initial.uses(), previous.issues());
+            return new Compared(initial, review, comparison, inventory);
+        } catch (SourceMismatch mismatch) {
+            throw mismatch.on(sheet);
         }
-        var review = ReferenceStageTable.read(c, index, freeze, blind, digest(packet.path("blind")));
-        var challenged = ReferenceOmissions.rechecks(c, previous, blind.data(), main.data(), index);
-        var comparison = initial.compare(c, index, review, main, digest(packet.path("coordinator")), challenged);
-        var inventory = index.inventory(freeze, initial.uses(), previous.issues());
-        return new Compared(initial, review, comparison, inventory);
     }
 
     private static Evidence compare(Context c, Answer main, Answer blind, Previous previous, ObjectNode packet,

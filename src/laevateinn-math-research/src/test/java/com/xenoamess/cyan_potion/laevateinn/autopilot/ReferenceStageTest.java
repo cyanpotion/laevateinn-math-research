@@ -50,6 +50,7 @@ class ReferenceStageTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String ORIGIN = "https://example.org/trees";
     private static final String QUOTE = "Every tree is connected";
+    private static final String NO_WEB_SOURCE = "引用核验缺少可核对的网页来源，未采纳本轮答复。请重新检索并核对公开原文。";
     private static final String INITIAL = "本版全篇参考文献及引用初核已完成，仍需独立盲核及对照。";
     private static final String BLIND = "本版全篇参考文献及引用的独立盲核已完成。";
     private static final String FINISHED = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
@@ -1266,9 +1267,56 @@ class ReferenceStageTest {
         var retry = pending(c.notebook(), c.profile(), finish(second, evidence));
         assertFalse(stage.needsIndependent(retry));
         assertTrue(stage.context(retry).contains("C1 缺原文"));
+        assertTrue(stage.context(retry).contains("独立盲核表中的摘录"));
         assertTrue(stage.context(retry).contains("quote 未能在登记页内唯一定位"));
         assertFalse(stage.context(retry).contains("Every tree contains a cycle"));
         assertFalse(stage.material(retry, true).contains("缺原文"));
+    }
+
+    @Test void failedRulingAndMissingSearchBothSurviveReopeningWithoutBorrowingTheBlindQuote() throws Exception {
+        var first = start();
+        register(first);
+        var seal = stage.apply(first, answer(table(), "initial", 3, false), null);
+        var second = pending(first.notebook(), first.profile(), finish(first, seal));
+        var decision = compare();
+        decision.withArray("rulings").addObject().put("id", "R1").put("metric", "AUTHENTICITY")
+                .put("quote", "Private rejected extract").put("locator", "PDF p.1")
+                .put("result", "PASS").put("basis", "合成样例");
+        var failed = stage.apply(second, answer(decision, "compare", 9, false), answer(table(), "blind", 6, true));
+        assertEquals(List.of("R1 缺原文"), failed.gaps());
+        assertFalse(failed.requiresPlayer());
+        var reserved = finish(second, failed).dispatch(first.revision(), second.run().pending().rulesVersion(),
+                ResearchRun.CallIds.random());
+        String gap = NO_WEB_SOURCE;
+        var report = new StepReport(first.revision(), gap, Meaning.INCOMPLETE, gap, List.of(gap), List.of(), 1);
+        var book = first.notebook();
+        book.saveRun(first.id(), reserved.finish(reserved.pending().id(), report));
+        var reopened = new Notebook(root, first.profile());
+        var retry = pending(reopened, first.profile(), reopened.run(first.id()).orElseThrow());
+        assertFalse(stage.needsIndependent(retry));
+        var prior = stage.context(retry);
+        assertTrue(prior.contains("主笔对照表中的摘录") && prior.contains("R1 缺原文"));
+        assertTrue(prior.contains("上次核验时本机可读取已登记原文"));
+        assertFalse(prior.contains("Private rejected extract"));
+        assertTrue(stage.format(retry, false).contains(gap));
+        assertFalse(stage.format(retry, true).contains(gap));
+        assertFalse(stage.material(retry, true).contains("缺原文"));
+    }
+
+    @Test void webReminderRequiresAnExactLocalRetryOnTheSameAssignment() throws Exception {
+        var c = ready(false);
+        String gap = NO_WEB_SOURCE;
+        String rules = ReferenceStageArchive.currentAuditRules(c);
+        var reserved = c.run().dispatch(c.revision(), rules, ResearchRun.CallIds.random());
+        var local = new StepReport(c.revision(), gap, Meaning.INCOMPLETE, gap, List.of(gap), List.of(), 1);
+        var claimed = new StepReport(c.revision(), gap, Meaning.INCOMPLETE, gap, List.of(gap), List.of());
+        var changed = c.run().dispatch(c.revision(), "old rules", ResearchRun.CallIds.random());
+        var retry = reserved.finish(reserved.pending().id(), local);
+        for (var other : List.of(reserved.finish(reserved.pending().id(), claimed),
+                retry.instruct("new", "请重读本稿"), changed.finish(changed.pending().id(), local))) {
+            var ctx = new Context(c.notebook(), HOME, c.profile(), other, 1, 70, c.revision());
+            assertFalse(stage.format(ctx, false).contains(gap));
+        }
     }
 
     @Test void wrongRefAndSinglePageHaveSeparateHintsAcrossRestart() throws Exception {

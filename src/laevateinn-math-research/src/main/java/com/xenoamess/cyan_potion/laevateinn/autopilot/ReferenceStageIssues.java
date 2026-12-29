@@ -29,10 +29,12 @@ final class ReferenceStageIssues {
 
     private ReferenceStageIssues() {}
 
-    // Keep the local gap stable. Only the committed packet carries the field, part and submitted
+    // Keep the local gap stable. Only the committed packet carries the sheet, field, part and submitted
     // physical page. Never include a resolved locator, extracted source text or quotation in this hint.
     static final class SourceMismatch extends ReferenceStageInventory.Missing {
         private static final long serialVersionUID = 1L;
+
+        enum Sheet { SEALED, BLIND, COMPARISON }
 
         enum Kind {
             ORIGIN("书目与核验来源不符。"), REF("引用来源不符。"), QUOTE("缺原文"), PAGE("缺原文");
@@ -45,6 +47,7 @@ final class ReferenceStageIssues {
         private final int position; // Expected R number for ref, or one-based quote part (zero for a string).
         private final int page;
         private final List<Integer> spaces;
+        private Sheet sheet;
 
         SourceMismatch(String id, Kind kind, int position) {
             this(id, kind, position, 0);
@@ -63,10 +66,30 @@ final class ReferenceStageIssues {
             this.page = page;
         }
 
+        SourceMismatch on(Sheet sheet) {
+            this.sheet = sheet;
+            return this;
+        }
+
         void record(ObjectNode packet) {
             var repair = packet.putObject("sourceRepair").put("id", id).put("kind", kind.name()).put("position", position);
+            if (sheet != null) repair.put("sheet", sheet.name());
             if (page > 0) repair.put("page", page);
             if (!spaces.isEmpty()) spaces.forEach(repair.putArray("spaces")::add);
+        }
+
+        private static String heading(JsonNode packet) {
+            String kind = packet.at("/sourceRepair/kind").asText("");
+            String registration = "QUOTE".equals(kind) || "PAGE".equals(kind)
+                    ? "上次核验时本机可读取已登记原文。" : "";
+            if (!packet.path("blind").isObject() || !"compare".equals(packet.at("/coordinator/data/mode").textValue()))
+                return registration;
+            return registration + switch (packet.at("/sourceRepair/sheet").asText("")) {
+                case "SEALED" -> "请重新核对封存初核表中的摘录。";
+                case "BLIND" -> "以下定位针对独立盲核表中的摘录，勿套用于初核表。";
+                case "COMPARISON" -> "以下定位针对主笔对照表中的摘录，请核对裁决和复查。";
+                default -> "旧记录未注明哪张表有误，请分别核对初核、盲核和对照。";
+            };
         }
 
         private static String spacingHint(JsonNode edits) {
@@ -125,7 +148,10 @@ final class ReferenceStageIssues {
         String prompt = "\n本版上轮未完成点（本机核对）";
         String gap = packet.path("gap").asText("");
         if (!gap.isEmpty() && report.localGaps().contains(gap)) {
-            if (ROW_GAP.matcher(gap).matches()) return prompt + gap + SourceMismatch.hint(packet, gap);
+            if (ROW_GAP.matcher(gap).matches()) {
+                String hint = SourceMismatch.hint(packet, gap);
+                return prompt + (hint.isEmpty() ? "" : SourceMismatch.heading(packet)) + gap + hint;
+            }
             if (FIELD_GAP.matcher(gap).matches()
                     || ReferenceOmissions.guidance(gap) || ReviewStage.referenceCorrectionNotice(gap)) return prompt + gap;
             if ("revise".equals(packet.at("/coordinator/data/mode").asText())) {
