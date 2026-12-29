@@ -37,7 +37,7 @@ final class PublicProofReplayTest {
         Path profile = home.resolve("profile");
         var desk = new Notebook(home, profile);
         String card = desk.topics().add("Equality", "Does reflexivity hold?").id();
-        String id = desk.start(card, "4.23.0").id();
+        String id = desk.start(card, "4.23.0", 10).id();
         Paper first = desk.saveDraft(id, 0, "Equality", BODY);
         String initial = LessonBook.revision(desk.store(), id);
         var evidence = freeze(first, initial);
@@ -92,12 +92,13 @@ final class PublicProofReplayTest {
     }
 
     private static ResearchRun skipUntil(ResearchRun run, int target, String revision) {
-        while (run.step() < target) {
+        for (int step = run.step(); step < target; step++) {
             for (int i = 0; i < run.limit(); i++) {
                 run = run.dispatch(revision, "rules");
                 run = run.finish(run.pending().id(), StepReport.unverified(revision, "缺少证据。"));
             }
             run = LegacySkip.skip(run);
+            assertEquals(step + 1, run.step());
         }
         return run;
     }

@@ -155,7 +155,7 @@ final class PreprintDeskTest {
     @Test void skippedStepsRemainVisibleAfterAnExplicitBypass() throws IOException {
         var profile = home.resolve("profile");
         var notebook = new Notebook(home, profile);
-        var id = notebook.start(notebook.topics().add("Colourings", "How many?").id(), "stable").id();
+        var id = notebook.start(notebook.topics().add("Colourings", "How many?").id(), "stable", 10).id();
         notebook.saveDraft(id, "Local note", "Synthetic.");
         var run = notebook.run(id).orElseThrow();
         for (int step = 1; step <= 7; step++) {

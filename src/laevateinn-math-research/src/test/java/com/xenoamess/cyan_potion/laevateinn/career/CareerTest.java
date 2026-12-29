@@ -36,7 +36,7 @@ class CareerTest {
         var career = new Career(profile);
         assertTrue(career.refresh(notebook).achievements().isEmpty());
         var card = notebook.topics().add("A", "Question?");
-        String id = notebook.start(card.id(), "stable").id();
+        String id = notebook.start(card.id(), "stable", 10).id();
         notebook.saveDraft(id, "Test", "Draft");
         notebook.importPdf(Files.write(root.resolve("reading.pdf"), PaperPdf.draft("Old", "Imported material")));
         var stopped = notebook.run(id).orElseThrow().stop();

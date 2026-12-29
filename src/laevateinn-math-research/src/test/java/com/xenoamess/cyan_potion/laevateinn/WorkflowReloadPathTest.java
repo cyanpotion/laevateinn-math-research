@@ -29,7 +29,7 @@ final class WorkflowReloadPathTest {
         Path home = Files.createDirectory(root.resolve("本机书架 æ"));
         var notebook = new Notebook(home, home.resolve("profile"));
         var trees = notebook.start(notebook.topics().add("Trees", "How many leaves?").id(), "stable");
-        var cycles = notebook.start(notebook.topics().add("Cycles", "What is the girth?").id(), "stable");
+        var cycles = notebook.start(notebook.topics().add("Cycles", "What is the girth?").id(), "stable", 10);
         var waiting = notebook.run(trees.id()).orElseThrow().instruct("focus", "只讨论叶子")
                 .dispatch("tree-v1", "rules-A");
         notebook.saveRun(trees.id(), waiting);
@@ -51,6 +51,7 @@ final class WorkflowReloadPathTest {
         var a = restored.run(trees.id()).orElseThrow();
         var b = restored.run(cycles.id()).orElseThrow();
         assertEquals(unknown, a);
+        assertTrue(a.unlimited());
         assertEquals(Status.UNKNOWN, a.status());
         assertEquals(0, a.total());
         assertThrows(IllegalStateException.class, () -> a.dispatch("tree-v1", "rules-A"));
@@ -72,6 +73,7 @@ final class WorkflowReloadPathTest {
         var reopened = new Notebook(home, home.resolve("profile"));
         var next = reopened.run(cycles.id()).orElseThrow();
         assertEquals(Status.READY, next.status());
+        assertEquals(10, next.limit());
         assertEquals(1, next.step());
         assertEquals(2, next.group());
         assertEquals(0, next.used());

@@ -22,7 +22,7 @@ final class ProofToCareerFlowTest {
         Path profile = home.resolve("profile");
         var notebook = new Notebook(home, profile);
         var card = notebook.topics().add("Reflexivity", "Is equality reflexive on natural numbers?");
-        String id = notebook.start(card.id(), "stable").id();
+        String id = notebook.start(card.id(), "stable", 10).id();
         notebook.saveDraft(id, 0, "Reflexivity", "Theorem 1. Every natural number equals itself.");
         var run = notebook.run(id).orElseThrow();
         for (int step = 1; step < 4; step++) run = exhaust(run).skip();

@@ -55,7 +55,7 @@ final class PublicationRevocationFlowTest {
     @Test void retractingAndRestoringTheRevisionDecisionLeavesTheArticleAndSingleShelfCreditIntact()
             throws IOException {
         var room = new Notebook(home, profile());
-        String id = room.start(room.topics().add("树", "How many leaves?").id(), "stable").id();
+        String id = room.start(room.topics().add("树", "How many leaves?").id(), "stable", 10).id();
         room.saveDraft(id, 0, "Leaves", "Every finite tree with at least two vertices has two leaves.");
         log(id, "投稿", "期刊=Example Journal", "版本=1");
         log(id, "小修");

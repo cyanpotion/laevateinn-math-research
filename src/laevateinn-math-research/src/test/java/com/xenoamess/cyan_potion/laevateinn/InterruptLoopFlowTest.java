@@ -22,10 +22,10 @@ class InterruptLoopFlowTest {
         return new Notebook(home, home.resolve("profile"));
     }
 
-    private ResearchRun start() throws IOException {
+    private ResearchRun start(int limit) throws IOException {
         var notebook = open();
         String card = notebook.topics().add("Trees", "How many leaves?").id();
-        String id = notebook.start(card, "stable").id();
+        String id = notebook.start(card, "stable", limit).id();
         notebook.saveDraft(id, "Trees", "A tree on two vertices has two leaves.");
         return notebook.run(id).orElseThrow();
     }
@@ -62,7 +62,7 @@ class InterruptLoopFlowTest {
     }
 
     @Test void pausedInstructionsOutliveOldWorkerAndIncompleteProofCannotAdvance() throws IOException {
-        var first = start();
+        var first = start(ResearchRun.UNLIMITED);
         var fourth = settled(settled(settled(first)));
         assertEquals(4, fourth.step());
         var request = reload(fourth.dispatch("v1", "rules"));
@@ -96,7 +96,7 @@ class InterruptLoopFlowTest {
     }
 
     @Test void interventionBreaksReviewPairAndTenthIncompleteAuditWaitsForANewGrant() throws IOException {
-        var run = start();
+        var run = start(10);
         for (int i = 1; i < 5; i++) run = settled(run);
         var review = reload(settled(run).pause().instruct("check", "不要跳过附录。"));
         assertEquals(5, review.step());
