@@ -7,10 +7,17 @@ import java.util.function.BooleanSupplier;
 import static com.xenoamess.cyan_potion.laevateinn.provider.workspace.LinuxResearchProcess.INVALID;
 import static com.xenoamess.cyan_potion.laevateinn.provider.workspace.LinuxResearchProcess.UNAVAILABLE;
 
-/** Owns only the pipes and lifetime of an already launched bubblewrap monitor. */
+/** Owns the pipes and lifetime of an already launched command. */
 final class LinuxWorkspaceSession implements WorkspaceSession {
+    @FunctionalInterface interface Stopper {
+        void stop(Process child) throws IOException;
+    }
+
     private final Process child;
     private final BooleanSupplier valid;
+    private final Stopper stopper;
+    private final String unavailable;
+    private final boolean hasDeadline;
     private final long deadline;
     private final LinuxResearchProcess.Capture capture = new LinuxResearchProcess.Capture();
     private final WorkspaceInput input = new WorkspaceInput();
@@ -20,8 +27,16 @@ final class LinuxWorkspaceSession implements WorkspaceSession {
     private int exit = -1;
 
     LinuxWorkspaceSession(Process child, int timeoutMillis, int maxOutputBytes, BooleanSupplier valid) {
+        this(child, timeoutMillis, maxOutputBytes, valid, LinuxResearchProcess::stop, UNAVAILABLE);
+    }
+
+    LinuxWorkspaceSession(Process child, int timeoutMillis, int maxOutputBytes, BooleanSupplier valid,
+                          Stopper stopper, String unavailable) {
         this.child = child;
         this.valid = valid;
+        this.stopper = stopper;
+        this.unavailable = unavailable;
+        hasDeadline = timeoutMillis > 0;
         deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         // A pipe read and a full stdin write may both block in the OS. Keep the supervisor independent.
         reader = Thread.ofPlatform().daemon().unstarted(() -> receive(maxOutputBytes));
@@ -90,7 +105,7 @@ final class LinuxWorkspaceSession implements WorkspaceSession {
             long recheck = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
             while (!closed && !failed && child.isAlive()) {
                 long now = System.nanoTime();
-                if (now - deadline >= 0) {
+                if (hasDeadline && now - deadline >= 0) {
                     timedOut = true;
                     break;
                 }
@@ -101,7 +116,9 @@ final class LinuxWorkspaceSession implements WorkspaceSession {
                     }
                     recheck = now + TimeUnit.SECONDS.toNanos(1);
                 }
-                child.waitFor(Math.min(deadline - now, TimeUnit.MILLISECONDS.toNanos(50)), TimeUnit.NANOSECONDS);
+                long wait = TimeUnit.MILLISECONDS.toNanos(50);
+                if (hasDeadline) wait = Math.min(deadline - now, wait);
+                child.waitFor(wait, TimeUnit.NANOSECONDS);
             }
         } catch (InterruptedException cancelled) {
             failed = true;
@@ -110,8 +127,8 @@ final class LinuxWorkspaceSession implements WorkspaceSession {
             input.clear();
             synchronized (capture) { capture.notifyAll(); }
             try {
-                // Kill the monitor (and its PID namespace) before waiting for a blocked pipe to unwind.
-                LinuxResearchProcess.stop(child);
+                // Even a normally exited shell can leave background writers holding the pipes open.
+                stopper.stop(child);
                 reader.join(2000);
                 writer.join(2000);
                 if (reader.isAlive() || writer.isAlive() || !timedOut && !capture.ready) failed = true;
@@ -147,7 +164,7 @@ final class LinuxWorkspaceSession implements WorkspaceSession {
         long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
         synchronized (capture) {
             while (true) {
-                if (closed || failed) throw new IOException(UNAVAILABLE);
+                if (closed || failed) throw new IOException(unavailable);
                 String text = capture.take(finished || capture.truncated);
                 if (finished) return new Update(text, exit, timedOut, capture.truncated);
                 long left = end - System.nanoTime();
@@ -175,7 +192,7 @@ final class LinuxWorkspaceSession implements WorkspaceSession {
                 catch (InterruptedException cancelled) { interrupted = true; }
             }
             if (supervisor.isAlive() || child.isAlive() || reader.isAlive() || writer.isAlive())
-                throw new IOException(UNAVAILABLE);
+                throw new IOException(unavailable);
         } finally {
             if (interrupted) Thread.currentThread().interrupt();
         }

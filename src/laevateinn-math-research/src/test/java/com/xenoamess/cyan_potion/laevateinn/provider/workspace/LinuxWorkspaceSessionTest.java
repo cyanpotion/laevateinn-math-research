@@ -9,12 +9,15 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -130,10 +133,32 @@ class LinuxWorkspaceSessionTest {
         }
     }
 
+    @Test void zeroTimeoutRechecksWhileIdleAndRunsTheCleanupHookEvenOnNormalExit() throws Exception {
+        var rechecked = new CountDownLatch(1);
+        var stopped = new AtomicBoolean();
+        var child = peer("echo");
+        try (var session = new LinuxWorkspaceSession(child, 0, 128, () -> {
+            rechecked.countDown();
+            return true;
+        }, process -> {
+            stopped.set(true);
+            LinuxResearchProcess.stop(process);
+        }, "startup failed")) {
+            assertTrue(rechecked.await(4, TimeUnit.SECONDS));
+            assertTrue(child.isAlive());
+            ready(session);
+            session.write("after idle");
+            session.endInput();
+            assertEquals(new WorkspaceSession.Update("after idle", 7, false, false), finish(session));
+            assertTrue(stopped.get());
+        }
+        assertFalse(child.isAlive());
+    }
+
     @Test void blockedWriterDoesNotPreventTimeoutOrCancellation() throws Exception {
         for (boolean cancel : List.of(true, false)) {
             var child = peer("blocked");
-            try (var session = new LinuxWorkspaceSession(child, cancel ? 15_000 : 3000, 128, () -> true)) {
+            try (var session = new LinuxWorkspaceSession(child, cancel ? 0 : 3000, 128, () -> true)) {
                 ready(session);
                 session.write("x".repeat(Math.min(1 << 20, ResearchTools.REPLY_BUFFER)));
                 session.endInput();
@@ -149,10 +174,11 @@ class LinuxWorkspaceSessionTest {
         }
     }
 
-    @Test void revocationIsObservedWithoutAnotherPoll() throws Exception {
+    @ParameterizedTest @ValueSource(ints = {0, 15_000})
+    void revocationIsObservedWithoutAnotherPoll(int timeout) throws Exception {
         var allowed = new AtomicBoolean(true);
         var child = peer("blocked");
-        try (var session = new LinuxWorkspaceSession(child, 15_000, 128, allowed::get)) {
+        try (var session = new LinuxWorkspaceSession(child, timeout, 128, allowed::get)) {
             ready(session);
             allowed.set(false);
             assertTrue(child.waitFor(4, TimeUnit.SECONDS));
