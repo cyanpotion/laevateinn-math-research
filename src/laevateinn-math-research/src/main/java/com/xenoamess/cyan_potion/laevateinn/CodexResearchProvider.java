@@ -222,6 +222,7 @@ final class CodexResearchProvider implements ResearchProvider {
                     agent.close();
                     agent = null;
                 }
+                boolean borrowed = agent != null;
                 if (agent == null) {
                     agent = binding.bind(request);
                     agent.useNetwork(network);
@@ -244,7 +245,7 @@ final class CodexResearchProvider implements ResearchProvider {
                         ? agent.executeMeteredRound(request.message(), limit, ignored -> {}, request.tools(),
                                 request.stageReply())
                         : agent.executeCoordinatorTurn(request.id(), request.message(), limit, request.tools(),
-                                () -> beforeSend(control));
+                                () -> beforeSend(control), borrowed);
                 var result = new Result(reply.text(), request.search() ? reply.searchSources() : List.of(),
                         reply.inputTokens(), reply.outputTokens());
                 if (scope != null) {

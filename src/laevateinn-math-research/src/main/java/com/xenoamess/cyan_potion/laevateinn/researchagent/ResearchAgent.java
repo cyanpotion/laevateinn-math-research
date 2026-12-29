@@ -135,6 +135,7 @@ public final class ResearchAgent implements AutoCloseable {
         FailureDiagnostic diagnostic = FailureDiagnostic.Local.OTHER;
         long inputTokens = -1, outputTokens = -1;
         boolean pauseWriteFailed;
+        boolean borrowedCoordinator;
 
         RoundState(long started, ResearchTools tools) {
             this(started, tools, false);
@@ -223,6 +224,7 @@ public final class ResearchAgent implements AutoCloseable {
     private long autoCompactTokenLimit;
     private final Function<CodexNetwork, ResearchSession.Provider> provider;
     private final ChatGptAccounts accounts;
+    private final long grantRevision;
     private CodexNetwork network = CodexNetwork.SYSTEM;
     private Consumer<UsageWindows> windowObserver;
     private BiConsumer<String, String> turnObserver;
@@ -303,6 +305,7 @@ public final class ResearchAgent implements AutoCloseable {
         this.webSearch = webSearch;
         this.provider = Objects.requireNonNull(provider);
         this.accounts = accounts;
+        this.grantRevision = accounts == null ? 0 : accounts.selectedGrantRevision();
         this.release = Objects.requireNonNull(release);
         this.clock = Objects.requireNonNull(clock);
     }
@@ -508,8 +511,16 @@ public final class ResearchAgent implements AutoCloseable {
     public MeteredRound executeCoordinatorTurn(UUID request, ResearchInstructions.Message message, Duration timeout,
                                                 ResearchTools tools, Runnable approval)
             throws IOException, InterruptedException {
+        return executeCoordinatorTurn(request, message, timeout, tools, approval, false);
+    }
+
+    /** Only the paper provider borrowing its own idle coordinator can replace a disconnected transport. */
+    public MeteredRound executeCoordinatorTurn(UUID request, ResearchInstructions.Message message, Duration timeout,
+                                                ResearchTools tools, Runnable approval, boolean borrowedCoordinator)
+            throws IOException, InterruptedException {
         var round = new RoundState(clock.nanoTime(), Objects.requireNonNull(tools), true,
                 Objects.requireNonNull(approval), Objects.requireNonNull(request), List.of(), Stage.COORDINATOR_IDLE, null);
+        round.borrowedCoordinator = borrowedCoordinator;
         try {
             return executeLiveTurn(message, timeout, ignored -> {}, round);
         } catch (RoundFailure failure) {
@@ -610,6 +621,9 @@ public final class ResearchAgent implements AutoCloseable {
         requireSendGrant(target);
         if (approvalCheck != null) approvalCheck.run();
         if (round.turnApproval != null) round.turnApproval.run();
+        if (round.borrowedCoordinator && accounts != null && accounts.selectedGrantRevision() != grantRevision) {
+            throw new IOException("主笔授权已变化，本轮未发送。");
+        }
         beforeRequest(); // Even a local grant lookup may have waited on a concurrent token refresh.
     }
 
@@ -636,6 +650,9 @@ public final class ResearchAgent implements AutoCloseable {
                 throw round.failure("聊天附件需要本轮独立的只读授权。");
         } else if (round.tools != null && (round.tools.chatAttachments() || chatCitations)) {
             throw round.failure("聊天附件和论文工作区不能共用授权。");
+        }
+        if (round.borrowedCoordinator && (stage != Stage.COORDINATOR_IDLE || session == null)) {
+            throw round.failure("本轮没有可借用的空闲主笔。");
         }
         if (stage == Stage.NEW && round.coordinatorRequest != null && !requestId.equals(round.coordinatorRequest)) {
             throw round.failure("本次主笔授权与请求不符。");
@@ -793,6 +810,21 @@ public final class ResearchAgent implements AutoCloseable {
         return opened;
     }
 
+    /** Keep the claim, worker, deadline and steering target. Only the native session belongs to the old turn. */
+    private ResearchSession replaceIdleCoordinator(ResearchSession old, Path directory, String instructions,
+                                                   RoundState round) throws IOException, InterruptedException {
+        synchronized (this) {
+            beforeRequest();
+            if (stage != Stage.STARTING || session != old || !round.borrowedCoordinator
+                    || round.delivery != Delivery.REJECTED) throw new IOException("无法确认空闲主笔状态。");
+            session = null;
+        }
+        old.close();
+        // The grant is independent of the closed transport. Check it before any new token lookup.
+        checkRequestGrant(old, round);
+        return openSession(directory, instructions, round);
+    }
+
     private CodexAppServer.Completion execute(String instructions, String text, Duration timeout,
                                               Consumer<String> delta, RoundState round)
             throws IOException, InterruptedException {
@@ -808,8 +840,23 @@ public final class ResearchAgent implements AutoCloseable {
             checkRequestGrant(opened, round);
             attempted = true;
             round.delivery = Delivery.UNKNOWN;
-            if (round.coordinatorRequest != null) opened.startCoordinatorTurn(instructions, text, effort, round.tools);
-            else if (round.chatMaterials != null) opened.startChatTurn(text, effort, round.chatMaterials);
+            if (round.coordinatorRequest != null) {
+                try {
+                    opened.startCoordinatorTurn(instructions, text, effort, round.tools);
+                } catch (CodexExchangeException failure) {
+                    if (!round.borrowedCoordinator || failure.completedTool()
+                            || failure.stage() != CodexExchangeException.Stage.BEFORE_WRITE
+                            || failure.reason() != CodexExchangeException.Reason.DISCONNECTED) throw failure;
+                    // The old transport confirmed no write. A failure on the fresh one must escape.
+                    attempted = false;
+                    round.delivery = Delivery.REJECTED;
+                    opened = replaceIdleCoordinator(opened, directory, instructions, round);
+                    checkRequestGrant(opened, round);
+                    attempted = true;
+                    round.delivery = Delivery.UNKNOWN;
+                    opened.startCoordinatorTurn(instructions, text, effort, round.tools);
+                }
+            } else if (round.chatMaterials != null) opened.startChatTurn(text, effort, round.chatMaterials);
             else opened.startTurn(text, effort);
             var pending = opened.pendingTurn().orElse(null);
             Duration remaining;
@@ -850,7 +897,7 @@ public final class ResearchAgent implements AutoCloseable {
             if (reply != null) {
                 round.diagnostic = new FailureDiagnostic.Exchange(reply.stage(), reply.reason(), reply.inputTooLong());
                 if (reply.completedTool()) round.delivery = Delivery.ACCEPTED;
-                if (attempted && stage == Stage.STARTING && reply.stage() == CodexExchangeException.Stage.BEFORE_WRITE) {
+                else if (attempted && stage == Stage.STARTING && reply.stage() == CodexExchangeException.Stage.BEFORE_WRITE) {
                     round.delivery = Delivery.REJECTED;
                     throw new Notice("本机 Codex 已断开，本轮请求未发出。请核对连接后再继续。");
                 }
