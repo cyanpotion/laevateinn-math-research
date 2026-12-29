@@ -90,6 +90,13 @@ public class CodexRoundProbeTest {
         String loopback = (tls ? "https" : "http") + "://127.0.0.1:" + port + "/v1";
         var executable = Path.of(System.getProperty("laevateinn.codex.executable"));
         var process = CodexProcess.prepare(executable, root, token, network, webSearch);
+        var state = root.toRealPath();
+        assertEquals(state.resolve("work"), process.directory().toPath());
+        var env = process.environment();
+        assertEquals(state.resolve("profile"), Path.of(env.get("HOME")));
+        assertEquals(state.resolve("codex-home"), Path.of(env.get("CODEX_HOME")));
+        assertFalse(env.containsKey("OPENAI_API_KEY") || env.containsKey("CODEX_API_KEY"));
+        assertTrue(token.equals(env.get("ACCESS_TOKEN")));
         String key = "model_providers." + CodexProcess.PROVIDER + ".base_url=";
         int index = process.command().indexOf(key + "'https://api.openai.com/v1'");
         assertTrue(index >= 0);
@@ -102,8 +109,11 @@ public class CodexRoundProbeTest {
             var init = rpc.request("initialize",
                     Map.of("clientInfo", client, "capabilities", Map.of("experimentalApi", true)));
             CodexAppServer.verifyUserAgent(init.path("userAgent").asText());
+            assertEquals(state.resolve("codex-home"), Path.of(init.path("codexHome").textValue()));
             rpc.send(Map.of("method", "initialized"));
             var config = rpc.request("config/read", Map.of("includeLayers", false)).path("config");
+            assertNull(config.path("model").textValue());
+            assertNull(config.path("developer_instructions").textValue());
             assertEquals(loopback, config.path("model_providers").path(CodexProcess.PROVIDER)
                     .path("base_url").textValue());
             assertEquals(webSearch ? "live" : "disabled", config.path("web_search").textValue());

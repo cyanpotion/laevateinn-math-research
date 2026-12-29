@@ -2,9 +2,10 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
 import java.io.IOException;
@@ -13,10 +14,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.StringJoiner;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
@@ -27,31 +31,44 @@ import static org.junit.jupiter.api.Assertions.*;
 class CodexHomeIsolationProbeTest {
     private static final String MARKER = "synthetic-other-codex-installation";
     private static final String EXECUTABLE = "laevateinn.codex.executable";
+    private static final List<String> CREDENTIALS = List.of("OPENAI_API_KEY", "CODEX_API_KEY", "ACCESS_TOKEN");
 
-    @Test void localRoundsLeaveTheExternalHomeAndCachesUntouched(@TempDir Path root) throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void localRoundsLeaveTheExternalHomeAndCachesUntouched(boolean sameHome, @TempDir Path root) throws Exception {
         var profile = Files.createDirectory(root.resolve("personal"));
-        var home = Files.createDirectory(profile.resolve(".codex"));
+        var home = sameHome ? profile : Files.createDirectory(profile.resolve(".codex"));
         var cache = Files.createDirectory(profile.resolve("cache"));
+        var project = Files.createDirectory(profile.resolve("project"));
+        Files.createDirectory(project.resolve(".git"));
+        var settings = Files.createDirectory(project.resolve(".codex"));
         var sentinels = Map.of(home.resolve("config.toml"), "model = '" + MARKER + "'\nweb_search = 'live'\n",
                 home.resolve("AGENTS.md"), MARKER, home.resolve("models_cache.json"), "{\"marker\":\"" + MARKER + "\"}",
+                settings.resolve("config.toml"), "developer_instructions = '" + MARKER + "-project'\n",
+                project.resolve("AGENTS.md"), MARKER + "-project",
                 cache.resolve("entry"), MARKER);
         var timestamps = new TreeMap<Path, FileTime>();
         for (var entry : sentinels.entrySet()) {
             Files.writeString(entry.getKey(), entry.getValue());
             timestamps.put(entry.getKey(), Files.getLastModifiedTime(entry.getKey()));
         }
+        var before = snapshot(profile);
         var tmp = Files.createDirectory(root.resolve("tmp"));
         var requests = Files.createDirectory(root.resolve("requests"));
-        var classPath = new StringBuilder(System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")));
+        // The fork starts in the external project. Resolve relative class path entries before changing directories.
+        var classPath = new StringJoiner(File.pathSeparator);
+        var entries = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        for (var entry : entries.split(File.pathSeparator)) classPath.add(Path.of(entry).toAbsolutePath().toString());
         // The standalone JUnit console can load test dependencies outside the launcher's own class path.
         if (CodexHomeIsolationProbeTest.class.getClassLoader() instanceof URLClassLoader loader) {
             for (var url : loader.getURLs()) {
-                if (url.getProtocol().equals("file")) classPath.append(File.pathSeparator).append(Path.of(url.toURI()));
+                if (url.getProtocol().equals("file")) classPath.add(Path.of(url.toURI()).toString());
             }
         }
         var probe = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-Djava.io.tmpdir=" + tmp, "-Duser.home=" + profile, "-D" + EXECUTABLE + "=" + System.getProperty(EXECUTABLE),
-                "-cp", classPath.toString(), CodexHomeIsolationProbeTest.class.getName(), requests.toString()).inheritIO();
+                "-cp", classPath.toString(), CodexHomeIsolationProbeTest.class.getName(), requests.toString())
+                .directory(project.toFile()).inheritIO();
         var env = probe.environment();
         String systemRoot = env.get("SystemRoot");
         env.clear();
@@ -61,6 +78,7 @@ class CodexHomeIsolationProbeTest {
         }
         env.put("CODEX_HOME", home.toString());
         env.put("XDG_CACHE_HOME", cache.toString());
+        for (String key : CREDENTIALS) env.put(key, MARKER + "-" + key);
         for (var key : List.of("TEMP", "TMP", "TMPDIR")) env.put(key, tmp.toString());
         var child = probe.start();
         try {
@@ -69,26 +87,46 @@ class CodexHomeIsolationProbeTest {
         } finally {
             if (child.isAlive()) CodexProcess.stop(child, null);
         }
+        assertEquals(before, snapshot(profile));
+        for (var file : sentinels.keySet()) {
+            assertEquals(timestamps.get(file), Files.getLastModifiedTime(file));
+        }
+        System.out.printf("External profile unchanged (sameHome=%s) SHA-256 %s%n", sameHome, before);
+    }
+
+    private static Map<String, String> snapshot(Path profile) throws Exception {
+        var hashes = new TreeMap<String, String>();
+        var digest = MessageDigest.getInstance("SHA-256");
         try (var paths = Files.walk(profile)) {
-            assertEquals(sentinels.size(), paths.filter(Files::isRegularFile).count());
+            for (var path : paths.toList()) {
+                String name = profile.relativize(path).toString().replace(File.separatorChar, '/');
+                if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) hashes.put(name + "/", "directory");
+                else {
+                    assertTrue(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS));
+                    hashes.put(name, HexFormat.of().formatHex(digest.digest(Files.readAllBytes(path))));
+                }
+            }
         }
-        for (var entry : sentinels.entrySet()) {
-            assertEquals(entry.getValue(), Files.readString(entry.getKey()));
-            assertEquals(timestamps.get(entry.getKey()), Files.getLastModifiedTime(entry.getKey()));
-        }
+        return hashes;
     }
 
     public static void main(String[] args) throws Exception {
         var requests = Path.of(args[0]);
+        for (String key : CREDENTIALS) assertTrue((MARKER + "-" + key).equals(System.getenv(key)), key);
+        assertTrue(Files.isSameFile(Path.of(""), Path.of(System.getenv("HOME"), "project")));
         long retained = 0;
         for (int i = 1; i <= 3; i++) {
             var root = requests.resolve("request-" + i);
             var processes = new ArrayList<ProcessHandle>();
             var messages = new ConcurrentLinkedQueue<JsonNode>();
+            var isolatedHeaders = new ConcurrentLinkedQueue<Boolean>();
             String instructions = "Check the synthetic statement.";
             String input = "Synthetic statement " + i;
             CodexRoundProbeTest.runLocal(root, exchange -> {
                 try (exchange) {
+                    var headers = exchange.getRequestHeaders();
+                    isolatedHeaders.add(List.of("Bearer unused-loopback-probe").equals(headers.get("Authorization"))
+                            && headers.values().stream().flatMap(List::stream).noneMatch(value -> value.contains(MARKER)));
                     messages.add(new ObjectMapper().readTree(exchange.getRequestBody()));
                     CodexRoundProbeTest.stream(exchange, """
                             data: {"type":"response.created","response":{"id":"resp_local","status":"in_progress"}}
@@ -124,6 +162,7 @@ class CodexHomeIsolationProbeTest {
                 measure(root, "active");
             });
             assertFalse(processes.stream().anyMatch(ProcessHandle::isAlive), "Native process survived close");
+            assertEquals(List.of(true), List.copyOf(isolatedHeaders), "Expected only the local registration");
             assertEquals(1, messages.size());
             var request = messages.remove();
             assertFalse(request.toString().contains(MARKER));
