@@ -401,6 +401,52 @@ class OptimizeStageTest {
         return data;
     }
 
+    @Test void sameEditionReviewPreservesTheVerbatimFirstChoiceEvidenceInItsOriginalLanguage() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var survey = JournalStageTest.sample();
+        var primary = (ObjectNode) survey.at("/routes/0");
+        String finding = "The journal recently published comparable short proofs on trees.";
+        String uncertainty = "Only a small sample was available.";
+        primary.put("本稿录用区间", "35-44").put("不确定性", uncertainty)
+                .put("录用估计来源", primary.path("录用估计来源").asText().replace("合成检索依据 录用估计", finding));
+        JournalSubmission.validate(survey);
+        var context = start(survey, LINKED.replace(BEFORE, AFTER), true);
+        var data = review(context);
+        assertTrue(data.at("/estimate/basis").asText().endsWith(finding));
+        assertEquals(uncertainty, data.at("/estimate/uncertainty").asText());
+        ManuscriptSubmission.validate(3, data);
+        var now = Instant.now();
+        var translated = data.deepCopy();
+        ((ObjectNode) translated.path("estimate")).put("uncertainty", "可用样本较少");
+        var changed = data.deepCopy().put("body", data.path("body").asText().replace("We study", "We examine"));
+        for (var invalid : List.of(translated, changed)) {
+            ManuscriptSubmission.validate(3, invalid);
+            var attempted = new Stage.Answer(invalid, UUID.randomUUID().toString(), true, now, now, false,
+                    StepReport.Meaning.COMPLETE, List.of("https://synthetic.invalid/evidence"), null, null, true);
+            assertTrue(stage.apply(context, attempted, null).receipts().isEmpty());
+        }
+        for (String field : List.of("basis", "uncertainty")) {
+            var missing = data.deepCopy();
+            ((ObjectNode) missing.path("estimate")).put(field, " ");
+            assertThrows(IOException.class, () -> ManuscriptSubmission.validate(3, missing));
+            var fresh = sample("bound");
+            ((ObjectNode) fresh.path("estimate")).put(field, data.at("/estimate/" + field).textValue());
+            assertThrows(IOException.class, () -> ManuscriptSubmission.validate(3, fresh));
+        }
+        var answer = new Stage.Answer(data, UUID.randomUUID().toString(), true, now, now, false,
+                StepReport.Meaning.COMPLETE, List.of("https://synthetic.invalid/evidence"), null, null, true);
+        var evidence = stage.apply(context, answer, null);
+        assertEquals(List.of(Check.REVISIONS, Check.BUILD, Check.TARGET),
+                evidence.receipts().stream().map(StepReport.Receipt::check).toList(), evidence.gaps()::toString);
+        assertEquals(context.revision(), evidence.revision());
+        var store = context.notebook().store();
+        assertEquals(1, store.open(context.id()).versions().size());
+        var report = JSON.readTree(store.readCommittedEvidence(context.id(), evidence.receipts().getFirst().location())
+                .orElseThrow());
+        assertEquals(data.path("estimate"), report.path("priorEstimate"));
+        assertEquals(data.path("estimate"), report.at("/comparison/estimate"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"35-44", "21-39", "无法估计"})
     void firstReviewCanCloseOnTheVerifiedCurrentEditionWithoutInventingAnEdit(String range) throws Exception {

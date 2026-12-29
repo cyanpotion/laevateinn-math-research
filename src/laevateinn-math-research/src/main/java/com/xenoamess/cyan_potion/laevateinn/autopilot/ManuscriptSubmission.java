@@ -95,8 +95,14 @@ final class ManuscriptSubmission {
             if (!estimate.isObject()) throw new IOException("data.estimate 须为估计对象，无可靠估计时显式填 null。");
             if (percent(estimate, "low", "data.estimate") > percent(estimate, "high", "data.estimate"))
                 throw new IOException("data.estimate.low 不能大于 data.estimate.high，请核对区间方向。");
-            note(estimate, "basis", "data.estimate");
-            note(estimate, "uncertainty", "data.estimate");
+            // A first review of the unedited draft quotes the same passage twice and must
+            // reproduce the journal survey verbatim. OptimizeStage checks the full estimate
+            // and rejects an unchanged passage as evidence of an actual edit.
+            boolean samePassage = data.get("before").equals(data.get("after"));
+            for (String field : List.of("basis", "uncertainty")) {
+                if (samePassage) text(estimate, field, "data.estimate");
+                else note(estimate, field, "data.estimate");
+            }
         }
         String stop = text(data, "stop", "data");
         if (!List.of("continue", "target", "exhausted").contains(stop))

@@ -71,7 +71,7 @@ public final class OptimizeStage implements Stage {
                 不在原文外另加引号或省略号。摘录须足以定位相关论证，中文说明据实填写。
                 中文 impact 比较前后证据，assessment 解释估计变化或无法估计的原因，切勿将评分、全刊统计当成本篇概率。
                 estimate 无依据或首投资料无可核对的本稿估计时写 null，有依据写对象 low、high（0 至 100 整数百分比）、
-                basis（本篇对该刊的中文依据）、uncertainty（中文不确定性）。这些只是主观估计。
+                basis（本篇对该刊的依据）、uncertainty（不确定性）。新写的估计用中文，原样沿用时保留原文语言。这些只是主观估计。
                 检索首投刊的现行政策和同类论文，说明本稿与样本的可比性。sources 写对象，estimate、policy、comparable
                 分别列出估计依据、期刊政策、同类论文的公开网址数组。仅列本轮实际引用的页面，不含登录信息和查询参数。
                 查无明文或缺乏样本时相应数组填 []，在 assessment 中保留检索范围和风险。网址本身不能作为估计依据。
