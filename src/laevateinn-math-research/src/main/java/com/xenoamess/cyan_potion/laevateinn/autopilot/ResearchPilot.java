@@ -883,6 +883,8 @@ public final class ResearchPilot implements AutoCloseable {
                                             policies, optionalScores);
                                     if (scorecard) ReviewStage.checkBlindDelivery(received.answer(), frozenBody,
                                             editionCode, policies.supplementary() ? policies.review() : null);
+                                    else if (stage instanceof ReferenceStage)
+                                        ReferenceStage.checkOmissionDelivery(ctx, null, received.answer());
                                     return received;
                                 },
                                 corrector(ctx, round, grant, policies, true));
@@ -1020,12 +1022,15 @@ public final class ResearchPilot implements AutoCloseable {
             Received response;
             try {
                 Response original = raw;
+                var blindAnswer = second == null ? null : second.answer();
                 var repair = corrector(ctx, round, grant, policies, false);
                 var fixed = FormatRepair.read(assignment, original.text(),
                         text -> {
                             var received = receive(stage, repaired(original, text), request, started, search, false,
                                     round, policies, Map.of());
                             if (coordination != null) coordination.checkDelivery(received.answer(), reviewMaterials);
+                            else if (stage instanceof ReferenceStage)
+                                ReferenceStage.checkOmissionDelivery(ctx, received.answer(), blindAnswer);
                             return received;
                         },
                         (id, message, attempt) -> repair.send(id, coordination == null ? message
