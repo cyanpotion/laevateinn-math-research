@@ -935,6 +935,7 @@ public final class ResearchPilot implements AutoCloseable {
             Received response;
             try {
                 Response original = raw;
+                var repair = corrector(ctx, round, grant, policies, false);
                 var fixed = FormatRepair.read(assignment, original.text(),
                         text -> {
                             var received = receive(stage, repaired(original, text), request, started, search, false,
@@ -942,7 +943,8 @@ public final class ResearchPilot implements AutoCloseable {
                             if (coordination != null) coordination.checkDelivery(received.answer(), reviewMaterials);
                             return received;
                         },
-                        corrector(ctx, round, grant, policies, false));
+                        (id, message, attempt) -> repair.send(id, coordination == null ? message
+                                : ReviewSourceEvidence.forRepair(message, original.searchSources()), attempt));
                 response = fixed.value();
                 raw = repaired(original, fixed.text());
             } catch (FormatRepair.Exhausted failure) {

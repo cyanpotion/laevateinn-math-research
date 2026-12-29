@@ -592,12 +592,19 @@ public final class ReviewStage implements Stage {
         return blind.meaning() == StepReport.Meaning.INCOMPLETE && !blind.data().has("scores");
     }
 
+    @FunctionalInterface
+    interface EarlierDraft {
+        ReviewChanges compareWith(int edition) throws IOException;
+    }
+
     /** Check transcribed references against the same edition during repair. The final archive checks
      * the live records again, including the actual changes used to close each issue. */
-    record CoordinatorSheet(int edition, String body, String reviewRules, Map<String, ReviewStageArchive.Issue> pending) {
+    record CoordinatorSheet(int edition, String body, String reviewRules, Map<String, ReviewStageArchive.Issue> pending,
+                            EarlierDraft earlier) {
         static CoordinatorSheet freeze(Context c, String body, String reviewRules) throws IOException {
             var pending = ReviewStageArchive.outstanding(c.notebook(), c.id(), c.profile());
-            return new CoordinatorSheet(c.edition(), body, reviewRules, Map.copyOf(pending));
+            return new CoordinatorSheet(c.edition(), body, reviewRules, Map.copyOf(pending),
+                    old -> compare(c, old, body));
         }
 
         String instructions() {
@@ -619,6 +626,7 @@ public final class ReviewStage implements Stage {
                 coordinatorQuote(data, body, EXCERPT_INVALID);
                 int index = 0;
                 ReviewProofEvidence proofs = null;
+                var prior = new HashMap<Integer, ReviewChanges>();
                 for (var row : data.path("resolutions")) {
                     ++index;
                     var issue = pending.get(row.path("id").asText().strip());
@@ -632,7 +640,19 @@ public final class ReviewStage implements Stage {
                         proofs = ReviewProofEvidence.read(body, files.get("claims.json"), files.get("execution.json"));
                     }
                     try {
-                        checkEvidence(row, excerpt, main, proofs);
+                        if (checkEvidence(row, excerpt, main, proofs) == null) {
+                            int old = issue.edition();
+                            if (!prior.containsKey(old)) prior.put(old, earlier.compareWith(old));
+                            verifyChange(row, excerpt, prior.get(old));
+                        }
+                    } catch (Correction invalid) {
+                        String reason = row.has("before")
+                                ? "before 与 excerpt 未对应同一处改动，旧文须已消失。"
+                                : "excerpt 仍见于旧版，不能作为新增正文。";
+                        throw new StageReply.Invalid("data.resolutions 第 " + index + " 项（对照第 "
+                                + issue.edition() + " 版）。" + reason
+                                + "仅补查资料时用本轮已核实的 sourceUrls，仅复核证明时用 proofTargets。"
+                                + "缺少依据时保留待修编号并填 INCOMPLETE，请勿为制造差异改写正文。");
                     } catch (StageReply.Invalid invalid) {
                         throw new StageReply.Invalid("data.resolutions 第 " + index + " 项。" + invalid.getMessage());
                     }
@@ -775,19 +795,24 @@ public final class ReviewStage implements Stage {
                 continue;
             }
             if (!prior.containsKey(old)) prior.put(old, compare(c, old, current));
-            if (item.has("before")) {
-                String before;
-                try {
-                    before = text(item.get("before"));
-                } catch (IllegalArgumentException invalid) {
-                    throw new Correction(RESOLUTION_INVALID);
-                }
-                updated = prior.get(old).evidence(before, updated);
-                if (updated == null) throw new Correction(RESOLUTION_INVALID);
-            } else if (!prior.get(old).added(updated)) throw new Correction(RESOLUTION_INVALID);
+            updated = verifyChange(item, updated, prior.get(old));
             form.append("处理.").append(id).append('=').append(change).append(" | ").append(updated).append('\n');
         }
         return form.toString();
+    }
+
+    private static String verifyChange(JsonNode item, String updated, ReviewChanges prior) throws Correction {
+        if (item.has("before")) {
+            String before;
+            try {
+                before = text(item.get("before"));
+            } catch (IllegalArgumentException invalid) {
+                throw new Correction(RESOLUTION_INVALID);
+            }
+            updated = prior.evidence(before, updated);
+            if (updated == null) throw new Correction(RESOLUTION_INVALID);
+        } else if (!prior.added(updated)) throw new Correction(RESOLUTION_INVALID);
+        return updated;
     }
 
     // Only compare against older text this way. Quotes must still match the frozen manuscript verbatim.

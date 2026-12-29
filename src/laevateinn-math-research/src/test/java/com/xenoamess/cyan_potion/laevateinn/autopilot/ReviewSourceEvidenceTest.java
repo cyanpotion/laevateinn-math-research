@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -23,6 +24,21 @@ class ReviewSourceEvidenceTest {
         assertTrue(message.contains("sourceUrls"));
         assertFalse(message.contains(PRIVATE) || message.contains("://"));
         return message;
+    }
+
+    @Test void correctionsSeeOnlyEligibleAddressesAsData() {
+        var request = new Message("复核", "本轮资料");
+        var unsafe = List.of(OTHER + "?token=" + PRIVATE, OTHER + "#" + PRIVATE,
+                "https://localhost/" + PRIVATE, "https://user:pass@index.test/" + PRIVATE);
+        assertSame(request, ReviewSourceEvidence.forRepair(request, unsafe));
+        var observed = new ArrayList<>(unsafe);
+        observed.add(PAGE);
+        observed.add(PAGE);
+        var input = ReviewSourceEvidence.forRepair(request, observed);
+        assertEquals(request.instructions(), input.instructions());
+        assertTrue(input.input().startsWith(request.input()));
+        assertFalse(input.input().contains(PRIVATE));
+        assertEquals(List.of(PAGE), input.input().lines().filter(s -> s.startsWith("https://")).toList());
     }
 
     @Test void recordsOnlySelectedPublicSearchPagesInSubmissionOrder() throws Exception {

@@ -56,7 +56,8 @@ final class ReviewEvidenceJourneyTest {
             book.saveArticle(id, 0, article.title(), original);
             var ready = book.saveRun(id, ResearchRun.start(id, 4, 2).instruct("start", "核对双计数及边界。"));
             var channel = new ResearchPilot.Channel() {
-                private int stage;
+                private int stage, repairs;
+                private String corrected;
 
             private int reviewRound() throws IOException {
                 var run = book.run(id).orElseThrow();
@@ -70,6 +71,15 @@ final class ReviewEvidenceJourneyTest {
 
                 @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                         throws IOException {
+                    if (step == 5) {
+                        assertFalse(independent || search);
+                        assertEquals(1, ++repairs);
+                        assertTrue(message.instructions().contains("data.resolutions 第 2 项"));
+                        assertTrue(message.input().contains("本轮主笔检索地址"));
+                        assertTrue(message.input().endsWith(PAGE));
+                        assertNotNull(corrected);
+                        return corrected;
+                    }
                     assertEquals(4, step);
                     if (independent) return ProofVerdictTest.pass(message.input());
                     var run = book.run(id).orElseThrow();
@@ -131,6 +141,9 @@ final class ReviewEvidenceJourneyTest {
                         resolutions.addObject().put("id", "1.2").put("excerpt", FIRST)
                                 .put("change", "对读 R1 原文，树的定义支持连通性，仅用作背景，不支撑算术结论。")
                                 .putArray("sourceUrls").add(PAGE);
+                        corrected = reply(true, "已核对证明及引言出处。", data);
+                        // An unchanged quotation mistakenly submitted as new text must stay in this round.
+                        ((ObjectNode) resolutions.get(1)).remove("sourceUrls");
                         return new ResearchPilot.Response(reply(true, "已核对证明及引言出处。", data), List.of(PAGE));
                     }
                     assertTrue(pending.isEmpty());
@@ -155,6 +168,7 @@ final class ReviewEvidenceJourneyTest {
                 done = pilot.start(ready, 70, Stage.revisionOf(book, id), channel)
                         .toCompletableFuture().get(360, TimeUnit.SECONDS);
             }
+            assertEquals(1, channel.repairs);
             assertEquals(6, done.step(), done.gaps()::toString);
             assertEquals(ResearchRun.Status.PAUSED, done.status(), done.gaps()::toString);
             verifyReopened(new Notebook(home, profile), profile, done);

@@ -39,12 +39,12 @@ final class ReviewScoreContractTest {
     @Test void coordinatorSeesTheLiveOlderIdsWithoutEchoingAnyIssueOrReconstructingScores() {
         var sheet = new ReviewStage.CoordinatorSheet(8, SENTENCE, null, Map.of(
                 "1.7", new ReviewStageArchive.Issue(3, ISSUE), "4.5", new ReviewStageArchive.Issue(5, ISSUE),
-                "9.1", new ReviewStageArchive.Issue(8, ISSUE)));
+                "9.1", new ReviewStageArchive.Issue(8, ISSUE)), old -> fail());
         String header = sheet.instructions();
         assertTrue(header.contains("第 8 版须逐条核对的旧版编号为 1.7、4.5"));
         assertFalse(header.contains("9.1") || header.contains(SENTENCE) || header.contains(ISSUE));
         assertTrue(header.contains("不要根据历史答复推算或报告相邻两轮的分差"));
-        assertTrue(new ReviewStage.CoordinatorSheet(8, SENTENCE, null, Map.of())
+        assertTrue(new ReviewStage.CoordinatorSheet(8, SENTENCE, null, Map.of(), old -> fail())
                 .instructions().contains("没有可关闭的旧版编号"));
     }
 
@@ -52,7 +52,7 @@ final class ReviewScoreContractTest {
     @ValueSource(booleans = {true, false})
     void evidenceChecksUseOnlyTheFrozenFilesOrTheOriginalCoordinatorsSources(boolean proof) throws Exception {
         var sheet = new ReviewStage.CoordinatorSheet(3, SENTENCE, null, Map.of(
-                "1.2", new ReviewStageArchive.Issue(1, ISSUE)));
+                "1.2", new ReviewStageArchive.Issue(1, ISSUE)), old -> fail());
         var main = JSON.createObjectNode().put("clear", false).put("excerpt", SENTENCE);
         var row = main.putArray("resolutions").addObject().put("id", "1.2").put("excerpt", SENTENCE);
         var location = JSON.createArrayNode();
@@ -74,10 +74,44 @@ final class ReviewScoreContractTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unchangedExcerptCanBeRepairedWithTheOriginalSourceWithoutAnotherIndependentReview(boolean before)
+            throws Exception {
+        String page = "https://api.crossref.org/v1/works/10.1234/article";
+        var sheet = new ReviewStage.CoordinatorSheet(8, SENTENCE, null, Map.of(
+                "4.8", new ReviewStageArchive.Issue(4, ISSUE)), old -> {
+            assertEquals(4, old);
+            return new ReviewChanges(old, SENTENCE, 8, SENTENCE);
+        });
+        var main = JSON.createObjectNode().put("clear", true).put("excerpt", SENTENCE);
+        var row = main.putArray("resolutions").addObject().put("id", "4.8").put("excerpt", SENTENCE)
+                .put("change", "核对原文和勘误后，本处引用未受影响。");
+        if (before) row.put("before", SENTENCE);
+        var fixed = FormatRepair.read(new Message("复核旧意见", "本版稿件"), main.toString(), text -> {
+            var answer = new Stage.Answer(JSON.readTree(text), "coordinator", true, Instant.EPOCH, Instant.EPOCH,
+                    false, StepReport.Meaning.COMPLETE, List.of(page));
+            sheet.checkDelivery(answer, null);
+            return answer;
+        }, (request, message, attempt) -> {
+            assertEquals(1, attempt);
+            assertTrue(message.instructions().contains("data.resolutions 第 1 项（对照第 4 版）"));
+            assertTrue(message.instructions().contains(before ? "before 与 excerpt" : "excerpt 仍见于旧版"));
+            assertTrue(message.instructions().contains("sourceUrls"));
+            assertFalse(message.instructions().contains(SENTENCE));
+            row.remove("before");
+            row.putArray("sourceUrls").add(page);
+            return main.toString();
+        });
+        assertEquals(1, fixed.corrections());
+        assertEquals(page, fixed.value().data().at("/resolutions/0/sourceUrls/0").asText());
+    }
+
+    @ParameterizedTest
     @CsvSource({"未知,9.1", "同版,3.1", "旧版,1.2"})
     void onlyOlderPendingIdsAndCurrentExcerptsCanBeSubmitted(String kind, String id) throws Exception {
         var sheet = new ReviewStage.CoordinatorSheet(3, SENTENCE, null, Map.of(
-                "1.2", new ReviewStageArchive.Issue(1, ISSUE), "3.1", new ReviewStageArchive.Issue(3, ISSUE)));
+                "1.2", new ReviewStageArchive.Issue(1, ISSUE), "3.1", new ReviewStageArchive.Issue(3, ISSUE)),
+                old -> new ReviewChanges(old, "An earlier statement.", 3, SENTENCE));
         var main = JSON.createObjectNode().put("clear", false).put("excerpt", SENTENCE);
         var row = main.putArray("resolutions").addObject().put("id", id).put("excerpt", SENTENCE);
         var answer = new Stage.Answer(main, "coordinator", false);
