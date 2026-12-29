@@ -147,7 +147,14 @@ final class ReviewResumeTest {
         assertTrue(inputs.getFirst().contains(FIRST));
         UUID original = readers.getFirst();
         switch (scenario) {
-            case SECOND_BUDGET_STOP -> recover(delegate(owner, Unavailable.budget(ResearchPilot.Delivery.ACCEPTED)));
+            case SECOND_BUDGET_STOP -> {
+                var before = book.run(id).orElseThrow().gaps();
+                var stopped = delegate(owner, Unavailable.budget(ResearchPilot.Delivery.ACCEPTED));
+                assertTrue(before.contains(ResearchPilot.budgetGap(List.of())));
+                assertEquals(ResearchPilot.budgetGap(before), stopped.gaps().getLast());
+                assertFalse(before.contains(stopped.gaps().getLast()));
+                recover(stopped);
+            }
             case NOT_SENT -> {
                 var refused = delegate(owner, Unavailable.budget());
                 assertEquals(Status.BLOCKED, refused.status());

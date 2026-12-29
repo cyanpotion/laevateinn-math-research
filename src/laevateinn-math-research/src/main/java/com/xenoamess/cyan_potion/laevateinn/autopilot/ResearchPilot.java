@@ -204,6 +204,10 @@ public final class ResearchPilot implements AutoCloseable {
     private static final String LEGACY_RATE_LIMIT_GAP = "Codex " + LIMIT_ADVICE;
 
     // The reason must add a distinct gap even if the model previously supplied identical text.
+    public static String budgetGap(List<String> previous) {
+        return distinctGap(previous, "本机预算不足或记录不可用，请在研究状态中核对研究预算。");
+    }
+
     private static String rateLimitGap(List<String> previous) {
         return distinctGap(previous, RATE_LIMIT_GAP);
     }
@@ -1201,7 +1205,7 @@ public final class ResearchPilot implements AutoCloseable {
                         : Result.rejected(e.issue.label());
             }
             if (e.reason == Unavailable.Reason.BUDGET) {
-                String reason = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
+                String reason = budgetGap(run.gaps());
                 return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(reason) : Result.rejected(reason);
             }
             if (e.delivery == Delivery.UNKNOWN) return Result.unknown();
