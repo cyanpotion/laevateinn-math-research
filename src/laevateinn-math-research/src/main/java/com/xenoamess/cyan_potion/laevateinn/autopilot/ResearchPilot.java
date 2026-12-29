@@ -1151,7 +1151,7 @@ public final class ResearchPilot implements AutoCloseable {
                 response = fixed.value();
                 raw = repaired(original, fixed.text());
             } catch (FormatRepair.Exhausted failure) {
-                return correction(grant, ctx, request, failure.last, failure.getMessage());
+                return correction(grant, ctx, request, failure.last, failure.getMessage(), raw.searchSources());
             }
             if (second != null) reviewFailure = Unavailable.Issue.LOCAL_REVIEW;
             try {
@@ -1416,6 +1416,11 @@ public final class ResearchPilot implements AutoCloseable {
 
     private static Result correction(Grant grant, Stage.Context ctx, UUID request,
                                      String text, String issue) throws IOException {
+        return correction(grant, ctx, request, text, issue, List.of());
+    }
+
+    private static Result correction(Grant grant, Stage.Context ctx, UUID request,
+                                     String text, String issue, List<String> coordinatorPages) throws IOException {
         ctx.ensureCurrent();
         String material;
         try {
@@ -1427,7 +1432,12 @@ public final class ResearchPilot implements AutoCloseable {
             material = "上次交付因隐私检查未通过，原文未带入本轮。";
         }
         int step = ctx.run().step();
-        grant.channel.remember(step, request, ctx.revision(), material, issue);
+        String diagnostics = issue;
+        if (step >= 4 && step <= 6) {
+            var links = ReviewSourceEvidence.checkedPages(coordinatorPages);
+            if (!links.isEmpty()) diagnostics += "\n上轮主笔检索来源（仅供定位，本轮须重新核验）\n" + String.join("\n", links);
+        }
+        grant.channel.remember(step, request, ctx.revision(), material, diagnostics);
         // Steps 4–6 already restore coordinator drafts through the channel's private history.
         if (step < 4 || step == 7) {
             String previous = grant.formatRetry == null ? "" : grant.formatRetry.drafts().text();
