@@ -22,9 +22,12 @@ import java.io.IOException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -70,6 +73,8 @@ class ReviewPostSaveFailureTest {
         change.putArray("resolutions");
         change.putObject("replacement").put("title", "Trees").put("body", edited);
 
+        record Dispatch(UUID request, int step, boolean search, boolean independent) {}
+        var dispatches = new LinkedBlockingQueue<Optional<Dispatch>>();
         var sent = new ArrayList<UUID>();
         var inputs = new ArrayList<String>();
         var channel = new ResearchPilot.Channel() {
@@ -78,6 +83,7 @@ class ReviewPostSaveFailureTest {
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
                 sent.add(request);
                 inputs.add(message.input());
+                dispatches.add(Optional.of(new Dispatch(request, step, search, independent)));
                 return independent ? blind.toString() : main.toString();
             }
 
@@ -90,7 +96,24 @@ class ReviewPostSaveFailureTest {
         var stages = Map.<Integer, Stage>of(5, new ReviewStage());
         ResearchRun stopped;
         try (var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> { })) {
-            stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            var result = pilot.start(ready, 70, revision, channel).toCompletableFuture();
+            result.whenComplete((run, failure) -> dispatches.add(Optional.empty()));
+            // Each pair includes fresh rule checks and a local Git commit. Only an expected
+            // dispatch can renew the wait, never a progress notification or an extra repair.
+            var seen = new HashSet<UUID>();
+            while (true) {
+                var next = dispatches.poll(90, TimeUnit.SECONDS);
+                assertNotNull(next, () -> "No further dispatch or settlement after " + seen.size() + " requests");
+                if (next.isEmpty()) break;
+                var call = next.get();
+                assertTrue(seen.size() < 2 * ready.limit(), "Unexpected extra request");
+                boolean blindTurn = seen.size() % 2 == 0;
+                assertEquals(5, call.step());
+                assertEquals(blindTurn, call.independent());
+                assertEquals(blindTurn, call.search());
+                assertTrue(seen.add(call.request()), "Reused request ID");
+            }
+            stopped = result.get();
         }
         var reopened = new Notebook(home, profile);
         var saved = reopened.run(id).orElseThrow();
