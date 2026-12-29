@@ -146,7 +146,7 @@ final class StudioSubmissionThread {
         return false;
     }
 
-    record Prompt(UUID head, String registration, String question, String body,
+    record Prompt(UUID head, StudioSubmissions.PackageDefaults target, String question, String body,
                   Page page, List<String> files) {
         @Override public String toString() { return "SubmissionPrompt"; }
     }
@@ -192,7 +192,7 @@ final class StudioSubmissionThread {
                 + "\n待作者核对上次操作  " + (uncertain() ? "是" : "否") + "\n作者本轮说\n" + question;
         if (!StudioSubmissionModel.safe(question) || !StudioSubmissionModel.safe(body))
             throw new IOException("请移除敏感信息。");
-        var prompt = new Prompt(state.head(), target.stamp(), question, body, page, List.copyOf(files));
+        var prompt = new Prompt(state.head(), target, question, body, page, List.copyOf(files));
         pending = prompt;
         return prompt;
     }
@@ -204,7 +204,7 @@ final class StudioSubmissionThread {
             if (prompt == null || prompt != pending || !prompt.body().equals(approved)
                     || !Objects.equals(prompt.head(), log.head())) throw new IOException("本次消息尚未核对。");
             pending = null;
-            current(prompt.registration());
+            current(prompt.target().stamp());
             note("PLAYER", prompt.question());
             if (prompt.page() != null)
                 note("PAGE", authority(prompt.page()) + " · " + prompt.page().title() + " · "
@@ -221,7 +221,7 @@ final class StudioSubmissionThread {
                 throw new IOException("回复不完整。");
             synchronized (this) {
                 if (running != prompt) throw new IOException("本轮投稿对话已经变化。");
-                current(prompt.registration());
+                current(prompt.target().stamp());
                 note("CODEX", result);
                 if (prompt.page() != null && message != null && message.hasNonNull("action") && !uncertain())
                     suggest(prompt, message);
@@ -298,8 +298,10 @@ final class StudioSubmissionThread {
             default -> throw new IOException();
         };
         return new Plan(prompt.page(), field, value, sha, "第 " + edition + " 版 · " + authority(prompt.page())
+                + "\n登记期刊  " + (prompt.target().journal().isBlank() ? "尚未登记" : prompt.target().journal())
+                + "\n稿型  " + prompt.target().type()
                 + "\n" + prompt.page().title() + "\n控件 " + field.id() + " · " + field.label() + "\n" + change,
-                prompt.registration());
+                prompt.target().stamp());
     }
 
     private byte[] material(String name) throws IOException {
