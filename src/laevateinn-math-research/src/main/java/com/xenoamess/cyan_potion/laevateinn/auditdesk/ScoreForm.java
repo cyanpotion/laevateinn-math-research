@@ -1,12 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn.auditdesk;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -20,12 +20,9 @@ import java.util.Set;
 import java.util.StringJoiner;
 import java.util.stream.Stream;
 
-import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
-
 /** Only records raw scores. The audited tool computes composite values and compares reviews. */
 final class ScoreForm {
     private static final String POLICY = "docs/research/RESEARCH_REVIEW_V2.json";
-    private static final int LIMIT = 256 * 1024;
     private static final JsonMapper JSON = new JsonMapper();
 
     private record Dimension(String key, boolean verified, boolean optional, String description) {}
@@ -163,7 +160,8 @@ final class ScoreForm {
 
     private static Map<String, String> entries(String form) {
         var values = new LinkedHashMap<String, String>();
-        for (String line : form.lines().map(String::strip).toList()) {
+        for (var lines = form.lines().iterator(); lines.hasNext();) {
+            String line = lines.next().strip();
             if (line.isEmpty() || line.startsWith("#")) continue;
             int equal = line.indexOf('=');
             if (equal <= 0 || values.put(line.substring(0, equal).strip(), line.substring(equal + 1).strip()) != null) {
@@ -174,16 +172,16 @@ final class ScoreForm {
     }
 
     private static Rubric load(Path root, RuleLoader.Snapshot snapshot) throws IOException {
-        Path file = root.resolve(POLICY);
-        if (!file.toRealPath().startsWith(root.toRealPath()) || !Files.isRegularFile(file, NOFOLLOW_LINKS)) {
-            throw new IOException("审稿量表路径无效。");
-        }
         byte[] bytes;
-        try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
-            bytes = input.readNBytes(LIMIT + 1);
+        try {
+            bytes = RecoveryFiles.read(root.toAbsolutePath().normalize().resolve(POLICY));
+        } catch (IOException | SecurityException inaccessible) {
+            throw new IOException("无法读取审稿量表，请核对规范包和读取权限。");
+        }
+        try {
             var digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-            if (bytes.length > LIMIT || !digest.equals(snapshot.hashes().get(POLICY))) {
-                throw new IOException("审稿量表已变化或超出大小限制。");
+            if (!digest.equals(snapshot.hashes().get(POLICY))) {
+                throw new IOException("审稿量表已变化，请重新打开审稿表。");
             }
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
@@ -224,8 +222,6 @@ final class ScoreForm {
 
     // Editable rule prose must remain one comment, even if a description contains line breaks.
     private static String caption(String value) {
-        String line = value.replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+", " ").strip();
-        return line.codePointCount(0, line.length()) <= 160
-                ? line : line.substring(0, line.offsetByCodePoints(0, 160)) + "…";
+        return value.replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+", " ").strip();
     }
 }

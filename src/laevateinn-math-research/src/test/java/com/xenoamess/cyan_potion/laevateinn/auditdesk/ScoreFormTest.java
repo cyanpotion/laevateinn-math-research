@@ -138,6 +138,35 @@ class ScoreFormTest {
     }
 
     @Test
+    void largeApprovedPolicyRetainsItsLastInstructionAndStillBindsBothReviews(@TempDir Path root)
+            throws IOException {
+        Path policy = copyPolicy(root);
+        String detail = "查证".repeat(45_000) + "末项";
+        String expanded = Files.readString(policy).replace("数学定义、证明和计算在声明范围内是否正确。",
+                detail + "\\n基础·数学正确性=5");
+        Files.writeString(policy, expanded);
+        assertTrue(Files.size(policy) > 256 * 1024);
+        var scorer = new ReviewScorer(root);
+        var approved = scorer.snapshot();
+        String form = ScoreForm.template(root, approved);
+        assertTrue(form.contains("# " + detail + " 基础·数学正确性=5"));
+        assertFalse(form.contains("\n基础·数学正确性=5"));
+        String filled = "# review\n".repeat(70_000) + form.replace("证据基准=", "证据基准=R1")
+                .replaceAll("(?m)^((?:基础|已验证贡献)·[^\\n=]+=)$", "$1 4.5");
+        var first = ScoreForm.parse(root, approved, "p", "v", "first", filled);
+        var second = ScoreForm.parse(root, approved, "p", "v", "second", filled);
+        assertEquals(new BigDecimal("4.5"), second.foundation().get("correctness"));
+        assertTrue(scorer.evaluate(second, scorer.evaluate(first, null)).sameScores());
+        assertThrows(IllegalArgumentException.class,
+                () -> ScoreForm.parse(root, approved, "p", "v", "second", filled + "\n基础·数学正确性=4.5"));
+
+        Files.writeString(policy, expanded.replace("末项", "改项"));
+        assertThrows(IOException.class, () -> ScoreForm.template(root, approved));
+        assertThrows(IOException.class, () -> ScoreForm.parse(root, approved, "p", "v", "second", filled));
+        assertThrows(IllegalArgumentException.class, () -> ScoreForm.parse(root, "p", "v", "second", filled));
+    }
+
+    @Test
     void rejectsAmbiguousLabelsAndInvalidRubric(@TempDir Path root) throws IOException {
         Path file = copyPolicy(root);
         String json = Files.readString(file);

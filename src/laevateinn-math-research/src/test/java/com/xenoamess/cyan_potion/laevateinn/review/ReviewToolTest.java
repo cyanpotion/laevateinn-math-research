@@ -62,15 +62,22 @@ class ReviewToolTest {
     }
 
     @Test
-    void byteBudgetStillCountsEscapedLabelsForBothReviews(@TempDir Path temp) throws IOException {
+    void largeEscapedLabelsSurviveBothReviewsWithTheirExactScores(@TempDir Path temp) throws IOException {
         copyPublicRules(temp);
         var policy = temp.resolve(ReviewTool.POLICY);
-        Files.writeString(policy, Files.readString(policy).replaceFirst("数学正确性", "测".repeat(24_000)));
+        String label = "测".repeat(24_000) + "末";
+        Files.writeString(policy, Files.readString(policy).replaceFirst("数学正确性", label));
         var approved = new ReviewScorer(temp).snapshot();
-        assertEquals(15, ReviewTool.run(temp, approved, INPUT, null).scores().size());
-        var error = assertThrows(IOException.class, () -> ReviewTool.run(temp, approved, INPUT, INPUT));
-        assertTrue(error.getMessage().contains("过大"));
-        assertFalse(error.getMessage().contains("测"));
+        var current = withScore(new BigDecimal("4.5"));
+        var previous = withScore(new BigDecimal("4.0"));
+        var both = ReviewTool.run(temp, approved, current, previous);
+        assertEquals(15, both.scores().size());
+        assertEquals(15, both.priorScores().size());
+        assertEquals(label, both.scores().getFirst().label());
+        assertEquals(label, both.priorScores().getFirst().label());
+        assertEquals(new BigDecimal("4.5"), both.scores().getFirst().exact());
+        assertEquals(new BigDecimal("4.0"), both.priorScores().getFirst().exact());
+        assertFalse(both.sameScores());
     }
 
     @Test
@@ -126,28 +133,40 @@ class ReviewToolTest {
         }
     }
 
-    @Test
-    void longBibliographicBasisDoesNotDisplaceRawScoresAndStillHasToMatch() throws IOException {
-        var approved = snapshot();
-        String basis = "R1-".repeat(100_000);
+    private static ReviewScorer.Input complete(String id, String basis) {
         var foundation = Map.of("correctness", BigDecimal.ONE, "depth", BigDecimal.ONE,
                 "proof_completeness", BigDecimal.ONE, "lean_quality", BigDecimal.ONE,
                 "counterexamples", BigDecimal.ONE, "literature", BigDecimal.ONE, "reproducibility", BigDecimal.ONE);
         var verified = Map.of("depth", BigDecimal.ONE, "novelty", BigDecimal.ONE);
-        var earlier = new ReviewScorer.Input("p", "r", "a", basis, foundation, verified, foundation.keySet());
-        var same = new ReviewScorer.Input("p", "r", "b", basis, foundation, verified, foundation.keySet());
-        var other = new ReviewScorer.Input("p", "r", "c", basis + "R2", foundation, verified, foundation.keySet());
+        return new ReviewScorer.Input("p", "r", id, basis, foundation, verified, foundation.keySet());
+    }
+
+    @Test
+    void longBibliographicBasisDoesNotDisplaceRawScoresAndStillHasToMatch() throws IOException {
+        var approved = snapshot();
+        String basis = "R1-".repeat(100_000);
+        var earlier = complete("a", basis);
+        var same = complete("b", basis);
+        var other = complete("c", basis + "R2");
         assertTrue(ReviewTool.run(PUBLIC, approved, same, earlier).sameScores());
         assertFalse(ReviewTool.run(PUBLIC, approved, other, earlier).sameScores());
     }
 
     @Test
-    void oversizedPriorRecordFailsWithoutEchoingIt() throws IOException {
-        var snapshot = snapshot();
-        var prior = new ReviewScorer.Input("paper", "r", "private".repeat(40_000), "base",
-                Map.of(), Map.of(), null);
-        var error = assertThrows(IOException.class, () -> ReviewTool.run(PUBLIC, snapshot, INPUT, prior));
-        assertTrue(error.getMessage().contains("过大"));
+    void longReviewIdentifiersStillDistinguishRoundsWithoutAppearingInReportsOrErrors() throws IOException {
+        var scorer = new ReviewScorer(PUBLIC);
+        String prefix = "private".repeat(40_000);
+        var prior = complete(prefix + "A", "base");
+        var first = scorer.evaluate(prior, null);
+        assertFalse(scorer.evaluate(prior, first).sameScores());
+        var second = scorer.evaluate(complete(prefix + "B", "base"), first);
+        assertTrue(second.sameScores());
+        assertFalse(second.summary().contains("private"));
+        var invalid = new ReviewScorer.Input("p", "r", prefix + "C", "base",
+                Map.of("correctness", new BigDecimal("4.1")), Map.of(), null);
+        var approved = snapshot();
+        var error = assertThrows(IOException.class, () -> ReviewTool.run(PUBLIC, approved, INPUT, invalid));
+        assertTrue(error.getMessage().contains("半分"));
         assertFalse(error.getMessage().contains("private"));
     }
 }
