@@ -378,7 +378,9 @@ final class AuditJourneyTest {
 
             @Override public Evidence apply(Context context, Answer main, Answer independent)
                     throws IOException, InterruptedException {
-                var actual = lessons.apply(context, main, independent);
+                var proposal = main.meaning() == StepReport.Meaning.COMPLETE
+                        ? LessonsStageTest.approved(main.data(), main.requestId()) : main;
+                var actual = lessons.apply(context, proposal, independent);
                 if (!actual.gaps().isEmpty()) return actual;
                 assertEquals(StepReport.required(7), actual.receipts().stream().map(StepReport.Receipt::check)
                         .collect(Collectors.toSet()));

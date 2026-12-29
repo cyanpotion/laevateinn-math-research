@@ -10,16 +10,16 @@
 
 - `evidence`　经验与本版原文或核实过的修订对照相符，没有编造经历。
 - `scope`　已准确说明适用边界，区分猜想、已证结论和未验证事项。
-- `nextAction`　给出了下一篇能执行的检查办法，没有泄露稿件或私人信息。
+- `nextAction`　给出了下一篇能执行的检查办法，没有把本稿遗留问题推到下一篇，也没有泄露稿件或私人信息。
 
-三项均为 JSON 布尔值 `true`，且外层 `gaps` 为空，才可报 `COMPLETE`。不能确认的项填 `false`，改报 `INCOMPLETE`，在 `gaps` 写明缺口和下一步。`data.scope` 和 `data.nextCheck` 仍须填写具体中文内容。
+协调者对照本版全文和摘句，区分已修正的旧问题、本稿遗留问题和下一篇的建议。本稿可上架、三项自评均为 JSON 布尔值 `true` 且外层 `gaps` 为空，才可报 `COMPLETE`。不能确认的项填 `false`。本稿仍需修订或经验依据不足时，报 `INCOMPLETE`，在 `gaps` 写明缺口和下一步。不要把本稿待办移入 `nextCheck`。
 
 程序取出 `selfCheck` 后，[第 7 步](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/LessonsStage.java)检查下表六项。它们全部必填，各为非空单行字符串，字段名区分大小写。不要插入制表符、换行或隐藏字符。不要另加 `data.mode`、`data.evidence`、行号字段、文件路径或回执。
 
 | 字段 | 该填什么 |
 | --- | --- |
 | `binding` | 原样复制本轮提示中的「经验绑定码」。换稿、换论文或另起一轮时都要重新核对。 |
-| `anchor` | 摘录本版英文正文中含英文字母的连续原文。单行摘句默认要求全文唯一，重复时可写 `【正文第4行】原句`。同一句折行时写明起止行。也可原样使用本轮列出的修订前摘句，保留版号和行号。避开标题、署名和私人内容。 |
+| `anchor` | 摘录本版英文正文中含英文字母的连续原文。单行摘句默认要求正文唯一，重复时可写 `【正文第4行】原句`。同一句折行时写明起止行。也可原样使用本轮列出的修订前摘句，保留版号和行号。避开标题、署名、参考文献和私人内容。 |
 | `judgment` | 用中文写当时作出的具体判断。 |
 | `discovery` | 用中文写后来发现了什么，原判断如何得到修正。 |
 | `scope` | 用中文说明这条经验适用的情形和边界。 |
@@ -65,9 +65,10 @@
 
 ## 本机怎样验收
 
-1. 游戏核对当前待处理的第 7 步请求、最新指令、稿件版本和第 6 步引用依据。可编辑稿须与最新存档一致。只有协调者报告 `COMPLETE` 才会尝试保存经验。
-2. 游戏比对本轮绑定码，在指定行、指定行段或未标行号时的整篇正文中查找摘句，只允许命中一次。历史摘句按本轮的修订对照另外核实。再核对四项中文经验。[经验库](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/lesson/LessonBook.java)在游戏安装目录的 `paper_lessons_learned/` 下写入并回读下表三份文件。
-3. [最终报告](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java)须明确完成且没有未决事项，三类本机回执须各有一份并指向同一版。[保存研究进度时](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java)还会复核稿件和引用依据。仅看到经验文件，不能断定已经上架。
+1. [收件时](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)核对协调者的完成状态、三项自评和缺口。未获本轮确认的提案不能写入共享经验。程序核对 `quote` 是否逐字出现在 `summary` 中，不按摘要中的「下次」「仍需」等词判断本稿是否完成。
+2. 游戏核对当前第 7 步请求、最新指令、绑定码、稿件版本和第 6 步引用依据。可编辑稿须与最新存档一致。在指定行、指定行段或未标行号时的整篇正文中查找摘句，只允许命中一次。单行和跨行摘句都只查 `# References` 标题之前的正文。历史摘句按本轮修订对照另行核实。
+3. 核对四项经验后，[经验库](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/lesson/LessonBook.java)在游戏安装目录的 `paper_lessons_learned/` 下写入并回读下表三份文件。游戏再核对请求、版次、引用依据和本轮提供的修订对照，使用当前稿摘句时也要复查这些对照。
+4. [最终报告](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java)把本轮请求号、答复摘要值和三份同版回执关联起来。[保存研究进度时](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java)还会复核稿件和引用依据。仅看到经验文件，不能断定已经上架。
 
 | 文件 | 本机回执 | 回读内容 |
 | --- | --- | --- |

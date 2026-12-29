@@ -37,8 +37,8 @@ public final class LessonsStage implements Stage {
         return """
                 data 的六个经验字段均为字符串，分别为 binding、anchor、judgment、discovery、scope、nextCheck。
                 binding 原样抄录本次经验绑定码。anchor 可取当前英文正文同一行中含英文字母的连续原文。
-                全文只出现一次时直接摘录。重复时在原文前紧接【正文第N行】，N 从正文首行按 1 起算，空行也计入，
-                原文须在指定行内只出现一次。只供本机定位，不取标题、署名或私人原文。
+                正文只出现一次时直接摘录。重复时在原文前紧接【正文第N行】，N 从正文首行按 1 起算，空行也计入，
+                原文须在指定行内只出现一次。只供本机定位，不取标题、署名、参考文献或私人原文。
                 同一句因排版折行时，用【正文第N至M行】，把换行及相邻缩进换成一个空格，其余照录。
                 摘句须在指定范围唯一，实际从首行延续至末行，不跨空行、标题或版本。
                 若本轮列出第 3 步修订对照，也可从已删除或修正的论证中总结经验。
@@ -47,6 +47,9 @@ public final class LessonsStage implements Stage {
                 另四项用中文各写一行，分别说明当时判断、实际发现或修正、
                 适用边界和下一篇的具体检查办法。基于本篇可核对的真实取舍，不把猜想写成已证结论。
                 经验将在本机各论文集合间共用，不写姓名、单位、账号、地址、路径、论文标识、原句或其他私密内容。
+                判断本稿能否上架时，对照本版全文和摘句，区分已解决的旧问题、本稿遗留问题和下一篇的建议。
+                本稿仍需修订或经验依据不足时，填 INCOMPLETE，在 gaps 说明原因。不能把本稿待办移入 nextCheck。
+                仅供下一篇使用的建议可以写在 summary 和 nextCheck 中，不影响本稿完成。
                 没有依据时说明缺口，不编造经历、审阅、检查或上架结果。
                 """;
     }
@@ -176,9 +179,9 @@ public final class LessonsStage implements Stage {
             return Evidence.missing(context, "请核对第 7 步的当前请求、稿件存档和最新指令。");
         }
         if (coordinator == null || coordinator.requestId() == null || coordinator.requestId().isBlank()
-                || coordinator.meaning() != StepReport.Meaning.COMPLETE
+                || coordinator.meaning() != StepReport.Meaning.COMPLETE || !coordinator.coordinatorApproved()
                 || coordinator.blindReadOnly() || independent != null || coordinator.data() == null) {
-            return Evidence.missing(context, "本轮未提供完整的本篇经验。");
+            return Evidence.missing(context, "本轮协调者尚未确认本稿可上架及经验提案完整。");
         }
         check(context);
         if (!matchesAudit(context)) return Evidence.awaiting(context, AUDIT_GAP);
@@ -203,8 +206,7 @@ public final class LessonsStage implements Stage {
             evidence = matches.getFirst().evidence();
         } else {
             int line = locate(body, anchor);
-            if (line == 0) return Evidence.missing(context,
-                    ANCHOR_GAP);
+            if (line == 0) return Evidence.missing(context, ANCHOR_GAP);
             evidence = "第 " + context.edition() + " 版正文第 "
                     + (anchor.line() == 0 ? Integer.toString(line) : anchor.lines(" 至 ")) + " 行";
         }
@@ -229,7 +231,8 @@ public final class LessonsStage implements Stage {
             if (!stored.indexed() || !stored.checklistReady() || !stored.lessons().contains(lesson)) {
                 return Evidence.awaiting(context, STORAGE_GAP);
             }
-            if (anchor.edition() > 0 && !revisions.equals(LessonRevision.read(context))) {
+            // The binding covers every comparison shown to the coordinator, even for a current quote.
+            if (!revisions.equals(LessonRevision.read(context))) {
                 return Evidence.missing(context, CHANGED_GAP);
             }
             // Only return shelf receipts if the audit still applies after both operations.
@@ -253,10 +256,11 @@ public final class LessonsStage implements Stage {
         return context.notebook().auditApplies(context.run(), context.revision());
     }
 
-    static int locate(String body, LessonSubmission.Anchor anchor) {
+    static int locate(String manuscript, LessonSubmission.Anchor anchor) {
+        String body = OptimizeStageProposal.mainText(manuscript);
         String quote = anchor.quote();
         if (anchor.lastLine() > anchor.line()) {
-            var span = Passage.read(OptimizeStageProposal.mainText(body), anchor.line(), anchor.lastLine());
+            var span = Passage.read(body, anchor.line(), anchor.lastLine());
             return span != null && span.matches(quote) ? anchor.line() : 0;
         }
         if (anchor.line() > 0) {

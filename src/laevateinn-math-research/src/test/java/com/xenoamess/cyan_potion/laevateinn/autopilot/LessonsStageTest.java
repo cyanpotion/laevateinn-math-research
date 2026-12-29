@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.nio.file.ExtendedOpenOption;
@@ -24,6 +25,7 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -127,8 +129,40 @@ class LessonsStageTest {
                 .put("nextCheck", "先代入只有一个顶点的退化情形。");
     }
 
-    private static Answer answer(ObjectNode fields) {
-        return new Answer(fields, UUID.randomUUID().toString(), false);
+    static Answer approved(JsonNode fields, String request) {
+        return new Answer(fields, request, false, Instant.now(), Instant.now(), false,
+                StepReport.Meaning.COMPLETE, List.of(), null, null, true);
+    }
+
+    private static Answer answer(JsonNode fields) {
+        return approved(fields, UUID.randomUUID().toString());
+    }
+
+    @Test void bareCompletionCannotPublishEvenAnExactProposal() throws Exception {
+        var context = reserve("Trees");
+        var fields = proposal(context);
+        String request = UUID.randomUUID().toString();
+        var claimed = fields.deepCopy();
+        claimed.putObject("selfCheck").put("evidence", true).put("scope", true).put("nextAction", true);
+        for (var rejected : List.of(new Answer(fields, request, false), new Answer(claimed, request, false))) {
+            var result = stage.apply(context, rejected, null);
+            assertTrue(result.receipts().isEmpty());
+            assertFalse(result.gaps().isEmpty());
+            assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
+        }
+        assertEquals(3, stage.apply(context, approved(fields, request), null).receipts().size());
+    }
+
+    @Test void theBibliographyCannotSupplyASingleLineOrWrappedBodyQuote() throws Exception {
+        var context = reserve("Trees", false, BODY + "\n# References\n[1] A reference.\nSecond line.");
+        var fields = proposal(context);
+        for (String anchor : List.of("A reference.", "【正文第5行】A reference.",
+                "【正文第5至6行】A reference. Second line.")) {
+            var result = stage.apply(context, answer(fields.deepCopy().put("anchor", anchor)), null);
+            assertTrue(result.receipts().isEmpty());
+            assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
+        }
+        assertEquals(3, stage.apply(context, answer(fields), null).receipts().size());
     }
 
     @Test void pilotChecksEveryProposalBeforeWritingAnySharedFileAndShelvesOnlyTheCorrection() throws Exception {
@@ -207,7 +241,7 @@ class LessonsStageTest {
         var reply = StageReply.parse("""
                 {"status":"COMPLETE","summary":"研究经验整理完成","quote":"整理完成","gaps":[],"data":%s}
                 """.formatted(proposal(c)));
-        var response = new Answer(reply.data(), UUID.randomUUID().toString(), false);
+        var response = answer(reply.data());
         var result = stage.apply(c, response, null);
         assertTrue(result.gaps().isEmpty());
         assertEquals(StepReport.required(7), result.receipts().stream()

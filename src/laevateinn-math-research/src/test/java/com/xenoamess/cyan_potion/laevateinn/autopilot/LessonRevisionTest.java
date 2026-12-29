@@ -117,7 +117,7 @@ final class LessonRevisionTest {
     }
 
     @Test void aShortRevisedHypothesisSurvivesOptimizationAndAutomaticShelving() throws Exception {
-        var ready = optimize("A tree on $n$ vertices contains an edge if $n > 0$.", "n > 0", "n > 1", true);
+        var ready = optimize("A tree on $n$ vertices contains an edge if $n > 0$.", "n > 0", "n > 1");
         verifyShelving(ready, "n > 0", 7, "n > 1", 7);
     }
 
@@ -127,20 +127,20 @@ final class LessonRevisionTest {
         String locator = "【第1版正文第3行】n > 0";
         assertTrue(prompt.contains(locator));
         for (var wrong : List.of("【第1版正文第3行】n>0", "【第2版正文第3行】n > 0", "【第1版正文第3行】n > 1")) {
-            var response = new Stage.Answer(data(prompt).put("anchor", wrong), "local", false);
+            var response = LessonsStageTest.approved(data(prompt).put("anchor", wrong), "local");
             assertTrue(stage.apply(c, response, null).receipts().isEmpty());
         }
         assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
     }
 
     private void verifyOptimization(String before, String after, String lines) throws Exception {
-        var ready = optimize(before, before, after, false);
+        var ready = optimize(before, before, after);
         String material = stage.context(ready);
         assertTrue(material.contains("【第1版正文第" + lines + "行】" + BEFORE));
         assertTrue(material.contains("【第2版正文第" + lines + "行】" + AFTER));
     }
 
-    private Stage.Context optimize(String statement, String before, String after, boolean approved) throws Exception {
+    private Stage.Context optimize(String statement, String before, String after) throws Exception {
         assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
         copyRules(2);
         var profile = home.resolve("profile");
@@ -167,8 +167,8 @@ final class LessonRevisionTest {
                 .put("question", "有限树何时至少有一条边").put("deferred", "暂缓无限图上的类似问题")
                 .put("weakness", "此前遗漏单点树").put("impact", "排除单个顶点的情形")
                 .put("assessment", "补足必要的顶点数假设").putNull("estimate").put("stop", "continue");
-        var answer = approved ? new Stage.Answer(data, "synthetic", true, Instant.now(), Instant.now(), false,
-                StepReport.Meaning.INCOMPLETE, List.of(), null, null, true) : new Stage.Answer(data, "synthetic", false);
+        var answer = new Stage.Answer(data, "synthetic", true, Instant.now(), Instant.now(), false,
+                StepReport.Meaning.INCOMPLETE, List.of(), null, null, true);
         var edit = optimization.apply(c, answer, null);
         assertTrue(edit.receipts().stream().anyMatch(r -> r.check() == Check.REVISIONS), edit.gaps()::toString);
         assertTrue(book.articleBuildVerified(id, 2));
@@ -259,11 +259,11 @@ final class LessonRevisionTest {
         assertFalse(prompt.contains(PRIVATE) || prompt.contains(PATH));
         for (var wrong : List.of(ANCHOR, "【第1版正文第2至4行】" + BEFORE, "【第2版正文第3至4行】" + BEFORE,
                 "【第1版正文第3至4行】Every finite tree contains", old + " " + AFTER, corrected)) {
-            var result = stage.apply(c, new Stage.Answer(data(prompt).put("anchor", wrong), "local", false), null);
+            var result = stage.apply(c, LessonsStageTest.approved(data(prompt).put("anchor", wrong), "local"), null);
             assertTrue(result.receipts().isEmpty());
         }
         assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
-        var reply = new Stage.Answer(data(prompt).put("anchor", old), "local", false);
+        var reply = LessonsStageTest.approved(data(prompt).put("anchor", old), "local");
         var saved = stage.apply(c, reply, null);
         assertEquals(3, saved.receipts().size(), saved.gaps()::toString);
         var reopened = new Notebook(home, c.profile());
@@ -283,13 +283,13 @@ final class LessonRevisionTest {
         assertTrue(prompt.contains(ANCHOR));
         for (String locator : List.of(BEFORE, "【第1版正文第1行】" + BEFORE, "【第2版正文第2行】" + AFTER,
                 "【第1版正文第3行】Every finite tree", "【第1版正文第1行】" + PRIVATE)) {
-            var result = stage.apply(c, new Stage.Answer(data(prompt).put("anchor", locator), "local", false), null);
+            var result = stage.apply(c, LessonsStageTest.approved(data(prompt).put("anchor", locator), "local"), null);
             assertTrue(result.receipts().isEmpty());
             assertFalse(result.gaps().toString().contains(PRIVATE));
         }
         c.notebook().store().saveEvidence(c.id(), PATH, JSON.writeValueAsBytes(Map.of("changed", true)));
         assertFalse(stage.context(c).contains(BEFORE));
-        var refused = stage.apply(c, new Stage.Answer(data(prompt), "local", false), null);
+        var refused = stage.apply(c, LessonsStageTest.approved(data(prompt), "local"), null);
         assertTrue(refused.receipts().isEmpty());
         assertTrue(refused.gaps().getFirst().contains("绑定码"));
         assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
@@ -304,7 +304,7 @@ final class LessonRevisionTest {
         var prompt = stage.context(c);
         assertFalse(prompt.contains("修订前摘句") || prompt.contains(BEFORE) || prompt.contains(AFTER)
                 || prompt.contains("private@example") || prompt.contains(PRIVATE));
-        assertTrue(stage.apply(c, new Stage.Answer(data(prompt), "local", false), null).receipts().isEmpty());
+        assertTrue(stage.apply(c, LessonsStageTest.approved(data(prompt), "local"), null).receipts().isEmpty());
         assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
     }
 }

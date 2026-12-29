@@ -732,7 +732,7 @@ class ReferenceStageTest {
                 .put("judgment", "起初把每棵树都视为至少有一条边。")
                 .put("discovery", "只有一个顶点时没有边，原说法缺少顶点数限制。")
                 .put("scope", "适用于允许单顶点的非空有限树。").put("nextCheck", "先代入只有一个顶点的退化情形。");
-        var reply = new Answer(proposal, "lesson", false);
+        var reply = LessonsStageTest.approved(proposal, "lesson");
         var savedPdf = Files.readAllBytes(pdf);
         Files.write(pdf, oldPdf);
         assertThrows(IOException.class, () -> lessons.context(context));
