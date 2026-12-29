@@ -38,6 +38,8 @@
 
 ## 新版 Windows 验收
 
+- 12 月 29 日，`9228843ac` Windows 成品以普通用户运行。`run_shell` 和 `exec_command` 分别通过 `curl -q` 访问 `example.com` 与 `example.org`，使用正常 TLS 校验。四次均返回 HTTP 200 和退出码 0。两种工具也都能读写工作目录外的相邻测试文件。工作目录只负责组织文件，主笔可以访问当前用户能读写的其他位置。
+- 两种工具分别启动含嵌套命令在内的三个进程。撤销授权后，即使不继续轮询也不关闭工作区，两组进程均退出，实测耗时 741 和 727 毫秒。尾部写入未执行，原稿仍在。另以[两个独立 JVM](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/AuthorRestartTest.java)确认突然退出后同一篇保留正文与证明草稿，换版归档一次，其他论文不受影响。
 - [主笔工作目录测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/AuthorWorkspaceTest.java)在两篇论文中同时运行短命令工具与交互命令工具，各执行 122 秒并正常返回。另一项测试让两种工具分别通过同机回环代理访问合成地址，代理收到两个请求，游戏读回相同正文和退出码 0。未访问外部模型。
 - [原版 Codex 工具联测](../src/test/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/CodexShellJourneyTest.java)使用随包程序、脚本化的模型响应与本机 Lean 4.37.1。先提交类型错误的证明，读到诊断后修复，再开同篇确认修复后的解答仍在。另有独立的旧版隔离测试。
 - [直连工具联测](../src/test/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesInteractiveJourneyTest.java)使用本机模拟服务与真实命令进程，确认断流续接不重复输入，终止阻塞的读取后可再发命令。
