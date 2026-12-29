@@ -130,7 +130,7 @@ class StudioProviderJourneyTest {
         Files.writeString(rules.resolve("review.md"), "Check the boundary case.");
         var book = room.notebook;
         var card = book.topics().add("Trees", "Count the edges of a tree.");
-        String id = book.startReviewed(card, "", 10, Notebook.Harness.DIRECT).id();
+        String id = book.startReviewed(card, "", ResearchRun.UNLIMITED, Notebook.Harness.DIRECT).id();
         book.saveDraft(id, 0, "Trees", DRAFT);
         var run = book.saveRun(id, ResearchRun.start(id, 5).instruct("private", PRIVATE));
         var answers = new ArrayList<Stage.Answer>();
