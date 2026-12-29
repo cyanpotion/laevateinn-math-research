@@ -18,6 +18,7 @@ import java.util.EnumSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /** Structural privacy review of an exact PDF snapshot. Visible page content still needs human review. */
 public final class PdfDisclosure {
@@ -57,6 +58,12 @@ public final class PdfDisclosure {
      */
     public static Set<Risk> inspect(byte[] pdf, List<String> authors, String title, String summary,
                                     List<String> keywords) throws IOException {
+        return inspect(pdf, authors, title, summary, keywords, ignored -> true);
+    }
+
+    /** Also check each bookmark title independently. A non-text title passes null to the predicate. */
+    public static Set<Risk> inspect(byte[] pdf, List<String> authors, String title, String summary,
+                                    List<String> keywords, Predicate<String> approvedBookmark) throws IOException {
         var risks = EnumSet.noneOf(Risk.class);
         try (var source = new RandomAccessReadBuffer(pdf);
              PDDocument document = new PDFParser(source).parse(false)) {
@@ -87,6 +94,11 @@ public final class PdfDisclosure {
                 }
                 if (value instanceof COSDictionary dict && seen.add(dict)) {
                     checkDictionary(dict, authors, risks);
+                    // Outline items have a Parent and a Title outside both Info and the page text.
+                    if (dict.containsKey(COSName.PARENT) && dict.containsKey(COSName.TITLE)
+                            && !approvedBookmark.test(dict.getString(COSName.TITLE))) {
+                        risks.add(Risk.PROPERTIES);
+                    }
                     dict.getValues().forEach(pending::addLast);
                 } else if (value instanceof COSArray array && seen.add(array)) {
                     array.forEach(pending::addLast);

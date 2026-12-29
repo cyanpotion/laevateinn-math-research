@@ -219,11 +219,10 @@ public final class SubmissionPackage {
             var draft = book.draft(id, edition);
             // The snapshot scan has no approved title. Only the title of this exact archived
             // draft can clear the single metadata warning on a plain-text preview PDF.
-            boolean ownTitle = pdf != null && draft.isPresent()
+            boolean recheckProperties = pdf != null && draft.isPresent()
                     && original.disclosure().equals(ReproductionBundle.DISCLOSURE
-                            + "\n请重点核对以下内容  PDF " + PdfDisclosure.Risk.PROPERTIES)
-                    && PdfDisclosure.inspect(pdf, List.of(), draft.get().title(), "", List.of()).isEmpty();
-            check(ownTitle || original.disclosure().equals(ReproductionBundle.DISCLOSURE),
+                            + "\n请重点核对以下内容  PDF " + PdfDisclosure.Risk.PROPERTIES);
+            check(recheckProperties || original.disclosure().equals(ReproductionBundle.DISCLOSURE),
                     "原稿预检仍有提示，请在「导出原稿快照」预览中核对后另存符合匿名要求的版本。");
             if (tex != null) {
                 String source = new String(tex, UTF_8);
@@ -233,6 +232,9 @@ public final class SubmissionPackage {
             }
             if (draft.isPresent()) checkAnonymousText(draft.get().title() + "\n" + draft.get().body(), "正文");
             if (pdf != null) {
+                String title = draft.map(Notebook.Draft::title).orElse("");
+                check(PdfDisclosure.inspect(pdf, List.of(), title, "", List.of(), SubmissionPackage::isAnonymousText)
+                        .isEmpty(), "匿名稿 PDF 属性或书签仍有提示，请核对后另存符合匿名要求的版本。");
                 var pages = ReadingPassages.extract(pdf);
                 check(pages.unreadablePages().isEmpty(), "匿名稿 PDF 文字层未能完整核对，请检查正文和图像。");
                 checkAnonymousText(pages.passages().stream().map(ReadingPassages.Passage::text)
@@ -290,12 +292,18 @@ public final class SubmissionPackage {
         return new SubmissionPackage(target, key, packs, expected, guide.toString(), consent);
     }
 
-    private static void checkAnonymousText(String text, String material) throws Notice {
+    private static boolean isAnonymousText(String text) {
+        if (text == null) return false;
         try {
             OutboundMaterial.check(text, true);
+            return true;
         } catch (IOException suspect) {
-            throw new Notice("匿名稿" + material + "可能含署名、联系方式或私人资料，请核对后另存符合匿名要求的版本。");
+            return false;
         }
+    }
+
+    private static void checkAnonymousText(String text, String material) throws Notice {
+        check(isAnonymousText(text), "匿名稿" + material + "可能含署名、联系方式或私人资料，请核对后另存符合匿名要求的版本。");
     }
 
     private static Object destination(Path target) throws IOException {

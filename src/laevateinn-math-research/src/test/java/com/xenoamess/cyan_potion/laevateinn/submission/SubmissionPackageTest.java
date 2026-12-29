@@ -11,6 +11,8 @@ import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.apache.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification;
 import org.apache.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -226,6 +228,32 @@ class SubmissionPackageTest {
         rejectsAnonymous(book, unsafe, 1, "仅PDF");
         String safe = book.importPdf(sample(text, false)).id();
         assertTrue(preview(book, safe, 1, "仅PDF", true).confirmation().contains("review.zip"));
+    }
+
+    @Test void anonymousReviewChecksNestedBookmarksSeparatelyFromThePageText() throws Exception {
+        var book = new Notebook(home, home.resolve("profile"));
+        Path pdf = home.resolve("书签.pdf");
+        try (var doc = Loader.loadPDF(PaperPdf.draft("Trees", "Two leaves share a neighbour."))) {
+            doc.getDocumentInformation().setTitle(null);
+            var outline = new PDDocumentOutline();
+            doc.getDocumentCatalog().setDocumentOutline(outline);
+            var section = new PDOutlineItem();
+            section.setTitle("References");
+            outline.addLast(section);
+            var entry = new PDOutlineItem();
+            entry.setDestination(doc.getPage(0));
+            section.addLast(entry);
+            entry.setTitle("Paths and trees");
+            doc.save(pdf.toFile());
+            String safe = book.importPdf(pdf).id();
+            assertTrue(preview(book, safe, 1, "仅PDF", true).confirmation().contains("review.zip"));
+
+            entry.setTitle("Author: Ada Example");
+            doc.save(pdf.toFile());
+            String signed = book.importPdf(pdf).id();
+            rejectsAnonymous(book, signed, 1, "仅PDF");
+            assertTrue(preview(book, signed, 1, "仅PDF", false).confirmation().contains("editor.zip"));
+        }
     }
 
     private Path sample(String text, boolean attached) throws IOException {
