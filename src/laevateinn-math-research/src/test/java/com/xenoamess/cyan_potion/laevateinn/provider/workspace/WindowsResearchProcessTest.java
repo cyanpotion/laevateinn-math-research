@@ -153,6 +153,28 @@ class WindowsResearchProcessTest {
         }
     }
 
+    private record Shells(ProcessHandle command, ProcessHandle nested) {}
+
+    private static Shells awaitShells(Thread caller, Path shell, Path live) throws InterruptedException {
+        // The script marker and the JVM's process tree are separate observations. Require
+        // both live handles from this exact job before testing either termination path.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (caller.isAlive() && System.nanoTime() < deadline) {
+            if (Files.exists(live)) {
+                for (var command : ProcessHandle.current().children().toList()) {
+                    var nested = command.children()
+                            .filter(p -> p.info().command().map(Path::of).filter(shell::equals).isPresent())
+                            .findFirst();
+                    if (nested.isPresent() && command.isAlive() && nested.get().isAlive())
+                        return new Shells(command, nested.get());
+                }
+            }
+            Thread.sleep(10);
+        }
+        return fail("Did not observe a live shell and its nested.exe before termination, marker="
+                + Files.exists(live) + ", caller alive=" + caller.isAlive());
+    }
+
     private static void stopNestedShell(WindowsResearchProcess session, Path shell, boolean interrupt) throws Exception {
         Path script = Files.writeString(session.workspace().resolve("loop.cmd"),
                 "@echo live>live.txt\r\n:spin\r\n@goto spin\r\n");
@@ -161,25 +183,21 @@ class WindowsResearchProcessTest {
         var result = new AtomicReference<WindowsResearchProcess.Result>();
         Thread caller = Thread.ofVirtual().start(() -> {
             try {
-                result.set(session.run("nested.exe /d /c loop.cmd", interrupt ? 30000 : 1000, 256));
+                result.set(session.run("nested.exe /d /c loop.cmd", interrupt ? 30000 : 5000, 256));
             } catch (Throwable e) {
                 thrown.set(e);
             }
         });
-        ProcessHandle nested;
+        Shells shells;
         try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (Files.notExists(live) && System.nanoTime() < deadline) Thread.sleep(10);
-            assertTrue(Files.exists(live));
-            nested = ProcessHandle.current().descendants()
-                    .filter(p -> p.info().command().map(Path::of).filter(shell::equals).isPresent())
-                    .findFirst().orElseThrow();
+            shells = awaitShells(caller, shell, live);
         } finally {
             if (interrupt) caller.interrupt();
-            caller.join(5000);
+            caller.join(interrupt ? 5000 : 10000);
         }
         assertFalse(caller.isAlive());
-        assertFalse(nested.isAlive(), "nested shell still running after return");
+        assertFalse(shells.command().isAlive(), "command shell still running after return");
+        assertFalse(shells.nested().isAlive(), "nested shell still running after return");
         Files.delete(script);
         Files.delete(live);
         if (interrupt) {
