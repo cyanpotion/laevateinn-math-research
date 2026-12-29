@@ -866,7 +866,8 @@ public final class ResearchPilot implements AutoCloseable {
                         sending = false;
                         accepted = true;
                         check(ctx, round, grant, policies);
-                        return retry(ctx, MISSING_REVIEW_SOURCE);
+                        ctx.ensureCurrent();
+                        return Result.missingReviewSource(localRetry(ctx.revision(), MISSING_REVIEW_SOURCE));
                     }
                     sending = false;
                     accepted = true;

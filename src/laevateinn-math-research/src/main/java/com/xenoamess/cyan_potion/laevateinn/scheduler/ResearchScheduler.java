@@ -57,8 +57,23 @@ public final class ResearchScheduler implements AutoCloseable {
     public static final class Result {
         private final BiFunction<ResearchRun, String, ResearchRun> settle;
 
+        // Transient transport outcome. Never infer it from the model's prose or an archived gap.
+        private final boolean missingReviewSource;
+
         private Result(BiFunction<ResearchRun, String, ResearchRun> settle) {
+            this(settle, false);
+        }
+
+        private Result(BiFunction<ResearchRun, String, ResearchRun> settle, boolean missingReviewSource) {
             this.settle = settle;
+            this.missingReviewSource = missingReviewSource;
+        }
+
+        /** The independent request completed without usable search evidence, before any writer call. */
+        public static Result missingReviewSource(StepReport report) {
+            if (report.meaning() != StepReport.Meaning.INCOMPLETE || !report.receipts().isEmpty()
+                    || report.localGaps().isEmpty()) throw new IllegalArgumentException();
+            return new Result((run, id) -> run.finish(id, report), true);
         }
 
         /** Locally assessed final answer on the original frozen input. */
@@ -95,7 +110,18 @@ public final class ResearchScheduler implements AutoCloseable {
         public Result withVerificationContinuation() {
             return new Result((run, id) -> {
                 var next = settle.apply(run, id);
-                return next != run && next.canContinueVerification() ? next.continueVerification() : next;
+                if (next == run) return next;
+                if (missingReviewSource && next.step() == 5 && next.status() == Status.LIMIT
+                        && run.pending() != null && run.pending().calls() != null
+                        && next.history().size() == run.history().size() + 1) {
+                    var retry = next.history().getLast();
+                    var dispatch = run.history().getLast();
+                    if (dispatch.action() == ResearchRun.Action.DISPATCH && run.pending().equals(dispatch.attempt())
+                            && retry.action() == ResearchRun.Action.RETRY && run.pending().equals(retry.attempt())
+                            && retry.instructionReceipt() == null && retry.report() != null
+                            && retry.report().revision().equals(run.pending().revision())) return next.extend();
+                }
+                return next.canContinueVerification() ? next.continueVerification() : next;
             });
         }
 

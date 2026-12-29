@@ -80,7 +80,11 @@ final class ResearchPilotFlowTest {
         }
         profile = home.resolve("profile");
         notebook = new Notebook(home, profile);
-        var paper = notebook.start(notebook.topics().add("Tree boundaries", QUESTION).id(), "");
+        startPaper("Tree boundaries", QUESTION, 10);
+    }
+
+    private void startPaper(String title, String question, int limit) throws IOException {
+        var paper = notebook.start(notebook.topics().add(title, question).id(), "", limit);
         assertTrue(Files.isDirectory(paper.directory().resolve(".git")));
         id = paper.id();
         notebook.saveDraft(id, 0, TITLE, BODY);
@@ -694,12 +698,16 @@ final class ResearchPilotFlowTest {
 
     @ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({
-            "5, NO_SOURCE", "6, NO_SOURCE", "5, SEARCH_PAGES_ONLY", "6, SEARCH_PAGES_ONLY"
+            "5, NO_SOURCE, 10, false", "6, NO_SOURCE, 10, false",
+            "5, SEARCH_PAGES_ONLY, 10, false", "6, SEARCH_PAGES_ONLY, 10, false",
+            "5, NO_SOURCE, 1, true", "5, SEARCH_PAGES_ONLY, 1, true", "5, SEARCH_PAGES_ONLY, 1, false"
     })
     void completedBlindSearchWithoutSourcesRequiresANewReaderBeforeCoordination(
-            int step, ResearchPilot.Unavailable.Issue missing) throws Exception {
-        notebook.saveRun(id, ResearchRun.start(id, step).instruct("review", STEER));
+            int step, ResearchPilot.Unavailable.Issue missing, int limit, boolean renew) throws Exception {
+        if (limit == 1) startPaper("A tree without edges", "Can a singleton tree have any edges?", limit);
+        notebook.saveRun(id, ResearchRun.start(id, step, limit).instruct("review", STEER));
         var channel = new LocalChannel() {
+            @Override public boolean continueVerification() { return renew; }
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int task)
                     throws IOException {
                 String result = super.send(request, message, search, independent, task);
@@ -713,6 +721,13 @@ final class ResearchPilotFlowTest {
         };
         try (var pilot = pilot(ignored -> { })) {
             var result = run(pilot, channel);
+            if (limit == 1 && !renew) {
+                assertEquals(Status.LIMIT, result.status());
+                assertEquals(1, channel.requests.size());
+                assertEquals(List.of(step), channel.blind);
+                assertTrue(channel.main.isEmpty());
+                return;
+            }
             assertEquals(Action.INTERRUPT, result.history().getLast().action());
             assertEquals(List.of(step, step), channel.blind);
             assertEquals(List.of(step), channel.main);
@@ -722,6 +737,9 @@ final class ResearchPilotFlowTest {
             assertTrue(missed.report().receipts().isEmpty());
             assertTrue(missed.gaps().stream().anyMatch(gap -> gap.contains("网页来源")));
             assertEquals(2, result.total());
+            assertNull(missed.instructionReceipt());
+            assertEquals(limit == 1 ? 2 : 1, result.group());
+            if (limit == 1) assertEquals(Action.EXTEND, result.history().get(3).action());
         }
     }
 
