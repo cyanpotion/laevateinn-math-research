@@ -61,8 +61,6 @@ public final class ReviewStage implements Stage {
 
     private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private static final Pattern WHITESPACE = Pattern.compile("(?U)\\s+");
-    private static final Pattern PLACEHOLDER = Pattern.compile(
-            "(?i)\\b(?:TODO|TBD|FIXME|proof (?:omitted|pending|to follow)|to be (?:completed|proved))\\b|待填|待补");
 
     private static final String EXCERPT_INVALID = "协调者的 data.excerpt 与本版不符，请逐字摘录冻结稿的连续单行原文。";
     private static final String RESOLUTION_INVALID = "请核对 data.resolutions。新增内容用 excerpt 摘录本版新原文。"
@@ -163,6 +161,7 @@ public final class ReviewStage implements Stage {
                 只读独立评审本次冻结稿。请用网页搜索工具主动检索直接前作，再打开原始文献核对。
                 只打开已知链接或在页内查找不能代替这次检索，不把检索摘要当作原文。
                 以论文实际提出的问题和承诺的贡献为准。区分本稿缺陷、尚未查完的证据和可另行研究的方向。
+                结合上下文核对正文中的待证表述。若后文已证明，须核对推导。若确有缺证，在 issues 中指出具体位置。
                 有实质改进空间时，指出具体缺口、影响及修正依据。能再提出一个新问题本身不构成本稿缺陷。
                 仅供未来研究的延伸可在 review 说明。对尚未查完的部分继续核查，不能把待核当成已通过。
                 区分审阅局限与稿件错误。总工时未知、未另做官方核验或未自行重编 PDF 等局限写在 review，
@@ -244,6 +243,7 @@ public final class ReviewStage implements Stage {
                 Proof 和 # References 不可删去。引文标记与主张同行同句，放在句末标点之前，编号范围展开如 [1][2]。
                 保留连续编号的书目，每条都要引用，每行一条，含作者、题名、四位年份，末尾附唯一公开 HTTPS 来源。
                 正文用普通英文段落，# 至 ### 引导节标题。禁止代码、文档外壳、文件操作、环境与自定义宏。
+                交稿前逐项核对证明，不能用占位文字代替推导。尚有缺证时明确列入 gaps 并填 INCOMPLETE。
                 修改后须在新版重新独立审阅。以下为 replacement 的公式格式要求。
                 区间、下标和数学命令只放公式内。行内 $...$ 不跨行，独立式 $$...$$ 不放题名或节标题。
                 JSON 字符串中每个反斜杠写两次，例如 "$\\\\frac{1}{n}$"。提交前逐个核对命令，未列出的改用基本符号或英文说明。
@@ -945,8 +945,7 @@ public final class ReviewStage implements Stage {
         require(!withoutWhitespace(body).equals(withoutWhitespace(prior.body()))
                 && title.matches(".*[a-zA-Z]{2}.*")
                 && body.codePoints().anyMatch(Character::isLetter)
-                && (title + body).codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)
-                && !PLACEHOLDER.matcher(body).find());
+                && (title + body).codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN));
         for (String section : List.of("# Abstract", "# Introduction", "# References", "Proof")) {
             require(!prior.body().contains(section) || body.contains(section));
         }

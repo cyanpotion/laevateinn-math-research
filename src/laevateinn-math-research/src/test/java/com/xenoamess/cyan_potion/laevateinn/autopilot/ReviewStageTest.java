@@ -224,6 +224,8 @@ class ReviewStageTest {
         assertTrue(blind.contains("REVIEW_RUBRIC.md"));
         assertTrue(blind.contains("证据介于相邻两档"));
         assertTrue(blind.contains("形式化覆盖和你本轮抽查的范围"));
+        assertTrue(blind.contains("若确有缺证，在 issues 中指出具体位置"));
+        assertTrue(prompt.contains("尚有缺证时明确列入 gaps 并填 INCOMPLETE"));
         assertTrue(blind.contains("七个"));
         assertFalse(blind.contains("64 KiB") || blind.contains("2048") || blind.contains("512 个字符"));
         assertTrue(blind.contains("noAdvice 与 exhausted 均填 false"));
@@ -256,7 +258,7 @@ class ReviewStageTest {
         var c = start(false, 10, CITED);
         var main = coordination(SECOND).put("clear", false);
         main.putObject("replacement").put("title", TITLE)
-                .put("body", CITED.replace(SECOND, SECOND + " Assign weight $\\boxed{x}$."));
+                .put("body", CITED.replace(SECOND, SECOND + " The identity to be proved is $\\boxed{x=x}$."));
         var blind = review(c, SENTENCE);
         var rejected = submit(c, blind, main);
         assertFalse(rejected.requiresPlayer());
@@ -844,7 +846,8 @@ class ReviewStageTest {
         book.saveDraft(id, title, prior);
         var c = reserve(book, ResearchRun.start(id, 5));
         var main = coordination(prior).put("clear", false);
-        main.putObject("replacement").put("title", title).put("body", revised + "\nProof. Use reflexivity.");
+        main.putObject("replacement").put("title", title)
+                .put("body", revised + "\nProof. The identity to be proved follows by reflexivity.");
         String policy = new RuleLoader(HOME.resolve("math_research_public"))
                 .snapshot(4, RuleLoader.Role.COORDINATOR).digest();
         var proposal = main.putObject("proofDraft").put("rulesVersion", policy).putObject("data");
