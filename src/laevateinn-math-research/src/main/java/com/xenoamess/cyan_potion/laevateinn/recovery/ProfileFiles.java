@@ -212,6 +212,23 @@ public final class ProfileFiles {
         return file(profile, "revision-recovery", filename);
     }
 
+    /** Exact approved public bytes, retained for read-only recovery even if the dataset moves. */
+    public static byte[] publicationZip(Path profile, String sha256) throws IOException {
+        return readComplete(publicationFile(profile, sha256)).orElseThrow(() -> new IOException("缺少已授权的附件副本。"));
+    }
+
+    public static void savePublicationZip(Path profile, String sha256, byte[] bytes) throws IOException {
+        updateFile(publicationFile(profile, sha256), current -> {
+            if (current.isPresent() && !Arrays.equals(current.get(), bytes)) throw new IOException("本机附件已变化。");
+            return bytes;
+        }, true);
+    }
+
+    private static Path publicationFile(Path profile, String sha256) throws IOException {
+        if (sha256 == null || !sha256.matches("[0-9a-f]{64}")) throw new IOException("预印本附件摘要无效。");
+        return file(profile, "zenodo-supplements", sha256 + ".zip");
+    }
+
     /** Read a complete private cover letter bound to one archived edition. */
     public static Optional<byte[]> readCoverLetter(Path profile, String filename) throws IOException {
         return readComplete(coverLetterFile(profile, filename));

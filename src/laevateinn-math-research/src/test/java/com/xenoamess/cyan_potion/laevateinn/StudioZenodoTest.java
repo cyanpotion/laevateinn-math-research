@@ -332,6 +332,8 @@ final class StudioZenodoTest {
             book.saveRun(id, pass(sha));
             server.lost = true;
             var first = selection.preview();
+            assertTrue(first.form().contains("research.zip") && first.form().contains("paper/main.tex"));
+            assertTrue(first.form().contains("未附支撑数据"));
             var lost = assertThrows(IOException.class, () -> first.execute(confirm(first)));
             assertTrue(first.failure(lost).contains("发布结果待确认"));
             assertTrue(first.failure(lost).contains("编号 123"));
@@ -343,9 +345,31 @@ final class StudioZenodoTest {
             var recovery = selection.preview();
             String result = recovery.execute(recovery.form() + "仅查询沙盒 " + sha.substring(0, 12));
             assertTrue(result.contains("10.5072/zenodo.123"));
-            assertEquals(List.of("GET /api/records/123", "GET /api/records/123/files/main.pdf/content"),
+            assertEquals(List.of("GET /api/records/123", "GET /api/records/123/files/main.pdf/content",
+                            "GET /api/records/123/files/research.zip/content"),
                     server.requests.subList(sent, server.requests.size()));
             assertTrue(selection.preview().verified());
+        }
+    }
+
+    @Test void changedSelectedDataRequiresANewPreviewAndConsentBeforeAnyRequest() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var selection = setup(credentials);
+            signIn(credentials);
+            book.saveRun(id, pass(sha));
+            var data = Files.writeString(home.resolve("counts.csv"), "vertices,edges\n2,1\n");
+            var before = selection.preview(List.of(data));
+            String consent = confirm(before);
+            assertTrue(consent.contains("data/counts.csv") && consent.contains(digest(Files.readAllBytes(data))));
+            Files.writeString(data, "vertices,edges\n3,2\n");
+            assertThrows(IOException.class, () -> before.execute(consent));
+            var after = selection.preview(List.of(data));
+            assertTrue(after.fresh());
+            assertTrue(after.form().contains(digest(Files.readAllBytes(data))));
+            assertThrows(IOException.class, () -> after.execute(consent));
+            assertTrue(server.requests.isEmpty());
+            assertTrue(new PublicationJournal(home.resolve("player/publications"), "local", SANDBOX, id, "v1", sha)
+                    .history().isEmpty());
         }
     }
 
@@ -628,10 +652,46 @@ final class StudioZenodoTest {
             assertThrows(IOException.class, () -> first.execute(confirm(first)));
             var recovery = selection.preview();
             String result = recovery.execute(recovery.form() + "仅查询沙盒 " + sha.substring(0, 12));
-            assertTrue(result.contains("已只读确认原草稿"), result);
+            assertTrue(result.contains("缺少 research.zip") && result.contains("未续传或发布"), result);
             assertEquals(List.of("POST /api/deposit/depositions", "GET /api/deposit/depositions/123",
                     "PUT /api/files/123/main.pdf", "GET /api/records/123", "GET /api/deposit/depositions/123",
                     "GET /api/files/123/main.pdf", "GET /api/deposit/depositions/123"), server.requests);
+        }
+    }
+
+    @Test void lostSupplementAcknowledgementOnlyInspectsBothFilesAndRejectsACorruptCache() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var selection = setup(credentials);
+            signIn(credentials);
+            book.saveRun(id, pass(sha));
+            server.supplementLost = true;
+            server.pending = true;
+            var first = selection.preview();
+            assertThrows(IOException.class, () -> first.execute(confirm(first)));
+            assertEquals(List.of("POST /api/deposit/depositions", "PUT /api/files/123/main.pdf",
+                    "PUT /api/files/123/research.zip"), server.requests.stream()
+                    .filter(action -> !action.startsWith("GET ")).toList());
+            int sent = server.requests.size();
+            var recovery = selection.preview();
+            String query = "仅查询沙盒 " + sha.substring(0, 12);
+            String result = recovery.execute(recovery.form() + query);
+            assertTrue(result.contains("主 PDF 和 research.zip") && result.contains("未续传或发布"), result);
+            assertEquals(List.of("GET /api/records/123", "GET /api/deposit/depositions/123",
+                    "GET /api/files/123/main.pdf", "GET /api/files/123/research.zip",
+                    "GET /api/deposit/depositions/123"), server.requests.subList(sent, server.requests.size()));
+            Path profile = home.resolve("player");
+            var journal = new PublicationJournal(profile.resolve("publications"), "local", SANDBOX, id, "v1", sha);
+            var history = journal.history();
+            assertEquals(ZenodoClient.Stage.DRAFT, history.getLast().receipt().stage());
+            String zip = history.getLast().supplementSha256();
+            var cached = ProfileFiles.publicationZip(profile, zip);
+            cached[0] ^= 1;
+            Files.write(profile.resolve("zenodo-supplements").resolve(zip + ".zip"), cached);
+            int checked = server.requests.size();
+            var retry = selection.preview();
+            assertThrows(IOException.class, () -> retry.execute(retry.form() + query));
+            assertEquals(checked, server.requests.size());
+            assertEquals(history, journal.history());
         }
     }
 

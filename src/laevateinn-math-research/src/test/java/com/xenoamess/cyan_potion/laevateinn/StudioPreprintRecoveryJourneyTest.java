@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -14,10 +15,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.zip.ZipInputStream;
 
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site.SANDBOX;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -34,6 +39,8 @@ final class StudioPreprintRecoveryJourneyTest {
     @Test @Timeout(180)
     void lostPublicationReplyIsRecoveredOnceAndRemainsVisibleFromTheShelf() throws Exception {
         Path profile = home.resolve("player");
+        Path selected = Files.writeString(home.resolve("trees.csv"), "vertices,edges\n2,1\n");
+        Files.writeString(home.resolve("unselected.csv"), "private notes");
         String id, digest, authorization;
         try (var room = new ResearchSession(home, profile, false); var vault = new ZenodoCredentials(server)) {
             var book = room.notebook;
@@ -51,8 +58,10 @@ final class StudioPreprintRecoveryJourneyTest {
             configure(vault);
             var preview = new StudioZenodo.Selection(book, id, 1, RULES_HOME, profile, vault,
                     (notebook, paper, event) -> assertEquals(event,
-                            notebook.run(paper).orElseThrow().history().getLast())).preview();
+                            notebook.run(paper).orElseThrow().history().getLast())).preview(List.of(selected));
             assertTrue(preview.fresh());
+            assertTrue(preview.form().contains("data/trees.csv"));
+            assertFalse(preview.form().contains("unselected.csv") || preview.form().contains(home.toString()));
             authorization = preview.form().replace("本版原句=", "本版原句=" + STATEMENT)
                     .replace("本人核查过程=", "本人核查过程=Connectivity forces the only possible pair to be adjacent.")
                     + "授权公开到沙盒 " + digest.substring(0, 12);
@@ -64,6 +73,22 @@ final class StudioPreprintRecoveryJourneyTest {
         var interrupted = journal.history();
         assertEquals(Stage.PUBLISHING, interrupted.getLast().receipt().stage());
         assertEquals(123, interrupted.getLast().receipt().depositId());
+        var supplement = interrupted.getLast().supplementSha256();
+        byte[] cached = ProfileFiles.publicationZip(profile, supplement);
+        assertEquals(supplement, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cached)));
+        assertTrue(authorization.contains(supplement));
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(cached))) {
+            boolean found = false;
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                if (!entry.getName().startsWith("data/")) continue;
+                assertEquals("data/trees.csv", entry.getName());
+                assertFalse(found);
+                found = true;
+                assertArrayEquals(Files.readAllBytes(selected), zip.readAllBytes());
+            }
+            assertTrue(found);
+        }
+        Files.delete(selected); // Recovery after restart must use only the original, approved ZIP.
         int sent = server.requests.size();
         String doi;
         try (var room = new ResearchSession(home, profile, false); var vault = new ZenodoCredentials(server)) {
@@ -76,6 +101,7 @@ final class StudioPreprintRecoveryJourneyTest {
             configure(vault);
             var recovery = selection.preview();
             assertTrue(recovery.caption().contains("只读恢复"));
+            assertTrue(recovery.form().contains(supplement));
             assertThrows(IOException.class, () -> recovery.execute(authorization));
             assertEquals(sent, server.requests.size());
 
@@ -89,6 +115,7 @@ final class StudioPreprintRecoveryJourneyTest {
             String confirmed = retry.execute(retry.form() + consent);
             var receipt = journal.history().getLast().receipt();
             assertEquals(Stage.VERIFIED, receipt.stage());
+            assertTrue(journal.history().stream().allMatch(row -> row.supplementSha256().equals(supplement)));
             doi = receipt.doi();
             assertEquals("10.5072/zenodo.123", doi);
             assertTrue(confirmed.contains("本版 DOI " + doi), confirmed);
@@ -103,10 +130,11 @@ final class StudioPreprintRecoveryJourneyTest {
             assertTrue(saved.form().contains("本版 DOI " + doi));
             assertThrows(IOException.class, () -> saved.execute(authorization));
         }
-        assertEquals(List.of("GET /api/records/123", "GET /api/records/123", "GET /api/records/123/files/main.pdf/content"),
+        assertEquals(List.of("GET /api/records/123", "GET /api/records/123", "GET /api/records/123/files/main.pdf/content",
+                        "GET /api/records/123/files/research.zip/content"),
                 server.requests.subList(sent, server.requests.size()));
         assertEquals(List.of("POST /api/deposit/depositions", "PUT /api/files/123/main.pdf",
-                        "POST /api/deposit/depositions/123/actions/publish"),
+                        "PUT /api/files/123/research.zip", "POST /api/deposit/depositions/123/actions/publish"),
                 server.requests.stream().filter(action -> !action.startsWith("GET ")).toList());
     }
 

@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
+import com.xenoamess.cyan_potion.laevateinn.preprints.ResearchSupplement;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk.Publication;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
@@ -139,13 +140,17 @@ final class StudioZenodo {
     }
 
     static void request(ResearchSession s, Path home, Path profile) throws IOException {
+        request(s, home, profile, null);
+    }
+
+    private static void request(ResearchSession s, Path home, Path profile, List<Path> data) {
         var paper = s.paper;
         var report = s.report;
         var selection = new Selection(s.notebook, paper.id(), s.edition, home, profile, s.zenodoCredentials);
         s.async("核对本版归档、引用回执与本机发布日志，尚未联网…", () -> {
             Preview preview;
             try {
-                preview = selection.preview();
+                preview = selection.preview(data);
             } catch (IOException | IllegalArgumentException invalid) {
                 String notice = safe(invalid, INCOMPLETE);
                 return () -> s.message = notice;
@@ -153,6 +158,25 @@ final class StudioZenodo {
             return () -> {
                 if (s.screen != ResearchSession.Screen.REPORT || s.report != report || s.paper != paper
                         || s.notebook != selection.book || s.edition != selection.edition) return;
+                if (preview.fresh() && data == null) {
+                    String hint = "# 将公开归档主稿、源码和同版可核对的证明材料。下一页逐项核对。\n"
+                            + "# 需要附上数据时，每行填一个公开数据文件的绝对路径。没有数据可直接确认。\n"
+                            + "# 请勿填写账号、令牌、工作区或私人资料。确认发布前不会上传。\n";
+                    s.edit("发布预印本  ·  添加公开数据", hint, value -> {
+                        if (value == null || s.report != report) return;
+                        List<Path> files;
+                        try {
+                            files = value.lines().map(String::strip).filter(line -> !line.isEmpty() && !line.startsWith("#"))
+                                    .map(Path::of).toList();
+                            if (files.stream().anyMatch(path -> !path.isAbsolute())) throw new IllegalArgumentException();
+                        } catch (IllegalArgumentException invalid) {
+                            s.message = "每行填写一个完整的本机文件路径，或留空。";
+                            return;
+                        }
+                        request(s, home, profile, files);
+                    });
+                    return;
+                }
                 s.edit(preview.caption(), preview.form(), form -> {
                     if (s.report != report) {
                         s.message = CHANGED;
@@ -216,7 +240,7 @@ final class StudioZenodo {
         void verify(Notebook book, String id, ResearchRun.Event pass) throws IOException;
     }
 
-    private record Prior(Receipt receipt, int size) {}
+    private record Prior(Receipt receipt, int size, String supplement) {}
 
     record Selection(Notebook book, String id, int edition, Path home, Path profile, ZenodoCredentials credentials,
                      ArchiveCheck archive) {
@@ -267,7 +291,7 @@ final class StudioZenodo {
                 var prior = history.getLast().receipt();
                 if (prior.stage() == Stage.CREATE_REJECTED) continue;
                 if (prior.stage() != Stage.VERIFIED) throw new Notice("前一版发布状态未确认，请先核对已有草稿或公开记录。");
-                return new Prior(prior, pdf.length);
+                return new Prior(prior, pdf.length, history.getLast().supplementSha256());
             }
             return null;
         }
@@ -279,7 +303,24 @@ final class StudioZenodo {
             return generation;
         }
 
-        Preview preview() throws IOException {
+        Preview preview() throws IOException { return preview(List.of()); }
+
+        private ResearchSupplement supplement(List<Path> files) throws IOException {
+            for (var path : files) {
+                Path real = path.toRealPath();
+                if (real.startsWith(profile.toRealPath()) || real.startsWith(home.resolve("research-workspaces"))
+                        || real.startsWith(home.resolve("runtime")) || real.startsWith(book.collection().toRealPath())) {
+                    throw new Notice("请将核准公开的数据单独导出到玩家档案、论文库、工作区及运行目录之外。");
+                }
+            }
+            try {
+                return ResearchSupplement.build(book, id, edition, files);
+            } catch (IOException invalid) {
+                throw new Notice("无法核对公开附件，请检查同版稿件、证明、数据文件及隐私信息。");
+            }
+        }
+
+        Preview preview(List<Path> data) throws IOException {
             boolean historical = book.store().open(id).versions().size() != edition;
             Publication pub = publication(historical);
             var journal = journal(pub, edition, pub.sha256());
@@ -294,7 +335,8 @@ final class StudioZenodo {
             }
             boolean verified = current != null && current.stage() == Stage.VERIFIED;
             return new Preview(this, pub, verified ? 0 : token(pub), journal, history, current,
-                    verified ? null : previous(pub), current == null ? evidence(pub) : null);
+                    verified ? null : previous(pub), current == null ? evidence(pub) : null,
+                    current == null && data != null ? List.copyOf(data) : null);
         }
 
         private Evidence evidence(Publication pub) throws IOException {
@@ -384,10 +426,14 @@ final class StudioZenodo {
         private final Receipt current;
         private final Prior prior;
         private final Evidence evidence;
+        private final List<Path> data;
+        private final ResearchSupplement supplement;
+        private final String supplementHash;
         private final AtomicBoolean used = new AtomicBoolean();
 
         private Preview(Selection selection, Publication pub, long token, PublicationJournal journal,
-                        List<PublicationJournal.Checkpoint> confirmedHistory, Receipt current, Prior prior, Evidence evidence) {
+                        List<PublicationJournal.Checkpoint> confirmedHistory, Receipt current, Prior prior, Evidence evidence,
+                        List<Path> data) throws IOException {
             this.selection = selection;
             this.pub = pub;
             this.token = token;
@@ -396,6 +442,10 @@ final class StudioZenodo {
             this.current = current;
             this.prior = prior;
             this.evidence = evidence;
+            this.data = data;
+            supplement = data == null ? null : selection.supplement(data);
+            supplementHash = current == null ? (supplement == null ? "" : supplement.sha256())
+                    : confirmedHistory.getLast().supplementSha256();
         }
 
         boolean fresh() { return current == null; }
@@ -421,6 +471,8 @@ final class StudioZenodo {
         String form() {
             String heading = caption() + "\n本机账号标识  " + pub.destination().account()
                     + "\nmain.pdf  " + pub.size() + " 字节\nSHA-256  " + pub.sha256() + "\n";
+            if (supplement != null) heading += "\n" + supplement.description() + "\n";
+            else if (!supplementHash.isEmpty()) heading += "research.zip  SHA-256  " + supplementHash + "\n";
             if (verified()) return heading + outcome(current) + "\n在末行填「打开记录」或「复制本版 DOI」。\n操作=";
             if (!fresh()) {
                 String action = current.depositId() == 0
@@ -433,7 +485,7 @@ final class StudioZenodo {
             if (!confirmedHistory.isEmpty()) heading += "上次建稿被拒。请先核对本站令牌及写入权限，再重新授权。\n";
             var text = new StringBuilder(heading)
                     .append(prior == null ? "新建公开预印本" : "发布新版本，继承并替换上一版 main.pdf。" + previousRecord())
-                    .append("\n将公开主 PDF 和下列元数据，发布后不保证能撤回。")
+                    .append("\n将公开 main.pdf、research.zip 与下列元数据。请核对证明、数据的公开权利和许可，发布后不保证能撤回。")
                     .append("\n上传的是经过本版引用核验的归档主 PDF，不含另行导出的本地署名稿。")
                     .append("\n类型  预印本  ·  公开获取\n题名  ").append(metadata.title())
                     .append("\n日期  ").append(metadata.date()).append("\n许可  ").append(metadata.license())
@@ -488,7 +540,7 @@ final class StudioZenodo {
                 throw new Notice("请从本版正文同一行复制完整原句，并填写独立核查过程。仅有署名或声明不足以证明研究贡献。");
             }
             OutboundMaterial.check(quote + "\n" + reasoning, false);
-            byte[] bytes = String.join("\n", pub.binding(), pub.sha256(), evidence.revision, evidence.rules,
+            byte[] bytes = String.join("\n", pub.binding(), pub.sha256(), supplementHash, evidence.revision, evidence.rules,
                     evidence.audit, RIGHTS, quote, reasoning).getBytes(UTF_8);
             String id = digest(bytes);
             ProfileFiles.write(selection.profile, "zenodo-contributions", id + ".txt", bytes);
@@ -527,6 +579,8 @@ final class StudioZenodo {
             if (input == null || verified() || !used.compareAndSet(false, true)) throw new Notice(CHANGED);
             String answer = input.replace("\r\n", "\n");
             recheck();
+            if (fresh() && supplement == null) throw new Notice("请确认本次公开材料清单后再发布。");
+            if (fresh() && !selection.supplement(data).sha256().equals(supplementHash)) throw new Notice(CHANGED);
             String contribution = fresh() ? contribution(answer) : "";
             if (!fresh() && !answer.equals(form() + challenge())) throw new Notice("查询未确认，未发送请求。");
             var destination = pub.destination();
@@ -534,6 +588,13 @@ final class StudioZenodo {
                 var plan = client.prepare(selection.id, "v" + selection.edition, pub.pdf(), pub.metadata(),
                         prior == null ? null : prior.receipt(), prior == null ? 0 : prior.size(), this::recheck);
                 if (!plan.sha256().equals(pub.sha256()) || plan.size() != pub.size()) throw new Notice(CHANGED);
+                if (prior != null) plan = plan.withPreviousSupplement(prior.supplement());
+                if (!supplementHash.isEmpty()) {
+                    byte[] zip = fresh() ? supplement.zip() : ProfileFiles.publicationZip(selection.profile, supplementHash);
+                    if (!digest(zip).equals(supplementHash)) throw new Notice(CHANGED);
+                    plan = plan.withSupplement(zip);
+                    if (fresh()) ProfileFiles.savePublicationZip(selection.profile, supplementHash, zip);
+                }
                 if (!fresh()) {
                     if (current.depositId() == 0) {
                         String candidates = client.locateDrafts(plan);
