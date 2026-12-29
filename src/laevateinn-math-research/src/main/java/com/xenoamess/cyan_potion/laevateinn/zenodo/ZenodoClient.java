@@ -450,6 +450,7 @@ public final class ZenodoClient implements AutoCloseable {
             throw new IOException("未收到有效草稿编号，请到 Zenodo 检查已有草稿。");
         }
         // A conflicting response must not bind the journal to someone else's deposit, even for identical PDFs.
+        checkSiteLinks(draft);
         rememberDeposit(plan, id);
         if (plan.previous == null) checkpoint.accept(receipt(plan, Stage.DRAFT, id));
         checkDraft(draft, plan, id, plan.previous == null ? 0 : 1);
@@ -669,9 +670,21 @@ public final class ZenodoClient implements AutoCloseable {
         return concept;
     }
 
+    // Numeric IDs can occur on both sites. Older projections can omit links, but an explicit
+    // foreign origin cannot identify a local draft, even before the first attachment exists.
+    private void checkSiteLinks(JsonNode record) throws IOException {
+        var links = record.path("links");
+        for (String field : List.of("self", "bucket")) {
+            if (links.hasNonNull(field) && !links.path(field).asText("").startsWith(site.origin + "/")) {
+                throw new IOException("Zenodo 记录或附件地址与当前站点不符，请在原站点核对。");
+            }
+        }
+    }
+
     // A new version has its own deposit ID and DOI. The series DOI may be shared
     // with its predecessors, but neither it nor a production DOI identifies a sandbox version.
     private String checkIdentifiers(JsonNode record, long id) throws IOException {
+        checkSiteLinks(record);
         String expected = site.doiPrefix + id;
         String concept = optionalDoi(record, "conceptdoi");
         var reserved = record.at("/metadata/prereserve_doi");

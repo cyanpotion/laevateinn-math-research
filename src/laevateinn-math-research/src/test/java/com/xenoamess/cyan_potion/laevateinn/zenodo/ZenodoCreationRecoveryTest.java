@@ -14,6 +14,7 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.File;
@@ -47,7 +48,19 @@ class ZenodoCreationRecoveryTest {
 
     // Send only the method, path and synthetic body to the local listener. Never forward credentials.
     private static ZenodoClient connect(int port) {
-        return new ZenodoClient(Site.SANDBOX, "mock".toCharArray(), (request, limit) -> {
+        return connect(port, Site.SANDBOX);
+    }
+
+    private static ZenodoClient connect(int port, Site site) {
+        String token = "mock-" + site.name();
+        String host = site == Site.SANDBOX ? "sandbox.zenodo.org" : "zenodo.org";
+        return new ZenodoClient(site, token.toCharArray(), (request, limit) -> {
+            boolean anonymous = request.uri().getPath().startsWith("/api/records/");
+            String expected = anonymous ? "" : "Bearer " + token;
+            if (!request.uri().toString().startsWith("https://" + host + "/")
+                    || !expected.equals(request.headers().firstValue("Authorization").orElse(""))) {
+                throw new AssertionError("Wrong Zenodo destination or credential");
+            }
             var uri = URI.create("http://127.0.0.1:" + port + request.uri().getRawPath()
                     + (request.uri().getRawQuery() == null ? "" : "?" + request.uri().getRawQuery()));
             var local = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(30))
@@ -57,6 +70,58 @@ class ZenodoCreationRecoveryTest {
                 return new ZenodoApi.Reply(result.statusCode(), result.body());
             }
         });
+    }
+
+    @ParameterizedTest
+    @CsvSource({"SANDBOX, bucket", "PRODUCTION, bucket", "SANDBOX, self", "PRODUCTION, self"})
+    void foreignDraftIdCannotEnterThisSitesJournalOrRecoveryResults(Site site, String link, @TempDir Path home)
+            throws Exception {
+        var other = site == Site.SANDBOX ? Site.PRODUCTION : Site.SANDBOX;
+        var pdf = Files.write(home.resolve("paper.pdf"), PaperPdf.draft("Trees", "Two vertices."));
+        var draft = JSON.createObjectNode().put("id", 123).put("owner", 55).put("submitted", false);
+        draft.set("metadata", DepositMetadata.encode(METADATA));
+        draft.putArray("files");
+        String path = link.equals("bucket") ? "/api/files/abc" : ZenodoApi.DEPOSITS + "/123";
+        draft.putObject("links").put(link, other.origin + path);
+        var writes = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/", exchange -> {
+            try (exchange) {
+                String method = exchange.getRequestMethod();
+                String resource = exchange.getRequestURI().getPath();
+                if (!method.equals("GET")) writes.add(method + " " + resource);
+                exchange.getRequestBody().readAllBytes();
+                byte[] body = JSON.writeValueAsBytes(method.equals("GET") && resource.equals(ZenodoApi.DEPOSITS)
+                        ? List.of(draft) : draft);
+                exchange.sendResponseHeaders(method.equals("POST") ? 201 : 200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        try (var client = connect(port, site); var otherClient = connect(port, other)) {
+            var plan = client.prepare("paper", "v1", pdf, METADATA);
+            var otherPlan = otherClient.prepare("paper", "v1", pdf, METADATA);
+            var folder = home.resolve("journal");
+            var journal = new PublicationJournal(folder, "local", site, "paper", "v1", plan.sha256());
+            var separate = new PublicationJournal(folder, "local", other, "paper", "v1", plan.sha256());
+            var review = new Review(plan.sha256(), "human", "audit", true);
+            assertThrows(IOException.class, () -> journal.publish(client, plan, review, Confirmation.PUBLIC_RELEASE));
+            assertThrows(IOException.class, () -> separate.publish(client, plan, review, Confirmation.PUBLIC_RELEASE));
+            assertThrows(IOException.class, () -> client.inspectDraft(otherPlan, 123));
+            assertEquals(PublicationJournal.Recovery.CONFIRM_NEW, separate.recovery());
+            assertTrue(otherClient.locateDrafts(otherPlan).contains("候选草稿编号 [123]"));
+            assertTrue(otherClient.inspectDraft(otherPlan, 123).contains("尚无附件"));
+            var reopened = new PublicationJournal(folder, "local", site, "paper", "v1", plan.sha256());
+            assertAll(
+                    () -> assertEquals(PublicationJournal.Recovery.LOCATE_DRAFT, reopened.recovery()),
+                    () -> assertEquals(0, reopened.history().getLast().receipt().depositId()),
+                    () -> assertFalse(client.locateDrafts(plan).contains("123")),
+                    () -> assertThrows(IOException.class, () -> client.inspectDraft(plan, 123)),
+                    () -> assertEquals(List.of("POST " + ZenodoApi.DEPOSITS), writes));
+        } finally {
+            server.stop(0);
+        }
     }
 
     private static PublicationJournal journal(Path home, Plan plan) throws IOException {
@@ -226,6 +291,16 @@ class ZenodoCreationRecoveryTest {
                 var known = original.getLast().receipt();
                 assertEquals(stage, known.stage());
                 assertEquals(123, known.depositId());
+                // The same account label, paper, edition and bytes on the other site have no upload in progress.
+                var live = new PublicationJournal(home.resolve("journal"), "local", Site.PRODUCTION,
+                        "paper", "v1", plan.sha256());
+                assertEquals(PublicationJournal.Recovery.CONFIRM_NEW, live.recovery());
+                try (var other = connect(port, Site.PRODUCTION)) {
+                    var otherPlan = other.prepare("paper", "v1", pdf, METADATA);
+                    assertThrows(IOException.class, () -> journal(home, plan).verifyPublic(other, otherPlan));
+                    assertThrows(IOException.class, () -> live.verifyPublic(client, plan));
+                }
+                assertEquals(sent, requests.size());
                 assertThrows(IOException.class, () -> create(home, client, plan));
                 assertEquals(known, journal(home, plan).verifyPublic(client, plan));
                 // A plausible filename, length and checksum alone must not confirm different bytes.
