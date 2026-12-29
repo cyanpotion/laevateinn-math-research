@@ -135,6 +135,8 @@ public final class Notebook {
 
             Group(int limit) { this.limit = limit; }
 
+            boolean hasRoom() { return limit == ResearchRun.UNLIMITED || used < limit; }
+
             void extend(int rounds) {
                 number++;
                 limit = rounds;
@@ -145,7 +147,9 @@ public final class Notebook {
         private static boolean validGroups(ResearchRun run) {
             var history = run.history();
             if (history.isEmpty()) return run.group() == 1 && run.used() == 0;
-            if (run.group() == 1 && run.phase() != ResearchRun.Status.SHELVED
+            // Legacy single-group checkpoints can predate full replay. Unlimited runs always
+            // carry their complete history, including the count when an edit returns to proof.
+            if (run.limit() != ResearchRun.UNLIMITED && run.group() == 1 && run.phase() != ResearchRun.Status.SHELVED
                     && history.stream().noneMatch(e -> e.group() != 1 || e.action() == Action.EXTEND)) return true;
             // A standalone checkpoint can begin at any paper step. Track grants, not the old
             // semantic pass rules, which may have changed since these answers were received.
@@ -167,7 +171,7 @@ public final class Notebook {
                 };
                 if (answered != (event.report() != null)) return false;
                 if (action == Action.DISPATCH) {
-                    if (pending != null || held || late || blocked || current.used >= current.limit) return false;
+                    if (pending != null || held || late || blocked || !current.hasRoom()) return false;
                     pending = event.attempt();
                     if (pending == null || pending.step() != step || pending.group() != current.number
                             || pending.number() != current.used + 1) return false;
@@ -190,12 +194,12 @@ public final class Notebook {
                     case INSTRUCT -> late = false;
                     case REJECT, INTERRUPT, COLLISION -> blocked = true;
                     case RECOVER -> blocked = false;
-                    case BLOCK -> blocked = current.used < current.limit;
-                    case RECHECK -> { late = false; blocked = current.used < current.limit; }
+                    case BLOCK -> blocked = current.hasRoom();
+                    case RECHECK -> { late = false; blocked = current.hasRoom(); }
                     case PASS -> { late = held; advance = !held; }
                     case RETRY -> needsProof = !proofSkipped && ResearchRun.requiresRevisionProof(event);
                     case EXTEND, SKIP -> {
-                        if (pending != null || held || late || blocked || current.used != current.limit) return false;
+                        if (pending != null || held || late || blocked || current.hasRoom()) return false;
                         if (action == Action.EXTEND) {
                             current.extend(event.nextLimit() == null ? run.limit() : event.nextLimit());
                         } else {
@@ -225,7 +229,7 @@ public final class Notebook {
                 }
                 // At the last editing slot the player must extend or skip before re-proving.
                 // The earlier proof group can be full even when its final answer passed.
-                if (needsProof && (advance || current.used < current.limit)) {
+                if (needsProof && (advance || current.hasRoom())) {
                     returnTo = step;
                     step = 4;
                     needsProof = false;
@@ -337,9 +341,9 @@ public final class Notebook {
                 incomplete, draft.map(Draft::abstractText).orElse(""));
     }
 
-    /** Open step one, or resume the linked paper. A floating Lean choice stays unresolved offline. */
+    /** New papers have no round limit by default. Reopening keeps the original paper's setting. */
     public synchronized Paper start(String cardId, String leanVersion) throws IOException {
-        return start(cardId, leanVersion, 10);
+        return start(cardId, leanVersion, ResearchRun.UNLIMITED);
     }
 
     /** The group limit belongs to the first saved run, even if linking the card was interrupted. */
@@ -367,10 +371,14 @@ public final class Notebook {
         return startManual(expected.id(), expected, leanVersion, limit, harness);
     }
 
+    private static void checkLimit(int limit) {
+        if (limit != ResearchRun.UNLIMITED && limit < 1) throw new IllegalArgumentException("单步轮次须为正整数或不限");
+    }
+
     private Paper startManual(String cardId, Card expected, String leanVersion, int limit, Harness harness)
             throws IOException {
         Objects.requireNonNull(harness);
-        if (limit < 1) throw new IllegalArgumentException("单步次数上限必须是正整数");
+        checkLimit(limit);
         Card card = openingCard(cardId, expected);
         if (card.started()) return openCard(card, leanVersion, limit, false, harness);
         return withOpeningLock(() -> {
@@ -416,7 +424,7 @@ public final class Notebook {
     public synchronized Paper startQueued(Card expected, String leanVersion, int limit, Harness harness)
             throws IOException {
         Objects.requireNonNull(harness);
-        if (limit < 1) throw new IllegalArgumentException("单步次数上限必须是正整数");
+        checkLimit(limit);
         unopenedId(expected);
         return withOpeningLock(() -> openCard(expected, leanVersion, limit, true, harness));
     }

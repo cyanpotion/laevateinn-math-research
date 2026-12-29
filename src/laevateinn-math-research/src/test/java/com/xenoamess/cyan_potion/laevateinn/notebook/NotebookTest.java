@@ -54,7 +54,7 @@ class NotebookTest {
     void firstOpeningSetsTheLimitForThisPaperOnly() throws Exception {
         var desk = open();
         var card = desk.topics().add("Stars", "How many edges does a star have?");
-        for (int invalid : new int[]{0, -1}) {
+        for (int invalid : new int[]{0, -2}) {
             assertThrows(IllegalArgumentException.class, () -> desk.start(card.id(), null, invalid));
         }
         assertFalse(desk.topics().cards().getFirst().started());
@@ -73,7 +73,7 @@ class NotebookTest {
         assertEquals(pending, restored.run(id).orElseThrow());
         var second = restored.topics().add("Cycles", "When is a cycle bipartite?");
         String other = restored.start(second.id(), "").id();
-        assertEquals(10, restored.run(other).orElseThrow().limit());
+        assertEquals(ResearchRun.UNLIMITED, restored.run(other).orElseThrow().limit());
     }
 
     @Test
@@ -195,7 +195,7 @@ class NotebookTest {
         desk.topics().restore(card.id());
         assertThrows(IllegalArgumentException.class, () -> desk.start(card.id(), "4.x"));
         assertTrue(desk.store().list().isEmpty());
-        String id = desk.start(card.id(), null).id();
+        String id = desk.start(card.id(), null, 10).id();
         var run = desk.run(id).orElseThrow();
         for (int step = 1; step <= 7; step++) {
             for (int i = 0; i < run.limit(); i++) {

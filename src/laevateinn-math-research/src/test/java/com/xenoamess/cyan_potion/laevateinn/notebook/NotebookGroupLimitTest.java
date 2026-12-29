@@ -83,7 +83,7 @@ class NotebookGroupLimitTest {
         var tree = JSON.readTree(snapshot);
         for (var event : tree.path("run").path("history")) assertFalse(event.has("nextLimit"));
         ObjectNode grant = (ObjectNode) tree.at("/run/history/2");
-        for (var invalid : List.of(JSON.readTree("0"), JSON.readTree("-1"), JSON.readTree("1000"),
+        for (var invalid : List.of(JSON.readTree("0"), JSON.readTree("-1"), JSON.readTree("2147483648"),
                 JSON.readTree("1.5"), JSON.readTree("\"4\""))) {
             grant.set("nextLimit", invalid);
             assertThrows(IOException.class, () -> Notebook.inspectCheckpoint(old.id(), JSON.writeValueAsBytes(tree)));
@@ -92,7 +92,7 @@ class NotebookGroupLimitTest {
         ((ObjectNode) tree.at("/run/history/0")).put("nextLimit", 5);
         assertThrows(IOException.class, () -> Notebook.inspectCheckpoint(old.id(), JSON.writeValueAsBytes(tree)));
         assertArrayEquals(snapshot, open().store().readEvidence(old.id(), STATE).orElseThrow());
-        assertEquals(4, reload(retry(old).extend(4)).groupLimit());
+        assertEquals(1000, reload(retry(old).extend(1000)).groupLimit());
     }
 
     private static ResearchRun forged(ResearchRun run, int group, Event grant) {
