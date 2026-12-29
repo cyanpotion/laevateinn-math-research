@@ -33,7 +33,7 @@ final class StudioManualRouteTest {
         new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH, mode);
         var book = new Notebook(home, profile);
         var card = book.topics().add("Paths", "How many edges?");
-        String id = book.startReviewed(card, "", 10, Notebook.Harness.valueOf(mode.name())).id();
+        String id = book.startReviewed(card, "", ResearchRun.UNLIMITED, Notebook.Harness.valueOf(mode.name())).id();
         book.saveRun(id, ResearchRun.start(id, step).instruct("scope", "核对边界情形"));
         var advisor = SyntheticAdvisor.open(home, profile, (owner, browser) -> fail("No browser"));
         room = new ResearchSession(home, profile, false, advisor);
