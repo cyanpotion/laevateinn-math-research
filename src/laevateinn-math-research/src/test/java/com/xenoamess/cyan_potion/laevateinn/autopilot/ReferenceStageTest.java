@@ -1073,7 +1073,17 @@ class ReferenceStageTest {
                 .getMessage();
         assertTrue(advice.contains("C1 的 quote 第 1 段") && advice.contains("第 7 个字符后删一个空格"));
         assertFalse(advice.contains("Claim") || advice.contains(ARXIV));
+        var initial = new Answer(data, "author", true, now, now, false, Meaning.INCOMPLETE, List.of(ARXIV));
+        ReferenceStage.checkInitialSpacing(c, observed);
+        ReferenceStage.checkInitialSpacing(c, new Answer(data, "author", true, now, now, false, Meaning.INCOMPLETE));
+        ReferenceStage.checkInitialSpacing(c, new Answer(data, "author", false, now, now, false,
+                Meaning.INCOMPLETE, List.of(ARXIV)));
+        String initialHint = assertThrows(StageReply.Invalid.class, () -> ReferenceStage.checkInitialSpacing(c, initial))
+                .getMessage();
+        assertEquals(advice.replace("盲核表", "初核表"), initialHint);
+        assertTrue(initialHint.contains("初核表"));
         passage.put("text", "A different statement");
+        ReferenceStage.checkInitialSpacing(c, initial);
         ReferenceStage.checkBlindSpacing(c, observed);
         passage.put("text", "Claim x + y = z").put("page", 99);
         ReferenceStage.checkBlindSpacing(c, observed);

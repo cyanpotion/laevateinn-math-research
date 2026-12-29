@@ -1074,8 +1074,10 @@ public final class ResearchPilot implements AutoCloseable {
                             var received = receive(stage, repaired(original, text), request, started, search, false,
                                     round, policies, Map.of());
                             if (coordination != null) coordination.checkDelivery(received.answer(), reviewMaterials);
-                            else if (stage instanceof ReferenceStage)
+                            else if (stage instanceof ReferenceStage) {
                                 ReferenceStage.checkOmissionDelivery(ctx, received.answer(), blindAnswer);
+                                if (blindAnswer == null) ReferenceStage.checkInitialSpacing(ctx, received.answer());
+                            }
                             return received;
                         },
                         (id, message, attempt) -> repair.send(id, coordination == null ? message

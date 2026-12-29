@@ -117,12 +117,12 @@ final class ReferenceStageIssues {
                     + changes + "。仅供核对，须按原文重新提交并通过逐字定位。";
         }
 
-        String blindSpacing() {
+        String spacingCorrection(boolean blind) {
             if (page <= 0 || !subject(id) || kind != Kind.QUOTE && kind != Kind.PAGE) return "";
             String spacing = spacingHint(spaces);
             if (spacing.isEmpty()) return "";
             String part = position == 0 ? "quote" : "quote 第 " + position + " 段";
-            return "请只核对本轮盲核表 " + id + " 的 " + part + "，你填写的是来源 PDF 第 " + page + " 页。"
+            return "请只核对本轮" + (blind ? "盲核表 " : "初核表 ") + id + " 的 " + part + "，你填写的是来源 PDF 第 " + page + " 页。"
                     + spacing + "沿用本轮已查证的原文、页序和判断，仅修正摘录空格。无法确认时请如实列为待核。";
         }
 

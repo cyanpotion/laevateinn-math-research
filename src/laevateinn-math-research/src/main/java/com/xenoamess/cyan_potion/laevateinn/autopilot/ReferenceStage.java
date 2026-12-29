@@ -171,20 +171,34 @@ public final class ReferenceStage implements Stage {
     }
 
     static boolean completeBlind(Answer answer) throws IOException {
-        return valid(answer, true) && answer.meaning() == Meaning.COMPLETE && ReferenceSubmission.isAudit(answer.data())
-                && !answer.searchSources().isEmpty() && answer.searchSources().stream()
+        return valid(answer, true) && answer.meaning() == Meaning.COMPLETE && hasAuditSources(answer);
+    }
+
+    private static boolean hasAuditSources(Answer answer) {
+        return ReferenceSubmission.isAudit(answer.data()) && !answer.searchSources().isEmpty()
+                && answer.searchSources().stream()
                         .allMatch(page -> ResponsesClient.publicPage(page).filter(page::equals).isPresent());
     }
 
     /** Only the current reader's submission and the frozen manuscript enter this formatting check. */
     static void checkBlindSpacing(Context c, Answer answer) throws IOException {
-        if (!completeBlind(answer) || !answer.data().path("omissions").isEmpty()) return;
+        if (completeBlind(answer)) checkSpacing(c, answer);
+    }
+
+    /** The initial sheet is intermediate even when every reference was checked. */
+    static void checkInitialSpacing(Context c, Answer answer) throws IOException {
+        if (valid(answer, false) && (answer.meaning() == Meaning.INCOMPLETE || answer.meaning() == Meaning.COMPLETE)
+                && hasAuditSources(answer)) checkSpacing(c, answer);
+    }
+
+    private static void checkSpacing(Context c, Answer answer) throws IOException {
+        if (!answer.data().path("omissions").isEmpty()) return;
         try {
             var index = ReferenceStageInventory.read(c);
             var freeze = new Freeze(c.id(), c.revision(), c.run().pending().id(), index.manifest());
             ReferenceStageTable.read(c, index, freeze, answer, digest(answer.data()));
         } catch (SourceMismatch mismatch) {
-            String correction = mismatch.blindSpacing();
+            String correction = mismatch.spacingCorrection(answer.blindReadOnly());
             if (!correction.isEmpty()) throw new StageReply.Invalid(correction);
         } catch (ReferenceStageInventory.Missing | UnavailableBuild | ReferenceStageSources.OutsideRegistration unavailable) {
             // Missing originals and substantive findings still go through the regular audit.
