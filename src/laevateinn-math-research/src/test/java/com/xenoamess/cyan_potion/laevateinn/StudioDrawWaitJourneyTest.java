@@ -43,7 +43,9 @@ import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 final class StudioDrawWaitJourneyTest {
     private static final String FOCUS = "随机路径的顶点个数";
     private static final String SOURCE = "https://example.invalid/paths";
-    private enum Ending { COMPLETE, OPENED_SOURCE, CANCEL, EOF, DONE_ONLY, SERVICE_ERROR, CONFLICT }
+    private enum Ending {
+        COMPLETE, OPENED_SOURCE, CANCEL, EOF, DONE_ONLY, SERVICE_ERROR, UNKNOWN_FAILURE, TOP_LEVEL_ERROR, RATE_LIMIT, CONFLICT
+    }
     private enum Stream { NORMAL, TRUNCATED, INTERRUPTED_CALL }
     private enum FinishesFirst { CHAT, DRAW }
     private record Request(String path, String auth, String clientId, JsonNode body) { }
@@ -173,9 +175,18 @@ final class StudioDrawWaitJourneyTest {
                     exchange.getResponseBody().flush();
                     return;
                 }
-                case SERVICE_ERROR -> {
+                case TOP_LEVEL_ERROR -> {
+                    var error = JSON.createObjectNode().put("type", "error");
+                    error.putObject("error").put("code", "server_error");
+                    event(exchange, error);
+                    return;
+                }
+                case SERVICE_ERROR, UNKNOWN_FAILURE, RATE_LIMIT -> {
                     var failed = JSON.createObjectNode().put("type", "response.failed");
-                    failed.putObject("response").putObject("error").put("code", "server_error");
+                    String code = ending == Ending.SERVICE_ERROR ? "server_error"
+                            : ending == Ending.RATE_LIMIT ? "rate_limit_exceeded" : "fixture_new_code";
+                    failed.putObject("response").put("status", "failed").putObject("error")
+                            .put("code", code).put("message", "fixture_private_failure");
                     event(exchange, failed);
                     return;
                 }
@@ -585,10 +596,14 @@ final class StudioDrawWaitJourneyTest {
     }
 
     private void reconnect(Reply lost, Reply resumed, int[] empty) throws InterruptedException {
+        reconnect(lost, resumed, empty, Ending.EOF);
+    }
+
+    private void reconnect(Reply lost, Reply resumed, int[] empty, Ending ending) throws InterruptedException {
         var original = calls.getLast();
         var panel = room.drawWait;
         replies.add(resumed);
-        lost.finish.complete(Ending.EOF);
+        lost.finish.complete(ending);
         await(() -> calls.size() >= replies.size() || !room.researchInProgress());
         assertEquals(replies.size(), calls.size(), () -> room.message);
         assertSame(panel, room.drawWait);
@@ -618,12 +633,31 @@ final class StudioDrawWaitJourneyTest {
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void oneDrawRecoversBeforeOrAfterPreviewAndSettlesOnlyTheCompleteAnswer(boolean preview) throws Exception {
         var lost = preview ? new Reply(101, 102) : new Reply("", Stream.TRUNCATED);
+        recoverSingleDraw(lost, Ending.EOF);
+    }
+
+    @ParameterizedTest @EnumSource(value = Ending.class, names = {"SERVICE_ERROR", "UNKNOWN_FAILURE"})
+    void singleDrawContinuesAfterAnInStreamFailureAndReopensWithOnlyTheFinalBatch(Ending ending) throws Exception {
+        var lost = new Reply(topics(101, 102), ending == Ending.SERVICE_ERROR ? Stream.TRUNCATED : Stream.NORMAL);
+        recoverSingleDraw(lost, ending);
+        assertFalse(calls.getLast().body().toString().contains("fixture_private_failure"));
+        assertFalse(room.state().toString().contains("fixture_private_failure"));
+        var batch = room.notebook.topics().latestReveal().orElseThrow();
+        room.close();
+        openRoom();
+        assertEquals(List.of(batch), room.notebook.topics().batches());
+        assertEquals(batch.cards(), room.notebook.topics().cards());
+        assertEquals(2, calls.size());
+    }
+
+    private void recoverSingleDraw(Reply lost, Ending ending) throws Exception {
         var id = confirmDraw(1, lost);
         click("draw_live");
         var empty = transcript();
-        if (preview) streamText(lost, empty);
+        if (!lost.text.isEmpty()) streamText(lost, empty);
         var resumed = new Reply(1, 1);
-        reconnect(lost, resumed, empty);
+        reconnect(lost, resumed, empty, ending);
+        assertFalse(room.approval.showing());
         var pool = room.notebook.topics();
         assertTrue(pool.batches().isEmpty());
         assertTrue(pool.cards().isEmpty());
@@ -699,7 +733,8 @@ final class StudioDrawWaitJourneyTest {
         assertEquals(2, calls.size());
     }
 
-    @ParameterizedTest @EnumSource(value = Ending.class, names = {"SERVICE_ERROR", "CONFLICT", "COMPLETE", "DONE_ONLY"})
+    @ParameterizedTest @EnumSource(value = Ending.class,
+            names = {"TOP_LEVEL_ERROR", "RATE_LIMIT", "CONFLICT", "COMPLETE", "DONE_ONLY"})
     void aLaterSocketCutCannotReopenAnErrorOrATerminalFrame(Ending ending) throws Exception {
         var reply = new Reply(topics(1, 1), Stream.TRUNCATED);
         var id = confirmDraw(1, reply);

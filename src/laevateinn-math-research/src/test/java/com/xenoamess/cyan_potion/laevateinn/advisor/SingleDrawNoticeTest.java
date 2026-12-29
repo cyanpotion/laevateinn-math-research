@@ -108,38 +108,62 @@ class SingleDrawNoticeTest {
 
     private static Stream<Arguments> streams() {
         return Stream.of(
-                arguments(MISSING_COMPLETION, "", INTERRUPTED),
-                arguments(TRUNCATED_BODY, "", INTERRUPTED),
-                arguments(MALFORMED_JSON, "{\"type\":\"private-malformed\"", INTERRUPTED),
+                arguments(MISSING_COMPLETION, "", INTERRUPTED, 6),
+                arguments(TRUNCATED_BODY, "", INTERRUPTED, 6),
+                arguments(MALFORMED_JSON, "{\"type\":\"private-malformed\"", INTERRUPTED, 1),
                 arguments(CONFLICTING_RESPONSE, """
-                        {"type":"response.in_progress","response_id":"private-conflict"}""", INTERRUPTED),
+                        {"type":"response.in_progress","response_id":"private-conflict"}""", INTERRUPTED, 1),
+                arguments(CONFLICTING_EVENT, """
+                        {"type":"response.failed","response":{"status":"completed","error":{"code":"server_error"}}}""",
+                        INTERRUPTED, 1),
                 arguments(SEQUENCE_INVALID, """
-                        {"type":"response.in_progress","sequence_number":-1}""", INTERRUPTED),
+                        {"type":"response.in_progress","sequence_number":-1}""", INTERRUPTED, 1),
                 arguments(INVALID_DELTA, """
-                        {"type":"response.output_text.delta","delta":{"private":"text"}}""", PARTIAL),
+                        {"type":"response.output_text.delta","delta":{"private":"text"}}""", PARTIAL, 1),
                 arguments(INVALID_TOOL_CALL, """
-                        {"type":"response.function_call_arguments.delta","delta":"private-tool"}""", PARTIAL),
+                        {"type":"response.function_call_arguments.delta","delta":"private-tool"}""", PARTIAL, 1),
                 arguments(INVALID_COMPLETION, """
-                        {"type":"response.completed","response":{"status":"completed"}}""", PARTIAL),
+                        {"type":"response.completed","response":{"status":"completed"}}""", PARTIAL, 1),
                 arguments(INVALID_STREAM, """
-                        {"type":"response.incomplete","response":{"incomplete_details":{"reason":"invalid_delta"}}}""", PARTIAL),
+                        {"type":"response.incomplete","response":{"incomplete_details":{"reason":"invalid_delta"}}}""", PARTIAL, 1),
                 arguments(INCOMPLETE, """
-                        {"type":"response.incomplete","response":{"incomplete_details":{"reason":"private"}}}""", PARTIAL),
+                        {"type":"response.incomplete","response":{"incomplete_details":{"reason":"private"}}}""", PARTIAL, 1),
                 arguments(SEARCH_UNVERIFIED, """
                         {"type":"response.completed","response":{"status":"completed","output":[]}}""",
-                        "未确认联网检索完成，本次结果未采用。"),
+                        "未确认联网检索完成，本次结果未采用。", 1),
                 arguments(NO_ANSWER, """
                         {"type":"response.completed","response":{"status":"completed","output":[{"type":"web_search_call","status":"completed"}]}}""",
-                        PARTIAL),
+                        PARTIAL, 1),
+                arguments(UNKNOWN, """
+                        {"type":"error","error":{"code":"server_error","message":"private"}}""",
+                        "服务暂时不可用，请稍后重试。", 1),
+                arguments(UNKNOWN, """
+                        {"error":{"code":"server_error","message":"private"}}""",
+                        "服务暂时不可用，请稍后重试。", 1),
+                arguments(UNKNOWN, """
+                        {"type":"response.error","response":{"error":{"code":"server_error","message":"private"}}}""",
+                        "服务暂时不可用，请稍后重试。", 1),
+                arguments(UNKNOWN, """
+                        {"type":"response.failed","error":{"code":"server_error","message":"private"}}""",
+                        "服务暂时不可用，请稍后重试。", 1),
+                arguments(UNKNOWN, """
+                        {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"private"}}}""",
+                        "请求过于频繁，请稍后重试。", 1),
+                arguments(UNKNOWN, """
+                        {"type":"response.refusal.done","refusal":"private"}""",
+                        "模型拒绝了本次请求，已显示的片段未采用。", 1),
+                arguments(UNKNOWN, """
+                        {"type":"response.failed","response":{"error":{"code":"server_error","message":"private"}}}""",
+                        "服务暂时不可用，请稍后重试。", 6),
                 arguments(UNKNOWN, """
                         {"type":"response.failed","response":{"error":{"code":"missing_completion","message":"private"}}}""",
-                        "服务未完成请求，请核对设置后重试。"));
+                        "服务未完成请求，请核对设置后重试。", 6));
     }
 
-    @ParameterizedTest(name = "{0}")
+    @ParameterizedTest(name = "{index} {0} · {3} POST")
     @MethodSource("streams")
-    void failuresAfterAcceptanceKeepOnlyTheCategoryAndOriginalNotice(DrawProblem expected, String tail, String text)
-            throws Exception {
+    void failuresAfterAcceptanceKeepOnlyTheCategoryAndOriginalNotice(DrawProblem expected, String tail, String text,
+                                                                     int attempts) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var posts = new AtomicInteger();
         byte[] bytes = (ACCEPTED + (tail.isEmpty() ? "" : "data: " + tail + "\n\n")).getBytes(UTF_8);
@@ -164,7 +188,6 @@ class SingleDrawNoticeTest {
         try (var client = LoopbackResponses.open(server.getAddress().getPort())) {
             check(delta -> client.respondWithSearch("fixture", "gpt-6.3-astra", "high", "rules", "one card",
                     delta).text(), expected, text);
-            int attempts = expected == MISSING_COMPLETION || expected == TRUNCATED_BODY ? 6 : 1;
             assertEquals(attempts, posts.get());
             assertEquals(attempts - 1, phases.stream().filter(phase -> phase == Phase.RETRYING).count());
             assertTrue(phases.contains(Phase.ACCEPTED));
