@@ -22,6 +22,23 @@ class StudioTimelineTest {
     private static final String PRIVATE = "Bearer not-for-the-screen";
     private static final String OPTIMIZATION = "需核实同刊估计达标或主线已讲透且无可执行改进";
 
+    @Test
+    void localRetryUsesATurnWithoutClaimingAModelAnswer() {
+        var first = ResearchRun.start(PRIVATE, 1, 3).dispatch("v1", PRIVATE);
+        var retry = first.finish(first.pending().id(), StepReport.localRetry("v1", PRIVATE));
+        String timeline = StudioTimeline.report(retry);
+        assertTrue(timeline.contains("已发且确认受理 1 轮  ·  有结果 0 轮"), timeline);
+        assertTrue(timeline.contains("本机检查未通过，本轮结果未采纳"), timeline);
+        assertFalse(timeline.contains("回复明确未完成") || timeline.contains(PRIVATE), timeline);
+
+        var second = retry.dispatch("v1", PRIVATE);
+        var reply = new StepReport("v1", PRIVATE, StepReport.Meaning.INCOMPLETE, PRIVATE, List.of(), List.of());
+        timeline = StudioTimeline.report(second.finish(second.pending().id(), reply));
+        assertTrue(timeline.contains("已发且确认受理 2 轮  ·  有结果 1 轮"), timeline);
+        assertTrue(timeline.contains("回复明确未完成") && timeline.contains("本机检查未通过"), timeline);
+        assertFalse(timeline.contains(PRIVATE), timeline);
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"ReviewScorer", StepReport.ADJUDICATION})
     void matchingScoresDoNotHideUnresolvedReviewComments(String source, @org.junit.jupiter.api.io.TempDir Path root) throws Exception {

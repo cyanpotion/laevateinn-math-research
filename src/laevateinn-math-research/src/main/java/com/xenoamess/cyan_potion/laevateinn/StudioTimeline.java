@@ -43,7 +43,8 @@ final class StudioTimeline {
                 case INSTRUCT -> instructions++;
                 default -> { }
             }
-            if (event.report() != null) answers++;
+            // A local retry records an accepted turn, but carries no model answer.
+            if (event.report() != null && !event.report().localRetryOnly()) answers++;
         }
         var text = new StringBuilder("研究时间线  ·  第 ").append(run.step()).append(" 步  ")
                 .append(STEPS[run.step()]).append('\n');
@@ -352,7 +353,9 @@ final class StudioTimeline {
             case INTERRUPT -> "受理后中断，未取得结果" + StudioReview.transportReason(history, index);
             case INSTRUCT -> "记录第 " + instruction + " 条本地指令";
             case QUARANTINE -> "版本或指令已变，隔离旧提案";
-            case RETRY -> retryLabel(event) + scoreNote(event) + "，仍有 " + summary(event).count() + " 项待核";
+            case RETRY -> event.report() != null && event.report().localRetryOnly()
+                    ? "本机检查未通过，本轮结果未采纳"
+                    : retryLabel(event) + scoreNote(event) + "，仍有 " + summary(event).count() + " 项待核";
             case BLOCK -> "收到答复，本轮遇到阻碍";
             case PASS -> "本步验收通过" + scoreNote(event);
             case PAUSE -> "暂停研究";
