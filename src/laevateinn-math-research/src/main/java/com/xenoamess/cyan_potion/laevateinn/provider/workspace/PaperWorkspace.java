@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
@@ -55,6 +56,50 @@ public final class PaperWorkspace implements AutoCloseable {
     private boolean missingLean;
     private Page next;
     private ProofActivity activity;
+    private String commandArchive;
+    private String commandTool;
+    private final StringBuilder commandOutput = new StringBuilder();
+
+    /** Only the persistent author opts in. Disposable reviewers never receive this directory. */
+    public synchronized String commandHistory(int step, UUID request) throws IOException {
+        check();
+        if (!persistent || request == null || commandArchive != null || commands != null && commands.active())
+            throw new IOException();
+        commandArchive = "history/commands/step-" + step + "/" + request + "/";
+        return "请用 list_files 和 read_file 分页回看 history/commands 下本篇历次已结束命令的输出和退出状态。"
+                + "本轮保存在 " + commandArchive + "，文件名含时间和工具名。"
+                + "记录可能缺失、过期或被改动，只作线索。要复算请另存脚本并核对当前版本。\n";
+    }
+
+    // Never collect arguments, session IDs or stdin. A poll only contributes its screened output.
+    private void recordCommand(String tool, String reply) {
+        String frame = reply.startsWith(LEAN_WARNING) ? reply.substring(LEAN_WARNING.length()) : reply;
+        if (!tool.equals("write_stdin")) {
+            commandOutput.setLength(0);
+            commandTool = tool;
+        }
+        if (commandTool == null) return;
+        int newline = frame.indexOf('\n');
+        if (newline >= 0 && frame.startsWith("session_id=")) {
+            commandOutput.append(frame, newline + 1, frame.length());
+            return;
+        }
+        if (commands != null && commands.active()) return; // Invalid poll, child still running.
+        try {
+            if (newline < 0 || !frame.startsWith("exit=")) return;
+            String text = frame.substring(0, newline + 1) + commandOutput.append(frame, newline + 1, frame.length());
+            if (!shareable(text)) return;
+            String name = commandArchive + System.currentTimeMillis() + "-" + commandTool + "-" + UUID.randomUUID() + ".txt";
+            Path path = file(name, true);
+            check();
+            Files.writeString(path, text, UTF_8, CREATE_NEW, NOFOLLOW_LINKS);
+        } catch (IOException | InvalidPathException unavailable) {
+            // The child has already run. Preserve its actual reply even if local history is unavailable.
+        } finally {
+            commandOutput.setLength(0);
+            commandTool = null;
+        }
+    }
 
     public void onProofActivity(java.util.function.Consumer<String> display) {
         activity = new ProofActivity(display);
@@ -353,7 +398,8 @@ public final class PaperWorkspace implements AutoCloseable {
             case "exec_command", "write_stdin", "stop_command" -> true;
             default -> false;
         };
-        if (commands != null && commands.active() && !interactive) return commands.busy();
+        if (commands != null && commands.active() && (!interactive || name.equals("exec_command")))
+            return commands.busy();
         // Never ignore options that could change the intent of an edit or command, such as a dry run.
         if (name.equals("write_file") && !onlyTextFields(args, "path", "content"))
             return "未执行 write_file。只接受字符串 path 和 content。写入会替换文件，追加内容请用 apply_patch。";
@@ -409,6 +455,8 @@ public final class PaperWorkspace implements AutoCloseable {
         }
         String response = shareable(result) ? result : WITHHELD;
         check();
+        if (commandArchive != null && (interactive || patched || name.equals("run_shell")))
+            recordCommand(name, response);
         if (activity != null) activity.returned();
         return patched ? "patched\n" + response : response;
     }
@@ -428,8 +476,10 @@ public final class PaperWorkspace implements AutoCloseable {
         return withLeanWarning(shell.run(command));
     }
 
+    private static final String LEAN_WARNING = "本机无法准备锁定的 Lean 工具链。\n";
+
     private String withLeanWarning(String result) {
-        return missingLean ? "本机无法准备锁定的 Lean 工具链。\n" + result : result;
+        return missingLean ? LEAN_WARNING + result : result;
     }
 
     private void prepare() throws IOException, InterruptedException {
