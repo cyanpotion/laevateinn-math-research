@@ -21,6 +21,18 @@
 
 **重连时会再发送哪些材料**　接续使用原任务输入和已经回传的工具结果。已收到的公开草稿、已完成检索得到的公开网页线索也可能一并发送。临时线索不能代替最终答复所需的检索证据。自动研究和中文伴读每次接续都要先[另取请求编号并登记预算](agent-runtime.md#本机预算和中断记录)，其他直连生成默认沿用原客户端编号。
 
+## 游戏能开 Full Access 吗
+
+**当前没有这个选项。** 「研究设置 → 推理通道」决定谁发请求。「和博士聊聊」里的搜索开关决定本段对话能否查公开资料。两处设置都不会改变模型在本机的文件和命令权限。开发工具中选择的权限也不会传入游戏。
+
+| 谁在操作 | 可以做什么 |
+| --- | --- |
+| 论文主笔 | 在已授权的自动研究轮次，原版 Codex 和直连都可用游戏提供的[研究工具](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/workspace/PaperWorkspace.java)读写本轮副本，运行命令、试编 Lean、查看报错、修改后再试。命令进程不开放网络。游戏另行检查交付并保存版本 |
+| 独立评审 | 可核对本轮提供的只读证据。按任务允许查公开资料。没有主笔的可写副本和命令入口 |
+| 玩家和博士聊天 | 可选自动搜索或关闭搜索。聊天没有本机文件和命令工具 |
+
+游戏为随包 Codex [固定设置](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java) `sandbox_mode='read-only'` 和 `approval_policy='never'`。前者限制原生写入，后者关闭审批提问。原生 Shell 另行关闭。[建立或恢复线程](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java)时若返回的沙箱、网络或审批配置不符，游戏会停止建立该线程。两条通道均通过[游戏的隔离机制](codex-isolation.md)在副本上执行命令。
+
 ## 按界面查功能
 
 | 认证操作 | 发往哪里 | 发起者 |
