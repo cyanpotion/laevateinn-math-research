@@ -84,6 +84,6 @@
 
 基线 `23a94666a` 的开题收件限制为前作最多 100 条，检索三栏各最多 32 项，合并后每栏及各单行资料最多 1500 字符。工作区已移除这些固定限制，仍逐项检查类型、内容和隐私。开题归档会核对客户端实际回传的全部可用页面，旧档若只核对了前 128 条会保留提示。正文还须通过本机排版检查。
 
-工作区提供[完整稿格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptSubmission.java)和[正文文件标记](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)。仅当本轮明确给出文件编辑指令时，才按指令编辑 `manuscript/main.tex`，在 `body` 填 `@manuscript/main.tex`。文件仍写上述英文正文。普通回复直接填全文。
+工作区提供[完整稿格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptSubmission.java)和[正文文件标记](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)。仅当本轮明确给出文件编辑指令时，才按指令编辑 `manuscript/main.tex`，在 `body` 填 `@manuscript/main.tex`。文件仍写上述英文正文。若[同版留下了草稿](README.md#主笔怎样续写和交稿)，请先读已有内容再续写。普通回复直接填全文。
 
 可对照[开题判定](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OpeningStage.java)、[前作与检索记录](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OpeningStageSearch.java)、[未核验阶段稿](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OpeningDraft.java)、[衍生目标](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/OpeningGoal.java)、[正文排版](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleSource.java)和[流程状态](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/ResearchRun.java)。

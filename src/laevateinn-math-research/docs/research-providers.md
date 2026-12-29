@@ -18,13 +18,17 @@
 | [原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProvider.java) `openai.codex` | 本篇固定为 Codex，须安装指定版本 | 按角色通过 `dynamicTools` 注册获准的游戏工具，原生 Shell 保持关闭。按请求启用 `WEB_SEARCH`。运行中的协调会话可尝试即时接收插话（`LIVE_STEER`） |
 | [Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java) `openai.responses` | 本篇固定为直连 | 游戏按请求启用 `WEB_SEARCH`。按角色提供获准的函数，回传工具结果的每个 POST 单独记账。插话留到后续轮次读取 |
 
-两条通道都把[本机工具](agent-runtime.md#协调轮怎样使用本机工具)交给游戏执行。协调者可读写隔离副本和执行 Shell 命令，模型会收到工具结果。第 5 步审稿和第 6 步补审时，主笔与独立审稿人还可用 `read_evidence` 分页查阅[同版稿件和可用的证明材料](delivery/05-review.md#审稿和补审能查哪些材料)。独立审稿人的本机权限仅限这一项，不能改稿、执行命令或读取主笔历史。引用盲核、最终独立复核和格式修正不使用本机工具。
+**主笔命令由游戏执行。** 原版 Codex 通过动态工具、Responses 直连通过函数调用使用同一套[本机工具](agent-runtime.md#协调轮怎样使用本机工具)。Windows 和 Linux 上，主笔从本篇目录以当前系统用户权限运行 Shell，可以联网和读写目录外的文件。Windows 主笔命令不使用 AppContainer。工具结果会发给模型，命令也可以直接向外站发送资料。关闭模型网页检索不会阻断命令联网。
+
+**文件按论文保留。** 游戏在安装目录下为每篇论文使用一个 `research-workspaces/paper-<标识>/`。主笔的命令会话限本轮使用，资料可以跨步骤、重启和账号交接保留。接手的主笔可以读取已有文件，请勿放入凭据或私人资料。游戏每轮更新 `request.txt`，按需更新 `previous/` 中的上版对照材料。正式版变化后，下次打开工作目录时会把已有的 `manuscript/main.tex` 移到 `history/`，未提交的修改也会保留。详见[主笔怎样续写和交稿](delivery/README.md#主笔怎样续写和交稿)。
+
+**独立审稿人只能使用一种本机工具。** 第 5 步审稿和第 6 步补审时，主笔与独立审稿人可用 `read_evidence` 分页查阅[同版稿件和可用的证明材料](delivery/05-review.md#审稿和补审能查哪些材料)。独立审稿人的本机权限仅限这一项，不能改稿、执行命令或读取主笔历史。引用盲核、最终独立复核和格式修正不使用本机工具。本机正式证明核验仍在离线隔离环境中运行。
 
 第 5 步审稿和第 6 步补审中，独立审稿者须检索并先交表。主笔可在获准通道上按需补查公开来源，依据充分时可以不检索。通道不支持主笔检索时不另换通道。两个角色使用本篇同一通道，各有会话和用量记录。独立评审不接收插话。**缺少固定版 Codex、启动失败、必需的检索证据不足或请求中断时都不会自动改道。**
 
 ## 怎样认定检索证据
 
-自动研究要求检索时，各角色都须取得本次请求的证据。主笔的按需检索不能替代独立审稿人的检索记录。第 6 步转到引用初核、盲核和协调对照后，每个请求都须检索。
+自动研究要求检索时，各角色都须取得本次请求的证据。主笔用命令访问网站不能替代通道返回的检索证据，主笔的按需检索也不能替代独立审稿人的检索记录。第 6 步转到引用初核、盲核和协调对照后，每个请求都须检索。
 
 - **原版 Codex。** [CodexWebEvidence](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebEvidence.java) 核对同一线程、同轮、同一调用编号的开始事件、工具完成事件和原始响应完成事件。原始状态须为 `completed`，两份完成记录须指向同一公开页面和同一种操作，即打开页面或页内查找。核对范围在本轮开始、最近一次已确认插话或重试之后，最终回答开始之前。单有搜索词、结果列表、界面显示完成或轮次末尾的快照都不足以证明打开了页面。
 - **Responses 直连。** [ResponsesClient](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java) 在必须检索的自动研究请求中要求完成 `web_search_call` 中的 `search` 操作，还须从工具返回的 `action.sources` 或最终答复的 `url_citation` 注记中取得可用公开网址。满足这两项后，来源清单还会列出最终回答前成功打开或在页内查找的公开网页，按首次出现顺序去重，供第 6 步比对勘误网址。单独打开页面或在正文写出链接都不能替代检索证据。
@@ -37,7 +41,7 @@
 
 - [提供商注册表](https://github.com/getpaseo/paseo/blob/bd6e655ea6df57b6302bd9996c8fb1d07c05bd1c/packages/server/src/server/agent/provider-registry.ts#L1288-L1367)集中构建内置、插件和派生实例，再创建客户端。游戏沿用集中组装的做法，只登记本次连接获准使用的内置路径，不加载外部插件。
 - [模型定义](https://github.com/getpaseo/paseo/blob/bd6e655ea6df57b6302bd9996c8fb1d07c05bd1c/packages/server/src/server/agent/agent-sdk-types.ts#L120-L134)、[客户端](https://github.com/getpaseo/paseo/blob/bd6e655ea6df57b6302bd9996c8fb1d07c05bd1c/packages/server/src/server/agent/agent-sdk-types.ts#L1165-L1199)和[会话](https://github.com/getpaseo/paseo/blob/bd6e655ea6df57b6302bd9996c8fb1d07c05bd1c/packages/server/src/server/agent/agent-sdk-types.ts#L961-L989)分开描述模型、能力与操作。游戏先抽出执行接口和单次会话。账号、模型目录和用量暂停仍依赖现有 ChatGPT 实现。
-- 会话管理器区分[创建](https://github.com/getpaseo/paseo/blob/bd6e655ea6df57b6302bd9996c8fb1d07c05bd1c/packages/server/src/server/agent/agent-manager.ts#L3135-L3154)和[恢复](https://github.com/getpaseo/paseo/blob/bd6e655ea6df57b6302bd9996c8fb1d07c05bd1c/packages/server/src/server/agent/agent-manager.ts#L3349-L3363)。游戏只从本机论文记录恢复进度。[交接研究](automatic-research.md#账号用量暂停后怎样继续同一篇论文)须另行授权，重新执行未完成的工作，不沿用原账号线程。
+- 会话管理器区分[创建](https://github.com/getpaseo/paseo/blob/bd6e655ea6df57b6302bd9996c8fb1d07c05bd1c/packages/server/src/server/agent/agent-manager.ts#L3135-L3154)和[恢复](https://github.com/getpaseo/paseo/blob/bd6e655ea6df57b6302bd9996c8fb1d07c05bd1c/packages/server/src/server/agent/agent-manager.ts#L3349-L3363)。[交接研究](automatic-research.md#账号用量暂停后怎样继续同一篇论文)须另行授权，不沿用原账号线程。新主笔根据本机论文记录继续未完成的工作，也能读取本篇工作目录。授权前请检查其中的文件是否适合交给新账号。
 - [Codex 模型提供商配置](https://github.com/getpaseo/paseo/blob/bd6e655ea6df57b6302bd9996c8fb1d07c05bd1c/packages/server/src/server/agent/providers/codex/model-provider.ts#L1-L37)为不同实例区分配置键、服务地址与认证方式。后续可借鉴实例隔离。即使第三方兼容 Responses 协议，也不能向它转发 ChatGPT 登录凭据。
 
 ## 多供应商接入任务清单

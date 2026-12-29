@@ -31,9 +31,11 @@
 
 ## 审稿和补审能查哪些材料
 
-原版 Codex 和 Responses 直连都按本篇授权分配工具。第 5 步审稿和第 6 步补审采用同样的分工。独立审稿人另开只读会话，不能接收主笔的历史或插话。主笔可读写本轮隔离副本并运行隔离 Shell。两人检索时都只用公开学术概念，不向搜索服务发送未公开稿件、证明、私人信息或本机路径。主笔补查的来源不能替代独立审稿人自己的[检索记录](../research-providers.md#怎样认定检索证据)。
+原版 Codex 和 Responses 直连在第 5 步审稿和第 6 步补审时采用同样的分工。独立审稿人另开只读会话，不接收主笔的历史或插话，也不能运行 Shell。主笔从[本篇工作目录](README.md#主笔怎样续写和交稿)启动命令，使用当前系统用户权限，可以联网并读写目录外的文件。换号后新主笔仍能读取目录里留下的资料。
 
-**按需查阅同版材料。** 双方用 `research_tools.read_evidence` 只读查阅本轮已核验的[三份稿件材料](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleReview.java)。本版有可核验的 Lean 记录时，另附[四份证明材料](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)。缺少同版证明时仍可核对前三份，不借用旧版证明。双方都不能修改冻结材料。独立审稿人只能用这一项本机工具，无权读写主笔工作区或运行命令。
+游戏要求两人检索时只用公开学术概念，不向搜索服务发送未公开稿件、证明、私人信息或本机路径。主笔用命令访问网站不能替代规定的网页检索。主笔补查的来源也不能替代独立审稿人自己的[检索记录](../research-providers.md#怎样认定检索证据)。
+
+**按需查阅同版材料。** 双方用 `research_tools.read_evidence` 只读查阅本轮已核验的[三份稿件材料](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleReview.java)。本版有可核验的 Lean 记录时，另附[四份证明材料](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)。缺少同版证明时仍可核对前三份，不借用旧版证明。`read_evidence` 不提供修改冻结材料的操作。独立审稿人只能用这一项本机工具，无权读写主笔工作区或运行命令。
 
 直连的独立审稿人可在一次回复中同时索取不同文档或已知页段。游戏核对每项的工具名、调用标识和授权，按原顺序把结果一起送回。任何一项无效都不发送半批结果。预算按实际模型请求记账。主笔另有可修改稿件的工具，仍逐次调用，以便后续操作看到上次的结果。
 
@@ -123,7 +125,7 @@
 
 例中假设原稿只有这条短结论和证明。实际修稿须提交完整英文正文。保留已有的 `# Abstract`、`# Introduction`、证明和 `# References`，维护原有引文结构。书目连续编号，每条都要引用并列明作者、题名、年份和唯一公开 HTTPS 来源。正文引用与主张同句，在句末标点前展开为 `[1][2]`。标题单行，正文按本轮公式白名单排版。不能只改题名、空白或换行，不能交代码围栏、文档外壳或自定义宏。
 
-当前工作区另有[工作区稿件交付](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)改动。仅当本轮明确提供该选项时，协调者可将完整正文写到 `manuscript/main.tex`，在 `replacement.body` 中单独填 `@manuscript/main.tex`，同时照常交标题并填 `clear=false`。文件只写正文，公式反斜杠写一次。直接在 JSON 里交全文时，反斜杠写两次。没有明确选择文件时，工作区草稿不会自动替换正文。
+仅当本轮明确提供[正文文件交稿方式](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)时，协调者可将完整正文写到 `manuscript/main.tex`，在 `replacement.body` 中单独填 `@manuscript/main.tex`，同时照常交标题并填 `clear=false`。文件只写正文，公式反斜杠写一次。直接在 JSON 里交全文时，反斜杠写两次。没有明确选择文件时，草稿不会自动替换正文。若找到[同版留下的修改或 `history/` 中的旧稿](README.md#主笔怎样续写和交稿)，请先对照本轮冻结稿。
 
 每次派发给主笔时，游戏从审稿桌和 Git 记录中重新提取仍待核的旧版编号。主笔逐项复核，以当前清单为准。历史答复中可能有未取得回执的评审。相邻分差以本轮游戏从有效存档提取的依据为准，主笔不能从聊天历史自行挑选两轮。
 

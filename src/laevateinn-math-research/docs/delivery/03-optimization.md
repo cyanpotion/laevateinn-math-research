@@ -141,6 +141,6 @@
 
 基线 `23a94666a` 已支持实际修订和两种同版复核，文字说明与摘录受 4096 字符限制。检索对照分别展示至多 128 个不同页面和 128 条引用线索。工作区已移除这些固定限制和优化报告单独设置的回读上限。页面比对范围仍取决于本轮客户端实际回传的资料。
 
-工作区提供[完整稿格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptSubmission.java)和[正文文件标记](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)。仅当本轮明确提供编辑指令且确有新稿时，才在工作区编辑 `manuscript/main.tex`，在 `body` 填 `@manuscript/main.tex`。保留原稿的同版复核仍直接填写原正文。
+工作区提供[完整稿格式检查](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptSubmission.java)和[正文文件标记](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)。仅当本轮明确提供编辑指令且确有新稿时，才在工作区编辑 `manuscript/main.tex`，在 `body` 填 `@manuscript/main.tex`。续写前先核对[同版留下的修改](README.md#主笔怎样续写和交稿)和本轮正式稿。保留原稿的同版复核仍直接填写原正文。
 
 可对照[优化派发与归档](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStage.java)、[修订与停止条件](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStageProposal.java)、[检索对照](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/OptimizeStageSearchReport.java)、[首投核对](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/JournalStage.java)和[步骤回执](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java)。
