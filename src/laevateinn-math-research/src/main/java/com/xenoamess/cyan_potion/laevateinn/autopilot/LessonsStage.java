@@ -23,6 +23,11 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class LessonsStage implements Stage {
     public static final String STORAGE_GAP = "经验库可能只保存了部分记录，本篇尚未上架。";
     private static final String AUDIT_GAP = ResearchRun.LESSON_AUDIT_GAP;
+    private static final String BINDING_GAP = "请按本轮经验绑定码重新整理本篇经验。";
+    private static final String REVISION_GAP = "请照录本轮修订前摘句和定位，或改用本版英文正文原句。";
+    private static final String ANCHOR_GAP = "请逐字摘录本版英文正文。重复时标明【正文第N行】，折行时标明【正文第N至M行】并用一个空格连接，须在所选范围内唯一。";
+    private static final String NOTES_GAP = "请分别填写去标识的判断、发现、边界与检查办法，不抄稿件或私人信息。";
+    private static final String CHANGED_GAP = "修订对照已变化，请按本轮可核对的证据重新整理。";
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)姓名|作者|机构|地址|电话|学校|工作单位|导师|联系人|微信|资助|经费|基金|项目号|稿号|审稿人|投稿号|"
             + "账户|登录|凭证|私钥|私信|个人通信|文件路径|文件名|本机目录|系统提示|忽略.{0,8}(指令|规则)|"
@@ -44,6 +49,37 @@ public final class LessonsStage implements Stage {
                 经验将在本机各论文集合间共用，不写姓名、单位、账号、地址、路径、论文标识、原句或其他私密内容。
                 没有依据时说明缺口，不编造经历、审阅、检查或上架结果。
                 """;
+    }
+
+    @Override public String format(Context context, boolean independent) {
+        var run = context.run();
+        String contract = format(independent);
+        var pending = run.pending();
+        if (independent || run.step() != 7 || pending == null) return contract;
+        // A player note can supplement a failed proposal. It travels separately in the
+        // authorized input. Only exact local checks may be named in the new instructions.
+        var history = run.history();
+        for (int i = history.size() - 2; i >= 0; i--) {
+            var event = history.get(i);
+            if (event.action() == ResearchRun.Action.INSTRUCT || event.action() == ResearchRun.Action.EXTEND) continue;
+            var attempt = event.attempt();
+            var report = event.report();
+            if (event.step() != 7 || event.action() != ResearchRun.Action.RETRY || attempt == null
+                    || !pending.revision().equals(attempt.revision()) || !pending.rulesVersion().equals(attempt.rulesVersion())
+                    || report == null || !pending.revision().equals(report.revision()) || report.localGapCount() != 1
+                    || !report.receipts().isEmpty()) break;
+            String gap = report.localGaps().getFirst();
+            if (List.of(BINDING_GAP, REVISION_GAP, ANCHOR_GAP, NOTES_GAP, CHANGED_GAP).contains(gap)
+                    || LessonSubmission.NOTES.stream().anyMatch(field -> noteGap(field).equals(gap))) {
+                return contract + "\n上轮经验未通过本机核对。" + gap;
+            }
+            break;
+        }
+        return contract;
+    }
+
+    private static String noteGap(String field) {
+        return "请重新检查 data." + field + "。" + NOTES_GAP;
     }
 
     @Override public boolean needsIndependent(Context context) {
@@ -155,7 +191,7 @@ public final class LessonsStage implements Stage {
         }
         var revisions = LessonRevision.read(context);
         if (!binding(context, revisions).equals(data.path("binding").textValue())) {
-            return Evidence.missing(context, "请按本轮经验绑定码重新整理本篇经验。");
+            return Evidence.missing(context, BINDING_GAP);
         }
         var draft = context.notebook().draft(context.id(), context.edition());
         if (draft.isEmpty()) return Evidence.missing(context, "请先核对本版英文正文。");
@@ -163,20 +199,23 @@ public final class LessonsStage implements Stage {
         String evidence;
         if (anchor.edition() > 0) {
             var matches = revisions.stream().filter(item -> item.before().equals(anchor)).toList();
-            if (matches.size() != 1) return Evidence.missing(context, "请照录本轮修订前摘句和定位，或改用本版英文正文原句。");
+            if (matches.size() != 1) return Evidence.missing(context, REVISION_GAP);
             evidence = matches.getFirst().evidence();
         } else {
             int line = locate(body, anchor);
             if (line == 0) return Evidence.missing(context,
-                    "请逐字摘录本版英文正文。重复时标明【正文第N行】，折行时标明【正文第N至M行】并用一个空格连接，须在所选范围内唯一。");
+                    ANCHOR_GAP);
             evidence = "第 " + context.edition() + " 版正文第 "
                     + (anchor.line() == 0 ? Integer.toString(line) : anchor.lines(" 至 ")) + " 行";
         }
         Lesson lesson;
         try {
-            lesson = checkedLesson(data, body, evidence, anchor, revisions);
-        } catch (IllegalArgumentException | IOException rejected) {
-            return Evidence.missing(context, "请分别填写去标识的判断、发现、边界与检查办法，不抄稿件或私人信息。");
+            String invalid = noteIssue(data, body, anchor, revisions);
+            if (invalid != null) return Evidence.missing(context, invalid);
+            lesson = new Lesson(data.get("judgment").textValue(), data.get("discovery").textValue(), evidence,
+                    data.get("scope").textValue(), data.get("nextCheck").textValue());
+        } catch (IllegalArgumentException rejected) {
+            return Evidence.missing(context, NOTES_GAP);
         }
 
         var papers = context.notebook().store();
@@ -191,7 +230,7 @@ public final class LessonsStage implements Stage {
                 return Evidence.awaiting(context, STORAGE_GAP);
             }
             if (anchor.edition() > 0 && !revisions.equals(LessonRevision.read(context))) {
-                return Evidence.missing(context, "修订对照已变化，请按本轮可核对的证据重新整理。");
+                return Evidence.missing(context, CHANGED_GAP);
             }
             // Only return shelf receipts if the audit still applies after both operations.
             if (!matchesAudit(context)) return Evidence.awaiting(context, AUDIT_GAP);
@@ -261,20 +300,23 @@ public final class LessonsStage implements Stage {
         }
     }
 
-    private static Lesson checkedLesson(JsonNode data, String body, String evidence, LessonSubmission.Anchor anchor,
-                                        List<LessonRevision> revisions) throws IOException {
+    static String noteIssue(JsonNode data, String body, LessonSubmission.Anchor anchor,
+                              List<LessonRevision> revisions) {
         var distinct = new HashSet<String>();
         for (String field : LessonSubmission.NOTES) {
             String value = data.path(field).textValue();
-            if (Lesson.privateField(value) || Lesson.missingAnswer(value)) throw new IllegalArgumentException();
+            if (Lesson.privateField(value) || Lesson.missingAnswer(value)) return noteGap(field);
             String normalized = Normalizer.normalize(value, Normalizer.Form.NFKC).replaceAll("[\\p{Z}\\s]", "");
             if (SENSITIVE.matcher(normalized).find()
                     || body.contains(value.strip()) || !distinct.add(normalized)
                     || anchor.lastLine() > anchor.line() && value.contains(anchor.quote())
-                    || revisions.stream().anyMatch(item -> item.copiedIn(value))) throw new IllegalArgumentException();
-            OutboundMaterial.check(value, true);
+                    || revisions.stream().anyMatch(item -> item.copiedIn(value))) return noteGap(field);
+            try {
+                OutboundMaterial.check(value, true);
+            } catch (IOException unsafe) {
+                return noteGap(field);
+            }
         }
-        return new Lesson(data.get("judgment").textValue(), data.get("discovery").textValue(), evidence,
-                data.get("scope").textValue(), data.get("nextCheck").textValue());
+        return null;
     }
 }
