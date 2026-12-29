@@ -923,6 +923,10 @@ public final class ResearchPilot implements AutoCloseable {
                 principal = new Message(principal.instructions() + coordination.instructions(),
                         principal.input() + coordination.comparisonMaterial());
             }
+            if (run.step() >= 1 && run.step() <= 3) {
+                String feedback = run.gaps().contains(MISSING_RESEARCH_SOURCE) ? MISSING_RESEARCH_SOURCE + "\n" : "";
+                principal = new Message(principal.instructions() + "\n" + feedback + SEARCH_EVIDENCE, principal.input());
+            }
             if (grant.channel.workspaces() && Set.of(1, 3, 5, 6).contains(run.step())) {
                 principal = new Message(principal.instructions() + "\n"
                         + ManuscriptDelivery.instruction(policies.supplementary() ? 5 : run.step()), principal.input());
@@ -978,11 +982,11 @@ public final class ResearchPilot implements AutoCloseable {
                     grant.channel.saveReview(reviewKey, new ReviewCheckpoint.Sheet(calls.independent(),
                             independentReply, answer.searchSources(), answer.started(), answer.submitted()));
                 }
-                if (run.step() != 6 || !search || !missingSource(failure)) throw failure;
+                if (!search || !missingSource(failure)) throw failure;
                 sending = false;
                 accepted = true;
                 check(ctx, round, grant, policies);
-                return retry(ctx, MISSING_CITATION_SOURCE);
+                return retry(ctx, run.step() == 6 ? MISSING_CITATION_SOURCE : MISSING_RESEARCH_SOURCE);
             } finally {
                 grant.coordinator = null;
             }
@@ -1269,6 +1273,12 @@ public final class ResearchPilot implements AutoCloseable {
         }
     }
 
+    private static final String SEARCH_EVIDENCE = """
+            本轮须先用网页搜索工具提交查询，再打开并核实相关来源原文。
+            期刊表和已有链接可用于定位原文。仅打开已知链接或在答复中列出网址，无法核实本轮检索。
+            """;
+    private static final String MISSING_RESEARCH_SOURCE =
+            "上轮缺少可核对的查询或网页来源，未采纳结果。请保留原研究目标，补查后重新交付本步。";
     private static final String MISSING_REVIEW_SOURCE = "独立复核缺少可核对的网页来源，未采纳本轮意见。请重新检索并核对公开原文。";
     private static final String MISSING_CITATION_SOURCE = "引用核验缺少可核对的网页来源，未采纳本轮答复。请重新检索并核对公开原文。";
 

@@ -289,8 +289,9 @@ final class StudioChannel implements ResearchPilot.Channel {
         }
         if (firstStep <= 5) text.append("\n第 5 步主笔因本机预算中断时，独审报告暂存本机。")
                 .append("同账号、同通道、模型和材料不变时，重新授权后可接着处理这份报告。");
-        if (mode == StudioExecution.Mode.CODEX && firstStep < 7) {
-            text.append("\n必搜轮次须由 Codex 搜索并打开公开来源网页，缺少访问记录时停下核对。");
+        if (firstStep < 7) {
+            text.append("\n必搜轮次须搜索并核实公开网页。只打开链接或检索完成后缺少可核对的来源时，")
+                    .append("在有效委托内自动补查，可能额外消耗用量。");
         }
         if (mode == StudioExecution.Mode.CODEX) {
             text.append("\n本次授权内，同一篇论文的主笔可沿用当前 Codex 对话和工具记录。独立复核另开对话。");

@@ -1117,8 +1117,36 @@ final class ResearchPilotFlowTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"1, NO_SOURCE", "1, SEARCH_PAGES_ONLY", "2, NO_SOURCE", "2, SEARCH_PAGES_ONLY",
+            "3, NO_SOURCE", "3, SEARCH_PAGES_ONLY"})
+    void missingPublicEvidenceKeepsTheSameStageAndExplainsTheNextSearch(
+            int step, ResearchPilot.Unavailable.Issue issue) throws Exception {
+        notebook.saveRun(id, ResearchRun.start(id, step).instruct("extra", STEER));
+        var channel = new LocalChannel() {
+            @Override String answer(int task, Message message) throws IOException {
+                assertTrue(message.instructions().contains("网页搜索工具提交查询"));
+                if (main.size() == 1) throw ResearchPilot.Unavailable.accepted(issue);
+                assertTrue(message.instructions().contains("上轮缺少可核对的查询或网页来源"));
+                throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var result = run(pilot, channel);
+            assertEquals(List.of(step, step), channel.main);
+            assertEquals(2, channel.requests.size());
+            assertTrue(applied.isEmpty());
+            var missing = result.history().get(2);
+            assertEquals(Action.RETRY, missing.action());
+            assertTrue(missing.report().receipts().isEmpty());
+            assertFalse(ResearchPilot.missingSourceRetry(missing));
+            assertEquals(Action.REJECT, result.history().getLast().action());
+            assertEquals(Status.BLOCKED, result.status());
+            assertEquals(step, result.step());
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({
-            "NO_SOURCE, 缺少可核对的网页来源",
             "SEARCH_UNVERIFIED, 未确认检索完成",
             "TOOL_FAILED, 本机工具调用未取得结果，未发送后续请求",
             "INCOMPLETE, 回复不完整",
