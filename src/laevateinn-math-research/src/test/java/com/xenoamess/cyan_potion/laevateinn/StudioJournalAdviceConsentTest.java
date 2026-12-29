@@ -36,8 +36,9 @@ final class StudioJournalAdviceConsentTest {
         var profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var card = book.topics().add("Trees", "How many edges?");
-        String paper = book.startReviewed(card, "", 10, route).id();
+        String paper = book.startReviewed(card, "", ResearchRun.UNLIMITED, route).id();
         var run = ResearchRun.start(paper, step).instruct("scope", "核对边界情形");
+        assertTrue(run.unlimited());
         book.saveRun(paper, run);
         var advisor = SyntheticAdvisor.open(home, profile, (owner, browser) -> fail("No browser"));
         try (var room = new ResearchSession(home, profile, false, advisor)) {
