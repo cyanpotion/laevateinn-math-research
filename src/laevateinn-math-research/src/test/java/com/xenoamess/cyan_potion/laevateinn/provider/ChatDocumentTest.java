@@ -87,6 +87,19 @@ final class ChatDocumentTest {
         assertThrows(IOException.class, () -> ChatDocument.text("secret=fixture", "hello"));
     }
 
+    @Test void emptyQuotedMetadataIsNotAPasswordAndCannotHideAnotherValue() throws Exception {
+        for (var field : List.of("password: \"\",", "\"password\": \"\";", "password = ''", "password='';  ")) {
+            var book = ChatDocument.pdf("book", pdf(field), 1);
+            assertTrue(book.text(2).contains("password"));
+            assertThrows(ChatDocument.SensitiveContent.class,
+                    () -> ChatDocument.text("notes", field + "\r\npassword: example"));
+        }
+        for (var field : List.of("password=\"example\",", "password: ''suffix", "password=' '",
+                "password: \"',", "password: \"\", secret=private")) {
+            assertThrows(ChatDocument.SensitiveContent.class, () -> ChatDocument.text("notes", field));
+        }
+    }
+
     @Test void refusesHardLinks() throws Exception {
         var original = Files.writeString(home.resolve("original"), "hello");
         var alias = Files.createLink(home.resolve("alias"), original);

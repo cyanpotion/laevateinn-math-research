@@ -41,7 +41,9 @@ public final class ChatDocument {
             + "|\\beyJ[\\w-]++\\.[\\w-]++\\.[\\w-]++"
             + "|(?:api[ _-]?key|private[ _-]?key|client[ _-]?secret|(?:access|refresh|id)[ _-]?token"
             + "|session[ _-]?id|authorization|password|passwd|\\b(?:token|secret|cookie)|密码|口令|密钥|令牌|凭据)"
-            + "[\"']?\\s*+(?:=|:(?!=))\\s*+\\S");
+            + "[\"']?\\s*+(?:=|:(?!=))\\s*+"
+            // An empty quoted field in PDF metadata has no value. Still inspect all later fields.
+            + "(?!(?:\"\"|'')\\h*+[,;]?\\h*+(?:\\R|\\z))\\S");
     private static final Pattern BINARY = Pattern.compile("[\\p{Cs}\\p{Cc}&&[^\\t\\r\\n\\f]]");
 
     private final String title;
@@ -72,7 +74,7 @@ public final class ChatDocument {
     public static ChatDocument file(Path path) throws IOException {
         return read(() -> {
             String name = label(path.getFileName().toString());
-            if (PRIVATE_FILE.matcher(name).matches()) throw new IOException();
+            if (PRIVATE_FILE.matcher(name).matches()) throw new SensitiveContent();
             byte[] bytes = RecoveryFiles.read(path.toAbsolutePath());
             String header = new String(bytes, 0, Math.min(bytes.length, 8), ISO_8859_1);
             if (header.startsWith("%PDF-")) return book(name, bytes, 1);
@@ -133,9 +135,14 @@ public final class ChatDocument {
         return name.isEmpty() || name.equals(".") || name.equals("..") ? "附件" : name;
     }
 
+    /** Stable, safe indication for the attachment picker, without the source text or path. */
+    public static final class SensitiveContent extends IOException {
+        private SensitiveContent() { super("附件可能含有密码或密钥，请移除敏感内容后重新选择。"); }
+    }
+
     private static void checkCredentials(String value) throws IOException {
         String normalized = Normalizer.normalize(value, Normalizer.Form.NFKC).replaceAll("\\p{Cf}", "");
-        if (CREDENTIAL.matcher(normalized).find()) throw new IOException();
+        if (CREDENTIAL.matcher(normalized).find()) throw new SensitiveContent();
     }
 
     public String title() { return title; }
@@ -177,6 +184,7 @@ public final class ChatDocument {
             if (failure instanceof InterruptedIOException || Thread.currentThread().isInterrupted()) {
                 throw new InterruptedIOException("已取消读取附件。");
             }
+            if (failure instanceof SensitiveContent) throw new SensitiveContent();
             // Neither the exception nor its cause may expose a path, credential or parser input.
             throw new IOException("无法读取附件。请选择不含凭据的本地 UTF-8 文本、PNG、JPEG 或未加密的 PDF。");
         }
