@@ -66,16 +66,21 @@ public final class RecoveryFiles {
         Path cursor = path.getRoot();
         for (Path part : path) {
             cursor = cursor.resolve(part);
-            var attrs = Files.readAttributes(cursor, BasicFileAttributes.class, NOFOLLOW_LINKS);
-            if (attrs.isSymbolicLink() || attrs.isOther()
-                    || WINDOWS && ((int) Files.getAttribute(cursor, "dos:attributes", NOFOLLOW_LINKS) & 0x400) != 0
-                    || !cursor.equals(cursor.toRealPath())) {
-                throw new UnsafePath();
-            }
+            var attrs = component(cursor);
             if (cursor.equals(path)) return attrs;
             if (!attrs.isDirectory()) throw new IOException();
         }
         throw new UnsafePath();
+    }
+
+    private static BasicFileAttributes component(Path path) throws IOException {
+        var attrs = Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW_LINKS);
+        if (attrs.isSymbolicLink() || attrs.isOther()
+                || WINDOWS && ((int) Files.getAttribute(path, "dos:attributes", NOFOLLOW_LINKS) & 0x400) != 0
+                || !path.equals(path.toRealPath())) {
+            throw new UnsafePath();
+        }
+        return attrs;
     }
 
     /**
@@ -102,6 +107,54 @@ public final class RecoveryFiles {
     public static Entry inspect(Path path) throws IOException {
         var attrs = attributes(path);
         return new Entry(attrs, identity(path, attrs));
+    }
+
+    /**
+     * A single batch of direct children copied into an unpublished staging area. Inspect each
+     * source before and after copying, then verify the full directory path after joining all
+     * workers. Discard the whole batch on failure. Never retain this across installations.
+     */
+    public static final class SourceDirectory {
+        private final Path directory;
+        private final Entry initial;
+        private final Path[] ancestors;
+
+        public SourceDirectory(Path directory) throws IOException {
+            initial = inspect(directory);
+            if (!initial.attributes().isDirectory()) throw new UnsafePath();
+            this.directory = directory;
+            ancestors = new Path[directory.getNameCount() - 1];
+            Path path = directory;
+            for (int i = ancestors.length - 1; i >= 0; i--) ancestors[i] = path = path.getParent();
+        }
+
+        public Entry inspectFile(Path file) throws IOException {
+            if (file == null || file.getFileSystem() != directory.getFileSystem()
+                    || !directory.equals(file.getParent()) || !file.normalize().equals(file)) {
+                throw new UnsafePath();
+            }
+            // Keep checking every ancestor for Windows reparse points, even those which
+            // need not change the final path. Resolve the entire parent and leaf each time.
+            if (WINDOWS) {
+                for (var parent : ancestors) {
+                    int flags = (int) Files.getAttribute(parent, "dos:attributes", NOFOLLOW_LINKS);
+                    if ((flags & 0x410) != 0x10) throw new UnsafePath();
+                }
+                verify(component(directory));
+            } else verify(attributes(directory));
+            var attrs = component(file);
+            if (!attrs.isRegularFile()) throw new UnsafePath();
+            return new Entry(attrs, identity(file, attrs));
+        }
+
+        public void verifyUnchanged() throws IOException {
+            verify(attributes(directory));
+        }
+
+        private void verify(BasicFileAttributes attrs) throws IOException {
+            if (!attrs.isDirectory() || !initial.attributes().lastModifiedTime().equals(attrs.lastModifiedTime())
+                    || !initial.key().equals(identity(directory, attrs))) throw new UnsafePath();
+        }
     }
 
     private record Key(boolean directory, Object volumeAndFile) {}

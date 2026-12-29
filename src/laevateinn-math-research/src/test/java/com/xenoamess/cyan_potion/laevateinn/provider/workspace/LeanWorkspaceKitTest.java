@@ -175,6 +175,34 @@ class LeanWorkspaceKitTest {
     }
 
     @Test @EnabledOnOs(OS.WINDOWS)
+    void aNewCommandRechecksTheCurrentDirectoryAndEveryModuleRegion() throws Exception {
+        var root = fixture();
+        var lib = root.resolve("lib/lean");
+        for (String name : List.of("Init", "Init/Prelude"))
+            Files.writeString(lib.resolve(name + ".ir"), "olean\004\0014.37.1\0" + name);
+        var first = workspace();
+        LeanWorkspaceKit.installVerifier(first, root, Verifier.COMPILE);
+        Path original = first.resolve("tools/lib/lean/Init/Prelude.olean.private");
+        String saved = Files.readString(original);
+
+        var directory = lib.resolve("Init");
+        Files.move(directory, temp.resolve("previous"));
+        module(Files.createDirectory(directory), "Prelude");
+        Files.writeString(directory.resolve("Prelude.ir"), "olean\004\0014.37.1\0new IR");
+        var region = Files.writeString(directory.resolve("Prelude.olean.private"), saved + "changed");
+        var otherLink = Files.createLink(temp.resolve("other"), region);
+        var second = workspace();
+        assertThrows(IOException.class, () -> LeanWorkspaceKit.installVerifier(second, root, Verifier.COMPILE));
+        assertTrue(Files.notExists(second.resolve("tools")));
+        Files.delete(otherLink);
+        LeanWorkspaceKit.installVerifier(second, root, Verifier.COMPILE);
+        var fresh = second.resolve("tools/lib/lean/Init/Prelude.olean.private");
+        assertEquals(saved, Files.readString(original));
+        assertEquals(saved + "changed", Files.readString(fresh));
+        assertFalse(Files.isSameFile(fresh, region));
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
     void presentIrSignaturesMustPassTheSameChecksAsModules() throws Exception {
         var root = fixture();
         var lib = root.resolve("lib/lean");

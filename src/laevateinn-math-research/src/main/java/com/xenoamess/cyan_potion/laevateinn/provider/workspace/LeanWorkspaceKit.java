@@ -11,7 +11,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
@@ -39,6 +41,7 @@ final class LeanWorkspaceKit implements AutoCloseable {
 
     private final ConcurrentLinkedDeque<Path> created = new ConcurrentLinkedDeque<>();
     private final ConcurrentLinkedQueue<Module> pending = new ConcurrentLinkedQueue<>();
+    private final Map<Path, RecoveryFiles.SourceDirectory> moduleSources;
     private final Path tools;
     private final Object key;
     private final boolean includeIr;
@@ -49,6 +52,7 @@ final class LeanWorkspaceKit implements AutoCloseable {
 
     private LeanWorkspaceKit(Path workspace, boolean verifier, Verifier selection) throws IOException {
         includeIr = verifier && selection != Verifier.COMPARE;
+        moduleSources = verifier ? new LinkedHashMap<>() : null;
         workers = verifier ? Math.min(4, Runtime.getRuntime().availableProcessors()) : 1;
         tools = create(workspace.resolve("tools"));
         key = RecoveryFiles.fileKey(tools);
@@ -153,6 +157,7 @@ final class LeanWorkspaceKit implements AutoCloseable {
         Path modules = create(lib.resolve("lean"));
         Path source = root.resolve("lib/lean");
         if (!WINDOWS) runtime(source, modules);
+        if (moduleSources != null) register(source);
         var groups = selection == Verifier.COMPARE ? List.of("Init") : List.of("Init", "Std");
         for (String group : groups) {
             if (group.equals("Std") && Files.notExists(source.resolve("Std.olean"), NOFOLLOW_LINKS)) continue;
@@ -160,6 +165,14 @@ final class LeanWorkspaceKit implements AutoCloseable {
             directory(source.resolve(group), modules.resolve(group), 0);
         }
         if (!pending.isEmpty()) copyPending();
+        // The map was populated on the installer thread before launching workers. All
+        // source directories must still match before any of the tools can be executed.
+        if (moduleSources != null) {
+            for (var directory : moduleSources.values()) {
+                interrupted();
+                directory.verifyUnchanged();
+            }
+        }
         if (!WINDOWS) {
             Path exe = bin.resolve(EXE);
             file(root.resolve("bin").resolve(EXE), exe, PROGRAM);
@@ -169,7 +182,8 @@ final class LeanWorkspaceKit implements AutoCloseable {
 
     private void directory(Path source, Path destination, int depth) throws IOException, InterruptedException {
         interrupted();
-        require(depth < 24 && RecoveryFiles.attributes(source).isDirectory());
+        require(depth < 24);
+        register(source);
         create(destination);
         try (var children = Files.newDirectoryStream(source)) {
             for (Path child : children) {
@@ -184,6 +198,11 @@ final class LeanWorkspaceKit implements AutoCloseable {
                 }
             }
         }
+    }
+
+    private void register(Path directory) throws IOException {
+        if (moduleSources == null) require(RecoveryFiles.attributes(directory).isDirectory());
+        else require(moduleSources.put(directory, new RecoveryFiles.SourceDirectory(directory)) == null);
     }
 
     private void module(Path source, Path destination, String name) throws IOException, InterruptedException {
@@ -243,7 +262,8 @@ final class LeanWorkspaceKit implements AutoCloseable {
     private void file(Path source, Path destination, byte[] header, byte[] buffer)
             throws IOException, InterruptedException {
         interrupted();
-        var before = RecoveryFiles.inspect(source);
+        var parent = moduleSources == null ? null : moduleSources.get(source.getParent());
+        var before = parent == null ? RecoveryFiles.inspect(source) : parent.inspectFile(source);
         long size = before.attributes().size();
         require(before.attributes().isRegularFile() && size > header.length);
         reserve(size);
@@ -262,7 +282,7 @@ final class LeanWorkspaceKit implements AutoCloseable {
                 require(left == 0);
             }
         }
-        var after = RecoveryFiles.inspect(source);
+        var after = parent == null ? RecoveryFiles.inspect(source) : parent.inspectFile(source);
         require(before.key().equals(after.key()) && size == after.attributes().size()
                 && before.attributes().lastModifiedTime().equals(after.attributes().lastModifiedTime()));
     }

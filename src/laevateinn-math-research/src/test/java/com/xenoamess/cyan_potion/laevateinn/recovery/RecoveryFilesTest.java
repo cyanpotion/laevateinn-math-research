@@ -40,4 +40,67 @@ class RecoveryFilesTest {
         Files.delete(second);
         assertEquals(first.key(), RecoveryFiles.inspect(original).key());
     }
+
+    @Test void aBatchChecksEachLeafAgainIncludingIdentityAndLinkCount(@TempDir Path root) throws IOException {
+        var directory = Files.createDirectory(root.resolve("modules"));
+        var file = Files.writeString(directory.resolve("test"), "old");
+        var nested = Files.writeString(Files.createDirectory(directory.resolve("sub")).resolve("test"), "nested");
+        var stamp = Files.getLastModifiedTime(directory);
+        var batch = new RecoveryFiles.SourceDirectory(directory);
+        var first = batch.inspectFile(file);
+        assertEquals(RecoveryFiles.fileKey(file), first.key());
+        assertThrows(IOException.class, () -> batch.inspectFile(nested));
+        assertThrows(IOException.class, () -> batch.inspectFile(nested.getParent()));
+        assertThrows(IOException.class, () -> batch.inspectFile(directory.resolve("sub/../test")));
+        assertThrows(IOException.class, () -> batch.inspectFile(directory.resolve("..")));
+
+        var alias = Files.createLink(root.resolve("alias"), file);
+        assertThrows(IOException.class, () -> batch.inspectFile(alias));
+        assertThrows(IOException.class, () -> batch.inspectFile(file));
+        Files.delete(alias);
+        Files.move(file, root.resolve("old"));
+        Files.writeString(file, "new");
+        Files.setLastModifiedTime(file, first.attributes().lastModifiedTime());
+        Files.setLastModifiedTime(directory, stamp);
+        var replacement = batch.inspectFile(file);
+        assertEquals(first.attributes().size(), replacement.attributes().size());
+        assertNotEquals(first.key(), replacement.key());
+    }
+
+    @Test void aReplacedDirectoryCannotPassWithTheSameLeafAndTimestamp(@TempDir Path root) throws IOException {
+        var original = Files.createDirectory(root.resolve("directory"));
+        var file = Files.writeString(original.resolve("input"), "unchanged");
+        var stamp = Files.getLastModifiedTime(original);
+        var batch = new RecoveryFiles.SourceDirectory(original);
+        var before = batch.inspectFile(file);
+        var moved = Files.move(original, root.resolve("previous"));
+        Files.createDirectory(original);
+        Files.move(moved.resolve("input"), file);
+        Files.setLastModifiedTime(original, stamp);
+        assertEquals(before.key(), RecoveryFiles.fileKey(file));
+        assertThrows(IOException.class, () -> batch.inspectFile(file));
+        assertThrows(IOException.class, batch::verifyUnchanged);
+    }
+
+    @Test void redirectingAnAncestorOfTheOriginalDirectoryStopsTheBatch(@TempDir Path root) throws Exception {
+        var source = root.resolve("source");
+        var directory = Files.createDirectories(source.resolve("modules"));
+        var file = Files.writeString(directory.resolve("test"), "test");
+        var batch = new RecoveryFiles.SourceDirectory(directory);
+        batch.inspectFile(file);
+        var target = Files.move(source, root.resolve("elsewhere"));
+        if (java.io.File.separatorChar == '\\') {
+            var link = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+                    source.toString(), target.toString()).start();
+            assertEquals(0, link.waitFor());
+        } else {
+            Files.createSymbolicLink(source, target);
+        }
+        try {
+            assertThrows(IOException.class, () -> batch.inspectFile(file));
+            assertThrows(IOException.class, batch::verifyUnchanged);
+        } finally {
+            Files.delete(source);
+        }
+    }
 }
