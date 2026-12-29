@@ -283,6 +283,37 @@ class LessonsStageTest {
         }
     }
 
+    @Test void acceptsOnlyAnExactContinuousPassageTouchingBothNamedLines() throws Exception {
+        var c = reserve("Trees", false, "Statement.\r\nTheorem. A singleton  \r\n   tree has\r\nno edges. More."
+                + "\r\n\r\nA singleton\r\n# Proof\r\ntree has no edges.");
+        var valid = proposal(c);
+        assertTrue(stage.format(false).contains("【正文第N至M行】"));
+        for (String text : List.of(ANCHOR, "【正文第2行】" + ANCHOR, "【正文第1至4行】" + ANCHOR,
+                "【正文第2至3行】" + ANCHOR, "【正文第2至5行】" + ANCHOR, "【正文第2至4行】tree has no edges.",
+                "【正文第2至4行】A singleton tree has ", "【正文第2至4行】A singleton  tree has no edges.",
+                "【正文第2至4行】A singleton tree has an edge.", "【正文第4至6行】More. A singleton",
+                "【正文第6至8行】A singleton # Proof tree has no edges.",
+                "【正文第2至2147483647行】" + ANCHOR, "【第1版正文第2至4行】" + ANCHOR)) {
+            var rejected = stage.apply(c, answer(valid.deepCopy().put("anchor", text)), null);
+            assertTrue(rejected.receipts().isEmpty(), text);
+            assertFalse(rejected.gaps().isEmpty(), text);
+        }
+        var copied = valid.deepCopy().put("anchor", "【正文第3至4行】tree has no")
+                .put("judgment", "原判断照抄 tree has no");
+        assertTrue(stage.apply(c, answer(copied), null).receipts().isEmpty());
+        assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
+        var reply = answer(valid.put("anchor", "【正文第2至4行】" + ANCHOR));
+        var result = stage.apply(c, reply, null);
+        assertTrue(result.gaps().isEmpty(), result.gaps()::toString);
+        assertEquals(3, result.receipts().size());
+        assertEquals(result, stage.apply(c, reply, null));
+        var opened = new Notebook(home, c.profile());
+        var saved = new LessonBook(home).inspect(opened.store(), c.id(), c.edition()).lessons();
+        assertEquals(1, saved.size());
+        assertEquals("第 1 版正文第 2 至 4 行", saved.getFirst().evidence());
+        assertFalse(Files.readString(home.resolve("paper_lessons_learned").resolve(c.id() + ".md")).contains(ANCHOR));
+    }
+
     @Test void privateUnboundOrUnlocatableResponsesNeverReachTheSharedDirectory() throws Exception {
         var c = reserve("Trees");
         var other = reserve("Forests");

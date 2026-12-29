@@ -37,12 +37,12 @@ record LessonRevision(Anchor before, Anchor after, String source) {
     }
 
     private static String excerpt(Anchor item) {
-        return "【第" + item.edition() + "版正文第" + item.line() + "行】" + item.quote();
+        return "【第" + item.edition() + "版正文第" + item.lines("至") + "行】" + item.quote();
     }
 
     String evidence() {
-        return "第 " + before.edition() + " 版正文第 " + before.line()
-                + " 行，修订后第 " + after.edition() + " 版正文第 " + after.line() + " 行";
+        return "第 " + before.edition() + " 版正文第 " + before.lines(" 至 ")
+                + " 行，修订后第 " + after.edition() + " 版正文第 " + after.lines(" 至 ") + " 行";
     }
 
     boolean copiedIn(String note) {
@@ -118,14 +118,16 @@ record LessonRevision(Anchor before, Anchor after, String source) {
         String next = revised.get().body();
         if (withoutWhitespace(next).contains(withoutWhitespace(before))
                 || withoutWhitespace(prior).contains(withoutWhitespace(after))) return null;
-        int from = line(prior, before);
-        int to = line(next, after);
-        if (from == 0 || to == 0) return null;
-        return new LessonRevision(new Anchor(old, from, before), new Anchor(old + 1, to, after), source);
+        Anchor from = locate(prior, old, before);
+        Anchor to = locate(next, old + 1, after);
+        if (from == null || to == null) return null;
+        return new LessonRevision(from, to, source);
     }
 
     private static boolean eligible(String quote) {
-        return LessonSubmission.singleLine(quote) && OptimizeStageProposal.quoteFormat(quote) && safe(quote);
+        return quote != null && !quote.endsWith("\n") && !quote.endsWith("\r")
+                && quote.lines().allMatch(LessonSubmission::singleLine)
+                && OptimizeStageProposal.quoteFormat(quote) && safe(quote);
     }
 
     private static boolean safe(String text) {
@@ -138,12 +140,25 @@ record LessonRevision(Anchor before, Anchor after, String source) {
         }
     }
 
-    private static int line(String body, String quote) {
+    private static Anchor locate(String body, int edition, String quote) {
         String text = OptimizeStageProposal.mainText(body);
-        if (withoutWhitespace(text).equals(withoutWhitespace(quote))) return 0;
-        int line = LessonsStage.locate(text, new Anchor(0, quote));
-        // A substring can hide the fact that the line is an attribution or credential.
-        if (line == 0 || !safe(text.lines().skip(line - 1L).findFirst().orElseThrow())) return 0;
-        return line;
+        // Verify the step-three quote verbatim, including its original line breaks.
+        int first = LessonsStage.locate(text, new Anchor(0, quote));
+        if (first == 0) return null;
+        String compact = withoutWhitespace(text);
+        String key = withoutWhitespace(quote);
+        if (compact.equals(key)) return null;
+        int count = (int) quote.lines().count();
+        // A substring can hide an attribution or credential elsewhere on a covered line.
+        if (!text.lines().skip(first - 1L).limit(count).allMatch(LessonRevision::safe)) return null;
+        if (count == 1) return new Anchor(edition, first, quote);
+        if (compact.indexOf(key) != compact.lastIndexOf(key)) return null;
+        int last = first + count - 1;
+        var excerpt = LessonsStage.Passage.read(quote, 1, count);
+        var span = LessonsStage.Passage.read(text, first, last);
+        if (excerpt == null || span == null || !span.matches(excerpt.text())
+                || !safe(span.text()) || !safe(excerpt.text())
+                || !safe(withoutWhitespace(span.text())) || !safe(key)) return null;
+        return new Anchor(edition, first, last, excerpt.text());
     }
 }

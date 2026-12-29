@@ -75,7 +75,13 @@ class LessonSubmissionTest {
         assertEquals(before, located);
         assertEquals(new LessonSubmission.Anchor(3, 12, "One vertex."),
                 LessonSubmission.checkedAnchor(proposal().put("anchor", "【第3版正文第12行】One vertex.")));
+        assertEquals(new LessonSubmission.Anchor(0, 4, 7, "One vertex."),
+                LessonSubmission.checkedAnchor(proposal().put("anchor", "【正文第4至7行】One vertex.")));
+        assertEquals(new LessonSubmission.Anchor(3, 4, 7, "One vertex."),
+                LessonSubmission.checkedAnchor(proposal().put("anchor", "【第3版正文第4至7行】One vertex.")));
         for (String text : List.of("【正文第0行】PRIVATE", "【正文第-1行】PRIVATE", "【正文第N行】PRIVATE",
+                "【正文第2至2行】PRIVATE", "【正文第4至1行】PRIVATE", "【正文第4至2147483648行】PRIVATE",
+                "【正文第1至02行】PRIVATE", "【第3版正文第1至2行】仅中文", "【第1版正文第2至第2版第3行】PRIVATE",
                 "【第0版正文第1行】PRIVATE", "【第2版正文第0行】PRIVATE", "【第2版正文第1行】",
                 "【正文第2147483648行】PRIVATE", "【正文第2行】", "【正文第2行】仅有中文", "【正文第2行】A\nB")) {
             assertTrue(rejected(proposal().put("anchor", text)).contains("data.anchor"));
