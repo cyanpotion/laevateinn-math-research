@@ -184,15 +184,20 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         return index;
     }
 
+    /** Number only the frozen text. Never use this index in place of an audit of the compiled PDF. */
+    static ReferenceStageInventory forRevision(String original) throws IOException {
+        // An omission has no R/C number of its own. Keep every existing number available
+        // for pending findings while the editor repairs the unnumbered position.
+        String visible = OMISSION.matcher(prose(original)).replaceAll(match ->
+                match.group().replace('?', '·').replace('？', '·'));
+        return numbered("", "", original, visible, Map.of());
+    }
+
     /** Validate the edit and return the original positions eligible for pending findings. */
     static Set<String> checkEditIds(String original, Set<String> ids) throws IOException {
         ReferenceStageInventory before;
         try {
-            // An omission has no R/C number of its own. Keep every existing number available
-            // for pending findings while the editor repairs the unnumbered position.
-            String visible = OMISSION.matcher(prose(original)).replaceAll(match ->
-                    match.group().replace('?', '·').replace('？', '·'));
-            before = numbered("", "", original, visible, Map.of());
+            before = forRevision(original);
         } catch (Missing legacy) {
             // The revision may itself be repairing malformed bibliography or citation markers.
             return Set.of();
@@ -386,7 +391,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     }
 
     // Only repeat simple bibliography links. Do not copy query strings, local hosts or access parameters.
-    private static boolean publicPointer(String origin) {
+    static boolean publicPointer(String origin) {
         return !origin.contains("?") && !origin.contains("#")
                 && ResponsesClient.publicPage(origin).isPresent();
     }

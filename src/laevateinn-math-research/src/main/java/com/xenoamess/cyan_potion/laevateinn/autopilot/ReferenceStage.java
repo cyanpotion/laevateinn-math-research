@@ -82,6 +82,8 @@ public final class ReferenceStage implements Stage {
                 旧问题号按清单原样填写。新版问题号格式为 I原稿版号-原R或C编号-指标或类别，
                 如 I2-C1-MATHEMATICS。三类错误分歧也按本版问题号分别复查，如 I2-C1-SUBSTANTIVE_ERROR。
                 同一处有多个问题时逐项交表，改号或合并也不能漏查。无分歧或待核也需显式空数组。
+                跨版拆分同一个旧问题时，在 rechecks 中用同一个 id 分行填写不同的 now，每行都要有完整证据。
+                同一 id 和 now 组合不能重复。若已更换来源，请在 basis 说明换源理由及新来源如何支持对应的主张。
                 需修订用 mode="revise"，按改稿前的 R/C 编号分别列出 issues（本轮修订涉及的编号）和 pending（仍待核的编号）。
                 对照和修订也用 omissions 列出改稿前的漏引行号。只补无编号漏引时 issues 填 []，不要虚构编号。
                 旧问题号如 I2-L5-OMISSION1 表示第 2 版正文第 5 行第 1 处漏引。修订后用 rechecks 逐项对应新版 C 编号。
@@ -143,7 +145,8 @@ public final class ReferenceStage implements Stage {
     @Override public String context(Context c) throws IOException {
         if (reviewDue(c)) return "当前版本缺少同版审稿依据，先补审，再重新初核和盲核。\n" + new ReviewStage().context(c);
         var previous = ReferenceStageArchive.previous(c);
-        String problems = "\n须逐项复查的旧问题编号 " + previous.issues().stream().sorted().toList();
+        String problems = "\n须逐项复查的旧问题编号 " + previous.issues().stream().sorted().toList()
+                + ReferenceIssueOrigins.hints(c, previous.issues());
         if (ReferenceOmissions.current(c.edition(), previous.issues())) {
             // Keep a rejected repair's concrete diagnosis alongside the outstanding omission.
             String hint = previous.followUp();
@@ -385,6 +388,7 @@ public final class ReferenceStage implements Stage {
                 .put("citations", index.uses().size()).put("initialMatched", tables.initial().locations().size())
                 .put("blindMatched", tables.blind().locations().size());
         previous.issues().stream().sorted().forEach(coverage.putArray("priorIssues")::add);
+        ReferenceIssueOrigins.include(coverage, c, index, previous.issues());
         var metrics = material.putObject("metrics");
         for (var key : ReferenceAudit.Metric.values()) {
             var rate = result.rates().get(key);
