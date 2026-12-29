@@ -336,7 +336,8 @@ public final class TopicDraw {
         GRANT_CHANGED("账号或授权已变化"),
         INVALID_REVIEW("选题返回格式未通过"),
         REVIEW_FAILED("本机审核未完成"),
-        UNKNOWN("检索连接失败或未收到完整回复");
+        UNKNOWN("检索连接失败或未收到完整回复"),
+        CONTEXT_WINDOW_EXCEEDED("本轮检索已超出模型的上下文窗口");
 
         private final String description;
         DrawProblem(String description) { this.description = description; }

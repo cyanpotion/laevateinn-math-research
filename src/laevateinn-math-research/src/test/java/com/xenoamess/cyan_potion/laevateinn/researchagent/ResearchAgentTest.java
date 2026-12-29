@@ -707,7 +707,7 @@ class ResearchAgentTest {
                         "SENSITIVE", kind, 0);
                 var error = automaticFailure(stub);
                 var expected = switch (kind) {
-                    case USAGE_LIMIT, AUTHORIZATION, MODEL, RATE_LIMIT -> Delivery.REJECTED;
+                    case USAGE_LIMIT, AUTHORIZATION, MODEL, RATE_LIMIT, CONTEXT_WINDOW_EXCEEDED -> Delivery.REJECTED;
                     case RESTRICTED, UNEXPECTED_TOOL, NO_FINAL_ANSWER -> Delivery.ACCEPTED;
                     default -> Delivery.UNKNOWN;
                 };

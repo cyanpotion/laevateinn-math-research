@@ -542,6 +542,27 @@ class CodexResearchProviderTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
+    void contextErrorRetainsAnyEarlierSearchReceipt(boolean searched) throws Exception {
+        var enabled = new CodexResearchProvider(binding, new NetworkProxy(home), true);
+        server.events = (searched ? """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"ws_1"}}}
+                """ : "") + """
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"failed","items":[],\
+                "error":{"message":"private error","codexErrorInfo":"contextWindowExceeded"}}}}
+                """;
+        try (var session = enabled.open(request(true, false))) {
+            var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(searched ? Delivery.ACCEPTED : Delivery.REJECTED, failure.delivery());
+            assertEquals(Unavailable.Issue.CONTEXT_WINDOW_EXCEEDED, failure.issue());
+            assertFalse(failure.rateLimited());
+            assertEquals(-1, failure.inputTokens());
+            assertEquals(-1, failure.outputTokens());
+            assertFalse(failure.getMessage().contains("private"));
+            assertEquals(1, bindings);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
     void distinguishLocalToolRejectionFromExplicitServiceRestrictions(boolean local) throws Exception {
         server.events = local ? """
                 {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"commandExecution","id":"private"}}}

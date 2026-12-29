@@ -134,6 +134,7 @@ final class CodexResearchProvider implements ResearchProvider {
                     case NO_FINAL_ANSWER -> Issue.CODEX_NO_ANSWER;
                     case UNEXPECTED_TOOL -> Issue.CODEX_TOOL_EVENT;
                     case RESTRICTED -> Issue.CODEX_RESTRICTED;
+                    case CONTEXT_WINDOW_EXCEEDED -> Issue.CONTEXT_WINDOW_EXCEEDED;
                     case FAILED -> Issue.CODEX_TURN_FAILED;
                     default -> Issue.UNKNOWN;
                 };
@@ -199,7 +200,9 @@ final class CodexResearchProvider implements ResearchProvider {
                     }
                     throw Unavailable.accepted(issue);
                 }
-                if (issue(failure.diagnostic()) == Issue.INPUT_TOO_LONG) throw Unavailable.rejected(Issue.INPUT_TOO_LONG);
+                var cause = issue(failure.diagnostic());
+                if (cause == Issue.INPUT_TOO_LONG || cause == Issue.CONTEXT_WINDOW_EXCEEDED)
+                    throw Unavailable.rejected(cause);
                 throw new Unavailable(delivery);
             } catch (IOException invalid) {
                 throw new Unavailable(Delivery.REJECTED);

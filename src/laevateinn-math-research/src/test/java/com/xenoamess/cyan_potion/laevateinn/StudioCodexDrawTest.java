@@ -336,6 +336,8 @@ class StudioCodexDrawTest {
                 new FailureDiagnostic.Turn(FailureKind.TEMPORARY, ConnectionFailure.NONE, 503)));
         assertEquals(DrawProblem.CODEX_RESTRICTED, StudioCodexDraw.problem(
                 new FailureDiagnostic.Turn(FailureKind.RATE_LIMIT, ConnectionFailure.NONE, 0)));
+        assertEquals(DrawProblem.CONTEXT_WINDOW_EXCEEDED, StudioCodexDraw.problem(
+                new FailureDiagnostic.Turn(FailureKind.CONTEXT_WINDOW_EXCEEDED, ConnectionFailure.NONE, 0)));
         assertEquals(DrawProblem.CODEX_TURN_FAILED, StudioCodexDraw.problem(
                 new FailureDiagnostic.Turn(FailureKind.FAILED, ConnectionFailure.NONE, 0)));
         assertEquals(DrawProblem.UNKNOWN, StudioCodexDraw.problem(FailureDiagnostic.Local.OTHER));

@@ -47,6 +47,7 @@ public final class ResearchPilot implements AutoCloseable {
         public enum Issue {
             UNKNOWN(""),
             INPUT_TOO_LONG("本次输入超过通道可接收的长度，未发给模型"),
+            CONTEXT_WINDOW_EXCEEDED("本轮已超出模型的上下文窗口"),
             DEADLINE("本机等待超时"),
             CONNECTION("连接失败"),
             DISCONNECTED("连接中断"),
@@ -1445,7 +1446,8 @@ public final class ResearchPilot implements AutoCloseable {
                 return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(reason) : Result.rejected(reason);
             }
             if (e.delivery == Delivery.UNKNOWN) return Result.unknown(e.issue.pendingIssue());
-            if (e.delivery == Delivery.REJECTED && e.issue == Unavailable.Issue.INPUT_TOO_LONG)
+            if (e.delivery == Delivery.REJECTED && (e.issue == Unavailable.Issue.INPUT_TOO_LONG
+                    || e.issue == Unavailable.Issue.CONTEXT_WINDOW_EXCEEDED))
                 return accepted ? Result.interrupted(e.issue.label() + "。") : Result.rejected(e.issue.label() + "。");
             if (e.reason == Unavailable.Reason.RATE_LIMIT) {
                 String reason = rateLimitGap(run.gaps());

@@ -461,7 +461,7 @@ public final class CodexAppServer implements AutoCloseable {
 
     /** Recovery categories derived only from structured protocol fields. */
     public enum FailureKind {
-        NONE, NO_FINAL_ANSWER, USAGE_LIMIT, RATE_LIMIT, AUTHORIZATION, RESTRICTED, UNEXPECTED_TOOL, TEMPORARY, MODEL, INTERRUPTED, FAILED
+        NONE, NO_FINAL_ANSWER, USAGE_LIMIT, RATE_LIMIT, AUTHORIZATION, RESTRICTED, UNEXPECTED_TOOL, TEMPORARY, MODEL, INTERRUPTED, CONTEXT_WINDOW_EXCEEDED, FAILED
     }
 
     /** Whitelisted connection details from codexErrorInfo. These never determine admission. */
@@ -642,6 +642,7 @@ public final class CodexAppServer implements AutoCloseable {
             case "inferenceHookDenied", "cyberPolicy", "bioPolicy", "misalignmentPolicyViolation",
                     "tooManyDenials" -> FailureKind.RESTRICTED;
             case "modelNotFound" -> FailureKind.MODEL;
+            case "contextWindowExceeded" -> FailureKind.CONTEXT_WINDOW_EXCEEDED;
             case "serverOverloaded", "internalServerError", "flexUnavailable", "policyCapacityUnavailable" ->
                     FailureKind.TEMPORARY;
             default -> switch (httpStatus) {
