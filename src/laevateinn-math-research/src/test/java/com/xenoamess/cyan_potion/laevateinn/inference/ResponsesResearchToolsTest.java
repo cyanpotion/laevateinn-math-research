@@ -201,7 +201,14 @@ class ResponsesResearchToolsTest {
         var answer = askWithSearch();
         assertEquals(List.of("https://example.test/article"), answer.searchSources());
         assertEquals(2, requests.size());
-        assertTrue(requests.remove().body().path("parallel_tool_calls").asBoolean());
+        var first = requests.remove().body();
+        assertTrue(first.path("parallel_tool_calls").asBoolean());
+        var reader = first.at("/tools/1/tools/0");
+        assertTrue(reader.path("strict").asBoolean());
+        var offset = reader.at("/parameters/properties/offset");
+        assertEquals(0, offset.path("minimum").asInt(-1));
+        assertEquals(Integer.MAX_VALUE, offset.path("maximum").asInt());
+        assertEquals("From 0 to 2147483647 inclusive, or null for the default.", offset.path("description").textValue());
         var second = requests.remove().body();
         assertFalse(second.has("tool_choice"));
         List<JsonNode> replay = second.path("input").valueStream().toList();

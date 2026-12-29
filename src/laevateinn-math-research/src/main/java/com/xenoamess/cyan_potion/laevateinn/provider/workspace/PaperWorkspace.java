@@ -254,8 +254,7 @@ public final class PaperWorkspace implements AutoCloseable {
                 properties.putObject(key).putArray("type").add("boolean").add("null");
             } else if (key.equals("offset") || key.equals("length") || key.equals("yield_time_ms")) {
                 // Strict Responses schemas express optional values as required but nullable.
-                var value = properties.putObject(key).put("minimum", key.equals("length") ? 1 : 0);
-                value.putArray("type").add("integer").add("null");
+                properties.set(key, ResearchTools.nullableInteger(key.equals("length") ? 1 : 0, null));
             } else properties.putObject(key).put("type", "string");
         }
         return new ResearchTools.Definition(name, description, schema);

@@ -210,6 +210,19 @@ public class CodexRoundProbeTest {
                 if (layout == Layout.PROOF) expected.add("apply_patch_and_check");
                 assertEquals(expected.size(), names.size());
                 assertEquals(expected, Set.copyOf(names));
+                for (var function : tool.path("tools")) {
+                    var fields = function.at("/parameters/properties");
+                    if ("read_files".equals(function.path("name").textValue())) {
+                        fields = fields.at("/reads/items/properties");
+                        assertTrue(fields.has("length") && fields.has("offset"));
+                    }
+                    for (String key : List.of("offset", "length", "yield_time_ms")) {
+                        if (!fields.has(key)) continue;
+                        String bound = key.equals("length") ? "1" : "0";
+                        assertEquals("At least " + bound + ", or null for the default.",
+                                fields.path(key).path("description").textValue(), key);
+                    }
+                }
                 workspaces++;
                 continue;
             }

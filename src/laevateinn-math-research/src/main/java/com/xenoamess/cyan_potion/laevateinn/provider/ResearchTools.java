@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.provider;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -22,6 +23,16 @@ public final class ResearchTools {
     private final boolean proofInventory;
     private final ReviewEvidence review;
     private final Set<String> seen;
+
+    // Codex 0.180.0 forwards descriptions but drops numeric bounds from dynamic tools.
+    // Direct Responses still uses the original constraints for strict argument generation.
+    public static JsonNode nullableInteger(int minimum, Integer maximum) {
+        var field = JsonNodeFactory.instance.objectNode().put("minimum", minimum);
+        field.putArray("type").add("integer").add("null");
+        if (maximum != null) field.put("maximum", maximum);
+        String range = maximum == null ? "At least " + minimum : "From " + minimum + " to " + maximum + " inclusive";
+        return field.put("description", range + ", or null for the default.");
+    }
 
     public record Definition(String name, String description, JsonNode inputSchema) {
         public Definition {
