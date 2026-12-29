@@ -12,6 +12,7 @@ import com.xenoamess.cyan_potion.laevateinn.provider.workspace.ProofScratch.Draf
 
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -25,9 +26,12 @@ final class StudioProofRevisionIndex {
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final Pattern THEOREM = Pattern.compile("(?m)^\\h*+(?:public\\h++)?theorem\\h++([^\\s:({\\[]++)");
+    // A bare number is eligible only immediately after a matched L marker, as in L5—7 or L5、7.
+    private static final Pattern PREMISE_LINE = Pattern.compile(
+            "(?:(?<![\\w./\\\\])L|\\G(?<=[0-9])[-–—、]L?)([1-9][0-9]{0,9})(?!\\w|\\.[0-9])");
     private static final int TAIL_LENGTH = 800;
     private static final String COLUMNS = "oldClaim\toldTarget\toldLine\tline\toldEvidenceLine\tevidenceLine"
-            + "\tchallengeOffset\tchallengeLength\tsolutionOffset\tsolutionLength\thint\n";
+            + "\tchallengeOffset\tchallengeLength\tsolutionOffset\tsolutionLength\tpremiseMoves\thint\n";
 
     private StudioProofRevisionIndex() {}
 
@@ -178,13 +182,15 @@ final class StudioProofRevisionIndex {
                 String quote = claim.path("statement").textValue();
                 if (newLine < 1 || newEvidence < 1 || quote == null || quote.isBlank()
                         || !lines.get(line - 1).contains(quote)) continue;
-                if (existing != null && line == newLine && evidence == newEvidence) continue;
+                String moves = premiseMoves(claim.get("premises").textValue(), lines, previous, revised);
+                if (existing != null && line == newLine && evidence == newEvidence && moves.isEmpty()) continue;
                 if (out.isEmpty()) out.append(COLUMNS);
                 out.append(i + 1).append('\t').append(name).append('\t')
                         .append(line).append('\t').append(newLine).append('\t')
                         .append(evidence).append('\t').append(newEvidence).append('\t')
                         .append(questions[i]).append('\t').append(questions[i + 1] - questions[i]).append('\t')
                         .append(proofs[i]).append('\t').append(proofs[i + 1] - proofs[i])
+                        .append('\t').append(moves)
                         .append(existing == null ? "\treference\n" : "\trelocate\n");
             }
             return out.toString();
@@ -196,6 +202,19 @@ final class StudioProofRevisionIndex {
 
     private static int number(JsonNode value) {
         return value.isInt() ? value.intValue() : 0;
+    }
+
+    private static String premiseMoves(String premises, List<String> lines,
+                                       Map<String, Integer> previous, Map<String, Integer> revised) {
+        var matches = PREMISE_LINE.matcher(premises);
+        var moves = new LinkedHashSet<String>();
+        while (matches.find()) {
+            long old = Long.parseLong(matches.group(1));
+            if (old > lines.size()) continue;
+            int next = locate(lines, previous, revised, (int) old);
+            if (next > 0 && next != old) moves.add("L" + old + "→L" + next);
+        }
+        return String.join(",", moves);
     }
 
     private static Map<String, Integer> positions(List<String> lines) {

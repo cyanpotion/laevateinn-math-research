@@ -119,6 +119,37 @@ class StudioProofRevisionTest {
                 .contains("Demo.one"));
     }
 
+    @Test void movedPremisesAloneLocateAnUnchangedCopyWithoutExpandingRangesOrRepeatingHints() {
+        String before = BEFORE + "\nA\nB\nC\nD\nE";
+        String after = BEFORE + "\nInserted\nAdded\nA\nB\nC\nD\nE";
+        var draft = new Draft(QUESTION, SOLUTION, CLAIMS.replace("secret premise", "见L5—7、9，L7、5；L1"));
+        var rows = StudioProofRevisionIndex.build(draft, draft, before, after).lines().toList();
+        assertEquals(2, rows.size());
+        assertTrue(rows.getFirst().endsWith("\tpremiseMoves\thint"));
+        assertTrue(rows.getLast().startsWith("1\tDemo.one\t1\t1\t2\t2\t"));
+        assertTrue(rows.getLast().endsWith("\tL5→L7,L7→L9,L9→L11\trelocate"));
+        assertFalse(rows.getLast().contains("见"));
+        assertEquals("", StudioProofRevisionIndex.build(draft, draft, before, before));
+    }
+
+    @Test void onlyExactDistinctPremiseLinesMoveEvenWhenOtherPositionsShiftTogether() {
+        String before = BEFORE + "\nEdited\nSame\nTwice\nTwice\nOther\n";
+        String after = "New\nExtra\n" + before.replace("Edited", "Edited!") + "Other";
+        var draft = new Draft(QUESTION, SOLUTION, CLAIMS.replace("secret premise", "private L5、6、7、9"));
+        var row = StudioProofRevisionIndex.build(draft, null, before, after).lines().skip(1).findFirst().orElseThrow();
+        assertTrue(row.startsWith("1\tDemo.one\t1\t3\t2\t4\t"));
+        assertTrue(row.endsWith("\tL6→L8\treference"));
+        assertFalse(row.contains("private") || row.contains("Same"));
+        var edited = new Draft(QUESTION, SOLUTION, draft.claims().replace("L5、6", "L5、8"));
+        assertFalse(StudioProofRevisionIndex.build(draft, edited, before, after).contains("Demo.one"));
+    }
+
+    @Test void ordinaryNumbersSymbolsAndMalformedReferencesDoNotSuggestEdits() {
+        var draft = new Draft(QUESTION, SOLUTION, CLAIMS.replace("secret premise",
+                "L，n=0，长度 0 至 7，L 5，5—6，xL5，L5a，file.L5，L5.2，L05，L0，L999999999999999"));
+        assertEquals("", StudioProofRevisionIndex.build(draft, draft, BEFORE + "\nA\nB", BEFORE + "\nB\nA"));
+    }
+
     @Test void referencesAndRelocationsRemainDistinctInAPartialCopy() throws Exception {
         var first = AutomationBridge.JSON.readTree(CLAIMS).get(0);
         var partial = JsonNodeFactory.instance.arrayNode().add(first);
@@ -183,6 +214,7 @@ class StudioProofRevisionTest {
             work.restore(current);
             String help = StudioProofRevision.restore(work, PRIOR, current, book, id, revision);
             assertTrue(help.contains("previous/locations.tsv"));
+            assertTrue(help.contains("premiseMoves") && help.contains("范围只列端点"));
             assertTrue(help.contains("previous/lean/Challenge.lean"));
             assertTrue(help.contains(StudioProofRevisionIndex.changes(BEFORE, AFTER)));
             assertTrue(help.contains("对照本版全文"));
@@ -203,11 +235,14 @@ class StudioProofRevisionTest {
             assertEquals(SOLUTION, read(work.tools(), "previous/lean/Solution.lean"));
         }
         try (var work = PaperWorkspace.open(home, "body", "", () -> true)) {
-            String help = StudioProofRevision.restore(work, PRIOR, null, book, id, revision);
+            var copy = new Draft(QUESTION, SOLUTION, CLAIMS.replace("secret premise", "secret premise L3—4"));
+            String help = StudioProofRevision.restore(work, copy, null, book, id, revision);
             assertTrue(help.contains("previous/locations.tsv"));
             assertFalse(help.contains("previous/lean/"));
-            assertTrue(read(work.tools(), "previous/locations.tsv").contains("Demo.one"));
-            assertEquals(PRIOR, work.draft());
+            String index = read(work.tools(), "previous/locations.tsv");
+            assertTrue(index.contains("Demo.one") && index.contains("\tL3→L2,L4→L3\treference"));
+            assertFalse(index.contains("secret premise") || help.contains("secret premise"));
+            assertEquals(copy, work.draft());
         }
         try (var work = PaperWorkspace.open(home, "body", "", () -> true)) {
             var edited = new Draft(QUESTION, SOLUTION + "-- private edit\n", CLAIMS.replace("\"line\":3", "\"line\":2"));

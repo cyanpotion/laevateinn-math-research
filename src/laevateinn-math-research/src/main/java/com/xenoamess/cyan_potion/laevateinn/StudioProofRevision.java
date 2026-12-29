@@ -43,6 +43,8 @@ final class StudioProofRevision {
                 + "仅列两版都能唯一定位且逐字相同的结论行和证据起始行。hint 为 reference 表示恢复前本版未占用该目标名。"
                 + "relocate 表示本版清单中唯一同名条目与上版完全相同，但至少一处行号待迁移。"
                 + "请按 oldTarget 在 lean/claims.json 定位原项，核对后再按 line 和 evidenceLine 修正行号。"
+                + "premiseMoves 提示 premises 中逐字唯一匹配的移位行号（如 L5→L7）。范围只列端点，"
+                + "须逐行复查。未列的前提也可能已改动，请对照全文核实。"
                 + "保留本版已改内容，不要重复添加目标。索引不会改稿或核定结论。"
                 + "old 开头的列指上版。清单序号和正文行号从 1 起。可用 research_tools.read_files 按对应的 offset 和 length 一起读取 "
                 + folder + "Challenge.lean 与 " + folder + "Solution.lean，偏移从 0 起，单位为 Unicode 码点。"
