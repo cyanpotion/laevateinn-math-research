@@ -15,7 +15,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -308,10 +310,43 @@ class PaperPdfTest {
         }
         assertTrue(assertThrows(IOException.class, () -> PaperPdf.readValidated(file))
                 .getMessage().contains("32 MiB"));
+        byte[] oversized = new byte[32 * 1024 * 1024 + 1];
         assertTrue(assertThrows(IOException.class, () -> PaperPdf.readSource(
-                new byte[32 * 1024 * 1024 + 1], PDDocument::getNumberOfPages)).getMessage().contains("32 MiB"));
+                oversized, PDDocument::getNumberOfPages)).getMessage().contains("32 MiB"));
+        assertTrue(assertThrows(IOException.class, () -> PaperPdf.previewDraft(oversized, 0, 128))
+                .getMessage().contains("32 MiB"));
         assertThrows(IOException.class, () -> PaperPdf.draft("Title", " "));
-        assertThrows(IOException.class, () -> PaperPdf.draft("Title", "a\n".repeat(12000)));
+        assertThrows(IOException.class, () -> PaperPdf.draft("Title", "a".repeat(1_000_001)));
+    }
+
+    @Test
+    void draftAndCompiledPagesRespectCancellationAndValidateTheEntireTree() throws IOException {
+        byte[] draft = PaperPdf.draft("Counting", "A short note.");
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(InterruptedIOException.class, () -> PaperPdf.draft("Counting", "A short note."));
+            assertThrows(InterruptedIOException.class, () -> PaperPdf.previewDraft(draft, 0, 128));
+            assertThrows(InterruptedIOException.class, () -> PaperPdf.validateCompiled(draft));
+            assertThrows(InterruptedIOException.class, () -> PaperPdf.previewCompiled(draft, 0, 128));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        assertThrows(IOException.class, () -> PaperPdf.previewDraft(draft, 1, 128));
+        assertThrows(IOException.class, () -> PaperPdf.previewDraft(draft, 0, 4097));
+        try (var doc = Loader.loadPDF(draft)) {
+            for (long count : new long[]{501, Integer.MAX_VALUE, (1L << 32) + 1}) {
+                doc.getPages().getCOSObject().setLong(COSName.COUNT, count);
+                var out = new ByteArrayOutputStream();
+                doc.save(out);
+                byte[] malformed = out.toByteArray();
+                assertThrows(IOException.class, () -> PaperPdf.previewDraft(malformed, 0, 128));
+                var error = assertThrows(IOException.class, () -> PaperPdf.validateCompiled(malformed));
+                if (count == Integer.MAX_VALUE && count > Runtime.getRuntime().maxMemory() / 1024)
+                    assertTrue(error.getMessage().contains("内存"));
+                assertThrows(IOException.class, () -> PaperPdf.previewCompiled(malformed, 0, 128));
+            }
+        }
     }
 
     @Test

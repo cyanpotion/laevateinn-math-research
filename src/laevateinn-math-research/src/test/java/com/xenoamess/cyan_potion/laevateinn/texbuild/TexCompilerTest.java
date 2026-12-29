@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.texbuild;
 
 import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PdfDisclosure;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
@@ -304,8 +305,7 @@ class TexCompilerTest {
 
     @Test void normalizesKnownTeXLiveInfoWithoutCreatingPreviousRevisions() throws IOException {
         try (var doc = new PDDocument()) {
-            doc.addPage(new PDPage());
-            doc.addPage(new PDPage());
+            for (int i = 0; i < 501; i++) doc.addPage(new PDPage());
             var info = doc.getDocumentInformation();
             info.setCreator("TeX");
             info.setProducer("pdfTeX-1.40.26");
@@ -315,11 +315,13 @@ class TexCompilerTest {
             var out = new ByteArrayOutputStream();
             doc.save(out);
             byte[] raw = out.toByteArray();
+            assertEquals(501, PaperPdf.validateCompiled(raw));
             assertTrue(PdfDisclosure.inspect(raw, List.of(), "", "", List.of()).contains(PdfDisclosure.Risk.PROPERTIES));
             byte[] result = CompiledPdf.finish(raw);
+            assertEquals(501, PaperPdf.previewCompiled(result, 500, 128).pageCount());
             assertTrue(PdfDisclosure.inspect(result, List.of(), "", "", List.of()).isEmpty());
             try (var clean = Loader.loadPDF(result)) {
-                assertEquals(2, clean.getNumberOfPages());
+                assertEquals(501, clean.getNumberOfPages());
                 assertFalse(clean.getDocument().getTrailer().containsKey(COSName.PREV));
                 assertFalse(clean.getDocument().getTrailer().containsKey(COSName.INFO));
             }

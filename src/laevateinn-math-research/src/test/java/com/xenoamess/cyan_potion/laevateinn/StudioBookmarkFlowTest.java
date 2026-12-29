@@ -1,10 +1,16 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,6 +24,53 @@ import static org.junit.jupiter.api.Assertions.*;
 final class StudioBookmarkFlowTest {
     private static final String TITLE = "Counting paths";
     @TempDir Path root;
+
+    @Test void anArticleWithoutABuildReceiptCannotUseTheLongNotePreview() throws IOException {
+        Path profile = root.resolve("profile");
+        var notebook = new Notebook(root, profile);
+        String id = notebook.start(notebook.topics().add(TITLE, "How many?").id(), "stable").id();
+        try (var doc = new PDDocument()) {
+            for (int page = 0; page <= PaperPdf.MAX_PAGES; page++) doc.addPage(new PDPage());
+            var output = new ByteArrayOutputStream();
+            doc.save(output);
+            notebook.store().saveDraft(id, ArticleSource.write(TITLE, "A count."), output.toByteArray());
+        }
+        try (var room = new ResearchSession(root, profile, false)) {
+            press(room, "library");
+            assertEquals(id, room.papers.getFirst().id());
+            assertThrows(IllegalArgumentException.class,
+                    () -> room.execute("press", JSON.createObjectNode().put("id", "book_0")));
+            assertNull(room.pdf);
+        }
+    }
+
+    @Test void aLongEditedNoteRetainsItsLastPageAcrossRestart() throws IOException {
+        Path profile = root.resolve("profile");
+        String body = "a\n".repeat(18_500) + "End of the note.";
+        String id;
+        byte[] original;
+        try (var room = new ResearchSession(root, profile, false)) {
+            id = start(room, "Which page ends this note?");
+            save(room, body);
+            assertEquals(501, room.pages);
+            press(room, "reader_page");
+            room.showPage(500);
+            assertNotNull(room.pdf);
+            var snapshot = room.notebook.readingPdf(id, 1);
+            assertFalse(snapshot.compiled());
+            original = snapshot.bytes();
+            assertThrows(PaperPdf.PageLimitExceeded.class, () -> PaperPdf.validate(original));
+        }
+        try (var room = new ResearchSession(root, profile, false)) {
+            press(room, "library");
+            press(room, "last_page");
+            assertEquals(id, room.paper.id());
+            assertEquals(501, room.state().path("page").asInt());
+            assertNotNull(room.pdf);
+            assertEquals(body, room.notebook.draft(id, 1).orElseThrow().body());
+            assertArrayEquals(original, room.notebook.readingPdf(id, 1).bytes());
+        }
+    }
 
     @Test void restartReopensTheOldPageAndNeverSubstitutesASameTitleOnAnotherShelf() throws IOException {
         Path home = Files.createDirectory(root.resolve("game"));

@@ -21,6 +21,7 @@ import java.awt.Color;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.ArrayList;
@@ -42,6 +43,8 @@ final class DraftLayout {
 
     private final PDType0Font font;
     private final MathFont math;
+    // Allow for the PDFBox page stream buffer, dictionaries and queued lines until the full save.
+    private final long pageBudget = PaperPdf.availableHeap() / (8 * 1024);
     private final List<List<Line>> pages = new ArrayList<>();
     private float y = TOP;
 
@@ -66,6 +69,7 @@ final class DraftLayout {
             var lines = text.stripTrailing().lines().iterator();
             String fence = null;
             while (lines.hasNext()) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
                 String line = lines.next();
                 String stripped = line.strip();
                 if (fence != null && stripped.equals(fence)) fence = null;
@@ -102,6 +106,7 @@ final class DraftLayout {
         float limit = (RIGHT - MARGIN) * 1000 / size;
         int start = 0;
         while (start < text.length()) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
             int end = start;
             int wordBreak = start;
             int base = start;
@@ -135,8 +140,8 @@ final class DraftLayout {
             if (line.isEmpty()) continue;
             // Reserve room for a following paragraph, including one blank line.
             if (y < 78 + (heading == null ? 0 : leading + 18)) {
-                if (pages.size() == PaperPdf.MAX_PAGES) {
-                    throw new IOException("PDF draft exceeds " + PaperPdf.MAX_PAGES + " pages.");
+                if (pages.size() >= pageBudget) {
+                    throw new IOException("可用内存不足以排版整篇草稿，请释放内存后重试。");
                 }
                 pages.add(new ArrayList<>());
                 y = TOP;
@@ -180,6 +185,9 @@ final class DraftLayout {
         var outline = new PDDocumentOutline();
         PDOutlineNode[] parents = {outline, null, null, null};
         for (int index = 0; index < pages.size(); index++) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            // Release each page's layout once drawn. The footer still needs the full count.
+            List<Line> lines = pages.set(index, List.of());
             PDPage page = new PDPage(PDRectangle.A4);
             document.addPage(page);
             try (PDPageContentStream out = new PDPageContentStream(document, page)) {
@@ -188,7 +196,7 @@ final class DraftLayout {
                 out.addRect(MARGIN, TOP + 38, RIGHT - MARGIN, 1);
                 out.fill();
                 out.setNonStrokingColor(INK);
-                for (Line line : pages.get(index)) {
+                for (Line line : lines) {
                     if (line.heading() != null) {
                         Heading heading = line.heading();
                         var item = new PDOutlineItem();
@@ -206,7 +214,7 @@ final class DraftLayout {
                     label(out, line.text(), line.size(), line.y());
                 }
                 out.setNonStrokingColor(ACCENT);
-                if (pages.get(index).stream().anyMatch(line -> line.text().contains("§"))) {
+                if (lines.stream().anyMatch(line -> line.text().contains("§"))) {
                     label(out, "§[U+…] marks an unavailable or invisible character. §§ means a literal §.", 9, 58);
                 }
                 label(out, "Page " + (index + 1) + " of " + pages.size(), 9, 44);

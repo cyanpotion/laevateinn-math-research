@@ -32,12 +32,12 @@ import java.util.IdentityHashMap;
  */
 public final class PaperPdf {
     private static final int MAX_BYTES = 32 * 1024 * 1024;
-    /** Page limit for simple drafts and the bounded exchange format. */
+    /** Page limit for the bounded exchange format. */
     public static final int MAX_PAGES = 300;
     private enum Kind {
-        IMPORT, SOURCE, COMPILED, BOOK;
+        IMPORT, SOURCE, DRAFT, COMPILED, BOOK;
 
-        boolean checkResources() { return this == SOURCE || this == BOOK; }
+        boolean checkResources() { return this != IMPORT; }
     }
 
     private PaperPdf() {
@@ -79,13 +79,19 @@ public final class PaperPdf {
         if (title.length() > 1024 || text.length() > 1_000_000) {
             throw new IOException("Draft exceeds the title or text length limit.");
         }
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         try (PDDocument document = new PDDocument()) {
             document.getDocumentInformation().setTitle(title);
             document.getDocumentInformation().setSubject("Research notes (plain-text draft)");
             DraftLayout.write(document, title, text);
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             document.save(output);
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            // A plain-text edition must fit the same byte budget when reopened from the archive.
+            if (output.size() > MAX_BYTES) throw new IOException("草稿预览超过 32 MiB，请缩短正文后再保存。");
             return output.toByteArray();
+        } catch (OutOfMemoryError | StackOverflowError unavailable) {
+            throw new IOException("草稿结构过深或可用内存不足，无法生成完整预览。");
         }
     }
 
@@ -165,7 +171,16 @@ public final class PaperPdf {
      * @throws IOException if the document fails validation
      */
     public static int validateCompiled(byte[] bytes) throws IOException {
-        return read(bytes, Kind.COMPILED, PDDocument::getNumberOfPages);
+        return readManuscript(bytes, Kind.COMPILED, PDDocument::getNumberOfPages);
+    }
+
+    private static <T> T readManuscript(byte[] bytes, Kind kind, Reader<T> reader) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+        try {
+            return read(bytes, kind, reader);
+        } catch (OutOfMemoryError | StackOverflowError unavailable) {
+            throw new IOException("稿件 PDF 结构过深或可用内存不足，无法完整读取。");
+        }
     }
 
     /**
@@ -210,6 +225,11 @@ public final class PaperPdf {
         return preview(bytes, pageIndex, width, Kind.BOOK);
     }
 
+    /** Render the stored plain-text preview of a local note, retaining its 32 MiB archive limit. */
+    public static Preview previewDraft(byte[] bytes, int pageIndex, int width) throws IOException {
+        return preview(bytes, pageIndex, width, Kind.DRAFT);
+    }
+
     /**
      * Preview one page of a local build under the same raster limits as an imported file.
      * @param bytes compiler output with the provenance required by {@link #validateCompiled(byte[])}
@@ -247,7 +267,11 @@ public final class PaperPdf {
             renderer.setSubsamplingAllowed(true);
             return new Preview(renderer.renderImage(pageIndex, scale), count);
         };
-        return kind == Kind.BOOK ? readBook(bytes, render) : read(bytes, kind, render);
+        return switch (kind) {
+            case BOOK -> readBook(bytes, render);
+            case DRAFT, COMPILED -> readManuscript(bytes, kind, render);
+            default -> read(bytes, kind, render);
+        };
     }
 
     private static byte[] load(Path file) throws IOException {
@@ -266,7 +290,7 @@ public final class PaperPdf {
 
     private static <T> T read(byte[] bytes, Kind kind, Reader<T> reader) throws IOException {
         if (bytes == null || bytes.length < 8) throw new IOException("Missing PDF header.");
-        if ((kind == Kind.IMPORT || kind == Kind.SOURCE) && bytes.length > MAX_BYTES) {
+        if ((kind == Kind.IMPORT || kind == Kind.SOURCE || kind == Kind.DRAFT) && bytes.length > MAX_BYTES) {
             throw new IOException("Expected a PDF of at most 32 MiB.");
         }
         if (!new String(bytes, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
@@ -309,14 +333,17 @@ public final class PaperPdf {
         }
     }
 
+    static long availableHeap() {
+        var vm = Runtime.getRuntime();
+        return vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
+    }
+
     // PDFBox iterates all leaves for text extraction, but uses each subtree's Count to locate a preview.
     // Check every branch even when the root count agrees with the number of leaves.
     private static void checkPageCounts(COSDictionary root, int pages, Kind kind) throws IOException {
         // A compact file can expand into many dictionaries. Budget both branches and leaves
         // against currently available heap, before resolving or indexing untrusted page numbers.
-        var vm = Runtime.getRuntime();
-        long nodes = kind.checkResources()
-                ? (vm.maxMemory() - vm.totalMemory() + vm.freeMemory()) / 1024 : Long.MAX_VALUE;
+        long nodes = kind.checkResources() ? availableHeap() / 1024 : Long.MAX_VALUE;
         if (pages > nodes) throw new IOException("可用内存不足以核对原件页树。");
         var pending = new ArrayDeque<COSDictionary>();
         var seen = Collections.newSetFromMap(new IdentityHashMap<COSDictionary, Boolean>());

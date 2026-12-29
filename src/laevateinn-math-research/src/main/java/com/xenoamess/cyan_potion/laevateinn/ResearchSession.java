@@ -517,16 +517,19 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var snapshot = v == 0 || book.versions().get(v - 1).pdf().isEmpty() ? null
                 : notebook.readingPdf(book.id(), v);
         var selectedKind = notebook.kind(book.id());
+        boolean article = selectedKind != Notebook.Kind.IMPORTED
+                && (snapshot != null && snapshot.compiled() || StudioArticle.isArticle(notebook, book, v));
         PaperPdf.Preview preview = null;
         if (snapshot != null) {
             if (snapshot.compiled()) preview = PaperPdf.previewCompiled(snapshot.bytes(), index, 1080);
             else if (selectedKind == Notebook.Kind.IMPORTED) preview = PaperPdf.previewBook(snapshot.bytes(), index, 1080);
+            else if (!article && notebook.draft(book.id(), v).isPresent())
+                preview = PaperPdf.previewDraft(snapshot.bytes(), index, 1080);
             else preview = PaperPdf.preview(snapshot.bytes(), index, 1080);
         }
         var state = notebook.run(book.id()).orElse(null);
         var source = notebook.origin(book.id()).map(Card::question).orElse("");
-        articleArchive = selectedKind != Notebook.Kind.IMPORTED
-                && (snapshot != null && snapshot.compiled() || StudioArticle.isArticle(notebook, book, v));
+        articleArchive = article;
         formalArticle = articleArchive && selectedKind == Notebook.Kind.NOTES && v == book.versions().size();
         legacyText = selectedKind == Notebook.Kind.IMPORTED && v == 1 && notebook.legacySource(book.id()).isPresent();
         kind = selectedKind;

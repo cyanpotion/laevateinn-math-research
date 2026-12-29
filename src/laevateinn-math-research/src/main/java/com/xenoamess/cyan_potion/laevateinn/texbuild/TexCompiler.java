@@ -173,7 +173,8 @@ public final class TexCompiler {
             }
         } catch (ArticleSource.LineError known) {
             throw known;
-        } catch (IOException | RuntimeException failure) {
+        } catch (IOException | RuntimeException | OutOfMemoryError | StackOverflowError failure) {
+            if (Thread.interrupted()) throw new InterruptedException();
             // Native diagnostics may contain local identity, absolute paths or manuscript content.
             throw new IOException(FAILED);
         }
