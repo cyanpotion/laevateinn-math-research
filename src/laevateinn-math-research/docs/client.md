@@ -8,7 +8,7 @@
 
 官方资料核对日期为 2026 年 12 月 27 日。以下是接入方案，实际可用性以授权和接入测试为准。
 
-**本机试玩与发行接入。** 开发者此前按独立开发者在 Steam 售卖付费本体提交了 Sign in with ChatGPT 申请，尚无获批记录。12 月 30 日决定改为 Steam 免费发行，未来新版拟[公开源码并限制商业使用](distribution-license.md)。尚未按新条件重新提交。实际登录和订阅测试验证了本地技术接入。公开发行前应按新的许可范围核实适用的接入方式。
+**本机试玩与发行接入。** 开发者此前按独立开发者在 Steam 售卖付费本体提交了 Sign in with ChatGPT 申请，尚无获批记录。12 月 30 日决定改为 Steam 免费发行，五款游戏的自有代码统一采用 [AGPL-3.0-only](distribution-license.md)。尚未按新条件重新提交。实际登录和订阅测试验证了本地技术接入。公开发行前应按新的许可范围核实适用的接入方式。
 
 本机试玩采用 OpenAI 面向开源和本地应用的 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) 直接授权流程。用户在本机自行选择浏览器登录，另行授权本应用使用 ChatGPT 方案用量。游戏通过独立的原版 Codex App Server 发起推理，使用本游戏获准的 OAuth 访问令牌。符合条件的请求走用户方案内用量或适用的额度。用户无需填写开发者 API Key。
 
