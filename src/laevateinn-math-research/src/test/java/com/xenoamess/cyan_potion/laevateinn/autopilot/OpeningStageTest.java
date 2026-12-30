@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
@@ -13,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -429,6 +432,61 @@ final class OpeningStageTest {
         }
         assertTrue(context.notebook().store().open(context.id()).versions().isEmpty());
         assertTrue(context.notebook().store().readEvidence(context.id(), "research/opening/attempt-1-partial.txt").isEmpty());
+    }
+
+    @Test void failedOpeningPreflightKeepsTheComparisonWithoutApprovingOrSavingTheDraft() throws Exception {
+        var c = pending(false);
+        var data = proposal().put("body", BODY + "\nWe use the interval $\\left(0)$.");
+        var result = stage.apply(c, answer(data, Meaning.COMPLETE), null);
+        assertEquals(List.of("开题稿未通过本机排版预检，请核对公式定界符、命令和外部路径。"), result.gaps());
+        assertOpeningCorrection(c, result);
+        assertTrue(c.notebook().draft(c.id()).isEmpty());
+    }
+
+    @Test void aCompilerErrorPreservesTheOpeningEditorLineAndTheEarlierEdition() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires locally provisioned pdfLaTeX");
+        var c = pending(true);
+        // The title is editor line one. A blank line separates the final sentence from the proof.
+        var data = proposal().put("body", BODY + "\n\nA hidden example is $x^2^3$.");
+        var result = stage.apply(c, answer(data, Meaning.COMPLETE), null);
+        assertEquals(List.of("开题稿第 " + (BODY.lines().count() + 3)
+                + " 行排版未通过，请核对该行的文字、公式定界符和命令后重新交稿。"), result.gaps());
+        assertOpeningCorrection(c, result);
+        assertEquals("Earlier discussion.", c.notebook().draft(c.id()).orElseThrow().body());
+    }
+
+    private static void assertOpeningCorrection(Stage.Context c, Stage.Evidence result) throws IOException {
+        assertTrue(result.receipts().isEmpty());
+        assertFalse(result.requiresPlayer());
+        assertEquals(c.revision(), result.revision());
+        assertEquals(c.revision(), c.currentRevision());
+        String gap = result.gaps().getFirst();
+        assertEquals(gap, OpeningStage.failureAdvice(gap));
+        assertEquals("", OpeningStage.failureAdvice(gap + " untrusted"));
+        var store = c.notebook().store();
+        int dispatch = c.run().history().size();
+        assertTrue(store.readCommittedEvidence(c.id(), OpeningStage.priorPath(dispatch), 4 << 20).isPresent());
+        assertTrue(store.readEvidence(c.id(), "research/opening/attempt-" + dispatch + "-partial.txt").isEmpty());
+        assertEquals(ResearchRun.Action.RETRY, settled(c, result, Meaning.COMPLETE).history().getLast().action());
+    }
+
+    @Test void onlyIdentifiedManuscriptErrorsCanBecomeOpeningCorrections() throws Exception {
+        var c = pending(false);
+        var title = assertThrows(ArticleSource.LineError.class, () -> ArticleSource.write("Hidden $x", BODY));
+        String notice = OpeningStage.compilationFailure(c, title).gaps().getFirst();
+        assertTrue(notice.startsWith("开题稿第 1 行排版未通过"));
+        assertEquals(notice, OpeningStage.failureAdvice(notice));
+        for (var failure : List.of(new AccessDeniedException("private-file"),
+                new AccessDeniedException("仅可编译本程序生成且通过预检的独立英文稿，请移除外部路径和自定义命令。"),
+                new InterruptedIOException("cancelled"), new IOException("author@example.invalid"),
+                new IOException("本机排版未通过，请检查公式、宏包、字体及临时目录权限。"), new IOException(notice))) {
+            assertSame(failure, assertThrows(IOException.class, () -> OpeningStage.compilationFailure(c, failure)));
+        }
+        for (String untrusted : List.of(notice.replace(" 1 ", " 0 "), notice.replace(" 1 ", " 12345678 "),
+                notice.replace("开题稿", "修订稿"), notice + "\nauthor@example.invalid", notice + " private-file",
+                "开题稿未通过本机排版预检，请核对公式定界符、命令和外部路径。private-file")) {
+            assertEquals("", OpeningStage.failureAdvice(untrusted));
+        }
     }
 
     @Test void openingAdviceNeverEchoesUnknownFieldsMessagesOrAlteredDigestMarkers() {

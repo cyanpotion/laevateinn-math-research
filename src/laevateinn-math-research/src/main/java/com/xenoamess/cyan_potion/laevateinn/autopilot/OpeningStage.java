@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.OpeningGoal;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicScouting;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -45,6 +46,8 @@ public final class OpeningStage implements Stage {
     /** Only the verifier's local gap may be passed here. Never display its raw text or draft digest. */
     public static String failureAdvice(String localGap) {
         if (localGap == null || localGap.length() > 512) return "";
+        if (localGap.startsWith("开题稿")
+                && ReviewStage.referenceCorrectionNotice(localGap.replaceFirst("^开题稿", "修订稿"))) return localGap;
         int end = localGap.indexOf('\n');
         if (end >= 0) {
             if (!localGap.substring(end + 1).matches("本机已留存未核验的开题阶段稿，仍需完成初稿。记录摘要 [0-9a-f]{64}")) return "";
@@ -271,7 +274,12 @@ public final class OpeningStage implements Stage {
         var book = context.notebook();
         int edition = context.edition() + 1;
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        var saved = book.saveArticle(context.id(), context.edition(), article.title(), article.body());
+        Paper saved;
+        try {
+            saved = book.saveArticle(context.id(), context.edition(), article.title(), article.body());
+        } catch (IOException failure) {
+            return compilationFailure(context, failure);
+        }
         String revision = LessonBook.archivedRevision(book.store(), context.id(), edition);
         var frozen = new Context(book, context.home(), context.profile(), run, edition, context.targetPercent(), revision);
         frozen.ensureCurrent();
@@ -297,6 +305,14 @@ public final class OpeningStage implements Stage {
         receipts.add(new Receipt(Check.PDF, revision, source, folder + "main.pdf"));
         receipts.add(new Receipt(Check.BUILD, revision, source, folder + "build.json"));
         return new Evidence(revision, receipts, List.of());
+    }
+
+    // Only a recognized proposal defect can be returned to the coordinator after the comparison was saved.
+    static Evidence compilationFailure(Context context, IOException failure) throws IOException {
+        String correction = ReviewStage.referenceCorrection(failure);
+        if (correction == null) throw failure;
+        context.ensureCurrent();
+        return Evidence.missing(context, correction.replaceFirst("^修订稿", "开题稿"));
     }
 
     // Explain a declined copy only. These checks cannot authorize a save, a receipt or another request.
