@@ -29,6 +29,7 @@ final class StudioDrawWait {
     private boolean received, interruptedText, direct, reconnecting;
     private boolean observing, cancelling, textOnly, hasDetails;
     private long detailRevision;
+    private FontMetrics textMetrics;
     private Transcript timeline = new Transcript();
     private Transcript transcript = new Transcript();
 
@@ -348,13 +349,12 @@ final class StudioDrawWait {
     private record Row(int block, int index) {}
     private record Span(long offset, Block block) {}
 
-    private static final class Transcript {
+    private final class Transcript {
         private final ArrayList<Span> blocks = new ArrayList<>();
         private int interruptedBefore;
         private long length;
         private boolean carriage;
         private char high;
-        private FontMetrics metrics;
         private Row reading; // null follows the latest row
         private double fraction;
 
@@ -409,7 +409,7 @@ final class StudioDrawWait {
             }
         }
 
-        private Block block(int index) { return blocks.get(index).block.layout(metrics); }
+        private Block block(int index) { return blocks.get(index).block.layout(textMetrics); }
 
         private Row move(Row from, int delta) {
             if (delta <= -length) return new Row(0, 0);
@@ -435,7 +435,7 @@ final class StudioDrawWait {
         }
 
         void scroll(double offset) {
-            if (empty() || metrics == null) return;
+            if (empty() || textMetrics == null) return;
             double shift = fraction - offset * 3;
             if (shift >= length) {
                 follow();
@@ -452,7 +452,6 @@ final class StudioDrawWait {
 
         void paint(StudioCanvas c) {
             int y = 267;
-            metrics = c.metrics(TEXT);
             Row bottom = bottom();
             Row top = reading == null ? bottom : reading;
             if (reading != null) c.button("draw_latest", "回到底部", 210, 218, 139, 32, false, true);
@@ -504,6 +503,8 @@ final class StudioDrawWait {
 
     void paint(StudioCanvas c, ResearchSession s, long now) {
         c.controls.clear();
+        // Both views use the same font. A wheel event can follow the switch before the next paint.
+        if (textMetrics == null) textMetrics = c.metrics(TEXT);
         long elapsed = Math.max(0, now - start);
         var g = c.g;
         g.setColor(new Color(18, 10, 6, 104));

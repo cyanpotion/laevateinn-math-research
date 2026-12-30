@@ -575,6 +575,40 @@ final class StudioDrawWaitTest {
         assertNull(canvas.find("draw_events"));
     }
 
+    @Test void wheelImmediatelyAfterOpeningTheTimelineAnchorsBeforeTheNextDelta() {
+        wait.append(lines(0, 32));
+        paint(wait, 0);
+        wait.press("draw_live");
+        wait.scroll(1);
+        wait.append(lines(32, 36));
+        assertArrayEquals(expected(lines(19, 29)), body(wait));
+        assertNotNull(canvas.find("draw_latest"));
+        wait.press("draw_latest");
+        wait.append(lines(36, 40));
+        assertArrayEquals(expected(lines(30, 40)), body(wait));
+        assertNull(canvas.find("draw_latest"));
+    }
+
+    @Test void firstWheelInAnswerViewUsesTheCurrentFrameAndKeepsTheTimelineAnchor() {
+        wait.press("draw_live");
+        wait.append(lines(0, 32));
+        body(wait);
+        wait.scroll(1);
+        var history = body(wait);
+        wait.press("draw_text");
+        wait.scroll(2);
+        wait.append(lines(32, 36));
+        assertArrayEquals(expected(lines(16, 26)), body(wait));
+        assertNotNull(canvas.find("draw_latest"));
+        wait.press("draw_events");
+        assertArrayEquals(history, body(wait));
+        wait.press("draw_text");
+        wait.press("draw_latest");
+        wait.append(lines(36, 40));
+        assertArrayEquals(expected(lines(30, 40)), body(wait));
+        assertNull(canvas.find("draw_latest"));
+    }
+
     @Test void followsUntilScrolledAndKeepsTheSameRowsAcrossViewsAndBlocks() {
         wait.append(lines(0, 1024));
         wait.press("draw_live");
