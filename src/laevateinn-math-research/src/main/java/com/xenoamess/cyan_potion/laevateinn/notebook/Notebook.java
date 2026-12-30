@@ -646,6 +646,18 @@ public final class Notebook {
         return state(paperId).map(State::run);
     }
 
+    /** The edition, source comparison and workflow all belong to one checked read, never a cached authorization. */
+    public record ResearchSnapshot(int edition, String revision, Optional<ResearchRun> run) { }
+
+    public ResearchSnapshot researchSnapshot(String id) throws IOException {
+        return store.readWorkflow(id, (entry, bytes) -> {
+            var run = decode(id, bytes).map(State::run);
+            int edition = entry.paper().versions().size();
+            String revision = edition == 0 ? "opening-" + id : LessonBook.revision(entry);
+            return new ResearchSnapshot(edition, revision, run);
+        });
+    }
+
     /** Read without binding older papers or imported documents to the current preference. */
     public Optional<Harness> harness(String id) throws IOException {
         var expected = store.readEvidence(id, STATE);

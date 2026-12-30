@@ -337,15 +337,40 @@ public final class PaperStore {
         }
     }
 
+    private static CheckedSource workflowSource(Path root, Manifest manifest) {
+        try {
+            return new CheckedSource(describe(root, manifest), manifest, RecoveryFiles.fileKey(root));
+        } catch (IOException unavailable) {
+            // A recognized but unverified copy must still block another copy with the same ID.
+            return new CheckedSource(null, manifest, null);
+        }
+    }
+
     private List<CheckedSource> workflowSources() throws IOException {
-        return scan(null, Integer.MAX_VALUE, (root, manifest) -> {
-            try {
-                return new CheckedSource(describe(root, manifest), manifest, RecoveryFiles.fileKey(root));
-            } catch (IOException unavailable) {
-                // A recognized but unverified copy must still block another copy with the same ID.
-                return new CheckedSource(null, manifest, null);
-            }
-        }, true);
+        return scan(null, Integer.MAX_VALUE, PaperStore::workflowSource, true);
+    }
+
+    private CheckedSource uniqueSource(String id) throws IOException {
+        checkInterrupted();
+        var matches = scan(id, 2, PaperStore::workflowSource, true);
+        checkInterrupted();
+        if (matches.size() > 1) throw new IOException("存在同一论文的多个副本，请先选择唯一的工作副本");
+        if (matches.isEmpty() || matches.getFirst().directoryKey == null) throw new IOException("找不到可读取的论文 " + id);
+        return matches.getFirst();
+    }
+
+    /** Read one paper and its checkpoint together. A changed or newly ambiguous copy invalidates the result. */
+    public <T> T readWorkflow(String id, WorkflowReader<T> reader) throws IOException {
+        validateId(id);
+        var entry = uniqueSource(id);
+        var workflow = entry.workflow();
+        var checkpoint = workflow.map(PaperStore::digest);
+        T result = entry.project(reader, workflow);
+        if (!entry.equals(uniqueSource(id)) || !checkpoint.equals(entry.workflow().map(PaperStore::digest))) {
+            throw new IOException("稿件或研究记录已变更，请重新核对。");
+        }
+        checkInterrupted();
+        return result;
     }
 
     private static HashMap<String, CheckedSource> uniqueSources(List<CheckedSource> entries) {

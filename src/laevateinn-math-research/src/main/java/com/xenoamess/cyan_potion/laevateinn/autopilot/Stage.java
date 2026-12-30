@@ -26,11 +26,9 @@ public interface Stage {
         }
 
         private ResearchRun checkedRun() throws IOException {
-            var saved = notebook.run(id()).orElseThrow(Context::changed);
-            if (!revision.equals(currentRevision()) || notebook.store().open(id()).versions().size() != edition) {
-                throw changed();
-            }
-            return saved;
+            var snapshot = notebook.researchSnapshot(id());
+            if (edition != snapshot.edition() || !revision.equals(snapshot.revision())) throw changed();
+            return snapshot.run().orElseThrow(Context::changed);
         }
 
         public void ensureCurrent() throws IOException {
