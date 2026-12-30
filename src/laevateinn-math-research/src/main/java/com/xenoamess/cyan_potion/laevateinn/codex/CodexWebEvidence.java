@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** One attempt only. Codex 0.180.0 reports even failed page opens as completed UI items. */
+/** Web items in a native turn. Codex 0.180.0 reports even failed page opens as completed UI items. */
 final class CodexWebEvidence {
     private enum Fault { NO_URL, FILTERED, BAD_STATUS, CONFLICT }
 
@@ -29,16 +29,41 @@ final class CodexWebEvidence {
     }
 
     private final Map<String, Call> calls = new LinkedHashMap<>();
+    private final Map<String, Call> settled = new LinkedHashMap<>();
+
+    // An interrupted POST can report both web completions before failing. Only an earlier
+    // tool round with its own usage increment is eligible. Do not retain queries or previews.
+    CodexWebEvidence retry(long before) {
+        var next = new CodexWebEvidence();
+        next.settled.putAll(settled);
+        if (before > 0) {
+            calls.forEach((id, call) -> {
+                if (call.fault == null && call.raw && call.completed && call.page != null
+                        && call.start < call.finish && call.finish < before) {
+                    next.settled.put(id, call);
+                }
+            });
+        }
+        return next;
+    }
+
+    List<String> withSettledPages(List<String> pages) {
+        if (settled.isEmpty()) return pages;
+        var prior = settled.values().stream().filter(c -> c.fault == null).map(c -> c.page);
+        return java.util.stream.Stream.concat(prior, pages.stream()).distinct().toList();
+    }
 
     void observe(JsonNode item, String method, long sequence) {
         String id = item.path("id").textValue();
         if (id == null || id.isBlank()) return;
         if ("item/started".equals(method)) {
+            settled.remove(id); // Reused IDs must qualify afresh.
             var previous = calls.putIfAbsent(id, new Call(sequence));
             if (previous != null && previous.fault == null) previous.fault = Fault.CONFLICT;
             return;
         }
         var call = calls.get(id);
+        if (call == null) call = settled.get(id); // A contrary terminal snapshot can still veto a page.
         if (call == null || call.fault != null) return;
         JsonNode action = item.path("action");
         String type = action.path("type").textValue();

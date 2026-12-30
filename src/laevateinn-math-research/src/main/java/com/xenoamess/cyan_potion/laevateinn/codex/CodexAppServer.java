@@ -587,8 +587,10 @@ public final class CodexAppServer implements AutoCloseable {
             this.baseline = baseline;
         }
 
-        void update(JsonNode usage, long sequence) {
-            if (invalid) return;
+        // Return true only for a new, fully attributable model request. A duplicate total
+        // emitted as the next POST disconnects is not a receipt for that POST.
+        boolean update(JsonNode usage, long sequence) {
+            if (invalid) return false;
             Counts next = Counts.read(usage.path("total"));
             Counts request = Counts.read(usage.path("last"));
             if (next == null || request == null
@@ -603,7 +605,10 @@ public final class CodexAppServer implements AutoCloseable {
                 total = next;
                 last = request;
                 lastUpdate = sequence;
+                return !invalid && previous != null && request.equals(increment)
+                        && request.input > 0 && request.output > 0;
             }
+            return false;
         }
 
         // A receipt from before a retry can prove acceptance without covering the entire turn.
@@ -762,6 +767,7 @@ public final class CodexAppServer implements AutoCloseable {
         var starts = new HashMap<String, MessageStart>();
         long answerStarted = 0;
         long lastRetry = 0;
+        long settledSearchBefore = 0;
         boolean resetOnSteer = onDelta instanceof SteerPreview preview && preview.resetOnSteer();
         long previewAfter = 0;
         long lastTool = 0;
@@ -861,7 +867,8 @@ public final class CodexAppServer implements AutoCloseable {
                 List<String> pages;
                 List<String> opened;
                 synchronized (this) {
-                    long after = Math.max(steerBefore(active, frame.sequence()), lastRetry);
+                    long steer = steerBefore(active, frame.sequence());
+                    long after = Math.max(steer, lastRetry);
                     long boundary = Math.max(turnStarted, after);
                     if (searches != null) searches.diagnose(false, boundary, answerStarted);
                     pages = searches == null ? List.of() : searches.pages(boundary, answerStarted);
@@ -875,6 +882,11 @@ public final class CodexAppServer implements AutoCloseable {
                     }
                     long receiptAfter = answerStarted > compacted ? Math.max(after, compacted) : after;
                     Counts snapshot = compacting ? null : usage.snapshot(receiptAfter);
+                    if (searches != null && snapshot != null && lastRetry > 0
+                            && steer == 0 && compacted == 0
+                            && !recover && answerStarted > lastRetry) {
+                        pages = searches.withSettledPages(pages);
+                    }
                     counts = snapshot == null || tokenBaseline == null ? null : snapshot.minus(tokenBaseline);
                     tokenBaseline = snapshot;
                     this.turn = null;
@@ -936,17 +948,23 @@ public final class CodexAppServer implements AutoCloseable {
             } else if ("thread/tokenUsage/updated".equals(method)) {
                 // During compaction 0.180.0 re-emits the prior receipt and an estimate with no
                 // input/output breakdown. The next model receipt includes the summary in its total.
-                if (!compacting) usage.update(params.path("tokenUsage"), frame.sequence());
+                long previous = usage.lastUpdate;
+                if (!compacting && usage.update(params.path("tokenUsage"), frame.sequence())
+                        && compacted == 0 && lastSteer == 0 && searches != null && citations == null && draw == null
+                        && lastTool > Math.max(progressAfter, previous)) {
+                    settledSearchBefore = frame.sequence();
+                }
             } else if ("error".equals(method)) {
                 if (params.path("willRetry").booleanValue()) {
                     lastRetry = frame.sequence();
                     if (summaries != null) summaries.retry();
                     pendingSearches.clear();
-                    // Native retries can reuse both IDs. Require a new page and answer even
-                    // when the interrupted attempt already emitted both item completions.
+                    // An earlier, settled tool round stays in the native input. The interrupted
+                    // POST itself cannot supply evidence, even with both web item completions.
                     if (searches != null) {
                         searches.diagnose(true, Math.max(turnStarted, lastSteer), frame.sequence());
-                        searches = new CodexWebEvidence();
+                        searches = searches.retry(settledSearchBefore);
+                        settledSearchBefore = 0;
                     }
                     if (citations != null) citations = new CodexChatCitations();
                     answerId = null;

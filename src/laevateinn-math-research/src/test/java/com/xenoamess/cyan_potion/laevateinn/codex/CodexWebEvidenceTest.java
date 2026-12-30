@@ -48,6 +48,31 @@ final class CodexWebEvidenceTest {
         evidence.observe(item, method, ++sequence);
     }
 
+    @Test void retryKeepsOnlyPagesBeforeSettlementAndNeverPromotesTheInterruptedPost() {
+        page("first", FIRST);
+        long paid = ++sequence;
+        page("second", SECOND);
+        var retry = evidence.retry(paid);
+        assertEquals(List.of(), retry.pages(0, Long.MAX_VALUE));
+        assertEquals(List.of(), retry.chatOpenedPages(0, Long.MAX_VALUE));
+        assertFalse(retry.searched(0, Long.MAX_VALUE));
+        assertEquals(List.of(FIRST), retry.withSettledPages(List.of()));
+        assertEquals(List.of(FIRST, SECOND), retry.retry(0).withSettledPages(List.of(FIRST, SECOND)));
+    }
+
+    @Test void terminalConflictOrReusedIdVoidsTheEarlierReceipt() {
+        page("first", FIRST);
+        page("second", SECOND);
+        var retry = evidence.retry(++sequence);
+        retry.observe(ui("first", SECOND), SNAPSHOT, ++sequence);
+        assertEquals(List.of(SECOND), retry.withSettledPages(List.of()));
+        retry.observe(start("second"), START, ++sequence);
+        assertTrue(retry.withSettledPages(List.of()).isEmpty());
+        retry.observe(raw("second", FIRST), RAW, ++sequence);
+        retry.observe(ui("second", FIRST), UI, ++sequence);
+        assertEquals(List.of(FIRST), retry.pages(0, Long.MAX_VALUE));
+    }
+
     private void page(String id, String url) {
         observe(START, start(id));
         observe(UI, ui(id, url));
