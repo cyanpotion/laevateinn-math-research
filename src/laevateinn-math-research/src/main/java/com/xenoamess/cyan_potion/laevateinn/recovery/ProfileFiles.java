@@ -153,6 +153,41 @@ public final class ProfileFiles {
         return target;
     }
 
+    /** Read all explicitly started research for this profile and collection. */
+    public static Optional<byte[]> readDeskResume(Path profile, String scope) throws IOException {
+        return readComplete(deskFile(profile, "desk-resume", scope));
+    }
+
+    /** Merge starts, pauses and completions under the same profile lock. */
+    public static void updateDeskResume(Path profile, String scope, Edit edit) throws IOException {
+        updateFile(deskFile(profile, "desk-resume", scope), edit, true);
+    }
+
+    /** Read first receipt times for a paper's instructions. */
+    public static Optional<byte[]> readDeskTimes(Path profile, String scope) throws IOException {
+        return readComplete(deskFile(profile, "desk-times", scope));
+    }
+
+    /** Atomically merge newly observed receipt times. */
+    public static void updateDeskTimes(Path profile, String scope, Edit edit) throws IOException {
+        updateFile(deskFile(profile, "desk-times", scope), edit, true);
+    }
+
+    /** Read the complete history of public tool events for one paper. */
+    public static Optional<byte[]> readDeskActivity(Path profile, String scope) throws IOException {
+        return readComplete(deskFile(profile, "desk-activity", scope));
+    }
+
+    /** Atomically update the paper's activity without truncating earlier events. */
+    public static void updateDeskActivity(Path profile, String scope, Edit edit) throws IOException {
+        updateFile(deskFile(profile, "desk-activity", scope), edit, true);
+    }
+
+    private static Path deskFile(Path profile, String category, String scope) throws IOException {
+        if (scope == null || !scope.matches("[0-9a-f]{64}")) throw new IOException("研究桌档案标识无效。");
+        return file(profile, category, scope + ".tsv");
+    }
+
     /** Read the existing profile/collection queue by its verified size, without a per-profile byte quota. */
     public static Optional<byte[]> readTopicQueue(Path profile, String scope) throws IOException {
         return readComplete(topicQueueFile(profile, scope));

@@ -199,6 +199,24 @@ class ProfileFilesTest {
         assertArrayEquals(new byte[]{1, 2}, ProfileFiles.read(profile(), "reference-desk", file, 2).orElseThrow());
     }
 
+    @Test void deskRecordsKeepDistinctCategoriesAndUseOnlyCanonicalKeys() throws IOException {
+        String scope = "1a".repeat(32);
+        for (String invalid : List.of("", "../" + scope, scope + ".tsv", "A".repeat(64))) {
+            assertThrows(IOException.class, () -> ProfileFiles.readDeskResume(profile(), invalid));
+            assertThrows(IOException.class, () -> ProfileFiles.updateDeskTimes(profile(), invalid, old -> fail()));
+            assertThrows(IOException.class, () -> ProfileFiles.readDeskActivity(profile(), invalid));
+        }
+        assertTrue(Files.notExists(profile()));
+        byte[] large = new byte[16 * 1024 * 1024 + 1];
+        large[large.length - 1] = 1;
+        ProfileFiles.updateDeskResume(profile(), scope, old -> large);
+        ProfileFiles.updateDeskTimes(profile(), scope, old -> new byte[]{2});
+        ProfileFiles.updateDeskActivity(profile(), scope, old -> new byte[]{3});
+        assertArrayEquals(large, ProfileFiles.readDeskResume(profile(), scope).orElseThrow());
+        assertArrayEquals(new byte[]{2}, ProfileFiles.readDeskTimes(profile(), scope).orElseThrow());
+        assertArrayEquals(new byte[]{3}, ProfileFiles.readDeskActivity(profile(), scope).orElseThrow());
+    }
+
     @Test void queueAccessUsesOnlyTheExactLegacyFilenameAndTheSameSafeRecordChecks() throws IOException {
         String scope = "1a".repeat(32);
         for (String invalid : List.of("", "a", "A".repeat(64), "a".repeat(65), "../" + scope, scope + ".txt")) {
