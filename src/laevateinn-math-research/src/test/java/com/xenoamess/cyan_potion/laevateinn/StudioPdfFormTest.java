@@ -114,6 +114,32 @@ final class StudioPdfFormTest {
         assertEquals(List.of(home.resolve("论文 𝑥 draft.pdF").toAbsolutePath().toString()), submitted);
     }
 
+    @Test void aWholeSelectionCanBeUndoneAndAnEditedListCannotOpenLegacyImport() throws IOException {
+        var callbacks = new ArrayList<PdfFilePicker.FilesReply>();
+        form.request(TITLE, "", submitted::add);
+        form.pdfFiles(callbacks::add, () -> fail("A pending or edited PDF selection must survive"));
+        var legacy = paint().find("legacy_import");
+        assertTrue(legacy.nativeOnly());
+        assertTrue(legacy.x() + legacy.w() <= canvas.find(CHOOSE).x());
+        click(CHOOSE);
+        assertNull(paint().find("legacy_import"));
+        form.click("legacy_import", 0, 0);
+        Path first = home.resolve("手稿 甲.pdf");
+        Path second = home.resolve("手稿 乙.pdf");
+        callbacks.getFirst().complete(List.of(first, second), "");
+        assertNull(paint().find("legacy_import"));
+        form.click("legacy_import", 0, 0);
+        assertTrue(submitted.isEmpty());
+        click("form_undo");
+        assertNull(paint().find("form_confirm"));
+        click("form_redo");
+        click("form_confirm");
+        assertEquals(List.of(first + "\n" + second), submitted);
+        form.request(TITLE, "", submitted::add);
+        form.pdfPicker(picks::add);
+        assertNull(paint().find("legacy_import"));
+    }
+
     @Test void staleResultsCannotCompleteTheNextPickOrOverwriteANewerEdit() throws Exception {
         form.request(TITLE, "first", submitted::add);
         form.pdfPicker(picks::add);

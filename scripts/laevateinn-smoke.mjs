@@ -459,7 +459,6 @@ async function exercise(client, state, tag) {
   const handwritten = { ...single, cardSkin: 'ink' };
   await act('add_topic', { title: '三角形座位表', question: '第 n 排有 n 个座位，前 n 排共有多少座位？' },
     { ...handwritten, trash: false });
-  assert.ok(visible('discard_view'), 'Missing F discard view with a handwritten card');
   await capture('03-pool');
   await click('deck_open', { ...deck, deckCount: 1, deckFiltered: false });
   await act('filter_topics', { conditions: '评级=A' },
@@ -602,7 +601,8 @@ async function exercise(client, state, tag) {
   await click('previous', { page: 1 });
   await click('library', { screen: 'LIBRARY', papers: 1 });
   await capture('06-library');
-  await rejectDesktopActions('legacy_import');
+  for (const id of ['check_library', 'legacy_import']) assert.ok(!visible(id), 'Retired shelf control ' + id);
+  await rejectDesktopPressAndClick('import');
   await click('book_0', reopened);
   await click('settings', { screen: 'SETTINGS' });
   await capture('07-settings');

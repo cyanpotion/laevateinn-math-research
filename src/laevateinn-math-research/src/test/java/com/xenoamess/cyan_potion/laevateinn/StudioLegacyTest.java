@@ -44,7 +44,13 @@ class StudioLegacyTest {
     }
 
     private Dialog preview(ResearchSession room, Path source) throws Exception {
+        var legacyEditor = room.editor;
+        room.nativeEditor();
+        local(room, "import");
+        assertTrue(room.formOpen());
+        room.editor = legacyEditor;
         local(room, "legacy_import");
+        assertFalse(room.formOpen());
         dialogs.remove().confirm.accept(source.toString());
         await(room);
         assertFalse(dialogs.isEmpty(), () -> room.message);

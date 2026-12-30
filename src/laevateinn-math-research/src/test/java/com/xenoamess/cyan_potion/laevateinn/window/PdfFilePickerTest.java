@@ -52,6 +52,32 @@ class PdfFilePickerTest {
         return reply;
     }
 
+    @Test void multipleSelectionKeepsPathsInOrderRejectsInjectedLinesAndSeparatesCancelFromFailure() throws Exception {
+        Path deep = Path.of("中文目录/".repeat(65), "深层文件.PdF").toAbsolutePath();
+        File named = new File("同名 论文.pdf");
+        var picked = pickFiles(named, new File("private.txt"), new File("bad\ninjection.pdf"), deep.toFile());
+        assertEquals(List.of(named.toPath().toAbsolutePath(), deep), picked.paths());
+        assertTrue(picked.warning().contains("2"));
+        assertFalse(picked.warning().contains("private"));
+        assertEquals(new Batch(List.of(), ""), pickFiles());
+        assertEquals(new Batch(List.of(deep), ""), pickFiles(deep.toFile()));
+        var invalid = pickFiles(new File("private.jpg"));
+        assertTrue(invalid.paths().isEmpty());
+        assertFalse(invalid.warning().isEmpty());
+    }
+
+    private record Batch(List<Path> paths, String warning) {}
+
+    private static Batch pickFiles(File... selected) throws Exception {
+        var result = new CompletableFuture<Batch>();
+        PdfFilePicker.chooseFiles((paths, warning) -> result.complete(new Batch(paths, warning)),
+                () -> new PdfFilePicker.Dialog() {
+                    @Override public File[] select() { return selected; }
+                    @Override public void close() {}
+                });
+        return result.get(5, TimeUnit.SECONDS);
+    }
+
     @Test void onlyOnePdfIsReturnedAndThePathIsAbsoluteAndNormalized() throws Exception {
         var path = choose(() -> new File[]{new File("drafts/../资料 (中文)/论文 1（甲）.PdF")}, false);
         assertEquals(new Result(Path.of("资料 (中文)", "论文 1（甲）.PdF").toAbsolutePath(), ""), path);

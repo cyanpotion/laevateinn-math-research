@@ -116,6 +116,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
     final StudioForm form = new StudioForm();
     Consumer<PdfFilePicker.Reply> pdfChooser = PdfFilePicker::choose;
+    Consumer<PdfFilePicker.FilesReply> pdfImportChooser = PdfFilePicker::chooseFiles;
     final StudioChoiceMenu picker = new StudioChoiceMenu();
     private int secretScope;
     final StudioApproval approval = new StudioApproval(this::accountUpdate);
@@ -849,7 +850,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case DAILY -> "今天要不要从桌角的一封信开始？";
             case POST -> "这些话，等你有空的时候再看就好。";
             case POOL -> discards ? "待核题可以继续核查前作。捞回 F 废牌前，请先读一读落选原因。" : trash ? "丢弃的题目仍可放回思维池。" : "可以手动指定选题，也可以抽取一批方向。开题前，先读一读问题。";
-            case LIBRARY -> unavailable > 0 ? "有 " + unavailable + " 条记录无法读取，已暂时隐藏。请从论文工具检查论文库。"
+            case LIBRARY -> unavailable > 0 ? "有 " + unavailable + " 条记录无法读取，已暂时隐藏。请保留原件并核对论文目录。"
                     : "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
             case READER -> "上下滚动，左右翻页。按 Esc 回到研究桌。";
             case DESK -> "每篇论文单独保存。博士的建议需要复核。";
@@ -2355,7 +2356,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         open(saved, 0, 0);
                     });
             case "note" -> editInstruction("", "");
-            case "legacy_import" -> StudioLegacy.request(this, this::refresh);
             case "legacy_source" -> {
                 if (!legacyText || kind != Notebook.Kind.IMPORTED || edition != 1 || screen != Screen.DESK)
                     throw new IllegalStateException();
@@ -2379,19 +2379,27 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         });
             }
             case "import" -> {
-                editPdfPath("本机 PDF 绝对路径  ·  选择文件或粘贴路径，确认后导入只读副本", value -> {
-                    Path path = Path.of(value.strip().replaceAll("^\"|\"$", ""));
-                    if (!path.isAbsolute()) throw new IllegalArgumentException();
+                edit("导入 PDF  ·  可多选文件或粘贴绝对路径，每行一份。确认后保存只读副本，原件不变。", "", value -> {
+                    var entries = value.lines().filter(line -> !line.isBlank()).toList();
+                    if (entries.size() > 1) {
+                        StudioPdfImport.batch(this, entries, this::applyShelf);
+                        return;
+                    }
                     Paper imported;
                     try {
-                        imported = notebook.importPdf(path);
-                    } catch (IOException unavailable) {
+                        imported = notebook.importPdf(StudioPdfImport.path(entries.getFirst()));
+                    } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
                         message = "未能导入 PDF。请重新选择可读、未加密的本机原件，并检查论文目录能否写入。";
                         return;
                     }
                     refresh();
                     open(imported, 0, 0);
                 });
+                if (editor == approval && form.showing()) {
+                    form.pdfFiles(picked -> pdfImportChooser.accept((paths, warning) ->
+                            accountUpdate(() -> picked.complete(paths, warning))),
+                            researchInProgress() ? null : () -> StudioLegacy.request(this, this::refresh));
+                }
             }
             case "folder" -> openPaperFolder();
             case "usage" -> Desktop.getDesktop().browse(URI.create("https://chatgpt.com/settings/usage"));

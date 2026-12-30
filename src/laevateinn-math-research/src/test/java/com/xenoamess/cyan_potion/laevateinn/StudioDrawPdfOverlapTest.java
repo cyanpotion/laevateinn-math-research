@@ -80,7 +80,7 @@ final class StudioDrawPdfOverlapTest {
         room = new ResearchSession(home, profile, false, advisor);
         room.accounts.refresh.close();
         room.nativeEditor();
-        room.pdfChooser = picked -> picked.accept(pdf);
+        room.pdfImportChooser = picked -> picked.complete(List.of(pdf), "");
         advisor.login(advisor.addAccount("合成单抽账号"));
         assertTrue(advisor.followPriority());
         advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
@@ -150,7 +150,7 @@ final class StudioDrawPdfOverlapTest {
     @ParameterizedTest @EnumSource(First.class)
     void backgroundResultWaitsForTheReaderToReturnToThePool(First first) throws Exception {
         String existing = first == First.DRAW ? importPdf() : null;
-        click("pool", "draw_1", "form_confirm");
+        click("pool", "deck_draw", "draw_1", "form_confirm");
         assertTrue(room.approval.showing());
         assertEquals(0, posts.get());
         click("approval_confirm");

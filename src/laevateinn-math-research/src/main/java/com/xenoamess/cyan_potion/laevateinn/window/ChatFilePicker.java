@@ -1,7 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
 import org.lwjgl.system.MemoryStack;
-import org.lwjgl.system.MemoryUtil;
 
 import java.awt.AWTError;
 import java.awt.EventQueue;
@@ -81,33 +80,7 @@ public final class ChatFilePicker {
     private static File[] selectWindows() {
         if (NFD_Init() != NFD_OKAY) throw new IllegalStateException();
         try (var stack = MemoryStack.stackPush()) {
-            var output = stack.callocPointer(1);
-            int status = NFD_OpenDialogMultiple(output, null, (CharSequence) null);
-            if (status == NFD_CANCEL) return new File[0];
-            long set = output.get(0);
-            if (status != NFD_OKAY || set == 0) throw new IllegalStateException();
-            try {
-                var count = stack.callocInt(1);
-                if (NFD_PathSet_GetCount(set, count) != NFD_OKAY || count.get(0) <= 0) {
-                    throw new IllegalStateException();
-                }
-                var files = new File[count.get(0)];
-                var path = stack.callocPointer(1);
-                for (int i = 0; i < files.length; i++) {
-                    path.put(0, 0);
-                    if (NFD_PathSet_GetPath(set, i, path) != NFD_OKAY || path.get(0) == 0) {
-                        throw new IllegalStateException();
-                    }
-                    try {
-                        files[i] = new File(MemoryUtil.memUTF8(path.get(0)));
-                    } finally {
-                        NFD_PathSet_FreePath(path.get(0));
-                    }
-                }
-                return files;
-            } finally {
-                NFD_PathSet_Free(set);
-            }
+            return WindowsFileSelection.multiple(stack, null);
         } finally {
             NFD_Quit();
         }

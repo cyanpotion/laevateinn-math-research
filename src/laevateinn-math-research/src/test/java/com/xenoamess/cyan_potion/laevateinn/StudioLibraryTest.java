@@ -77,18 +77,18 @@ final class StudioLibraryTest {
                     Kind.NOTES, Kind.COMPLETED, Kind.IMPORTED);
             session.hovered = "book_0";
             var canvas = new StudioCanvas();
-            assertEquals(Set.of("import", "legacy_import", "check_library", "next", "book_0", "book_1", "book_2", "book_3", "book_4", "book_5"),
+            assertEquals(Set.of("import", "next", "book_0", "book_1", "book_2", "book_3", "book_4", "book_5"),
                     paint(canvas, session));
             assertTrue(canvas.find("import").nativeOnly());
             assertEquals("book_0", canvas.hit(135, 207));
             session.shelf = 1;
             session.hovered = "book_6";
-            assertEquals(Set.of("import", "legacy_import", "check_library", "previous", "book_6"), paint(canvas, session));
+            assertEquals(Set.of("import", "previous", "book_6"), paint(canvas, session));
             assertEquals("book_6", canvas.hit(135, 212));
         }
     }
 
-    @Test void unreadableShelfCanRunAndExitTheReadOnlyInspectionWithoutAnOpenPaper(@TempDir Path root)
+    @Test void unreadableShelfKeepsImportAndRebuildButOnlyPaperToolsOfferTheCheck(@TempDir Path root)
             throws Exception {
         try (var s = new ResearchSession(root, root.resolve("profile"), false)) {
             var card = s.notebook.topics().add("Paths", "Count the paths.");
@@ -99,12 +99,19 @@ final class StudioLibraryTest {
             assertEquals(1, s.unavailable);
             assertTrue(s.papers.isEmpty());
             var canvas = new StudioCanvas();
-            assertEquals(Set.of("check_library", "verify_zip", "import", "legacy_import"), paint(canvas, s));
+            assertEquals(Set.of("verify_zip", "import"), paint(canvas, s));
             assertTrue(canvas.find("verify_zip").nativeOnly());
             assertEquals("verify_zip", canvas.hit(520, 151));
-            assertEquals("check_library", canvas.hit(391, 151));
+            assertNull(canvas.find("check_library"));
+            assertThrows(IllegalArgumentException.class, () -> press(s, "check_library"));
+            assertThrows(IllegalArgumentException.class, () -> press(s, "legacy_import"));
+
+            var another = s.notebook.topics().add("Stars", "Count leaves.");
+            s.notebook.start(another.id(), "stable");
+            press(s, "library");
+            press(s, "book_0");
+            press(s, "paper_tools");
             press(s, "check_library");
-            assertFalse(paint(canvas, s).contains("verify_zip"));
             long start = System.nanoTime();
             while (!s.progress.isEmpty() && System.nanoTime() - start < Duration.ofSeconds(15).toNanos()) {
                 s.tick();
@@ -113,8 +120,7 @@ final class StudioLibraryTest {
             assertEquals(ResearchSession.Screen.REPORT, s.screen);
             assertTrue(s.report.contains("只读自检"));
             press(s, "report_close");
-            assertEquals(ResearchSession.Screen.LIBRARY, s.screen);
-            assertTrue(paint(canvas, s).contains("verify_zip"));
+            assertEquals(ResearchSession.Screen.PAPER_TOOLS, s.screen);
             assertEquals("invalid", Files.readString(state));
         }
     }
@@ -140,7 +146,7 @@ final class StudioLibraryTest {
             assertFalse(paint(canvas, s).contains("last_page"));
             assertTrue(canvas.find("shelf_knowledge").nativeOnly());
             assertEquals("shelf_knowledge", canvas.hit(268, 151));
-            assertEquals("check_library", canvas.hit(391, 151));
+            assertNull(canvas.find("check_library"));
             assertFalse(paint(canvas, s).contains("verify_zip"));
             assertTrue(StudioLibrary.hint(Kind.COMPLETED, paper).contains("源文件"));
             assertTrue(StudioLibrary.hint(Kind.COMPLETED, paper).contains("研究历程"));

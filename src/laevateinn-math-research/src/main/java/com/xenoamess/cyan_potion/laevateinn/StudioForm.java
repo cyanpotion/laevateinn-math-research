@@ -7,6 +7,7 @@ import java.awt.GradientPaint;
 import java.awt.datatransfer.Clipboard;
 import java.util.List;
 import java.util.Objects;
+import java.util.StringJoiner;
 import java.util.function.Consumer;
 
 import static org.lwjgl.glfw.GLFW.*;
@@ -21,7 +22,8 @@ final class StudioForm implements ResearchSession.Prompt {
     private StudioChatInput body;
     private StudioChatInput dragging;
     private Consumer<String> submit;
-    private Consumer<PdfFilePicker.Reply> pdfPicker;
+    private Consumer<PdfFilePicker.FilesReply> pdfPicker;
+    private Runnable legacyImport;
     private DeclarationChoice declaration;
     private int pendingPick, articleLine;
     private String heading, instructions, original, hint;
@@ -81,10 +83,16 @@ final class StudioForm implements ResearchSession.Prompt {
         if (showing() && pdfPicker == null && articleLine == 0) declaration = choice;
     }
 
-    /** Only the local PDF import form opts in, independently of its caption. */
+    /** A submission copy always uses the single-file dialog. */
     void pdfPicker(Consumer<PdfFilePicker.Reply> picker) {
+        pdfFiles(reply -> picker.accept((path, warning) ->
+                reply.complete(path == null ? List.of() : List.of(path), warning)), null);
+    }
+
+    void pdfFiles(Consumer<PdfFilePicker.FilesReply> picker, Runnable legacyImport) {
         if (!showing()) return;
         pdfPicker = picker;
+        this.legacyImport = legacyImport;
         pendingPick = 0;
     }
 
@@ -102,22 +110,29 @@ final class StudioForm implements ResearchSession.Prompt {
         nextScope();
         int ticket = pendingPick = scope();
         try {
-            pdfPicker.accept((path, warning) -> {
+            pdfPicker.accept((paths, warning) -> {
                 if (pendingPick != ticket) return;
                 pendingPick = 0;
                 if (scope() != ticket) return;
                 nextScope();
                 if (!before.equals(body.text())) return;
-                hint = warning;
-                if (path == null) return;
-                String absolute = path.toAbsolutePath().toString();
-                if (absolute.codePoints().anyMatch(Character::isISOControl)) {
-                    hint = "路径含无效字符，请重新选择。";
+                if (paths.isEmpty()) {
+                    hint = warning;
                     return;
+                }
+                var lines = new StringJoiner("\n");
+                for (var path : paths) {
+                    String absolute = path.toAbsolutePath().toString();
+                    if (absolute.codePoints().anyMatch(Character::isISOControl)) {
+                        hint = "路径含无效字符，请重新选择。";
+                        return;
+                    }
+                    lines.add(absolute);
                 }
                 focusLineNumber(false);
                 body.select(0, before.length());
-                type(absolute);
+                type(lines.toString());
+                hint = warning;
             });
         } catch (RuntimeException unavailable) {
             if (pendingPick != ticket) return;
@@ -130,6 +145,7 @@ final class StudioForm implements ResearchSession.Prompt {
         submit = null;
         articleLine = 0;
         pdfPicker = null;
+        legacyImport = null;
         declaration = null;
         pendingPick = 0;
         dragging = null;
@@ -264,6 +280,12 @@ final class StudioForm implements ResearchSession.Prompt {
                 dragging.clickInComposer(x, y);
             }
             case "form_choose_pdf" -> choosePdf();
+            case "legacy_import" -> {
+                if (legacyImport == null || !body.text().isEmpty() || pendingPick != 0) return;
+                var open = legacyImport;
+                clear();
+                open.run();
+            }
             case "form_declaration" -> { if (declaration != null) declaration.enabled = !declaration.enabled; }
             case "form_article_error" -> { if (articleLine > 0) articleError(submit, articleLine); }
             case "form_jump" -> startJump();
@@ -321,7 +343,10 @@ final class StudioForm implements ResearchSession.Prompt {
         if (articleLine > 0) {
             c.button("form_article_error", "定位错误", 710, top + 21, 134, 40, false, true);
         } else if (pdfPicker != null) {
-            if (pendingPick == 0) c.button("form_choose_pdf", "选择文件", 710, top + 21, 134, 40, false, true);
+            if (legacyImport != null && body.text().isEmpty() && pendingPick == 0 && pages() == 1) {
+                c.button("legacy_import", "导入旧稿", 557, top + 21, 134, 40, false, true);
+            }
+            if (pendingPick == 0) c.button("form_choose_pdf", "选择文件", 710, top + 21, 134, 40, true, true);
             else c.disabledButton("选择中…", 710, top + 21, 134, 40);
         } else if (declaration != null)
             checkbox(c, "form_declaration", "修改声明", 710, top + 21, 134, declaration.enabled);

@@ -11,6 +11,8 @@ import java.awt.Frame;
 import java.awt.GraphicsEnvironment;
 import java.io.File;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -19,7 +21,7 @@ import java.util.function.Supplier;
 
 import static org.lwjgl.util.nfd.NativeFileDialog.*;
 
-/** Native single-file selection. The importer remains responsible for validating the PDF. */
+/** Single submission copy or multi-select shelf import. The importer remains responsible for validating the PDF. */
 public final class PdfFilePicker {
     private static final AtomicBoolean OPEN = new AtomicBoolean();
 
@@ -37,11 +39,23 @@ public final class PdfFilePicker {
         @Override default void accept(Path path) { complete(path, ""); }
     }
 
+    @FunctionalInterface
+    public interface FilesReply {
+        void complete(List<Path> paths, String warning);
+    }
+
     public static void choose(Reply callback) {
-        choose(callback, () -> {
-            if (GraphicsEnvironment.isHeadless()) throw new java.awt.HeadlessException();
-            return System.getProperty("os.name", "").startsWith("Windows") ? new WindowsDialog() : new NativeDialog();
-        });
+        choose(callback, () -> dialog(false));
+    }
+
+    public static void chooseFiles(FilesReply callback) {
+        chooseFiles(callback, () -> dialog(true));
+    }
+
+    private static Dialog dialog(boolean multiple) {
+        if (GraphicsEnvironment.isHeadless()) throw new java.awt.HeadlessException();
+        return System.getProperty("os.name", "").startsWith("Windows")
+                ? new WindowsDialog(multiple) : new NativeDialog(multiple);
     }
 
     interface Dialog extends AutoCloseable {
@@ -52,13 +66,17 @@ public final class PdfFilePicker {
     // AWT's single-select dialog on Windows can return a truncated non-path beyond MAX_PATH.
     // NFD uses the shell's single-file picker and returns the full UTF-8 path.
     private static final class WindowsDialog implements Dialog {
-        WindowsDialog() {
+        private final boolean multiple;
+
+        WindowsDialog(boolean multiple) {
+            this.multiple = multiple;
             if (NFD_Init() != NFD_OKAY) throw new IllegalStateException();
         }
 
         @Override public File[] select() {
             try (var stack = MemoryStack.stackPush()) {
                 var filter = NFDFilterItem.malloc(1, stack).name(stack.UTF8("PDF")).spec(stack.UTF8("pdf"));
+                if (multiple) return WindowsFileSelection.multiple(stack, filter);
                 var output = stack.callocPointer(1);
                 int status = NFD_OpenDialog(output, filter, (CharSequence) null);
                 if (status == NFD_CANCEL) return new File[0];
@@ -76,10 +94,14 @@ public final class PdfFilePicker {
     }
 
     private static final class NativeDialog implements Dialog {
-        private final FileDialog dialog = new FileDialog((Frame) null, "选择 PDF 文件", FileDialog.LOAD);
+        private final FileDialog dialog;
+
+        NativeDialog(boolean multiple) {
+            dialog = new FileDialog((Frame) null, multiple ? "选择 PDF 文件（可多选）" : "选择 PDF 文件", FileDialog.LOAD);
+            dialog.setMultipleMode(multiple);
+        }
 
         @Override public File[] select() {
-            dialog.setMultipleMode(false);
             dialog.setFilenameFilter((directory, name) -> pdf(name));
             dialog.setVisible(true);
             return dialog.getFiles();
@@ -88,20 +110,30 @@ public final class PdfFilePicker {
         @Override public void close() { dialog.dispose(); }
     }
 
-    private record Selection(Path path, String warning) {}
-    private static final Selection UNAVAILABLE = new Selection(null, "无法使用文件选择器，请填写 PDF 的绝对路径。");
+    private record Selection(List<Path> paths, String warning) {}
+    private static final Selection UNAVAILABLE = new Selection(List.of(), "无法使用文件选择器，请填写 PDF 的绝对路径。");
 
     static void choose(Reply callback, Supplier<Dialog> dialogs) {
+        chooseFiles((paths, warning) -> {
+            if (paths.size() > 1 || !paths.isEmpty() && !warning.isEmpty()) {
+                callback.complete(null, "请选择一个 PDF 文件，或填写 PDF 的绝对路径。");
+            } else {
+                callback.complete(paths.isEmpty() ? null : paths.getFirst(), warning);
+            }
+        }, dialogs);
+    }
+
+    static void chooseFiles(FilesReply callback, Supplier<Dialog> dialogs) {
         // A form can be discarded while its native window is still open. Claim the picker before
         // posting to the EDT so a new request cannot queue a second modal window behind it.
         if (!OPEN.compareAndSet(false, true)) {
-            CompletableFuture.runAsync(() -> callback.complete(null, "已有文件选择窗口，请先完成或取消选择。"));
+            CompletableFuture.runAsync(() -> callback.complete(List.of(), "已有文件选择窗口，请先完成或取消选择。"));
             return;
         }
         var result = new CompletableFuture<Selection>();
         result.thenAccept(selected -> {
             OPEN.set(false);
-            callback.complete(selected.path(), selected.warning());
+            callback.complete(selected.paths(), selected.warning());
         });
         try {
             EventQueue.invokeLater(() -> result.complete(selection(dialogs)));
@@ -114,12 +146,20 @@ public final class PdfFilePicker {
     private static Selection selection(Supplier<Dialog> dialogs) {
         try (var dialog = dialogs.get()) {
             var files = dialog.select();
-            if (files != null && files.length == 0) return new Selection(null, "");
-            // Native dialogs can ignore filename filters or accept a directly typed path.
-            if (files == null || files.length != 1 || files[0] == null || !pdf(files[0].getName())) {
-                return new Selection(null, "请选择一个 PDF 文件，或填写 PDF 的绝对路径。");
+            if (files == null) return UNAVAILABLE;
+            var paths = new ArrayList<Path>(files.length);
+            for (var file : files) {
+                // Dialogs can ignore filters. One entry must never inject another line in the editable form.
+                if (file == null || !pdf(file.getName()) || file.getPath().codePoints().anyMatch(Character::isISOControl))
+                    continue;
+                try {
+                    paths.add(file.toPath().toAbsolutePath().normalize());
+                } catch (java.nio.file.InvalidPathException invalid) {
+                    // Keep the other selections.
+                }
             }
-            return new Selection(files[0].toPath().toAbsolutePath().normalize(), "");
+            int skipped = files.length - paths.size();
+            return new Selection(List.copyOf(paths), skipped == 0 ? "" : "已跳过 " + skipped + " 项，请选择有效的 PDF 文件。");
         } catch (RuntimeException | AWTError | LinkageError unavailable) {
             return UNAVAILABLE;
         }

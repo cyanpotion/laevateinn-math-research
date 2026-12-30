@@ -3,14 +3,16 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
-import java.util.function.Consumer;
+import java.util.List;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
@@ -19,12 +21,12 @@ import static org.lwjgl.glfw.GLFW.*;
 /** Headless shelf journey. Only the OS picker is substituted, all imported documents are local test PDFs. */
 final class StudioPdfImportJourneyTest {
     @TempDir Path root;
-    private final ArrayDeque<Consumer<Path>> replies = new ArrayDeque<>();
+    private final ArrayDeque<PdfFilePicker.FilesReply> replies = new ArrayDeque<>();
 
     private ResearchSession open() throws IOException {
         var room = new ResearchSession(root.resolve("game"), root.resolve("profile"), false);
         room.nativeEditor();
-        room.pdfChooser = replies::add;
+        room.pdfImportChooser = replies::add;
         room.nativeCapture(() -> fail("A private PDF path must not reach the framebuffer capture"));
         return room;
     }
@@ -46,7 +48,7 @@ final class StudioPdfImportJourneyTest {
             desktopOnly(room, "form_choose_pdf");
             assertTrue(replies.isEmpty());
             click(room, "form_choose_pdf");
-            replies.remove().accept(source);
+            replies.remove().complete(List.of(source), "");
             assertFalse(visible(room, "form_confirm"));
             room.tick();
             assertTrue(visible(room, "form_confirm"));
@@ -59,7 +61,7 @@ final class StudioPdfImportJourneyTest {
             click(room, "form_choose_pdf");
             room.chatKey(GLFW_KEY_ENTER, GLFW_MOD_CONTROL);
             assertTrue(room.formOpen());
-            replies.remove().accept(null);
+            replies.remove().complete(List.of(), "");
             room.tick();
             desktopOnly(room, "form_confirm");
             assertArrayEquals(mask, room.screenshot());
@@ -99,7 +101,7 @@ final class StudioPdfImportJourneyTest {
         Path source = Files.write(root.resolve("private-draft.pdf"), original);
         try (var room = open()) {
             click(room, "library", "import", "form_choose_pdf");
-            replies.remove().accept(source);
+            replies.remove().complete(List.of(source), "");
             room.tick();
             Path moved = Files.move(source, root.resolve("renamed.pdf"));
             click(room, "form_confirm");
@@ -109,7 +111,7 @@ final class StudioPdfImportJourneyTest {
             assertFalse(room.state().toString().contains("private-draft"));
             assertFalse(room.message.contains(root.toString()));
             click(room, "import", "form_choose_pdf");
-            replies.remove().accept(moved);
+            replies.remove().complete(List.of(moved), "");
             room.tick();
             click(room, "form_confirm");
             assertEquals(1, room.notebook.store().list().size());
@@ -126,12 +128,12 @@ final class StudioPdfImportJourneyTest {
             var previous = replies.remove();
             click(room, "form_cancel", "import", "form_choose_pdf");
             var current = replies.remove();
-            Thread.startVirtualThread(() -> previous.accept(discarded)).join();
+            Thread.startVirtualThread(() -> previous.complete(List.of(discarded), "")).join();
             room.tick();
             assertFalse(visible(room, "form_choose_pdf"));
             assertFalse(visible(room, "form_confirm"));
-            current.accept(selected);
-            previous.accept(discarded);
+            current.complete(List.of(selected), "");
+            previous.complete(List.of(discarded), "");
             room.tick();
             assertTrue(visible(room, "form_confirm"));
             assertTrue(room.notebook.store().list().isEmpty());
@@ -144,13 +146,13 @@ final class StudioPdfImportJourneyTest {
         Path late = Files.write(root.resolve("late.pdf"), PaperPdf.draft("Late", "An earlier selection."));
         try (var room = open()) {
             click(room, "library", "import", "form_choose_pdf");
-            replies.remove().accept(late);
+            replies.remove().complete(List.of(late), "");
             click(room, "form_cancel", "import");
             room.tick();
             assertTrue(room.formOpen());
             assertFalse(visible(room, "form_confirm"));
             click(room, "form_choose_pdf");
-            replies.remove().accept(late);
+            replies.remove().complete(List.of(late), "");
             room.tick();
             assertTrue(visible(room, "form_confirm"));
             click(room, "form_cancel");
@@ -159,6 +161,87 @@ final class StudioPdfImportJourneyTest {
             assertFalse(room.formOpen());
             assertEquals(ResearchSession.Screen.LIBRARY, room.screen);
             assertTrue(room.notebook.store().list().isEmpty());
+        }
+    }
+
+    @Test @Timeout(45)
+    void multiSelectionSkipsUnreadableAndDuplicatePathsAndKeepsSameNameBooksSeparate() throws Exception {
+        byte[] a = PaperPdf.draft("A", "First source");
+        byte[] b = PaperPdf.draft("B", "Second source");
+        Path first = Files.write(root.resolve("同名 论文.PdF"), a);
+        Path second = Files.write(Files.createDirectory(root.resolve("另一个文件夹")).resolve(first.getFileName()), b);
+        Path broken = Files.writeString(root.resolve("损坏.pdf"), "not a PDF");
+        try (var room = open()) {
+            click(room, "library");
+            assertFalse(visible(room, "check_library"));
+            assertFalse(visible(room, "legacy_import"));
+            click(room, "import");
+            desktopOnly(room, "legacy_import");
+            click(room, "form_choose_pdf");
+            assertFalse(visible(room, "legacy_import"));
+            assertFalse(visible(room, "form_confirm"));
+            replies.remove().complete(List.of(first, broken, second, first), "");
+            room.tick();
+            assertFalse(visible(room, "legacy_import"));
+            assertTrue(room.notebook.store().list().isEmpty());
+            assertFalse(room.state().toString().contains("另一个文件夹"));
+            click(room, "form_choose_pdf");
+            replies.remove().complete(List.of(), "");
+            room.tick();
+            click(room, "form_confirm");
+            awaitImports(room);
+            assertEquals(ResearchSession.Screen.LIBRARY, room.screen);
+            assertEquals(2, room.papers.size(), room.message);
+            assertEquals(List.of(Notebook.Kind.IMPORTED, Notebook.Kind.IMPORTED), room.kinds);
+            assertTrue(room.message.contains("已导入 2") && room.message.contains("跳过 2"), room.message);
+            assertFalse(room.message.contains("损坏"));
+            assertFalse(room.message.contains(root.toString()));
+            assertArrayEquals(a, Files.readAllBytes(first));
+            assertArrayEquals(b, Files.readAllBytes(second));
+            assertEquals("not a PDF", Files.readString(broken));
+            assertNotEquals(room.papers.get(0).id(), room.papers.get(1).id());
+        }
+        Files.delete(first);
+        Files.delete(second);
+        try (var room = open()) {
+            click(room, "library");
+            assertEquals(2, room.papers.size());
+            var firstPdf = room.notebook.store().pdf(room.papers.get(0).id(), 1).orElseThrow();
+            var secondPdf = room.notebook.store().pdf(room.papers.get(1).id(), 1).orElseThrow();
+            boolean firstIsA = java.util.Arrays.equals(a, Files.readAllBytes(firstPdf));
+            assertArrayEquals(firstIsA ? a : b, Files.readAllBytes(firstPdf));
+            assertArrayEquals(firstIsA ? b : a, Files.readAllBytes(secondPdf));
+            click(room, "book_0");
+            assertEquals(Notebook.Kind.IMPORTED, room.kind);
+            assertFalse(visible(room, "edit"));
+        }
+    }
+
+    @Test @Timeout(45)
+    void pastedLinesAndAnAllInvalidBatchStayOnShelfAndCanBeCorrected() throws Exception {
+        Path valid = Files.write(root.resolve("a test.pdf"), PaperPdf.draft("Only", "Body"));
+        try (var room = open()) {
+            click(room, "library", "import");
+            room.chatText("relative.pdf\n" + root.resolve("not-found.pdf"));
+            click(room, "form_confirm");
+            awaitImports(room);
+            assertTrue(room.papers.isEmpty());
+            assertTrue(room.message.contains("已导入 0") && room.message.contains("跳过 2"), room.message);
+            click(room, "import");
+            room.chatText("bad.pdf\n\n\"" + valid + "\"");
+            click(room, "form_confirm");
+            awaitImports(room);
+            assertEquals(ResearchSession.Screen.LIBRARY, room.screen);
+            assertEquals(List.of(Notebook.Kind.IMPORTED), room.kinds);
+            assertTrue(room.message.contains("已导入 1") && room.message.contains("跳过 1"), room.message);
+            assertTrue(replies.isEmpty());
+        }
+    }
+
+    private static void awaitImports(ResearchSession room) throws InterruptedException {
+        while (!room.progress.isEmpty()) {
+            Thread.sleep(10);
+            room.tick();
         }
     }
 

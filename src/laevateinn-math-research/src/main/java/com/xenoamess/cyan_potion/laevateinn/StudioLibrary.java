@@ -31,18 +31,15 @@ final class StudioLibrary {
         int count = s.papers.size();
         c.title("论文书架", 90, 146, 27, INK);
         c.text((s.unavailable == 0 ? "共 " : "可见 ") + count + " 篇", 91, 171, 16, GOLD);
-        if (StudioKnowledge.available(s)) c.button("shelf_knowledge", "数学知识库", 211, 130, 115, 42, false, true);
-        else c.disabledButton("数学知识库", 211, 130, 115, 42);
-        // A damaged manifest can be absent from the catalog altogether. Keep this reachable even on an empty shelf.
-        c.button("check_library", "检查论文库", 333, 130, 117, 42, false, false);
+        if (StudioKnowledge.available(s)) c.button("shelf_knowledge", "数学知识库", 211, 130, 180, 42, false, true);
+        else c.disabledButton("数学知识库", 211, 130, 180, 42);
         if (s.papers.stream().anyMatch(book -> book.versions().stream().anyMatch(v -> v.pdf().isPresent()))) {
-            c.button("last_page", "接着上次读", 457, 130, 127, 42, false, false);
+            c.button("last_page", "接着上次读", 407, 130, 180, 42, false, false);
         } else if (count == 0 && s.progress.isEmpty()) {
             // A recipient with no readable papers cannot reach the desk's paper tools.
-            c.button("verify_zip", "独立复编", 457, 130, 127, 42, false, true);
+            c.button("verify_zip", "独立复编", 407, 130, 180, 42, false, true);
         }
-        c.button("import", "导入 PDF", 595, 130, 108, 42, true, true);
-        if (!s.researchInProgress()) c.button("legacy_import", "批量导入", 714, 130, 120, 42, false, true);
+        c.button("import", "导入 PDF（可多选）", 603, 130, 231, 42, true, true);
 
         Graphics2D g = (Graphics2D) c.g.create();
         try {
@@ -352,11 +349,11 @@ final class StudioLibrary {
         if (unavailable > 0) {
             c.title("论文记录暂不可读", 357, 423, 26, INK);
             c.text("暂时隐藏 " + unavailable + " 条记录，请保留原件。", 320, 469, 18, INK);
-            c.text("点上方「检查论文库」核对存档和目录。", 307, 501, 17, GOLD);
+            c.text("请在「研究设置」中核对当前论文目录。", 307, 501, 17, GOLD);
         } else {
             c.title("书架暂无可读论文", 357, 423, 26, INK);
             c.text("在思维池确认开题，或导入本机的 PDF。", 300, 469, 18, INK);
-            c.text("找不到已有论文时，点上方「检查论文库」。", 295, 501, 17, GOLD);
+            c.text("可多选 PDF，每份单独保存为只读副本。", 295, 501, 17, GOLD);
         }
     }
 }
