@@ -30,7 +30,7 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory
 import static org.junit.jupiter.api.Assertions.*;
 
 /** A settled objection can exhaust the group before the author gets another turn. */
-class RetryProofReuseTest {
+public final class RetryProofReuseTest {
     private static final Path HOME = Path.of(".");
     private static final String LOCK = "leanprover/lean4:v4.10.0";
     private static final String CLAIM = "Theorem 1. One equals one.";
@@ -56,6 +56,17 @@ class RetryProofReuseTest {
     // The legacy lock disables native compilation. Both replay readers still verify the synthetic Lake logs.
     private LocalProofVerifier.Outcome verify(Path root, Inventory inventory) throws IOException {
         sessions.add(inventory.session());
+        var outcome = replay(root, inventory);
+        milestones.add(Milestone.VERIFIED);
+        return outcome;
+    }
+
+    /** Test fixture for Trial.one with the legacy offline lock. Uses the actual receipt reader. */
+    public static ProofStage syntheticStage() {
+        return new ProofStage(RetryProofReuseTest::replay);
+    }
+
+    private static LocalProofVerifier.Outcome replay(Path root, Inventory inventory) throws IOException {
         var claim = inventory.claims().getFirst();
         var target = new Target(claim.id(), claim.target(), claim.statementSha256(),
                 true, true, true, true, false, List.of(), List.of());
@@ -91,7 +102,6 @@ class RetryProofReuseTest {
         var replay = JSON.writeValueAsBytes(new Replay(inventory.revision(), inventory.session(), hash(frozen), runs));
         var result = Formalization.verify(root, inventory.revision(), inventory.session(), frozen, replay);
         assertTrue(result.passed(), result::report);
-        milestones.add(Milestone.VERIFIED);
         return new LocalProofVerifier.Outcome(result, frozen, replay);
     }
 
