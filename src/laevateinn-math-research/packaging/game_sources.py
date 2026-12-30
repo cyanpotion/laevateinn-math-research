@@ -31,6 +31,7 @@ GAME_FILES = (
     *(f"{GAME}/{name}" for name in (
         "pom.xml", "src/main/java", "src/main/resources", "tools/install_codex.py", "tools/sync_public_rules.py",
         "docs/asset-provenance.md", "docs/art", "docs/music.md", "docs/prologue-script.md",
+        "docs/draw-pool-art.md", "docs/characters",
         "packaging/licenses", "packaging/supplemental-licenses", "packaging/package.py",
         "packaging/prepare_font.py", "packaging/prepare_openal.py", "packaging/Laevateinn.cmd",
         "packaging/Laevateinn.sh", "packaging/launch.ps1", "packaging/text.x8l",
