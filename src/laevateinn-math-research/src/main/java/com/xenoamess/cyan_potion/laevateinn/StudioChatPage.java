@@ -416,15 +416,17 @@ final class StudioChatPage {
             choice("chat_effort", "推理", chat.effortLabel(s), 352, 191);
         } else c.lines(block, 75, 850, 464, 17, 1, WARM);
         String notice = chat.storageNotice();
+        if (!chat.busy() && !files.busy() && files.count() > 0 && !chat.dialogue.turns().isEmpty()) {
+            // Keep both actions in place while the archive writer updates its status.
+            if (!notice.isEmpty()) c.text(notice, 444 - c.width(notice, 14) / 2, 141, 14, WARM);
+            chip("chat_example_0", "直观解释", 555, 823, 128, 40, false, true);
+            chip("chat_example_1", "逐步推导", 695, 823, 128, 40, false, true);
+            return;
+        }
         if (!notice.isEmpty()) {
             int noticeWidth = c.width(notice, 16);
             if (noticeWidth <= 268) c.text(notice, 823 - noticeWidth, 849, 16, WARM);
             else StudioPool.excerpt(g, notice, 555, 837, 268, 16, 2, WARM, false);
-            return;
-        }
-        if (!chat.busy() && !files.busy() && files.count() > 0 && !chat.dialogue.turns().isEmpty()) {
-            chip("chat_example_0", "直观解释", 555, 823, 128, 40, false, true);
-            chip("chat_example_1", "逐步推导", 695, 823, 128, 40, false, true);
             return;
         }
         String hint = chat.busy() ? "所选模型和推理强度用于下一条消息" : "Enter 发送   Shift+Enter 换行   Esc 收起";

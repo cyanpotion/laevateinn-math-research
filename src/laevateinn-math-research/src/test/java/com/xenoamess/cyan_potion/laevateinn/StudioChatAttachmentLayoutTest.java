@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.provider.ChatDocument;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.window.ChatFilePicker;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -113,6 +114,28 @@ final class StudioChatAttachmentLayoutTest {
         assertTrue(bounds("chat_attachments").getMaxY() < bounds("chat_send").y);
         assertNotNull(canvas.find("chat_model"));
         assertNotNull(canvas.find("chat_effort"));
+    }
+
+    @Test void archiveWarningAndPageExplanationsRemainVisibleTogether(@TempDir Path anotherHome) throws Exception {
+        room.close();
+        ProfileFiles.updateChats(anotherHome.resolve("profile"), old -> new byte[]{1});
+        open(anotherHome);
+        var dialogue = room.chat.dialogue;
+        assertTrue(dialogue.completed(room, dialogue.begin(room, "上一问"), "上一答"));
+        assertTrue(room.chat.storageNotice().contains("读取失败"));
+        paint();
+        var strip = new Rectangle(62, 127, 766, 18);
+        var before = pixels(strip);
+        room.chat.attachments().add(ChatDocument.pdf("paper.pdf", book(), 2));
+        paint();
+        click("chat_example_0");
+        assertTrue(room.chat.input.text().contains("直观解释第 2 页"));
+        assertFalse(Arrays.equals(before, pixels(strip)));
+        click("chat_example_1");
+        assertTrue(room.chat.input.text().contains("逐步推导"));
+        assertTrue(room.chat.storageNotice().contains("读取失败"));
+        assertFalse(Arrays.equals(before, pixels(strip)));
+        assertEquals(1, dialogue.turns().size());
     }
 
     @Test void existingConversationCanAskAboutTheCurrentPageWithoutLosingAnEditedDraft() throws Exception {
