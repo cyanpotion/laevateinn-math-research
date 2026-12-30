@@ -1,0 +1,787 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>研究桌 · 三角数的前 n 项和 | 离线交互原型</title>
+<style>
+:root {
+  color-scheme:light;
+  --pine:#0e3832; --green:#18574b; --jade:#237965; --mint:#e1efe6;
+  --ink:#153c34; --mute:#58716a; --ochre:#8b5a21; --gold:#edc985;
+  --paper:#fffdf6; --ivory:#fcf7e9; --rule:#ded2b9; --rust:#9e482b;
+  --serif:"Noto Serif CJK SC","Source Han Serif SC","Songti SC","SimSun",serif;
+  --sans:"Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif;
+  --base:clamp(15px,.93vw,18px); --gap:clamp(20px,1.9vw,37px);
+}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body {margin:0;color:var(--ink);font:var(--base)/1.6 var(--sans);
+  background:radial-gradient(ellipse at 74% -15%,#3e6452 0,transparent 53%),
+             radial-gradient(ellipse at 0 105%,#28584b 0,transparent 51%),#0a2926}
+button,select,textarea {font:inherit;color:inherit}
+button,select {cursor:pointer}
+button {padding:0;background:none;border:0;line-height:1.35}
+button:disabled {cursor:default;opacity:.42}
+button:focus-visible,select:focus-visible,summary:focus-visible,[tabindex="0"]:focus-visible {
+  outline:3px solid #cd9138;outline-offset:2px}
+button:not(:disabled):active {transform:translateY(1px)}
+svg {display:block;flex:none}
+.i {width:1.22em;height:1.22em;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;fill:none}
+h1,h2,h3,p,figure {margin:0}
+small,time {font-size:.82em}
+time,.num,.edition {font-variant-numeric:tabular-nums}
+.scroll {min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-color:#aec0ae transparent;scrollbar-width:thin}
+.hline,.action,.switch,.meta,.doc-tools,.note,.composer-foot,.by,.legend,.receipt {display:flex;align-items:center}
+.hline,.composer-foot {justify-content:space-between}
+.orbit {position:fixed;top:0;right:0;width:630px;height:620px;pointer-events:none;opacity:.44;z-index:-1}
+#app {height:100dvh;min-height:568px;width:min(100%,1980px);margin:auto;display:flex;flex-direction:column;
+  padding:0 clamp(14px,2.3vw,48px) clamp(14px,2.6vh,30px)}
+.top {min-height:clamp(60px,8.2vh,88px);color:#fff4d9;gap:16px}
+.brand {display:flex;align-items:center;gap:14px;white-space:nowrap}
+.brand strong {font:700 1.34em var(--serif);letter-spacing:.12em}
+.crest {color:var(--gold);width:42px;height:42px}
+.crumb {display:flex;align-items:center;gap:14px;margin-left:8px;color:#d2ded4;letter-spacing:.06em}
+.crumb:before {content:"";height:1.1em;width:1px;background:#e7ce8b70}
+.crumb .i {width:.85em}
+.crumb b {color:#ffde9f}
+.legend {gap:16px;white-space:nowrap}
+.stamp {color:#ffdfa5;border:1px solid #e6c58173;padding:4px 12px;font-size:.84em;letter-spacing:.09em;border-radius:4px;background:#0c302e7a}
+.scene {display:flex;align-items:center;gap:9px;position:relative;font-size:.91em;border-radius:8px;padding:8px 12px}
+.scene select {position:absolute;inset:0;width:100%;opacity:0}
+.scene:hover,.scene:focus-within {background:#fff2}
+.scene .i:last-of-type {width:1em}
+.desk {flex:1;min-height:0;display:flex;flex-direction:column;position:relative;border-radius:18px;background:var(--ivory);
+  box-shadow:0 12px 40px #0214115e,0 0 0 1px #322107,0 0 0 2px #e7c689;overflow:hidden}
+.heading {flex:none;padding:clamp(13px,2.2vh,27px) var(--gap) 0;
+  background:radial-gradient(ellipse at 20% 0,#fffef6 0,#fbf4e1 75%);border-bottom:1px solid var(--rule)}
+.subject {display:flex;gap:16px;align-items:center;min-width:0}
+.title-icon {display:grid;place-items:center;width:46px;height:46px;border:1px solid #d9be83;border-radius:14px;
+  background:#fffaed;color:#905c19;box-shadow:inset 0 0 0 3px #f9eed1}
+.title-icon .i {width:25px;height:25px}
+h1 {font:700 clamp(23px,1.73vw,34px)/1.3 var(--serif);letter-spacing:.02em}
+h1 i {font-family:Georgia,serif}
+.meta {gap:1.15em}
+#status {display:flex;align-items:center;gap:9px;font-size:.95em;color:var(--green)}
+#status:before {content:"";width:.55em;height:.55em;background:currentColor;border-radius:50%;box-shadow:0 0 0 4px #37816b1c}
+[data-phase="paused"] #status,[data-phase="ready"] #status {color:var(--ochre)}
+[data-phase="blocked"] #status {color:var(--rust)}
+.action {display:inline-flex;justify-content:center;gap:.52em;background:var(--pine);color:var(--paper);
+  border-radius:9px;padding:.67em 1.2em;font-weight:600;box-shadow:0 2px 3px #0f342723;border:1px solid transparent;white-space:nowrap}
+.action:not(:disabled):hover {background:var(--green)}
+.primary {background:linear-gradient(#ffe7b0,#efbe6b);border-color:#bb8833;color:#2a3b2d;
+  box-shadow:inset 0 1px #fff4ca,0 2px 3px #693a131c;min-width:8em}
+.primary:not(:disabled):hover {background:linear-gradient(#ffefc8,#f2c374)}
+[data-phase="running"] .primary {background:#fffdf6;border-color:#bba176;color:#1c4a3e}
+[data-phase="running"] .primary:hover {background:#f8eed4}
+.tabs {gap:28px;display:flex;align-items:stretch;margin-top:clamp(7px,1.3vh,15px)}
+.switch {gap:8px;position:relative;padding:.62em .35em .74em;color:var(--mute);font-weight:500}
+.switch:hover,.switch[aria-selected=true] {color:var(--pine)}
+.switch[aria-selected=true] {font-weight:700}
+.switch[aria-selected=true]:after {content:"";position:absolute;left:0;right:0;bottom:-1px;height:4px;background:var(--green);border-radius:4px 4px 0 0}
+.edition {display:inline-flex;align-items:center;font-size:.76em;color:var(--ochre);font-weight:500;border:1px solid #dbc597;border-radius:5px;background:#fff9eb;padding:1px 6px}
+#conversation {display:grid;grid-template-columns:minmax(0,2fr) minmax(320px,1fr);flex:1;min-height:0}
+.chat {display:flex;flex-direction:column;background:var(--paper);min-width:0;min-height:0;position:relative}
+#feed {flex:1;padding:clamp(18px,2.7vh,34px) var(--gap) 6px;overflow-anchor:none}
+.card {position:relative;display:flex;align-items:center;justify-content:space-between;gap:1.25em;isolation:isolate;overflow:hidden;
+  border-radius:13px;background:linear-gradient(123deg,#123a34,#1a5549 71%,#1b473c);
+  box-shadow:inset 0 0 0 1px #14352f, inset 0 0 0 5px #16473e, inset 0 0 0 6px #d9b76d6b;
+  padding:clamp(21px,3.4vh,40px) clamp(24px,2.1vw,40px);color:#fff8e6;margin-bottom:1.45em}
+.card-copy {max-width:72%}
+.card .kicker {display:flex;align-items:center;gap:.55em;color:#ffdc94;font-size:.86em;font-weight:600;letter-spacing:.07em}
+.kicker span {opacity:.5}
+.card h2 {font:700 clamp(20px,1.45vw,28px)/1.4 var(--serif);margin:.65em 0 .34em}
+.card p {font-size:.94em;color:#deeadf;text-wrap:balance}
+.math {font-family:Georgia,"Times New Roman",serif;letter-spacing:.015em}
+.diagram {width:31%;max-height:170px;flex:none;margin:-1.3em -1.1em -1.2em -.8em;overflow:visible}
+.msg {margin:1.18em 0 1.1em;position:relative}
+.by {gap:10px;line-height:1.7;margin-bottom:.48em;font-size:.94em}
+.by time {color:var(--mute)}
+.avatar {display:inline-grid;place-items:center;width:2.05em;height:2.05em;background:var(--pine);border-radius:50%;color:var(--gold);
+  outline:1px solid #b89353;outline-offset:2px;margin:0 4px}
+.avatar .i {width:1.4em;height:1.4em}
+.doctor .body {margin-left:calc(1.93em + 18px);line-height:1.83;max-width:50em;overflow-wrap:anywhere}
+.mine {display:flex;align-items:flex-end;flex-direction:column}
+.mine .body {width:fit-content;max-width:86%;white-space:pre-wrap;overflow-wrap:anywhere;
+  padding:.7em 1.18em;background:var(--green);color:white;border-radius:16px 4px 16px 16px}
+.receipt {gap:.35em;color:var(--green);font-size:.83em;margin-top:.38em}
+.receipt.wait {color:var(--ochre)}
+.receipt .i {width:1.06em}
+.details {border-left:2px solid #d2b77f;margin:.8em 0 1.1em calc(1.93em + 18px);font-size:.92em;color:var(--mute)}
+.details summary {list-style:none;display:flex;align-items:center;gap:.58em;cursor:pointer;padding:.36em .84em}
+.details summary::-webkit-details-marker {display:none}
+.details summary:hover {color:var(--ink);background:#f5f0e1}
+.details summary .i:first-child {color:var(--ochre)}
+.details summary .i:last-child {width:1em;transition:transform .18s}
+.details[open] summary .i:last-child {transform:rotate(180deg)}
+.details p {padding:.45em 1em .7em;line-height:1.75}
+.details time {margin-left:auto}
+.summary {flex:none;padding:.52em var(--gap);display:flex;gap:.72em;align-items:center;color:var(--mute);font-size:.89em}
+.summary .i {color:var(--ochre)}
+#live {overflow-wrap:anywhere}
+[data-phase="blocked"] .summary {color:var(--rust)}
+#jump {display:flex;align-items:center;gap:.32em;position:absolute;bottom:calc(7.5em + 5vh);align-self:center;color:white;
+  padding:.48em .94em;border-radius:18px;background:var(--pine);font-size:.84em;box-shadow:0 3px 10px #163f3638;z-index:1}
+#composer {margin:0 var(--gap) clamp(14px,2.6vh,29px);border:1px solid #c7ccb8;border-radius:14px;background:white;
+  box-shadow:0 3px 8px #3029130a;overflow:hidden;flex:none}
+#composer:focus-within {border-color:var(--jade);box-shadow:0 0 0 3px #21997513}
+textarea {width:100%;resize:none;display:block;padding:.83em 1em .25em;line-height:1.52;height:clamp(58px,8.5vh,98px);background:none;outline:none;border:0}
+textarea::placeholder {color:#73827c}
+.composer-foot {padding:.35em .74em .6em 1.12em}
+.composer-foot small {color:var(--mute)}
+#send {padding:.58em 1.35em;font-size:.94em}
+#send:disabled {opacity:1;background:#e2ebe4;color:#61766b;box-shadow:none}
+#send .i {width:1.1em}
+aside {min-height:0;display:flex;flex-direction:column;padding:clamp(14px,2.4vh,32px) 0 .88em;
+  border-left:1px solid var(--rule);background:radial-gradient(ellipse at 100% 15%,#fffdf4aa,transparent),#f5f0df}
+.aside-head {margin:0 var(--gap);gap:.5em}
+.aside-head h2 {font:700 1.28em var(--serif);letter-spacing:.05em}
+#count {font-size:.85em;color:var(--mute)}
+.track {border-radius:8px;height:5px;background:#e2d8be;margin:.9em var(--gap) .65em;overflow:hidden;flex:none}
+#bar {height:100%;background:linear-gradient(90deg,#76a18b,var(--green));transition:width .36s}
+#route {padding:.15em calc(var(--gap) - 9px);margin:0;list-style:none;flex:1;display:flex;flex-direction:column}
+.step {flex:1 0 clamp(43px,6vh,76px);display:flex;flex-direction:column;justify-content:center;position:relative;
+  --size:clamp(32px,3.9vh,45px)}
+.step:before {content:"";position:absolute;left:calc(12px + var(--size)/2 - 1px);height:100%;
+  width:0;border-left:2px dashed #c0c3af;top:0}
+.step:first-child:before {height:50%;top:50%}
+.step:last-child:before {height:50%}
+.step.done:before {border-left-style:solid;border-color:#689584}
+.step>button {width:100%;display:flex;align-items:center;position:relative;gap:.85em;text-align:left;
+  border-radius:10px;padding:5px 12px;color:var(--mute);font-weight:600;min-height:calc(var(--size) + 10px)}
+.step>button:hover,.step>button[aria-expanded=true] {background:#fffdf4c9;box-shadow:inset 0 0 0 1px #d9c99d}
+.step>button:focus-visible {outline-offset:-2px}
+.index {display:grid;place-items:center;align-self:center;flex:none;font:600 1.13em/1 Georgia,serif;
+  width:var(--size);height:var(--size);border-radius:50%;border:1.5px solid #b7bda6;color:#667b6f;background:#faf7ea}
+.done .index {background:var(--green);color:#fff9df;border-color:#0c4b40}
+.done>button {color:var(--ink)}
+.step-name {white-space:nowrap;min-width:0}
+.state {display:flex;align-items:center;gap:.3em;margin-left:auto;font-size:.8em;font-weight:400;white-space:nowrap}
+.done .state {color:var(--green)}
+.state .i {width:1.2em;stroke-width:2.2}
+.step>button>.i {width:1em;height:1em;opacity:.77}
+.step>button[aria-expanded=true]>.i {transform:rotate(180deg)}
+.now>button,.now>button:hover,.now>button[aria-expanded=true] {color:#133e32;
+  background:linear-gradient(90deg,#f1dfb2,#fff1ce);box-shadow:inset 0 0 0 1px #dcba72}
+.now .index {background:#fff7dd;color:#774509;border-color:#aa7421;box-shadow:0 0 0 3px #fff8e881}
+.now .state {color:#784719;font-weight:600}
+[data-phase="blocked"] .now>button {background:#ffebe1;box-shadow:inset 0 0 0 1px #e0a487}
+[data-phase="blocked"] .now .state {color:var(--rust)}
+.proof {margin:.28em 9px .54em calc(25px + var(--size));padding:.8em .94em;background:#fffdf7;
+  border:1px solid var(--rule);border-radius:10px;font-size:.87em;color:var(--ink)}
+.proof b {display:block;font-size:.92em;color:var(--ochre);margin-bottom:4px}
+.proof p {line-height:1.65}
+.step:has(.proof):before {max-height:100%}
+.step:has(.proof) {flex-grow:0}
+.step:first-child:has(.proof):before {top:calc(var(--size)/2);height:calc(100% - var(--size)/2)}
+.step:last-child:has(.proof):before {height:calc(var(--size)/2)}
+.note {margin:.72em var(--gap) 0;padding-top:.75em;gap:.54em;font-size:.81em;color:var(--mute);border-top:1px solid #d9cfb4}
+.note .i {color:var(--ochre)}
+#manuscript {flex:1;min-height:0;display:flex;flex-direction:column}
+.doc-tools {padding:.7em var(--gap);gap:1.3em;background:var(--paper);border-bottom:1px solid var(--rule);justify-content:space-between;font-size:.92em}
+.cluster {display:flex;align-items:center;gap:.48em;white-space:nowrap}
+.doc-tools button,.doc-tools select,.outline {display:inline-flex;align-items:center;justify-content:center;gap:.5em;
+  padding:.48em .7em;border-radius:7px;border:1px solid #c8cbb6;background:var(--paper)}
+.doc-tools button:not(:disabled):hover,.outline:hover {background:var(--mint)}
+#pageCount {min-width:5.6em;text-align:center}
+#scale {width:4.6em}
+#older {padding:.5em var(--gap);display:flex;align-items:center;justify-content:center;gap:1em;font-size:.86em;color:#81511b;background:#fff0cb;border-bottom:1px solid #ebd094}
+#latest {font-weight:600;color:var(--green);text-decoration:underline;text-underline-offset:3px}
+#paperWell {flex:1;background:linear-gradient(135deg,#e1e5da,#cddad2);padding:1.4em}
+#paper {width:42em;min-height:54em;padding:2.7em 4.3em 3em;margin:0 auto;background:white;
+  box-shadow:0 2px 10px #09271930;border:1px solid #d1d2c9;display:flex;flex-direction:column;color:#202927;
+  font-family:var(--serif);line-height:1.9}
+#paper header,#paper footer {font:.77em/2 var(--sans);color:#5c685e;display:flex;justify-content:space-between;border-bottom:1px solid #b9c3b9;padding-bottom:.5em}
+#paper footer {margin-top:auto;border-top:1px solid #b9c3b9;border-bottom:0;padding:.45em 0 0}
+#paper h2 {font:700 1.7em/1.25 Georgia,serif;text-align:center;margin:1.52em 0 .22em}
+#paper h3 {font-size:1.15em;margin:1.5em 0 .55em}
+#paper p {margin:.72em 0}
+#paper .subtitle {text-align:center;letter-spacing:.08em;margin:.5em 0 1.6em}
+#paper .formula {text-align:center;font-size:1.25em;margin:.94em 0;line-height:1.7}
+#paper .proofmark {margin-bottom:2.8em}
+#empty {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1em;text-align:center;padding:20px;background:var(--paper)}
+#empty p {color:var(--mute)}
+#empty>.i {height:4em;width:4em;stroke-width:1.1;color:#a3742d}
+#empty h2 {font:700 1.5em var(--serif)}
+#empty .outline {margin-top:.8em;padding:.68em 1.1em}
+@media(min-height:990px) and (min-width:1380px) {
+  .step>button {font-size:1.06em;padding-block:10px}
+  .card {padding-block:2.4em}
+}
+@media(max-height:780px) {
+  .heading {padding-top:11px}
+  .top {min-height:54px}
+  .crest {width:36px;height:36px}
+  .title-icon {width:39px;height:39px}
+  .tabs {margin-top:.22em}
+  .switch {padding-block:.44em .58em}
+  .step {flex-basis:42px;--size:30px}
+  .step>button {padding-block:4px}
+  aside {padding-block:14px}
+  .note {margin-top:.42em;padding-top:.55em}
+  #feed {padding-top:14px}
+  .card {padding-block:1.36em;margin-bottom:1em}
+  .msg {margin-block:.82em}
+  .details {margin-block:.55em}
+  .diagram {max-height:126px}
+  .composer-foot {padding-block:.22em .45em}
+  textarea {height:54px;padding-top:.55em}
+  .summary {padding-block:.42em}
+  #composer {margin-bottom:12px}
+}
+@media(max-width:1080px) {
+  :root {--gap:18px}
+  .step>button {gap:.55em}
+  .meta {gap:.8em}
+  .title-icon {display:none}
+  .card {padding-inline:1.4em}
+  .crumb {margin-left:0}
+  .legend {gap:5px}
+  .brand {gap:10px}
+  .diagram {width:28%}
+  .card-copy {max-width:77%}
+  .doc-tools {gap:.56em;flex-wrap:wrap}
+}
+@media(max-width:850px) {
+  .stamp {font-size:.74em;padding:3px 6px}
+  .crumb {display:none}
+  .brand strong {font-size:1.13em}
+  #conversation {grid-template-columns:minmax(0,1fr) 265px}
+  .diagram {display:none}
+  .card-copy {max-width:none}
+  .step>button {gap:6px;padding-inline:7px}
+  .step:before {left:calc(6px + var(--size)/2)}
+  .step-name {font-size:.91em}
+  .note {font-size:.77em}
+  .state .i {display:none}
+  .meta {font-size:.85em}
+  .composer-foot small {font-size:.75em}
+  #send {padding:.5em .8em}
+}
+@media(max-width:680px) {
+  #app {height:auto;min-height:100dvh;padding-inline:8px}
+  .top {min-height:60px;gap:4px}
+  .brand strong {font-size:0}
+  .brand strong:after {content:"研究桌";font-size:17px}
+  .brand {gap:6px}
+  .crest {width:28px;height:28px}
+  .scene {padding-inline:4px;font-size:.83em;gap:3px}
+  .scene .i:first-child {display:none}
+  .heading {padding-top:14px}
+  .heading>.hline {align-items:start;gap:6px}
+  h1 {font-size:20px}
+  .meta {flex-direction:column-reverse;align-items:end;gap:.24em}
+  .primary {padding:.55em .9em}
+  .tabs {margin-top:-12px}
+  #status {font-size:.9em}
+  .switch {font-size:.9em}
+  #conversation {display:block}
+  .chat {height:clamp(465px,72dvh,710px)}
+  aside {border-left:0;border-top:1px solid var(--rule)}
+  #route {overflow:visible}
+  .step {flex-basis:48px}
+  .doc-tools {justify-content:center}
+  #manuscript {height:75dvh;flex:none}
+  .composer-foot small {max-width:64%}
+  .card {padding-inline:1.1em}
+}
+@media(prefers-reduced-motion:reduce) {* {transition:none!important}}
+</style>
+</head>
+<body>
+<svg hidden xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="star" viewBox="0 0 24 24"><path d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z" fill="currentColor" stroke="none"/><path d="M5 5l14 14M19 5 5 19" stroke-width="1"/></symbol>
+  <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14M6 9l2 .2M6 13l2 .2"/></symbol>
+  <symbol id="chat" viewBox="0 0 24 24"><path d="M21 14a4 4 0 0 1-4 4h-7l-6 4v-5q-2-1-2-4V7a4 4 0 0 1 4-4h11a4 4 0 0 1 4 4ZM7 9h9M7 13h5"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M6 2h8l5 5v15H5V2Zm8 0v6h5M9 12h6M9 16h5"/></symbol>
+  <symbol id="pen" viewBox="0 0 24 24"><path d="m3 21 4-1 14-14-3-3L4 17Zm12-15 3 3M12 21h9"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3.6"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="M6 3.5 20 12 6 20.5Z" fill="currentColor"/></symbol>
+  <symbol id="retry" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 7M4 4v7h7"/></symbol>
+  <symbol id="send-icon" viewBox="0 0 24 24"><path d="m3 11 18-8-7 18-3-7Zm8 3L21 3"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="prev" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="tick" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.4"/></symbol>
+  <symbol id="scene-icon" viewBox="0 0 24 24"><path d="M3 7h7m5 0h6M3 17h11m5 0h2"/><circle cx="12" cy="7" r="2.5"/><circle cx="16" cy="17" r="2.5"/></symbol>
+</svg>
+<svg class="orbit" viewBox="0 0 630 620" aria-hidden="true" fill="none" stroke="#dec383" stroke-width=".8">
+  <circle cx="460" cy="186" r="235"/><circle cx="460" cy="186" r="229"/>
+  <ellipse cx="460" cy="186" rx="291" ry="106" transform="rotate(-26 460 186)"/>
+  <path d="m160 53 68-25 94 29L386 2l46 33 117 5 26 29"/>
+  <g fill="#f9da9c"><circle cx="228" cy="28" r="3"/><circle cx="322" cy="57" r="3"/><circle cx="432" cy="35" r="4"/><circle cx="549" cy="40" r="2"/></g>
+</svg>
+<div id="app">
+  <header class="top hline">
+    <div class="brand">
+      <svg class="crest" viewBox="0 0 48 48" fill="none" stroke="currentColor" aria-hidden="true">
+        <circle cx="24" cy="24" r="20"/><ellipse cx="24" cy="24" rx="23" ry="9" transform="rotate(-35 24 24)"/>
+        <use href="#star" x="10" y="10" width="28" height="28"/><circle cx="40" cy="10" r="2.5" fill="currentColor"/>
+      </svg>
+      <strong>研究室</strong>
+      <div class="crumb">论文书架<svg class="i"><use href="#next"/></svg><b>研究桌</b></div>
+    </div>
+    <div class="legend">
+      <span class="stamp">交互原型 · 模拟数据</span>
+      <label class="scene">
+        <svg class="i"><use href="#scene-icon"/></svg>演示场景<svg class="i"><use href="#down"/></svg>
+        <select id="scene" aria-label="切换演示场景，会替换当前模拟进度">
+          <option value="" hidden>演示场景</option>
+          <option value="ready">从选题重新开始</option>
+          <option value="writing">开题中 · 暂无稿件</option>
+          <option value="dialogue">优化中 · 本轮可插话</option>
+          <option value="check">形式化 · 插话留给下一轮</option>
+          <option value="blocked">模拟中断 · 等待重试</option>
+          <option value="old">阅读旧版 PDF</option>
+          <option value="done">研究完成 · 查看终稿</option>
+        </select>
+      </label>
+    </div>
+  </header>
+  <main class="desk">
+    <header class="heading">
+      <div class="hline">
+        <div class="subject">
+          <span class="title-icon"><svg class="i"><use href="#book"/></svg></span>
+          <h1>三角数的前 <i>n</i> 项和</h1>
+        </div>
+        <div class="meta"><span id="status" role="status"></span><button id="action" class="action primary"></button></div>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="研究桌视图">
+        <button class="switch" id="chatTab" role="tab" aria-controls="conversation" aria-selected="true">
+          <svg class="i"><use href="#chat"/></svg>研究对话
+        </button>
+        <button class="switch" id="pdfTab" role="tab" aria-controls="manuscript" aria-selected="false" tabindex="-1">
+          <svg class="i"><use href="#file"/></svg>论文 PDF <span class="edition" id="version" hidden></span>
+        </button>
+      </nav>
+    </header>
+    <section id="conversation" role="tabpanel" aria-labelledby="chatTab">
+      <section class="chat" aria-label="与莱雯婷博士的研究对话">
+        <div id="feed" class="scroll" aria-label="对话和工作事件" role="log" tabindex="0"></div>
+        <button id="jump" hidden>回到最新<svg class="i"><use href="#down"/></svg></button>
+        <div class="summary">
+          <svg class="i"><use href="#info"/></svg><span id="live"></span>
+        </div>
+        <div id="composer">
+          <textarea id="draft" rows="2" aria-label="给莱雯婷博士插话"></textarea>
+          <div class="composer-foot">
+            <small id="tip">Enter 发送　Shift + Enter 换行</small>
+            <button id="send" class="action" disabled>发送<svg class="i"><use href="#send-icon"/></svg></button>
+          </div>
+        </div>
+      </section>
+      <aside aria-label="研究进度与证据">
+        <div class="hline aside-head"><h2>研究进程</h2><span class="num" id="count"></span></div>
+        <div class="track" aria-hidden="true"><div id="bar"></div></div>
+        <ol id="route" class="scroll" start="0"></ol>
+        <p class="note"><svg class="i"><use href="#info"/></svg>点击节点查看证据，不会改变研究进度。</p>
+      </aside>
+    </section>
+    <section id="manuscript" role="tabpanel" aria-labelledby="pdfTab" hidden>
+      <div id="empty">
+        <svg class="i"><use href="#file"/></svg>
+        <h2>还没有可读的稿件</h2>
+        <p>第 1 步开题完成后，初稿会出现在这里。</p>
+        <button class="outline" id="backToChat"><svg class="i"><use href="#chat"/></svg>回到研究对话</button>
+      </div>
+      <div class="doc-tools" id="tools" hidden>
+        <div class="cluster"><label for="versions">稿件版本</label><select id="versions"></select></div>
+        <div class="cluster">
+          <button id="previous" aria-label="上一页"><svg class="i"><use href="#prev"/></svg></button>
+          <span id="pageCount" class="num" aria-live="polite"></span>
+          <button id="nextPage" aria-label="下一页"><svg class="i"><use href="#next"/></svg></button>
+        </div>
+        <div class="cluster">
+          <button id="zoomOut" aria-label="缩小"><svg class="i"><use href="#minus"/></svg></button>
+          <button id="scale" title="恢复原始大小">100%</button>
+          <button id="zoomIn" aria-label="放大"><svg class="i"><use href="#plus"/></svg></button>
+        </div>
+      </div>
+      <div id="older" hidden>正在阅读旧版，只读预览。<button id="latest">查看最新版</button></div>
+      <div id="paperWell" class="scroll" tabindex="0" aria-label="模拟 PDF 正文" hidden><article id="paper"></article></div>
+    </section>
+  </main>
+</div>
+<template id="questionCard">
+  <article class="card">
+    <div class="card-copy">
+      <div class="kicker"><svg class="i"><use href="#star"/></svg>选题卡 <span>·</span> 组合数学</div>
+      <h2>把三角数相加，会得到什么？</h2>
+      <p>从 1、3、6、10、… 出发，求前 <i class="math">n</i> 项和，并给出直观证明。</p>
+    </div>
+    <svg class="diagram" viewBox="0 0 228 155" aria-label="四排圆点拼成第四个三角数，共十点" role="img">
+      <defs>
+        <radialGradient id="marble" cx=".34" cy=".22" r=".83">
+          <stop stop-color="#fffce8"/><stop offset=".42" stop-color="#fdd993"/><stop offset=".85" stop-color="#da9b48"/><stop offset="1" stop-color="#ab712f"/>
+        </radialGradient>
+        <g id="bead"><circle cy="3" r="10.6" fill="#002d27" opacity=".74"/><circle r="10" fill="url(#marble)" stroke="#ffe5a6" stroke-width=".8"/></g>
+      </defs>
+      <g fill="none" stroke="#d3bd84" stroke-width=".85" opacity=".56">
+        <circle cx="114" cy="79" r="73"/><circle cx="114" cy="79" r="68"/>
+        <ellipse cx="114" cy="79" rx="114" ry="36" transform="rotate(-19 114 79)"/>
+        <path d="M114 3 44 122h140ZM7 120l43-15 43 25 49-6 66-97" stroke-dasharray="2 5"/>
+      </g>
+      <g color="#f2ce8b"><use href="#star" x="25" y="33" width="17" height="17"/>
+        <use href="#star" x="180" y="111" width="20" height="20"/>
+        <use href="#star" x="197" y="23" width="10" height="10"/></g>
+      <use href="#bead" x="114" y="31"/>
+      <use href="#bead" x="99" y="57"/><use href="#bead" x="129" y="57"/>
+      <use href="#bead" x="84" y="83"/><use href="#bead" x="114" y="83"/><use href="#bead" x="144" y="83"/>
+      <use href="#bead" x="69" y="109"/><use href="#bead" x="99" y="109"/><use href="#bead" x="129" y="109"/><use href="#bead" x="159" y="109"/>
+    </svg>
+  </article>
+</template>
+<script>
+"use strict";
+// 当前标签页内的离线脚本。稿件与研究记录都是固定例子。
+const $ = id => document.getElementById(id);
+const icon = name => '<svg class="i" aria-hidden="true"><use href="#'+name+'"/></svg>';
+const version = n => "v" + String(n).padStart(3, "0");
+const stages = [
+  {name:"选题", work:"整理三角数题卡", event:"已选定题卡", evidence:"给定非负整数 n，求前 n 个三角数的和。题目来自组合数学练习。",
+   text:"我会先算几个小例子，再找一个不必逐项相加的证明。点「写论文」就开始，你也可以随时插话。"},
+  {name:"开题", work:"计算小例子，撰写初稿", event:"初稿 v001 已排版", evidence:"初稿共 2 页。第 1 页列出小例子，第 2 页用归纳法证明求和公式。",
+   text:"前三个三角数是 1、3、6，合起来是 10。初稿里我用归纳法证明了通式，已经可以在「论文 PDF」中阅读。"},
+  {name:"选刊", work:"比对选题方向和稿件体裁", event:"已记录选刊依据", evidence:"示例方向为组合数学教育短文。恒等式本身是经典结果，本稿只作教学演示，未向任何期刊投稿。",
+   text:"这是个经典恒等式。我把稿件定位为教学短文，接下来会为读者补上直观解释。"},
+  {name:"优化", work:"补写按最大元素分类的组合证明", event:"修订稿 v002 已排版", evidence:"第 2 页新增组合证明，并单独说明 n = 0 的空和。v001 仍可在版本列表中阅读。",
+   text:"从 1 到 n + 2 中选三个数。最大数是 k + 2 时，前两个数恰好有 k(k + 1)/2 种选法。这就把每一个三角数都数进去了。"},
+  {name:"形式化", work:"模拟本机形式化检查及独立复核", event:"形式化证据已归档", evidence:"模拟回执包含 v002 的 Lean 检查、Comparator 核对和独立复核。原型未启动任何证明程序。",
+   text:"我核对了通式和归纳步骤。零项时和为 0，这个边界也和公式吻合。"},
+  {name:"反复审稿", work:"比较同一稿件的两轮独立意见", event:"两轮独立意见已归档", evidence:"模拟意见均针对 v002。两轮都核对了归纳起点、组合计数及符号定义，没有未处理的修改项。",
+   text:"两次审阅都检查了一个容易混淆的地方，为什么可用的数有 n + 2 个。现在两种证法使用相同的下标。"},
+  {name:"引用核验", work:"比对初核与盲核，等待独立复核", event:"引用核验完成", evidence:"示例稿采用自含证明，没有外部引文。模拟初核与盲核均记录 0 处，独立复核已完成。",
+   text:"全文只使用文中定义和两段自含证明，没有需要追溯的外部引文。"},
+  {name:"经验与上架", work:"整理写作经验，准备上架", event:"终稿 v002 已上架", evidence:"模拟书架已收录终稿。写作经验为「先看小例子，再为求和中的每一项找到计数对象」。未对外发布。",
+   text:"这篇教学短文完成了。下次碰到类似的和式，不妨先问一句，每一项究竟数了什么？终稿的两页都可以继续阅读。"}
+];
+const stageMs = 10500;
+let state, lastTick = performance.now();
+const feed = $("feed"), draft = $("draft"), route = $("route");
+function clock() {
+  return new Date(Date.now()-state.historyOffset).toLocaleTimeString("zh-CN",
+    {hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"});
+}
+function follow() {return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 42}
+function toBottom() {feed.scrollTop = feed.scrollHeight; $("jump").hidden = true}
+feed.onscroll = () => {if (!$("conversation").hidden) $("jump").hidden = follow()};
+$("jump").onclick = toBottom;
+function add(entry, force = false) {
+  const pinned = follow() || force;
+  feed.append(entry);
+  if ($("conversation").hidden) return;
+  if (pinned) toBottom();
+  else $("jump").hidden = false;
+}
+function message(text,mine = false) {
+  const el = document.createElement("article");
+  el.className = "msg " + (mine ? "mine" : "doctor");
+  const speaker = mine ? "" : '<span class="avatar">'+icon("star")+'</span>';
+  el.innerHTML = '<div class="by">'+speaker+'<strong>'+(mine?"你":"莱雯婷博士")+'</strong><time>'+clock()+'</time></div><div class="body"></div>';
+  el.querySelector(".body").textContent = text;
+  const receipt = document.createElement("div");
+  if (mine) {receipt.setAttribute("role","status");el.append(receipt)}
+  add(el,mine);
+  return receipt;
+}
+function work(title,detail) {
+  const el = document.createElement("details");
+  el.className = "details";
+  el.innerHTML = '<summary>'+icon("file")+'<span></span><time>'+clock()+'</time>'+icon("down")+'</summary><p></p>';
+  el.querySelector("span").textContent = title;
+  el.querySelector("p").textContent = detail;
+  add(el);
+}
+function progressEvent(i) {
+  const step = stages[i];
+  work("第 "+i+" 步 · "+step.event,step.evidence);
+  if (i === 1 || i === 3) publish(i === 1 ? 1 : 2);
+}
+function running() {return state.phase === "running"}
+function liveDelivery() {
+  return running() && (![4,6].includes(state.step) && state.elapsed < stageMs*.76 || state.step===7);
+}
+function scene(mode) {
+  const step = {ready:0,writing:1,dialogue:3,check:4,blocked:3,old:5,done:7}[mode];
+  state = {step,phase:"ready",elapsed:0,expanded:null,queue:[],followChat:true,
+           latest:0,reading:0,page:1,zoom:100,historyOffset:(mode==="done"?8:step)*stageMs};
+  lastTick = performance.now();
+  draft.value = "";
+  feed.replaceChildren();route.replaceChildren();
+  add($("questionCard").content.cloneNode(true));
+  progressEvent(0);
+  message(stages[0].text);
+  if (mode !== "ready") {
+    for (let i=1;i<=(mode==="done"?7:step-1);i++) {
+      state.historyOffset-=stageMs;
+      progressEvent(i);
+      message(stages[i].text);
+    }
+    state.historyOffset=0;
+    state.phase = mode === "done" ? "done" : "running";
+    if (mode === "blocked") interrupt();
+    if (mode === "old") state.reading = 1;
+  }
+  updateDesk();
+  showTab(mode === "old" || mode === "writing");
+  renderPaper();
+  toBottom();
+}
+$("scene").onchange = event => {
+  const value = event.target.value;
+  event.target.value = "";
+  if (value === "blocked" && running()) {interrupt();updateDesk();return}
+  if (value) scene(value);
+};
+function interrupt() {
+  state.phase = "blocked";
+  work("回复中断 · 等待重试","本次模拟回复中断，已保存的稿件和已通过的步骤均未改变。点击「重试本轮」即可从当前步骤继续。");
+}
+function primaryAction() {
+  lastTick = performance.now();
+  switch (state.phase) {
+    case "ready":
+      state.step = 1;
+      state.phase = "running";
+      work("已开始写论文 · 第 1 步","将依次完成开题至上架。切换到论文 PDF 不会中断本次模拟。");
+      message("我先从 n = 0 和 n = 1 开始，看看把第 n 个三角数加进去会发生什么。");
+      break;
+    case "running":
+      state.phase = "paused";
+      work("你暂停了研究","保留本轮进度。暂停期间收到的插话会在继续后送达。");
+      break;
+    case "paused":
+    case "blocked":
+      work(state.phase==="blocked" ? "重试本轮" : "继续研究","从当前步骤恢复，不重复提交已送达的插话。");
+      state.phase = "running";
+      break;
+    case "done":
+      state.reading=state.latest;state.page=1;renderPaper();showTab(true);$("pdfTab").focus();
+      return;
+  }
+  if (running()) deliverQueued();
+  updateDesk();
+}
+$("action").onclick=primaryAction;
+function advance() {
+  const current = state.step;
+  progressEvent(current);
+  message(stages[current].text);
+  if (current===7) state.phase="done";
+  else {state.step++;state.elapsed=0;deliverQueued()}
+  updateDesk();
+}
+function updateDesk() {
+  $("app").dataset.phase=state.phase;
+  const [label,action,shape] = {
+    ready:["已选题","写论文","pen"],running:["研究中","暂停研究","pause"],
+    paused:["已暂停","继续研究","play"],blocked:["已中断","重试本轮","retry"],done:["已上架","阅读终稿","file"]
+  }[state.phase];
+  $("status").textContent = state.step && state.phase!=="done" ? "第 "+state.step+" 步 · "+label : label;
+  $("action").innerHTML=icon(shape)+action;
+  $("action").hidden=state.phase==="done" && !$("manuscript").hidden;
+  updateComposer();renderRoute();
+}
+function updateComposer() {
+  const phase=state.phase;
+  const hints={
+    ready:"写论文后自动推进。此处仅作离线演示，不会发出请求。",
+    running:stages[state.step].work+(liveDelivery()?" · 插话可在本轮送达":" · 插话将在下一轮送达"),
+    paused:"进度已保留。现在的插话将在继续研究后送达。",
+    blocked:"本轮回复中断，稿件和插话都已保留。请重试本轮。",
+    done:"研究已完成。你可以展开工作记录，或阅读终稿。"
+  };
+  $("live").textContent=hints[phase];
+  $("composer").hidden=phase==="done";
+  draft.placeholder=phase==="ready"?"想先提醒博士什么？写论文时一起送达…" :
+    liveDelivery()?"插话给博士，补充思路或提出问题…":"写下插话，留给下一轮…";
+  $("send").disabled=!draft.value.trim() || phase==="done";
+}
+function renderRoute() {
+  const count=state.phase==="done" ? 8 : Math.max(1,state.step);
+  $("count").textContent="已完成 "+count+" / 8";
+  $("bar").style.width=(100*count/8)+"%";
+  stages.forEach((step,i)=>{
+    let li=route.children[i];
+    if (!li) {
+      li=document.createElement("li");
+      li.innerHTML='<button aria-expanded="false"><span class="index">'+i+'</span><span class="step-name">'+step.name+'</span><span class="state"></span>'+icon("down")+'</button>';
+      li.firstElementChild.onclick=()=>{
+        state.expanded=state.expanded===i?null:i;
+        renderRoute();
+        li.scrollIntoView({block:"nearest",inline:"nearest"});
+      };
+      route.append(li);
+    }
+    const done=i<count,current=!done && i===state.step;
+    const mode=done?"已完成":!current?"待开始":state.phase==="paused"?"已暂停":state.phase==="blocked"?"待重试":"进行中";
+    li.className="step "+(done?"done":current?"now":"");
+    li.querySelector(".state").innerHTML=(done?icon("tick"):"")+mode;
+    const button=li.firstElementChild;
+    button.setAttribute("aria-label","第 "+i+" 步 "+step.name+"，"+mode+"，查看证据");
+    button.setAttribute("aria-expanded",String(i===state.expanded));
+    if (current) button.setAttribute("aria-current","step");else button.removeAttribute("aria-current");
+    li.querySelector(".proof")?.remove();
+    if (state.expanded!==i) return;
+    const proof=document.createElement("section");
+    proof.className="proof";
+    proof.innerHTML="<b>"+(done?step.event:current?"当前工作":"待核对")+"</b><p></p>";
+    proof.querySelector("p").textContent=done?step.evidence:
+      current?step.work+"。尚未完成验收。":step.work+"。尚未开始，没有归档证据。";
+    li.append(proof);
+  });
+}
+// 暂停和中断期间，模拟时钟和已送达的消息停在原处。
+function receipt(entry,mode) {
+  const waiting=mode==="wait";
+  entry.label.className="receipt"+(waiting?" wait":"");
+  entry.label.innerHTML=icon(waiting?"clock":"tick")+({
+    wait:"已记录 · 下一轮送达",sent:"本轮送达 · 第 "+state.step+" 步",answered:"已回应"
+  })[mode];
+  if (mode==="sent") entry.remaining=2600;
+}
+function deliverQueued() {
+  if (!liveDelivery()) return;
+  for (const entry of state.queue) if (entry.remaining===null) receipt(entry,"sent");
+}
+function send() {
+  const text=draft.value.trim();
+  if (!text || state.phase==="done") return;
+  const entry={text,label:message(text,true),remaining:null};
+  state.queue.push(entry);
+  receipt(entry,liveDelivery()?"sent":"wait");
+  draft.value="";updateComposer();toBottom();draft.focus();
+}
+$("send").onclick=send;
+draft.oninput=updateComposer;
+draft.onkeydown=event=>{
+  if (event.key!=="Enter" || event.shiftKey || event.isComposing || event.keyCode===229) return;
+  event.preventDefault();send();
+};
+function answer(entry) {
+  receipt(entry,"answered");
+  const text=entry.text;
+  const reply=/零|0|边界|空和/.test(text)?"在 n = 0 时没有任何项，空和是 0。公式里也有因子 n，代入后两边一致。":
+    /直观|组合|图|几何/.test(text)?"可以把三角数排成点阵。把这些点阵一层层摞起来，每一层恰好对应一个最大的数。":
+    /归纳|递推/.test(text)?"从前 n 项的和出发，再加第 n + 1 个三角数，提取公因式后就得到下一项公式。":
+    /例|试算/.test(text)?"取 n = 4，四项之和是 1 + 3 + 6 + 10 = 20，恰好等于从 6 个数中选 3 个的方案数。":
+    "收到这条建议。这次演示仍使用固定例题和示例稿，下面会继续展示当前步骤的工作。";
+  message(reply);
+}
+function tick() {
+  const now=performance.now(),dt=Math.max(0,now-lastTick);
+  lastTick=now;
+  if (!running()) return;
+  const before=liveDelivery();
+  state.elapsed+=dt;
+  state.queue=state.queue.filter(entry=>{
+    if (entry.remaining===null || (entry.remaining-=dt)>0) return true;
+    answer(entry);
+    return false;
+  });
+  if (state.elapsed>=stageMs && !state.queue.some(e=>e.remaining!==null)) advance();
+  else if (before!==liveDelivery()) updateComposer();
+}
+function showTab(pdf) {
+  if (pdf && !$("conversation").hidden) state.followChat=follow();
+  $("chatTab").setAttribute("aria-selected",String(!pdf));
+  $("pdfTab").setAttribute("aria-selected",String(pdf));
+  $("chatTab").tabIndex=pdf?-1:0;
+  $("pdfTab").tabIndex=pdf?0:-1;
+  $("conversation").hidden=pdf;
+  $("manuscript").hidden=!pdf;
+  $("action").hidden=pdf && state.phase==="done";
+  if (!pdf && state.followChat) toBottom();
+}
+$("chatTab").onclick=()=>showTab(false);
+$("pdfTab").onclick=()=>showTab(true);
+$("backToChat").onclick=()=>{showTab(false);$("chatTab").focus()};
+document.querySelector(".tabs").onkeydown=e=>{
+  if (!["ArrowLeft","ArrowRight","Home","End"].includes(e.key)) return;
+  e.preventDefault();
+  const pdf=e.key==="Home"?false:e.key==="End"?true:$("manuscript").hidden;
+  showTab(pdf);$(pdf?"pdfTab":"chatTab").focus();
+};
+// 使用本地排版模拟 PDF，不下载或打开任何文件。
+function paperText(page,revision) {
+  if (page===1) return '<h2>On the Sum of Triangular Numbers</h2>'+
+    '<p class="subtitle">三角数的前 <i>n</i> 项和</p>'+
+    '<p><b>摘要　</b>把每一行比上一行多一个点的图形排成三角形，便得到三角数。本文求它的前 <i>n</i> 项和，'+
+    (revision===1?'并给出归纳证明。':'并比较归纳法和按最大元素分类的两种证明。')+'</p>'+
+    '<h3>1　定义与小例子</h3>'+
+    '<p>记第 <i>k</i> 个三角数为 <i>T</i><sub>k</sub>。把相同的两块点阵一正一反拼起来，恰好得到一个有 <i>k</i> 行、每行 <i>k</i> + 1 个点的长方形。因此</p>'+
+    '<p class="formula math"><i>T</i><sub>k</sub> = 1 + 2 + ⋯ + <i>k</i> = <i>k</i>(<i>k</i> + 1) / 2.</p>'+
+    '<p>前四项是 1、3、6、10。将它们依次累加，得到 1、4、10、20。第四个部分和也可写成 4 × 5 × 6 / 6。</p>'+
+    '<h3>2　求和公式</h3>'+
+    '<p>对于任意非负整数 <i>n</i>，记前 <i>n</i> 个三角数的和为 <i>S</i><sub>n</sub>。我们将证明</p>'+
+    '<p class="formula math proofmark"><i>S</i><sub>n</sub> = <i>n</i>(<i>n</i> + 1)(<i>n</i> + 2) / 6.</p>';
+  return '<h3>3　归纳证明</h3>'+
+    '<p>当 <i>n</i> = 0 时，左边是空和，右边也是 0。假设公式对 <i>n</i> 成立，把下一层三角形添上去，得到</p>'+
+    '<p class="formula math"><i>S</i><sub>n+1</sub> = <i>S</i><sub>n</sub> + <i>T</i><sub>n+1</sub><br>'+
+    '= <i>n</i>(<i>n</i> + 1)(<i>n</i> + 2) / 6 + (<i>n</i> + 1)(<i>n</i> + 2) / 2<br>'+
+    '= (<i>n</i> + 1)(<i>n</i> + 2)(<i>n</i> + 3) / 6.</p>'+
+    '<p>这正是将公式中的 <i>n</i> 换成 <i>n</i> + 1 所得的表达式。由归纳法，命题成立。　□</p>'+
+    (revision===2?'<h3>4　按最大元素分类</h3>'+
+    '<p>从 1 到 <i>n</i> + 2 中任选三个不同的数，不计次序。如果最大数是 <i>k</i> + 2，另外两个数就取自 1 到 <i>k</i> + 1，共有 <i>k</i>(<i>k</i> + 1) / 2 种选法。</p>'+
+    '<p>每个三元子集只有一个最大元素。让 <i>k</i> 从 1 遍历到 <i>n</i>，各类相加恰好得到全部三元子集的个数。</p>'+
+    '<p class="formula math"><i>S</i><sub>n</sub> = C(<i>n</i> + 2, 3) = <i>n</i>(<i>n</i> + 1)(<i>n</i> + 2) / 6.</p>'+
+    '<p class="proofmark">当 <i>n</i> = 0 时，两个数无法组成三元子集，对应的和为空。　□</p>':'');
+}
+function publish(n) {
+  state.latest=n;
+  if (!state.reading || $("manuscript").hidden) {
+    state.reading=n;
+    renderPaper();
+  } else updateVersions();
+}
+function updateVersions() {
+  const picker=$("versions");
+  $("version").hidden=!state.reading;
+  $("version").textContent=state.reading ? version(state.reading) : "";
+  $("latest").textContent="查看最新版 "+version(state.latest);
+  picker.replaceChildren();
+  for (let i=state.latest;i>=1;i--) {
+    picker.add(new Option(version(i)+(i===state.latest?" · 最新版":" · 旧版"),i));
+  }
+  picker.value=state.reading;
+  $("older").hidden=state.reading>=state.latest;
+}
+function renderPaper() {
+  $("empty").hidden=!!state.latest;
+  $("tools").hidden=$("paperWell").hidden=!state.latest;
+  updateVersions();
+  if (!state.latest) return;
+  $("previous").disabled=state.page===1;
+  $("nextPage").disabled=state.page===2;
+  $("pageCount").textContent=state.page+" / 2 页";
+  $("paper").innerHTML="<header><span>数学研究室　·　教学示例</span><span>"+version(state.reading)+
+    "　模拟排版</span></header>"+paperText(state.page,state.reading)+
+    "<footer><span>Combinatorics</span><span>—　"+state.page+"　—</span></footer>";
+  setZoom(state.zoom);
+  $("paperWell").scrollTo(0,0);
+}
+function setZoom(z) {
+  state.zoom=Math.max(50,Math.min(200,z));
+  $("scale").textContent=state.zoom+"%";
+  $("paper").style.fontSize=18*state.zoom/100+"px";
+  $("zoomOut").disabled=state.zoom===50;
+  $("zoomIn").disabled=state.zoom===200;
+}
+$("zoomOut").onclick=()=>setZoom(state.zoom-10);
+$("zoomIn").onclick=()=>setZoom(state.zoom+10);
+$("scale").onclick=()=>setZoom(100);
+$("previous").onclick=()=>{state.page=1;renderPaper()};
+$("nextPage").onclick=()=>{state.page=2;renderPaper()};
+$("versions").onchange=e=>{state.reading=Number(e.target.value);renderPaper()};
+$("latest").onclick=()=>{state.reading=state.latest;renderPaper()};
+scene("ready");
+setInterval(tick,200);
+</script>
+</body>
+</html>

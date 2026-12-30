@@ -2,6 +2,8 @@
 
 [设计目录](../README.md) · [自动流程](workflow.md) · [本地文件与版本](library.md) · [账号和智能体](client.md)
 
+[研究桌改版设计与可点击原型](research-conversation-design.md)用于试用新流程。下文介绍当前游戏界面。
+
 ## 现在可以怎样写一篇论文
 
 **[桌面开发版](desktop.md)开题后就能委托博士写第一稿。** 论文题名和正文用英文，研究报告和审稿意见用中文。[自动研究](automatic-research.md)尚未用真实订阅完成联网全流程验收。想离线体验，可以按[第一篇论文](manual/first-paper.md)从手录选题开始。
