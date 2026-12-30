@@ -75,7 +75,8 @@ final class ReviewScoreContractTest {
                 "9.1", new ReviewStageArchive.Issue(8, ISSUE)), old -> fail());
         String header = sheet.instructions();
         assertTrue(header.contains("第 8 版须逐条核对的旧版编号为 1.7、4.5"));
-        assertFalse(header.contains("9.1") || header.contains(SENTENCE) || header.contains(ISSUE));
+        assertTrue(header.contains("同版前轮编号为 9.1"));
+        assertFalse(header.contains(SENTENCE) || header.contains(ISSUE));
         assertTrue(header.contains("不要根据历史答复推算或报告相邻两轮的分差"));
         assertTrue(new ReviewStage.CoordinatorSheet(8, SENTENCE, null, Map.of(), old -> fail())
                 .instructions().contains("没有可关闭的旧版编号"));
@@ -104,6 +105,118 @@ final class ReviewScoreContractTest {
         var invalid = assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(answer, materials));
         assertTrue(invalid.getMessage().contains("data.resolutions 第 1 项"));
         assertFalse(invalid.getMessage().contains("missing"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sameEditionRequiresEvidenceFromThisCoordinatorOrThisProof(boolean proof) throws Exception {
+        String issue = proof ? "核对单点树声明是否已覆盖。" : "投稿版须移除摘要，研究稿必须保留摘要。";
+        String body = "# Abstract\n" + SENTENCE;
+        var sheet = new ReviewStage.CoordinatorSheet(3, body, null,
+                Map.of("1.1", new ReviewStageArchive.Issue(3, issue)), old -> fail());
+        var data = JSON.createObjectNode().put("clear", true).put("excerpt", SENTENCE)
+                .put("impact", "核对研究稿原文，无需改文。").putNull("replacement");
+        var row = data.putArray("resolutions").addObject().put("id", "1.1").put("excerpt", SENTENCE)
+                .put("change", proof ? "已核对单点树无边的声明及执行记录，原句无需改文。"
+                        : "已核对投稿指南，移除摘要只适用于投稿版，研究稿保留摘要，无需改文。");
+        String page = "https://example.org/submission";
+        var locations = JSON.createArrayNode();
+        locations.addObject().put("target", "Example.singleton").putArray("lines").add(2);
+        var files = new ReviewMaterials("v3", Map.of("claims.json", locations.toString(),
+                "Solution.lean", "synthetic", "execution.json", "synthetic"), "private");
+        var main = new Stage.Answer(data, "main", !proof, Instant.EPOCH, Instant.EPOCH, false,
+                StepReport.Meaning.COMPLETE, List.of(page));
+        assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(main, files));
+        row.put("before", SENTENCE);
+        assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(main, files));
+        row.remove("before");
+        var evidence = row.putArray(proof ? "proofTargets" : "sourceUrls");
+        evidence.add(proof ? "Example.singleton" : page);
+        ReviewSubmission.validate(data, false);
+        sheet.checkDelivery(main, files);
+        var missing = new Stage.Answer(data, "other", false);
+        assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(missing, null));
+        row.put("id", "4.1");
+        assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(main, files));
+        row.put("id", "1.1").put("excerpt", proof ? "# Abstract" : "Not in this edition.");
+        assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(main, files));
+        row.put("excerpt", SENTENCE);
+        evidence.add(proof ? "Example.unknown" : "https://example.org/unobserved");
+        assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(main, files));
+    }
+
+    @Test void equalScoresLeaveTheSubmissionNoteOpenUntilTheCoordinatorChecksTheGuideline(@TempDir Path home)
+            throws Exception {
+        AuditJourneyTest.copyRules(home, 4);
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        var id = book.start(book.topics().add("Trees", "Count the edges.").id(), "", 5).id();
+        String body = "# Abstract\n" + SENTENCE + "\n\n# Introduction\nConsider a tree on one vertex.";
+        book.saveDraft(id, "Trees", body);
+        String revision = Stage.revisionOf(book, id);
+        var ready = book.saveRun(id, ResearchRun.start(id, 5, 5).instruct("boundary", "核对单点情形。"));
+        String issue = "投稿版须移除摘要，研究稿必须保留摘要。";
+        String page = "https://example.org/submission";
+        var review = AuditJourneyTest.review(book, id, 1, home, profile, SENTENCE, false);
+        var channel = new ResearchPilot.Channel() {
+            int round;
+            int coordinations;
+            @Override public boolean valid() { return true; }
+
+            @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
+                                                                  boolean independent, int step) throws IOException {
+                String text = send(request, message, search, independent, step);
+                return new ResearchPilot.Response(text, independent ? List.of("https://example.org/trees")
+                        : round == 5 ? List.of(page) : List.of());
+            }
+
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                assertEquals(5, step);
+                if (independent) round++;
+                else coordinations++;
+                var data = independent ? review.deepCopy() : AuditJourneyTest.respond(SENTENCE, false);
+                if (round == 1) {
+                    if (independent) data.put("noAdvice", false).put("exhausted", false).withArray("issues").add(issue);
+                    else data.put("clear", false);
+                } else if (!independent && round == 5) {
+                    assertEquals(Map.of("1.1", new ReviewStageArchive.Issue(1, issue)),
+                            ReviewStageArchive.outstanding(book, id, profile));
+                    data.withArray("resolutions").addObject().put("id", "1.1").put("excerpt", SENTENCE)
+                            .put("change", "已核对投稿指南，移除摘要只适用于投稿版，研究稿保留摘要，无需改文。")
+                            .putArray("sourceUrls").add(page);
+                }
+                var reply = JSON.createObjectNode().put("status", "COMPLETE")
+                        .put("summary", "本轮审稿已完成。").put("quote", "审稿已完成");
+                reply.putArray("gaps");
+                reply.set("data", data);
+                return reply.toString();
+            }
+        };
+        ResearchRun stopped;
+        try (var pilot = new ResearchPilot(book, home, profile, 1, Map.of(5, new ReviewStage()), ignored -> { })) {
+            stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+        }
+        var reopened = new Notebook(home, profile);
+        assertEquals(stopped, reopened.run(id).orElseThrow());
+        var reports = stopped.history().stream().filter(e -> e.report() != null).map(ResearchRun.Event::report).toList();
+        assertEquals(5, reports.size(), stopped.gaps()::toString);
+        for (var report : reports.subList(2, 4)) {
+            assertEquals(List.of(StepReport.Check.REVIEW, StepReport.Check.EQUAL_REVIEWS),
+                    report.receipts().stream().map(StepReport.Receipt::check).toList());
+        }
+        var last = reports.getLast();
+        // A real disposition still cannot earn RECHECKED without a compiled article.
+        assertEquals(List.of(StepReport.Check.REVIEW, StepReport.Check.EQUAL_REVIEWS, StepReport.Check.NO_IMPROVEMENTS),
+                last.receipts().stream().map(StepReport.Receipt::check).toList(), stopped.gaps()::toString);
+        assertEquals(5, channel.round);
+        assertEquals(5, channel.coordinations);
+        var resolved = last.receipts().getLast();
+        var archived = JSON.readTree(reopened.store().readEvidence(id, resolved.location()).orElseThrow());
+        String comments = archived.required("issues").asText();
+        assertTrue(comments.contains("处理.1.1=") && comments.contains(SENTENCE) && comments.contains(page));
+        assertTrue(ReviewStageArchive.outstanding(reopened, id, profile).isEmpty());
+        assertEquals(revision, Stage.revisionOf(reopened, id));
     }
 
     @ParameterizedTest
@@ -156,7 +269,7 @@ final class ReviewScoreContractTest {
             assertFalse(invalid.getMessage().contains("Absent quote."));
         } else {
             var invalid = assertThrows(StageReply.Invalid.class, () -> sheet.checkDelivery(answer, null));
-            assertTrue(invalid.getMessage().contains("第 1 项的 id"));
+            assertTrue(invalid.getMessage().contains(kind.equals("同版") ? "同版前轮意见" : "第 1 项的 id"));
             assertFalse(invalid.getMessage().contains(ISSUE));
         }
         assertFalse(sheet.toString().contains(SENTENCE));

@@ -168,6 +168,9 @@ public final class ReviewStage implements Stage {
                 只打开已知链接或在页内查找不能代替这次检索，不把检索摘要当作原文。
                 若有首投写作目标，请查阅该栏目当前的版式和篇幅要求，对照本版 PDF，在 review 说明依据及适配风险。
                 区分研究内容与投稿排版。版式不可比或要求不明时提示投稿前复核，不能仅按本机页数判定超长。
+                研究稿须保留已有的 # Abstract。若期刊要求投稿副本不设摘要，只在 review 提醒投稿前调整。
+                仅针对投稿副本的排版要求不列入 issues 或 gaps，不影响 noAdvice 和 exhausted。
+                摘要本身的错误、缺证或与正文矛盾仍须作为研究稿问题处理。
                 以论文实际提出的问题和承诺的贡献为准。区分本稿缺陷、尚未查完的证据和可另行研究的方向。
                 结合上下文核对正文中的待证表述。若后文已证明，须核对推导。若确有缺证，在 issues 中指出具体位置。
                 有实质改进空间时，指出具体缺口、影响及修正依据。能再提出一个新问题本身不构成本稿缺陷。
@@ -192,7 +195,7 @@ public final class ReviewStage implements Stage {
                 noAdvice 与 exhausted 只判断本稿承诺范围内的建设性意见和实质提升空间。
                 例如，主张覆盖所有树却只证明了路径，必须列入 issues；若只主张路径上的结论，
                 推广到所有树本身可留作未来研究，不因尚未推广或评分低于满分就把这两项填为 false。
-                写入 issues 的每一项都将成为须对照新版实际改动复核的待办。
+                写入 issues 的每一项都须逐条核实。需要改稿的意见会成为须对照新版实际改动复核的待办。
                 excerpt 逐字摘录当前冻结稿中能定位复核内容的连续单行原文。
                 review、每条意见与各项评分说明均为单行，写出具体依据，不能只写“无”或“同上”。
                 若尚有未审部分，标 INCOMPLETE，写明缺口。复核须有具体位置与独立依据，仅改标点不算新证据。
@@ -210,6 +213,9 @@ public final class ReviewStage implements Stage {
                 对照本版全文、独立评审的结论、摘句、缺口和逐项评分，判断有无遗漏或矛盾，逐条处理审稿意见。
                 如有首投栏目，核对改稿及增补引用对篇幅的影响。在 impact 说明适配风险与投稿前的排版待办。
                 本机页数只对应所标版本。不能为凑页数删去关键证明或必要引用，单纯排版差异不应引发反复改稿。
+                仅针对投稿副本的排版要求写入 impact，不算研究稿待办。例如期刊不设摘要，研究稿仍须保留已有摘要。
+                若前轮已为此登记意见，须本人在本轮查阅刊方要求，逐条用 sourceUrls 和本版摘录复核。
+                在 change 写清依据、研究稿无需改文的理由和投稿副本仍须完成的调整。内容缺陷不能按排版处理。
                 优先查完现有结论、依据与引用。仅缺核查证据时，先在本版补查，不为开启下一轮而改稿。
                 若仍缺证据且无需改文，保留原稿，replacement 填 null，列明待核位置及下一步查证方法。
                 区分为解决本稿问题所需的修改与可另行研究的推广。需要新增数学结论时，在 impact 说明它解决的
@@ -227,7 +233,7 @@ public final class ReviewStage implements Stage {
                 clear（本稿承诺范围内确实无待修意见及实质提升空间时为 true）、resolutions 数组和 replacement。
                 未来研究方向和评分差距本身不妨碍 clear 为 true。仍须逐项核对本轮意见与旧待办，
                 不得把本稿承诺的结论、必需的论证或尚未核实的事实改列为未来方向。
-                resolutions 仅处理上下文中有编号的旧意见。每项含 id、change（单行中文修改和复核说明）、
+                resolutions 仅处理已归档的前轮编号（含同版前轮）。每项含 id、change（单行中文修改和复核说明）、
                 excerpt（当前冻结稿原文）。新增内容须摘录提出意见的旧版中没有的本版新原文。
                 删除或改写时可另填 before，逐字摘录提出意见的旧版中已从本版消失的原文。
                 此时 excerpt 摘录同一处对照中本版改写后的原文，整段删除时摘录标为「邻」的本版相邻原文。
@@ -244,7 +250,8 @@ public final class ReviewStage implements Stage {
                 摘录不含行号或对照标记。逐项对照原意见和真实改动，核查相关前提、证明、引用及其他受影响位置。
                 在 change 中写明如何复核、改动为何解决问题。仅有文字差异或删去仍需证明的结论不能据此关闭意见。
                 仅调整空白或换行不算改写，不能作为关闭旧意见的依据或另存新版的理由。
-                本版新增意见或本轮拟改的留到新版处理。尚未修完或未复核的意见保留原编号，不列入 resolutions。
+                同版前轮编号仅可凭本轮核实的 sourceUrls 或 proofTargets 处理，不能填 before 或声称已改文。
+                本轮新增意见留待后续复核。需要改文的意见须改稿后核对新版。尚未修完或未复核的意见保留原编号，不列入 resolutions。
                 没有已核实的旧意见时 resolutions 填 []。impact 和每项 change 均需具体的单行中文说明，不能只写“无”或“同上”。
                 除后文明示的附加字段外，不要增加其他键。只有英文正文实质改动时才提供新稿，不能只改题名。
                 每个 excerpt 均取自当前冻结稿的连续单行原文，before 取旧版连续单行原文。
@@ -695,13 +702,22 @@ public final class ReviewStage implements Stage {
         String instructions() {
             // Only the current IDs are trusted. Earlier replies may refer to a different edition
             // or a sheet that never earned a review receipt.
-            String due = pending.entrySet().stream().filter(e -> e.getValue().edition() < edition)
-                    .map(Map.Entry::getKey).sorted().collect(java.util.stream.Collectors.joining("、"));
+            var older = new ArrayList<String>();
+            var current = new ArrayList<String>();
+            for (var id : pending.keySet().stream().sorted().toList()) {
+                int raised = pending.get(id).edition();
+                if (raised < edition) older.add(id);
+                if (raised == edition) current.add(id);
+            }
+            String due = String.join("、", older);
+            String same = String.join("、", current);
             return (pair == null ? "\n只复核本次独立评审，不要根据历史答复推算或报告相邻两轮的分差。游戏会核对有效回执。"
                     : adjudicationInstructions())
-                    + (due.isEmpty() ? "\n本轮没有可关闭的旧版编号。"
-                    : "\n第 " + edition + " 版须逐条核对的旧版编号为 " + due + "。以此处编号为准。"
-                    + "已查实的逐条填 resolutions。仍未核实的保留编号并说明缺口，clear 填 false。");
+                    + (due.isEmpty() ? "" : "\n第 " + edition + " 版须逐条核对的旧版编号为 " + due + "。")
+                    + (same.isEmpty() ? "" : "\n同版前轮编号为 " + same
+                    + "。无需改文时须用本轮 sourceUrls 或 proofTargets 逐条核实，不能只写 impact。")
+                    + (due.isEmpty() && same.isEmpty() ? "\n本轮没有可关闭的旧版编号。"
+                    : "以此处编号为准。已查实的逐条填 resolutions。仍未核实的保留编号并说明缺口，clear 填 false。");
         }
 
         void checkDelivery(Answer main, ReviewMaterials materials) throws IOException {
@@ -721,7 +737,7 @@ public final class ReviewStage implements Stage {
                 for (var row : data.path("resolutions")) {
                     ++index;
                     var issue = pending.get(row.path("id").asText().strip());
-                    if (issue == null || issue.edition() >= edition) {
+                    if (issue == null || issue.edition() > edition) {
                         throw new StageReply.Invalid("data.resolutions 第 " + index + " 项的 id 未对应可复核的旧版待修意见。"
                                 + "请核对本轮给出的旧编号。不得关闭本轮新意见或未核实的旧意见，仍待处理时保留缺口并填 INCOMPLETE。");
                     }
@@ -731,7 +747,7 @@ public final class ReviewStage implements Stage {
                         proofs = ReviewProofEvidence.read(body, files.get("claims.json"), files.get("execution.json"));
                     }
                     try {
-                        if (checkEvidence(row, excerpt, main, proofs) == null) {
+                        if (checkEvidence(row, excerpt, main, proofs, issue.edition(), edition) == null) {
                             int old = issue.edition();
                             if (!prior.containsKey(old)) prior.put(old, earlier.compareWith(old));
                             verifyChange(row, excerpt, prior.get(old));
@@ -756,8 +772,13 @@ public final class ReviewStage implements Stage {
         @Override public String toString() { return "CoordinatorSheet[private]"; }
     }
 
-    private static String checkEvidence(JsonNode row, String excerpt, Answer main, ReviewProofEvidence proofs)
-            throws StageReply.Invalid {
+    private static String checkEvidence(JsonNode row, String excerpt, Answer main, ReviewProofEvidence proofs,
+                                        int raised, int current) throws StageReply.Invalid {
+        // An earlier round can raise a question about this very draft. No textual diff exists until a revision.
+        if (raised == current && (row.has("before") || !row.has("proofTargets") && !row.has("sourceUrls"))) {
+            throw new StageReply.Invalid("同版前轮意见不能用正文差异关闭。无需改文时提供本轮已核实的 sourceUrls 或 proofTargets。"
+                    + "需要改文或仍未查实的保留编号并填 INCOMPLETE。");
+        }
         if (row.has("proofTargets")) {
             if (proofs == null) throw new StageReply.Invalid("本轮没有可用的同版证明记录，不得填写 proofTargets。");
             return proofs.evidence(row.get("proofTargets"), excerpt);
@@ -868,7 +889,7 @@ public final class ReviewStage implements Stage {
             require(optional <= 1 && item.size() == 3 + optional && outstanding.containsKey(id)
                     && seen.add(id) && !change.contains("|"));
             int old = outstanding.get(id).edition();
-            require(old < c.edition());
+            require(old <= c.edition());
             String updated = coordinatorQuote(item, current, RESOLUTION_INVALID);
             if (proofs == null && item.has("proofTargets")) {
                 var proof = ProofStage.forPeerReview(c);
@@ -876,7 +897,7 @@ public final class ReviewStage implements Stage {
             }
             String supporting;
             try {
-                supporting = checkEvidence(item, updated, coordinator, proofs);
+                supporting = checkEvidence(item, updated, coordinator, proofs, old, c.edition());
             } catch (StageReply.Invalid invalid) {
                 throw new Correction(invalid.getMessage());
             }

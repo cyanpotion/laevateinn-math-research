@@ -242,6 +242,11 @@ class ReviewStageTest {
         String blind = StageReply.instruction(stage.format(c, true));
         assertTrue(blind.contains("只读独立评审"));
         assertTrue(blind.contains("主动检索直接前作"));
+        assertTrue(blind.contains("投稿副本不设摘要，只在 review 提醒投稿前调整"));
+        assertTrue(blind.contains("不列入 issues 或 gaps"));
+        assertTrue(blind.contains("摘要本身的错误、缺证或与正文矛盾仍须作为研究稿问题处理"));
+        assertTrue(prompt.contains("研究稿仍须保留已有摘要"));
+        assertTrue(prompt.contains("同版前轮编号仅可凭本轮核实的 sourceUrls 或 proofTargets 处理"));
         assertTrue(blind.contains("REVIEW_RUBRIC.md"));
         assertTrue(blind.contains("证据介于相邻两档"));
         assertTrue(blind.contains("形式化覆盖和你本轮抽查的范围"));
