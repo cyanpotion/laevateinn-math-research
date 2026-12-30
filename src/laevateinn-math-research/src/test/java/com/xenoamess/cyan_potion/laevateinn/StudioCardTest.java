@@ -145,7 +145,7 @@ class StudioCardTest {
             var c = new StudioCanvas();
             session.screen = ResearchSession.Screen.POOL;
             c.paint(session);
-            assertTrue(c.find("weights").nativeOnly());
+            assertNull(c.find("weights"));
             assertFalse(c.find("card_skins").nativeOnly());
             assertNull(c.find("card_detail"));
             checkBounds(c, new Rectangle(0, 0, 1440, 900));

@@ -43,7 +43,7 @@ final class StudioCommands {
                             value -> value.isTextual() && KEYS.contains(value.textValue()))),
             new Spec("press", "Use an exact id from state.controls with nativeOnly set to false. "
                     + "From pool, browse the complete card list. From a card, deck_open returns to that list. deck_tab_all, deck_tab_pool, deck_tab_pending, deck_tab_f, deck_tab_trash select a section. "
-                    + "Use deck_prev, deck_next, deck_row_0..5, card_detail and card_close. Use deck_draw, draw_pool_prev, draw_pool_next, draw_pool_character and draw_pool_back. Check drawPoolOpen, drawPool and drawSubject. Draw requests require the desktop. filter_topics applies to this list while open, deck_clear clears it. "
+                    + "Use deck_prev, deck_next, deck_row_0..5, card_detail and card_close. Use deck_draw, draw_pool_prev, draw_pool_next and draw_pool_back. Check drawPoolOpen, drawPool and drawSubjects. Draw requests require the desktop. filter_topics applies to this list while open, deck_clear clears it. "
                     + "Check deckOpen, deckPage (one-based), deckPages, deckCount, deckTab and deckFiltered. "
                     + "In CAREER, career_basics, career_research and career_results select achievement pages. "
                     + "In DAILY, post opens POST, moment opens a bookmark in REPORT and calendar opens REPORT. "

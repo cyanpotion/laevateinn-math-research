@@ -131,8 +131,7 @@ class StudioDiscardJourneyTest {
             click(room, "deck_open");
             click(room, "deck_tab_f");
             deckTab(room, "F", 0);
-            click(room, "deck_tab_pending");
-            deckTab(room, "PENDING", 0);
+            unavailable(room, "deck_tab_pending");
             click(room, "deck_tab_trash");
             deckTab(room, "TRASH", 0);
             click(room, "deck_tab_pool");

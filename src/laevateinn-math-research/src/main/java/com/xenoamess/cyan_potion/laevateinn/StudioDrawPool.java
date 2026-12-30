@@ -30,8 +30,7 @@ enum StudioDrawPool {
                 .map(subject -> subject.code() + " " + subject.label)
                 .collect(Collectors.joining("、"));
         String preference = "本次主题池为「" + label + "」，涵盖 " + subjects + "。"
-                + "检索时请以较高概率选择本组方向，仍可按较低概率选择其他组方向，不设固定占比。"
-                + "若有自定义领域配比，以配比为先，只在正权重领域内考虑主题偏好。";
+                + "检索时请以较高概率选择本组方向，仍可按较低概率选择其他组方向，不设固定占比。";
         return userInput.isBlank() ? preference : preference + "\n玩家补充\n" + userInput;
     }
 }

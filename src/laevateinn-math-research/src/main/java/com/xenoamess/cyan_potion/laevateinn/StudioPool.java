@@ -80,7 +80,7 @@ final class StudioPool {
             stack(c, s.cardSkin, null, 198, 448, CARD_SCALE);
             if (s.discards) {
                 c.title("暂无未入池题目", 346, 376, 30, INK);
-                c.lines("抽卡后，可在这里继续核查待核题目，或查看并捞回 F 废牌。",
+                c.lines("有 F 废牌时，可在这里查看落选原因，决定是否捞回思维池。",
                         347, 427, 454, 20, 3, MUTED);
                 c.text("Esc   回到思维池", 89, 670, 17, MUTED);
                 return;
@@ -184,15 +184,13 @@ final class StudioPool {
         boolean result = s.hasDrawResult();
         c.title("思维池", 87, 143, 34, INK);
         if (!s.trash) {
-            c.button("card_skins", "卡牌外观", 208, 110, 110, 40, false, false);
+            c.button("card_skins", "卡牌外观", 208, 110, 145, 40, false, false);
             if (drawing) {
-                c.disabledButton("重播揭牌", 326, 110, 110, 40);
-                c.disabledButton("领域配比", 444, 110, 110, 40);
+                c.disabledButton("重播揭牌", 368, 110, 145, 40);
             } else {
-                if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 326, 110, 110, 40, false, false);
-                c.button("weights", "领域配比", 444, 110, 110, 40, false, true);
+                if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 368, 110, 145, 40, false, false);
             }
-            c.button("add", MANUAL_TOPIC, 562, 110, 149, 40, true, true);
+            c.button("add", MANUAL_TOPIC, 528, 110, 176, 40, true, true);
         }
         c.button("trash_view", s.trash ? "回到思维池" : "垃圾桶", 719, 110, 116, 40, false, false);
 
@@ -205,8 +203,11 @@ final class StudioPool {
         excerpt(c.g, count, 183, 183, s.trash ? 214 : 97, 16, 1, filtered ? GOLD : MUTED, false);
         if (!s.trash) {
             String label = discardLabel(s.discardCount, s.pendingReviewCount);
-            c.button("discard_view", c.width(label, 12) > 93 ? "待核 / F 废牌" : label,
-                    284, 159, 111, 34, false, false);
+            if (c.width(label, 12) > 93) {
+                label = s.pendingReviewCount == 0 ? "F 废牌"
+                        : s.pendingReviewCount == s.discardCount ? "待核" : "待核 / F 废牌";
+            }
+            c.button("discard_view", label, 284, 159, 111, 34, false, false);
             if (!s.cards.isEmpty()) {
                 var selected = s.cards.get(s.selected);
                 if (StudioQueue.available(selected)) {
@@ -260,7 +261,7 @@ final class StudioPool {
     }
 
     static String discardLabel(int total, int pending) {
-        if (total == 0) return "待核 / F 废牌";
+        if (total == 0) return "F 废牌";
         if (pending == 0) return "F 废牌 " + total;
         if (pending == total) return "待核 " + pending;
         return "待核 " + pending + " · F " + (total - pending);

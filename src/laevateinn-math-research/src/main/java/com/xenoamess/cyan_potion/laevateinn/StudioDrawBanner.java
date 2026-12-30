@@ -3,137 +3,207 @@ package com.xenoamess.cyan_potion.laevateinn;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.GradientPaint;
+import java.awt.Graphics2D;
+import java.awt.LinearGradientPaint;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.Path2D;
 import java.awt.geom.RoundRectangle2D;
+import java.awt.image.BufferedImage;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
-/** The illustration can change independently from the draw preference. */
+/** The pool sets the draw preference. The portraits and their orbits are decoration, never hit targets. */
 final class StudioDrawBanner {
     private StudioDrawBanner() {}
     private static final Color IVORY = new Color(0xfffaea), GOLD = new Color(0xffd690);
-    private static final Color SHADE = new Color(0x04131c);
+    private static final Color SHADE = new Color(0x051521);
+    private static final RoundRectangle2D FRAME = new RoundRectangle2D.Double(36, 102, 1368, 626, 23, 23);
     private static final Map<StudioDrawPool, List<StudioDrawSubject>> HOUSES =
             Arrays.stream(StudioDrawPool.values()).collect(Collectors.toUnmodifiableMap(p -> p,
                     p -> Arrays.stream(StudioDrawSubject.values()).filter(s -> p == StudioDrawPool.MIXED || s.group == p).toList()));
 
     static List<StudioDrawSubject> members(StudioDrawPool pool) { return HOUSES.get(pool); }
-    static StudioDrawSubject subject(ResearchSession s) { return members(s.drawPool).get(s.drawCharacter); }
+    static String name(StudioDrawSubject subject) { return StudioDrawCast.name(subject); }
 
-    static String name(StudioDrawSubject subject) {
-        return switch (subject) {
-            case RA -> "绫环";
-            case NT -> "星穗";
-            case AP -> "澜音";
-            case GT -> "弥环";
-            case CO -> "枝绘";
-            case PR -> "晴骰";
-            case LO -> "言序";
-            case NA -> "织衡";
-            case AC -> "晶庭";
-            case CT -> "映绮";
-            case GR -> "旋玑";
-            case KT -> "弦阶";
-            case QA -> "络紫";
-            case RT -> "璃影";
-            case CA -> "汐微";
-            case CV -> "镜洄";
-            case DS -> "逐潮";
-            case FA -> "远澈";
-            case OA -> "珑澜";
-            case SP -> "谱霁";
-            case AG -> "蔷枝";
-            case AT -> "缠青";
-            case DG -> "曲翠";
-            case GN -> "苔宁";
-            case MG -> "寻径";
-            case SG -> "双翎";
-            case ST -> "琥珀";
-            case GM -> "初萤";
-            case HO -> "简遥";
-            case IT -> "千讯";
-            case MP -> "惟光";
-            case OC -> "衡枢";
+    static String theme(StudioDrawPool pool) {
+        return switch (pool) {
+            case MIXED -> "星穹学会";
+            case ALGEBRA -> "镜殿战棋";
+            case NUMBER -> "星轨花园";
+            case ANALYSIS -> "潮汐协奏曲";
+            case GEOMETRY -> "无尽庭园";
+            case DISCRETE -> "千桥灯会";
+            case PROBABILITY -> "落珠之夜";
+            case LOGIC -> "午夜藏书塔";
+            case APPLIED -> "追日飞船";
+        };
+    }
+
+    private static Color accent(StudioDrawPool pool) {
+        return switch (pool) {
+            case MIXED -> GOLD;
+            case ALGEBRA -> new Color(0xdac6ff);
+            case NUMBER -> new Color(0xffdc83);
+            case ANALYSIS -> new Color(0x91f0ff);
+            case GEOMETRY -> new Color(0xa1efbf);
+            case DISCRETE -> new Color(0xffb089);
+            case PROBABILITY -> new Color(0x81ebdf);
+            case LOGIC -> new Color(0xffb5d3);
+            case APPLIED -> new Color(0xffc267);
         };
     }
 
     static void paint(StudioCanvas c, ResearchSession s) {
         var pool = s.drawPool;
-        var subject = subject(s);
-        var group = members(pool);
-        int index = pool.ordinal();
-        boolean mixed = pool == StudioDrawPool.MIXED;
-        var g = c.g;
-        var oldClip = g.getClip();
-        var frame = new RoundRectangle2D.Double(36, 102, 1368, 626, 23, 23);
-        g.clip(frame);
-        Color accent = switch (pool) {
-            case MIXED -> GOLD;
-            case ALGEBRA -> new Color(0xd1b4ff);
-            case NUMBER -> new Color(0xffcd68);
-            case ANALYSIS -> new Color(0x84effb);
-            case GEOMETRY -> new Color(0xa1efbf);
-            case DISCRETE -> new Color(0xffa280);
-            case PROBABILITY -> new Color(0x81ebdf);
-            case LOGIC -> new Color(0xffa7c4);
-            case APPLIED -> new Color(0xffba56);
-        };
-        g.setColor(SHADE);
-        g.fill(frame);
-        var art = s.drawArtwork.image(subject);
-        if (art != null) {
-            int height = Math.max(626, 1368 * art.getHeight() / art.getWidth());
-            g.drawImage(art, 36, 102, 1368, height, null);
-        }
-        g.setPaint(new GradientPaint(210, 0, new Color(0xe405101f, true), 858, 0, new Color(0x0005101f, true)));
-        g.fill(frame);
-        g.setPaint(new GradientPaint(0, 415, new Color(0x0004101d, true), 0, 650, SHADE));
-        g.fill(frame);
-        g.setColor(accent);
-        g.fillRect(119, 221, 44, 4);
-        c.text("选题卡池    /    0" + (index + 1) + "   ·   09", 179, 229, 19, accent);
-        c.title(mixed ? "数学综合" : pool.label, 116, 317, 65, IVORY);
-        c.title(mixed ? "全部方向开放" : "本方向选题概率提升", 121, 377, 29, accent);
-        var labels = mixed ? Arrays.stream(StudioDrawPool.values()).filter(p -> p != StudioDrawPool.MIXED)
-                .map(p -> p.label).toList() : group.stream().map(it -> it.label).toList();
-        String line = "";
-        int y = 427;
-        for (String label : labels) {
-            String joined = line.isEmpty() ? label : line + "、" + label;
-            if (c.width(joined, 20) > 490) {
-                c.text(line, 122, y, 20, IVORY);
-                y += 29;
-                line = label;
-            } else line = joined;
-        }
-        c.text(line, 122, y, 20, IVORY);
-        c.text(mixed ? "覆盖 32 个细分方向，不额外偏向某一组。" : "也可能抽到其他方向，不保证固定比例。",
-                122, 530, 17, IVORY);
+        Color accent = accent(pool);
+        scene(c.g, pool, s.drawArtwork.scene(pool), StudioSubjectArt::portrait);
+        heading(c, pool, accent);
         c.button("draw_pool_back", "返回牌库", 62, 125, 131, 43, false, false);
-        if (!s.drawing() && !s.hasDrawResult()) c.button("weights", "领域配比", 205, 125, 131, 43, false, true);
         if (s.canReadDrawTranscript() && !s.drawing() && s.progress.isEmpty()) {
-            c.button("draw_transcript", "回看实录", 348, 125, 131, 43, false, true);
+            c.button("draw_transcript", "回看实录", 205, 125, 131, 43, false, true);
         }
         arrow(c, true, accent);
         arrow(c, false, accent);
-        for (int i = 0; i < 9; i++) {
-            g.setColor(i == index ? accent : new Color(0x89ffffff, true));
-            g.fillRect(122 + i * 32, 569, 24, i == index ? 6 : 3);
+        actions(c, s, accent);
+        c.g.setColor(accent);
+        c.g.draw(FRAME);
+    }
+
+    static void scene(Graphics2D parent, StudioDrawPool pool, BufferedImage image,
+                      Function<StudioDrawSubject, BufferedImage> portrait) {
+        var g = (Graphics2D) parent.create();
+        try {
+            g.clip(FRAME);
+            g.setPaint(new GradientPaint(0, 100, new Color(0x213859), 0, 610, SHADE));
+            g.fill(FRAME);
+            if (image != null) {
+                // Top-align the 16:9 painting. Faces live between 12% and 50% of its height.
+                int height = Math.round(1368f * image.getHeight() / image.getWidth());
+                g.drawImage(image, 36, 102, 1368, height, null);
+            }
+            g.setPaint(new LinearGradientPaint(36, 0, 515, 0, new float[]{0, .65f, .86f, 1},
+                    new Color[]{SHADE, new Color(0xe0051521, true), new Color(0xb2051521, true),
+                            new Color(0x00051521, true)}));
+            g.fill(FRAME);
+            g.setPaint(new GradientPaint(0, 490, new Color(0x00051521, true), 0, 610, SHADE));
+            g.fill(FRAME);
+            if (pool == StudioDrawPool.MIXED) constellation(g, portrait);
+        } finally {
+            g.dispose();
         }
-        c.text("左右滑动切换卡池", 433, 578, 17, IVORY);
-        int col = 820;
-        c.title(name(subject), col, 533, 42, IVORY);
-        c.text(subject.code(), col + 107, 530, 20, accent);
-        c.text(subject.label, col, 574, 22, IVORY);
-        if (group.size() > 1) {
-            c.button("draw_pool_character", "换角色  " + (s.drawCharacter + 1) + "/" + group.size(),
-                    1144, 529, 187, 46, false, false);
+    }
+
+    private static void heading(StudioCanvas c, StudioDrawPool pool, Color accent) {
+        var g = c.g;
+        int x = 102;
+        star(g, x + 8, 225, 10, accent);
+        g.drawLine(x + 25, 225, x + 68, 225);
+        c.text("选题卡池    0" + (pool.ordinal() + 1) + "  /  09", x + 82, 232, 19, accent);
+        c.title(theme(pool), x - 3, 312, 65, IVORY);
+
+        boolean mixed = pool == StudioDrawPool.MIXED;
+        c.title(mixed ? "综合池 · " + members(pool).size() + " 个方向" : "优先抽取 · " + pool.label,
+                x, 368, 26, accent);
+        var labels = mixed ? Arrays.stream(StudioDrawPool.values()).filter(p -> p != StudioDrawPool.MIXED)
+                .map(p -> p.label).toList() : members(pool).stream().map(it -> it.label).toList();
+        String line = "";
+        int y = 410;
+        for (String label : labels) {
+            String joined = line.isEmpty() ? label : line + "、" + label;
+            if (c.width(joined, 19) > 348) {
+                c.text(line, x, y, 19, IVORY);
+                y += 30;
+                line = label;
+            } else line = joined;
         }
-        g.setColor(accent);
-        g.fillRect(63, 609, 1314, 1);
+        c.text(line, x, y, 19, IVORY);
+
+        g.setColor(new Color(0x77ffffff, true));
+        g.drawLine(150, 551, 406, 551);
+        for (var item : StudioDrawPool.values()) {
+            int center = 150 + item.ordinal() * 32;
+            g.setColor(SHADE);
+            g.fillOval(center - 6, 545, 12, 12);
+            if (item == pool) {
+                g.setColor(accent);
+                g.drawOval(center - 11, 540, 22, 22);
+                star(g, center, 551, 9, accent);
+            } else {
+                g.setColor(IVORY);
+                g.fillOval(center - 3, 548, 6, 6);
+            }
+        }
+    }
+
+    private static void constellation(Graphics2D g, Function<StudioDrawSubject, BufferedImage> portrait) {
+        // Paired inclined orbits behind the four rows of the observatory gallery.
+        int center = 915;
+        var old = g.getTransform();
+        g.setColor(new Color(0x4606152c, true));
+        g.fill(FRAME);
+        g.setColor(new Color(0xa6ffdf91, true));
+        for (int angle : new int[]{-15, 15}) {
+            g.rotate(Math.toRadians(angle), center, 354);
+            g.drawOval(center - 459, 165, 918, 378);
+            g.drawOval(center - 466, 159, 932, 390);
+            g.setTransform(old);
+        }
+        for (int i = 0; i < 7; i++) {
+            int x = center + (i - 3) * 102;
+            star(g, x, 129 + (i % 2) * 11, i == 3 ? 12 : 5, GOLD);
+            star(g, x, 567 - (i % 2) * 11, i == 3 ? 12 : 5, GOLD);
+        }
+        var subjects = members(StudioDrawPool.MIXED);
+        for (int i = 0; i < subjects.size(); i++) {
+            // A shallow arch, in half-column units about the centre, clear of the right arrow.
+            int offset = 2 * (i % 8) - 7;
+            int x = center + 51 * offset, y = 183 + 102 * (i / 8) + offset * offset / 2;
+            var subject = subjects.get(i);
+            medallion(g, x, y, portrait.apply(subject), accent(subject.group));
+        }
+    }
+
+    private static void medallion(Graphics2D g, int x, int y, BufferedImage portrait, Color rim) {
+        g.setColor(new Color(0xce03101f, true));
+        g.fillOval(x - 48, y - 48, 96, 96);
+        if (portrait != null) {
+            int side = portrait.getHeight(), left = (portrait.getWidth() - side) / 2;
+            var clip = g.getClip();
+            g.clip(new Ellipse2D.Double(x - 41, y - 41, 82, 82));
+            g.drawImage(portrait, x - 41, y - 41, x + 41, y + 41, left, 0, left + side, side, null);
+            g.setClip(clip);
+        } else star(g, x, y, 13, rim);
+        g.setColor(rim);
+        g.drawOval(x - 41, y - 41, 82, 82);
+        g.setPaint(new GradientPaint(x, y - 45, IVORY, x, y + 45, new Color(0xc49555)));
+        g.drawOval(x - 45, y - 45, 90, 90);
+        star(g, x, y + 45, 5, GOLD);
+    }
+
+    private static void star(Graphics2D g, int x, int y, int radius, Color color) {
+        var path = new Path2D.Float();
+        int near = radius / 3;
+        path.moveTo(x, y - radius);
+        path.lineTo(x + near, y - near);
+        path.lineTo(x + radius, y);
+        path.lineTo(x + near, y + near);
+        path.lineTo(x, y + radius);
+        path.lineTo(x - near, y + near);
+        path.lineTo(x - radius, y);
+        path.lineTo(x - near, y - near);
+        path.closePath();
+        g.setColor(color);
+        g.fill(path);
+    }
+
+    private static void actions(StudioCanvas c, ResearchSession s, Color accent) {
+        c.g.setColor(accent);
+        c.g.fillRect(63, 609, 1314, 1);
         c.title("联网抽取论文题目", 88, 656, 26, IVORY);
-        c.text("确认后使用 ChatGPT 方案。自设领域配比优先。", 89, 691, 17, GOLD);
+        c.text("确认后使用 ChatGPT 方案。", 89, 691, 17, GOLD);
         if (s.drawing() || s.hasDrawResult()) {
             c.button("draw_view", s.hasDrawResult() ? "查看结果" : "查看进度", 1103, 635, 238, 63, true, true);
         } else if (s.progress.isEmpty()) {
@@ -142,23 +212,22 @@ final class StudioDrawBanner {
             c.button("draw_30", "三十连", 958, 635, 180, 63, false, true);
             c.button("draw_100", "一百连", 1156, 635, 180, 63, false, true);
         } else c.lines(s.progress, 583, 669, 730, 19, 1, IVORY);
-        g.setClip(oldClip);
-        g.setColor(accent);
-        g.draw(frame);
     }
 
     private static void arrow(StudioCanvas c, boolean left, Color accent) {
-        var g = c.g;
-        int x = left ? 39 : 1345;
+        int x = left ? 87 : 1353;
         String id = left ? "draw_pool_prev" : "draw_pool_next";
-        c.area(id, x, 310, 56, 124, false);
+        c.area(id, x - 32, 513, 64, 76, false);
+        var g = c.g;
         var stroke = g.getStroke();
-        g.setStroke(new BasicStroke(5, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-        g.setColor(new Color(0x6e03111c, true));
-        g.fillRoundRect(x, 310, 56, 124, 12, 12);
-        g.setColor(c.hovered(id) ? accent : IVORY);
-        int a = x + (left ? 36 : 19), b = x + (left ? 17 : 38);
-        g.drawPolyline(new int[]{a,b,a}, new int[]{348,372,396}, 3);
+        g.setColor(c.hovered(id) ? accent : new Color(0xda061526, true));
+        g.fillOval(x - 26, 525, 52, 52);
+        g.setColor(accent);
+        g.drawOval(x - 26, 525, 52, 52);
+        g.setStroke(new BasicStroke(3, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        g.setColor(c.hovered(id) ? SHADE : IVORY);
+        int dx = left ? 5 : -5;
+        g.drawPolyline(new int[]{x + dx, x - dx, x + dx}, new int[]{541, 551, 561}, 3);
         g.setStroke(stroke);
     }
 }

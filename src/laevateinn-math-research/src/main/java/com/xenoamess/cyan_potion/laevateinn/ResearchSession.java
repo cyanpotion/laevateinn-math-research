@@ -331,7 +331,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private java.awt.Point poolDrag;
     StudioDrawPool drawPool = StudioDrawPool.MIXED;
     final StudioDrawArtwork drawArtwork = new StudioDrawArtwork();
-    int drawCharacter;
     int poolTotal;
     StudioCardSkin cardSkin = StudioCardSkin.CAMPUS;
     final StudioSkinGallery gallery = new StudioSkinGallery();
@@ -561,7 +560,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void changePool(int step) {
         var pools = StudioDrawPool.values();
         drawPool = pools[Math.floorMod(drawPool.ordinal() + step, pools.length)];
-        drawCharacter = 0;
         poolDrag = null;
         message = drawPool == StudioDrawPool.MIXED ? "综合池面向所有数学方向。左右滑动可以切换卡池。"
                 : "这次优先寻找「" + drawPool.label + "」的选题，也有机会遇到其他方向。";
@@ -573,10 +571,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "draw_pool_back" -> openDeck();
             case "draw_pool_prev" -> changePool(-1);
             case "draw_pool_next" -> changePool(1);
-            case "draw_pool_character" -> {
-                drawCharacter = (drawCharacter + 1) % StudioDrawBanner.members(drawPool).size();
-                message = "换一位学者看看。当前卡池的选题偏好保持不变。";
-            }
             default -> throw new IllegalArgumentException();
         }
     }
@@ -969,6 +963,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     /** Called on the game thread after input events or async requests. */
     public void tick() {
         if (drawPoolOpen() && drawArtwork.changed()) revision++;
+        if ((screen == Screen.POOL || screen == Screen.CARD) && StudioSubjectArt.changed()) {
+            if (reveal != null) reveal.refreshPortraits();
+            revision++;
+        }
         refreshClock(Math.floorDiv(System.currentTimeMillis(), 60_000L));
         Runnable action;
         while ((action = updates.poll()) != null) action.run();
@@ -1247,8 +1245,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     .put("matchingPages", readTools.hitCount());
         }
         if (chatOpen()) chat.state(result);
-        if (drawPoolOpen()) result.put("drawPool", drawPool.name())
-                .put("drawSubject", StudioDrawBanner.subject(this).code());
+        if (drawPoolOpen()) {
+            result.put("drawPool", drawPool.name());
+            var subjects = result.putArray("drawSubjects");
+            StudioDrawBanner.members(drawPool).forEach(subject -> subjects.add(subject.code()));
+        }
         if (deckOpen() && reveal == null) result.put("deckPage", deck.page() + 1)
                 .put("deckPages", deck.pages()).put("deckCount", deck.count()).put("deckTab", deck.tab().name())
                 .put("deckFiltered", deck.filtered());
@@ -1470,7 +1471,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (deckOpen()) {
             switch (key) {
                 case "ESCAPE" -> navigate(Screen.ROOM);
-                case "TAB" -> deck.select(StudioDeck.Tab.values()[(deck.tab().ordinal() + 1) % StudioDeck.Tab.values().length]);
+                case "TAB" -> deck.nextTab();
                 case "CTRL+V" -> press("add", local);
                 case "ENTER", "SPACE" -> {
                     if (!deck.rows().isEmpty()) deckAction("deck_row_0");
@@ -1647,7 +1648,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         if (drawing() && switch (id) {
-            case "draw_1", "draw_10", "draw_30", "draw_100", "topic_recheck", "weights", "schedule", "step_models", "model", "effort",
+            case "draw_1", "draw_10", "draw_30", "draw_100", "topic_recheck", "schedule", "step_models", "model", "effort",
                     "models", "collection" -> true;
             default -> false;
         }) throw new IllegalStateException();
@@ -1811,8 +1812,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     playReveal(batch, true);
                     message = batch.discards().isEmpty()
                             ? "已重播最近收录的 " + batch.cards().size() + " 张历史题卡。未联网或更改思维池。"
-                            : "重播 " + batch.faces().size() + " 张，待核 " + batch.pendingCount()
-                            + " 张，F 废牌 " + batch.rejectedCount() + " 张。未更改思维池。";
+                            : "重播 " + batch.faces().size() + " 张"
+                            + (batch.pendingCount() == 0 ? "" : "，待核 " + batch.pendingCount() + " 张")
+                            + "，F 废牌 " + batch.rejectedCount() + " 张。未更改思维池。";
                 }
             }
             case "card_skins" -> {
@@ -2339,13 +2341,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     message = "未修改筛选。请核对字段名与可选值，每行填写一项。";
                 }
             });
-            case "weights" -> {
-                var preferences = new com.xenoamess.cyan_potion.laevateinn.preferences.TopicPreferences(profile);
-                edit("选题领域配比  ·  清空表示不限制", preferences.template(), value -> {
-                    preferences.save(value);
-                    message = "已保存，下一批选题会使用新的配比。";
-                });
-            }
             case "add" -> edit("手动指定选题  ·  首行题名，换行写下研究问题", "", value -> {
                 String[] parts = value.strip().split("\\R", 2);
                 add(parts[0], parts.length > 1 ? parts[1] : parts[0]);

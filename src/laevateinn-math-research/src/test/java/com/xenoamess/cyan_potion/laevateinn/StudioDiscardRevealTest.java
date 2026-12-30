@@ -80,6 +80,13 @@ final class StudioDiscardRevealTest {
         checkInk(canvas, x, 782, 64, 30, () -> canvas.text("× " + number, 0, 21, 18, CREAM));
     }
 
+    private static boolean hasPendingTally(StudioCanvas canvas) {
+        for (int x = 280; x < 1160; x++) {
+            if (canvas.frame.getRGB(x, 796) == StudioCardArt.PENDING_PAPER.getRGB()) return true;
+        }
+        return false;
+    }
+
     @ParameterizedTest @EnumSource(StudioCardSkin.class)
     void twoKeptAndEightDiscardedKeepTheirOrderAndSeparateTalliesOnReplay(StudioCardSkin skin) throws IOException {
         var canvas = new StudioCanvas();
@@ -88,6 +95,7 @@ final class StudioDiscardRevealTest {
             var reveal = new StudioReveal(batch, START, replay, skin, replay);
             paint(canvas, reveal, 5100);
             checkTitle(canvas, "返回 10 题 · 入池 2 张 · 废牌 F 8 张");
+            assertFalse(hasPendingTally(canvas));
             checkTally(canvas, 617, 1); // B
             checkTally(canvas, 899, 1); // X
             checkTally(canvas, 993, 8); // F
@@ -122,6 +130,7 @@ final class StudioDiscardRevealTest {
             var reveal = new StudioReveal(batch, START, replay, SKIN, replay);
             paint(canvas, reveal, 5100);
             checkTitle(canvas, "返回 10 题 · 入池 2 张 · 待核 3 张 · 废牌 F 5 张");
+            assertTrue(hasPendingTally(canvas));
             checkTally(canvas, 570, 1); // B
             checkTally(canvas, 852, 1); // X
             checkTally(canvas, 949, 3); // pending
@@ -155,8 +164,10 @@ final class StudioDiscardRevealTest {
                 java.util.stream.Stream.concat(rejected.stream(), java.util.stream.Stream.of(legacy)).toList());
         var replay = new StudioReveal(archived, START, true, SKIN, true);
         paint(canvas, replay, 5100);
+        assertFalse(hasPendingTally(canvas));
         checkTally(canvas, 946, 10); // Only the first page has turned.
         paint(canvas, replay, 9200);
+        assertTrue(hasPendingTally(canvas));
         checkTitle(canvas, "返回 11 题 · 入池 0 张 · 待核 1 张 · 废牌 F 10 张");
         checkTally(canvas, 902, 1);
         checkTally(canvas, 993, 10);

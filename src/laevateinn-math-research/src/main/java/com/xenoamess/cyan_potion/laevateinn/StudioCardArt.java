@@ -2,14 +2,20 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 
+import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.GradientPaint;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.Shape;
+import java.awt.TexturePaint;
 import java.awt.font.TextAttribute;
 import java.awt.font.TextLayout;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.RoundRectangle2D;
+import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Map;
 
@@ -84,6 +90,8 @@ final class StudioCardArt {
                 return;
             }
             var scheme = layout(skin, grade, discard);
+            var portrait = StudioSubjectArt.portrait(card);
+            if (portrait != null) portrait(g, skin, portrait, scheme.accent());
             var title = card.title().strip();
             var text = copy(card);
             if (!discard && skin == StudioCardSkin.INK && !title.isEmpty()
@@ -96,6 +104,34 @@ final class StudioCardArt {
         } finally {
             g.dispose();
         }
+    }
+
+    // The badge is printed into each tile. Follow the dial, sun or panel inside that skin,
+    // keeping the vertical title on INK and the central rating on GLASS entirely clear.
+    private static void portrait(Graphics2D g, StudioCardSkin skin, BufferedImage image, int accent) {
+        Shape frame = switch (skin) {
+            case CAMPUS, PAPER, FOLDED -> new Ellipse2D.Float(54, 13, 132, 118);
+            case ORBIT -> new Ellipse2D.Float(62, 23, 100, 100);
+            case PRINT -> new Ellipse2D.Float(94, 19, 100, 100);
+            case INK -> new Ellipse2D.Float(69, 45, 114, 94);
+            case GLASS -> new Ellipse2D.Float(70, 11, 84, 84);
+            case PLAN -> new RoundRectangle2D.Float(59, 18, 143, 114, 8, 8);
+            case CRYSTAL -> new RoundRectangle2D.Float(54, 19, 132, 109, 46, 46);
+            case CHALK -> new Ellipse2D.Float(49, 57, 126, 75);
+        };
+        var bounds = frame.getBounds();
+        // The shared 2:1 crops place the eyes slightly to the right of centre.
+        bounds.x += bounds.width / 2 - Math.round(1.11f * bounds.height);
+        bounds.width = 2 * bounds.height;
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        g.setPaint(new TexturePaint(image, bounds));
+        g.fill(frame);
+        g.setColor(new Color(0xB41D1A17, true));
+        g.setStroke(new BasicStroke(4));
+        g.draw(frame);
+        g.setColor(new Color(accent));
+        g.setStroke(new BasicStroke(1.5f));
+        g.draw(frame);
     }
 
     record Copy(String question, String reason, String note) { }

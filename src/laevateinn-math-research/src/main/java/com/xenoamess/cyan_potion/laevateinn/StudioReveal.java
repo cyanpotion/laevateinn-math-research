@@ -58,7 +58,18 @@ final class StudioReveal {
     private final String[] summaries;
     // A fold completely covers the old face before the new face occupies the same surface.
     private final Face[] faces = new Face[10];
-    private record Face(int index, BufferedImage pixels) {}
+    private record Face(int index, BufferedImage pixels, BufferedImage portrait) {}
+
+    // An asynchronous decode only invalidates cards which were painted without that portrait.
+    void refreshPortraits() {
+        if (openingFace != null && StudioSubjectArt.portrait(dealt.getFirst()) != null) openingFace = null;
+        for (int i = 0; i < faces.length; i++) {
+            var face = faces[i];
+            if (face != null && face.portrait() == null && StudioSubjectArt.portrait(dealt.get(face.index())) != null) {
+                faces[i] = null;
+            }
+        }
+    }
 
     StudioReveal(Batch batch, long startNanos) {
         this(batch, startNanos, false);
@@ -279,13 +290,13 @@ final class StudioReveal {
     private void distribution(StudioCanvas c, int revealed) {
         int[] counts = totals[revealed];
         int slots = 0;
-        for (Material material : MATERIALS) if (material.ranked() || counts[material.ordinal()] > 0) slots++;
+        for (Material material : MATERIALS) if (material.showTally(counts[material.ordinal()])) slots++;
         int left = 720 - (60 + slots * 94) / 2;
         c.text("已揭晓", left, 803, 18, CREAM);
         int x = left;
         for (Material material : MATERIALS) {
             int count = counts[material.ordinal()];
-            if (!material.ranked() && count == 0) continue;
+            if (!material.showTally(count)) continue;
             x += 94;
             var g = c.g;
             g.setColor(material.paper);
@@ -487,11 +498,12 @@ final class StudioReveal {
         int slot = index % faces.length;
         var saved = faces[slot];
         if (saved == null || saved.index() != index) {
-            var image = index == 0 && openingFace != null && openingFace.state() == Future.State.SUCCESS
+            var portrait = StudioSubjectArt.portrait(dealt.get(index));
+            var image = index == 0 && portrait == null && openingFace != null && openingFace.state() == Future.State.SUCCESS
                     ? openingFace.resultNow()
                     : renderCard(c.g.getRenderingHints(), skin, dealt.get(index), saved == null ? null : saved.pixels());
             if (slot == 0) openingFace = null;
-            faces[slot] = saved = new Face(index, image);
+            faces[slot] = saved = new Face(index, image, portrait);
         }
         c.g.drawImage(saved.pixels(), -112, -139, null);
     }
@@ -575,6 +587,7 @@ final class StudioReveal {
         }
 
         boolean ranked() { return this != X && this != PENDING && this != F; }
+        boolean showTally(int count) { return ranked() || count > 0; }
     }
 
     private static void divider(Graphics2D g, int from, int to, int y) {

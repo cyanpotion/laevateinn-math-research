@@ -11,10 +11,10 @@
 | 离线写第一篇 | [思维池 → 手动指定选题 → 写论文](manual/first-paper.md)。每篇开一个本机 Git 仓库，重选同一张卡可以接着写 |
 | 排版公式、连续追问或切换对话 | [研究桌排版与聊天](manual/desk-and-chat.md)。排版用本机 pdfLaTeX，发送聊天消息需授权 ChatGPT 账号 |
 | 配置 ChatGPT 连接 | 在[研究设置 → 网络代理](#网络代理)选择连接方式。未登录也能测试授权服务是否可达 |
-| 找已有题卡 | 「思维池」先打开[牌库](thought-pool.md#从牌库打开题卡)。点「全部」「已入池」「待核」「F 废牌」或「垃圾桶」，再点一行进入单卡页。点「查看完整题目」读详情，收起后点「牌库」回原页 |
-| 让博士找题 | 进入「思维池 → 抽卡」，左右滑动切换[九个卡池](thought-pool.md#选择卡池)。数学综合覆盖全部方向，八个主题池各有偏好。**自定义领域配比优先。** 选择目标张数（1、10、30 或 100），[核对并授权](thought-pool.md#确认一次抽卡请求)。游戏保留全部合格题卡，不拆批、不补抽 |
+| 找已有题卡 | 「思维池」先打开[牌库](thought-pool.md#从牌库打开题卡)。从「全部」「已入池」「F 废牌」或「垃圾桶」点一行进入单卡页。「待核」只在旧档还有待核题时显示。点「查看完整题目」读详情，收起后点「牌库」回原页 |
+| 让博士找题 | 进入「思维池 → 抽卡」，左右滑动切换[九个卡池](thought-pool.md#选择卡池)。各池默认展示群像，个人插图只见于题卡，首版不展示个人档案。数学综合覆盖全部方向，八个主题池各有偏好。旧档保存的领域配比不影响新抽卡。 选择目标张数（1、10、30 或 100），[核对并授权](thought-pool.md#确认一次抽卡请求)。游戏保留全部合格题卡，不拆批、不补抽 |
 | 查看抽卡进度 | [等待页](thought-pool.md#查看抽卡进度和灵感实录)显示本次请求的进度和最近服务事件。「灵感实录」按接收顺序展示检索词、公开页面、模型说明和正文。可以滚动回读或在「仅正文」与「看全部」间切换。保活只表示服务有回应。点「后台抽卡」后可聊天、研究已有题目或读 PDF。在思维池点「查看抽卡」返回等待页 |
-| 查看抽卡结果 | 后台完成后，在思维池点「查看结果」。入池卡和有内容的落选题一起[揭牌](thought-pool.md#审核与揭牌)，空格或 Esc 可跳过演出。点「查看完整题目」核对问题和依据 |
+| 查看抽卡结果 | 后台完成后，在思维池点「查看结果」。[完成检索但未找到主问已有解](thought-pool.md#普通抽卡怎样查重)的题进入评分。单题检索失败只登记原因，不评分、不制卡。入池卡和 F 废牌一起[揭牌](thought-pool.md#审核与揭牌)，空格或 Esc 可跳过演出 |
 | 查看落选题 | 在「思维池 → [F 废牌](thought-pool.md#查看和捞回-f-废牌)」看题目和落选原因，冻结题也在其中。点「捞回思维池」后仍标为 F，保留原判和风险。可用 `评级=F` 查找并逐张「手动开题」，不能加入研究队列。自己丢弃的卡从「垃圾桶」找回 |
 | [入池为零](thought-pool.md#抽卡没有收录题卡时) | 如果只有 F 废牌，仍会揭牌。没有可展示的卡时，先看结束提示和「回看实录」里的审核理由。若[请求中断](thought-pool.md#请求中断后怎样核对)且结果未确认，入池数仍未知 |
 | 更换题卡样式 | 在[思维池 → 卡牌外观](thought-pool.md#更换卡牌外观)全屏比较十套样式。默认「晨昏学院」。方向键选样式，Tab 或空格按 A、B、C、D、F、X、牌背的顺序切换预览，Enter 应用，Esc 取消 |
@@ -191,14 +191,14 @@ Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原
 | --- | --- |
 | `ui_click`、`ui_key` | 输入 1440 × 900 逻辑坐标或快捷键。`state.shortcuts` 给出当前导航绑定，例如 `F2` 对应 `pool`。键位编辑只接受桌面输入 |
 | `press` | 操作当前 `state.controls` 里的非本机专用控件。`reveal_replay` 重放上次揭牌，不会重新抽题。`state.revealing` 为真时可用 `reveal_skip` 跳过。揭牌期间状态中不返回 `badge`，已启用筛选时也不返回 `cards`，仍可读取 `poolTotal` |
-| `press` 浏览牌库 | 用 `pool` 进入 `state.screen=POOL`，确认 `state.deckOpen=true`。用 `deck_tab_all`、`deck_tab_pool`、`deck_tab_pending`、`deck_tab_f`、`deck_tab_trash` 切换分类。`deckTab` 是当前分类，`deckCount` 是本栏匹配张数，`deckPage` 从 1 开始，`deckPages` 是总页数。按可用的 `deck_prev`、`deck_next` 翻页 |
+| `press` 浏览牌库 | 用 `pool` 进入 `state.screen=POOL`，确认 `state.deckOpen=true`。用 `deck_tab_all`、`deck_tab_pool`、`deck_tab_f`、`deck_tab_trash` 切换分类。旧档有待核题时，`state.controls` 才提供 `deck_tab_pending`。`deckTab` 是当前分类，`deckCount` 是本栏匹配张数，`deckPage` 从 1 开始，`deckPages` 是总页数。按可用的 `deck_prev`、`deck_next` 翻页 |
 | `press` 打开题卡 | `deck_row_0` 至 `deck_row_5` 对应本页各行，点击后仍为 `POOL`，`deckOpen=false`。用 `card_detail` 打开 `CARD`，`card_close` 回到单卡页，再用 `deck_open` 返回牌库 |
-| `press` 浏览卡池 | 用 `deck_draw` 打开抽卡页，核对 `drawPoolOpen=true`、[当前卡池 `drawPool`](thought-pool.md#选择卡池) 和当前角色的方向代码 `drawSubject`。用 `draw_pool_prev`、`draw_pool_next` 换池，有 `draw_pool_character` 时可换角色，`draw_pool_back` 返回牌库。设置领域配比、抽取和授权都须在本机窗口完成 |
+| `press` 浏览卡池 | 用 `deck_draw` 打开抽卡页，核对 `drawPoolOpen=true` 和[当前卡池 `drawPool`](thought-pool.md#选择卡池)。用 `draw_pool_prev`、`draw_pool_next` 换池，`draw_pool_back` 返回牌库。发起抽取和确认授权须在本机窗口完成 |
 | 查看抽卡状态 | `state.drawing` 表示抽卡进行中，`state.drawBackground` 表示已转入后台，`state.drawResultReady` 表示有待查看的结果。抽卡等待页打开时 `state.busy` 为真。若只有后台抽卡，`state.busy` 为假。后台抽卡完成后，请回到思维池读取更新的卡片数量。转入后台、查看抽卡或结果、读实录和取消抽卡均需在游戏窗口操作 |
 | `press` 打开空白聊天 | 未登录且无私人内容时，在研究室首页 `ROOM` 传入 `{"id":"chat"}`，进入 `state.screen=CHAT`。可用 `chat_new` 新建、`chat_history` 显示或收起列表、`chat_input` 聚焦输入框、`chat_bottom` 回到底部、`chat_close` 收起。选用 `state.controls` 中实际列出的编号。`state.chatSessions` 只统计有问答或非空白草稿的历史对话。离线空白预览中，重复新建后仍为 0。`state.chatTurns`、`state.chatContext` 分别表示当前可回看的轮数和允许参考的轮数。模型实际使用的前文可能经过压缩。`state.chatHistory` 表示列表是否打开。`state.chatAutoSearch` 和 `state.chatSearching` 分别表示本段是否允许自动搜索、此刻是否正在搜索。`state.chatTemporary` 表示本段是否为临时对话。保存方式 `chat_temporary`、搜索开关 `chat_search` 和来源操作只接受本机输入。MCP 只可在空白离线聊天中导航，不能登录、输入正文、复制、删除或发送消息 |
 | `press` 打开网络代理 | 依次传入 `{"id":"settings"}`、`{"id":"network"}`，可读取 `state.screen=NETWORK`，状态中不显示手动代理地址。按 Esc 返回。设置代理、打开手动编辑框和测试连接仅限本机，MCP 不能通过此页发起网络请求 |
 | `press` 打开文献跟踪 | 从 `SETTINGS` 或 `PAPER_TOOLS` 传入 `{"id":"literature_watch"}`，核对 `state.screen=LITERATURE_WATCH`。用 `watch_back` 返回原页。`watch_settings`、`watch_check`、`watch_history` 仅限玩家在本机桌面操作。自动化和无窗口运行均不执行定时索引查询 |
-| `press` 查看或捞回 F 废牌 | 在牌库用 `deck_tab_f` 选栏后点一行，或在普通单卡页用 `discard_view` 打开未入池题目，核对 `state.discards`。用 `previous`、`next` 翻看，`card_detail` 查看题目和原因。只有 `discard_rescue` 会捞回当前 F 题，保留 F 标记和风险 |
+| `press` 查看或捞回 F 废牌 | 在牌库用 `deck_tab_f` 选栏后点一行，或在普通单卡页用 `discard_view` 打开未入池题目，核对 `state.discards`。用 `previous`、`next` 翻看，`card_detail` 查看题目和原因。`discard_rescue` 捞回当前 F 题，保留 F 标记和风险。旧档待核题须由玩家在本机另行授权「继续核查」 |
 | `add_topic` | 在牌库或普通单卡页用 `title` 和 `question` 手录题卡，保存后进入新卡的单卡页。`state.drawPoolOpen`、`state.discards`、`state.trash`、`state.poolQueueOpen` 和 `state.revealing` 均须为假 |
 | `press` 的队列按钮 | 用 `queue_open` 打开队列。从牌库进入时，`queue_add_all` 加入当前分类和筛选下跨页匹配的可入队题卡。从普通单卡页进入时，沿用选题簿筛选，也可在单卡页用 `queue_add` 逐张加入。队列里还可用 `queue_refresh`、`queue_prev`、`queue_next`、`queue_back`、`queue_pause` 和当页的 `queue_paper_0` 至 `queue_paper_4`。检查 `poolQueueSize`、`poolQueueOpen` 和 `poolQueueActive`，最后一项指仍在等待开题或建库。编辑和批量授权限桌面本人操作 |
 | `filter_topics` | 用 `conditions` 传入[筛选表单](thought-pool.md#筛选题卡)，多项用换行分隔。牌库内只更新牌库筛选，读 `deckFiltered` 和 `deckCount`，用 `deck_clear` 清空。选题簿或垃圾桶的单卡页读 `poolFiltered`、匹配数 `cards` 和筛选前总数 `poolTotal`，用 `clear_topic_filter` 清空。抽卡页、未入池单卡页、队列和揭牌期间不能筛选 |

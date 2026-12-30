@@ -5,7 +5,6 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
-import com.xenoamess.cyan_potion.laevateinn.preferences.TopicPreferences;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 
@@ -13,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -309,7 +309,6 @@ final class StudioDraw {
         if (codex && !room.codex.installed()) {
             throw new StudioConsent.Unavailable("抽卡需要随游戏提供的 Codex。请在「研究设置」点「检查 Codex」，若文件缺失请重新解压完整发行包。");
         }
-        var weights = new TopicPreferences(profile).weights();
         BooleanSupplier authorized = () -> approved.current() && room.execution.codex(feature) == codex
                 && (codex ? room.codex.installed() : room.execution.debugEnabled())
                 && models.valid(room) && usageAvailable(advisor)
@@ -321,7 +320,7 @@ final class StudioDraw {
                         advisor.codex(owner, room.codex.verified(), profile.resolve("codex-draw"),
                                 trace.clientRequestId(), choice, true))
                 : (request, digest) -> advisor.draw(owner, request, trace, choice, digest);
-        var plan = new TopicDraw(notebook.topics(), owner, collection, n, focus, pending == null ? weights : java.util.Map.of(),
+        var plan = new TopicDraw(notebook.topics(), owner, collection, n, focus, Map.of(),
                 notebook.topicShelf(), authorized, search, attempts, pending,
                 () -> new TopicDraw.Sources(trace.searchSources(), trace.searchReferences()));
         trace.bind(plan.requestId(), usage -> room.accounts.chatUsage.drawCompleted(selected, advisor::profiles,

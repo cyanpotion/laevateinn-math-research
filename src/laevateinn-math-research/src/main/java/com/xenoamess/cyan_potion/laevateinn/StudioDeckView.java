@@ -9,6 +9,7 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.font.TextLayout;
 import java.awt.geom.RoundRectangle2D;
+import java.util.Arrays;
 import java.util.Locale;
 
 /** One paper sheet of the local topic catalogue. Every entry opens as a single target. */
@@ -56,20 +57,22 @@ final class StudioDeckView {
         c.button("add", "手动指定选题", 603, 114, 144, 40, false, true);
         c.button("deck_draw", "抽卡", 754, 114, 102, 40, true, false);
 
-        var tabs = StudioDeck.Tab.values();
-        int width = WIDTH / tabs.length;
+        var tabs = Arrays.stream(StudioDeck.Tab.values())
+                .filter(tab -> tab != StudioDeck.Tab.PENDING || deck.hasPending()).toList();
         var g = c.g;
         g.setColor(new Color(0xEAE0C5));
         g.fillRoundRect(LEFT, 166, WIDTH, 41, 13, 13);
-        for (var tab : tabs) {
+        for (int i = 0; i < tabs.size(); i++) {
+            var tab = tabs.get(i);
             String id = "deck_tab_" + tab.name().toLowerCase(Locale.ROOT);
-            int x = LEFT + tab.ordinal() * width;
+            int x = LEFT + i * WIDTH / tabs.size();
+            int width = LEFT + (i + 1) * WIDTH / tabs.size() - x;
             boolean active = tab == deck.tab();
             c.area(id, x, 166, width, 41, false);
             if (active || c.hovered(id)) {
                 g.setPaint(new GradientPaint(x, 166, active ? JADE : PAPER, x, 207, active ? INK : HONEY));
                 g.fillRoundRect(x, 166, width, 41, 13, 13);
-            } else if (tab.ordinal() > 0 && tab.ordinal() - 1 != deck.tab().ordinal()) {
+            } else if (i > 0 && tabs.get(i - 1) != deck.tab()) {
                 g.setColor(EDGE);
                 g.drawLine(x, 176, x, 197);
             }
@@ -112,14 +115,18 @@ final class StudioDeckView {
         g.setStroke(stroke);
     }
 
-    // Use the illustrated part of the chosen skin. Keep the X face of a reappraised manual
-    // card and show the actual current assessment separately, at a readable text size.
+    // Keep the original skin for unmatched cards, including the X face of a reappraised manual card.
     private static void thumbnail(Graphics2D parent, StudioCardSkin skin, Card card, int x, int y) {
         var g = (Graphics2D) parent.create();
         try {
             g.translate(x, y);
             g.clip(new RoundRectangle2D.Float(0, 0, 88, 56, 9, 9));
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            var portrait = StudioSubjectArt.portrait(card);
+            if (portrait != null) {
+                g.drawImage(portrait, -18, 0, 112, 56, null);
+                return;
+            }
             double scale = 88.0 / StudioSkinAtlas.WIDTH;
             g.scale(scale, scale);
             String badge = card.pendingReview() ? "" : card.badge();

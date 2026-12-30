@@ -9,6 +9,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -21,6 +23,25 @@ class SingleTopicInstructionsTest {
     private static final Path PUBLIC = Path.of("math_research_public");
     private static final ObjectMapper JSON = new ObjectMapper();
     private final ResearchInstructions instructions = new ResearchInstructions(new RuleLoader(PUBLIC));
+
+    @ParameterizedTest @ValueSource(ints = {1, 10, 30, 100})
+    void ordinaryDrawKeepsTheFocusWithoutFieldQuotas(int count, @TempDir Path profile) throws Exception {
+        var request = new TopicPool(profile, PUBLIC).request(count, "树的边界问题", List.of());
+        var batch = new Batch("draw", "selection", count, 0, request);
+        var message = instructions.prepare(ResearchRun.start("draw", 0), batch).coordinator();
+        var input = JSON.readTree(message.input());
+        assertEquals(count, input.path("本批目标张数").intValue());
+        assertEquals(request, input.path("本批选题要求与返回格式").textValue());
+        var query = JSON.readTree(request.lines().toList().getLast());
+        assertEquals(count, query.path("count").intValue());
+        assertEquals("树的边界问题", query.path("focus").textValue());
+        assertTrue(request.contains("field 主领域"));
+        assertFalse(request.contains("weights"));
+        for (String term : List.of("targets", "正权重", "领域配比")) {
+            assertFalse(request.contains(term), term);
+            assertFalse(message.instructions().contains(term), term);
+        }
+    }
 
     @Test void singleSearchKeepsAllCandidatesEvenForPositiveWeightsRoundedToZero(@TempDir Path profile) throws Exception {
         var weights = new LinkedHashMap<String, Integer>();
@@ -47,9 +68,11 @@ class SingleTopicInstructionsTest {
         assertFalse(message.instructions().contains("树的边界问题"));
         String local = message.instructions().split("本轮规范原文", 2)[0];
         for (var term : List.of("每批仅启动一轮", "断流接续时沿用同一批", "单抽也可收录 0 张或多张", "cutoff", "candidates", "空数组",
-                "targets", "weights", "field", "正权重领域即使建议数为 0 也可收录", "权重不影响评分",
-                "不得按目标截断", "证据不足不凑数", "不自动开题")) {
+                "field", "不得按目标截断", "证据不足不凑数", "不自动开题")) {
             assertTrue(local.contains(term), term);
+        }
+        for (var term : List.of("targets 是各领域的建议数量", "仅在正权重领域搜题", "正权重领域即使建议数为 0 也可收录", "权重不影响评分")) {
+            assertTrue(request.contains(term), term);
         }
     }
 

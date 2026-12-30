@@ -147,10 +147,10 @@ final class StudioDrawSwipeTest {
             down(600, 350);
             room.nativeRelease(390, 360);
             assertEquals(ALGEBRA, room.drawPool);
-            String first = room.state().required("drawSubject").asText();
-            button("draw_pool_character", -150);
-            assertNotEquals(first, room.state().required("drawSubject").asText());
-            assertEquals(ALGEBRA, room.drawPool);
+            var state = room.state();
+            assertEquals(StudioDrawBanner.members(ALGEBRA).size(), state.required("drawSubjects").size());
+            assertFalse(state.required("controls").valueStream().anyMatch(button ->
+                    java.util.Set.of("draw_pool_character", "weights").contains(button.path("id").asText())));
             button("draw_1", -150);
             assertTrue(room.formOpen());
             assertFalse(room.approval.showing());

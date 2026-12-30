@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Inventory;
 import org.junit.jupiter.api.AfterEach;
@@ -12,6 +13,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -73,7 +75,7 @@ final class StudioDeckViewTest {
         draw(StudioCardSkin.CAMPUS);
         var empty = body();
         open(card("二分图", "A", false));
-        deck.select(StudioDeck.Tab.PENDING);
+        deck.select(StudioDeck.Tab.TRASH);
         draw(StudioCardSkin.CAMPUS);
         var section = body();
         assertFalse(Arrays.equals(empty, section));
@@ -89,6 +91,25 @@ final class StudioDeckViewTest {
         assertNull(canvas.find("deck_prev"));
         assertFalse(Arrays.equals(empty, body()));
         assertFalse(Arrays.equals(section, body()));
+    }
+
+    @Test void onlyLegacyPendingCardsNeedATabAndFilteringDoesNotHideIt() {
+        var pending = card("二分图", "待核", false);
+        var batch = new Batch("draw", 1, "", "", 0, List.of(), List.of(), "",
+                Map.of(), Map.of(), List.of(pending));
+        deck.open(new Inventory(List.of(), List.of(batch)), "", StudioTopicFilter.ALL);
+        deck.select(StudioDeck.Tab.PENDING);
+        draw(StudioCardSkin.CAMPUS);
+        assertEquals(pending, deck.rows().getFirst().card());
+        assertNotNull(canvas.find("deck_tab_pending"));
+        deck.filter(StudioTopicFilter.parse("关键词=三角形"));
+        draw(StudioCardSkin.CAMPUS);
+        assertTrue(deck.rows().isEmpty());
+        assertNotNull(canvas.find("deck_tab_pending"));
+        deck.refresh(new Inventory(List.of(), List.of()));
+        draw(StudioCardSkin.CAMPUS);
+        assertNull(canvas.find("deck_tab_pending"));
+        assertEquals(StudioDeck.Tab.ALL, deck.tab());
     }
 
     @Test void longTitlesWrapAndKeepTheDistinctiveSuffixClearOfMetadata() {
@@ -171,7 +192,8 @@ final class StudioDeckViewTest {
         assertEquals(!drawLabel.isEmpty(), canvas.find("draw_view") != null);
         assertEquals(deck.filtered(), canvas.find("deck_clear") != null);
         for (var tab : StudioDeck.Tab.values()) {
-            assertNotNull(canvas.find("deck_tab_" + tab.name().toLowerCase(Locale.ROOT)));
+            var target = canvas.find("deck_tab_" + tab.name().toLowerCase(Locale.ROOT));
+            assertEquals(tab != StudioDeck.Tab.PENDING || deck.hasPending(), target != null, tab.name());
         }
         for (var target : canvas.controls) {
             assertEquals(List.of("deck_filter", "add", "draw_view").contains(target.id()), target.nativeOnly(), target.id());

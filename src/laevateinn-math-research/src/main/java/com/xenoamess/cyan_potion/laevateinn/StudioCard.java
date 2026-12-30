@@ -40,6 +40,13 @@ final class StudioCard {
         g.drawLine(372, 650, 1353, 650);
         c.title("选题档案", 121, 164, 36, INK);
         StudioPool.stack(c, skin, card, 193, 349, 1.0);
+        var subject = StudioSubjectArt.subject(card);
+        if (subject != null) {
+            String name = StudioDrawCast.name(subject);
+            int left = 193 - (c.width(name, 18) + 14 + c.width(subject.code(), 16)) / 2;
+            c.text(name, left, 516, 18, INK);
+            c.text(subject.code(), left + c.width(name, 18) + 14, 516, 16, GOLD);
+        }
         boolean pending = card.pendingReview();
         String status = discards ? "未入池" : card.trashed() ? "垃圾桶" : card.started() ? "已开题" : "未开题";
         boolean rescued = !discards && "F".equals(card.grade());

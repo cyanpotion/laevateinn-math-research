@@ -60,7 +60,7 @@
 | 订阅、多账号优先级和启停、用量刷新与恢复、分阶段模型与推理强度、并行研究和托盘 | [订阅接入与智能体](docs/client.md) |
 | 哪些操作用 Codex，哪些单独联网或在本机完成，登录和用量如何管理 | [游戏接入现状清单](docs/access-inventory.md) |
 | Codex 与 Responses 的分工、Paseo 架构参考、后续第三方 API 的接入条件 | [执行架构与多供应商任务清单](docs/research-providers.md) |
-| 单抽和连抽只启动一批，合格题卡与 [F 废牌](docs/thought-pool.md#查看和捞回-f-废牌)一同揭晓。另见领域配比、手动指定选题、旧题复用与批量开题队列 | [选题抽卡与思维池](docs/thought-pool.md) |
+| 单抽和连抽只启动一批，合格题卡与 [F 废牌](docs/thought-pool.md#查看和捞回-f-废牌)一同揭晓。另见[九个卡池](docs/thought-pool.md#选择卡池)、手动指定选题、旧题复用与批量开题队列 | [选题抽卡与思维池](docs/thought-pool.md) |
 | 每步要交哪些字段和文件、谁核验、失败后怎样重做 | [第 0 至 7 步交付与核验](docs/delivery/README.md) |
 | 每步做什么、何时继续、何时由玩家决定 | [从抽到题目到论文上架](docs/workflow.md) |
 | 怎样随本机 `math_research` 更新规则、量表和工具 | [动态读取研究规范](docs/rules.md) |

@@ -23,7 +23,26 @@ final class StudioPendingCardTest {
         assertEquals("待核 7", StudioPool.discardLabel(7, 7));
         assertEquals("F 废牌 7", StudioPool.discardLabel(7, 0));
         assertEquals("待核 3 · F 4", StudioPool.discardLabel(7, 3));
-        assertEquals("待核 / F 废牌", StudioPool.discardLabel(0, 0));
+        assertEquals("F 废牌", StudioPool.discardLabel(0, 0));
+    }
+
+    @Test void compactDiscardEntryDoesNotInventPendingCards(@TempDir Path home) throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.screen = ResearchSession.Screen.POOL;
+            var canvas = new StudioCanvas();
+            var empty = entryPixels(canvas, room);
+            room.discardCount = Integer.MAX_VALUE;
+            assertArrayEquals(empty, entryPixels(canvas, room));
+            room.pendingReviewCount = 1;
+            assertFalse(Arrays.equals(empty, entryPixels(canvas, room)));
+        }
+    }
+
+    private static int[] entryPixels(StudioCanvas canvas, ResearchSession room) {
+        canvas.paint(room);
+        var button = canvas.find("discard_view");
+        assertNotNull(button);
+        return canvas.frame.getRGB(button.x(), button.y(), button.w(), button.h(), null, 0, button.w());
     }
 
     @Test void onlyPendingCardsAllowRecheckingAndOnlyFCanBeRescued(@TempDir Path home) throws Exception {

@@ -46,12 +46,21 @@ final class StudioDeck {
             categories.put(card.id(), card.pendingReview() ? Tab.PENDING : Tab.F);
             all.add(card);
         }
+        if (tab == Tab.PENDING && !hasPending()) tab = Tab.ALL;
         var filtered = filter.filter(all, pool.batches());
         totals.clear();
         totals.put(Tab.ALL, filtered.size());
         for (var card : filtered) totals.merge(categories.get(card.id()), 1, Integer::sum);
         cards = tab == Tab.ALL ? filtered : filtered.stream().filter(c -> category(c) == tab).toList();
         move(0);
+    }
+
+    boolean hasPending() { return categories.containsValue(Tab.PENDING); }
+
+    void nextTab() {
+        var tabs = Tab.values();
+        Tab next = tabs[(tab.ordinal() + 1) % tabs.length];
+        select(next == Tab.PENDING && !hasPending() ? Tab.F : next);
     }
 
     void select(Tab next) {

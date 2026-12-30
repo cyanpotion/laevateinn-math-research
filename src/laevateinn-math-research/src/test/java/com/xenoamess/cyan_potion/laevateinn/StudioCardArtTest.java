@@ -23,7 +23,8 @@ final class StudioCardArtTest {
     }
 
     private static Card basic(String title) {
-        return card("A", false, title, "最长路径会如何增长？", "组合数学", "", "");
+        // The vertical and horizontal title comparisons need identical art even during warmup.
+        return card("A", false, title, "最长路径会如何增长？", "未归类", "", "");
     }
 
     private static int[] face(StudioCanvas canvas, StudioCardSkin skin, Card card) {

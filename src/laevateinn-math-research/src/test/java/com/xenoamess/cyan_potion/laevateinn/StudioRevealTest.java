@@ -31,6 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StudioRevealTest {
     private static final long START = 712_384_100_000L;
+    // Frame comparisons must stay deterministic while subject portraits warm up asynchronously.
+    private static final String FIELD = "未归类";
 
     @Test
     void skipsEmptyDrawsAndReleasesASingleGroupWithinSixSeconds() throws IOException {
@@ -208,7 +210,7 @@ class StudioRevealTest {
             assertNotEquals(gold, canvas.frame.getRGB(720 - 116, 297));
 
             var cards = batch(10).cards();
-            var manual = new Card("manual", "自选", "问题", "图论", "来源", "A",
+            var manual = new Card("manual", "自选", "问题", FIELD, "来源", "A",
                     true, false, "", "", "", "", "batch");
             var noGold = new Batch("batch", 10, "数学", "2026-01-01", 5,
                     List.of(cards.get(0), cards.get(1), cards.get(2), manual, cards.get(4)),
@@ -275,7 +277,7 @@ class StudioRevealTest {
         var cards = new ArrayList<>(original.cards());
         var last = cards.getLast(); // A
         var totals = new Rectangle(280, 781, 880, 32);
-        cards.set(19, new Card("manual", last.title(), "问题", "图论", "来源", "A",
+        cards.set(19, new Card("manual", last.title(), "问题", FIELD, "来源", "A",
                 true, false, "", "", "", "", "batch"));
         var reappraised = new Batch("batch", 100, "数学", "2026-01-01", 20,
                 cards, List.of(), "", Map.of(), Map.of());
@@ -300,7 +302,7 @@ class StudioRevealTest {
         var canvas = new StudioCanvas();
         var original = batch(12);
         var cards = new ArrayList<>(original.cards());
-        cards.set(0, new Card("other", "前一组的卡片", "不应出现在新位置", "图论", "来源", "B",
+        cards.set(0, new Card("other", "前一组的卡片", "不应出现在新位置", FIELD, "来源", "B",
                 false, false, "", "", "", "", "batch"));
         var changed = new Batch("batch", 100, "数学", "2026-01-01", 12, cards, List.of(), "", Map.of(), Map.of());
         var previous = new Rectangle(117, 167, 194, 255);
@@ -516,10 +518,10 @@ class StudioRevealTest {
     void noFutureGoldCanAffectEarlierGroupFramesBadgesOrCues() throws IOException {
         var canvas = new StudioCanvas();
         var cards = new ArrayList<Card>();
-        for (int i = 0; i < 100; i++) cards.add(new Card("t" + i, "选题 " + i, "问题", "图论", "来源", "B",
+        for (int i = 0; i < 100; i++) cards.add(new Card("t" + i, "选题 " + i, "问题", FIELD, "来源", "B",
                 false, false, "", "", "", "", "batch"));
         var plain = new Batch("batch", 100, "数学", "2026-01-01", 100, cards, List.of(), "", Map.of(), Map.of());
-        cards.set(99, new Card("t99", "最后一张", "问题", "图论", "来源", "A",
+        cards.set(99, new Card("t99", "最后一张", "问题", FIELD, "来源", "A",
                 false, false, "", "", "", "", "batch"));
         var rare = new Batch("batch", 100, "数学", "2026-01-01", 100, cards, List.of(), "", Map.of(), Map.of());
         var full = new Rectangle(0, 0, 1440, 900);
@@ -554,7 +556,7 @@ class StudioRevealTest {
         String title = "公平集券机制的任意概率反转与指定胜负次序及其离散";
         int[] hashes = new int[2];
         for (int i = 0; i < 2; i++) {
-            cards.set(0, new Card("c0", title + (i == 0 ? "结构" : "边界"), "问题", "图论", "来源", "B",
+            cards.set(0, new Card("c0", title + (i == 0 ? "结构" : "边界"), "问题", FIELD, "来源", "B",
                     false, false, "", "", "", "", "batch"));
             var changed = new Batch("batch", 10, "数学", "2026-01-01", 10, cards, List.of(), "", Map.of(), Map.of());
             hashes[i] = paintHash(canvas, changed, 5100, new Rectangle(104, 158, 224, 278));
@@ -676,7 +678,7 @@ class StudioRevealTest {
 
     private static Batch withFirstCard(String question, String reason, String condition) {
         var cards = new ArrayList<>(batch(10).cards());
-        cards.set(0, new Card("first", "试题", question, "图论", "来源", "D",
+        cards.set(0, new Card("first", "试题", question, FIELD, "来源", "D",
                 false, false, "", "", reason, condition, "batch"));
         return new Batch("batch", 10, "数学", "2026-01-01", 10,
                 cards, List.of(), "", Map.of(), Map.of());
@@ -704,7 +706,7 @@ class StudioRevealTest {
 
     private static Batch batch(int target, int count) {
         List<Card> cards = IntStream.range(0, count).mapToObj(i -> new Card("c" + i, "选题 " + i,
-                "问题", "图论", "来源", List.of("D", "C", "B", "A").get(i % 4),
+                "问题", FIELD, "来源", List.of("D", "C", "B", "A").get(i % 4),
                 i == 4, false, "", "", "", "", "batch")).toList();
         return new Batch("batch", target, "数学", "2026-01-01", count,
                 cards, List.of(), "", Map.of(), Map.of());

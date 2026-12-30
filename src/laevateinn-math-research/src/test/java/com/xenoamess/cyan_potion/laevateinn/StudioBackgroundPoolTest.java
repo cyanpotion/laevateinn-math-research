@@ -32,7 +32,7 @@ final class StudioBackgroundPoolTest {
             s.drawResult = new TopicDraw.Result(null, "本次未收录题卡。");
             canvas.paint(s);
             assertEquals(entry, checkEntry(canvas));
-            assertTrue(canvas.find("weights").nativeOnly());
+            assertNull(canvas.find("weights"));
             s.progress = "正在处理其他任务";
             canvas.paint(s);
             assertEquals(entry, checkEntry(canvas));
