@@ -115,6 +115,10 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
         return new StepReport(revision, issue, StepReport.Meaning.INCOMPLETE, issue, List.of(issue), List.of(), 1);
     }
 
+    public static StepReport missingReviewSource(String revision) {
+        return localRetry(revision, "独立复核缺少可核对的网页来源，未采纳本轮意见。请重新检索并核对公开原文。");
+    }
+
     public boolean localRetryOnly() {
         return localGapCount == 1 && equals(localRetry(revision, reply));
     }

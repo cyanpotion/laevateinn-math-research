@@ -51,7 +51,7 @@ final class CitationReentryJourneyTest {
     }
 
     @Test
-    void authorCorrectionAfterAutomaticAcquisitionReusesTheSameVersionWithoutAnotherDownload() throws Exception {
+    void afterAcquisitionAMissingSearchPreservesTheFirstReviewAndTheRegisteredSource() throws Exception {
         correctAuthor(true);
     }
 
@@ -97,6 +97,13 @@ final class CitationReentryJourneyTest {
                     }
                     if (step != 6) return ordinary.send(request, message, search, independent, step);
                     int round = (run.group() - 1) * 2 + turn - (afterInitial ? 1 : 0);
+                    // The independent supplementary search can fail before it produces any sheet.
+                    if (afterInitial && round == 3) {
+                        assertTrue(independent && search);
+                        assertTrue(message.instructions().contains("仅补审"));
+                        throw ResearchPilot.Unavailable.withheld(12, 7, ResearchPilot.Unavailable.Issue.NO_SOURCE);
+                    }
+                    if (afterInitial && round > 3) round--;
                     return switch (round) {
                         case 0 -> {
                             assertTrue(search);
@@ -151,10 +158,11 @@ final class CitationReentryJourneyTest {
                     6, new ReferenceStage(), 7, new LessonsStage()), progress::accept)) {
                 done = progress.await(pilot.start(ready, 70, Stage.revisionOf(book, id), channel), afterInitial);
             }
-            assertEquals(List.of("新版补审 · 独立审稿与检索", "新版补审 · 主笔复核审稿意见",
+            var stages = new ArrayList<>(List.of("新版补审 · 独立审稿与检索", "新版补审 · 主笔复核审稿意见",
                     "新版补审 · 独立审稿与检索", "新版补审 · 主笔复核审稿意见",
-                    "引用初核 · 主笔逐条查证", "引用盲核 · 独立查证原文", "引用对照 · 主笔核对两份表"),
-                    progress.afterRevision);
+                    "引用初核 · 主笔逐条查证", "引用盲核 · 独立查证原文", "引用对照 · 主笔核对两份表"));
+            if (afterInitial) stages.add(2, "新版补审 · 独立审稿与检索");
+            assertEquals(stages, progress.afterRevision);
             sources.verify();
             assertEquals(ResearchRun.Status.SHELVED, done.status(), done.gaps()::toString);
             verifyReopened(new Notebook(home, profile), profile, done, afterInitial);
@@ -173,7 +181,8 @@ final class CitationReentryJourneyTest {
         rounds.add(new Round(4, 1, 2));
         // Two supplementary reviews, a new seal and a blind comparison. Each group has two slots.
         int spent = afterInitial ? 2 : 1;
-        for (int i = spent; i < spent + 4; i++) rounds.add(new Round(6, 1 + i / 2, 1 + i % 2));
+        int calls = afterInitial ? 5 : 4;
+        for (int i = spent; i < spent + calls; i++) rounds.add(new Round(6, 1 + i / 2, 1 + i % 2));
         rounds.add(new Round(7, 1, 1));
         return rounds;
     }
@@ -251,10 +260,14 @@ final class CitationReentryJourneyTest {
             var checks = proof.report().receipts().stream().map(StepReport.Receipt::check).toList();
             assertTrue(checks.containsAll(List.of(Check.LOCAL_PROOFS, Check.MODEL_OPINION)));
         }
-        assertEquals(afterInitial ? List.of(1, 2, 2, 3, 3) : List.of(1, 1, 2, 2, 3),
+        assertEquals(afterInitial ? List.of(1, 2, 2, 3, 3, 4) : List.of(1, 1, 2, 2, 3),
                 audit.stream().map(ResearchRun.Event::group).toList());
         assertFalse(audit.get(1).report().gaps(5).isEmpty());
-        assertTrue(audit.get(2).report().gaps(5).isEmpty());
+        if (afterInitial) {
+            assertTrue(ResearchRun.skippedSearch(audit.get(2), audit.get(3).attempt()));
+            assertTrue(audit.get(2).report().receipts().isEmpty());
+        }
+        assertTrue(audit.get(audit.size() - 3).report().gaps(5).isEmpty());
         var revision = Stage.revisionOf(book, id);
         assertEquals(revision, edit.report().revision());
         assertEquals(revision, proofs.getLast().report().revision());
@@ -263,7 +276,7 @@ final class CitationReentryJourneyTest {
         assertTrue(ReviewStage.current(context));
         assertTrue(SourceDesk.matchQuote(book, id, 2, profile, PREPRINT, QUOTE).isPresent());
         var archived = ReferenceStage.verifiedPublication(book, id, audit.getLast());
-        assertEquals(audit.get(3).attempt().id(), archived.comparison().required("initialAttempt").textValue());
+        assertEquals(audit.get(audit.size() - 2).attempt().id(), archived.comparison().required("initialAttempt").textValue());
         assertEquals(ISSUE, archived.comparison().at("/coordinator/data/rechecks/0/id").textValue());
     }
 

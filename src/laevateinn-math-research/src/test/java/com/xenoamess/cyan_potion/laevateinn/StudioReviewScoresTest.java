@@ -108,6 +108,44 @@ final class StudioReviewScoresTest {
         assertEquals("", StudioDesk.reviewScores(book, profile, active, 1).get(20, TimeUnit.SECONDS));
     }
 
+    private static ResearchRun retry(ResearchRun ready, String policy, StepReport report) {
+        var sent = ready.dispatch(report.revision(), policy, ResearchRun.CallIds.random());
+        return sent.finish(sent.pending().id(), report);
+    }
+
+    @Test void onlyANewScorecardCanReopenComparisonAcrossRejectedSearches() throws Exception {
+        review("same", "3", "4", "不适用");
+        review("same", "3.5", "4", "不适用");
+        var prior = run.extend();
+        assertTrue(StudioReviewScores.comparison(book, profile, prior, 1).contains("证明完整度 3→3.5"));
+
+        String issue = "独立复核缺少可核对的网页来源，未采纳本轮意见。请重新检索并核对公开原文。";
+        var gap = StepReport.localRetry(revision, issue);
+        var once = retry(prior, rules, gap);
+        run = retry(once, rules, gap).extend();
+        for (var waiting : List.of(once, run, run.dispatch(revision, rules, ResearchRun.CallIds.random()))) {
+            assertEquals("", StudioDesk.reviewScores(book, profile, waiting, 1).get(20, TimeUnit.SECONDS));
+        }
+
+        review("same", "4.5", "4", "不适用");
+        var latest = run.history().getLast();
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var restored = mapper.readValue(mapper.writeValueAsBytes(run), ResearchRun.class);
+        for (var active : List.of(restored, restored.dispatch(revision, rules, ResearchRun.CallIds.random()))) {
+            assertEquals("近两轮原分 11 项中 1 项不同 · 证明完整度 3.5→4.5",
+                    StudioDesk.reviewScores(book, profile, active, 1).get(20, TimeUnit.SECONDS));
+        }
+
+        var claimed = new StepReport(revision, issue, StepReport.Meaning.INCOMPLETE, issue, List.of(issue), List.of());
+        for (var interrupted : List.of(retry(prior, rules, claimed),
+                retry(prior, rules, StepReport.localRetry("other", issue)), retry(prior, "other", gap),
+                retry(prior.instruct("new", PRIVATE), rules, gap), once.instruct("new", PRIVATE))) {
+            var next = interrupted.dispatch(revision, rules, latest.attempt().calls());
+            var resumed = next.finish(next.pending().id(), latest.report()).extend();
+            assertEquals("", StudioReviewScores.comparison(book, profile, resumed, 1));
+        }
+    }
+
     @Test void adjudicationLeavesOriginalScoresVisibleWhileTheRecheckIsPending() throws Exception {
         review("same", "3.5", "4", "不适用");
         var prior = run;

@@ -49,7 +49,10 @@ public final class StudioReviewScores {
                     if (latest == null) return "";
                     continue;
                 }
-                case RETRY -> { }
+                case RETRY -> {
+                    // A search retry cannot make the old pair look like the latest result.
+                    if (latest != null && ResearchRun.skippedSearch(event, latest.attempt())) continue;
+                }
                 default -> { return ""; }
             }
             var attempt = event.attempt();
@@ -58,7 +61,8 @@ public final class StudioReviewScores {
                     || !attempt.revision().equals(report.revision())
                     || report.receipts().stream().filter(r -> r.check() == Check.REVIEW).count() != 1) return "";
             var next = latest == null ? run.pending() : latest.attempt();
-            if (next != null && (!attempt.revision().equals(next.revision())
+            if (next != null && (attempt.instructionCount() != next.instructionCount()
+                    || !attempt.revision().equals(next.revision())
                     || !attempt.rulesVersion().equals(next.rulesVersion()))) return "";
             if (latest == null) {
                 // A ruling settles the comparison without replacing the two original scorecards.

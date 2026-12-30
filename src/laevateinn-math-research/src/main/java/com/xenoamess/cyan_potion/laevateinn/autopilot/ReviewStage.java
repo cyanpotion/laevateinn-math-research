@@ -444,6 +444,7 @@ public final class ReviewStage implements Stage {
                 || !c.notebook().articleBuildVerified(c.id(), c.edition())) return false;
         String rules = null;
         String latest = null;
+        ResearchRun.Attempt anchor = null;
         int step = 0;
         for (var event : c.run().history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE) return false;
@@ -451,7 +452,7 @@ public final class ReviewStage implements Stage {
             if (latest != null && (event.step() != step || event.action() == ResearchRun.Action.INSTRUCT
                     || event.action() == ResearchRun.Action.QUARANTINE || event.action() == ResearchRun.Action.INTERRUPT
                     || event.action() == ResearchRun.Action.SKIP)) return false;
-            if (event.report() == null) continue;
+            if (event.report() == null || ResearchRun.skippedSearch(event, anchor)) continue;
             var match = event.report().receipts().stream().filter(r -> r.check() == Check.REVIEW).toList();
             if (latest == null) {
                 if (event.step() == 6 && match.isEmpty()) continue;
@@ -477,6 +478,7 @@ public final class ReviewStage implements Stage {
                         basis == null ? null : basis.receiptId());
             }
             latest = match.getFirst().source();
+            anchor = event.attempt();
         }
         return false;
     }
@@ -593,16 +595,12 @@ public final class ReviewStage implements Stage {
     private static ReviewPair comparison(Context c, Answer blind) throws IOException {
         if (blind == null || blind.meaning() != StepReport.Meaning.COMPLETE || blind.reviewDigest() == null)
             return null;
-        for (var event : c.run().history().reversed()) {
-            if (event.report() == null) continue;
-            var receipt = event.report().receipts().stream().filter(r -> r.check() == Check.REVIEW).findFirst().orElse(null);
-            if (receipt == null || !previousMatches(c, receipt.source())) return null;
-            var pair = ReviewPair.load(c.notebook(), c.id(), c.edition(), c.home(), c.profile(),
-                    receipt.source(), blind.data());
-            if (pair != null) OutboundMaterial.check(pair.material(), true);
-            return pair;
-        }
-        return null;
+        var receipt = previousReceipt(c);
+        if (receipt == null) return null;
+        var pair = ReviewPair.load(c.notebook(), c.id(), c.edition(), c.home(), c.profile(),
+                receipt.source(), blind.data());
+        if (pair != null) OutboundMaterial.check(pair.material(), true);
+        return pair;
     }
 
     private static ReviewAdjudication adjudication(Answer main, ReviewPair pair, String body) {
@@ -622,19 +620,28 @@ public final class ReviewStage implements Stage {
     }
 
     private static boolean previousMatches(Context c, String previousId) {
+        var receipt = previousReceipt(c);
+        return receipt != null && receipt.source().equals(previousId);
+    }
+
+    private static Receipt previousReceipt(Context c) {
+        var next = c.run().pending();
+        if (next == null) return null;
         for (var event : c.run().history().reversed()) {
             if (event.step() != c.run().step() || event.action() == ResearchRun.Action.INSTRUCT
-                    || event.action() == ResearchRun.Action.QUARANTINE || event.action() == ResearchRun.Action.INTERRUPT) {
-                return false;
-            }
-            if (event.report() == null) continue;
+                    || event.action() == ResearchRun.Action.QUARANTINE || event.action() == ResearchRun.Action.INTERRUPT
+                    || event.action() == ResearchRun.Action.SKIP) return null;
+            if (event.report() == null || ResearchRun.skippedSearch(event, next)) continue;
             var receipts = event.report().receipts().stream().filter(r -> r.check() == Check.REVIEW).toList();
-            return !unfinishedIndependent(event.report()) && receipts.size() == 1 && event.attempt() != null
-                    && event.attempt().rulesVersion().equals(c.run().pending().rulesVersion())
-                    && event.report().revision().equals(c.revision()) && receipts.getFirst().equals(
-                    new Receipt(Check.REVIEW, c.revision(), previousId, "research/reviews/" + previousId + ".json"));
+            if (unfinishedIndependent(event.report()) || receipts.size() != 1 || event.attempt() == null
+                    || !event.attempt().rulesVersion().equals(next.rulesVersion())
+                    || event.attempt().instructionCount() != next.instructionCount()
+                    || !event.report().revision().equals(c.revision())) return null;
+            var receipt = receipts.getFirst();
+            return receipt.revision().equals(c.revision())
+                    && receipt.location().equals("research/reviews/" + receipt.source() + ".json") ? receipt : null;
         }
-        return false;
+        return null;
     }
 
     static boolean unfinishedWithoutSheet(Answer blind) {

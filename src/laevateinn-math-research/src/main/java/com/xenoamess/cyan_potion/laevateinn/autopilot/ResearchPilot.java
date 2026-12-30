@@ -1031,7 +1031,7 @@ public final class ResearchPilot implements AutoCloseable {
                         accepted = true;
                         check(ctx, round, grant, policies);
                         ctx.ensureCurrent();
-                        return Result.missingReviewSource(StepReport.localRetry(ctx.revision(), MISSING_REVIEW_SOURCE));
+                        return Result.missingReviewSource(StepReport.missingReviewSource(ctx.revision()));
                     }
                     sending = false;
                     accepted = true;
@@ -1519,7 +1519,6 @@ public final class ResearchPilot implements AutoCloseable {
             """;
     private static final String MISSING_RESEARCH_SOURCE =
             "上轮缺少可核对的查询或网页来源，未采纳结果。请保留原研究目标，补查后重新交付本步。";
-    private static final String MISSING_REVIEW_SOURCE = "独立复核缺少可核对的网页来源，未采纳本轮意见。请重新检索并核对公开原文。";
     private static final String MISSING_CITATION_SOURCE = "引用核验缺少可核对的网页来源，未采纳本轮答复。请重新检索并核对公开原文。";
 
     // A completed search without usable sources leaves an evidence gap. Uncertain deliveries,
@@ -1589,7 +1588,7 @@ public final class ResearchPilot implements AutoCloseable {
     static boolean missingSourceRetry(ResearchRun.Event event, String revision) {
         return event.action() == ResearchRun.Action.RETRY && event.attempt() != null
                 && event.attempt().calls() != null && event.attempt().revision().equals(revision)
-                && (StepReport.localRetry(revision, MISSING_REVIEW_SOURCE).equals(event.report())
+                && (StepReport.missingReviewSource(revision).equals(event.report())
                     || StepReport.localRetry(revision, MISSING_CITATION_SOURCE).equals(event.report()));
     }
 

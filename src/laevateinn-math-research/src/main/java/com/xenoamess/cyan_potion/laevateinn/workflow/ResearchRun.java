@@ -614,13 +614,24 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 List.of(REVISION_PROOF_GAP), history);
     }
 
+    /** An independent search rejected before a scorecard was accepted is not an intervening review. */
+    public static boolean skippedSearch(Event event, Attempt anchor) {
+        var attempt = event.attempt();
+        return anchor != null && (anchor.step() == 5 || anchor.step() == 6)
+                && event.step() == anchor.step() && attempt != null && attempt.step() == event.step()
+                && attempt.group() == event.group() && attempt.calls() != null
+                && attempt.revision().equals(anchor.revision()) && attempt.rulesVersion().equals(anchor.rulesVersion())
+                && attempt.instructionCount() == anchor.instructionCount() && event.action() == Action.RETRY
+                && StepReport.missingReviewSource(anchor.revision()).equals(event.report());
+    }
+
     private boolean hasPreviousReview(StepReport current) {
         for (Event event : history.reversed()) {
             if (event.step != step || event.action == Action.INSTRUCT
                     || event.action == Action.QUARANTINE || event.action == Action.INTERRUPT) {
                 return false;
             }
-            if (event.report != null) {
+            if (event.report != null && !skippedSearch(event, pending)) {
                 var prior = event.report.review();
                 var latest = current.review();
                 return prior != null && latest != null && event.attempt != null

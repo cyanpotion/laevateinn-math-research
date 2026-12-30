@@ -38,6 +38,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ReviewStageTest {
     private static final JsonMapper JSON = new JsonMapper();
+
+    @Test void onlyAnEmptyIndependentSearchForTheSameManuscriptAndInstructionsIsTransparent() {
+        var attempt = new ResearchRun.Attempt("missing", 6, 1, 1, "v3", "rules", 2, ResearchRun.CallIds.random());
+        var next = new ResearchRun.Attempt("next", 6, 2, 1, "v3", "rules", 2, ResearchRun.CallIds.random());
+        var empty = StepReport.missingReviewSource("v3");
+        var retry = new ResearchRun.Event(ResearchRun.Action.RETRY, 6, 1, attempt, null, empty, List.of());
+        assertTrue(ResearchRun.skippedSearch(retry, next));
+        for (var other : List.of(new ResearchRun.Attempt("other", 6, 2, 1, "v4", "rules", 2),
+                new ResearchRun.Attempt("other", 6, 2, 1, "v3", "newRules", 2),
+                new ResearchRun.Attempt("other", 6, 2, 1, "v3", "rules", 3),
+                new ResearchRun.Attempt("other", 5, 2, 1, "v3", "rules", 2))) {
+            assertFalse(ResearchRun.skippedSearch(retry, other));
+        }
+        assertFalse(ResearchRun.skippedSearch(new ResearchRun.Event(ResearchRun.Action.RETRY, 6, 1, attempt,
+                null, StepReport.localRetry("v3", empty.reply() + "。"), List.of()), next));
+        assertFalse(ResearchRun.skippedSearch(new ResearchRun.Event(ResearchRun.Action.RETRY, 6, 1,
+                new ResearchRun.Attempt("legacy", 6, 1, 1, "v3", "rules", 2), null, empty, List.of()), next));
+    }
+
     private static final Path HOME = Path.of("");
     private static final String TITLE = "Leaves of a tree";
     private static final String SENTENCE = "Consider a tree with two leaves.";
