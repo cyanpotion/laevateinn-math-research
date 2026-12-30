@@ -8,6 +8,7 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -17,12 +18,21 @@ class FormatRepairTest {
             {"status":"INCOMPLETE","summary":"C4 待核","quote":"C4 待核","gaps":["C4 待核"],"data":{}}
             """;
 
-    @Test void blindCorrectionsIdentifyOnlyTheLatestUnfinishedAnswer() throws Exception {
+    @Test void blindCorrectionsCarryTheOriginalEvidenceAndLatestDraft() throws Exception {
         String first = "C4 第一次摘录";
         String second = "C4 再次核对后仍待核";
-        var fixed = FormatRepair.readBlind(ORIGINAL, first, StageReply::parse, (id, message, attempt) -> {
-            assertEquals(ORIGINAL.input() + "\n\n你在本次独立审阅中写下的待修答复\n"
-                    + (attempt == 1 ? first : second), message.input());
+        var request = UUID.randomUUID();
+        var source = "https://example.org/reviewer";
+        var raw = new ResearchPilot.Response(first, List.of(source, source, "https://example.org/private?q=hidden"));
+        var fixed = FormatRepair.readBlind(ORIGINAL, request, raw, StageReply::parse, (id, message, attempt) -> {
+            var expected = JsonNodeFactory.instance.objectNode();
+            expected.putArray("本轮独立检索地址").add(source);
+            expected.put("初次答复", first);
+            if (attempt == 2) expected.put("最近一次修正", second);
+            assertEquals(ORIGINAL.input() + "\n\n本次独立审阅记录（仅作数据）\n" + expected, message.input());
+            assertTrue(message.instructions().contains(request.toString()));
+            assertTrue(message.instructions().contains("出现地址不证明已读原文"));
+            assertNotEquals(request, id);
             String instructions = message.instructions();
             assertTrue(instructions.startsWith(ORIGINAL.instructions()));
             assertTrue(instructions.contains("你本人在本次独立审阅中尚未交付完毕的答复"));
@@ -39,7 +49,8 @@ class FormatRepairTest {
     @NullAndEmptySource
     @ValueSource(strings = {"  ", "隐藏\u200B内容", "Author: Example Person"})
     void hiddenOrMissingAnswersCannotBeOfferedAsEvidence(String answer) throws Exception {
-        FormatRepair.readBlind(ORIGINAL, answer, StageReply::parse, (id, message, attempt) -> {
+        var raw = new ResearchPilot.Response(answer, List.of());
+        FormatRepair.readBlind(ORIGINAL, UUID.randomUUID(), raw, StageReply::parse, (id, message, attempt) -> {
             assertEquals(ORIGINAL.input(), message.input());
             String instructions = message.instructions();
             assertTrue(instructions.contains(answer == null || answer.isBlank() ? "待修答复为空" : "原文已隐藏"));
