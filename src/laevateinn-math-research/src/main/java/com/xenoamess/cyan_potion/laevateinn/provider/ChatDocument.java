@@ -8,6 +8,9 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -21,6 +24,7 @@ import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
@@ -30,6 +34,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Immutable snapshot of one selected chat attachment. The source path is never retained. */
 public final class ChatDocument {
     public enum Kind { PDF, IMAGE, TEXT }
+
+    private static final int COLUMNS = 3, CELL_WIDTH = 360, CELL_HEIGHT = 480;
+    static final int CONTACT_SHEET_PAGES = COLUMNS * 3;
 
     private static final Pattern PRIVATE_FILE = Pattern.compile(
             "(?i)\\.env(?:\\..*)?|\\.(?:netrc|npmrc|pypirc|git-credentials)|id_(?:rsa|dsa|ecdsa|ed25519)"
@@ -157,9 +164,63 @@ public final class ChatDocument {
     }
 
     public String image(int page) throws IOException {
+        return image(page, 1600);
+    }
+
+    /** A scan without a text layer can still be read in detail via an explicit image request. */
+    String autoImage(int page) throws IOException {
+        return image(page, 1024);
+    }
+
+    private String image(int page, int width) throws IOException {
         checkPage(page);
+        checkCancelled();
         if (kind != Kind.PDF) return image;
-        return read(() -> png(PaperPdf.previewBook(pdf, page - 1, 1600).image()));
+        return read(() -> png(PaperPdf.previewBook(pdf, page - 1, width).image()));
+    }
+
+    /** One requested group, in reading order. Fail the sheet if any page cannot be rendered. */
+    String contactSheet(List<Integer> requested, Runnable verify) throws IOException {
+        if (kind != Kind.PDF || requested.isEmpty() || requested.size() > CONTACT_SHEET_PAGES) {
+            throw new IOException("请按组指定 PDF 页码。");
+        }
+        var pages = List.copyOf(requested);
+        for (int number : pages) checkPage(number);
+        checkCancelled();
+        int columns = Math.min(COLUMNS, pages.size());
+        int rows = Math.ceilDiv(pages.size(), columns);
+        var sheet = read(() -> new BufferedImage(columns * CELL_WIDTH, rows * CELL_HEIGHT, BufferedImage.TYPE_INT_RGB));
+        var g = sheet.createGraphics();
+        try {
+            g.setColor(new Color(0xe8e8e8));
+            g.fillRect(0, 0, sheet.getWidth(), sheet.getHeight());
+            g.setColor(Color.BLACK);
+            g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 18));
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            for (int index = 0; index < pages.size(); index++) {
+                checkCancelled();
+                verify.run();
+                int number = pages.get(index);
+                // Retain only the current page. The book renderer checks rotation, crop and scan decoding.
+                var pixels = read(() -> PaperPdf.previewBook(pdf, number - 1, CELL_WIDTH).image());
+                int left = index % columns * CELL_WIDTH, top = index / columns * CELL_HEIGHT;
+                double scale = Math.min((CELL_WIDTH - 12.0) / pixels.getWidth(), (CELL_HEIGHT - 36.0) / pixels.getHeight());
+                int width = Math.max(1, (int) Math.round(pixels.getWidth() * scale));
+                int height = Math.max(1, (int) Math.round(pixels.getHeight() * scale));
+                g.drawString("p. " + number, left + 8, top + 22);
+                g.drawImage(pixels, left + (CELL_WIDTH - width) / 2, top + 30 + (CELL_HEIGHT - 36 - height) / 2,
+                        width, height, null);
+            }
+        } finally {
+            g.dispose();
+        }
+        verify.run();
+        return read(() -> png(sheet));
+    }
+
+    private static void checkCancelled() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("已取消读取附件。");
     }
 
     private void checkPage(int page) throws IOException {
@@ -168,11 +229,15 @@ public final class ChatDocument {
 
     // Re-encode decoded pixels only. No source metadata, filenames or PDF streams enter the URL.
     private static String png(BufferedImage pixels) throws IOException {
+        checkCancelled();
         var bytes = new ByteArrayOutputStream();
-        try (var output = new MemoryCacheImageOutputStream(bytes)) {
+        bytes.writeBytes("data:image/png;base64,".getBytes(ISO_8859_1));
+        try (var encoded = Base64.getEncoder().wrap(bytes);
+             var output = new MemoryCacheImageOutputStream(encoded)) {
             if (!ImageIO.write(pixels, "png", output)) throw new IOException();
         }
-        return "data:image/png;base64," + Base64.getEncoder().encodeToString(bytes.toByteArray());
+        checkCancelled();
+        return bytes.toString(ISO_8859_1);
     }
 
     @FunctionalInterface private interface Reader<T> { T read() throws IOException; }

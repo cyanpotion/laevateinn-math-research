@@ -53,6 +53,9 @@ public interface ResponseActivity extends Consumer<String> {
     /** A local trace update. Neither an ID nor a sequence number authorizes a retry or proves completion. */
     default void receipt(Receipt value) { }
 
+    /** Attachment progress for this chat turn only. No file names, paths or page contents. */
+    default void attachmentPage(int document, int page, int total, boolean image) { }
+
     /** Confirmed page actions in a successful chat only. Never inferred from citations or progress. */
     default void chatOpenedPages(List<String> pages) { }
 

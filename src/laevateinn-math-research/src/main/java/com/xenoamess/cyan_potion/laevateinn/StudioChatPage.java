@@ -41,7 +41,7 @@ final class StudioChatPage {
         else {
             if (chat.dialogue.turns().isEmpty() && chat.question.isEmpty()) page.welcome();
             else chat.transcript.paint(c, chat.dialogue.turns(), chat.question, chat.partial.toString(),
-                    chat.busy(), hover, chat.dialogue::sources, chat.dialogue::searched);
+                    chat.busy(), hover, chat.dialogue::sources, chat.dialogue::searched, chat.readingProgress());
             page.composer(s);
         }
         if (s.advisor.signedIn() || chat.dialogue.hasPrivateContent()) {

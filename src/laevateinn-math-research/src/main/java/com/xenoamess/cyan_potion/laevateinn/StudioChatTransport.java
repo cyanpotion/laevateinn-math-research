@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.MeteredRound;
@@ -89,7 +90,8 @@ final class StudioChatTransport {
                 throw new CancellationException();
             }
         };
-        var materials = approved.documents().isEmpty() ? null : new ChatMaterials(approved.documents(), verify);
+        var materials = approved.documents().isEmpty() ? null : new ChatMaterials(approved.documents(), verify,
+                delta instanceof ResponseActivity listener ? listener : null);
         String prompt = materials == null ? question : materials.prompt(question);
         if (!approved.codex()) {
             room.chat.conversation.close();

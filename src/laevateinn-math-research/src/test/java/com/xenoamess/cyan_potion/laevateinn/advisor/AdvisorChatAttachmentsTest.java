@@ -180,7 +180,11 @@ class AdvisorChatAttachmentsTest {
         assertImage(initial.get(1), pdf.image(2));
         var read = requests.remove().at("/input/2/output");
         assertEquals(2, read.size());
-        assertImage(read.get(1), pdf.image(1));
+        var expected = com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf.previewBook(
+                bytes.toByteArray(), 0, 1024).image();
+        var encoded = new ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(expected, "png", encoded);
+        assertImage(read.get(1), "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(encoded.toByteArray()));
         assertNotEquals(initial.get(1), read.get(1));
     }
 

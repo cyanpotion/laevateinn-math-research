@@ -87,7 +87,7 @@ final class ChatMaterialsTest {
         assertEquals(1, entries.at("/1/page").intValue());
         assertEquals("Lemma on page one", entries.at("/1/text").textValue().strip());
         assertFalse(entries.get(1).has("image"));
-        assertEquals(materials.images(), mixed.images());
+        assertEquals(List.of(book.autoImage(2)), mixed.images());
 
         var textOnly = tools.invoke("text", READ, request(2, "text", 2));
         assertTrue(textOnly.images().isEmpty());
@@ -143,7 +143,7 @@ final class ChatMaterialsTest {
         var schema = definitions.getFirst().inputSchema();
         assertFalse(schema.path("additionalProperties").asBoolean(true));
         assertEquals(JSON.valueToTree(List.of("document", "pages", "format")), schema.path("required"));
-        assertEquals(JSON.valueToTree(List.of("auto", "text", "image")), schema.at("/properties/format/enum"));
+        assertEquals(JSON.valueToTree(List.of("auto", "text", "image", "overview")), schema.at("/properties/format/enum"));
         assertFalse(schema.path("properties").has("path"));
         assertFalse(new ResearchTools(definitions, (_, _) -> fail()).chatAttachments());
         assertThrows(IllegalStateException.class, () -> tools.withEvidence(Map.of("pages.txt", "extra"), () -> true));

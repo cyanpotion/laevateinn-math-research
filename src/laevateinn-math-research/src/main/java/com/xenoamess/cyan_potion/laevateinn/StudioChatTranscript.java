@@ -101,6 +101,8 @@ final class StudioChatTranscript {
     // on every frame, mouse drag or streaming update.
     private record Row(Pair pair, long bottom) {}
 
+    record ReadingProgress(String page, String detail) {}
+
     private List<Turn> history = List.of();
     private final List<Row> rows = new ArrayList<>();
     private Pair pending, selected;
@@ -256,11 +258,11 @@ final class StudioChatTranscript {
 
     void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered,
                IntFunction<List<String>> sources) {
-        paint(c, turns, pendingQuestion, partial, busy, hovered, sources, _ -> false);
+        paint(c, turns, pendingQuestion, partial, busy, hovered, sources, _ -> false, null);
     }
 
     void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered,
-               IntFunction<List<String>> sources, IntPredicate searched) {
+               IntFunction<List<String>> sources, IntPredicate searched, ReadingProgress reading) {
         layout(c, turns, pendingQuestion, partial);
         streaming = busy;
         if (selected != null && (selected != pending || busy)
@@ -293,6 +295,11 @@ final class StudioChatTranscript {
                             if (!links.isEmpty()) sourceAction(c, hovered, i, links.size(), x, footer);
                             else if (searched.test(i)) c.text("已搜索，未收到可核对的链接", x + 9, footer + 22, 17, MUTED);
                         }
+                    } else if (busy && reading != null) {
+                        // Reuse the footer so page and clock updates never move a reader's scroll position.
+                        String status = pair.answer == null ? reading.page() : "正在回复…  ·  " + reading.page();
+                        c.text(status, TEXT_X, footer + 18, 18, INK);
+                        c.text(reading.detail(), TEXT_X, footer + 41, 16, MUTED);
                     } else if (busy) {
                         c.text(pair.answer == null ? "正在思考…" : "正在回复…", TEXT_X, footer + 21, 18, MUTED);
                     } else {

@@ -11,6 +11,7 @@ import java.awt.Toolkit;
 import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.StringSelection;
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -33,12 +34,32 @@ final class StudioChat {
     private Object ticket;
     volatile StudioChatTransport.Approval approved;
     private long blink;
+    private long sentAt;
+    private Reading reading;
     private String lastStorageNotice = "";
     private boolean stopped;
     boolean history, confirm, searching, caret = true;
     final StudioChatSources sources = new StudioChatSources();
     String question = "", hint = "";
     final StringBuilder partial = new StringBuilder();
+
+    private record Page(int document, int number) {}
+
+    // Only pages returned on demand belong here. The initially attached preview is not a tool call.
+    private static final class Reading {
+        final HashSet<Page> pages = new HashSet<>();
+        String last;
+        boolean generating;
+    }
+
+    StudioChatTranscript.ReadingProgress readingProgress() {
+        if (reading == null || reading.last == null || searching || !busy() || stopped) return null;
+        long seconds = (System.nanoTime() - sentAt) / 1_000_000_000L;
+        String wait = (seconds < 60 ? "" : seconds / 60 + " 分 ") + seconds % 60 + " 秒";
+        return new StudioChatTranscript.ReadingProgress(reading.last,
+                "累计按需提供 " + reading.pages.size() + " 页（已去重）  ·  已等待 " + wait
+                        + (reading.generating ? "  ·  正在整理回复…" : ""));
+    }
 
     StudioChat() { this(null); }
 
@@ -132,7 +153,7 @@ final class StudioChat {
     }
 
     private void reset() {
-        double reading = dialogue.switchReading(thread, transcript.reading());
+        double offset = dialogue.switchReading(thread, transcript.reading());
         thread = dialogue.current();
         historyKeys.reset();
         cancelDrag();
@@ -140,11 +161,12 @@ final class StudioChat {
         approved = null;
         conversation.discard();
         history = confirm = stopped = searching = false;
+        reading = null;
         sources.close();
         question = hint = "";
         partial.setLength(0);
         transcript.clear();
-        transcript.restore(reading);
+        transcript.restore(offset);
         input.replace(dialogue.draft());
         checkDraftFocus();
         wake();
@@ -481,6 +503,8 @@ final class StudioChat {
         try {
             ticket = dialogue.begin(s, text);
             approved = approval;
+            sentAt = System.nanoTime();
+            reading = null;
             s.sendChat(ticket, dialogue.includeHistory() ? dialogue.context() : List.of(), text, model);
             question = text;
             partial.setLength(0);
@@ -515,6 +539,20 @@ final class StudioChat {
                 });
             }
 
+            @Override public void attachmentPage(int document, int page, int total, boolean image) {
+                post.accept(() -> {
+                    if (!acceptsPreview(expected) || approved == null || document < 1
+                            || document > approved.documents().size() || page < 1 || page > total
+                            || approved.documents().get(document - 1).pages() != total) return;
+                    if (reading == null) reading = new Reading();
+                    reading.pages.add(new Page(document, page));
+                    reading.last = "本轮附件 " + document + "  ·  第 " + page + " 页 / 共 " + total
+                            + " 页  ·  " + (image ? "已提供页图" : "已提供文字");
+                    reading.generating = false;
+                    if (!searching) refresh.run();
+                });
+            }
+
             @Override public void activity(Phase phase) {
                 if (phase != Phase.RETRYING && phase != Phase.SEARCHING && phase != Phase.SEARCHED
                         && phase != Phase.GENERATING && phase != Phase.COMPLETED) return;
@@ -527,7 +565,14 @@ final class StudioChat {
                     boolean active = phase == Phase.SEARCHING && allowed;
                     boolean clear = phase == Phase.RETRYING && !partial.isEmpty();
                     if (clear) partial.setLength(0);
-                    if (!clear && active == searching) return;
+                    boolean progressChanged = false;
+                    if (reading != null) {
+                        boolean generating = phase == Phase.GENERATING;
+                        progressChanged = phase == Phase.RETRYING || reading.generating != generating;
+                        if (phase == Phase.RETRYING) reading = null;
+                        else reading.generating = generating;
+                    }
+                    if (!clear && !progressChanged && active == searching) return;
                     searching = active;
                     refresh.run();
                 });
@@ -541,6 +586,8 @@ final class StudioChat {
 
     boolean delta(Object expected, String text) {
         if (!acceptsPreview(expected)) return false;
+        // Text supersedes a previous page, but a later lookup can follow a short reading plan.
+        if (reading != null && !text.isBlank()) reading.last = null;
         partial.append(text);
         return true;
     }
@@ -549,6 +596,7 @@ final class StudioChat {
     void stop(ResearchSession s, Thread reader) {
         if (!busy() || stopped) return;
         stopped = true;
+        reading = null;
         searching = false;
         s.progress = "正在停止回复…";
         hint = s.progress;
@@ -558,6 +606,7 @@ final class StudioChat {
     boolean complete(ResearchSession s, Object expected, String answer, List<String> pages) {
         if (ticket != expected || stopped || sync(s)) return false;
         searching = false;
+        reading = null;
         var visible = approved != null && approved.autoSearch()
                 ? pages.stream().flatMap(page -> ResponsesClient.publicPage(page).stream()).distinct().toList()
                 : List.<String>of();
@@ -575,6 +624,7 @@ final class StudioChat {
 
     void failed(String message) {
         searching = false;
+        reading = null;
         dialogue.cancel();
         ticket = null;
         approved = null;
