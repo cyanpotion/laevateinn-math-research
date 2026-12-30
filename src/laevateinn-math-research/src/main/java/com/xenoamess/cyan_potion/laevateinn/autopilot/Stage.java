@@ -25,6 +25,11 @@ public interface Stage {
             return new IOException("稿件或研究记录已变更，请重新核对。");
         }
 
+        static final class Paused extends IOException {
+            private static final long serialVersionUID = 1L;
+            private Paused() { super("本轮准备期间已暂停。"); }
+        }
+
         private ResearchRun checkedRun() throws IOException {
             var snapshot = notebook.researchSnapshot(id());
             if (edition != snapshot.edition() || !revision.equals(snapshot.revision())) throw changed();
@@ -32,7 +37,10 @@ public interface Stage {
         }
 
         public void ensureCurrent() throws IOException {
-            if (!run.equals(checkedRun())) throw changed();
+            var saved = checkedRun();
+            if (run.equals(saved)) return;
+            if (saved.pausedSince(run)) throw new Paused();
+            throw changed();
         }
 
         /** Only for recording a received conclusion. Sending and applying still require ensureCurrent. */

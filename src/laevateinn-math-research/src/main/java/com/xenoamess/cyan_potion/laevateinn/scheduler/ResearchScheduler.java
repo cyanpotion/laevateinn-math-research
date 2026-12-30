@@ -100,6 +100,11 @@ public final class ResearchScheduler implements AutoCloseable {
             return new Result((run, id) -> run.reject(id, reason));
         }
 
+        /** Only for preparation cancelled before the first transport call. Recheck at settlement. */
+        public static Result withdrawn(ResearchRun reservation) {
+            return new Result((run, id) -> run.releaseUnsent(reservation, "暂停前尚未发出请求"));
+        }
+
         /** Accepted and subsequently lost, with no recoverable final answer. */
         public static Result interrupted(String reason) {
             Objects.requireNonNull(reason);
@@ -400,7 +405,11 @@ public final class ResearchScheduler implements AutoCloseable {
             return;
         }
         synchronized (CLAIMS) {
-            if (!closed && !job.withdrawn && (state.status() == Status.READY || job.recheck)) {
+            // Another window can pause and resume through the checkpoint alone. Releasing
+            // its unsent reservation doesn't authorize a continuation of this job.
+            boolean ready = state.status() == Status.READY && (state.history().isEmpty()
+                    || state.history().getLast().action() != ResearchRun.Action.RECOVER);
+            if (!closed && !job.withdrawn && (ready || job.recheck)) {
                 // Place a continuation behind other papers already waiting for a slot.
                 job.recheck = false;
                 pending.addLast(new Turn(this, id, job));
@@ -451,9 +460,9 @@ public final class ResearchScheduler implements AutoCloseable {
         // Re-read under the checkpoint lock at the transport boundary. Retire only our
         // still-unsent attempt, retaining any player hold, instruction or newer receipt.
         var current = checkpoints.update(id, run -> reservation.equals(run) ? run
-                : run.reject(reservation.pending().id(), "预留后研究状态已变化，本次尚未发送，请核对后恢复"));
+                : run.releaseUnsent(reservation, "预留后研究状态已变化，本次尚未发送，请核对后恢复"));
         if (!reservation.equals(current)) return current;
-        var result = job.withdrawn ? Result.rejected("暂停前尚未发出请求") : invoke(prepared, reservation);
+        var result = job.withdrawn ? Result.withdrawn(reservation) : invoke(prepared, reservation);
         // A cancelled transport can leave the thread interrupted. Let the checkpoint writer
         // record the receipt before restoring the flag, or interruptible I/O can lose it.
         boolean interrupted = Thread.interrupted();

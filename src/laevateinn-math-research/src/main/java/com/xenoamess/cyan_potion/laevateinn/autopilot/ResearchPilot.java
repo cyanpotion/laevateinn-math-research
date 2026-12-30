@@ -1511,6 +1511,7 @@ public final class ResearchPilot implements AutoCloseable {
         } catch (IOException | RuntimeException e) {
             if (sending) return Result.unknown(e instanceof IOException
                     ? TransportIssue.LOCAL_IO : TransportIssue.LOCAL_FAILURE);
+            if (!accepted && e instanceof Stage.Context.Paused) return Result.withdrawn(run);
             if (!accepted) return Result.rejected("本地准备未完成，请核对本步要求及稿件。");
             // An unclear report normally permits another round. Never let a decoding or
             // local verification failure silently trigger another paid pair of requests.

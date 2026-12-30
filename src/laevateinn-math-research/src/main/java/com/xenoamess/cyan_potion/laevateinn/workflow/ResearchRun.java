@@ -341,6 +341,32 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         return matches(attemptId) ? change(Action.REJECT, Status.BLOCKED, used, null, withGap(reason), null) : this;
     }
 
+    /** A pause can be cleared while preparation is still unwinding. Check the whole intervening journal. */
+    public boolean pausedSince(ResearchRun reservation) {
+        int first = reservation.history.size();
+        if (phase != Status.PENDING || reservation.status() != Status.PENDING
+                || !pending.equals(reservation.pending) || history.size() <= first
+                || reservation.history.getLast().action != Action.DISPATCH
+                || history.get(first).action != Action.PAUSE) return false;
+        var replay = reservation;
+        for (var event : history.subList(first, history.size())) {
+            switch (event.action) {
+                case PAUSE -> replay = replay.pause();
+                case RESUME -> replay = replay.resume();
+                default -> { return false; }
+            }
+        }
+        return equals(replay);
+    }
+
+    /** The caller has not sent any request. Never infer that fact from an old rejection or its text. */
+    public ResearchRun releaseUnsent(ResearchRun reservation, String reason) {
+        if (phase != Status.PENDING || !pending.equals(reservation.pending)) return this;
+        if (!pausedSince(reservation)) return reject(pending.id, reason);
+        // Commit both events together. Keep the original hold, counters and unresolved work.
+        return reject(pending.id, "暂停前尚未发出请求").change(Action.RECOVER, Status.READY, used, null, gaps, null);
+    }
+
     /** Accepted but irrecoverable. Never interpret stream fragments as a response. */
     public ResearchRun interrupted(String attemptId, String reason) {
         return matches(attemptId) ? change(Action.INTERRUPT, Status.BLOCKED, used + 1, null, withGap(reason), null) : this;
