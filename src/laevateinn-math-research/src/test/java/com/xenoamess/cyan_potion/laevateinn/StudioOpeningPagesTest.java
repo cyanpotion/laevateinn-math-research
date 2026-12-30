@@ -76,6 +76,43 @@ final class StudioOpeningPagesTest {
         assertEquals(Collections.nCopies(16, "a🧪"), pages.rows(text, 0, metrics));
     }
 
+    @Test void preprintChecklistKeepsTheLastClauseTogetherAcrossPages() {
+        var metrics = new CountingMetrics();
+        String head = "公开前还需核对正文与图像、作者贡献及依据、全体作者授权、";
+        String tail = "材料权利和目标期刊政策。";
+        String sentence = head + tail;
+        String text = "行\n".repeat(15) + sentence + "\r\n\n下一条";
+        var pages = new StudioOpeningPages(text, sentence.length() - 1, metrics);
+        assertEquals(2, pages.count());
+        assertEquals(head, pages.rows(text, 0, metrics).getLast());
+        assertEquals(List.of(tail, "", "下一条"), pages.rows(text, 1, metrics));
+        assertEquals(head, pages.rows(text, 0, metrics).getLast());
+        assertEquals(List.of(sentence), new StudioOpeningPages(sentence, sentence.length(), metrics)
+                .rows(sentence, 0, metrics));
+    }
+
+    @Test void narrowReportsKeepPunctuationAndSupplementaryIdeographsWithoutLosingText() {
+        var metrics = new CountingMetrics();
+        String clause = "甲乙丙𠀀！？";
+        assertEquals(List.of("甲乙丙", "𠀀！？"), new StudioOpeningPages(clause, 5, metrics).rows(clause, 0, metrics));
+        String text = (clause + "核对正文与图像、作者贡献及依据。").repeat(24);
+        for (int width = 1; width <= 20; width++) {
+            var pages = new StudioOpeningPages(text, width, metrics);
+            var recovered = new StringBuilder();
+            for (int p = 0; p < pages.count(); p++) {
+                for (String row : pages.rows(text, p, metrics)) {
+                    assertFalse(row.isEmpty());
+                    assertTrue(row.codePointCount(0, row.length()) <= width);
+                    assertFalse(Character.isLowSurrogate(row.charAt(0)));
+                    assertFalse(Character.isHighSurrogate(row.charAt(row.length() - 1)));
+                    if (width >= 3) assertEquals(-1, "。！？、".indexOf(row.charAt(0)), row);
+                    recovered.append(row);
+                }
+            }
+            assertEquals(text, recovered.toString());
+        }
+    }
+
     @Test void zeroWidthRunsAreSplitIntoBoundedLinesWithoutDroppingText() {
         var metrics = new CountingMetrics();
         var text = "\u200B".repeat(999_999) + "Z";

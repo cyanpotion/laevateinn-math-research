@@ -37,6 +37,20 @@ final class StudioChatTranscript {
         return new Font(Font.DIALOG, Font.PLAIN, 21);
     }
 
+    static TextLayout questionLine(String line, LineBreakMeasurer measure, int width) {
+        int start = measure.getPosition();
+        var layout = measure.nextLayout(width);
+        int end = measure.getPosition();
+        if (end == line.length()) return layout;
+        // When no glyph fits, the JDK may advance by one UTF-16 unit. Keep the entire code point.
+        int split = Character.isSurrogatePair(line.charAt(end - 1), line.charAt(end))
+                ? (end - 1 == start ? end + 1 : end - 1)
+                : StudioOpeningPages.keepClosingPhrase(line, start, end);
+        if (split == end) return layout;
+        measure.setPosition(start);
+        return measure.nextLayout(split > end ? Float.MAX_VALUE : width, split, false);
+    }
+
     private static final class Bubble {
         final List<TextLayout> lines = new ArrayList<>();
         final int width, height;
@@ -51,7 +65,7 @@ final class StudioChatTranscript {
                 var chars = StudioCard.styled(BODY, line).getIterator();
                 var measure = new LineBreakMeasurer(chars, BreakIterator.getLineInstance(Locale.CHINESE), context);
                 while (measure.getPosition() < chars.getEndIndex()) {
-                    var layout = measure.nextLayout(504);
+                    var layout = questionLine(line, measure, 504);
                     lines.add(layout);
                     longest = Math.max(longest, (int) Math.ceil(layout.getVisibleAdvance()));
                 }

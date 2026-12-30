@@ -5,10 +5,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.awt.Color;
+import java.awt.Font;
 import java.awt.Rectangle;
+import java.awt.font.FontRenderContext;
+import java.awt.font.LineBreakMeasurer;
 import java.io.IOException;
+import java.text.BreakIterator;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -49,6 +54,46 @@ final class StudioChatTranscriptTest {
     // The scrollbar and jump button may change while the player reads the same text.
     private int[] content() {
         return canvas.frame.getRGB(VIEW.x, VIEW.y, 718, VIEW.height, null, 0, 718);
+    }
+
+    private static LineBreakMeasurer measureQuestion(String question) {
+        var text = StudioCard.styled(new Font(Font.DIALOG, Font.PLAIN, 21), question);
+        return new LineBreakMeasurer(text.getIterator(), BreakIterator.getLineInstance(Locale.CHINESE),
+                new FontRenderContext(null, true, false));
+    }
+
+    @Test void pdfQuestionKeepsItsClosingPhraseWithoutClippingOrReplayingText() {
+        String head = "请用一个例子直观解释第 186 页，";
+        String question = head + "先讲清概念和动机。";
+        var measure = measureQuestion(question);
+        // Reproduce the three-digit page number's line break even with a different CJK font.
+        int width = (int) Math.ceil(measure.nextLayout(Float.MAX_VALUE, question.indexOf("机。"), false).getAdvance());
+        measure.setPosition(0);
+        var first = StudioChatTranscript.questionLine(question, measure, width);
+        assertEquals(head.length(), first.getCharacterCount());
+        assertEquals(head.length(), measure.getPosition());
+        var second = StudioChatTranscript.questionLine(question, measure, width);
+        assertEquals(question.length() - head.length(), second.getCharacterCount());
+        assertEquals(question.length(), measure.getPosition());
+        assertTrue(first.getAdvance() <= width && second.getAdvance() <= width);
+        measure.setPosition(0);
+        assertEquals(question.length(), StudioChatTranscript.questionLine(question, measure, 1000).getCharacterCount());
+    }
+
+    @Test void narrowQuestionLinesAdvanceByWholeCharactersEvenAroundPunctuation() {
+        String question = "请讲解第 186 页，先说明动机。再解释这一段，为什么出现𠀀！？";
+        for (int width : List.of(1, 42, 120, 504)) {
+            var measure = measureQuestion(question);
+            for (int start = 0; start < question.length();) {
+                var row = StudioChatTranscript.questionLine(question, measure, width);
+                int end = measure.getPosition();
+                assertTrue(end > start);
+                assertEquals(end - start, row.getCharacterCount());
+                assertFalse(Character.isHighSurrogate(question.charAt(end - 1)));
+                start = end;
+            }
+            assertEquals(question.length(), measure.getPosition());
+        }
     }
 
     @Test void editAndCopyBelongToCompletedVisiblePairsOnly() {

@@ -69,6 +69,36 @@ final class StudioOpeningPages {
         return advances[slot + 1];
     }
 
+    private static boolean closingMark(int cp) {
+        return "，。！？；：、）】》」』”’".indexOf(cp) >= 0;
+    }
+
+    // A Chinese line breaker can already keep a stop with one last ideograph, e.g. “机。”.
+    private static boolean singleIdeographTail(String text, int end) {
+        int cp = text.codePointAt(end);
+        int mark = end + Character.charCount(cp);
+        if (!Character.isIdeographic(cp) || mark >= text.length() || !closingMark(text.charAt(mark))) return false;
+        return mark + 1 == text.length() || text.charAt(mark + 1) == '\n' || text.charAt(mark + 1) == '\r';
+    }
+
+    // Both page indexing and painting need the same break, without measuring the paragraph twice.
+    static int keepClosingPhrase(String text, int start, int end) {
+        boolean mark = closingMark(text.codePointAt(end));
+        if (!mark && !singleIdeographTail(text, end)) return end;
+        // Look for a natural pause in the second half of the current row only.
+        for (int at = end - 1; at > start + (end - start) / 2; at--) {
+            if ("、，；。！？".indexOf(text.charAt(at - 1)) >= 0 && Character.isIdeographic(text.codePointAt(at)))
+                return at;
+        }
+        if (!mark) return end;
+        // Keep consecutive marks with their ideograph. Even a single-glyph column must advance.
+        int previous = end;
+        do {
+            previous = text.offsetByCodePoints(previous, -1);
+        } while (previous > start && closingMark(text.codePointAt(previous)));
+        return previous > start && Character.isIdeographic(text.codePointAt(previous)) ? previous : end;
+    }
+
     private int lineEnd(String text, int start, FontMetrics metrics, int[] advances) {
         int used = 0;
         for (int i = start; i < text.length();) {
@@ -77,7 +107,7 @@ final class StudioOpeningPages {
             // Bound shaping work even for long sequences of zero-width characters.
             if (i - start >= 512) return i;
             int advance = advance(cp, metrics, advances);
-            if (i > start && used + advance > width) return i;
+            if (i > start && used + advance > width) return keepClosingPhrase(text, start, i);
             used += advance;
             i += Character.charCount(cp);
         }
