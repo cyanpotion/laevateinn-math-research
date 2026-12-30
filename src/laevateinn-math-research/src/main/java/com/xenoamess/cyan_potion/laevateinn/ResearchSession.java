@@ -857,7 +857,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case POST -> "这些话，等你有空的时候再看就好。";
             case POOL -> discards ? "待核题可以继续核查前作。捞回 F 废牌前，请先读一读落选原因。" : trash ? "丢弃的题目仍可放回思维池。" : "可以手动指定选题，也可以抽取一批方向。开题前，先读一读问题。";
             case LIBRARY -> unavailable > 0 ? "有 " + unavailable + " 条记录无法读取，已暂时隐藏。请保留原件并核对论文目录。"
-                    : "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
+                    : papers.isEmpty() ? "先导入一份 PDF，或从思维池选择题目开始研究。"
+                    : "点书打开论文。要导出论文包，选好版本后点「工具 → 导出原稿快照」。";
             case READER -> "上下滚动，左右翻页。按 Esc 回到研究桌。";
             case DESK -> "每篇论文单独保存。博士的建议需要复核。";
             case RULE_LIBRARY -> "内置规范可以直接使用。私人规范只会把你核准的段落用于研究请求。";

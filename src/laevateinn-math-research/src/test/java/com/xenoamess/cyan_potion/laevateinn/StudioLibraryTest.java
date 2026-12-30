@@ -97,6 +97,7 @@ final class StudioLibraryTest {
             Files.writeString(state, "invalid");
             press(s, "library");
             assertEquals(1, s.unavailable);
+            assertFalse(s.message.contains("导出原稿快照"));
             assertTrue(s.papers.isEmpty());
             var canvas = new StudioCanvas();
             assertEquals(Set.of("verify_zip", "import"), paint(canvas, s));
@@ -142,6 +143,7 @@ final class StudioLibraryTest {
             s.notebook.saveRun(id, run);
             press(s, "library");
             assertEquals(List.of(Kind.COMPLETED), s.kinds);
+            assertTrue(s.message.contains("工具 → 导出原稿快照"));
             var canvas = new StudioCanvas();
             assertFalse(paint(canvas, s).contains("last_page"));
             assertTrue(canvas.find("shelf_knowledge").nativeOnly());
