@@ -292,6 +292,46 @@ final class ResearchPilotFormatTest {
         assertEquals(revision, Stage.revisionOf(notebook, id));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void acceptedReplyWithALocalFailureRecordsThePhaseAndRetriesWithoutExceptionText(boolean filesystem)
+            throws Exception {
+        int step = 3;
+        var ready = notebook.saveRun(id, ResearchRun.start(id, step).instruct("test", "检查修订稿。"));
+        var stage = new LocalStage() {
+            @Override public Evidence apply(Context context, Answer main, Answer blind) throws IOException {
+                if (main.meaning() == Meaning.BLOCKED) return Evidence.awaiting(context, "等待材料");
+                if (filesystem) throw new java.nio.file.AccessDeniedException("PRIVATE_DIRECTORY");
+                throw new IllegalArgumentException("PRIVATE_MESSAGE");
+            }
+        };
+        var calls = new ArrayList<Message>();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int node) {
+                assertEquals(step, node);
+                assertFalse(independent);
+                calls.add(message);
+                assertTrue(calls.size() <= 2);
+                return calls.size() == 1 ? COMPLETE : BLOCKED;
+            }
+        };
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1, Map.of(step, stage), p -> {})) {
+            var result = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(Status.BLOCKED, result.status());
+        }
+        var persisted = new Notebook(home, profile).run(id).orElseThrow();
+        var failed = persisted.history().stream().filter(e -> e.action() == Action.RETRY).findFirst().orElseThrow();
+        assertEquals(filesystem ? "本机核验稿件与证据时读写失败，本轮未完成。" : "本机核验稿件与证据时未能完成检查。",
+                ResearchPilot.localFailure(failed));
+        assertEquals("", ResearchPilot.localFailure(persisted.history().getLast()));
+        assertTrue(failed.report().receipts().isEmpty());
+        assertEquals(2, calls.size());
+        assertFalse(failed.report().reply().contains("PRIVATE_"));
+        assertFalse((calls.getLast().input() + calls.getLast().instructions()).contains("PRIVATE_"));
+        assertEquals(revision, Stage.revisionOf(notebook, id));
+    }
+
     @Test void renewedPermissionCannotRestoreThePreviousGrantsUnadoptedDraft() throws Exception {
         id = notebook.start(notebook.topics().add("Branches", "Can a tree have exactly one leaf?").id(), "", 1).id();
         notebook.saveDraft(id, 0, "Branches", "A nontrivial tree has at least two leaves.");

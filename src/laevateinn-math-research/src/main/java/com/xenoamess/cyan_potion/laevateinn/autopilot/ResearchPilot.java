@@ -956,12 +956,42 @@ public final class ResearchPilot implements AutoCloseable {
         @Override public String toString() { return "ReviewPacket[private]"; }
     }
 
+    // Only locally generated notices enter the workflow. Exceptions can contain paths,
+    // correspondence or model text and must not become research instructions.
+    private enum LocalCheck {
+        REPLY("处理答复"), EVIDENCE("核验稿件与证据"), OPINION("核对独立意见"), REPORT("整理回执");
+
+        private final String readWrite;
+        private final String incomplete;
+
+        LocalCheck(String task) {
+            readWrite = "本机" + task + "时读写失败，本轮未完成。";
+            incomplete = "本机" + task + "时未能完成检查。";
+        }
+
+        String notice(Exception failure) {
+            return failure instanceof java.nio.file.FileSystemException ? readWrite : incomplete;
+        }
+    }
+
+    public static String localFailure(ResearchRun.Event event) {
+        if (event.action() != ResearchRun.Action.RETRY || event.attempt() == null || event.report() == null
+                || !event.attempt().revision().equals(event.report().revision())
+                || !event.report().localRetryOnly()) return "";
+        String notice = event.report().reply();
+        for (var check : LocalCheck.values()) {
+            if (check.readWrite.equals(notice) || check.incomplete.equals(notice)) return notice;
+        }
+        return "";
+    }
+
     private Result execute(ResearchRun run, Round round, Stage stage, Grant grant, Policies policies,
                            Coordinator coordinator)
             throws InterruptedException {
         boolean accepted = false;
         boolean sending = false;
         Unavailable.Issue reviewFailure = null;
+        LocalCheck localCheck = LocalCheck.REPLY;
         var retry = grant.proofRetry;
         grant.proofRetry = null;
         try {
@@ -1267,6 +1297,7 @@ public final class ResearchPilot implements AutoCloseable {
             } catch (FormatRepair.Exhausted failure) {
                 return correction(grant, ctx, request, failure.last, failure.getMessage(), raw.searchSources());
             }
+            localCheck = LocalCheck.EVIDENCE;
             if (second != null) reviewFailure = Unavailable.Issue.LOCAL_REVIEW;
             try {
                 // Use the actual request snapshot, even if its source changed while we waited.
@@ -1320,6 +1351,7 @@ public final class ResearchPilot implements AutoCloseable {
             } else {
                 evidence = stage.apply(ctx, response.answer(), second == null ? null : second.answer());
             }
+            localCheck = LocalCheck.REPORT;
             boolean needsOpinion = requiresOpinion(stage, policies.supplementary() ? 5 : run.step());
             UUID approval = null;
             String opinionDigest = null;
@@ -1372,6 +1404,7 @@ public final class ResearchPilot implements AutoCloseable {
                     grant.channel.remember(step, request, ctx.revision(), raw.text(), diagnostics + "\n" + material.evidence());
                     UUID opinionRequest = UUID.randomUUID();
                     sending = true;
+                    localCheck = LocalCheck.OPINION;
                     Response opinion;
                     try {
                         opinion = grant.channel.sendObserved(opinionRequest, confirm, false, true, step);
@@ -1431,6 +1464,7 @@ public final class ResearchPilot implements AutoCloseable {
                     grant.channel.remember(run.step(), request, ctx.revision(), raw.text(), diagnostics);
                 }
             }
+            localCheck = LocalCheck.REPORT;
             String revision = ctx.currentRevision();
             if (revision.equals(evidence.revision())) grant.revision = revision;
             var gaps = new ArrayList<>(parsed.gaps());
@@ -1524,7 +1558,7 @@ public final class ResearchPilot implements AutoCloseable {
             // An unclear report normally permits another round. Never let a decoding or
             // local verification failure silently trigger another paid pair of requests.
             if (reviewFailure != null) return Result.interrupted(reviewFailure.acceptedGap(run.gaps()));
-            return Result.reply(StepReport.unverified(round.revision(), "本轮答复或本机证据未能完整核对。"));
+            return Result.reply(StepReport.localRetry(round.revision(), localCheck.notice(e)));
         }
     }
 
