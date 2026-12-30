@@ -1,3 +1,5 @@
 * text eol=lf
 # Line 136 in the original LGPL text contains two spaces.
 bubblewrap-COPYING.txt whitespace=-blank-at-eol
+# The source tables address exact upstream bytes, including mixed line endings.
+RUST-NOTICES.txt -text !eol -diff

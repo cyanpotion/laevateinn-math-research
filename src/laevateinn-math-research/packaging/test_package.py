@@ -1,5 +1,8 @@
 """Offline Windows staging checks. Use synthetic files and the repository's public assets only."""
 from binascii import crc32
+from collections import Counter
+import csv
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -49,6 +52,65 @@ class PackageTest(unittest.TestCase):
         (supplied / "NOTICE").unlink()
         with patch.object(package, "HERE", stage), self.assertRaises((ValueError, OSError)):
             package.codex_notices(self.root / "missing")
+
+    def test_codex_rust_sources_match_original_bytes_and_platform_binaries(self):
+        package.codex_notices(self.root)
+        supplied = self.root / "licenses/codex"
+        notices = (supplied / "RUST-NOTICES.txt").read_bytes()
+        index = (supplied / "NATIVE-SOURCES.md").read_text("utf-8")
+        for name in ("RUST-NOTICES.txt", "RUST-SOURCES.tsv", "GIT-SOURCES.tsv"):
+            self.assertIn(f"]({name})", index)
+        spans = {}
+        mappings = {}
+        for table, source, count in (("RUST-SOURCES.tsv", "archive", 106), ("GIT-SOURCES.tsv", "manifest", 6)):
+            with (supplied / table).open(encoding="utf-8", newline="") as stream:
+                rows = list(csv.DictReader(stream, delimiter="\t"))
+            self.assertEqual(count, len(rows))
+            for row in rows:
+                key = row["name"], row["version"]
+                self.assertEqual("MIT", row["license"], key)
+                self.assertRegex(row[source + "_sha256"], "^[0-9a-f]{64}$")
+                start, length = int(row["notice_start_byte"]), int(row["notice_bytes"])
+                self.assertTrue(0 <= start < start + length <= len(notices), key)
+                data = notices[start:start + length]
+                digest = hashlib.sha256(data).hexdigest()
+                self.assertEqual(row["license_sha256"], digest, key)
+                self.assertEqual(spans.setdefault(digest, (start, length)), (start, length), key)
+                # A separate COPYRIGHT row must keep the same package-to-binary mapping.
+                paths = row["windows_binaries"], row["linux_binaries"]
+                self.assertTrue(any(paths), key)
+                self.assertEqual(mappings.setdefault(key, paths), paths, key)
+        self.assertEqual(85, len(spans))
+        self.assertEqual(109, len(mappings))
+        self.assertEqual(84, sum(all(paths) for paths in mappings.values()))
+        prefix = f"runtime/codex/{package.codex.VERSION}/"
+        for column, suffix, versions, counts in (
+            (0, ".exe", 94, {"bin/codex": 90, "bin/codex-code-mode-host": 28, "bin/codex-exec-server": 57,
+                             "codex-path/rg": 2, "codex-resources/voice/bin/codex-voice-host": 8,
+                             "codex-resources/codex-command-runner": 3,
+                             "codex-resources/codex-windows-sandbox-setup": 20}),
+            (1, "", 99, {"bin/codex": 92, "bin/codex-code-mode-host": 27, "bin/codex-exec-server": 55,
+                         "codex-path/rg": 2, "codex-resources/voice/bin/codex-voice-host": 12}),
+        ):
+            self.assertEqual(versions, sum(bool(paths[column]) for paths in mappings.values()))
+            observed = Counter()
+            for paths in mappings.values():
+                if paths[column]:
+                    files = paths[column].split(",")
+                    self.assertEqual(sorted(set(files)), files)
+                    observed.update(files)
+            self.assertEqual({prefix + name + suffix: n for name, n in counts.items()}, observed)
+
+    def test_codex_rust_notices_reject_rewritten_bytes_or_changed_index(self):
+        for name in ("RUST-NOTICES.txt", "RUST-SOURCES.tsv", "GIT-SOURCES.tsv"):
+            with self.subTest(name=name):
+                stage = self.root / name
+                package.codex_notices(stage)
+                path = stage / "licenses/codex" / name
+                data = path.read_bytes()
+                path.write_bytes(data.replace(b"\r\n", b"\n") if name.endswith(".txt") else data + b"\n")
+                with patch.object(package, "HERE", stage), self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                    package.codex_notices(stage / "changed")
 
     def test_windows_crt_notice_checks_both_distributions_of_vcruntime(self):
         name = "licenses/runtime/WINDOWS-CRT.md"

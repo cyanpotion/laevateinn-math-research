@@ -56,12 +56,13 @@ const steamNotices = ['licenses/dependencies/steamworks4j-LICENSE.txt',
   'licenses/dependencies/steamworks4j-1.10.0-sources.jar',
   'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv'];
 // package.py adds these notices to both platforms independently of the official runtime archive.
+const codexRustNotices = ['RUST-NOTICES.txt', 'RUST-SOURCES.tsv', 'GIT-SOURCES.tsv'];
 const codexNotices = [
   'Apache-2.0.txt', 'NOTICE', 'SOURCES.md', 'Ratatui-LICENSE.txt', 'WezTerm-LICENSE.txt',
   'NATIVE-SOURCES.md', 'V8-LICENSE.txt', 'rusty_v8-LICENSE.txt', 'OpenSSL-LICENSE.txt',
   'ripgrep-COPYING.txt', 'ripgrep-LICENSE-MIT.txt', 'ripgrep-UNLICENSE.txt', 'PCRE2-LICENCE.md',
   'pcre2-sys-LICENSE-MIT.txt', 'sljit-LICENSE.txt', 'bubblewrap-COPYING.txt', 'libcap-License.txt',
-  'libcap-NOTICE.txt',
+  'libcap-NOTICE.txt', ...codexRustNotices,
 ];
 // Both Codex 0.180.0 archives ship the same seven license files listed in the voice NOTICE.
 const voiceRoot = `${codexRoot}/codex-resources/voice`;
@@ -208,6 +209,7 @@ function parseInventory(text, platform, legacy) {
   if (legacy) {
     for (const name of supplementalFiles.keys()) required.delete(name);
     required.delete('licenses/runtime/WINDOWS-CRT.md');
+    for (const name of codexRustNotices) required.delete('licenses/codex/' + name);
   }
   for (const name of required) {
     assert.ok(hashes.has(name), 'Missing required release file: ' + name);

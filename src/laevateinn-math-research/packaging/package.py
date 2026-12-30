@@ -133,12 +133,17 @@ PROGGY_NOTICES = {
     "licenses/font/ProggyClean-LICENSE.txt": "fe61d069df303c697e04200f5f8232c2cb09dd3572f4357b323469f7d592d142",
     "licenses/font/ProggyClean-SOURCES.md": "49cb72c553965598d9b35b9b04c6dbe8e736dc4070b531cff0070e827eac5025",
 }
+CODEX_RUST_SHA256 = {
+    "RUST-NOTICES.txt": "e1c81f82916cd59e86c636c337730a6a8e7956fc21d8e1091f11f3681402d3a3",
+    "RUST-SOURCES.tsv": "c2468feb51a13033301ab3866a7e18a06e4999c0cefa0396b583cd7e03989e91",
+    "GIT-SOURCES.tsv": "c27f4fd6c04e6f382d7a904a4a4a771ae90e3cab5d4ddcf56aed92cbe07dbc81",
+}
 CODEX_NOTICES = (
     "Apache-2.0.txt", "NOTICE", "SOURCES.md", "Ratatui-LICENSE.txt", "WezTerm-LICENSE.txt",
     "NATIVE-SOURCES.md", "V8-LICENSE.txt", "rusty_v8-LICENSE.txt", "OpenSSL-LICENSE.txt",
     "ripgrep-COPYING.txt", "ripgrep-LICENSE-MIT.txt", "ripgrep-UNLICENSE.txt", "PCRE2-LICENCE.md",
     "pcre2-sys-LICENSE-MIT.txt", "sljit-LICENSE.txt", "bubblewrap-COPYING.txt", "libcap-License.txt",
-    "libcap-NOTICE.txt",
+    "libcap-NOTICE.txt", *CODEX_RUST_SHA256,
 )
 
 
@@ -147,6 +152,8 @@ def codex_notices(stage):
         notice = copy(HERE / "licenses/codex" / name, stage / "licenses/codex" / name)
         if not notice.stat().st_size:
             raise ValueError(f"Empty Codex notice: {name}")
+        if name in CODEX_RUST_SHA256 and digest(notice) != CODEX_RUST_SHA256[name]:
+            raise ValueError(f"Codex Rust notice SHA-256 mismatch: {name}")
 
 
 def windows_crt_notice(stage):
