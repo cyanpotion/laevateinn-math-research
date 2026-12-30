@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** An execution adapter bound to one approved connection. Never accepts credentials in a request. */
@@ -109,6 +110,10 @@ public interface ResearchProvider extends AutoCloseable {
     /** One request only. close must also cancel an in-flight request and tolerate repeat calls. */
     interface Session extends AutoCloseable {
         Result execute(Control control) throws IOException, InterruptedException;
+        /** Optional, ordered public coordinator events. Never emit answer fragments or review material. */
+        default Result execute(Control control, Consumer<String> activity) throws IOException, InterruptedException {
+            return execute(control);
+        }
         default void steer(String text) throws IOException { }
         /** A transport without an explicit turn acknowledgement cannot attest to delivery. */
         default boolean steerConfirmed(String text) throws IOException {

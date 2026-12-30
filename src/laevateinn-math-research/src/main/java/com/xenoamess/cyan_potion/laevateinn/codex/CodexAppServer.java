@@ -809,7 +809,9 @@ public final class CodexAppServer implements AutoCloseable {
         boolean resetOnSteer = onDelta instanceof SteerPreview preview && preview.resetOnSteer();
         // A submission uses chat context limits too, but has its own steerable preview.
         boolean chatting = (chatThread || chatCitations) && !resetOnSteer && draw == null;
-        BiConsumer<String, String> chat = chatting && onDelta instanceof ResponseActivity listener
+        // Share public notifications only. Research keeps its original delta and receipt handling.
+        boolean research = onDelta instanceof ResponseActivity observer && observer.stageReply();
+        BiConsumer<String, String> chat = (chatting || research) && onDelta instanceof ResponseActivity listener
                 ? (action, detail) -> {
                     if (interruptRequested) return;
                     try {
@@ -855,7 +857,7 @@ public final class CodexAppServer implements AutoCloseable {
                         || !threadId.equals(params.path("threadId").textValue())
                         || !active.equals(params.path("turnId").textValue())) return stopRestricted();
                 if (interruptRequested) continue;
-                var reply = researchTools.reply(rpc, event, deadline, continuation);
+                var reply = researchTools.reply(rpc, event, deadline, continuation, research ? chat : null);
                 if (reply == CodexResearchTools.Reply.INVALID) return stopRestricted();
                 if (reply == CodexResearchTools.Reply.PAUSED) {
                     // A valid tool request proves acceptance. Never replay it or accept a queued answer.

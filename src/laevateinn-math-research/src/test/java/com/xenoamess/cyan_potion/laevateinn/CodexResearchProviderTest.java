@@ -105,6 +105,95 @@ class CodexResearchProviderTest {
                 """ + completed(answer, "B", 2);
     }
 
+    @Test void researchDeskReceivesPublicEventsBeforeTheReceiptAndNeverTheBlindReview() throws Exception {
+        server.events = """
+                {"method":"item/completed","params":{"threadId":"T","turnId":"B","item":{"type":"agentMessage","phase":"commentary","text":"foreign"}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"private fragment"}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","phase":"commentary","text":"先查树的边数。"}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"s","action":{"type":"search","query":"tree edges"}}}}
+                {"method":"rawResponseItem/completed","params":{"threadId":"T","turnId":"A","item":{"type":"web_search_call","id":"s","status":"completed","action":{"type":"search","query":"private raw query"}}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"s","action":{"type":"search","queries":["tree edges","me@example.org"]}}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"reasoning","id":"r","summary":["检查边界条件"],"content":["private reasoning"]}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","phase":"commentary","text":"草稿 {\\"draft\\":\\"private manuscript\\"}"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","phase":"commentary","text":"api_key=secret_credential"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","phase":"commentary","text":"\\\\author{Someone}"}}}
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"p"}}}
+                {"method":"rawResponseItem/completed","params":{"threadId":"T","turnId":"A","item":{"type":"web_search_call","id":"p","status":"completed","action":{"type":"open_page","url":"https://example.org/page"}}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"p","action":{"type":"openPage","url":"https://example.org/page"}}}}
+                """;
+        var advisor = SyntheticAdvisor.remembered(home, home, 0);
+        try (var room = new ResearchSession(home, home, false, advisor)) {
+            room.accounts.refresh.close();
+            assertTrue(advisor.followPriority());
+            advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("chosen", "Test", List.of("high"))));
+            advisor.select("chosen", "high");
+            var routes = new ResearchRoutes(List.of(new CodexResearchProvider(binding, room.network, true)));
+            try (var channel = new StudioChannel(room, "trees", home, 70, 5, routes)) {
+                assertEquals(advisor.profiles().getFirst().id(), channel.ownerId());
+                var events = new ArrayList<String>();
+                var opened = new CountDownLatch(1);
+                channel.onDeskActivity((step, event) -> {
+                    events.add(step + " " + event);
+                    if (event.startsWith("打开网页")) opened.countDown();
+                });
+                var message = new Message("Check the proof", "private manuscript");
+                var pending = new FutureTask<>(() -> channel.sendObserved(UUID.randomUUID(), message, true, false, 6));
+                Thread.startVirtualThread(pending);
+                assertTrue(opened.await(10, TimeUnit.SECONDS));
+                assertFalse(pending.isDone());
+                server.pipe.send(completed("private proposal"));
+                var reply = pending.get(10, TimeUnit.SECONDS);
+                assertEquals("private proposal", reply.text());
+                assertEquals(List.of("https://example.org/page"), reply.searchSources());
+                server.events += completed("blind opinion");
+                assertEquals("blind opinion", channel.sendObserved(UUID.randomUUID(), message, true, true, 6).text());
+                assertEquals(List.of("6 进度说明 · 先查树的边数。", "6 检索 · tree edges", "6 公开摘要 · 检查边界条件",
+                        "6 打开网页 · https://example.org/page"), events);
+            }
+        }
+    }
+
+    @Test void coordinatorReportsToolOutcomesInOrderWithoutArgumentsOutputOrPreviousListener() throws Exception {
+        var schema = JsonNodeFactory.instance.objectNode().put("type", "object");
+        var definitions = List.of(new ResearchTools.Definition("run_shell", "Run", schema),
+                new ResearchTools.Definition("read_file", "Read", schema));
+        var calls = new AtomicInteger();
+        var tools = new ResearchTools(definitions, (name, args) -> {
+            calls.incrementAndGet();
+            return name.equals("run_shell") ? "exit=2\nprivate diagnostics" : "private file";
+        });
+        var message = new Message("role", "private manuscript");
+        var first = new Request(UUID.randomUUID(), message, "chosen", "high", false, false, tools, true);
+        var next = new Request(UUID.randomUUID(), message, "chosen", "high", false, false, tools, true);
+        server.events = """
+                {"id":20,"method":"item/tool/call","params":{"threadId":"T","turnId":"A","callId":"r1","namespace":"research_tools","tool":"read_file","arguments":{"path":"manuscript/main.tex"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","phase":"commentary","text":"正在验证。"}}}
+                {"id":21,"method":"item/tool/call","params":{"threadId":"T","turnId":"A","callId":"r2","namespace":"research_tools","tool":"run_shell","arguments":{"command":"private command"}}}
+                {"id":22,"method":"item/tool/call","params":{"threadId":"T","turnId":"A","callId":"r3","namespace":"research_tools","tool":"read_file","arguments":{"path":"private-file.txt"}}}
+                """ + completed("private reply");
+        var events = new ArrayList<String>();
+        try (var paper = new CodexResearchProvider(binding, new NetworkProxy(home), false, true);
+             var session = paper.open(first)) {
+            assertEquals(new Result("private reply", List.of(), 4, 2), session.execute(control, event -> {
+                events.add(event);
+                if (events.size() == 1) throw new IllegalStateException("display unavailable");
+            }));
+            assertEquals(3, calls.get());
+            server.pipe.send("""
+                    {"id":3,"result":{"turn":{"id":"B"}}}
+                    {"method":"item/completed","params":{"threadId":"T","turnId":"B","item":{"type":"agentMessage","phase":"commentary","text":"第二轮。"}}}
+                    """ + completed("next reply", "B", 2));
+            try (var followUp = paper.open(next)) {
+                var separate = new ArrayList<String>();
+                assertEquals("next reply", followUp.execute(control, separate::add).text());
+                assertEquals(List.of("进度说明 · 第二轮。"), separate);
+            }
+            assertEquals(1, bindings);
+            assertEquals(List.of("工作区 · 读取文件 manuscript/main.tex · 已返回", "进度说明 · 正在验证。",
+                    "工作区 · 运行命令 · 退出码 2", "工作区 · 读取文件 · 已返回"), events);
+        }
+    }
+
     @Test void onlyThePaperCoordinatorRetainsItsThreadAcrossABlindReview() throws Exception {
         var paper = new CodexResearchProvider(binding, new NetworkProxy(home), true, true);
         var routes = new ResearchRoutes(List.of(paper));
@@ -856,13 +945,21 @@ class CodexResearchProviderTest {
         }
     }
 
-    @Test void malformedCompletionAfterAPreviewRetainsAcceptanceAndProtocolFailure() throws Exception {
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void malformedCompletionAfterAPreviewRetainsAcceptanceAndProtocolFailure(boolean desk) throws Exception {
         server.events = """
                 {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"private preview"}}
                 {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"invalid","items":[]}}}
                 """;
-        try (var session = provider.open(request(false, false))) {
-            var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+        var request = new Request(UUID.randomUUID(), new Message("role", "approved"), "chosen", "high",
+                false, false, null, desk);
+        var events = new ArrayList<String>();
+        try (var session = provider.open(request)) {
+            var failure = assertThrows(Unavailable.class, () -> {
+                if (desk) session.execute(control, events::add);
+                else session.execute(control);
+            });
+            assertTrue(events.isEmpty());
             assertEquals(Delivery.ACCEPTED, failure.delivery());
             assertEquals(Unavailable.Issue.PROTOCOL, failure.issue());
             assertEquals(-1, failure.inputTokens());

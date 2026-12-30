@@ -36,6 +36,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 
 /** Pin a player's delegation to the approved registration, live login, model and manuscript. */
@@ -82,6 +83,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private volatile int reconnects;
     private volatile boolean closed;
     private volatile BooleanSupplier continuation = () -> true;
+    private volatile BiConsumer<Integer, String> deskActivity;
     private record Live(UUID request, ResearchRoutes.Opened opened) { }
     private volatile Live active;
 
@@ -122,6 +124,10 @@ final class StudioChannel implements ResearchPilot.Channel {
     }
 
     StudioExecution.Mode mode() { return mode; }
+
+    UUID ownerId() { return owner.id(); }
+
+    void onDeskActivity(BiConsumer<Integer, String> listener) { deskActivity = listener; }
 
     private static IOException openingChanged() {
         return new IOException("开题资料或授权已变化，请重新预览。");
@@ -821,7 +827,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                 }
                 var input = new ResearchProvider.Request(request, message, choice.slug(), choice.effort(),
                         search, independent, tools, step >= 1 && step <= 7);
-                reply = deliver(input, posts);
+                reply = deliver(input, posts, step);
             } catch (ResearchPilot.Unavailable unavailable) {
                 var failure = posts.failed(unavailable);
                 if (failure.delivery() == ResearchPilot.Delivery.UNKNOWN) issue = failure.issue();
@@ -836,7 +842,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         return reply;
     }
 
-    private ResearchPilot.Response deliver(ResearchProvider.Request request, StudioToolPosts posts)
+    private ResearchPilot.Response deliver(ResearchProvider.Request request, StudioToolPosts posts, int step)
             throws IOException, InterruptedException {
         var control = posts.control(mode);
         control.check();
@@ -847,7 +853,14 @@ final class StudioChannel implements ResearchPilot.Channel {
             }
             try {
                 if (!control.continuation().getAsBoolean()) throw ResearchPilot.Unavailable.withdrawn();
-                var result = opened.session().execute(control);
+                var listener = deskActivity;
+                var result = listener == null || request.independent() || !request.stageReply()
+                        ? opened.session().execute(control)
+                        : opened.session().execute(control, event -> {
+                            var live = active;
+                            if (!closed && listener == deskActivity && live != null && live.opened() == opened)
+                                listener.accept(step, event);
+                        });
                 boolean missing = request.searchMode() == WebSearch.REQUIRED
                         && result.searchSources().stream().noneMatch(source -> !source.isBlank());
                 posts.finish(new Usage(missing ? Outcome.FAILED : Outcome.COMPLETED,

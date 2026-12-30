@@ -16,12 +16,15 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 
 /** Thread-wide definitions, with a separate workspace grant for each authorized coordinator turn. */
 final class CodexResearchTools {
     static final String CALL = "item/tool/call";
     private static final String NAMESPACE = "research_tools";
+    private static final Pattern EXIT = Pattern.compile("exit=(-?[0-9]{1,10})( timeout)?(?: truncated)?\\n");
     private final List<ResearchTools.Definition> definitions;
     private final boolean proofInventory;
     private final boolean chatAttachments;
@@ -106,6 +109,50 @@ final class CodexResearchTools {
 
     enum Reply { HANDLED, INVALID, PAUSED }
 
+    // Only fixed workspace names and the local command header may contribute details.
+    // A returned tool result is not proof that an edit, command or verification succeeded.
+    private static String toolSummary(JsonNode params, String output) {
+        String tool = params.path("tool").textValue();
+        String action = switch (tool) {
+            case "read_file" -> "读取文件";
+            case "read_files" -> "批量读取文件";
+            case "read_evidence" -> "查阅核验材料";
+            case "list_files" -> "列出文件";
+            case "search_files" -> "查找文件内容";
+            case "write_file" -> "写入文件";
+            case "apply_patch" -> "应用补丁";
+            case "apply_patch_and_check" -> "修改并试编 Lean";
+            case "run_shell", "exec_command" -> "运行命令";
+            case "write_stdin" -> "与进程交互";
+            case "stop_command" -> "停止命令";
+            case "run_experiment" -> "运行实验";
+            case "publication_updates" -> "查阅出版更正记录";
+            default -> "调用工具";
+        };
+        if ("read_file".equals(tool) || "write_file".equals(tool)) {
+            String path = params.path("arguments").path("path").asText("");
+            switch (path) {
+                case "request.txt", "manuscript/main.tex", "lean/Challenge.lean", "lean/Solution.lean",
+                        "lean/claims.json" -> action += " " + path;
+            }
+        }
+        if (output == null) return action + " · 工具不可用";
+        String status = switch (tool) {
+            case "write_file" -> output.equals("saved") ? "已保存" : "未确认保存";
+            case "apply_patch" -> output.equals("patched") ? "已应用" : "未确认修改";
+            case "stop_command" -> output.equals("stopped") ? "已停止" : "未确认停止";
+            case "run_shell", "exec_command", "write_stdin", "run_experiment", "apply_patch_and_check" -> {
+                int start = output.startsWith("patched\n") ? "patched\n".length() : 0;
+                if (output.startsWith("session_id=", start)) yield "进程仍在运行";
+                var exit = EXIT.matcher(output).region(start, output.length());
+                if (!exit.lookingAt()) yield "未确认执行结果";
+                yield (exit.group(2) == null ? "" : "超时 · ") + "退出码 " + exit.group(1);
+            }
+            default -> "已返回";
+        };
+        return action + " · " + status;
+    }
+
     private static boolean mayContinue(BooleanSupplier continuation) {
         try {
             return continuation.getAsBoolean();
@@ -115,8 +162,13 @@ final class CodexResearchTools {
         }
     }
 
-    // The server's RPC id is unrelated to the model's callId, which the grant uses for deduplication.
     Reply reply(CodexStdio rpc, JsonNode request, long deadline, BooleanSupplier continuation) throws IOException {
+        return reply(rpc, request, deadline, continuation, null);
+    }
+
+    // The server's RPC id is unrelated to the model's callId, which the grant uses for deduplication.
+    Reply reply(CodexStdio rpc, JsonNode request, long deadline, BooleanSupplier continuation,
+                BiConsumer<String, String> activity) throws IOException {
         JsonNode id = request.path("id");
         JsonNode params = request.path("params");
         if (!(id.isIntegralNumber() || id.isTextual() && !id.textValue().isBlank())
@@ -135,9 +187,11 @@ final class CodexResearchTools {
             Thread.startVirtualThread(job);
         }
         Map<String, ?> result;
+        String returned = null;
         try {
             var output = job.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
             if (output == null) return Reply.PAUSED;
+            returned = output.text();
             var parts = new ArrayList<Map<String, String>>();
             parts.add(Map.of("type", "inputText", "text",
                     page(params.path("tool").textValue(), params.path("arguments"), output.text())));
@@ -170,6 +224,8 @@ final class CodexResearchTools {
                 running = null;
             }
         }
+        if (!cancelled && activity != null && !chatAttachments)
+            activity.accept("工作区", toolSummary(params, returned));
         // The tool may already have saved a command receipt. Either RPC result would start more work.
         if (!cancelled && !mayContinue(continuation)) return Reply.PAUSED;
         if (cancelled) rpc.requireConnected();

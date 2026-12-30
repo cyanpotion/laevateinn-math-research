@@ -537,12 +537,20 @@ public final class ResearchAgent implements AutoCloseable {
     public MeteredRound executeCoordinatorTurn(UUID request, ResearchInstructions.Message message, Duration timeout,
                                                 ResearchTools tools, Runnable approval, boolean borrowedCoordinator,
                                                 BooleanSupplier continuation) throws IOException, InterruptedException {
+        return executeCoordinatorTurn(request, message, timeout, tools, approval, borrowedCoordinator, continuation,
+                ignored -> {});
+    }
+
+    public MeteredRound executeCoordinatorTurn(UUID request, ResearchInstructions.Message message, Duration timeout,
+                                                ResearchTools tools, Runnable approval, boolean borrowedCoordinator,
+                                                BooleanSupplier continuation, Consumer<String> preview)
+            throws IOException, InterruptedException {
         var round = new RoundState(clock.nanoTime(), Objects.requireNonNull(tools), true,
                 Objects.requireNonNull(approval), Objects.requireNonNull(request), List.of(), Stage.COORDINATOR_IDLE, null);
         round.continuation = Objects.requireNonNull(continuation);
         round.borrowedCoordinator = borrowedCoordinator;
         try {
-            return executeLiveTurn(message, timeout, ignored -> {}, round);
+            return executeLiveTurn(message, timeout, preview, round);
         } catch (RoundFailure failure) {
             round.reportFailure(failure);
             throw failure;
@@ -965,6 +973,7 @@ public final class ResearchAgent implements AutoCloseable {
         if (!(delta instanceof ResponseActivity listener)) return text;
         class Preview implements CodexAppServer.SteerPreview {
             @Override public boolean resetOnSteer() { return publicationApproval != null; }
+            @Override public boolean stageReply() { return round.stageReply && listener.stageReply(); }
             @Override public void accept(String part) { text.accept(part); }
 
             @Override public void chatOpenedPages(List<String> pages) {
@@ -972,7 +981,8 @@ public final class ResearchAgent implements AutoCloseable {
             }
 
             @Override public void chatActivity(String action, String detail) {
-                if (round.idleStage == Stage.CHAT_IDLE) progress(() -> listener.chatActivity(action, detail));
+                if (round.idleStage == Stage.CHAT_IDLE || stageReply())
+                    progress(() -> listener.chatActivity(action, detail));
             }
 
             void progress(Runnable display) {

@@ -5,7 +5,9 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchTools;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
@@ -17,6 +19,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /** One paper delegation. Only its coordinator may retain an ephemeral native thread. */
 final class CodexResearchProvider implements ResearchProvider {
@@ -153,6 +157,27 @@ final class CodexResearchProvider implements ResearchProvider {
 
     private record Active(ResearchAgent agent, Control control) {}
 
+    /** Observe only complete public notifications. The stage envelope is private even before parsing. */
+    private record DeskPreview(Consumer<String> display) implements ResponseActivity {
+        private static final Pattern STRUCTURED = Pattern.compile(
+                "(?m)^\\h*+(?:\\{|\\[\\s*+[\\[{\"]|~~~|```|\\*\\*\\* Begin Patch|\\\\(?:documentclass|begin\\{document}))"
+                        + "|\\{\\s*+\"[^\"]*+\"\\s*+:");
+
+        @Override public boolean stageReply() { return true; }
+        @Override public void activity(Phase phase) { }
+        @Override public void accept(String delta) { }
+
+        @Override public void chatActivity(String action, String detail) {
+            if (STRUCTURED.matcher(detail).find()) return;
+            try {
+                OutboundMaterial.check(detail, true);
+                display.accept(action + " · " + detail);
+            } catch (IOException privateMaterial) {
+                // A public notification may still quote signed manuscript metadata.
+            }
+        }
+    }
+
     private final class Turn implements Session {
         private final Request request;
         private final Scope scope;
@@ -196,12 +221,17 @@ final class CodexResearchProvider implements ResearchProvider {
         }
 
         @Override public Result execute(Control control) throws Unavailable, InterruptedException {
+            return execute(control, null);
+        }
+
+        @Override public Result execute(Control control, Consumer<String> activity)
+                throws Unavailable, InterruptedException {
             synchronized (this) {
                 if (closed || worker != null) throw new Unavailable(Delivery.REJECTED);
                 worker = Thread.currentThread();
             }
             try {
-                return dispatch(control);
+                return dispatch(control, activity);
             } catch (Unavailable stopped) {
                 throw stopped;
             } catch (ResearchAgent.RoundFailure failure) {
@@ -231,7 +261,7 @@ final class CodexResearchProvider implements ResearchProvider {
             }
         }
 
-        private Result dispatch(Control control) throws IOException, InterruptedException {
+        private Result dispatch(Control control, Consumer<String> activity) throws IOException, InterruptedException {
             var previous = scope == null ? null : take(this);
             ResearchAgent agent = previous == null ? null : previous.agent();
             boolean retain = false;
@@ -261,11 +291,13 @@ final class CodexResearchProvider implements ResearchProvider {
                 Duration remaining = check(control);
                 var limit = remaining.compareTo(ResearchAgent.UNTIL_COMPLETION) < 0
                         ? remaining : ResearchAgent.UNTIL_COMPLETION;
+                Consumer<String> preview = activity != null && request.stageReply() && !request.independent()
+                        ? new DeskPreview(activity) : ignored -> {};
                 var reply = scope == null
-                        ? agent.executeMeteredRound(request.message(), limit, ignored -> {}, request.tools(),
+                        ? agent.executeMeteredRound(request.message(), limit, preview, request.tools(),
                                 request.stageReply(), () -> mayContinue(control))
                         : agent.executeCoordinatorTurn(request.id(), request.message(), limit, request.tools(),
-                                () -> beforeSend(control), borrowed, () -> mayContinue(control));
+                                () -> beforeSend(control), borrowed, () -> mayContinue(control), preview);
                 var result = new Result(reply.text(), request.search() ? reply.searchSources() : List.of(),
                         reply.inputTokens(), reply.outputTokens());
                 if (scope != null) {
