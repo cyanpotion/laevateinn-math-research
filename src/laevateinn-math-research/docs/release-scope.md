@@ -1,6 +1,6 @@
 # 首版范围与验收平台
 
-[设计目录](../README.md) · [研究环境](getting-started.md) · [资源面板](resources.md) · [书架与迁移](library.md)
+[设计目录](../README.md) · [研究环境](getting-started.md) · [资源面板](resources.md) · [书架与迁移](library.md) · [免费发行与许可草案](distribution-license.md)
 
 **首版同时支持 Windows 和 Linux，只在 Windows 测试验收。** 两个平台同版提供桌面客户端、研究工具入口与本地资料格式。Linux 列入首发交付，发行说明单列“未在 Linux 测试验收”。Windows 可运行[桌面开发版](desktop.md)。下文列出首版目标。[逐项完成情况与待验事项](first-release-status.md)另列。
 
