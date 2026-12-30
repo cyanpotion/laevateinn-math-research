@@ -363,6 +363,15 @@ public final class TopicPool {
         }
     }
 
+    private volatile Runnable manualSaved = () -> {};
+    private volatile java.util.function.Consumer<Batch> batchSaved = _ -> {};
+
+    /** Notify the active studio after committing the updated pool and releasing its writer lock. */
+    public void onSaved(Runnable manual, java.util.function.Consumer<Batch> batch) {
+        manualSaved = manual;
+        batchSaved = batch;
+    }
+
     /** Store a handwritten question, preserving the player's wording. */
     public Card add(String title, String question) throws IOException {
         return add(title, question, "手录");
@@ -373,7 +382,7 @@ public final class TopicPool {
         if (title == null || question == null || key(title).isEmpty() || key(question).isEmpty() || source == null) {
             throw new IllegalArgumentException("请填写题名和问题");
         }
-        return change(state -> {
+        Card added = change(state -> {
             if (state.frozen.contains(key(title)) || state.frozen.contains(key(question))) {
                 throw new IllegalStateException("此题已冻结，请补证复评");
             }
@@ -385,6 +394,8 @@ public final class TopicPool {
             state.cards.add(card);
             return card;
         });
+        manualSaved.run();
+        return added;
     }
 
     /** Move an unwritten card to the trash. */
@@ -655,7 +666,7 @@ public final class TopicPool {
 
         // Refresh after scoring, outside the pool lock. These private matches never enter a draw request.
         if (reservation != null) paperSnapshot.addAll(reservation.shelf().localExclusions());
-        return change(state -> {
+        Batch savedBatch = change(state -> {
             List<Card> accepted = new ArrayList<>();
             if (reservation != null) reservation.requireCurrent(state.draws);
             if (pending != null && !new Inventory(state.cards, state.batches).discards().contains(pending)) {
@@ -824,6 +835,8 @@ public final class TopicPool {
             }
             return batch;
         });
+        batchSaved.accept(savedBatch);
+        return savedBatch;
     }
 
     // Archive recovery follows the original issue. Never apply today's scoring or frozen list.

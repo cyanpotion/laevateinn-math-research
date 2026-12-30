@@ -370,6 +370,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         releases = LeanToolchains.cached(this.profile);
         collection = Path.of(Preference.COLLECTION.read(this.profile).orElse(this.home.resolve("researches").toString()));
         notebook = new Notebook(this.home, this.profile, collection);
+        career.observe(notebook);
         queue.attach();
         refresh();
         network = new NetworkProxy(this.profile);
@@ -1583,6 +1584,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "prologue_explain" -> prologue.explain();
             case "prologue_pool" -> { trash = false; navigate(Screen.POOL); }
             case "prologue_skip" -> navigate(Screen.ROOM);
+            case "career_basics", "career_research", "career_results" -> career.selectTab(id);
             case "career_refresh" -> { updateCareer(); navigate(Screen.CAREER); }
             case "career_review", "career_review_prev", "career_review_next", "career_review_back", "career_review_done" -> {
                 if (career.review(notebook, id)) updateCareer();
@@ -1955,6 +1957,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         applyTopics(result.pool(), topicFilter, true);
         applyShelf(result.shelf());
         career = result.career();
+        career.observe(notebook);
         affection = career.affection();
         message = result.message();
     }

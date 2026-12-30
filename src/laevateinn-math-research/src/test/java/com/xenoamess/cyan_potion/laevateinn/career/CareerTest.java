@@ -30,7 +30,7 @@ class CareerTest {
     @TempDir Path root;
 
     @Test
-    void deskAwardsOnlyAfterShelvingAndKeepsFirstSkipsAcrossFolders() throws Exception {
+    void firstPaperWaitsForShelvingAndKeepsFirstSkipsAcrossFolders() throws Exception {
         var profile = root.resolve("profile");
         var notebook = new Notebook(root, profile);
         var career = new Career(profile);
@@ -41,7 +41,9 @@ class CareerTest {
         notebook.importPdf(Files.write(root.resolve("reading.pdf"), PaperPdf.draft("Old", "Imported material")));
         var stopped = notebook.run(id).orElseThrow().stop();
         notebook.saveRun(id, stopped);
-        assertEquals(0, career.refresh(notebook).completed());
+        var before = career.refresh(notebook);
+        assertEquals(0, before.completed());
+        assertEquals(Set.of(MANUAL_TOPIC, FIRST_PROJECT, FIRST_DRAFT), before.achievements());
         var reviews = new Evidence(List.of(
                 new Evidence.FailureReview(card.id(), "counterexample", "postmortem"),
                 new Evidence.FailureReview(card.id(), "same goal", "second review")), Map.of());
@@ -67,19 +69,22 @@ class CareerTest {
         assertEquals(1.0, summary.affection());
         assertEquals(1, summary.completed());
         assertEquals(1, summary.skipped());
-        assertEquals(Set.of(FIRST_PAPER), summary.achievements());
+        assertEquals(Set.of(MANUAL_TOPIC, FIRST_PROJECT, FIRST_DRAFT, FIRST_PAPER), summary.achievements());
         var entry = summary.completions().getFirst();
         assertEquals(id, entry.paperId());
         assertEquals(1, entry.edition());
         assertEquals(Set.of(1, 2, 3, 4, 5, 6, 7), entry.skipped());
         assertEquals(summary, new Career(profile).refresh(notebook, reviews));
         var switched = new Notebook(root, profile, root.resolve("other shelf"));
-        assertEquals(1.0, new Career(profile).refresh(switched).affection());
+        var switchedSummary = new Career(profile).refresh(switched);
+        assertEquals(1.0, switchedSummary.affection());
+        assertEquals(summary.unlockedAt(), switchedSummary.unlockedAt());
         var other = root.resolve("other player");
         var sharedShelf = new Notebook(root, other);
         assertTrue(Career.finished(sharedShelf.run(id).orElseThrow()));
         var newPlayer = new Career(other).refresh(sharedShelf);
         assertEquals(0.0, newPlayer.affection());
+        assertTrue(newPlayer.achievements().isEmpty());
         assertTrue(newPlayer.completions().isEmpty());
         assertTrue(new Career(other).completions().isEmpty());
     }
@@ -104,7 +109,9 @@ class CareerTest {
         }
         notebook.saveRun(id, run);
         var career = new Career(profile);
-        assertEquals(Set.of(id), career.refresh(notebook).localProofs());
+        var initial = career.refresh(notebook);
+        assertEquals(Set.of(id), initial.localProofs());
+        assertTrue(initial.achievements().contains(LOCAL_PROOFS));
         var stale = new Evidence(List.of(), Map.of(id, new Evidence.Replay("other edition", null)));
         assertEquals(Set.of(id), career.refresh(notebook, stale).localProofs());
         var failed = new Evidence(List.of(), Map.of(id, new Evidence.Replay(revision, null)));
@@ -117,7 +124,7 @@ class CareerTest {
         assertTrue(Evidence.hasLocalProofs(revised.run(id).orElseThrow()));
         var summary = career.refresh(revised);
         assertTrue(summary.localProofs().isEmpty());
-        assertFalse(summary.achievements().contains(LOCAL_PROOFS));
+        assertEquals(initial.unlockedAt(), summary.unlockedAt());
         assertTrue(summary.unreadable().isEmpty());
     }
 
@@ -131,18 +138,21 @@ class CareerTest {
         String revision = LessonBook.revision(notebook.store(), id);
         var replay = proofReplay(revision);
         var supplied = new Evidence(List.of(), Map.of(id, replay, "absent", replay));
-        assertEquals(Set.of(id), career.refresh(notebook, supplied).localProofs());
+        var initial = career.refresh(notebook, supplied);
+        assertEquals(Set.of(id), initial.localProofs());
+        assertTrue(initial.achievements().contains(LOCAL_PROOFS));
         var other = root.resolve("other player");
         assertTrue(new Career(other).refresh(new Notebook(root, other), supplied).localProofs().isEmpty());
 
         notebook.saveDraft(id, 1, "Identity", "For every integer a, a + 0 = a.");
         var edited = career.refresh(notebook, supplied);
         assertTrue(edited.localProofs().isEmpty());
-        assertFalse(edited.achievements().contains(LOCAL_PROOFS));
+        assertEquals(initial.unlockedAt(), edited.unlockedAt());
         assertTrue(edited.unreadable().isEmpty());
         var current = proofReplay(LessonBook.revision(notebook.store(), id));
         var refreshed = career.refresh(notebook, new Evidence(List.of(), Map.of(id, current)));
         assertEquals(Set.of(id), refreshed.localProofs());
+        assertEquals(initial.unlockedAt(), refreshed.unlockedAt());
         assertEquals(0, refreshed.affection());
         Files.writeString(notebook.store().open(id).directory().resolve("manuscript/main.tex"), "changed");
         var dirty = career.refresh(notebook, new Evidence(List.of(), Map.of(id, current)));
@@ -188,6 +198,7 @@ class CareerTest {
     @Test
     void hundredDistinctIdsAreIndependentOfQuarterPointsAndDuplicates() throws Exception {
         var ledger = new ShelfLedger(root);
+        var notebook = new Notebook(root, root);
         var events = new ArrayList<Career.Completion>();
         for (int i = 0; i < 100; i++) {
             events.add(new Career.Completion("p" + i, "t" + i, i, "2025-01-01", Set.of()));
@@ -198,10 +209,15 @@ class CareerTest {
         assertEquals(2.75, early.affection());
         assertEquals(0, early.milestone());
         var almost = Evidence.empty().summary(ledger.merge(events.subList(0, 99)), "", Set.of(), Set.of(), List.of());
-        assertFalse(almost.achievements().contains(HUNDRED_PAPERS));
+        assertEquals(99, almost.completed());
+        assertTrue(almost.achievements().isEmpty());
+        assertEquals(Set.of(FIRST_PAPER, TEN_PAPERS), new Career(root).refresh(notebook).achievements());
         events.add(new Career.Completion("p0", "t0", 11, "2026-01-01", Set.of(1)));
         var full = reviews.summary(ledger.merge(events), "", Set.of(), Set.of(), List.of());
-        assertEquals(Set.of(FIRST_PAPER, HUNDRED_PAPERS), full.achievements());
+        assertEquals(100, full.completed());
+        assertTrue(full.achievements().isEmpty());
+        assertEquals(Set.of(FIRST_PAPER, TEN_PAPERS, HUNDRED_PAPERS),
+                new Career(root).refresh(notebook).achievements());
         assertEquals(100, full.affection());
         assertEquals(50, full.milestone());
         assertEquals(0, full.completions().getFirst().edition());
@@ -223,20 +239,26 @@ class CareerTest {
                  "field":"Test","source":"https://example.invalid/test","overlap":"clear","confidence":"中",
                  "decision":"优先审议","reason":"Test","condition":"Test","evidence":"Section 1",
                  "points":[5,5,5,5,5,5,5,5]}]}""");
-        var summary = career.refresh(notebook);
-        assertEquals(draw.cards().getFirst().id(), summary.goldCardId());
-        assertEquals(Set.of(GOLD_CARD), summary.achievements());
-        assertEquals(0, summary.affection());
         var report = Path.of(draw.report());
         String checked = Files.readString(report);
         Files.writeString(report, checked.replace("Section 1", "Unrelated source"));
-        assertTrue(career.refresh(notebook).goldCardId().isEmpty());
+        var unmatched = career.refresh(notebook);
+        assertTrue(unmatched.goldCardId().isEmpty());
+        assertEquals(Set.of(MANUAL_TOPIC, FIRST_DRAW), unmatched.achievements());
+
+        Files.writeString(report, checked);
+        var summary = career.refresh(notebook);
+        assertEquals(draw.cards().getFirst().id(), summary.goldCardId());
+        assertEquals(Set.of(MANUAL_TOPIC, FIRST_DRAW, GOLD_CARD), summary.achievements());
+        assertEquals(0, summary.affection());
         Files.writeString(report, checked.replace("| T1 | 5 |", "| T2 | 5 |"));
         assertTrue(career.refresh(notebook).goldCardId().isEmpty());
         Files.writeString(report, checked + checked);
         assertTrue(career.refresh(notebook).goldCardId().isEmpty());
         Files.writeString(report, "| T1 | Test &#124; fixture | 100 | A |");
-        assertTrue(career.refresh(notebook).achievements().isEmpty());
+        var damaged = new Career(root).refresh(notebook);
+        assertTrue(damaged.goldCardId().isEmpty());
+        assertEquals(summary.unlockedAt(), damaged.unlockedAt());
     }
 
     @Test
@@ -253,12 +275,12 @@ class CareerTest {
                 "old", new Evidence.Replay("v2", full), "pass", new Evidence.Replay("v", full)));
         var stats = current.summary(List.of(), "", Set.of("p"), Set.of(), List.of());
         assertEquals(Set.of("pass"), stats.localProofs());
-        assertEquals(Set.of(LOCAL_PROOFS), stats.achievements());
+        assertTrue(stats.achievements().isEmpty());
         assertEquals(0, stats.affection());
     }
 
     @Test
-    void aLaterRevisionOrSupersededPassCannotKeepTheLocalProofBadge() {
+    void aLaterRevisionOrSupersededPassCannotKeepCurrentProofStatus() {
         var pending = ResearchRun.start("p", 4, 1).dispatch("v", "rules").pause();
         var late = pending.finish(pending.pending().id(), passed(PROVED, proofReceipts()));
         var revisedInstructions = late.instruct("new", "Check the changed statement");
@@ -313,7 +335,7 @@ class CareerTest {
                     UUID.randomUUID(), Type.WITHDRAWN, past, receipt), "Correct decision");
             var summary = career.refresh(notebook);
             assertEquals(i == 0 ? Set.of("q") : Set.of(), summary.accepted());
-            assertEquals(i == 0, summary.achievements().contains(ACCEPTED));
+            assertTrue(summary.achievements().isEmpty());
             assertEquals(0, summary.affection());
         }
     }
@@ -345,7 +367,7 @@ class CareerTest {
         var visible = career.refresh(notebook);
         assertEquals(Set.of("p"), visible.accepted());
         assertEquals(Set.of("p"), visible.published());
-        assertEquals(Set.of(ACCEPTED), visible.achievements());
+        assertTrue(visible.achievements().isEmpty());
 
         ledger.correct(first, corrected.id(), SubmissionLedger.Event.decision(
                 UUID.randomUUID(), Type.REJECTED, future, receipt), "Recheck date");
@@ -369,19 +391,28 @@ class CareerTest {
         var accepted = SubmissionLedger.Event.decision(UUID.randomUUID(), Type.ACCEPTED, date, receipt);
         ledger.record(id, accepted);
         ledger.record(id, accepted);
-        assertEquals(Set.of(ACCEPTED), career.refresh(notebook).achievements());
+        var decision = career.refresh(notebook);
+        assertEquals(Set.of("p"), decision.accepted());
+        assertTrue(decision.published().isEmpty());
+        assertTrue(decision.zoneOne().isEmpty());
+        assertTrue(decision.achievements().isEmpty());
         var ranking = new SubmissionLedger.Ranking("system", "math", 2025, 1, receipt);
         var article = new SubmissionLedger.Article("https://example.invalid/article", "", ranking);
         var publication = new SubmissionLedger.Event(UUID.randomUUID(), Type.PUBLISHED, date, null, null,
                 receipt, article);
         ledger.record(id, publication);
-        assertEquals(Set.of(ACCEPTED, ZONE_ONE), career.refresh(notebook).achievements());
+        var published = career.refresh(notebook);
+        assertEquals(Set.of("p"), published.accepted());
+        assertEquals(Set.of("p"), published.published());
+        assertEquals(Set.of("p"), published.zoneOne());
+        assertTrue(published.achievements().isEmpty());
         ledger.correct(id, accepted.id(), SubmissionLedger.Event.decision(UUID.randomUUID(), Type.ACCEPTED,
                 date, pending), "Check decision");
         var corrected = career.refresh(notebook);
         assertEquals(Set.of("p"), corrected.published());
         assertTrue(corrected.accepted().isEmpty());
-        assertEquals(Set.of(ZONE_ONE), corrected.achievements());
+        assertEquals(Set.of("p"), corrected.zoneOne());
+        assertTrue(corrected.achievements().isEmpty());
         assertFalse(corrected.toString().contains(receipt.reference()));
         ledger.correct(id, publication.id(), new SubmissionLedger.Event(UUID.randomUUID(), Type.PUBLISHED,
                 date, null, null, pending, article), "Check publication");
@@ -389,7 +420,11 @@ class CareerTest {
         ledger.open(new SubmissionLedger.Registration(withdrawn, "q", "J", "Letter"),
                 new SubmissionLedger.Event(UUID.randomUUID(), Type.SUBMITTED, date, delivery, null, receipt, null));
         ledger.record(withdrawn, SubmissionLedger.Event.decision(UUID.randomUUID(), Type.WITHDRAWN, date, receipt));
-        assertTrue(career.refresh(notebook).achievements().isEmpty());
-        assertEquals(0, career.refresh(notebook).affection());
+        var unchecked = career.refresh(notebook);
+        assertTrue(unchecked.accepted().isEmpty());
+        assertTrue(unchecked.published().isEmpty());
+        assertTrue(unchecked.zoneOne().isEmpty());
+        assertTrue(unchecked.achievements().isEmpty());
+        assertEquals(0, unchecked.affection());
     }
 }

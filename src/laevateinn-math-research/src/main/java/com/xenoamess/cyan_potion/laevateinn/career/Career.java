@@ -16,7 +16,8 @@ import java.time.InstantSource;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -26,9 +27,10 @@ import java.util.Set;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
-/** First finishes belong to a profile. Other achievements are projections of current evidence. */
+/** First finishes and first unlocks belong to the player. Corrections change only current statistics. */
 public final class Career {
     private final ShelfLedger ledger;
+    private final AchievementLedger awards;
     private final FailureReviews failureReviews;
     private final SubmissionLedger submissions;
     private final Path topics;
@@ -36,26 +38,45 @@ public final class Career {
     /** A new profile has no awards. Reading a profile never creates example papers or events. */
     public Career(Path profile) {
         ledger = new ShelfLedger(profile);
+        awards = new AchievementLedger(profile);
         failureReviews = new FailureReviews(profile);
         submissions = new SubmissionLedger(profile);
         topics = profile.toAbsolutePath().normalize().resolve("topics");
     }
 
-    /** The six evidence-backed achievements. */
+    /** Stable IDs are stored in the player's profile. Journal declarations never grant a badge. */
     public enum Achievement {
-        FIRST_PAPER("第一册"), GOLD_CARD("金色的念头"), LOCAL_PROOFS("逐项验毕"),
-        ACCEPTED("来信了"), ZONE_ONE("一区之作"), HUNDRED_PAPERS("百篇成卷");
+        MANUAL_TOPIC("我的问题", "手动指定一个论文方向"),
+        FIRST_DRAW("初见灵感", "抽卡收录首个选题"),
+        GOLD_CARD("金色的念头", "抽到经本机审核的 A 级卡"),
+        FIRST_PROJECT("落笔之前", "从思维池开题一次"),
+        FIRST_DRAFT("白纸有字", "为自己的论文保存首稿"),
+        THIRD_EDITION("三易其稿", "同一篇论文保存到第 3 版"),
+
+        OPENING("有据可循", "通过第 1 步开题与初稿检查"),
+        JOURNAL_PLAN("投往何处", "通过第 2 步选刊检查"),
+        REVISION("精雕细琢", "通过第 3 步稿件修订检查"),
+        LOCAL_PROOFS("逐项验毕", "全篇通过 Lean 与本机核验"),
+        PEER_REVIEW("同行评阅", "通过第 5 步独立审稿"),
+        CITATIONS("引文有据", "通过第 6 步引用核验"),
+
+        STEERING("我有个想法", "让博士在研究中接收插话"),
+        LESSON("留给下一篇", "通过第 7 步经验归档"),
+        FIRST_PAPER("第一册", "首次上架一篇自己的论文"),
+        NO_SKIPS("一步不落", "同篇七步全通过并上架"),
+        TEN_PAPERS("十篇成集", "累计上架 10 篇论文"),
+        HUNDRED_PAPERS("百篇成卷", "累计上架 100 篇论文");
 
         private final String label;
+        private final String condition;
 
-        Achievement(String label) {
+        Achievement(String label, String condition) {
             this.label = label;
+            this.condition = condition;
         }
 
-        /** Name shown in the studio. */
-        public String label() {
-            return label;
-        }
+        public String label() { return label; }
+        public String condition() { return condition; }
     }
 
     /** Edition zero represents a project without a manuscript. Date is first observation on this profile. */
@@ -72,8 +93,18 @@ public final class Career {
     /** Local statistics with stable source IDs, free of correspondence, paths and manuscript text. */
     public record Summary(List<Completion> completions, Set<String> reviewedTargets, String goldCardId,
                           Set<String> localProofs, Set<String> accepted, Set<String> published,
-                          Set<String> zoneOne, Set<String> unreadable) {
+                          Set<String> zoneOne, Set<String> unreadable, Map<Achievement, Instant> unlockedAt,
+                          Set<Achievement> backfilled) {
+        public Summary(List<Completion> completions, Set<String> reviewedTargets, String goldCardId,
+                       Set<String> localProofs, Set<String> accepted, Set<String> published,
+                       Set<String> zoneOne, Set<String> unreadable) {
+            this(completions, reviewedTargets, goldCardId, localProofs, accepted, published,
+                    zoneOne, unreadable, Map.of(), Set.of());
+        }
+
         public Summary {
+            unlockedAt = Map.copyOf(unlockedAt);
+            backfilled = Set.copyOf(backfilled);
             completions = List.copyOf(completions);
             reviewedTargets = Set.copyOf(reviewedTargets);
             localProofs = Set.copyOf(localProofs);
@@ -109,16 +140,77 @@ public final class Career {
             return 0;
         }
 
-        /** Corrections can remove an evidence-dependent achievement without changing first completions. */
+        /** Only persisted first unlocks count. Live statistics can change independently. */
         public Set<Achievement> achievements() {
-            var result = EnumSet.noneOf(Achievement.class);
-            if (completed() > 0) result.add(Achievement.FIRST_PAPER);
-            if (!goldCardId.isEmpty()) result.add(Achievement.GOLD_CARD);
-            if (!localProofs.isEmpty()) result.add(Achievement.LOCAL_PROOFS);
-            if (!accepted.isEmpty()) result.add(Achievement.ACCEPTED);
-            if (!zoneOne.isEmpty()) result.add(Achievement.ZONE_ONE);
-            if (completed() >= 100) result.add(Achievement.HUNDRED_PAPERS);
-            return Collections.unmodifiableSet(result);
+            return unlockedAt.keySet();
+        }
+
+        Summary withAwards(Map<String, AchievementLedger.Unlock> saved) {
+            var times = new EnumMap<Achievement, Instant>(Achievement.class);
+            var historical = EnumSet.noneOf(Achievement.class);
+            for (var award : Achievement.values()) {
+                var unlock = saved.get(award.name());
+                if (unlock == null) continue;
+                times.put(award, unlock.unlockedAt());
+                if (unlock.backfilled()) historical.add(award);
+            }
+            return new Summary(completions, reviewedTargets, goldCardId, localProofs, accepted, published,
+                    zoneOne, unreadable, times, historical);
+        }
+    }
+
+    /** Observe only successful saves from the active game. Old files are handled separately by snapshot. */
+    public void observe(Notebook notebook) {
+        notebook.topics().onSaved(
+                () -> record(_ -> Set.of(Achievement.MANUAL_TOPIC)),
+                batch -> record(_ -> {
+                    var earned = EnumSet.noneOf(Achievement.class);
+                    drawMilestones(earned, List.of(batch));
+                    return earned;
+                }));
+        notebook.onResearchSaved(id -> record(now -> {
+            var linked = new HashSet<String>();
+            for (var card : notebook.topics().cards())
+                if (id.equals(card.paperId())) linked.add(card.id());
+            if (linked.isEmpty()) return Set.of();
+            record Result(Set<Achievement> earned, Completion finish) {}
+            var result = notebook.readPaper(id, (entry, kind, progress, origin) -> {
+                if (progress.isEmpty() || origin.isEmpty() || !linked.contains(origin.get().id()))
+                    return new Result(Set.of(), null);
+                var run = progress.get();
+                var earned = EnumSet.noneOf(Achievement.class);
+                int edition = entry.paper().versions().size();
+                researchMilestones(earned, run, edition);
+                var proof = Evidence.provedRevision(run);
+                if (edition > 0 && proof.isPresent()) {
+                    try {
+                        if (proof.get().equals(LessonBook.revision(entry))) earned.add(Achievement.LOCAL_PROOFS);
+                    } catch (IOException unavailable) {
+                        // Other milestones need no evidence from this edition's source.
+                    }
+                }
+                if (!earned.contains(Achievement.LOCAL_PROOFS)) earned.remove(Achievement.NO_SKIPS);
+                var finish = finished(run) ? new Completion(id, targetId(origin.get().id(), run), edition,
+                        now.atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString(), run.skipped()) : null;
+                return new Result(earned, finish);
+            });
+            if (result.finish() != null) shelfMilestones(result.earned(), ledger.merge(List.of(result.finish())).size());
+            return result.earned();
+        }));
+    }
+
+    @FunctionalInterface
+    private interface SavedMilestones {
+        Set<Achievement> read(Instant now) throws IOException;
+    }
+
+    private void record(SavedMilestones change) {
+        var now = Instant.now();
+        try {
+            var earned = change.read(now);
+            if (!earned.isEmpty()) unlock(earned, now, false);
+        } catch (IOException unavailable) {
+            // The save is already committed. A later refresh can recover it as a backfill.
         }
     }
 
@@ -164,15 +256,21 @@ public final class Career {
         return failureReviews.inspect(notebook, selected);
     }
 
-    /** Only actual submissions effective at this instant count towards awards or decision statistics. */
+    /** Only actual submissions effective at this instant count towards decision statistics. */
     public static List<Timeline> submittedAsOf(List<Timeline> journals, Instant now) {
         return SubmissionLedger.asOf(journals, now).stream().map(SubmissionLedger.Attempt::current)
                 .filter(t -> t.events().stream().anyMatch(e -> e.type() == SubmissionLedger.Type.SUBMITTED))
                 .toList();
     }
 
-    /** Keep awards, pending evidence and acceptance rates on the same side of any correction or date boundary. */
+    /** Recover missing local milestones on loading a profile. Already earned achievements keep their timestamp. */
     public Snapshot snapshot(Notebook notebook, Evidence evidence, InstantSource journalClock) throws IOException {
+        return snapshot(notebook, evidence, journalClock, true);
+    }
+
+    public Snapshot snapshot(Notebook notebook, Evidence evidence, InstantSource journalClock, boolean backfill)
+            throws IOException {
+        var earned = EnumSet.noneOf(Achievement.class);
         var observed = new ArrayList<Completion>();
         var unreadable = new HashSet<String>();
         var proofs = new HashSet<String>();
@@ -187,12 +285,15 @@ public final class Career {
         ledger.read().forEach(entry -> completed.add(entry.paperId()));
         // A collection can be shared. Only a paper linked to this player's original card earns credit.
         var links = new HashMap<String, String>();
-        for (var card : notebook.topics().cards()) {
+        var inventory = notebook.topics().inventory();
+        for (var card : inventory.cards()) {
+            if (card.manual()) earned.add(Achievement.MANUAL_TOPIC);
             if (card.started()) links.put(card.id(), card.paperId());
         }
         // Do not keep full research histories or publish completions until the shelf has been rechecked.
         record Observation(String id, Completion completion, FailureReviews.Held held, FailureReviews.Pending pending,
-                           boolean proved, Evidence.Replay recheck, boolean unreadable) {}
+                           boolean proved, Evidence.Replay recheck, boolean unreadable, Set<Achievement> earned) {}
+        var completeJourneys = new HashSet<String>();
         var batch = notebook.<Optional<Observation>>readShelf((entry, kind, progress, origin) -> {
             String id = entry.paper().id();
             if (progress.isEmpty() || origin.isEmpty()) return Optional.empty();
@@ -200,13 +301,14 @@ public final class Career {
             if (!id.equals(links.get(card))) return Optional.empty();
             var run = progress.get();
             int edition = entry.paper().versions().size();
+            var milestones = EnumSet.noneOf(Achievement.class);
+            researchMilestones(milestones, run, edition);
             var proof = Evidence.provedRevision(run);
             var recheck = evidence.rechecks().get(id);
             boolean firstFinish = !completed.contains(id) && finished(run);
             boolean failed = run.status() == ResearchRun.Status.FAILED && !completed.contains(id);
             boolean checkIdeas = !completed.contains(id) && edition > 0 && FailureReviews.canReview(run);
             boolean verify = edition > 0 && (proof.isPresent() || recheck != null);
-            if (!firstFinish && !failed && !checkIdeas && !verify) return Optional.empty();
             // A damaged manuscript invalidates its proof, independently of the first completion.
             boolean proved = false;
             Evidence.Replay current = null;
@@ -224,13 +326,15 @@ public final class Career {
             return Optional.of(new Observation(id,
                     firstFinish ? new Completion(id, target, edition, LocalDate.now().toString(), run.skipped()) : null,
                     checkIdeas && !reviewed.contains(target) ? new FailureReviews.Held(target, edition) : null,
-                    failed ? FailureReviews.pending(run, card) : null, proved, current, unavailable));
+                    failed ? FailureReviews.pending(run, card) : null, proved, current, unavailable, milestones));
         });
         unreadable.addAll(batch.unavailable());
         for (var item : batch.readable()) {
             if (item.isEmpty()) continue;
             var observation = item.get();
             String id = observation.id();
+            if (observation.earned().remove(Achievement.NO_SKIPS)) completeJourneys.add(id);
+            earned.addAll(observation.earned());
             if (observation.held() != null) held.put(id, observation.held());
             var candidate = observation.pending();
             if (candidate != null && !reviewed.contains(candidate.targetId())) pending.add(candidate);
@@ -247,9 +351,15 @@ public final class Career {
         }
         var current = new Evidence(reviews, currentRechecks);
         var completions = ledger.merge(observed);
-        var gold = firstGold(notebook.topics().batches());
-        var submitted = submittedAsOf(submissions.timelines(), journalClock.instant());
-        return new Snapshot(current.summary(completions, gold, proofs, unreadable, submitted), submitted, pending);
+        var gold = drawMilestones(earned, inventory.batches());
+        var journals = submissions.timelines();
+        var now = journalClock.instant();
+        var submitted = submittedAsOf(journals, now);
+        var summary = current.summary(completions, gold, proofs, unreadable, submitted);
+        if (!summary.localProofs().isEmpty()) earned.add(Achievement.LOCAL_PROOFS);
+        if (completeJourneys.stream().anyMatch(summary.localProofs()::contains)) earned.add(Achievement.NO_SKIPS);
+        shelfMilestones(earned, completions.size());
+        return new Snapshot(summary.withAwards(unlock(earned, now, backfill)), submitted, pending);
     }
 
     /** A derived goal starts a new failure-review ledger while preserving the original permanent paper ID. */
@@ -285,10 +395,63 @@ public final class Career {
         return false;
     }
 
+    private Map<String, AchievementLedger.Unlock> unlock(Set<Achievement> earned, Instant time, boolean backfill)
+            throws IOException {
+        var ids = new HashSet<String>();
+        for (var award : earned) ids.add(award.name());
+        return awards.unlock(ids, time, backfill);
+    }
+
+    static void shelfMilestones(Set<Achievement> earned, int count) {
+        if (count >= 1) earned.add(Achievement.FIRST_PAPER);
+        if (count >= 10) earned.add(Achievement.TEN_PAPERS);
+        if (count >= 100) earned.add(Achievement.HUNDRED_PAPERS);
+    }
+
+    private static void researchMilestones(Set<Achievement> earned, ResearchRun run, int edition) {
+        earned.add(Achievement.FIRST_PROJECT);
+        if (edition > 0) earned.add(Achievement.FIRST_DRAFT);
+        if (edition >= 3) earned.add(Achievement.THIRD_EDITION);
+        var passed = new HashSet<Integer>();
+        for (var event : run.history()) {
+            if (event.action() == Action.DERIVE) passed.clear();
+            var attempt = event.attempt();
+            if (attempt == null || attempt.step() != event.step() || attempt.group() != event.group()) continue;
+            var receipt = event.instructionReceipt();
+            if (receipt != null && receipt.answered()
+                    && (attempt.calls() == null || receipt.coordinator().equals(attempt.calls().coordinator()))
+                    && (attempt.instructionCount() > 0 || !receipt.sameTurn().isEmpty())
+                    && event.action() != Action.QUARANTINE) earned.add(Achievement.STEERING);
+            if (event.action() != Action.PASS || event.report() == null || !event.report().gaps(event.step()).isEmpty())
+                continue;
+            passed.add(event.step());
+            switch (event.step()) {
+                case 1 -> earned.add(Achievement.OPENING);
+                case 2 -> earned.add(Achievement.JOURNAL_PLAN);
+                case 3 -> earned.add(Achievement.REVISION);
+                // Step four requires the independent local proof check against the saved revision.
+                case 5 -> earned.add(Achievement.PEER_REVIEW);
+                case 6 -> earned.add(Achievement.CITATIONS);
+                case 7 -> earned.add(Achievement.LESSON);
+            }
+        }
+        if (finished(run) && run.skipped().isEmpty() && passed.containsAll(List.of(1, 2, 3, 4, 5, 6, 7))
+                && Evidence.provedRevision(run).isPresent()) earned.add(Achievement.NO_SKIPS);
+    }
+
+    private String drawMilestones(Set<Achievement> earned, Collection<Batch> batches) throws IOException {
+        if (batches.stream().anyMatch(b -> b.cards().stream().anyMatch(card ->
+                !card.manual() && b.id().equals(card.batchId()) && !card.pendingReview() && !"F".equals(card.badge()))))
+            earned.add(Achievement.FIRST_DRAW);
+        String gold = firstGold(batches);
+        if (!gold.isEmpty()) earned.add(Achievement.GOLD_CARD);
+        return gold;
+    }
+
     private String firstGold(Collection<Batch> batches) throws IOException {
         for (var batch : batches) {
             if (batch.report().isBlank() || !batch.id().matches("[a-zA-Z0-9_-]+")) continue;
-            var cards = batch.cards().stream().filter(c -> "A".equals(c.badge()) && batch.id().equals(c.batchId())
+            var cards = batch.cards().stream().filter(c -> !c.manual() && "A".equals(c.badge()) && batch.id().equals(c.batchId())
                     && !c.evidence().isBlank() && !c.reason().isBlank()).toList();
             if (cards.isEmpty()) continue;
             // Use the profile location, never a path supplied by a saved batch.

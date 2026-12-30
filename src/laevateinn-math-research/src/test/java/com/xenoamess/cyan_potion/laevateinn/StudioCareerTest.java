@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.career.Career.Achievement;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
@@ -14,12 +15,16 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioCareerTest {
+    private static final List<String> TABS = List.of("career_basics", "career_research", "career_results");
     @TempDir Path root;
 
     @Test void resubmissionsAndPublicationDoNotInflateTheDecisionRateOrResetTheFirstDecisionClock()
@@ -52,16 +57,17 @@ final class StudioCareerTest {
         assertTrue(result.rate().contains("待审 1    撤回 1    待核 1"));
         assertEquals("首次决定平均 3.5 天  ·  2 次，缺 1 次", result.elapsed());
         assertArrayEquals(first, paint(page));
-        page.refresh(room);
+        page.refresh(room, () -> now);
         var changed = paint(page);
-        assertFalse(Arrays.equals(first, 665 * 1440, 686 * 1440, changed, 665 * 1440, 686 * 1440));
+        assertFalse(Arrays.equals(first, changed));
+        assertEquals(result, page.journal().decisions());
         register("study", "拒稿", "期刊=First", "更正序号=1.2", "原因=需重查拒稿信");
         var corrected = StudioCareer.decisions(ledger.timelines(), now);
         assertTrue(corrected.rate().contains("1/1（100%）"));
         assertEquals("首次决定平均 5 天  ·  1 次，缺 2 次", corrected.elapsed());
     }
 
-    @Test void correctingTheSubmissionDateRemovesPrematureAwardsRatesAndEvidenceRequests() throws IOException {
+    @Test void correctingTheSubmissionDateHidesPrematureStatistics() throws IOException {
         var page = new StudioCareer(root);
         var room = new Notebook(root, root);
         var ledger = new SubmissionLedger(root);
@@ -71,8 +77,8 @@ final class StudioCareerTest {
         register("study", "录用", "依据=decision", "已核对=是");
         register("study", "发表");
         page.refresh(room);
-        var awarded = paint(page);
-        assertFalse(Arrays.equals(empty, awarded));
+        var registered = paint(page);
+        assertFalse(Arrays.equals(empty, registered));
 
         register("study", "投稿", "版本=1", "更正序号=1.1", "原因=更正日期", "时间=2098-04-01T08:00+08:00");
         page.refresh(room);
@@ -84,7 +90,7 @@ final class StudioCareerTest {
 
         register("study", "投稿", "版本=1", "更正序号=1.1", "原因=复核原始日期", "时间=2025-04-01T08:00+08:00");
         page.refresh(room);
-        assertArrayEquals(awarded, paint(page));
+        assertArrayEquals(registered, paint(page));
     }
 
     @Test void laterDecisionsAndWithdrawalsLeaveSentManuscriptsPendingUntilEffective() throws IOException {
@@ -113,7 +119,16 @@ final class StudioCareerTest {
         assertEquals("已达百篇，累计上架 118 篇", StudioCareer.shelfProgress(118));
     }
 
-    @Test void onlyRefreshReadsTheProfileAndUpdatesTheBadges() throws IOException {
+    @Test void firstRecordsUseLocalMinutesAndIdentifyBackfilledAchievements() {
+        var instant = Instant.parse("2025-12-31T16:05:49Z");
+        var zone = ZoneId.of("Asia/Shanghai");
+        assertEquals("首次记录  2026-01-01 00:05", StudioCareer.firstRecord(instant, false, zone));
+        assertEquals("补登  2026-01-01 00:05", StudioCareer.firstRecord(instant, true, zone));
+        assertEquals("首次记录时间未知", StudioCareer.firstRecord(null, false, zone));
+        assertTrue(StudioCareer.firstRecord(Instant.MAX, true, zone).contains("超出"));
+    }
+
+    @Test void onlyRefreshReadsTheProfileAndUpdatesJournalCounts() throws IOException {
         var profile = root.resolve("profile");
         var page = new StudioCareer(profile);
         var pending = paint(page);
@@ -133,12 +148,15 @@ final class StudioCareerTest {
         submission.record(id, accepted);
         assertArrayEquals(empty, paint(page));
         page.refresh(notebook);
-        var unlocked = paint(page);
-        assertNotEquals(empty[470 * 1440 + 511], unlocked[470 * 1440 + 511]);
+        var registered = paint(page);
+        assertFalse(Arrays.equals(empty, registered));
+        assertEquals(1, page.journal().accepted());
+        assertEquals("0 / 6", StudioCareer.count(page.visibleBadges()));
 
         Files.writeString(profile.resolve("submissions/ledger.json"), "broken");
-        assertArrayEquals(unlocked, paint(page));
+        assertArrayEquals(registered, paint(page));
         assertThrows(IOException.class, () -> page.refresh(notebook));
+        assertNull(page.journal());
         assertArrayEquals(pending, paint(page));
     }
 
@@ -148,20 +166,20 @@ final class StudioCareerTest {
         var card = notebook.topics().add("Test", "Open question");
         String id = notebook.start(card.id(), "", 10).id();
         page.refresh(notebook);
+        page.selectTab("career_results");
         var started = paint(page);
+        assertTrue(page.visibleBadges().stream().noneMatch(StudioCareer.Badge::unlocked));
         shelveBySkipping(notebook, id);
         assertArrayEquals(started, paint(page));
         page.refresh(notebook);
         var finished = paint(page);
-        assertNotEquals(started[363 * 1440 + 106], finished[363 * 1440 + 106]);
-        for (int left : new int[]{117, 303, 490, 677}) {
-            boolean changed = false;
-            for (int y = 240; y <= 280; y++) {
-                int start = y * 1440 + left;
-                changed |= !Arrays.equals(started, start, start + 140, finished, start, start + 140);
-            }
-            assertTrue(changed);
-        }
+        assertFalse(Arrays.equals(started, finished));
+        assertEquals(1, page.completed());
+        assertEquals(1, page.affection());
+        var earned = page.visibleBadges().stream().filter(StudioCareer.Badge::unlocked).toList();
+        assertEquals(Achievement.FIRST_PAPER, earned.getFirst().award());
+        assertTrue(earned.getFirst().detail().matches("(首次记录|补登)  \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}"));
+        assertEquals("1 / 6", StudioCareer.count(page.visibleBadges()));
         page.refresh(notebook);
         assertArrayEquals(finished, paint(page));
     }
@@ -178,7 +196,7 @@ final class StudioCareerTest {
         notebook.saveRun(id, run);
     }
 
-    @Test void checkedJournalUpdatesAndCorrectionsReachTheRenderedShelfWithoutAffectingAffection() throws IOException {
+    @Test void journalCorrectionsOnlyAffectPlayerStatistics() throws IOException {
         var notebook = new Notebook(root, root);
         var card = notebook.topics().add("A test topic", "A test question");
         String paper = notebook.start(card.id(), "stable", 10).id();
@@ -186,57 +204,94 @@ final class StudioCareerTest {
         shelveBySkipping(notebook, paper);
         var page = new StudioCareer(root);
         page.refresh(notebook);
+        var before = allBadges(page);
         var firstPaper = paint(page);
 
         register(paper, "投稿", "期刊=Test Journal", "版本=1");
         register(paper, "录用", "依据=private decision");
         register(paper, "发表", "依据=private publication");
         page.refresh(notebook);
+        assertJournal(page, 0, 0, 0, before);
         var pending = paint(page);
-        // The explanatory status changes without adding an award or affecting any count.
-        assertTrue(Arrays.equals(firstPaper, 193 * 1440, 295 * 1440, pending, 193 * 1440, 295 * 1440));
-        assertFalse(Arrays.equals(firstPaper, 433 * 1440, 472 * 1440, pending, 433 * 1440, 472 * 1440));
-        assertFalse(Arrays.equals(firstPaper, 541 * 1440, 579 * 1440, pending, 541 * 1440, 579 * 1440));
+        assertFalse(Arrays.equals(firstPaper, pending));
 
         register(paper, "录用", "更正序号=1.2", "原因=核对决定", "依据=private decision", "已核对=是");
         page.refresh(notebook);
+        assertJournal(page, 1, 0, 0, before);
         var accepted = paint(page);
-        int acceptanceBadge = 470 * 1440 + 511;
-        int zoneBadge = 577 * 1440 + 106;
-        assertEquals(firstPaper[acceptanceBadge], pending[acceptanceBadge]);
-        assertEquals(firstPaper[zoneBadge], pending[zoneBadge]);
-        assertNotEquals(firstPaper[acceptanceBadge], accepted[acceptanceBadge]);
-        assertEquals(firstPaper[zoneBadge], accepted[zoneBadge]);
+        assertFalse(Arrays.equals(pending, accepted));
 
         registerArticle(paper, "2024", "是");
         page.refresh(notebook);
+        assertJournal(page, 1, 1, 0, before);
         var published = paint(page);
-        assertEquals(firstPaper[zoneBadge], published[zoneBadge]);
-        // The publication count changes even without a quartile award.
-        assertFalse(Arrays.equals(accepted, 640 * 1440, 670 * 1440, published, 640 * 1440, 670 * 1440));
+        assertFalse(Arrays.equals(accepted, published));
         registerArticle(paper, "2025", "否");
         page.refresh(notebook);
+        assertJournal(page, 1, 1, 0, before);
         assertArrayEquals(published, paint(page));
 
         registerArticle(paper, "2025", "是");
         var reopened = new StudioCareer(root);
         reopened.refresh(notebook);
-        var both = paint(reopened);
-        assertNotEquals(firstPaper[zoneBadge], both[zoneBadge]);
-        assertEquals(accepted[acceptanceBadge], both[acceptanceBadge]);
-        for (int y = 193; y < 295; y++) {
-            int start = y * 1440 + 87;
-            assertTrue(Arrays.equals(firstPaper, start, start + 560, both, start, start + 560));
-        }
+        assertJournal(reopened, 1, 1, 1, before);
+        assertFalse(Arrays.equals(published, paint(reopened)));
 
         register(paper, "录用", "更正序号=1.2", "原因=决定证据撤销");
         reopened.refresh(notebook);
-        var articleOnly = paint(reopened);
-        assertEquals(firstPaper[acceptanceBadge], articleOnly[acceptanceBadge]);
-        assertEquals(both[zoneBadge], articleOnly[zoneBadge]);
+        assertJournal(reopened, 0, 1, 1, before);
         register(paper, "发表", "更正序号=1.3", "原因=发表证据撤销");
         reopened.refresh(notebook);
+        assertJournal(reopened, 0, 0, 0, before);
         assertArrayEquals(pending, paint(reopened));
+    }
+
+    private static List<StudioCareer.Badge> allBadges(StudioCareer page) {
+        var all = new ArrayList<StudioCareer.Badge>();
+        for (var id : TABS) {
+            page.selectTab(id);
+            all.addAll(page.visibleBadges());
+        }
+        return List.copyOf(all);
+    }
+
+    private static void assertJournal(StudioCareer page, int accepted, int published, int zoneOne,
+                                      List<StudioCareer.Badge> badges) {
+        var journal = page.journal();
+        assertEquals(accepted, journal.accepted());
+        assertEquals(published, journal.published());
+        assertEquals(zoneOne, journal.zoneOne());
+        assertEquals(1, page.affection());
+        assertEquals(badges, allBadges(page));
+    }
+
+    @Test void threeClickableTabsShowAllConditionsWithoutReadingTheProfileAgain() throws IOException {
+        var page = new StudioCareer(root);
+        page.refresh(new Notebook(root, root));
+        var basics = paint(page);
+        assertEquals(Achievement.MANUAL_TOPIC, page.visibleBadges().getFirst().award());
+        var badges = allBadges(page);
+        assertEquals(List.of(Achievement.values()), badges.stream().map(StudioCareer.Badge::award).toList());
+        assertEquals("0 / 18", StudioCareer.count(badges));
+        for (var badge : badges) {
+            assertFalse(badge.unlocked());
+            assertFalse(badge.detail().isBlank());
+            assertEquals(badge.award().condition(), badge.detail());
+        }
+        Files.createDirectories(root.resolve("submissions"));
+        Files.writeString(root.resolve("submissions/ledger.json"), "broken");
+        var previous = basics;
+        for (var id : List.of("career_research", "career_results", "career_basics")) {
+            page.selectTab(id);
+            int start = TABS.indexOf(id) * 6;
+            assertEquals(badges.subList(start, start + 6), page.visibleBadges());
+            var current = paint(page);
+            assertFalse(Arrays.equals(previous, current));
+            previous = current;
+        }
+        assertArrayEquals(basics, previous);
+        assertThrows(IllegalArgumentException.class, () -> page.selectTab("career_refresh"));
+        assertThrows(IOException.class, () -> page.refresh(new Notebook(root, root)));
     }
 
     private void registerArticle(String paper, String year, String checked) throws IOException {
@@ -267,13 +322,15 @@ final class StudioCareerTest {
         } finally {
             canvas.g.dispose();
         }
-        assertEquals(1, canvas.controls.size());
-        var button = canvas.find("career_refresh");
-        assertNotNull(button);
-        assertFalse(button.nativeOnly());
-        assertEquals(button.id(), canvas.hit(button.x() + button.w() / 2, button.y() + button.h() / 2));
         var panel = new Rectangle(58, 115, 808, 599);
-        assertTrue(panel.contains(button.x(), button.y(), button.w(), button.h()));
+        assertEquals(4, canvas.controls.size());
+        assertNotNull(canvas.find("career_refresh"));
+        for (String id : TABS) assertNotNull(canvas.find(id));
+        for (var button : canvas.controls) {
+            assertFalse(button.nativeOnly());
+            assertEquals(button.id(), canvas.hit(button.x() + button.w() / 2, button.y() + button.h() / 2));
+            assertTrue(panel.contains(button.x(), button.y(), button.w(), button.h()));
+        }
         int[] pixels = image.getRGB(0, 0, image.getWidth(), image.getHeight(), null, 0, image.getWidth());
         for (int i = 0; i < pixels.length; i++) {
             if (pixels[i] != 0) assertTrue(panel.contains(i % image.getWidth(), i / image.getWidth()));

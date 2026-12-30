@@ -42,6 +42,7 @@ final class StudioCommands {
                     new Field("key", type("string").set("enum", JSON.valueToTree(KEYS)),
                             value -> value.isTextual() && KEYS.contains(value.textValue()))),
             new Spec("press", "Use an exact id from state.controls with nativeOnly set to false. "
+                    + "In CAREER, career_basics, career_research and career_results select achievement pages. "
                     + "In DAILY, post opens POST, moment opens a bookmark in REPORT and calendar opens REPORT. "
                     + "Room settings and reminder edits are desktop-only. calendar_prev, calendar_next and calendar_today navigate. "
                     + "calendar_cell_0..41 count from state.calendarFirst (Monday). Check state.calendarDate, "

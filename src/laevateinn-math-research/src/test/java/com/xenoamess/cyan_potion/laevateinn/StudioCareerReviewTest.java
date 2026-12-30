@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -182,7 +183,9 @@ class StudioCareerReviewTest {
         book.saveRun(first.id(), first.abandon());
         var second = collide(start(5));
         book.saveRun(second.id(), second.abandon());
-        assertEquals(0, career.refresh(book).affection());
+        var before = career.refresh(book);
+        assertEquals(0, before.affection());
+        assertEquals(Set.of(Career.Achievement.MANUAL_TOPIC, Career.Achievement.FIRST_PROJECT), before.achievements());
         try (var session = new ResearchSession(home, profile, false)) {
             press(session, "career", "career_review", "career_review_next", "career_review_prev", "career_review_back");
             assertEquals(0, session.career.affection());
@@ -208,7 +211,7 @@ class StudioCareerReviewTest {
         }
         var summary = career.refresh(book);
         assertEquals(2, summary.reviewedTargets().size());
-        assertTrue(summary.achievements().isEmpty());
+        assertEquals(before.unlockedAt(), summary.unlockedAt());
         assertEquals(0, summary.completed());
         assertEquals(0.5, career.refresh(new Notebook(home, profile, home.resolve("other"))).affection());
         var visitor = home.resolve("visitor");

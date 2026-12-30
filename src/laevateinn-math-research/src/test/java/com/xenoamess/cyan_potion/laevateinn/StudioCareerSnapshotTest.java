@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.career.Career;
+import com.xenoamess.cyan_potion.laevateinn.career.Career.Achievement;
 import com.xenoamess.cyan_potion.laevateinn.career.Evidence;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
@@ -12,13 +13,12 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.InstantSource;
+import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.UUID;
 
-import static com.xenoamess.cyan_potion.laevateinn.career.Career.Achievement.ACCEPTED;
-import static com.xenoamess.cyan_potion.laevateinn.career.Career.Achievement.ZONE_ONE;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioCareerSnapshotTest {
@@ -46,11 +46,36 @@ final class StudioCareerSnapshotTest {
         return ledger;
     }
 
-    @Test void correctionDuringRefreshCannotSplitBadgesAndDecisionStatistics() throws IOException {
+    @Test void reopeningPreservesTheFirstRecordedMinuteAndOnlyMarksRecoveredAwards() throws IOException {
+        var notebook = new Notebook(profile, profile);
+        var card = notebook.topics().add("First question", "Is the path unique?");
+        new Career(profile).snapshot(notebook, Evidence.empty(), now, false);
+        notebook.start(card.id(), "", 10);
+        var later = now.instant().plusSeconds(7200);
+        var page = new StudioCareer(profile);
+        page.refresh(notebook, InstantSource.fixed(later));
+        var badges = page.visibleBadges();
+        var local = ZoneId.systemDefault();
+        assertTrue(badges.contains(new StudioCareer.Badge(Achievement.MANUAL_TOPIC, true,
+                StudioCareer.firstRecord(now.instant(), false, local))));
+        assertTrue(badges.contains(new StudioCareer.Badge(Achievement.FIRST_PROJECT, true,
+                StudioCareer.firstRecord(later, true, local))));
+
+        var reopened = new StudioCareer(profile);
+        reopened.refresh(new Notebook(profile, profile), InstantSource.fixed(later.plusSeconds(3600)));
+        assertEquals(badges, reopened.visibleBadges());
+        assertArrayEquals(render(page), render(reopened));
+    }
+
+    @Test void correctionDuringRefreshCannotSplitPlayerStatisticsOrUnlockBadges() throws IOException {
         var writer = register(article(2025));
         var notebook = new Notebook(profile, profile);
         var page = new StudioCareer(profile);
         page.refresh(notebook, now);
+        var journal = page.journal();
+        assertEquals(1, journal.accepted());
+        assertEquals(1, journal.zoneOne());
+        assertTrue(journal.decisions().rate().contains("1/1（100%）"));
         int[] verified = render(page);
 
         // The clock is sampled after the archive read. Interleave another window's correction there.
@@ -60,11 +85,16 @@ final class StudioCareerSnapshotTest {
             return now.instant();
         });
         assertArrayEquals(verified, render(page));
+        assertEquals(journal, page.journal());
         page.refresh(notebook, now);
-        var revised = render(page);
-        assertNotEquals(verified[470 * 900 + 511], revised[470 * 900 + 511]);
-        assertEquals(verified[577 * 900 + 106], revised[577 * 900 + 106]);
-        assertFalse(Arrays.equals(verified, 665 * 900, 686 * 900, revised, 665 * 900, 686 * 900));
+        assertFalse(Arrays.equals(verified, render(page)));
+        assertEquals(0, page.journal().accepted());
+        assertEquals(1, page.journal().zoneOne());
+        assertTrue(page.journal().decisions().rate().contains("待核 1"));
+        for (String id : new String[]{"career_basics", "career_research", "career_results"}) {
+            page.selectTab(id);
+            assertEquals("0 / 6", StudioCareer.count(page.visibleBadges()));
+        }
         assertEquals(0, page.affection());
     }
 
@@ -77,14 +107,20 @@ final class StudioCareerSnapshotTest {
         assertTrue(before.summary().achievements().isEmpty());
         assertEquals(Type.SUBMITTED, before.submitted().getFirst().status());
         var original = career.snapshot(notebook, Evidence.empty(), now);
-        assertEquals(Set.of(ACCEPTED, ZONE_ONE), original.summary().achievements());
+        assertTrue(original.summary().achievements().isEmpty());
+        assertTrue(original.summary().unlockedAt().isEmpty());
+        assertEquals(Set.of("p"), original.summary().accepted());
+        assertEquals(Set.of("p"), original.summary().published());
         assertEquals(Set.of("p"), original.summary().zoneOne());
         assertFalse(original.toString().contains(checked.reference()));
 
         var wrongYear = article(2024);
         writer.correct(attempt, published.id(), wrongYear, "Used the UTC year");
         var revised = new Career(profile).snapshot(notebook, Evidence.empty(), now).summary();
-        assertEquals(Set.of(ACCEPTED), revised.achievements());
+        assertTrue(revised.achievements().isEmpty());
+        assertTrue(revised.unlockedAt().isEmpty());
+        assertEquals(Set.of("p"), revised.accepted());
+        assertTrue(revised.zoneOne().isEmpty());
         assertEquals(Set.of("p"), revised.published());
         var corrected = article(2025);
         for (int i = 0; i < 2; i++) {

@@ -72,6 +72,12 @@ public final class Notebook {
     private Object collectionKey;
     private final PaperStore store;
     private final TopicPool topics;
+    private volatile java.util.function.Consumer<String> researchSaved = _ -> {};
+
+    /** Observe durable research changes in this notebook. Reads and imports do not trigger this callback. */
+    public void onResearchSaved(java.util.function.Consumer<String> listener) {
+        researchSaved = listener;
+    }
     private final RuleLoader rules;
     private final LessonBook lessons;
     private final LinkedHashMap<String, String> verifiedTitles = new LinkedHashMap<>();
@@ -527,7 +533,9 @@ public final class Notebook {
         checkDuplicate(id, card, newOnly);
         // Lock order is collection, then pool, then paper. Recheck the exact card after the
         // potentially long archive scan and prevent reappraisal until the link is durable.
-        return topics.openAndLink(card, id, () -> initialize(card, id, choice, limit, newOnly, harness));
+        var opened = topics.openAndLink(card, id, () -> initialize(card, id, choice, limit, newOnly, harness));
+        researchSaved.accept(id);
+        return opened;
     }
 
     private Paper initialize(Card card, String id, LeanToolchains.Selection choice, int limit, boolean newOnly,
@@ -765,6 +773,16 @@ public final class Notebook {
 
     /** Append trusted workflow transitions, rejecting stale snapshots and foreign IDs. */
     public synchronized ResearchRun saveRun(String paperId, ResearchRun next) throws IOException {
+        var saved = commitRun(paperId, next);
+        if (!saved.history().isEmpty()) {
+            var last = saved.history().getLast();
+            if (last.report() != null || last.instructionReceipt() != null || saved.status() == ResearchRun.Status.SHELVED)
+                researchSaved.accept(paperId);
+        }
+        return saved;
+    }
+
+    private ResearchRun commitRun(String paperId, ResearchRun next) throws IOException {
         checkCollection();
         // Compare the exact bytes under PaperStore's writer lock, including edits from other processes.
         var expected = store.readEvidence(paperId, STATE);
@@ -899,6 +917,14 @@ public final class Notebook {
         T read(PaperStore.WorkflowSource entry, Kind kind, Optional<ResearchRun> run, Optional<Card> origin);
     }
 
+    /** Project one checked paper after saving, without scanning other papers in the collection. */
+    public <T> T readPaper(String id, ShelfReader<T> reader) throws IOException {
+        return store.readWorkflow(id, (entry, bytes) -> {
+            var view = workflowView(decode(id, bytes));
+            return reader.read(entry, view.kind(), view.run(), view.origin());
+        });
+    }
+
     /** Read a fresh shelf, decoding the kind, run and original card from the same checked checkpoint. */
     public <T> PaperStore.WorkflowBatch<T> readShelf(ShelfReader<T> reader) throws IOException {
         return store.readWorkflows((entry, bytes) -> {
@@ -917,7 +943,9 @@ public final class Notebook {
      * Zero means no manuscript existed. A stale editor must reload and reconcile its changes.
      */
     public synchronized Paper saveDraft(String paperId, int expectedEdition, String title, String body) throws IOException {
-        return withEditionLock(paperId, () -> appendDraft(paperId, expectedEdition, title, body));
+        var saved = withEditionLock(paperId, () -> appendDraft(paperId, expectedEdition, title, body));
+        researchSaved.accept(paperId);
+        return saved;
     }
 
     private record Base(State state, String source) { }
@@ -971,7 +999,7 @@ public final class Notebook {
         byte[] record = JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(build);
         synchronized (this) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            return withEditionLock(id, () -> {
+            var article = withEditionLock(id, () -> {
                 if (!before.equals(base(id, expectedEdition)) || Thread.currentThread().isInterrupted()) {
                     throw new IOException("排版期间稿件或研究任务已变化，请重新核对。");
                 }
@@ -979,6 +1007,8 @@ public final class Notebook {
                 if (!articleBuildVerified(id, number)) throw new IOException("构建已写入，但回读核对未通过。");
                 return saved;
             });
+            researchSaved.accept(id);
+            return article;
         }
     }
 

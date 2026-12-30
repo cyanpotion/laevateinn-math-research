@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Set;
 
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site.SANDBOX;
 import static org.junit.jupiter.api.Assertions.*;
@@ -56,7 +57,8 @@ final class SandboxCareerFlowTest {
         var after = new Career(profile).refresh(reopened);
         assertEquals(before, after);
         assertTrue(after.accepted().isEmpty() && after.published().isEmpty() && after.zoneOne().isEmpty());
-        assertTrue(after.achievements().isEmpty());
+        assertEquals(Set.of(Career.Achievement.MANUAL_TOPIC, Career.Achievement.FIRST_PROJECT,
+                Career.Achievement.FIRST_DRAFT), after.achievements());
         assertEquals(0, after.affection());
     }
 }

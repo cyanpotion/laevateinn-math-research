@@ -41,6 +41,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -806,8 +807,14 @@ final class FullJourneyTest {
         assertEquals(1.0, career.affection());
         assertEquals(nativeProof ? 0 : 1, career.skipped());
         assertEquals(nativeProof ? Set.of(id) : Set.of(), career.localProofs());
-        assertEquals(nativeProof ? Set.of(Achievement.FIRST_PAPER, Achievement.LOCAL_PROOFS)
-                : Set.of(Achievement.FIRST_PAPER), career.achievements());
+        var earned = EnumSet.of(Achievement.FIRST_DRAW, Achievement.FIRST_PROJECT, Achievement.FIRST_DRAFT,
+                Achievement.OPENING, Achievement.JOURNAL_PLAN, Achievement.REVISION, Achievement.PEER_REVIEW,
+                Achievement.CITATIONS, Achievement.LESSON, Achievement.FIRST_PAPER);
+        if (nativeProof) {
+            earned.add(Achievement.LOCAL_PROOFS);
+            earned.add(Achievement.NO_SKIPS);
+        }
+        assertEquals(earned, career.achievements());
         assertEquals(career, new Career(profile).refresh(reopened));
         if (nativeProof) proofRound.verifyReopened(context, isolatedWorkspace(direct));
         var lessons = new LessonBook(home).inspect(reopened.store(), id, 2);

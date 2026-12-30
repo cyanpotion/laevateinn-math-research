@@ -51,7 +51,10 @@ final class PublicProofReplayTest {
                 StepReport.Meaning.COMPLETE, conclusion, verified.gaps(), verified.receipts()));
         assertEquals(5, run.step());
         desk.saveRun(id, run);
-        assertEquals(Set.of(id), new Career(profile).refresh(desk).localProofs());
+        var firstSummary = new Career(profile).refresh(desk);
+        assertEquals(Set.of(id), firstSummary.localProofs());
+        var unlocked = firstSummary.unlockedAt().get(Career.Achievement.LOCAL_PROOFS);
+        assertNotNull(unlocked);
 
         // The text hash is unchanged. Only the edition pin reveals that the replay is stale.
         Paper second = desk.saveDraft(id, 1, "Equality", BODY);
@@ -77,7 +80,8 @@ final class PublicProofReplayTest {
         assertEquals(1, shelf.completed());
         assertEquals(2, shelf.completions().getFirst().edition());
         assertEquals(Set.of(1, 2, 3, 5, 6), shelf.completions().getFirst().skipped());
-        assertFalse(shelf.achievements().contains(Career.Achievement.LOCAL_PROOFS));
+        assertTrue(shelf.localProofs().isEmpty());
+        assertEquals(unlocked, shelf.unlockedAt().get(Career.Achievement.LOCAL_PROOFS));
 
         // Relabelling an old result with the current revision cannot replace a fresh local check.
         var relabelled = new Evidence(List.of(), Map.of(id, new Evidence.Replay(current, verified)));
@@ -87,6 +91,7 @@ final class PublicProofReplayTest {
         var fresh = new Evidence(List.of(), Map.of(id, new Evidence.Replay(current, rechecked)));
         var updated = career.refresh(reopened, fresh);
         assertEquals(Set.of(id), updated.localProofs());
+        assertEquals(unlocked, updated.unlockedAt().get(Career.Achievement.LOCAL_PROOFS));
         assertEquals(1.0, updated.affection());
         assertEquals(shelf.completions(), updated.completions());
     }

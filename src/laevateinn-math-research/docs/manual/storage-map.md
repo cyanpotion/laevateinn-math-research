@@ -94,7 +94,8 @@
 | --- | --- |
 | `topics/pool.json` 和整个 `topics/`、`topic-weights.txt` | 可能丢失题卡、[待核题及核查记录](../thought-pool.md#继续核查待核题)、[F 废牌与捞回记录](../thought-pool.md#查看和捞回-f-废牌)、抽取批次或配比偏好。仅切换集合时原卡仍会绑定原论文，在新集合找不到对应原稿时需切回 |
 | `studio/card-skin.txt` | [卡牌外观](../thought-pool.md#更换卡牌外观)按玩家档案保存。复制或迁移整个论文集合也不会带走这项设置。新档案缺少该文件时使用「晨昏学院」 |
-| `career/shelf.json`、`studio/room.txt`、`calendar.txt`、`last-reading.tsv`、`goals/`、`lean.txt` | 成果、研究室设置、提醒、阅读位置、个人目标或新论文工具偏好可能缺失 |
+| `career/shelf.json`、`career/achievements.json` | 分别保存首次上架记录和[成就](../career.md#桌面开发版怎样查看成就)的首次登记时间、补登标记。同档切换论文库会保留。只备份论文库可能丢失这些记录，旧档补登无法还原原始解锁时间 |
+| `studio/room.txt`、`calendar.txt`、`last-reading.tsv`、`goals/`、`lean.txt` | 研究室设置、提醒、阅读位置、个人目标或新论文工具偏好可能缺失 |
 | `studio/lean-stable.txt` | 上次确认的 Lean 正式版和时间会丢失。下次启动核对成功后会重新保存。新论文偏好和已有论文的版本锁独立保存 |
 | `identity/book.json`、`accounts/`、`send-accounts.json` | 身份卡、账号顺序、启停状态、用量暂停或发送确认记录可能缺失。身份信息未加密。恢复注册列表不能保证恢复登录。换机、换系统用户或更改档案位置后，请在「账号管理」查看状态，未登录时按[登录说明](../client.md#重开游戏后核对账号)重新登录 |
 | `dispatch/`、`discussions/`、`probes/` | 发送状态、讨论记录和诊断资料可能缺失。曾经送达状态不明的讨论要先核对，避免重复发送 |

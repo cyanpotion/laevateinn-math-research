@@ -66,15 +66,20 @@ class SubmissionPublicationTest {
         var career = new Career(profile);
         var summary = career.refresh(notebook);
         assertEquals(Set.of("paper"), summary.accepted());
-        assertFalse(summary.achievements().contains(Career.Achievement.ZONE_ONE));
         assertTrue(summary.published().isEmpty());
+        assertTrue(summary.zoneOne().isEmpty());
+        assertTrue(summary.achievements().isEmpty());
         assertEquals(0, restored.statistics().publishedPapers());
         assertEquals(legacy, Files.readString(file));
 
         var fixed = restored.correct(id, original.id(), publication(article), "Checked the journal page");
         assertEquals("10.5072/zenodo.123", fixed.history().get(2).event().article().journalDoi());
         assertEquals(1, restored.statistics().publishedPapers());
-        assertTrue(career.refresh(notebook).achievements().contains(Career.Achievement.ZONE_ONE));
+        var corrected = career.refresh(notebook);
+        assertEquals(Set.of("paper"), corrected.accepted());
+        assertEquals(Set.of("paper"), corrected.published());
+        assertEquals(Set.of("paper"), corrected.zoneOne());
+        assertTrue(corrected.achievements().isEmpty());
     }
 
     @ParameterizedTest
