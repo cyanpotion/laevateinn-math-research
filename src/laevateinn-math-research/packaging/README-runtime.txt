@@ -261,9 +261,11 @@ runtime/codex/{codex}/codex-resources/voice/sources.json。
 在上方游戏源码仓库切换到该提交，打开 src/laevateinn-math-research/docs/asset-provenance.md。
 若只看到开发版号或引擎提交，请向提供方索取这批游戏的提交号。
 
-第三方源码附包
+游戏和第三方源码附包
 
 请在取得同版游戏的发布页或离线介质中查找 SOURCE-MATERIALS.md 和根目录的 SHA256SUMS。
+两个平台共用 Laevateinn-game-sources.zip，其中有本版游戏和引擎源码、许可及构建说明。
+开发仓库无法访问时也可以通过此附包取得这些文件，详见包内 README.md。
 Windows 和 Linux 共用 Temurin-25.0.5.1+2-sources.zip（Java 源码和构建脚本）及
 codex-{codex}-voice-sources.zip（九份原生语音库源码及部分构建材料，不含完整 Codex 宿主）。
 Linux 另有 codex-{codex}-bwrap-sources.zip，内含源码和重链接脚本，操作见 ZIP 内的 README.md。

@@ -23,6 +23,9 @@ def put(path, data):
 class SourceKitsTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.commit = "a" * 40
+        self.game = self.enterContext(patch.object(kits.game_sources, "verify"))
+        put(self.root / kits.game_sources.NAME, b"game sources")
         put(self.root / "SOURCE-MATERIALS.md", b"index")
         put(self.root / kits.VOICE, b"voice")
         put(self.root / kits.BWRAP, b"bwrap")
@@ -50,10 +53,12 @@ class SourceKitsTest(unittest.TestCase):
         self.linux = self.enterContext(patch.object(kits.bwrap_sources, "check_runtime"))
 
     def test_cross_check_and_root_inventory(self):
-        expected = ("SOURCE-MATERIALS.md", kits.JAVA, kits.VOICE, kits.BWRAP,
+        expected = ("SOURCE-MATERIALS.md", kits.JAVA, kits.VOICE, kits.BWRAP, kits.game_sources.NAME,
                     "windows/SHA256SUMS", "linux/SHA256SUMS")
-        self.assertEqual(kits.release_sums(self.root),
+        self.assertEqual(kits.release_sums(self.root, self.commit),
                          {name: sha((self.root / name).read_bytes()) for name in expected})
+        self.game.assert_called_once_with(self.commit, self.root / "windows", self.root / "linux",
+                                          self.root / kits.game_sources.NAME)
         self.java.assert_called_once_with(self.root / kits.JAVA)
         self.assertEqual(self.voice.call_args_list, [
             call(self.root / kits.VOICE, runtime) for runtime in self.runtimes.values()
@@ -65,9 +70,20 @@ class SourceKitsTest(unittest.TestCase):
     def test_split_locations_need_no_root_listing(self):
         (self.root / "SOURCE-MATERIALS.md").unlink()
         with self.assertRaises(FileNotFoundError):
-            kits.release_sums(self.root)
+            kits.release_sums(self.root, self.commit)
         sums = kits.verify(self.root / "windows", self.root / "linux", self.root)
         self.assertEqual(set(sums), {kits.JAVA, kits.VOICE, kits.BWRAP})
+
+        self.game.assert_not_called()
+
+    def test_missing_game_sources_or_wrong_revision(self):
+        self.game.side_effect = ValueError("Different game commit")
+        with self.assertRaisesRegex(ValueError, "Different game commit"):
+            kits.release_sums(self.root, "b" * 40)
+        self.game.side_effect = None
+        (self.root / kits.game_sources.NAME).unlink()
+        with self.assertRaises(FileNotFoundError):
+            kits.release_sums(self.root, self.commit)
 
     def test_mismatch(self):
         voice = kits.codex_sources.VOICE / "manifest.json"
@@ -82,13 +98,13 @@ class SourceKitsTest(unittest.TestCase):
                 original = path.read_bytes()
                 path.write_bytes(data)
                 with self.assertRaisesRegex(ValueError, reason):
-                    kits.release_sums(self.root)
+                    kits.release_sums(self.root, self.commit)
                 path.write_bytes(original)
 
     def test_documents_list_current_archives(self):
         for name in ("SOURCE-MATERIALS.md", "README-runtime.txt"):
             contents = Path(__file__).with_name(name).read_text("utf-8")
-            for archive in (kits.JAVA, kits.VOICE, kits.BWRAP):
+            for archive in (kits.game_sources.NAME, kits.JAVA, kits.VOICE, kits.BWRAP):
                 self.assertIn(archive, contents.replace("{codex}", kits.package.codex.VERSION))
 
 

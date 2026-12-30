@@ -60,27 +60,38 @@ py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_openal.py
 
 ## 交付两平台的源码附包
 
-将同一版本的两份干净发行目录分别放在交付根目录的 `windows` 和 `linux` 下。在根目录按以下说明准备三份独立的 ZIP，保留文件名。已有同版附包时也可直接核验复用。打包器不会另行下载或代发这些文件。
+将同一版本的两份干净发行目录分别放在交付根目录的 `windows` 和 `linux` 下。在根目录按以下说明准备四份独立的 ZIP，保留文件名。已有同版附包时也可直接核验复用。打包器不会另行下载或代发这些文件。
 
+- [游戏与引擎源码](game-sources.md)对应本次发布的游戏提交及其引擎子模块指针。将 `Laevateinn-game-sources.zip` 放在玩家可直接取得的同版下载位置，不能只给出私有仓库链接。
 - [Temurin 源码与构建脚本](temurin-sources.md)供两个平台共用，包含两端的 `runtime/java/release` 原件。
 - [Codex 语音库源码](codex-sources.md)供两个平台共用。另请核查 Windows CRT 的分发条件。
 - [Codex bwrap 源码与重链接材料](bwrap-sources.md)仅用于 Linux。
 
-将[交付说明](SOURCE-MATERIALS.md)复制到根目录，补记本次游戏及引擎提交。以下命令在仓库根目录运行。先核验两平台目录，再离线核验游戏 JAR 一致性、Temurin 版本记录、两端的 Codex 语音库及来源、Linux bwrap 与两端随包的 OpenAL Soft 源码归档。脚本不会启动游戏、解压到发行目录或覆盖清单。
+以下命令在构建此版本的游戏仓库根目录运行，使用本地已有的 Git 对象。首次制作时在外层目录中放好两端成品和上述三份第三方附包。按实际构建提交设置 `$commit`，验证已有发行物时不要改写原[交付说明](SOURCE-MATERIALS.md)或重新制作游戏源码包。先核验两平台目录，再离线核验游戏 JAR 一致性、Temurin 版本记录、两端的 Codex 语音库及来源、Linux bwrap 与两端随包的 OpenAL Soft 源码归档。脚本不会启动游戏、解压到发行目录或覆盖清单。
 
 ```powershell
 $packaging = '.\src\laevateinn-math-research\packaging'
 $root = 'Z:\cyan_potion\releases\Laevateinn-test'
+$commit = git rev-parse --verify HEAD
+if ($LASTEXITCODE) { throw 'Game commit' }
+$engine = git rev-parse --verify "$($commit):engine/cyan_potion"
+if ($LASTEXITCODE) { throw 'Engine commit' }
+# 仅首次制作执行以下五行
+$note = Join-Path $root 'SOURCE-MATERIALS.md'
+if (Test-Path -LiteralPath $note) { throw 'Source note already exists' }
+[IO.File]::WriteAllText($note, [IO.File]::ReadAllText("$packaging\SOURCE-MATERIALS.md") + "`n游戏提交 $($commit)，引擎提交 $($engine)。`n", [Text.UTF8Encoding]::new($false))
+py -3 -I -B -X utf8 "$packaging\game_sources.py" bundle --commit $commit --release-root $root --output "$root\Laevateinn-game-sources.zip"
+if ($LASTEXITCODE) { throw 'Game source kit' }
 node "$packaging\verify-inventory.mjs" windows "$root\windows"
 if ($LASTEXITCODE) { throw 'Windows inventory' }
 node "$packaging\verify-inventory.mjs" linux "$root\linux"
 if ($LASTEXITCODE) { throw 'Linux inventory' }
-$sums = py -3 -I -B -X utf8 "$packaging\verify_source_kits.py" --release-root $root
+$sums = py -3 -I -B -X utf8 "$packaging\verify_source_kits.py" --release-root $root --commit $commit
 if ($LASTEXITCODE) { throw 'Source kits' }
 $sums | Out-File -LiteralPath "$root\SHA256SUMS" -Encoding ascii -NoClobber
 ```
 
-根清单记录说明文件、三份 ZIP 和两份平台清单的摘要。已有根清单时，用 `Compare-Object (Get-Content -LiteralPath "$root\SHA256SUMS") $sums -CaseSensitive` 替代最后一行，输出应为空。仅检查分散存放的材料时，将 `--release-root $root` 换成 `--windows $windows --linux $linux --sources $sources`，分别传入两平台目录和三份 ZIP 的共同目录。此模式仅输出三份 ZIP 的摘要。
+根清单记录说明文件、四份 ZIP 和两份平台清单的摘要。已有根清单时，用 `Compare-Object (Get-Content -LiteralPath "$root\SHA256SUMS") $sums -CaseSensitive` 替代最后一行，输出应为空。仅检查分散存放的第三方材料时，将 `--release-root $root --commit $commit` 换成 `--windows $windows --linux $linux --sources $sources`，分别传入两平台目录和三份 ZIP 的共同目录。此模式仅输出三份第三方 ZIP 的摘要，不能用来核对完整的发行根清单。
 
 将根清单、交付说明和对应 ZIP 与两平台包放在同一发布页或离线介质，逐个验证可下载、可核验。内部文件核对无法确认收件人的可访问性、库的重新构建能力或适用的分发条件。
 
