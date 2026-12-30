@@ -64,7 +64,10 @@ final class StudioTransfer {
                 }
                 return () -> {
                     if (!idle(room, source)) return;
-                    String prompt = preview.report() + "\n\n原库　" + source + "\n新库　" + target
+                    String prompt = preview.report()
+                            + "\n\n工作稿只复制已存入论文库的部分。未入库的正文修改、实验文件和笔记"
+                            + "仍在原游戏目录下的 research-workspaces/，请另行备份。"
+                            + "\n\n原库　" + source + "\n新库　" + target
                             + "\n\n确认后复制以上材料。原目录保持不变。";
                     room.edit("核对后复制到本机新目录 · 主笔工作目录 research-workspaces 留在游戏目录下，请另行备份。", prompt, answer -> {
                         if (!idle(room, source) || !answer.equals(prompt)) return;

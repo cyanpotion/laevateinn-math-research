@@ -80,11 +80,15 @@ class StudioTransferTest {
             Path original = room.collection;
             id = room.paper.id();
             var directory = room.paper.directory().getFileName();
+            Files.writeString(room.paper.directory().resolve("library-note.md"), "untracked library note");
             Path work = Files.createDirectories(root.resolve("installation/research-workspaces/paper-" + id));
             Path notes = Files.writeString(work.resolve("notes.txt"), "local scratch");
             choose(room, destination);
             var first = dialog(room);
             assertTrue(first.title.contains("research-workspaces") && first.title.contains("另行备份"), first.title);
+            assertTrue(first.text.contains("工作稿只复制已存入论文库的部分")
+                    && first.text.contains("未入库的正文修改、实验文件和笔记")
+                    && first.text.contains("仍在原游戏目录"), first.text);
             assertFalse(Files.exists(destination));
             first.callback.accept(first.text + "changed");
             assertFalse(Files.exists(destination));
@@ -94,6 +98,8 @@ class StudioTransferTest {
             assertWorkspaceNotice(second);
             assertEquals(original, room.collection);
             assertTrue(Files.isDirectory(destination.resolve(directory).resolve(".git")));
+            assertEquals("untracked library note",
+                    Files.readString(destination.resolve(directory).resolve("library-note.md")));
             assertFalse(Files.exists(destination.resolve("research-workspaces")));
             assertFalse(Files.exists(destination.resolve(directory).resolve("notes.txt")));
             second.confirm();
