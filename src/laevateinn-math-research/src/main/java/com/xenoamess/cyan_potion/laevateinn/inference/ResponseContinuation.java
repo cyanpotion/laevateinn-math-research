@@ -51,7 +51,7 @@ final class ResponseContinuation {
 
     static boolean recoverable(Failure failure, int reconnects) {
         if (reconnects >= MAX_RECONNECTS || failure.protocolIssue() != ProtocolIssue.UNKNOWN) return false;
-        if (failure.retryableFailedResponse) return true;
+        if (failure.retryableFailedResponse || failure.capacityDelay != null) return true;
         if (failure.kind() != Kind.INTERRUPTED) return false;
         // Explicit HTTP errors, refusals and invalid events are never connection loss.
         if (failure.status() == 0) return failure.code().equals("headers_interrupted");

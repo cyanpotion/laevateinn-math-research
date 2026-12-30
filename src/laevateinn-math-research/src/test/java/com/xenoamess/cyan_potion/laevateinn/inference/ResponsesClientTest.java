@@ -385,6 +385,24 @@ class ResponsesClientTest {
     }
 
     @Test
+    void onlyExplicitCapacityAdviceCanResumeAfterTheHttpRetrySequence() throws Exception {
+        for (String code : List.of("server_is_overloaded", "policy_capacity_unavailable")) {
+            requests.clear();
+            for (int i = 0; i < 5; i++) replies.add(new Reply(503, "{\"error\":{\"code\":\"" + code + "\"}}"));
+            replies.add(new Reply(200, completed(MESSAGE)));
+            assertEquals("已完成", ask(1).text());
+            assertEquals(6, requests.size());
+            assertEquals(1, requests.stream().distinct().count());
+        }
+        for (String body : List.of("{\"error\":{\"code\":\"server_error\"}}", "{\"code\":\"server_is_overloaded\"}")) {
+            requests.clear();
+            for (int i = 0; i < 5; i++) replies.add(new Reply(503, body));
+            assertEquals(503, assertThrows(Failure.class, () -> ask(1)).status());
+            assertEquals(5, requests.size());
+        }
+    }
+
+    @Test
     void explicitModelAndEffortErrorsBlockOnlyTheRejectedChoice() {
         replies.add(new Reply(400, """
                 {"error":{"code":"unsupported_value","param":"reasoning.effort","message":"private detail"}}"""));

@@ -111,12 +111,21 @@
 | 顶层 `type=error` 通知含 `error.code=server_error`，随后正常结束但缺完成帧，或正文中途断开 | 2 | 各 2 次，成功 | 各 2 次，成功 |
 | 同样的 `server_error` 通知之后，原流继续返回完整答复 | 1 | 1 次，成功 | 1 次，成功 |
 | `response.failed` 内含 `response.error.code=server_error`，原流后面仍有完整答复 | 1 | 2 次，成功 | 2 次，成功 |
-| `server_is_overloaded`。失败帧后结束、通知后结束、通知后继续返回完整答复 | 3 | 各 1 次，停止 | 各 1 次，停止 |
+| `server_is_overloaded` 无等待提示。失败帧后结束、通知后结束、通知后继续返回完整答复 | 3 | 各 1 次，停止 | 各 1 次，停止 |
 | `invalid_prompt`。失败帧后结束、通知后继续返回完整答复 | 2 | 各 1 次，停止 | 各 1 次，停止 |
 
 **同一错误码要看事件类型。** 原版分别处理[错误通知](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/sse/responses.rs#L426-L430)和[失败事件](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/sse/responses.rs#L491-L495)。像表中 `server_error` 这样不带状态码的[普通通知](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/sse/responses_error.rs#L32-L52)允许继续读原流。通知本身不触发重发，随后断流或缺少完成事件时才按中断处理。[`response.failed`](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/sse/responses_error.rs#L55-L93)结束当前流，按 `response.error` 决定是否另发请求。[明确拒绝](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/error.rs#L140-L256)会停止。直连先核对响应编号、事件序号、状态与错误对象。缺少嵌套错误的失败帧、裸 `error` 对象及 `response.error` 事件均不能触发接续，见[直连回归用例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/inference/ChatTurnsTest.java)。
 
 **仍有差异。** 这 12 组只比较 POST 次数和成败。原版[请求退避带随机浮动](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-client/src/retry.rs#L22-L52)，还可能[从 WebSocket 切到 HTTPS](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/responses_retry.rs#L177-L206)。游戏直连使用 HTTP，连接中断计入流接续。直连还会阻止编号冲突或错误结构不合规的帧触发重试，并按任务核对授权、预算和检索证据。实际等待时长、诊断提示和计费仍可能不同。
+
+### 服务繁忙与等待时间
+
+原版 Codex 0.180.0 的[错误事件解码](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/codex-api/src/sse/responses_error.rs#L25-L93)和[等待时间解析](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/http-client/src/retry_after.rs#L17-L45)给出两种容量错误的接续条件。直连在共享传输层处理，聊天、抽卡和论文工具均适用。
+
+* 仅 `server_is_overloaded` 与 `policy_capacity_unavailable` 采用服务指定的等待时间。失败帧只读 `response.error.headers`，独立错误通知先读 `error.headers`，无有效值再读事件的 `headers`。读取 `Retry-After` 的非负整数秒或 HTTP 日期，过期按零秒。错误文案不决定重连。
+* 对这两类错误，流内没有有效提示时停止。Flex 不可用、拒绝、授权失效及额度不足都不会因这个提示多发请求。HTTP 503 先走原有 HTTP 重试。用完后，仅当错误对象里有对应容量码且 HTTP 响应头有合法建议时，才按同轮流接续规则继续。每次接续前再次核对授权。流式草稿和刚才看过的网页仍只作线索。
+* 12 月 30 日用随包原版和本机合成服务跑 15 场。两类容量错误提示 1 秒时，第二次 POST 实测相隔 1,007 至 1,021 毫秒。连续繁忙且每次有提示时共 6 次 POST。连续 5 个携带建议的 503 后第 6 次成功，应用只收到 1 次原版重连通知。未用这些数字推断真实订阅的扣量。
+* 旧直连把三种服务繁忙都记为 `BUSY`，没有保存原始提示。旧账无法判定某次中断能否按新逻辑继续。不会据此自动重发历史委托。
 
 ### 直连抽卡如何接续
 

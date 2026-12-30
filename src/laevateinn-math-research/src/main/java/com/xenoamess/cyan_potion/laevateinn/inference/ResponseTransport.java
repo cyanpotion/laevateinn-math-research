@@ -115,7 +115,12 @@ final class ResponseTransport implements AutoCloseable {
     }
 
     private Duration httpDelay(Failure failure, int retries) {
-        String hint = failure.retryAfter().strip();
+        Duration advised = retryDelay(failure.retryAfter());
+        return advised != null ? advised : httpBackoff.multipliedBy(1L << retries);
+    }
+
+    private static Duration retryDelay(String header) {
+        String hint = header.strip();
         if (!hint.isEmpty()) {
             try {
                 if (hint.chars().allMatch(c -> c >= '0' && c <= '9')) return Duration.ofSeconds(Long.parseLong(hint));
@@ -126,7 +131,33 @@ final class ResponseTransport implements AutoCloseable {
                 // Ignore malformed advice. Never pass server text to the UI.
             }
         }
-        return httpBackoff.multipliedBy(1L << retries);
+        return null;
+    }
+
+    private static Duration retryDelay(JsonNode headers) {
+        if (!headers.isObject()) return null;
+        for (var field : headers.properties()) {
+            if (!field.getKey().equalsIgnoreCase("Retry-After")) continue;
+            var value = field.getValue();
+            if (!value.isTextual() && !value.isIntegralNumber()) return null;
+            String header = value.asText();
+            if (header.chars().anyMatch(ch -> ch != '\t' && (ch < 32 || ch > 126))) return null;
+            return retryDelay(header);
+        }
+        return null;
+    }
+
+    // Codex 0.180.0 accepts a server-directed delay for exactly these capacity errors.
+    // Only an error notification can supply fallback headers on the event itself.
+    private static boolean directedCapacity(Failure failure) {
+        return "server_is_overloaded".equals(failure.code()) || "policy_capacity_unavailable".equals(failure.code());
+    }
+
+    private static void capacityAdvice(Failure failure, JsonNode error, JsonNode event) {
+        if (failure.stopReason != StreamCause.BUSY || failure.kind() != Kind.FAILED || !directedCapacity(failure))
+            return;
+        failure.capacityDelay = retryDelay(error.path("headers"));
+        if (failure.capacityDelay == null && event != null) failure.capacityDelay = retryDelay(event.path("headers"));
     }
 
     JsonNode models(String token) throws IOException, InterruptedException {
@@ -232,9 +263,9 @@ final class ResponseTransport implements AutoCloseable {
                 return exchange(request, stream, windows, (input, receipt) -> readStream(input, receipt, stream));
             } catch (Failure failure) {
                 boolean http = ResponseContinuation.temporaryHttp(failure);
-                boolean reconnect = stream.end == StreamEnd.OPEN && (http
-                        ? httpRetries < ResponseContinuation.MAX_HTTP_RETRIES
-                        : ResponseContinuation.recoverable(failure, reconnects));
+                boolean retryHttp = http && httpRetries < ResponseContinuation.MAX_HTTP_RETRIES;
+                boolean reconnect = stream.end == StreamEnd.OPEN
+                        && (retryHttp || ResponseContinuation.recoverable(failure, reconnects));
                 // Report the same local reason to the player and the per-POST ledger.
                 if (!reconnect && failure.retryableFailedResponse)
                     failure.stopReason = ResponsesClient.StreamCause.RETRIES_EXHAUSTED;
@@ -245,14 +276,17 @@ final class ResponseTransport implements AutoCloseable {
                 if (!reconnect) throw failure;
                 checkActive();
                 Duration delay;
-                if (http) {
+                if (retryHttp) {
                     // Repeat exactly this payload, including a previous stream's continuation or tool results.
                     delay = httpDelay(failure, httpRetries++);
                     if (delay.compareTo(streamIdle) >= 0) throw failure;
                 } else {
                     httpRetries = 0;
-                    delay = backoff.multipliedBy(1L << reconnects++);
-                    payload = stream.bounds.encode(continuation.resume(body, stream.displayed.shown.toString()));
+                    delay = failure.capacityDelay != null ? failure.capacityDelay : backoff.multipliedBy(1L << reconnects);
+                    reconnects++;
+                    // A directed 503 starts the next HTTP retry sequence for the exact payload.
+                    // Only a stream failure can add new provisional text or pages.
+                    if (!http) payload = stream.bounds.encode(continuation.resume(body, stream.displayed.shown.toString()));
                 }
                 stream.signal(Phase.RETRYING);
                 checkActive();
@@ -485,7 +519,11 @@ final class ResponseTransport implements AutoCloseable {
                     error = JSON.missingNode();
                 }
                 String shape = error.has("detail") ? "detail" : error.has("error") ? "error" : "other";
-                throw receipt.serviceFailure(error, shape);
+                var failure = receipt.serviceFailure(error, shape);
+                if (receipt.status == 503 && error.path("error").isObject() && directedCapacity(failure)) {
+                    failure.capacityDelay = retryDelay(failure.retryAfter());
+                }
+                throw failure;
             }
             readingStream = stream != null;
             JsonNode result = decoder.read(body, receipt);
@@ -867,6 +905,7 @@ final class ResponseTransport implements AutoCloseable {
                     }
                     Failure failure = receipt.serviceFailure(response, type);
                     failure.stopReason = ResponseContinuation.stopReason(failure, response.get("error"));
+                    capacityAdvice(failure, response.get("error"), null);
                     failure.retryableFailedResponse = failure.stopReason == null;
                     throw failure;
                 }
@@ -879,6 +918,7 @@ final class ResponseTransport implements AutoCloseable {
                             && !event.hasNonNull("status") && !event.hasNonNull("response")
                             && !event.hasNonNull("code")) {
                         failure.stopReason = ResponseContinuation.stopReason(failure, event.get("error"));
+                        capacityAdvice(failure, event.get("error"), event);
                         if (failure.stopReason == null) {
                             responseId = bound;
                             if (event.hasNonNull("sequence_number"))

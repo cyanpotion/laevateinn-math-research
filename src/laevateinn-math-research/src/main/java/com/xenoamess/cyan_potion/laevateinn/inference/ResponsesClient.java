@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.net.ProxySelector;
 import java.net.URI;
 import java.text.Normalizer;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -123,7 +124,7 @@ public final class ResponsesClient implements AutoCloseable {
             Objects.requireNonNull(cause);
             if (reconnectAllowed && switch (cause) {
                 case STREAM_TEMPORARY, STREAM_UNKNOWN_ERROR, MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT,
-                        TLS_INTERRUPTED, NETWORK_INTERRUPTED, SERVICE_UNAVAILABLE -> false;
+                        TLS_INTERRUPTED, NETWORK_INTERRUPTED, SERVICE_UNAVAILABLE, BUSY -> false;
                 default -> true;
             }) throw new IllegalArgumentException("Unrecoverable stream");
         }
@@ -161,6 +162,7 @@ public final class ResponsesClient implements AutoCloseable {
         // Set only by the SSE parser after checking the envelope, identifiers and sequence.
         boolean retryableFailedResponse;
         StreamCause stopReason;
+        Duration capacityDelay;
 
         Failure(Kind kind, String code) {
             this(kind, code, "", 0, "", "local", "");

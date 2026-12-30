@@ -136,6 +136,58 @@ class ChatTurnsTest {
         assertEquals(List.of(id, id), List.copyOf(clientIds));
     }
 
+    @Test void capacityDelayFollowsTheNativeEventAndHeaderPrecedence() throws Exception {
+        String failed = failed("server_is_overloaded");
+        String notice = """
+                data: {"type":"error","headers":{"Retry-After":"0"},"error":{"code":"policy_capacity_unavailable"}}
+
+                """;
+        for (String frame : List.of(
+                failed.replace("\"code\":", "\"headers\":{\"rEtRy-AfTeR\":0},\"code\":"),
+                failed.replace("\"code\":", "\"headers\":{\"Retry-After\":\"Mon, 01 Jan 2024 00:00:00 GMT\"},\"code\":"),
+                notice,
+                notice.replace("\"code\":", "\"headers\":{\"Retry-After\":\"bad\"},\"code\":"))) {
+            replies.add(frame);
+            replies.add(completed(MESSAGE));
+            assertEquals("最终回答", ask(List.of(), "问题", false).text());
+            assertEquals(2, requests.size());
+            assertEquals(requests.remove(), requests.remove());
+        }
+
+        // A nested delay wins over the event delay. A failure's event headers do not count.
+        replies.add(notice.replace("\"code\":", "\"headers\":{\"Retry-After\":\"1\"},\"code\":"));
+        replies.add(completed(MESSAGE));
+        long started = System.nanoTime();
+        assertEquals("最终回答", ask(List.of(), "问题", false).text());
+        assertTrue(System.nanoTime() - started >= 1_000_000_000L);
+        assertEquals(2, requests.size());
+        requests.clear();
+        for (String frame : List.of(
+                failed.replace("\"response\":", "\"headers\":{\"Retry-After\":\"0\"},\"response\":"),
+                failed.replace("private diagnostic", "Please try again in 1s."),
+                failed.replace("\"code\":", "\"headers\":{\"Retry-After\":\"-1\"},\"code\":"),
+                failed.replace("\"code\":", "\"headers\":{\"Retry-After\":\"0.2\"},\"code\":"),
+                notice.replace("policy_capacity_unavailable", "flex_unavailable"),
+                notice.replace("policy_capacity_unavailable", "invalid_prompt"),
+                notice.replace("policy_capacity_unavailable", "insufficient_quota"))) {
+            replies.add(frame);
+            assertThrows(Failure.class, () -> ask(List.of(), "问题", false));
+            assertEquals(1, requests.size(), frame);
+            requests.clear();
+        }
+    }
+
+    @Test void persistentBusyDoesNotRenewTheSameTurnsReconnectAllowance() throws Exception {
+        String frame = failed("policy_capacity_unavailable")
+                .replace("\"code\":", "\"headers\":{\"Retry-After\":\"0\"},\"code\":");
+        for (int i = 0; i < 6; i++) replies.add(frame);
+        replies.add(completed(MESSAGE));
+        var failure = assertThrows(Failure.class, () -> ask(List.of(), "问题", false));
+        assertEquals(ResponsesClient.StreamCause.BUSY, failure.streamCause().orElseThrow());
+        assertEquals(6, requests.size());
+        assertEquals(1, replies.size());
+    }
+
     @Test void failedResponsesFollowTheNativeDecoderForOptionalFields() throws Exception {
         for (String details : List.of("{}", "{\"type\":\"invalid_request_error\",\"code\":null,\"message\":\"x\"}",
                 "{\"code\":\"custom\",\"param\":{\"key\":\"extension\"}}")) {
