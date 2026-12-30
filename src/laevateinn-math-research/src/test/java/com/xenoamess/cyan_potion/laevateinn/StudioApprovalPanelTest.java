@@ -19,6 +19,59 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioApprovalPanelTest {
+    @Test void chatTitleWrapsBetweenFieldsAndKeepsTheWholeUsageWarning() throws IOException {
+        var c = new StudioCanvas();
+        String separator = "  ·  ";
+        String route = "Responses 直连" + separator + "可能消耗 ChatGPT 方案用量";
+        String model = "账号「离线讲义测试」" + separator + "gpt-5.4" + separator + "high";
+        // Reproduce the narrow overflow even when the host uses a different CJK font.
+        c.g = c.frame.createGraphics();
+        try {
+            while (StudioTransferPanel.wrap(c.metrics(18), model + separator + route).size() == 1) model += "W";
+            assertEquals(2, StudioTransferPanel.wrap(c.metrics(18), model + separator + route).size());
+            assertEquals(1, StudioTransferPanel.wrap(c.metrics(18), model).size());
+            assertEquals(1, StudioTransferPanel.wrap(c.metrics(18), route).size());
+        } finally {
+            c.g.dispose();
+        }
+        for (String heading : List.of("确认发送附件", "换号后续聊", "恢复后续聊")) {
+            String body = "第 17 / 187 页\n".repeat(15);
+            var panel = new StudioApprovalPanel(heading, model + separator + route, body, true);
+            var buttons = paint(c, panel);
+            var notes = pixels(c, 181, 66);
+            var first = pixels(c, 264, 368);
+            var warning = pixels(c, 655, 58);
+            assertEquals(buttons, paint(c, new StudioApprovalPanel(heading, model + "\n" + route, body, true)));
+            assertArrayEquals(pixels(c, 181, 66), notes);
+            assertArrayEquals(pixels(c, 264, 368), first);
+            assertArrayEquals(pixels(c, 655, 58), warning);
+            panel.turn(1);
+            paint(c, panel);
+            assertArrayEquals(notes, pixels(c, 181, 66));
+        }
+    }
+
+    @Test void shortAndOversizeChatTitlesKeepTheirOriginalRows() throws IOException {
+        var c = new StudioCanvas();
+        String route = "  ·  原版 Codex  ·  可能消耗 ChatGPT 方案用量";
+        for (String title : List.of("账号「甲」" + route, "账号「" + "长名字".repeat(60) + "」" + route)) {
+            List<String> rows;
+            c.g = c.frame.createGraphics();
+            try {
+                rows = StudioTransferPanel.wrap(c.metrics(18), title);
+            } finally {
+                c.g.dispose();
+            }
+            assertTrue(rows.size() == 1 || rows.size() > 2);
+            String body = "本轮附件 · 1 份";
+            paint(c, new StudioApprovalPanel("确认发送附件", title, body, true));
+            var result = pixels(c, 181, 451);
+            // A non-chat preview uses the original unmodified title layout.
+            paint(c, new StudioApprovalPanel("翻译全文", title, body, false));
+            assertArrayEquals(result, pixels(c, 181, 451));
+        }
+    }
+
     @Test void chatPreviewKeepsTheLastWordsWithTheQuestionAndPreservesConsent() throws IOException {
         var c = new StudioCanvas();
         String title = "账号「演示」\n可能消耗 ChatGPT 方案用量";

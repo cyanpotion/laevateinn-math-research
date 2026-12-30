@@ -1,7 +1,9 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import java.awt.Color;
+import java.awt.FontMetrics;
 import java.awt.GradientPaint;
+import java.util.List;
 import java.util.function.Consumer;
 
 /** Read-only local authorization. The displayed page never changes the material being approved. */
@@ -16,6 +18,7 @@ final class StudioApprovalPanel {
     private final String heading, title, payload;
     private final boolean rebind;
     private final StudioPreviewLayout layout = new StudioPreviewLayout();
+    private List<String> notes = List.of();
     private int page, pages = 1;
     private boolean presented;
 
@@ -35,9 +38,30 @@ final class StudioApprovalPanel {
         return rebind && (heading.equals("换号后续聊") || heading.equals("恢复后续聊"));
     }
 
+    private boolean chatPreview() {
+        return SEND_ATTACHMENTS.equals(heading) || continuingChat();
+    }
+
+    private List<String> titleRows(FontMetrics metrics) {
+        var rows = layout.notes();
+        // Preserve explicit breaks and titles that already continue into the paged body.
+        if (!chatPreview() || rows.size() != 2 || !title.equals(rows.getFirst() + rows.getLast())) return rows;
+        // Keep the route and usage warning together if possible, otherwise move just the warning.
+        String separator = "  ·  ";
+        int usage = title.lastIndexOf(separator);
+        int route = title.lastIndexOf(separator, usage - 1);
+        for (int cut : new int[]{route, usage}) {
+            if (cut <= 0 || cut + separator.length() >= title.length()) continue;
+            String split = title.substring(0, cut) + "\n" + title.substring(cut + separator.length());
+            var fields = StudioTransferPanel.wrap(metrics, split);
+            if (fields.size() == 2) return fields;
+        }
+        return rows;
+    }
+
     private int firstRow(int index, int total) {
         if (index == pages) return total;
-        if (!SEND_ATTACHMENTS.equals(heading) && !continuingChat()) return index * ROWS;
+        if (!chatPreview()) return index * ROWS;
         // Share wrapped rows evenly so a question's last few characters don't get a page of their own.
         return index * (total / pages) + Math.min(index, total % pages);
     }
@@ -46,6 +70,7 @@ final class StudioApprovalPanel {
 
     void cancel() {
         layout.cancel();
+        notes = List.of();
         presented = false;
     }
 
@@ -55,8 +80,9 @@ final class StudioApprovalPanel {
 
     void paint(StudioCanvas c, Consumer<Runnable> onGameThread) {
         c.controls.clear();
-        layout.prepare(c.metrics(TEXT), title, payload, onGameThread);
-        var notes = layout.notes();
+        var metrics = c.metrics(TEXT);
+        layout.prepare(metrics, title, payload, onGameThread);
+        if (!presented && layout.ready()) notes = titleRows(metrics);
         var rows = layout.rows();
         pages = Math.max(1, Math.ceilDiv(rows.size(), ROWS));
         var g = c.g;
