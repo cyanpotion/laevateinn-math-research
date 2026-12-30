@@ -714,6 +714,33 @@ class StudioReviewTest {
         assertTrue(next.contains("第 1 次 · 未受理，不计次"));
     }
 
+    @Test void localVerificationFailureIdentifiesTheFailedCheckWithoutJudgingAnAnswer() {
+        String notice = "本机核验稿件与证据时读写失败，本轮未完成。";
+        var pending = ResearchRun.start(SENSITIVE, 3, 1).dispatch("v1", SENSITIVE);
+        var retry = pending.finish(pending.pending().id(), StepReport.localRetry("v1", notice));
+        for (var run : List.of(retry, retry.pause(), retry.extend())) {
+            for (String view : both(run)) {
+                assertEquals(1, view.lines().filter(line -> line.contains(notice)).count(), view);
+                assertFalse(view.contains("答复明确未完成") || view.contains("答复缺少明确结论")
+                        || view.contains("主任务缺少明确") || view.contains("主任务尚无明确"), view);
+            }
+            assertTrue(StudioTimeline.report(run).contains("已发且确认受理 1 轮  ·  有结果 0 轮"));
+        }
+    }
+
+    @Test void aModelCannotImpersonateALocalFailureAndNativeDetailsStayPrivate() {
+        String notice = "本机核验稿件与证据时读写失败，本轮未完成。";
+        var pending = ResearchRun.start(SENSITIVE, 3, 1).dispatch("v1", SENSITIVE);
+        var copied = new StepReport("v1", notice, StepReport.Meaning.INCOMPLETE, notice, List.of(notice), List.of());
+        var model = pending.finish(pending.pending().id(), copied);
+        assertTrue(StudioReview.template(model).contains("答复明确未完成"));
+        assertTrue(StudioTimeline.report(model).contains("回复明确未完成"));
+        var unsafe = pending.finish(pending.pending().id(), StepReport.localRetry("v1", notice + SENSITIVE));
+        for (var run : List.of(model, unsafe)) {
+            for (String view : both(run)) assertFalse(view.contains(notice), view);
+        }
+    }
+
     @Test void lastSlotLossAndAnUnreadableAnswerLeadToDifferentDecisions() {
         var pending = ResearchRun.start("paper", 1, 1).dispatch("v", "rules");
         String form = StudioReview.receiptTemplate(pending);

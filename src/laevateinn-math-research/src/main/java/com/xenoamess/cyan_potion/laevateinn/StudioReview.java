@@ -783,6 +783,8 @@ final class StudioReview {
         var report = event.report();
         if (report == null) return "缺少本轮报告，请核对研究记录";
         if (ResearchPilot.missingSourceRetry(event)) return "缺少可核对的网页检索来源，意见未采用";
+        String failure = ResearchPilot.localFailure(event);
+        if (!failure.isEmpty()) return failure;
         String verdict = switch (report.meaning()) {
             case COMPLETE -> "答复称已完成，验收条件不足";
             case INCOMPLETE -> "答复明确未完成";
@@ -853,6 +855,12 @@ final class StudioReview {
                     || event.attempt() == null
                     || !run.pending().rulesVersion().equals(event.attempt().rulesVersion()))) {
                 text.append("# 稿件或规范已变化，上轮证据需重新核对。\n");
+                return;
+            }
+            String failure = ResearchPilot.localFailure(event);
+            if (!failure.isEmpty()) {
+                // The current group already shows this diagnosis in its list of attempts.
+                if (event.group() != run.group()) text.append("# 上轮记录 · ").append(failure).append('\n');
                 return;
             }
             text.append("# 上次回执 · 第 ").append(event.group()).append(" 组");

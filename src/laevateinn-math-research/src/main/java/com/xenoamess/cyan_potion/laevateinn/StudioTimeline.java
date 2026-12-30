@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.StudioReviewScores;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -20,6 +21,7 @@ import java.util.stream.Collectors;
 final class StudioTimeline {
     private static final int EVENTS = 24;
     private static final int GAPS = 10;
+    private static final String MISSING_CONCLUSION = "主任务尚无明确完成结论及原句";
     private static final String OPTIMIZATION_GAP = "需核实同刊估计达标或主线已讲透且无可执行改进";
     private static final String[] STEPS = {"选题", "开题与初稿", "选刊", "迭代优化", "本机形式化",
             "审计与修稿", "核验参考文献", "梳理经验与上架"};
@@ -370,9 +372,13 @@ final class StudioTimeline {
             case INTERRUPT -> "受理后中断，未取得结果" + StudioReview.transportReason(history, index);
             case INSTRUCT -> "记录第 " + instruction + " 条本地指令";
             case QUARANTINE -> "版本或指令已变，隔离旧提案";
-            case RETRY -> event.report() != null && event.report().localRetryOnly()
-                    ? "本机检查未通过，本轮结果未采纳"
-                    : retryLabel(event) + scoreNote(event) + "，仍有 " + summary(event).count() + " 项待核";
+            case RETRY -> {
+                String failure = ResearchPilot.localFailure(event);
+                if (!failure.isEmpty()) yield failure;
+                yield event.report() != null && event.report().localRetryOnly()
+                        ? "本机检查未通过，本轮结果未采纳"
+                        : retryLabel(event) + scoreNote(event) + "，仍有 " + summary(event).count() + " 项待核";
+            }
             case BLOCK -> "收到答复，本轮遇到阻碍";
             case PASS -> "本步验收通过" + scoreNote(event);
             case PAUSE -> "暂停研究";
@@ -415,6 +421,10 @@ final class StudioTimeline {
         var report = event.report();
         if (report == null) return new GapSummary(event.gaps().size(), List.of());
         var checks = StudioReview.localChecks(event);
+        if (!ResearchPilot.localFailure(event).isEmpty()) {
+            // The local check stopped before the reply could be judged. Keep the recorded count.
+            checks = checks.stream().filter(gap -> !MISSING_CONCLUSION.equals(gap)).toList();
+        }
         // The optimization stage and the final receipt check can flag the same missing evidence.
         // Only merge a proven local pair. Model text and unattributed legacy entries still count.
         boolean repeated = event.step() == 3 && report.localGaps().contains(OPTIMIZATION_GAP)
@@ -456,7 +466,7 @@ final class StudioTimeline {
                 labels.put(label, label);
             }
         }
-        labels.put("主任务尚无明确完成结论及原句", "主任务尚无明确完成结论及原句");
+        labels.put(MISSING_CONCLUSION, MISSING_CONCLUSION);
         labels.put("回复仍含条件或未完成事项，请核对全文", "回复仍含条件或未完成事项");
         labels.put("请核对盲核会话和表格的独立性", "需核对盲核会话和表格的独立性");
         labels.put("须在两次独立轮次分别提交审稿记录", "需两轮独立审稿记录");
