@@ -39,6 +39,20 @@ class PackageTest(unittest.TestCase):
                          "D:/workspace/game-old/release", "Z:cyan_potion/tmp", "//server/share/cyan_potion/tmp"):
                 self.assertFalse(package.project_directory(Path(name)), name)
 
+    def test_game_license_keeps_repository_notice_and_requires_unmodified_gpl_text(self):
+        original = self.root / "input"
+        package.game_license(original)
+        self.assertEqual((package.ROOT / "LICENSE").read_bytes(), (original / "LICENSE").read_bytes())
+        text = original / "licenses/GPL-3.0.txt"
+        self.assertEqual((package.HERE / "licenses/GPL-3.0.txt").read_bytes(), text.read_bytes())
+        with patch.object(package, "HERE", original):
+            text.write_bytes(text.read_bytes()[:-1])
+            with self.assertRaisesRegex(ValueError, "Unexpected GPLv3 license text"):
+                package.game_license(self.root / "changed")
+            text.unlink()
+            with self.assertRaises(FileNotFoundError):
+                package.game_license(self.root / "missing")
+
     def test_distribute_original_codex_notices_and_fail_on_missing_files(self):
         original = package.HERE / "licenses/codex"
         stage = self.root / "release"
@@ -305,7 +319,7 @@ class PackageTest(unittest.TestCase):
                 self.assertEqual(font.read_bytes(), (output / package.FONT).read_bytes())
                 sums = (output / "SHA256SUMS").read_text("utf-8")
                 self.assertNotIn(".ttc", sums)
-                for relative in (package.FONT, "licenses/font/source-han-sans/LICENSE",
+                for relative in ("LICENSE", "licenses/GPL-3.0.txt", package.FONT, "licenses/font/source-han-sans/LICENSE",
                                  "licenses/font/source-han-sans/SOURCES.md"):
                     self.assertIn(f"{package.digest(output / relative)}  {relative}\n", sums)
                 self.assertIn(package.digest(output / "licenses/font/source-han-sans/LICENSE"), index)

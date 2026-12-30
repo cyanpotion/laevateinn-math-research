@@ -137,6 +137,19 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     'licenses/dependencies/commonx-java9/AtomicBooleanx.java', 'runtime/java/conf/management/jmxremote.password.template',
     'runtime/java/conf/security/policy/unlimited/default_US_export.policy', 'runtime/java/legal/java.base/asm.md'];
   const sums = names.map(row).join('\n') + '\n';
+  test(platform + ' requires the official GPLv3 text even if SHA256SUMS is rewritten', async t => {
+    const { source } = await fixture(t, [], []);
+    await mkdir(source);
+    const name = 'licenses/GPL-3.0.txt';
+    const manifest = join(source, 'SHA256SUMS');
+    await writeFile(manifest, sums.replace(row(name) + '\n', ''));
+    await assert.rejects(verifyInventory(source, platform), { message: 'Missing required release file: ' + name });
+    const changed = createHash('sha256').update(contents(name).slice(0, -1)).digest('hex');
+    await writeFile(manifest, sums.replace(row(name), changed + '  ' + name));
+    await assert.rejects(verifyInventory(source, platform), /Unexpected GPLv3 license text/);
+    await assert.rejects(verifyInventory(source, platform, true), /Unexpected GPLv3 license text/);
+  });
+
   test(platform + ' checks supplemental licenses, provenance and their original dependency entries', async t => {
     const { source } = await fixture(t, [], []);
     await mkdir(source);

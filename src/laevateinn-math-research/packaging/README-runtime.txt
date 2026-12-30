@@ -230,7 +230,9 @@ paper_lessons_learned 分别复制到新安装目录下的同名位置，核对�
 SHA256SUMS 列出初始文件摘要，licenses/dependencies.tsv 索引随包依赖及许可。
 部分依赖另附源码包和许可，见 licenses/dependencies/SOURCES.md。
 同目录下的 SOURCES.tsv 列出各版本的源码地址、运行库与源码包的 SHA-256。
-本游戏许可见 LICENSE，Cyan Potion 许可见 licenses/cyan_potion。
+本游戏的许可声明见 LICENSE。该声明引用的 GNU 通用公共许可证第 3 版
+英文全文见 licenses/GPL-3.0.txt，原文来自 https://www.gnu.org/licenses/gpl-3.0.txt 。
+Cyan Potion 许可见 licenses/cyan_potion/LICENSE。
 游戏源码 https://github.com/xenoamess-s-civilization/xenoamess-s-civilization
 窗口与音频使用 LWJGL 3.4.3 原生库。各组件的许可和来源见 licenses/lwjgl/SOURCES.md。
 本游戏使用 OpenAL Soft 1.25.2。GNU Library General Public License 第 2 版原文、

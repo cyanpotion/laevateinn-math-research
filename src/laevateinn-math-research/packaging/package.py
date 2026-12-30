@@ -230,6 +230,13 @@ def stage_source_han(stage, source):
         raise ValueError("Unexpected Adobe Source Han Sans source index.")
 
 
+def game_license(stage):
+    copy(ROOT / "LICENSE", stage / "LICENSE")
+    name = "licenses/GPL-3.0.txt"
+    if digest(copy(HERE / name, stage / name)) != "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986":
+        raise ValueError("Unexpected GPLv3 license text.")
+
+
 def public_assets(stage, source_han_font):
     stage_public_rules(stage / "math_research_public")
     stage_source_han(stage, source_han_font)
@@ -237,7 +244,7 @@ def public_assets(stage, source_han_font):
     copy(ROOT / "resources/www/icon/icon.png", stage / "resources/www/icon/icon.png")
     for shader in ("gui.vs", "gui.fs", "shader.vs", "shader.fs"):
         copy(ROOT / "resources/shaders" / shader, stage / "resources/shaders" / shader)
-    copy(ROOT / "LICENSE", stage / "LICENSE")
+    game_license(stage)
     copy(ENGINE / "LICENSE", stage / "licenses/cyan_potion/LICENSE")
     proggy_notices(stage)
     for path in ("font/source-han-sans/url.txt",
