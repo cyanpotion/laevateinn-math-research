@@ -115,6 +115,33 @@ final class StudioMarkdownMathTest {
                 math.display(assertInstanceOf(Text.class, first).getLiteral()));
     }
 
+    @Test void ordinaryEscapesStayWithCommonMarkIncludingTheSlashBeforeABacktick() {
+        String sample = "\\[q]\n\\`b`";
+        for (String raw : List.of(sample, "\\[q](/file)\n\\`b`", "\\[q]: /file\n\\&ouml;",
+                "\\(普通文字) **正文**", "\\(普通文字 \\`b`", "\\[\n下一行\n**正文**", "$20 **含税** \\&")) {
+            assertEquals(raw, protect(raw).source());
+        }
+        var first = PARSER.parse(protect(sample).source()).getFirstChild().getFirstChild();
+        assertEquals("[q]", assertInstanceOf(Text.class, first).getLiteral());
+        assertInstanceOf(SoftLineBreak.class, first.getNext());
+        assertEquals("`b`", assertInstanceOf(Text.class, first.getNext().getNext()).getLiteral());
+    }
+
+    @Test void anUnfinishedExpressionDoesNotCaptureLaterMarkdownOrAnotherOpener() {
+        for (String fragment : List.of("\\[\nx_1 + **y**", "\\(x_1 + **y**", "$$\nx_1 + **y**")) {
+            var math = protect(fragment + "\n**正文** $y_1$");
+            var first = PARSER.parse(math.source()).getFirstChild().getFirstChild();
+            assertEquals(fragment, math.display(assertInstanceOf(Text.class, first).getLiteral()));
+            var line = assertInstanceOf(SoftLineBreak.class, first.getNext());
+            var bold = assertInstanceOf(StrongEmphasis.class, line.getNext());
+            assertEquals(" y₁", math.display(assertInstanceOf(Text.class, bold.getNext()).getLiteral()));
+        }
+        var math = protect("\\[q] 后接 \\[x^2\\] 和 \\(q) 后接 \\(y_1\\)");
+        assertEquals("\\[q] 后接 x² 和 \\(q) 后接 y₁", math.display(math.source()));
+        var hard = protect("\\(x_1  \n下一行");
+        assertInstanceOf(HardLineBreak.class, PARSER.parse(hard.source()).getFirstChild().getFirstChild().getNext());
+    }
+
     @Test void partialMarkerNeverConsumesTheNextIntactFormula() {
         var math = protect("$x^2$");
         String token = math.source();

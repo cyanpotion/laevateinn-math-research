@@ -96,6 +96,28 @@ final class StudioMarkdownInlinesTest {
         line(out.getLast(), "b (doc.html) here", new Span(0, 1, STRONG), new Span(0, 12, LINK));
     }
 
+    @Test void explicitDestinationsDecodeEscapedPunctuationExactlyOnce() {
+        var out = lines("[x](foo\\(and\\(bar\\))\n[x](foo(and(bar)))\n![图](a\\(b\\)c)\n"
+                + "[资料][r]\n\n[r]: a\\\\*b\\(c\\)\\*?a&amp;b");
+        var expected = List.of("x (foo(and(bar))", "x (foo(and(bar)))", "图 (a(b)c)", "资料 (a\\*b(c)*?a&b)");
+        assertEquals(expected.size(), out.size());
+        for (int i = 0; i < out.size(); i++) {
+            String text = expected.get(i);
+            line(out.get(i), text, new Span(0, text.length(), LINK));
+        }
+    }
+
+    @Test void autolinksAndCodeKeepEscapedParenthesesWhileLinkTargetsDecodeThem() {
+        String url = "https://example.org/\\(x\\)/notes";
+        var out = lines("<" + url + ">\n" + url + "\n`" + url + "`\n[x](" + url + ")");
+        assertEquals(4, out.size());
+        line(out.getFirst(), url, new Span(0, url.length(), LINK));
+        line(out.get(1), url, new Span(0, url.length(), LINK));
+        line(out.get(2), url, new Span(0, url.length(), CODE));
+        String explicit = "x (https://example.org/(x)/notes)";
+        line(out.getLast(), explicit, new Span(0, explicit.length(), LINK));
+    }
+
     @Test void multilineInlineHtmlStaysLiteralAndDoesNotSwallowAdjacentText() {
         var out = lines("看 <span title=\"one\ntwo\">文本</span><br> end");
         assertEquals(2, out.size());

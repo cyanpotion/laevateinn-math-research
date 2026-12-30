@@ -71,7 +71,7 @@ final class StudioMarkdownInlines {
             case Text value -> {
                 // An autolink's label is the address. Dollar signs in it must not turn into formulae.
                 String literal = value.getLiteral();
-                boolean address = value.getParent() instanceof Link link && literal.equals(link.getDestination());
+                boolean address = value.getParent() instanceof Link link && autolink(link);
                 append(address ? math.restore(literal) : math.display(literal));
             }
             case Code code -> append(math.restore(code.getLiteral()));
@@ -82,17 +82,22 @@ final class StudioMarkdownInlines {
         }
     }
 
+    private static boolean autolink(Link link) {
+        return link.getFirstChild() == link.getLastChild() && link.getFirstChild() instanceof Text label
+                && label.getLiteral().equals(link.getDestination());
+    }
+
     private void leave(Node node) {
-        if (node instanceof Link link) destination(link.getDestination());
-        if (node instanceof Image image) destination(image.getDestination());
+        if (node instanceof Link link) destination(link.getDestination(), autolink(link));
+        if (node instanceof Image image) destination(image.getDestination(), false);
         var style = style(node);
         if (style != null && --depth[style.ordinal()] == 0) endSpan(style);
     }
 
-    private void destination(String raw) {
+    private void destination(String raw, boolean autolink) {
         var label = labels.pop();
         if (raw == null || raw.isEmpty()) return;
-        String target = math.restore(raw);
+        String target = autolink ? math.restore(raw) : math.destination(raw);
         if (label.line() == lines.size()) {
             if (label.offset() == text.length()) {
                 append(target);
