@@ -54,7 +54,7 @@ final class StudioCommands {
                     + "state.chatContext and state.chatHistory. Desktop-only chat_temporary toggles state.chatTemporary before the first reply. "
                     + "Desktop-only chat_attachments manages local files and bookshelf selections. With attachments, chat_example_0 and chat_example_1 draft an intuitive explanation request or a walkthrough without sending. "
                     + "Desktop-only chat_search toggles state.chatAutoSearch per conversation. "
-                    + "state.chatSearching reports an active search. Source links require desktop input. No message text is exposed. Model and effort pickers, private chat history, editable forms, login, sending, copying "
+                    + "state.chatSearching reports an active search. Source links and per-turn activities require desktop input. No message text is exposed. Model and effort pickers, private chat history, editable forms, login, sending, copying "
                     + "and deletion require desktop input. "
                     + "In STORY, state.story reports unlocked reading progress. In READER ZOOM_IN/ZOOM_OUT or reader_zoom_in/reader_zoom_out change state.readZoom "
                     + "as a percentage of page width. reader_fit resets to 100%. UP/DOWN scroll 40 display pixels. "

@@ -69,6 +69,12 @@ final class StudioDialogue {
         @Override public String toString() { return "ThreadInfo[" + id + "]"; }
     }
 
+    /** Wall-clock times for local display only. Older conversations have no per-message clock. */
+    record TurnTimes(Instant askedAt, Instant answeredAt) {
+        static final TurnTimes UNKNOWN = new TurnTimes(null, null);
+        @Override public String toString() { return "TurnTimes[local]"; }
+    }
+
     record Sources(List<String> pages, boolean searched, Set<String> opened) {
         Sources {
             pages = List.copyOf(pages);
@@ -79,6 +85,7 @@ final class StudioDialogue {
     }
 
     private static final class Pending {
+        TurnTimes times = new TurnTimes(Instant.now(), null);
         boolean searched;
         Set<String> opened = Set.of();
     }
@@ -128,6 +135,9 @@ final class StudioDialogue {
         boolean autoSearch = true;
         // Local references follow the visible transcript. Only text pairs enter the replay context.
         final List<Sources> sourcesByTurn = new ArrayList<>();
+        final List<TurnTimes> timesByTurn = new ArrayList<>();
+        // Tool activity is local to the live conversation, never archived or sent as chat history.
+        final java.util.Map<Integer, StudioChatActivity.Log> activities = new java.util.HashMap<>();
         Turn[] entries = new Turn[0];
         List<Turn> turns = List.of();
         List<Turn> context = List.of();
@@ -143,7 +153,7 @@ final class StudioDialogue {
             if (now.isAfter(updatedAt)) updatedAt = now;
         }
 
-        void append(Turn turn, Sources sources) {
+        void append(Turn turn, Sources sources, TurnTimes times) {
             touch();
             if (turns.isEmpty()) {
                 String question = turn.question().strip().replaceAll("\\s+", " ");
@@ -155,6 +165,7 @@ final class StudioDialogue {
             if (index == entries.length) entries = Arrays.copyOf(entries, index + (index >> 1) + 1);
             entries[index] = turn;
             sourcesByTurn.add(sources);
+            timesByTurn.add(times);
             turns = new TurnSnapshot(entries, index + 1);
 
             // A private answer stays local. Never splice a follow-up onto a different
@@ -198,7 +209,7 @@ final class StudioDialogue {
         for (var entry : store.load()) {
             var thread = new Conversation(++next);
             for (int i = 0; i < entry.turns().size(); i++) {
-                thread.append(entry.turns().get(i), entry.sources().get(i));
+                thread.append(entry.turns().get(i), entry.sources().get(i), entry.times().get(i));
             }
             thread.startedAt = entry.startedAt();
             thread.updatedAt = entry.updatedAt();
@@ -236,7 +247,7 @@ final class StudioDialogue {
         if (store == null || current.temporary || current.turns.isEmpty() || current.replayFrom != 0) return;
         var choice = current.restoredWithoutChoice ? null : StudioChatArchive.preference(current.choice);
         current.saved = new StudioChatArchive.Entry(current.startedAt, current.updatedAt, choice,
-                current.includeHistory, current.autoSearch, current.turns, current.sourcesByTurn);
+                current.includeHistory, current.autoSearch, current.turns, current.sourcesByTurn, current.timesByTurn);
         save();
     }
 
@@ -410,6 +421,20 @@ final class StudioDialogue {
 
     List<Turn> turns() { return current.turns; }
     List<Turn> context() { return current.context; }
+
+    StudioChatActivity.Log activity(int index) { return current.activities.get(index); }
+
+    void activity(Object ticket, String action, String detail) {
+        if (pending(ticket))
+            current.activities.computeIfAbsent(current.turns.size(), _ -> new StudioChatActivity.Log()).add(action, detail);
+    }
+
+    TurnTimes times(int index) {
+        var times = current.timesByTurn;
+        if (index == times.size() && pending != null) return pending.times;
+        return index < 0 || index >= times.size() ? TurnTimes.UNKNOWN : times.get(index);
+    }
+
     List<String> sources(int turnIndex) {
         var sources = current.sourcesByTurn;
         return turnIndex < 0 || turnIndex >= sources.size() ? List.of() : sources.get(turnIndex).pages();
@@ -433,11 +458,18 @@ final class StudioDialogue {
         current.touch();
         sentHistory = current.includeHistory;
         question = text;
+        current.activities.remove(current.turns.size());
         pending = new Pending();
         return pending;
     }
 
     boolean pending(Object ticket) { return ticket != null && ticket == pending; }
+
+    /** Record only the first public answer text, never search or tool progress. */
+    void firstReply(Object ticket) {
+        if (pending(ticket) && pending.times.answeredAt() == null)
+            pending.times = new TurnTimes(pending.times.askedAt(), Instant.now());
+    }
 
     void searchCompleted(Object ticket, boolean completed) {
         if (!pending(ticket)) return;
@@ -458,17 +490,22 @@ final class StudioDialogue {
         var selected = selected(s);
         sync(selected);
         if (!pending(ticket)) return false;
+        if (answer == null || answer.isBlank()) {
+            cancel();
+            return false;
+        }
+        firstReply(ticket); // A non-streamed answer may arrive only with the final response.
+        var times = pending.times;
         boolean included = sentHistory;
         String sent = question;
         boolean searched = pending.searched || !sources.isEmpty();
         // Keep only evidence attached to a visible URL in the same final response.
         var opened = sources.stream().filter(pending.opened::contains).collect(java.util.stream.Collectors.toSet());
         cancel();
-        if (answer == null || answer.isBlank()) return false;
         // A turn sent with history off shares only its own pair. Earlier turns may still
         // need consent when history is turned back on, however long ago they were sent.
         int known = current.lastLogin != null && current.lastLogin.matches(selected) ? current.knownSuffix : 0;
-        current.append(new Turn(sent, answer), new Sources(sources, searched, opened));
+        current.append(new Turn(sent, answer), new Sources(sources, searched, opened), times);
         current.lastLogin = login;
         current.restoredWithoutChoice = false;
         current.knownSuffix = included ? current.context.size() : Math.min(known + 1, current.context.size());

@@ -715,6 +715,9 @@ public final class CodexAppServer implements AutoCloseable {
         }
     }
 
+    /** A delta without an item ID is a provisional preview only, never evidence of a complete answer. */
+    private enum AnonymousPreview { NONE, HIDDEN, SHOWN }
+
     // 0.180.0 includes the last final or unphased message in the successful turn summary.
     // A summary cannot establish when generation started or turn commentary into an answer.
     private static String terminalAnswer(JsonNode turn, String pendingId, MessageStart start, boolean phased) {
@@ -826,6 +829,7 @@ public final class CodexAppServer implements AutoCloseable {
         String finalMessage = null;
         // A streamed answer can finish after a steer or retry even though it began before it.
         var starts = new HashMap<String, MessageStart>();
+        var anonymous = AnonymousPreview.NONE;
         long answerStarted = 0;
         long lastRetry = 0;
         long settledSearchBefore = 0;
@@ -1020,6 +1024,7 @@ public final class CodexAppServer implements AutoCloseable {
                         settledSearchBefore = 0;
                     }
                     if (citations != null) citations = new CodexChatCitations();
+                    anonymous = AnonymousPreview.NONE;
                     answerId = null;
                     finalMessage = null;
                     answerStarted = 0;
@@ -1039,9 +1044,15 @@ public final class CodexAppServer implements AutoCloseable {
                 String delta = params.path("delta").textValue();
                 if (delta != null && !delta.isEmpty()) {
                     accepted = true;
-                    // A chat delta can precede its phase. In that case wait for the full public
-                    // item so a commentary fragment never appears in the answer, even briefly.
-                    if (draw != null || chatting) {
+                    if (chatting && id == null) {
+                        // Legacy streams can send plain deltas with no item/started. Stream those
+                        // immediately, unless a pending item could make this fragment commentary.
+                        if (frame.sequence() <= progressAfter || anonymous == AnonymousPreview.HIDDEN
+                                || starts.values().stream().anyMatch(start -> start.sequence() > progressAfter
+                                        && !"final_answer".equals(start.phase()))) continue;
+                        anonymous = AnonymousPreview.SHOWN;
+                    } else if (draw != null || chatting) {
+                        // An identifiable item can report its phase only at completion.
                         var start = starts.get(id);
                         if (start == null || start.sequence() <= progressAfter || !start.possibleAnswer()
                                 || chatting && start.phase() == null)
@@ -1080,12 +1091,17 @@ public final class CodexAppServer implements AutoCloseable {
                             if (earlier == null || earlier.sequence() < lastRetry) {
                                 starts.put(id, new MessageStart(frame.sequence(), item.path("phase").asText(null)));
                             }
+                        } else if (chatting && item.hasNonNull("phase")
+                                && !"final_answer".equals(item.path("phase").textValue())) {
+                            anonymous = AnonymousPreview.HIDDEN;
                         }
                         continue;
                     }
                     accepted |= modelMessage(item);
                     var started = starts.remove(id);
                     long firstFrame = started == null ? frame.sequence() : started.sequence();
+                    var preview = anonymous;
+                    if (firstFrame > progressAfter) anonymous = AnonymousPreview.NONE;
                     // Check complete public messages so a secret split across deltas cannot leak.
                     if ((draw != null || chat != null) && !interruptRequested && firstFrame > progressAfter
                             && "commentary".equals(item.path("phase").textValue())
@@ -1100,12 +1116,13 @@ public final class CodexAppServer implements AutoCloseable {
                         finalMessage = null;
                         answerStarted = 0;
                     }
-                    if (chatting && started != null && !started.possibleAnswer()) continue;
+                    if (chatting && (started != null && !started.possibleAnswer()
+                            || preview == AnonymousPreview.HIDDEN && !item.hasNonNull("phase"))) continue;
                     if (firstFrame > answerStarted && (!phased || "final_answer".equals(item.path("phase").textValue()))) {
                         finalMessage = item.path("text").textValue();
                         answerId = id;
                         answerStarted = firstFrame;
-                        if (chatting && !interruptRequested && firstFrame > progressAfter
+                        if (chatting && preview != AnonymousPreview.SHOWN && !interruptRequested && firstFrame > progressAfter
                                 && (started == null || started.phase() == null) && modelMessage(item)) {
                             onDelta.accept(finalMessage);
                         }

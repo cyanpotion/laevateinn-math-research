@@ -13,6 +13,7 @@ import java.awt.font.LineBreakMeasurer;
 import java.awt.font.TextLayout;
 import java.awt.geom.Path2D;
 import java.text.BreakIterator;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -102,6 +103,10 @@ final class StudioChatTranscript {
     private record Row(Pair pair, long bottom) {}
 
     record ReadingProgress(String page, String detail) {}
+
+    // Look these up for visible rows only. A pending reply can gain a time or activity without reflow.
+    record Details(IntFunction<List<String>> sources, IntPredicate searched, IntFunction<StudioDialogue.TurnTimes> times,
+                   IntPredicate hasActivity, ReadingProgress reading) {}
 
     private List<Turn> history = List.of();
     private final List<Row> rows = new ArrayList<>();
@@ -258,12 +263,14 @@ final class StudioChatTranscript {
 
     void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered,
                IntFunction<List<String>> sources) {
-        paint(c, turns, pendingQuestion, partial, busy, hovered, sources, _ -> false, null);
+        paint(c, turns, pendingQuestion, partial, busy, hovered,
+                new Details(sources, _ -> false, _ -> null, _ -> false, null));
     }
 
     void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered,
-               IntFunction<List<String>> sources, IntPredicate searched, ReadingProgress reading) {
+               Details details) {
         layout(c, turns, pendingQuestion, partial);
+        var reading = details.reading();
         streaming = busy;
         if (selected != null && (selected != pending || busy)
                 && (selectedIndex >= rows.size() || rows.get(selectedIndex).pair != selected)) deselect();
@@ -282,6 +289,14 @@ final class StudioChatTranscript {
                     pair.bubble.paint(c.g, top);
                     int y = top + pair.answerY();
                     badge(c, y - 25);
+                    if (VIEW.contains(TEXT_X, y - 41, REPLY_WIDTH, ACTION_HEIGHT)) {
+                        var times = details.times().apply(i);
+                        if (times != null) {
+                            timestamp(c, "提问", times.askedAt(), 198, y - 19);
+                            timestamp(c, "首答", times.answeredAt(), 423, y - 19);
+                        }
+                        if (done && details.hasActivity().test(i)) activityAction(c, hovered, i, y - 41);
+                    }
                     if (pair == selected && hasSelection()) {
                         pair.answer.paint(c, TEXT_X, y, Math.min(anchor, caret), Math.max(anchor, caret));
                     } else if (pair.answer != null) pair.answer.paint(c, TEXT_X, y);
@@ -290,10 +305,10 @@ final class StudioChatTranscript {
                         action(c, hovered, i, false, RIGHT - pair.bubble.width - 88, top + pair.bubble.height - 42);
                         action(c, hovered, i, true, COPY_X, footer);
                         if (footer >= VIEW.y && footer + ACTION_HEIGHT <= VIEW.y + VIEW.height) {
-                            var links = sources.apply(i);
+                            var links = details.sources().apply(i);
                             int x = COPY_X + ACTION_WIDTH + 8;
                             if (!links.isEmpty()) sourceAction(c, hovered, i, links.size(), x, footer);
-                            else if (searched.test(i)) c.text("已搜索，未收到可核对的链接", x + 9, footer + 22, 17, MUTED);
+                            else if (details.searched().test(i)) c.text("已搜索，未收到可核对的链接", x + 9, footer + 22, 17, MUTED);
                         }
                     } else if (busy && reading != null) {
                         // Reuse the footer so page and clock updates never move a reader's scroll position.
@@ -319,6 +334,26 @@ final class StudioChatTranscript {
             c.g.dispose();
             c.g = old;
         }
+    }
+
+    private static void timestamp(StudioCanvas c, String label, Instant instant, int x, int y) {
+        if (instant == null) return;
+        String text = label + "  " + StudioChatPage.CLOCK.format(instant);
+        int size = 15;
+        while (size > 12 && c.width(text, size) > 216) size--;
+        c.text(text, x, y, size, MUTED);
+    }
+
+    private static void activityAction(StudioCanvas c, String hovered, int index, int y) {
+        int x = RIGHT - 112;
+        if (!actionLabel(c, hovered, "chat_activity_" + index, "本轮活动", x, y, 112)) return;
+        var g = c.g;
+        var previous = g.getStroke();
+        g.setStroke(new BasicStroke(1.5f));
+        g.drawOval(x + 9, y + 8, 16, 16);
+        g.drawLine(x + 17, y + 11, x + 17, y + 16);
+        g.drawLine(x + 17, y + 16, x + 21, y + 19);
+        g.setStroke(previous);
     }
 
     private static void badge(StudioCanvas c, int y) {

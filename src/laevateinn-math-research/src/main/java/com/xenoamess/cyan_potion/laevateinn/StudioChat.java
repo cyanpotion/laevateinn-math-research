@@ -40,6 +40,12 @@ final class StudioChat {
     private boolean stopped;
     boolean history, confirm, searching, caret = true;
     final StudioChatSources sources = new StudioChatSources();
+    final StudioChatActivity activity = new StudioChatActivity();
+
+    String activitySummary(int index) {
+        var log = dialogue.activity(index);
+        return log == null ? "" : log.summary();
+    }
     String question = "", hint = "";
     final StringBuilder partial = new StringBuilder();
 
@@ -163,6 +169,7 @@ final class StudioChat {
         history = confirm = stopped = searching = false;
         reading = null;
         sources.close();
+        activity.close();
         question = hint = "";
         partial.setLength(0);
         transcript.clear();
@@ -192,7 +199,7 @@ final class StudioChat {
             lastStorageNotice = storageNotice();
             return true;
         }
-        if (!active || history || attachments().open() || sources.open() || System.nanoTime() < blink) return false;
+        if (!active || history || attachments().open() || sources.open() || activity.open() || System.nanoTime() < blink) return false;
         blink = System.nanoTime() + 550_000_000L;
         caret = !caret;
         return true;
@@ -207,6 +214,7 @@ final class StudioChat {
         deselect();
         if (attachments().open()) attachments().close();
         else if (sources.open()) sources.close();
+        else if (activity.open()) activity.close();
         else if (history) history = confirm = false;
         else s.returnFromOverlay(origin);
     }
@@ -214,6 +222,7 @@ final class StudioChat {
     void scroll(double offset) {
         if (attachments().open()) { attachments().scroll(offset); return; }
         if (sources.open()) { sources.scroll(offset); return; }
+        if (activity.open()) { activity.scroll(offset); return; }
         if (history) {
             if (Double.isFinite(offset) && offset != 0) moveHistory(offset > 0 ? GLFW_KEY_PAGE_UP : GLFW_KEY_PAGE_DOWN);
             return;
@@ -223,7 +232,7 @@ final class StudioChat {
     }
 
     void click(boolean draft, int x, int y) {
-        if (history || sources.open() || attachments().open()) return;
+        if (history || sources.open() || activity.open() || attachments().open()) return;
         deselect();
         pointerX = x;
         pointerY = y;
@@ -263,7 +272,7 @@ final class StudioChat {
     }
 
     private boolean editingDraft() {
-        return !history && !sources.open() && !attachments().open() && thread == dialogue.current();
+        return !history && !sources.open() && !activity.open() && !attachments().open() && thread == dialogue.current();
     }
 
     private void localEdit(ResearchSession s) {
@@ -294,6 +303,13 @@ final class StudioChat {
         if (attachments().open()) {
             if (key == GLFW_KEY_UP || key == GLFW_KEY_PAGE_UP) scroll(1);
             if (key == GLFW_KEY_DOWN || key == GLFW_KEY_PAGE_DOWN) scroll(-1);
+            return;
+        }
+        if (activity.open()) {
+            if (key == GLFW_KEY_UP || key == GLFW_KEY_PAGE_UP) activity.scroll(1);
+            if (key == GLFW_KEY_DOWN || key == GLFW_KEY_PAGE_DOWN) activity.scroll(-1);
+            if (key == GLFW_KEY_HOME) activity.home();
+            if (key == GLFW_KEY_END) activity.end();
             return;
         }
         if (sources.open()) {
@@ -337,6 +353,7 @@ final class StudioChat {
         if (sync(s)) return;
         deselect();
         if (sources.open()) { sources.press(id); return; }
+        if (activity.open()) { activity.press(id); return; }
         if (attachments().open() || id.equals("chat_attachments")) {
             if (!busy() && !history) {
                 attachments().press(s, id);
@@ -378,6 +395,10 @@ final class StudioChat {
                     dialogue.markExample();
                 }
                 else if (id.startsWith("chat_edit_")) replace(dialogue.turns().get(index).question());
+                else if (id.startsWith("chat_activity_")) {
+                    var log = dialogue.activity(index);
+                    if (log != null) activity.show(log);
+                }
                 else if (id.startsWith("chat_sources_")) sources.show(dialogue.sources(index), dialogue.openedPages(index));
                 else if (id.startsWith("chat_copy_")) copy(dialogue.turns().get(index).answer(), "已复制这条回复。");
                 else throw new IllegalArgumentException();
@@ -506,6 +527,7 @@ final class StudioChat {
             sentAt = System.nanoTime();
             reading = null;
             s.sendChat(ticket, dialogue.includeHistory() ? dialogue.context() : List.of(), text, model);
+            dialogue.activity(ticket, "已发送", model.slug() + "  ·  " + model.effort());
             question = text;
             partial.setLength(0);
             stopped = searching = false;
@@ -539,6 +561,14 @@ final class StudioChat {
                 });
             }
 
+            @Override public void chatActivity(String action, String detail) {
+                post.accept(() -> {
+                    if (!acceptsPreview(expected) || approved == null) return;
+                    dialogue.activity(expected, action, detail);
+                    refresh.run();
+                });
+            }
+
             @Override public void attachmentPage(int document, int page, int total, boolean image) {
                 post.accept(() -> {
                     if (!acceptsPreview(expected) || approved == null || document < 1
@@ -549,7 +579,8 @@ final class StudioChat {
                     reading.last = "本轮附件 " + document + "  ·  第 " + page + " 页 / 共 " + total
                             + " 页  ·  " + (image ? "已提供页图" : "已提供文字");
                     reading.generating = false;
-                    if (!searching) refresh.run();
+                    dialogue.activity(expected, "已读取", reading.last);
+                    refresh.run();
                 });
             }
 
@@ -565,6 +596,9 @@ final class StudioChat {
                     boolean active = phase == Phase.SEARCHING && allowed;
                     boolean clear = phase == Phase.RETRYING && !partial.isEmpty();
                     if (clear) partial.setLength(0);
+                    if (phase == Phase.RETRYING) dialogue.activity(expected, "重新连接", "正在恢复本轮回复");
+                    if (active && !searching) dialogue.activity(expected, "检索", "正在搜索公开资料");
+                    if (phase == Phase.SEARCHED && allowed) dialogue.activity(expected, "检索", "本次搜索结束");
                     boolean progressChanged = false;
                     if (reading != null) {
                         boolean generating = phase == Phase.GENERATING;
@@ -572,7 +606,7 @@ final class StudioChat {
                         if (phase == Phase.RETRYING) reading = null;
                         else reading.generating = generating;
                     }
-                    if (!clear && !progressChanged && active == searching) return;
+                    if (!clear && !progressChanged && active == searching && phase != Phase.RETRYING && phase != Phase.SEARCHED) return;
                     searching = active;
                     refresh.run();
                 });
@@ -587,7 +621,10 @@ final class StudioChat {
     boolean delta(Object expected, String text) {
         if (!acceptsPreview(expected)) return false;
         // Text supersedes a previous page, but a later lookup can follow a short reading plan.
-        if (reading != null && !text.isBlank()) reading.last = null;
+        if (!text.isBlank()) {
+            dialogue.firstReply(expected);
+            if (reading != null) reading.last = null;
+        }
         partial.append(text);
         return true;
     }
@@ -595,6 +632,7 @@ final class StudioChat {
     /** The reader may have exited with its last delta and completion queued for the next tick. */
     void stop(ResearchSession s, Thread reader) {
         if (!busy() || stopped) return;
+        dialogue.activity(ticket, "停止", "正在停止回复");
         stopped = true;
         reading = null;
         searching = false;
@@ -610,10 +648,12 @@ final class StudioChat {
         var visible = approved != null && approved.autoSearch()
                 ? pages.stream().flatMap(page -> ResponsesClient.publicPage(page).stream()).distinct().toList()
                 : List.<String>of();
+        var log = dialogue.activity(dialogue.turns().size());
         if (!dialogue.completed(s, expected, answer, visible)) {
             failed("没有收到完整回复。");
             return false;
         }
+        if (log != null) log.add("完成", "已收到完整回复");
         ticket = null;
         approved = null;
         partial.setLength(0);
@@ -623,6 +663,7 @@ final class StudioChat {
     }
 
     void failed(String message) {
+        dialogue.activity(ticket, stopped ? "已停止" : "中断", "未收到完整回复");
         searching = false;
         reading = null;
         dialogue.cancel();
@@ -636,7 +677,8 @@ final class StudioChat {
     }
 
     void paint(StudioCanvas c, ResearchSession s, String hover) {
-        if (sources.open()) sources.paint(c);
+        if (activity.open()) activity.paint(c);
+        else if (sources.open()) sources.paint(c);
         else StudioChatPage.paint(c, s, this, hover);
     }
 }

@@ -55,7 +55,50 @@ final class CodexChatActivityTest {
         }
     }
 
-    @Test void onlyExplicitAnswerDeltasStreamBeforeCompletion() throws Exception {
+    private static final String ANONYMOUS = """
+            {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"临时片段"}}
+            """;
+
+    @Test void anonymousDeltasStreamImmediatelyButDoNotEchoTheCompletedAnswer() throws Exception {
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor();
+             var pipe = new SyntheticCodexPipe(); var server = pipe.open(home, "")) {
+            server.startChatThread("chosen", "Chat.", 0, 0);
+            server.startTurn("Question", "high");
+            var result = pool.submit(() -> server.awaitCompletion(WAIT, preview));
+            pipe.send(ANONYMOUS.replace("临时片段", "旧前缀"));
+            assertEquals("旧前缀", text.poll(3, TimeUnit.SECONDS));
+            pipe.send(RETRY + ANONYMOUS);
+            assertEquals("临时片段", text.poll(3, TimeUnit.SECONDS));
+            assertFalse(result.isDone());
+            pipe.send(FINAL + COMPLETE);
+            assertEquals("正文", result.get(3, TimeUnit.SECONDS).text());
+            assertTrue(text.isEmpty());
+            assertEquals(List.of("RETRYING"), events);
+        }
+    }
+
+    @Test void anAnonymousPrefixCannotSuppressTheNextAttemptsUnstreamedAnswer() throws Exception {
+        var result = chat(ANONYMOUS + RETRY + FINAL + COMPLETE, false);
+        assertEquals(List.of("正文"), List.copyOf(text));
+        assertEquals("正文", result.text());
+        assertEquals(List.of("RETRYING"), events);
+    }
+
+    @Test void aMissingDeltaIdDoesNotExposeExplicitCommentaryOrSwallowTheNextReply() throws Exception {
+        String start = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"c","phase":"commentary"}}}
+                """;
+        for (String item : List.of(start, start.replace("\"id\":\"c\",", ""))) {
+            text.clear();
+            events.clear();
+            var result = chat(item + ANONYMOUS + NOTE + FINAL + COMPLETE, false);
+            assertEquals(List.of("进度说明 正在核对。\n再比一遍。"), events);
+            assertEquals(List.of("正文"), List.copyOf(text));
+            assertEquals("正文", result.text());
+        }
+    }
+
+    @Test void identifiableCommentaryWaitsWhileExplicitAnswerDeltasStreamBeforeCompletion() throws Exception {
         try (var pool = Executors.newVirtualThreadPerTaskExecutor();
              var pipe = new SyntheticCodexPipe(); var server = pipe.open(home, "")) {
             server.startChatThread("chosen", "Chat.", 0, 0);

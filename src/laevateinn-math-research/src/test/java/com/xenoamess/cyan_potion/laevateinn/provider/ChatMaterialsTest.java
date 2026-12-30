@@ -62,6 +62,31 @@ final class ChatMaterialsTest {
         return ChatDocument.pdf("shelf/book.pdf", bytes.toByteArray(), 2);
     }
 
+    @Test void activityReportsEachRequestPageAndFailureWithoutPrivateContent() throws Exception {
+        var events = new java.util.ArrayList<String>();
+        var listener = new com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity() {
+            @Override public void accept(String text) { fail(); }
+            @Override public void activity(Phase phase) {}
+            @Override public void chatActivity(String action, String detail) { events.add(action + " " + detail); }
+            @Override public void attachmentPage(int document, int page, int total, boolean image) {
+                events.add("page " + page);
+            }
+        };
+        var materials = new ChatMaterials(List.of(mixedBook()), () -> {}, listener);
+        materials.read(request(1, "overview", 1, 2));
+        materials.read(request(1, "text", 1, 2));
+        materials.read(request(1, "image", 2));
+        materials.read(request(1, "private_argument", 2));
+        assertEquals(9, events.size());
+        assertTrue(events.get(0).contains("缩略索引") && events.get(0).contains("[1, 2]"));
+        assertEquals(List.of("page 1", "page 2"), events.subList(1, 3));
+        assertTrue(events.get(3).contains("提取文字"));
+        assertTrue(events.get(5).contains("第 2 页") && events.get(5).contains("无可提取文字"));
+        assertTrue(events.get(6).contains("完整页图"));
+        assertTrue(events.get(8).startsWith("读取提示"));
+        assertFalse(events.toString().matches("(?s).*(Lemma|shelf|book|private_argument).*"));
+    }
+
     @Test void manifestAndToolIndexImagesSeparatelyAndAutoFallsBackOnlyForScannedPages() throws Exception {
         var book = mixedBook();
         var materials = new ChatMaterials(List.of(ChatDocument.text("notes", "提示"), book), () -> {});

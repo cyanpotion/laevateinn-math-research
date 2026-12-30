@@ -88,7 +88,8 @@ final class StudioChatReadingProgressTest {
         assertEquals(1, result.images().size());
         assertNull(chat.readingProgress());
         flush();
-        assertEquals(1, refreshes);
+        assertEquals(2, refreshes); // Request and successful page read are separate events.
+        assertTrue(chat.activitySummary(chat.dialogue.turns().size()).contains("第 187 页"));
         var progress = chat.readingProgress();
         assertEquals("本轮附件 1  ·  第 187 页 / 共 187 页  ·  已提供页图", progress.page());
         assertTrue(progress.detail().contains("按需提供 1 页"));

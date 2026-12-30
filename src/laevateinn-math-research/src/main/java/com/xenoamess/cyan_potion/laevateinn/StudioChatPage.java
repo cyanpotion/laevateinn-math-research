@@ -19,7 +19,7 @@ final class StudioChatPage {
             MUTE = new Color(0x546c61), GOLD = new Color(0xe4c183), RULE = new Color(0xd8c299),
             WARM = new Color(0x94602a), MINT = new Color(0xdce9df);
     private static final int HEADER_BUTTON_Y = 45;
-    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
+    static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
             .withZone(ZoneId.systemDefault());
     private final StudioCanvas c;
     private final Graphics2D g;
@@ -41,7 +41,8 @@ final class StudioChatPage {
         else {
             if (chat.dialogue.turns().isEmpty() && chat.question.isEmpty()) page.welcome();
             else chat.transcript.paint(c, chat.dialogue.turns(), chat.question, chat.partial.toString(),
-                    chat.busy(), hover, chat.dialogue::sources, chat.dialogue::searched, chat.readingProgress());
+                    chat.busy(), hover, new StudioChatTranscript.Details(chat.dialogue::sources, chat.dialogue::searched,
+                            chat.dialogue::times, i -> !chat.activitySummary(i).isBlank(), chat.readingProgress()));
             page.composer(s);
         }
         if (s.advisor.signedIn() || chat.dialogue.hasPrivateContent()) {
@@ -372,7 +373,17 @@ final class StudioChatPage {
         boolean autoSearch = chat.dialogue.autoSearch();
         searchMode(autoSearch);
         boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.blankDraft();
-        composerNotice(autoSearch, retry ? 288 : 414);
+        // A long streamed answer can push its header entirely off screen. Keep live activity at the composer.
+        int pending = chat.dialogue.turns().size();
+        String activity = chat.busy() ? chat.activitySummary(pending) : "";
+        if (!activity.isBlank()) {
+            String excerpt = StudioPool.preview(activity);
+            boolean single = c.width(excerpt, 16) <= 284 && chat.hint.isEmpty();
+            StudioPool.excerpt(g, excerpt, 409, single ? 671 : 659, 288, 16,
+                    single || !chat.hint.isEmpty() ? 1 : 2, INK, false);
+            if (!chat.hint.isEmpty()) StudioPool.excerpt(g, chat.hint, 409, 683, 288, 16, 1, WARM, false);
+            chip("chat_activity_" + pending, "本轮活动", 711, 647, 112, 36, false, true);
+        } else composerNotice(autoSearch, retry ? 288 : 414);
         if (retry) {
             chip("chat_retry", "取回问题", 711, 647, 112, 36, false, true);
         }

@@ -1019,7 +1019,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     public void cancelChatDrag() { chat.cancelDrag(); accounts.alias.cancelDrag(); form.cancelDrag(); }
 
     /** Identify the editor that owned a queued key, including changes inside the history panel. */
-    public int chatInputScope() { return chatOpen() && !chat.history && !chat.sources.open() && !chat.attachments().open() ? chat.dialogue.current() : 0; }
+    public int chatInputScope() { return chatOpen() && !chat.history && !chat.sources.open() && !chat.activity.open() && !chat.attachments().open() ? chat.dialogue.current() : 0; }
 
     /** Desktop text never passes through the automation event log. */
     public void chatCodePoint(int codePoint) {

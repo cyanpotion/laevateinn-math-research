@@ -85,18 +85,26 @@ public final class ChatMaterials {
         var format = args.path("format").asText("");
         if (args.size() != 3 || !valid(number, documents.size()) || !pages.isArray() || pages.isEmpty()
                 || !List.of("auto", "text", "image", "overview").contains(format))
-            return new ResearchTools.Output("请按本轮清单指定附件序号、页码数组和读取格式。");
+            return rejected("请按本轮清单指定附件序号、页码数组和读取格式。");
         var doc = documents.get(number.intValue() - 1);
         var wanted = new LinkedHashSet<Integer>();
         for (var page : pages) {
-            if (!valid(page, doc.pages())) return new ResearchTools.Output("该附件的页码范围为 1 至 " + doc.pages());
+            if (!valid(page, doc.pages())) return rejected("该附件的页码范围为 1 至 " + doc.pages());
             wanted.add(page.intValue());
         }
+        String mode = switch (format) {
+            case "overview" -> "缩略索引";
+            case "text" -> "提取文字";
+            case "image" -> "完整页图";
+            default -> "自动读取";
+        };
+        if (progress != null) progress.chatActivity("读取附件", "附件 " + number.intValue() + "  ·  " + mode
+                + "  ·  页码 " + wanted);
         var entries = JsonNodeFactory.instance.arrayNode();
         var pictures = new ArrayList<String>();
         if (format.equals("overview")) {
             if (doc.kind() != ChatDocument.Kind.PDF)
-                return new ResearchTools.Output("缩略索引仅用于 PDF。请用 auto 读取此附件。");
+                return rejected("缩略索引仅用于 PDF。请用 auto 读取此附件。");
             var selected = List.copyOf(wanted);
             for (int start = 0; start < selected.size(); start += ChatDocument.CONTACT_SHEET_PAGES) {
                 if (Thread.interrupted()) throw new InterruptedException();
@@ -113,6 +121,8 @@ public final class ChatMaterials {
                     throw new InterruptedException();
                 } catch (IOException unavailable) {
                     entry.put("notice", "缩略索引读取失败，请按页用 auto 核对。");
+                    if (progress != null) progress.chatActivity("读取失败", "附件 " + number.intValue()
+                            + "  ·  缩略索引 " + group);
                 }
             }
             verify.run();
@@ -138,9 +148,16 @@ public final class ChatMaterials {
             } catch (IOException unavailable) {
                 entry.put("notice", "本页读取失败。请换一种格式或说明无法核对。");
             }
+            if (progress != null && entry.has("notice")) progress.chatActivity("读取提示",
+                    "附件 " + number.intValue() + "  ·  第 " + page + " 页  ·  " + entry.get("notice").textValue());
         }
         verify.run();
         return new ResearchTools.Output(entries.toString(), pictures);
+    }
+
+    private ResearchTools.Output rejected(String notice) {
+        if (progress != null) progress.chatActivity("读取提示", notice);
+        return new ResearchTools.Output(notice);
     }
 
     @Override public String toString() { return "ChatMaterials[redacted]"; }

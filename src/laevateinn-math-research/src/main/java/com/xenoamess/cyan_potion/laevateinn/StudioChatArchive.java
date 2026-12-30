@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.StudioDialogue.Sources;
+import com.xenoamess.cyan_potion.laevateinn.StudioDialogue.TurnTimes;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Choice;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
@@ -17,6 +18,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -28,6 +30,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Local completed conversations in creation order. Login, consent and draft state have no wire fields. */
 final class StudioChatArchive {
     private static final String V1 = "chat-history-v1\t", V2 = "chat-history-v2\t";
+    private static final String V3 = "chat-history-v3\t";
     private static final int HEADER = V1.length() + 64 + 1;
     private static final String INVALID = "聊天历史格式或内容不完整，请核对本地记录。";
     private static final Pattern NAME = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._:+/-]*");
@@ -38,10 +41,17 @@ final class StudioChatArchive {
     private StudioChatArchive() { }
 
     record Entry(Instant startedAt, Instant updatedAt, Choice choice, boolean includeHistory, boolean autoSearch,
-                 List<Turn> turns, List<Sources> sources) {
+                 List<Turn> turns, List<Sources> sources, List<TurnTimes> times) {
+        Entry(Instant startedAt, Instant updatedAt, Choice choice, boolean includeHistory, boolean autoSearch,
+              List<Turn> turns, List<Sources> sources) {
+            this(startedAt, updatedAt, choice, includeHistory, autoSearch, turns, sources,
+                    Collections.nCopies(turns.size(), TurnTimes.UNKNOWN));
+        }
+
         Entry {
             turns = List.copyOf(turns);
             sources = List.copyOf(sources);
+            times = List.copyOf(times);
         }
 
         @Override public String toString() { return "Entry[private chat]"; }
@@ -49,8 +59,10 @@ final class StudioChatArchive {
 
     static byte[] encode(List<Entry> entries) throws IOException {
         try {
-            // Preserve v1 byte-for-byte while there are no confirmed page actions to store.
-            boolean evidence = entries.stream().flatMap(entry -> entry.sources().stream())
+            // Keep older formats byte-for-byte until a new turn supplies message times.
+            boolean timed = entries.stream().flatMap(entry -> entry.times().stream())
+                    .anyMatch(times -> !times.equals(TurnTimes.UNKNOWN));
+            boolean evidence = timed || entries.stream().flatMap(entry -> entry.sources().stream())
                     .anyMatch(s -> !s.opened().isEmpty());
             var bytes = new ByteArrayOutputStream();
             bytes.writeBytes(new byte[HEADER]);
@@ -80,11 +92,16 @@ final class StudioChatArchive {
                             text(out, page);
                             if (evidence) out.writeBoolean(sources.opened().contains(page));
                         }
+                        if (timed) {
+                            TurnTimes times = entry.times().get(i);
+                            optionalInstant(out, times.askedAt());
+                            optionalInstant(out, times.answeredAt());
+                        }
                     }
                 }
             }
             byte[] result = bytes.toByteArray();
-            System.arraycopy(header(result, evidence), 0, result, 0, HEADER);
+            System.arraycopy(header(result, timed ? V3 : evidence ? V2 : V1), 0, result, 0, HEADER);
             return result;
         } catch (IOException | RuntimeException invalid) {
             // Parser and encoder diagnostics must never include a message, model name or address.
@@ -95,8 +112,11 @@ final class StudioChatArchive {
     static List<Entry> decode(byte[] bytes) throws IOException {
         try {
             if (bytes.length < HEADER) throw new IOException(INVALID);
-            boolean evidence = Arrays.equals(bytes, 0, V2.length(), V2.getBytes(US_ASCII), 0, V2.length());
-            if (!Arrays.equals(bytes, 0, HEADER, header(bytes, evidence), 0, HEADER)) {
+            String version = new String(bytes, 0, V1.length(), US_ASCII);
+            boolean timed = V3.equals(version);
+            boolean evidence = timed || V2.equals(version);
+            if (!evidence && !V1.equals(version)
+                    || !Arrays.equals(bytes, 0, HEADER, header(bytes, version), 0, HEADER)) {
                 throw new IOException(INVALID);
             }
             var in = ByteBuffer.wrap(bytes, HEADER, bytes.length - HEADER);
@@ -109,6 +129,7 @@ final class StudioChatArchive {
                 boolean search = flag(in);
                 var turns = new ArrayList<Turn>();
                 var sources = new ArrayList<Sources>();
+                var times = new ArrayList<TurnTimes>();
                 for (int t = length(in); t > 0; t--) {
                     turns.add(new Turn(text(in), text(in)));
                     boolean searched = flag(in);
@@ -120,8 +141,10 @@ final class StudioChatArchive {
                         if (evidence && flag(in)) opened.add(page);
                     }
                     sources.add(new Sources(pages, searched, opened));
+                    times.add(timed ? new TurnTimes(flag(in) ? instant(in) : null, flag(in) ? instant(in) : null)
+                            : TurnTimes.UNKNOWN);
                 }
-                var entry = new Entry(started, updated, choice, history, search, turns, sources);
+                var entry = new Entry(started, updated, choice, history, search, turns, sources, times);
                 validate(entry);
                 entries.add(entry);
             }
@@ -146,8 +169,13 @@ final class StudioChatArchive {
     private static void validate(Entry entry) throws IOException {
         if (entry.startedAt().isBefore(EARLIEST) || entry.updatedAt().isAfter(LATEST)
                 || entry.updatedAt().isBefore(entry.startedAt()) || entry.turns().isEmpty()
-                || entry.turns().size() != entry.sources().size()) throw new IOException(INVALID);
+                || entry.turns().size() != entry.sources().size()
+                || entry.turns().size() != entry.times().size()) throw new IOException(INVALID);
         if (entry.choice() != null && preference(entry.choice()) == null) throw new IOException(INVALID);
+        // Wall time can move backwards when a player corrects the system clock.
+        for (TurnTimes times : entry.times()) {
+            if (!displayable(times.askedAt()) || !displayable(times.answeredAt())) throw new IOException(INVALID);
+        }
         for (Sources sources : entry.sources()) {
             if (!sources.searched() && !sources.pages().isEmpty()) throw new IOException(INVALID);
             if (!sources.opened().isEmpty() && !new HashSet<>(sources.pages()).containsAll(sources.opened()))
@@ -156,6 +184,15 @@ final class StudioChatArchive {
                 if (ResponsesClient.publicPage(page).filter(page::equals).isEmpty()) throw new IOException(INVALID);
             }
         }
+    }
+
+    private static boolean displayable(Instant time) {
+        return time == null || !time.isBefore(EARLIEST) && !time.isAfter(LATEST);
+    }
+
+    private static void optionalInstant(DataOutputStream out, Instant time) throws IOException {
+        out.writeBoolean(time != null);
+        if (time != null) instant(out, time);
     }
 
     private static void instant(DataOutputStream out, Instant instant) throws IOException {
@@ -196,11 +233,11 @@ final class StudioChatArchive {
         return UTF_8.newDecoder().decode(encoded).toString();
     }
 
-    private static byte[] header(byte[] bytes, boolean evidence) {
+    private static byte[] header(byte[] bytes, String version) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             digest.update(bytes, HEADER, bytes.length - HEADER);
-            return ((evidence ? V2 : V1) + HexFormat.of().formatHex(digest.digest()) + "\n").getBytes(US_ASCII);
+            return (version + HexFormat.of().formatHex(digest.digest()) + "\n").getBytes(US_ASCII);
         } catch (NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
         }

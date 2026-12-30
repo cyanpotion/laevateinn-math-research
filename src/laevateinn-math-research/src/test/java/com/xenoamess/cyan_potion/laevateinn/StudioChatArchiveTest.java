@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.StudioChatArchive.Entry;
 import com.xenoamess.cyan_potion.laevateinn.StudioDialogue.Sources;
+import com.xenoamess.cyan_potion.laevateinn.StudioDialogue.TurnTimes;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Choice;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import org.junit.jupiter.api.Test;
@@ -75,12 +76,14 @@ final class StudioChatArchiveTest {
         var v1 = encode(List.of(legacy));
         assertEquals(PREFIX, new String(v1, 0, PREFIX.length(), US_ASCII));
         assertTrue(decode(v1).getFirst().sources().getFirst().opened().isEmpty());
+        assertEquals(List.of(TurnTimes.UNKNOWN), decode(v1).getFirst().times());
 
         var source = new Sources(List.of(PAGE, PAGE + "/other"), true, Set.of(PAGE));
         var entries = List.of(legacy, entry(null, TURN, source));
         var v2 = encode(entries);
         assertEquals("chat-history-v2\t", new String(v2, 0, PREFIX.length(), US_ASCII));
         assertEquals(entries, decode(v2));
+        assertEquals(List.of(TurnTimes.UNKNOWN), decode(v2).getLast().times());
         assertArrayEquals(v2, encode(decode(v2)));
         assertThrows(UnsupportedOperationException.class, source.opened()::clear);
         var stray = entry(null, TURN, new Sources(List.of(PAGE), true, Set.of(PAGE + "/hidden")));
@@ -88,6 +91,45 @@ final class StudioChatArchiveTest {
         v2[v2.length - 1] = 2;
         System.arraycopy(header(v2).replace("-v1", "-v2").getBytes(US_ASCII), 0, v2, 0, HEADER);
         assertPrivate(assertThrows(IOException.class, () -> decode(v2)));
+    }
+
+    @Test void repeatedMessagesKeepTheirOwnTimesAndSourceEvidenceInMixedArchives() throws Exception {
+        var legacy = entry(null, TURN, FOUND);
+        var asked = START.plusSeconds(1);
+        var replied = asked.plusNanos(100);
+        var known = new TurnTimes(asked, replied);
+        var times = new ArrayList<>(List.of(TurnTimes.UNKNOWN, new TurnTimes(asked, null),
+                new TurnTimes(null, replied), known));
+        var opened = new Sources(List.of(PAGE), true, Set.of(PAGE));
+        var timed = new Entry(START, START.plusSeconds(2), null, true, false,
+                Collections.nCopies(times.size(), TURN), List.of(FOUND, opened, NONE, FOUND), times);
+        times.clear();
+        var bytes = encode(List.of(legacy, timed));
+        assertEquals("chat-history-v3\t", new String(bytes, 0, PREFIX.length(), US_ASCII));
+        var restored = decode(bytes);
+        assertEquals(List.of(legacy, timed), restored);
+        assertEquals(known, restored.getLast().times().getLast());
+        assertThrows(UnsupportedOperationException.class, restored.getLast().times()::clear);
+        assertArrayEquals(bytes, encode(restored));
+        assertFalse(restored.getLast().times().toString().contains(asked.toString()));
+    }
+
+    @Test void malformedMessageTimesFailWithoutDisclosingThePair() throws Exception {
+        for (var times : List.of(List.<TurnTimes>of(), List.of(new TurnTimes(Instant.MIN, null)),
+                List.of(new TurnTimes(null, Instant.MAX)))) {
+            var invalid = new Entry(START, START, null, false, true, List.of(TURN), List.of(NONE), times);
+            assertPrivate(assertThrows(IOException.class, () -> encode(List.of(invalid))));
+        }
+        var valid = new Entry(START, START, null, false, true, List.of(TURN), List.of(NONE),
+                List.of(new TurnTimes(START, START)));
+        var bytes = encode(List.of(valid));
+        int answered = bytes.length - Long.BYTES - Integer.BYTES - 1;
+        for (var broken : List.of(ByteBuffer.wrap(bytes.clone()).put(answered, (byte) 2).array(),
+                ByteBuffer.wrap(bytes.clone()).putLong(answered + 1, Instant.MAX.getEpochSecond()).array(),
+                Arrays.copyOf(bytes, bytes.length - 1))) {
+            System.arraycopy(header(broken).replace("-v1", "-v3").getBytes(US_ASCII), 0, broken, 0, HEADER);
+            assertPrivate(assertThrows(IOException.class, () -> decode(broken)));
+        }
     }
 
     @Test void longMessagesAndMoreThanAnUnsignedShortOfTurnsRoundTripVerbatim() throws Exception {
