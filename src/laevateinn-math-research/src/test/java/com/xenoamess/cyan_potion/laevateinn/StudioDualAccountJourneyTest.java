@@ -78,7 +78,8 @@ class StudioDualAccountJourneyTest {
 
     private static void click(ResearchSession room, String id) throws InterruptedException {
         press(room, id);
-        await(room, id, () -> room.progress.isEmpty());
+        // A send or its approval can start a stream without occupying the room's progress indicator.
+        await(room, id, () -> room.progress.isEmpty() && !room.chat.busy());
     }
 
     private static void saveAccountChange(ResearchSession room, String id) throws InterruptedException {
