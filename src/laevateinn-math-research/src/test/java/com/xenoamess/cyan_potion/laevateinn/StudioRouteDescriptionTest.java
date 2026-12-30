@@ -49,6 +49,8 @@ class StudioRouteDescriptionTest {
             assertTrue(text.contains("请勿在材料和工作目录中放入令牌、密钥或私人资料"), text);
             assertFalse(text.contains("临时副本") || text.contains("隔离 Shell") || text.contains("AppContainer"), text);
             assertTrue(text.contains("独立审稿和复核无 Shell") && text.contains("本机正式验收离线进行"), text);
+            assertEquals(step <= 6, text.contains("独立复核会收到实验命令、指定脚本、输出和退出码"), text);
+            assertEquals(step <= 6, text.contains("这些材料也会保存在本篇研究记录中"), text);
             return text;
         }
     }
