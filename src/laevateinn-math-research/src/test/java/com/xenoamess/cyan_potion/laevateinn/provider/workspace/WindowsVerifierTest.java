@@ -322,6 +322,14 @@ class WindowsVerifierTest {
         }
     }
 
+    private static void assertCompleted(String stage, WindowsVerifier.Result result) {
+        String status = stage + " exit=" + result.exitCode() + " timedOut=" + result.timedOut()
+                + " truncated=" + result.truncated();
+        assertFalse(result.timedOut(), status);
+        assertFalse(result.truncated(), status);
+        assertEquals(0, result.exitCode(), status);
+    }
+
     @Test @EnabledOnOs(OS.WINDOWS) @ResourceLock(Resources.SYSTEM_PROPERTIES)
     @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     void missingExportKeepsTheDiagnosticSeparateFromThePartialJson(@TempDir Path root) throws Exception {
@@ -331,14 +339,12 @@ class WindowsVerifierTest {
             var source = "theorem Trial.identity (n : Nat) : n = n := by rfl\n".getBytes(UTF_8);
             var compiled = WindowsVerifier.run(tools, COMPILE, Map.of("Solution.lean", source),
                     "Solution.olean", WindowsVerifier.UNTIL_COMPLETION, 4096);
-            assertEquals(0, compiled.exitCode());
-            assertFalse(compiled.timedOut() || compiled.truncated());
+            assertCompleted("compile", compiled);
             assertTrue(compiled.artifact().length > 0);
             try (var files = Files.list(root)) { assertEquals(0, files.count()); }
 
             var audit = WindowsVerifier.run(tools, AUDIT, auditFiles(compiled.artifact()), "", 30000, 4096);
-            assertEquals(0, audit.exitCode());
-            assertFalse(audit.timedOut() || audit.truncated());
+            assertCompleted("audit", audit);
             assertTrue(audit.output().contains("'Trial.identity' does not depend on any axioms"));
             assertTrue(audit.stderr().isEmpty());
             assertEquals(0, audit.artifact().length);
@@ -348,8 +354,7 @@ class WindowsVerifierTest {
             var command = List.of("leanexport.exe", "Solution", "--", "Trial.missing");
             var exported = WindowsVerifier.run(tools, command, Map.of("Solution.olean", compiled.artifact()),
                     "", 30000, 1 << 20);
-            assertEquals(0, exported.exitCode());
-            assertFalse(exported.timedOut() || exported.truncated());
+            assertCompleted("missing declaration", exported);
             assertFalse(exported.output().isBlank());
             assertFalse(exported.output().contains("PANIC"));
             assertTrue(exported.stderr().contains("PANIC"));
@@ -360,8 +365,7 @@ class WindowsVerifierTest {
             var valid = WindowsVerifier.run(tools, WindowsLeanExporter.command("Solution"),
                     Map.of("Solution.olean", compiled.artifact(), "Symbols.txt", names),
                     "", 30000, 128 << 20);
-            assertEquals(0, valid.exitCode());
-            assertFalse(valid.timedOut() || valid.truncated());
+            assertCompleted("valid declaration", valid);
             assertTrue(valid.stderr().isEmpty());
             assertTrue(valid.output().contains("identity"));
             assertEquals(0, valid.artifact().length);
