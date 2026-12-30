@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+import com.xenoamess.cyan_potion.laevateinn.reproduce.RebuiltAttachment;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -123,8 +124,9 @@ public final class ResearchSupplement {
     private static ResearchSupplement assemble(Notebook book, String id, int edition, List<Path> data,
                                                ProofFiles selected) throws IOException {
         var files = new TreeMap<String, byte[]>();
+        var rebuilds = new HashMap<Path, String>();
         try {
-            addData(files, List.copyOf(data), book.collection());
+            addData(files, List.copyOf(data), book.collection(), rebuilds);
         } catch (IOException | RuntimeException | OutOfMemoryError | StackOverflowError invalid) {
             throw new IOException("无法核对公开数据。请选择可读且不重名的普通文件，检查内存、文件名、链接、私人内容与凭据。");
         }
@@ -146,7 +148,14 @@ public final class ResearchSupplement {
             var proof = selected.read(revision, digest(source));
             files.putAll(proof);
             var version = store.open(id).versions().get(edition - 1);
-            String pdf = version.pdf().isPresent() ? PreprintPdf.digest(book, id, edition) : "";
+            // PaperStore verifies the edition hashes. Use the very same PDF for the
+            // comparison and for the main-file digest printed in the supplement.
+            byte[] archived = version.pdf().isPresent() ? store.readPdf(id, edition) : null;
+            for (var archive : rebuilds.entrySet()) {
+                if (archived == null) throw new IOException();
+                RebuiltAttachment.verify(archive.getKey(), archive.getValue(), edition, tex, archived);
+            }
+            String pdf = archived == null ? "" : digest(archived);
             if (!Arrays.equals(source, store.readVersion(id, edition).getBytes(UTF_8))) throw new IOException();
             String status = "第 " + edition + " 版 · " + (manuscript ? "已含归档源码" : "缺少论文源码")
                     + (pdf.isEmpty() ? " · 缺少主 PDF" : " · 主 PDF 单独发布")
@@ -172,7 +181,8 @@ public final class ResearchSupplement {
         if (PRIVATE.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)).find()) throw new IOException();
     }
 
-    private static void addData(Map<String, byte[]> files, List<Path> data, Path collection) throws IOException {
+    private static void addData(Map<String, byte[]> files, List<Path> data, Path collection,
+                                Map<Path, String> rebuilds) throws IOException {
         var names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (Path item : data) {
             Path file = item.toAbsolutePath();
@@ -188,7 +198,10 @@ public final class ResearchSupplement {
                     throw new IOException();
             }
             byte[] bytes = RecoveryFiles.read(file);
-            check(new String(bytes, UTF_8));
+            // The embedded PDF has binary streams. Bind the structural check to the exact
+            // selected bytes, even if the file is changed before the archive is inspected.
+            if (RebuiltAttachment.recognizes(bytes)) rebuilds.put(file, digest(bytes));
+            else check(new String(bytes, UTF_8));
             files.put("data/" + name, bytes);
         }
     }
