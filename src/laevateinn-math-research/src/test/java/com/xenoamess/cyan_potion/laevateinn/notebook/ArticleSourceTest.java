@@ -24,6 +24,13 @@ class ArticleSourceTest {
         var multiline = assertThrows(ArticleSource.LineError.class,
                 () -> ArticleSource.write("Title", "Display:\n\\[\n\\bad\n\\]"));
         assertEquals(4, multiline.editorLine());
+        assertEquals(1, multiline.column());
+        assertEquals(9, title.column());
+        var embedded = assertThrows(ArticleSource.LineError.class, () ->
+                ArticleSource.write("Title", "Before\r\n\r\n𝑛 is $n+\\privateMacro$."));
+        assertEquals(4, embedded.editorLine());
+        assertEquals(9, embedded.column());
+        assertFalse(embedded.toString().contains("privateMacro"));
     }
 
     @Test void compilerLinesSkipTheTemplateInBothFormatsAndIgnoreTheTrailer() throws IOException {

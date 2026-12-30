@@ -71,6 +71,8 @@ public final class ArticleSource {
             propto perp parallel mid nmid models vdash prec preceq succ succeq to mapsto rightarrow
             leftarrow leftrightarrow Rightarrow Leftarrow Leftrightarrow longrightarrow longleftarrow
             Longrightarrow Longleftarrow Longleftrightarrow uparrow downarrow hookrightarrow
+            colon longmapsto longleftrightarrow hookleftarrow gets xrightarrow xleftarrow
+            uplus biguplus bigvee bigwedge odot ominus twoheadrightarrow rightsquigarrow triangleq nleq ngeq
             frac dfrac tfrac binom dbinom tbinom sqrt sum prod coprod int iint iiint oint limits nolimits
             min max inf sup lim limsup liminf exp log ln sin cos tan cot sec csc arcsin arccos arctan
             sinh cosh tanh det gcd ker dim deg hom arg Pr Re Im mod bmod pmod pod
@@ -99,10 +101,16 @@ public final class ArticleSource {
         private static final long serialVersionUID = 1L;
         private final int editorLine;
 
-        private LineError(int editorLine, String reason) {
+        private final int column;
+
+        private LineError(int editorLine, int column, String reason) {
             super(reason);
             this.editorLine = editorLine;
+            this.column = column;
         }
+
+        /** One-based Unicode code point in the decoded line, or zero for line-only compiler diagnostics. */
+        public int column() { return column; }
 
         public int editorLine() { return editorLine; }
     }
@@ -110,7 +118,8 @@ public final class ArticleSource {
     private static LineError syntax(String text, int position, boolean body, String reason) {
         int line = body ? 2 : 1;
         for (int i = 0; i < position; i++) if (text.charAt(i) == '\n') line++;
-        return new LineError(line, reason);
+        int start = text.lastIndexOf('\n', position - 1) + 1;
+        return new LineError(line, text.codePointCount(start, position) + 1, reason);
     }
 
     /** All anonymous templates preserve exactly one source line per input line, including blank lines. */
@@ -134,7 +143,7 @@ public final class ArticleSource {
             if (texLine > lastBody) return Optional.empty();
             editorLine = texLine - firstBody + 2;
         }
-        return Optional.of(new LineError(editorLine, "本机排版未通过，请检查报错行附近的公式和文字。"));
+        return Optional.of(new LineError(editorLine, 0, "本机排版未通过，请检查报错行附近的公式和文字。"));
     }
 
     /** Compact formula syntax for authors, derived from the same names as the renderer. */

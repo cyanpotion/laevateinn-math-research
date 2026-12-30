@@ -32,6 +32,10 @@
 
 第 1、3、5、6 步若提示中提供了[正文文件交稿方式](../../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptDelivery.java)，主笔可把英文正文写入 `manuscript/main.tex`，在该步指定的正文栏精确填 `@manuscript/main.tex`。也可交正文原文。只改了文件而未选用时，不会自动用它覆盖正式稿。
 
+若主笔选用工作区正文后遇到格式错误，修正轮不能打开文件。游戏在外发检查通过后，将本次选中的正文快照附在上次答复后面。主笔直接在 `data.body`（第 5 步为 `data.replacement.body`）交回修订后的全文。继续交同一个文件标记会再次读到旧稿。若上次已直接提交全文，沿用上次答复，不再附另一份草稿。独审和最终裁定不接收主笔的这份快照。
+
+公式语法出错时，按解码后的正文或题名从第 1 行、第 1 列定位，换行后重新计列，补充平面字符算一列。第 1 步由游戏追加的书目接在正文后面。诊断不抄录不受信任的命令或正文。示例见[工作区选稿、一次改正和重开](../../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ManuscriptRepairJourneyTest.java)。
+
 第 4 步可以反复改 `lean/Solution.lean` 并查看试编结果，最后把结论清单写进 `data.claims`。本机正式证明核验仍在离线隔离环境中进行。主笔试编和独立模型复核各有用途，均不能替代正式核验。工具权限和原版 Codex 仍有[具体差距](../codex-tool-parity.md)。
 
 ## 第 1 至 7 步的共同格式

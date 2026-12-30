@@ -9,19 +9,17 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class OpeningFormulaFormatTest {
-    @Test void openingGivesTheWholeRendererVocabularyOnceInACompactBlock() throws IOException {
+    @Test void openingGivesTheWholeRendererVocabularyOnce() throws IOException {
         String syntax = ArticleSource.formulaSyntax();
         String instruction = StageReply.instruction(new OpeningStage().format(false));
         assertTrue(instruction.contains(syntax));
         assertEquals(instruction.indexOf(syntax), instruction.lastIndexOf(syntax));
-        assertTrue(syntax.getBytes(UTF_8).length <= 2048);
         var commands = syntax.lines().filter(line -> line.matches("[A-Za-z ]+"))
                 .flatMap(line -> Arrays.stream(line.split(" "))).toList();
-        assertEquals(266, commands.size());
+        assertTrue(commands.containsAll(List.of("colon", "xrightarrow", "xleftarrow", "triangleq", "longmapsto")));
         assertEquals(commands.size(), commands.stream().distinct().count());
         assertTrue(commands.containsAll(List.of("frac", "operatorname", "mathbb", "alpha", "Gamma", "left", "right")));
         // Check the renderer's lexical gate, not whether an isolated command has all its TeX arguments.

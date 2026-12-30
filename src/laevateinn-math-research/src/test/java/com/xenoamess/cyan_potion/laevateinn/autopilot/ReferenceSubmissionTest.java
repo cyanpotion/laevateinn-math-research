@@ -231,6 +231,9 @@ class ReferenceSubmissionTest {
         data.put("body", "Edited manuscript.").put("reason", "据首页改年份");
         data.withArray("omissions").removeAll().add(1);
         ReferenceSubmission.validate(data, false);
+        data.put("body", "Edited manuscript.\n$\\badcommand$");
+        invalid(data, false, "data.body 第 2 行第 2 列");
+        data.put("body", "Edited manuscript.");
         data.put("reason", "  ");
         invalid(data, false, "data.reason");
     }

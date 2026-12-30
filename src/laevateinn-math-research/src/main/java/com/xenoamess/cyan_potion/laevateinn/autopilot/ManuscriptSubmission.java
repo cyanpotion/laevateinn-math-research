@@ -22,7 +22,7 @@ final class ManuscriptSubmission {
             try {
                 OpeningStage.manuscript(data, references);
             } catch (ArticleSource.LineError invalid) {
-                throw lineError(invalid);
+                throw lineError("data", invalid);
             } catch (IOException invalid) {
                 throw new IOException("请核对 data.title、data.body 和 prior 书目。" + invalid.getMessage());
             }
@@ -31,17 +31,23 @@ final class ManuscriptSubmission {
             if (!OpeningStage.english(OptimizeStageProposal.mainText(body))
                     || body.contains("```") || body.contains("~~~"))
                 throw new IOException("data.body 须用普通英文段落和 # 至 ### 节标题，不加代码围栏。");
-            try {
-                ArticleSource.write(title, body);
-            } catch (ArticleSource.LineError invalid) {
-                throw lineError(invalid);
-            }
+            layout("data", title, body);
         }
     }
 
-    private static IOException lineError(ArticleSource.LineError failure) {
-        String field = failure.editorLine() == 1 ? "data.title" : "data.body 第 " + (failure.editorLine() - 1) + " 行";
-        return new IOException(field + " 的排版格式有误。" + failure.getMessage());
+    static void layout(String path, String title, String body) throws IOException {
+        try {
+            ArticleSource.write(title, body);
+        } catch (ArticleSource.LineError invalid) {
+            throw lineError(path, invalid);
+        }
+    }
+
+    private static IOException lineError(String path, ArticleSource.LineError failure) {
+        String field = failure.editorLine() == 1 ? path + ".title" : path + ".body 第 " + (failure.editorLine() - 1) + " 行";
+        String column = failure.column() == 0 ? "" : "第 " + failure.column() + " 列";
+        return new IOException(field + column + "的排版格式有误。" + failure.getMessage()
+                + "按解码后的字段原文定位，从 1 开始计数。请对照公式命令表改写该处，保留原数学含义。");
     }
 
     static String openingReferences(JsonNode data) throws IOException {

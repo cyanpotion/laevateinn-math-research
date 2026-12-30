@@ -187,6 +187,11 @@ class ReviewSubmissionTest {
         data.putObject("replacement").put("title", "Natural numbers").put("body", "Each number equals itself.\nProof. Reflexivity.");
         invalid(data.put("clear", true), false, "clear");
         data.put("clear", false);
+        var edit = (ObjectNode) data.get("replacement");
+        var before = edit.path("body").textValue();
+        edit.put("body", before + "\n$\\badcommand$");
+        invalid(data, false, "data.replacement.body 第 3 行第 2 列");
+        edit.put("body", before);
         var draft = data.putObject("proofDraft");
         var proof = draft.putObject("data");
         proof.putArray("claims").addObject().put("line", 1).put("statement", "Each number equals itself.")

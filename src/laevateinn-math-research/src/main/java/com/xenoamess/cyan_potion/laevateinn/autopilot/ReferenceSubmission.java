@@ -154,6 +154,7 @@ final class ReferenceSubmission {
         field(data, "title", "data");
         var body = data.path("body");
         require(body.isTextual() && !body.textValue().isBlank(), "data.body", "须提交修订后的完整英文正文和书目字符串。");
+        ManuscriptSubmission.layout("data", data.path("title").textValue(), body.textValue());
     }
 
     record Passage(int page, String text) {

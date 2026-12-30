@@ -92,6 +92,27 @@ final class ManuscriptDeliveryTest {
         if (step == 6) assertTrue(prompt.contains("mode=\"revise\""));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {1, 3, 5, 6})
+    void repairsUseOnlyTheCurrentSelectedSnapshot(int step) throws Exception {
+        var request = new Message("Original.", "Evidence.");
+        var mark = proposal(step);
+        var previous = """
+                {"status":"COMPLETE","summary":"修订完成。","quote":"修订完成。","gaps":[],"data":%s}
+                """.formatted(mark);
+        var fix = ManuscriptDelivery.forRepair(request, step, previous, BODY);
+        assertTrue(fix.input().endsWith(BODY));
+        assertTrue(fix.instructions().contains(step == 5 ? "data.replacement.body" : "data.body"));
+        for (var unsafe : List.of("token=synthetic-example", "Author: Jane Smith",
+                "C:\\Users\\test\\Desktop\\paper.tex", "token\\u003dexample")) {
+            assertSame(request, ManuscriptDelivery.forRepair(request, step, previous, unsafe));
+        }
+        assertSame(request, ManuscriptDelivery.forRepair(request, step, previous.replace(MARKER, "Inline."), BODY));
+        assertSame(request, ManuscriptDelivery.forRepair(request, step, previous, null));
+        assertSame(request, ManuscriptDelivery.forRepair(request, step, "Broken " + MARKER, BODY));
+        assertSame(request, ManuscriptDelivery.forRepair(request, 4, previous, BODY));
+    }
+
     private static void rejected(int step, ObjectNode data, String body) {
         var prior = data.deepCopy();
         assertThrows(IOException.class, () -> ManuscriptDelivery.resolve(step, data, body));

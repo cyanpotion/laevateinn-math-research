@@ -66,6 +66,7 @@ final class ReviewSubmission {
                     String body = ReviewStage.body(edit.get("body"));
                     if (body.codePoints().noneMatch(Character::isLetter) || hasHan(body))
                         throw new IOException("data.replacement.body 必须为完整英文正文。");
+                    ManuscriptSubmission.layout("data.replacement", edit.get("title").textValue(), edit.get("body").textValue());
                 } catch (IllegalArgumentException invalid) {
                     throw new IOException("data.replacement.body 必须为非空正文字符串，不要加代码围栏或控制字符。");
                 }

@@ -1214,7 +1214,8 @@ public final class ResearchPilot implements AutoCloseable {
                     }
                 }
                 var sources = new InitialSources();
-                var fixed = FormatRepair.read(assignment, original.text(),
+                var fixed = FormatRepair.readAuthor(assignment, original.text(),
+                        policies.supplementary() ? 5 : run.step(), original.manuscript(),
                         text -> {
                             var received = receive(stage, repaired(original, text), request, started, search, false,
                                     round, policies, Map.of());
