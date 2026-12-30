@@ -8,6 +8,7 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /** A read-only index over the current cards, including unclaimed candidates. */
 final class StudioDeck {
@@ -74,6 +75,15 @@ final class StudioDeck {
     boolean filtered() { return filter.active(); }
     String template() { return filter.template(); }
     void mark(Card card) { selection = card.id(); }
+
+    /** Include all pages of this filtered tab, but only cards in the player's pool. */
+    Stream<Card> poolMatches() {
+        return switch (tab) {
+            case ALL -> cards.stream().filter(c -> category(c) == Tab.POOL);
+            case POOL -> cards.stream();
+            case PENDING, F, TRASH -> Stream.empty();
+        };
+    }
 
     List<Row> rows() {
         int first = page * PAGE_SIZE;

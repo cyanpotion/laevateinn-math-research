@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 
 /** The local reading list survives a restart. Each permission to send a new paper lives only in this room. */
 final class StudioQueue implements AutoCloseable {
@@ -91,7 +92,12 @@ final class StudioQueue implements AutoCloseable {
     int size() { return entries().size(); }
     boolean contains(String id) { return queuedIds.contains(id); }
     static boolean available(Card c) {
-        return c != null && !c.started() && !c.trashed() && !"冻结".equals(c.grade()) && !"F".equals(c.grade());
+        return c != null && !c.started() && !c.trashed() && !c.pendingReview()
+                && !"冻结".equals(c.grade()) && !"F".equals(c.grade());
+    }
+
+    private Stream<Card> matches() {
+        return room.queueFromDeck() ? room.deck.poolMatches() : room.cards.stream();
     }
 
     private boolean eligible(Entry e) {
@@ -119,7 +125,7 @@ final class StudioQueue implements AutoCloseable {
                     c == null ? "?" : c.badge(), e.goal(), label(e, c), c != null && c.started()));
         }
         return new StudioQueueView.Page(rows, page, room.runningPapers(), room.schedule.parallel(), active(),
-                !active() && room.cards.stream().anyMatch(c -> available(c) && !contains(c.id())),
+                !active() && matches().anyMatch(c -> available(c) && !contains(c.id())),
                 !active() && entries().stream().anyMatch(this::eligible));
     }
 
@@ -141,7 +147,7 @@ final class StudioQueue implements AutoCloseable {
     private boolean reloadForEdit() throws IOException {
         var before = snapshot;
         reload();
-        if (room.cards.stream().anyMatch(c -> !c.equals(cards.get(c.id())))) room.refreshQueueCards();
+        if (matches().anyMatch(c -> !c.equals(cards.get(c.id())))) room.refreshQueueCards();
         if (snapshot.equals(before)) return true;
         room.message = "其他窗口改过队列。已重新读取，请核对后再操作。";
         return false;
@@ -161,7 +167,7 @@ final class StudioQueue implements AutoCloseable {
             case "queue_next" -> page++;
             case "queue_prev" -> page--;
             case "queue_add" -> add(List.of(room.cards.get(room.selected)));
-            case "queue_add_all" -> add(room.cards);
+            case "queue_add_all" -> add(matches().toList());
             case "queue_edit" -> edit();
             case "queue_start" -> authorize();
             case "queue_pause" -> pause();

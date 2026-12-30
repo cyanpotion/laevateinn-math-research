@@ -200,7 +200,7 @@ Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原
 | `press` 打开文献跟踪 | 从 `SETTINGS` 或 `PAPER_TOOLS` 传入 `{"id":"literature_watch"}`，核对 `state.screen=LITERATURE_WATCH`。用 `watch_back` 返回原页。`watch_settings`、`watch_check`、`watch_history` 仅限玩家在本机桌面操作。自动化和无窗口运行均不执行定时索引查询 |
 | `press` 查看或捞回 F 废牌 | 在牌库用 `deck_tab_f` 选栏后点一行，或在普通单卡页用 `discard_view` 打开未入池题目，核对 `state.discards`。用 `previous`、`next` 翻看，`card_detail` 查看题目和原因。只有 `discard_rescue` 会捞回当前 F 题，保留 F 标记和风险 |
 | `add_topic` | 在牌库或普通单卡页用 `title` 和 `question` 手录题卡，保存后进入新卡的单卡页。`state.drawPoolOpen`、`state.discards`、`state.trash`、`state.poolQueueOpen` 和 `state.revealing` 均须为假 |
-| `press` 的队列按钮 | 牌库和选题簿均可用 `queue_open`，普通单卡页可用 `queue_add`。`queue_add_all` 按选题簿的筛选条件加入可用题卡。队列里还可用 `queue_refresh`、`queue_prev`、`queue_next`、`queue_back`、`queue_pause` 和当页的 `queue_paper_0` 至 `queue_paper_4`。检查 `poolQueueSize`、`poolQueueOpen` 和 `poolQueueActive`，最后一项指仍在等待开题或建库。编辑和批量授权限桌面本人操作 |
+| `press` 的队列按钮 | 用 `queue_open` 打开队列。从牌库进入时，`queue_add_all` 加入当前分类和筛选下跨页匹配的可入队题卡。从普通单卡页进入时，沿用选题簿筛选，也可在单卡页用 `queue_add` 逐张加入。队列里还可用 `queue_refresh`、`queue_prev`、`queue_next`、`queue_back`、`queue_pause` 和当页的 `queue_paper_0` 至 `queue_paper_4`。检查 `poolQueueSize`、`poolQueueOpen` 和 `poolQueueActive`，最后一项指仍在等待开题或建库。编辑和批量授权限桌面本人操作 |
 | `filter_topics` | 用 `conditions` 传入[筛选表单](thought-pool.md#筛选题卡)，多项用换行分隔。牌库内只更新牌库筛选，读 `deckFiltered` 和 `deckCount`，用 `deck_clear` 清空。选题簿或垃圾桶的单卡页读 `poolFiltered`、匹配数 `cards` 和筛选前总数 `poolTotal`，用 `clear_topic_filter` 清空。抽卡页、未入池单卡页、队列和揭牌期间不能筛选 |
 | `save_draft` | 在可写的最新笔记上保存 `title` 和 `body`，生成纯文本 PDF 预览。不运行 TeX，不能编译或替换正式稿 |
 | `instruct` | 保存一条本篇 `text` 指令 |

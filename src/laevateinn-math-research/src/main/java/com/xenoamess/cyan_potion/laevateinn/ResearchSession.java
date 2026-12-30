@@ -536,7 +536,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         selected = index;
     }
 
-    boolean deckOpen() { return screen == Screen.POOL && browsingDeck && !queue.showing(); }
+    boolean queueFromDeck() { return screen == Screen.POOL && browsingDeck; }
+    boolean deckOpen() { return queueFromDeck() && !queue.showing(); }
     boolean drawPoolOpen() { return screen == Screen.POOL && browsingPools && !queue.showing(); }
 
     private void openDeck() throws IOException {
