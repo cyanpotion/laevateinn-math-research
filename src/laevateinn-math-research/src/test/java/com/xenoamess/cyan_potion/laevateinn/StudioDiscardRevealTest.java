@@ -2,7 +2,9 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -19,6 +21,13 @@ final class StudioDiscardRevealTest {
     private static final long START = 1_000_000_000L;
     private static final StudioCardSkin SKIN = StudioCardSkin.CAMPUS;
     private static final Color CREAM = new Color(0xFFF6DD);
+
+    // The board caches each face. Both the cached frame and the reference must see the same artwork.
+    @BeforeAll @Timeout(30)
+    static void waitForGraphTheoryPortrait() throws InterruptedException {
+        var graph = card(1, "B");
+        while (StudioSubjectArt.portrait(graph) == null) Thread.sleep(10);
+    }
 
     private static Card card(int number, String badge) {
         boolean manual = badge.equals("X");
