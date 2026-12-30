@@ -30,15 +30,15 @@ final class StudioDrawBanner {
 
     static String theme(StudioDrawPool pool) {
         return switch (pool) {
-            case MIXED -> "星穹学会";
-            case ALGEBRA -> "镜殿战棋";
-            case NUMBER -> "星轨花园";
-            case ANALYSIS -> "潮汐协奏曲";
-            case GEOMETRY -> "无尽庭园";
-            case DISCRETE -> "千桥灯会";
-            case PROBABILITY -> "落珠之夜";
-            case LOGIC -> "午夜藏书塔";
-            case APPLIED -> "追日飞船";
+            case MIXED -> "综合数学";
+            case ALGEBRA -> "代数战棋";
+            case NUMBER -> "数论星图";
+            case ANALYSIS -> "分析协奏曲";
+            case GEOMETRY -> "几何茶会";
+            case DISCRETE -> "组合灯会";
+            case PROBABILITY -> "概率之夜";
+            case LOGIC -> "逻辑书塔";
+            case APPLIED -> "应用数学号";
         };
     }
 

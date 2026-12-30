@@ -12,18 +12,18 @@
 
 揭牌、牌库与题卡详情都按题目实际的主学科配图，跨池抽到的题目保持自己的角色。题卡的级别取决于审核结果。学科不明或手录尚未归类时沿用卡面装饰。
 
-群像制作使用本批 32 张立绘的接触印样，按照下表顺序每行四张排列。每个专属池全体主角出现在同一场景，综合池使用[星穹大厅](../src/main/resources/art/draw-pools/scenes/MIXED.png)和游戏中绘制的 32 枚头像徽章，逐一对应立绘。
+群像制作使用本批 32 张立绘的接触印样，按照下表顺序每行四张排列。每个专属池全体主角出现在同一场景，「综合数学」池使用[星穹大厅](../src/main/resources/art/draw-pools/scenes/MIXED.png)和游戏中绘制的 32 枚头像徽章，逐一对应立绘。
 
-|主题|方向|画面|
+|卡池名 · 原画主题|方向|画面|
 |---|---|---|
-|[镜殿战棋](../src/main/resources/art/draw-pools/scenes/ALGEBRA.png)|[GR](characters/GR.md) · [QA](characters/QA.md) · [RA](characters/RA.md) · [RT](characters/RT.md) · [KT](characters/KT.md)|镜面古战场中的紫晶战棋，冷白制服、紫罗兰和铂金|
-|[星轨花园](../src/main/resources/art/draw-pools/scenes/NUMBER.png)|[NT](characters/NT.md) · [AC](characters/AC.md) · [AG](characters/AG.md)|观测台花园、深蓝与星金、带刺的玫瑰花藤|
-|[潮汐协奏曲](../src/main/resources/art/draw-pools/scenes/ANALYSIS.png)|[CA](characters/CA.md) · [CV](characters/CV.md) · [FA](characters/FA.md) · [OA](characters/OA.md) · [SP](characters/SP.md)|海天泳池边的演奏会，波浪与透亮青蓝|
-|[无尽庭园](../src/main/resources/art/draw-pools/scenes/GEOMETRY.png)|[AT](characters/AT.md) · [DG](characters/DG.md) · [GN](characters/GN.md) · [GT](characters/GT.md) · [MG](characters/MG.md) · [SG](characters/SG.md)|无尽阶梯上的茶会，祖母绿、象牙白和黄铜|
-|[千桥灯会](../src/main/resources/art/draw-pools/scenes/DISCRETE.png)|[CO](characters/CO.md) · [IT](characters/IT.md)|朱红与金色的桥上灯会，红枫与连成图网的灯笼|
-|[落珠之夜](../src/main/resources/art/draw-pools/scenes/PROBABILITY.png)|[PR](characters/PR.md) · [ST](characters/ST.md)|午夜嘉年华，孔雀蓝、琥珀与落珠钉板|
-|[午夜藏书塔](../src/main/resources/art/draw-pools/scenes/LOGIC.png)|[LO](characters/LO.md) · [CT](characters/CT.md) · [GM](characters/GM.md) · [HO](characters/HO.md)|烛光照亮古籍，猩红缎带、靛蓝长袍与彩窗|
-|[追日飞船](../src/main/resources/art/draw-pools/scenes/APPLIED.png)|[AP](characters/AP.md) · [DS](characters/DS.md) · [MP](characters/MP.md) · [NA](characters/NA.md) · [OC](characters/OC.md)|穿过云隙的飞船，琥珀光、黄铜与石油蓝飞行服|
+|代数战棋 · [镜殿战棋](../src/main/resources/art/draw-pools/scenes/ALGEBRA.png)|[GR](characters/GR.md) · [QA](characters/QA.md) · [RA](characters/RA.md) · [RT](characters/RT.md) · [KT](characters/KT.md)|镜面古战场中的紫晶战棋，冷白制服、紫罗兰和铂金|
+|数论星图 · [星轨花园](../src/main/resources/art/draw-pools/scenes/NUMBER.png)|[NT](characters/NT.md) · [AC](characters/AC.md) · [AG](characters/AG.md)|观测台花园、深蓝与星金、带刺的玫瑰花藤|
+|分析协奏曲 · [潮汐协奏曲](../src/main/resources/art/draw-pools/scenes/ANALYSIS.png)|[CA](characters/CA.md) · [CV](characters/CV.md) · [FA](characters/FA.md) · [OA](characters/OA.md) · [SP](characters/SP.md)|海天泳池边的演奏会，波浪与透亮青蓝|
+|几何茶会 · [无尽庭园](../src/main/resources/art/draw-pools/scenes/GEOMETRY.png)|[AT](characters/AT.md) · [DG](characters/DG.md) · [GN](characters/GN.md) · [GT](characters/GT.md) · [MG](characters/MG.md) · [SG](characters/SG.md)|无尽阶梯上的茶会，祖母绿、象牙白和黄铜|
+|组合灯会 · [千桥灯会](../src/main/resources/art/draw-pools/scenes/DISCRETE.png)|[CO](characters/CO.md) · [IT](characters/IT.md)|朱红与金色的桥上灯会，红枫与连成图网的灯笼|
+|概率之夜 · [落珠之夜](../src/main/resources/art/draw-pools/scenes/PROBABILITY.png)|[PR](characters/PR.md) · [ST](characters/ST.md)|午夜嘉年华，孔雀蓝、琥珀与落珠钉板|
+|逻辑书塔 · [午夜藏书塔](../src/main/resources/art/draw-pools/scenes/LOGIC.png)|[LO](characters/LO.md) · [CT](characters/CT.md) · [GM](characters/GM.md) · [HO](characters/HO.md)|烛光照亮古籍，猩红缎带、靛蓝长袍与彩窗|
+|应用数学号 · [追日飞船](../src/main/resources/art/draw-pools/scenes/APPLIED.png)|[AP](characters/AP.md) · [DS](characters/DS.md) · [MP](characters/MP.md) · [NA](characters/NA.md) · [OC](characters/OC.md)|穿过云隙的飞船，琥珀光、黄铜与石油蓝飞行服|
 
 ## 场景制作记录
 

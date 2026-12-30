@@ -17,9 +17,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioDrawBannerTest {
     @Test void allNinePoolsHaveTheirOwnThemeAndUseTheCanonicalCast() {
-        assertEquals(List.of("星穹学会", "镜殿战棋", "星轨花园", "潮汐协奏曲", "无尽庭园",
-                        "千桥灯会", "落珠之夜", "午夜藏书塔", "追日飞船"),
+        assertEquals(List.of("综合数学", "代数战棋", "数论星图", "分析协奏曲", "几何茶会",
+                        "组合灯会", "概率之夜", "逻辑书塔", "应用数学号"),
                 Arrays.stream(StudioDrawPool.values()).map(StudioDrawBanner::theme).toList());
+        for (var pool : StudioDrawPool.values()) {
+            assertTrue(StudioDrawBanner.theme(pool).startsWith(pool.label.split("与")[0]), pool.label);
+        }
         for (var subject : StudioDrawSubject.values()) {
             assertEquals(StudioDrawCast.name(subject), StudioDrawBanner.name(subject));
         }
