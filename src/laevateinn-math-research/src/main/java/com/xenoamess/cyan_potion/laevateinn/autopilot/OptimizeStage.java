@@ -10,7 +10,9 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStageProposal.Esti
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.RevisionRecovery;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -196,8 +198,29 @@ public final class OptimizeStage implements Stage {
         }
         checkCurrent(context, choice);
         if (!replay) {
-            var paper = notebook.saveArticle(context.id(), context.edition(), proposal.draft().title(), proposal.draft().body());
-            if (paper.versions().size() != context.edition() + 1) throw new IOException("优化稿版次异常。");
+            try {
+                var draft = proposal.draft();
+                var paper = notebook.saveArticle(context.id(), context.edition(), draft.title(), draft.body());
+                if (paper.versions().size() != context.edition() + 1) throw new IOException("优化稿版次异常。");
+            } catch (IOException | IllegalArgumentException | SecurityException failed) {
+                // A failed read-back can follow a committed edition. Never reuse its predecessor's draft.
+                checkCurrent(context, choice);
+                String correction = ReviewStage.referenceCorrection(failed);
+                if (correction != null) return Evidence.missing(context, correction);
+
+                var gaps = new ArrayList<String>();
+                gaps.add("优化稿未能编译或归档，原稿未变。本轮已暂停，不会自动重发。");
+                if (failed instanceof TexCompiler.Unavailable) gaps.add(TexCompiler.Unavailable.NOTICE);
+                else gaps.add("请核对本机排版环境、本篇存档和读写权限。");
+                try {
+                    RevisionRecovery.save(notebook, context.id(), context.edition(), context.profile(), proposal.draft());
+                    gaps.add("本机已保留待修稿。打开本篇正式稿编辑器，选择「载入待修稿」核对后再编译。");
+                } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
+                    gaps.add("本机未能保留待修稿，请先核对存档和可用空间。");
+                }
+                checkCurrent(context, choice);
+                return new Evidence(context.revision(), List.of(), gaps, true);
+            }
         }
         int edition = context.edition() + (replay ? 0 : 1);
         var saved = new Context(notebook, context.home(), context.profile(), run, edition,

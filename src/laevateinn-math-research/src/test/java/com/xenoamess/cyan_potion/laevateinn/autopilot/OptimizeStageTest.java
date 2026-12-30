@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.RevisionRecovery;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
@@ -680,6 +681,51 @@ class OptimizeStageTest {
         var proposal = OptimizeStageProposal.read(exhausted(data.putNull("estimate")),
                 data.path("binding").asText(), null, 35);
         assertEquals(Check.EXHAUSTED, proposal.ending(35));
+    }
+
+    @Test void anActualCompilerLineErrorKeepsTheVerifiedEditionAndRequestsCorrection() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var context = start(JournalStageTest.sample(), LINKED, true);
+        var body = LINKED.replace(BEFORE, AFTER + "\nThe invalid exponent is $x^2^3$.");
+        var data = bound(context).put("body", body);
+        ManuscriptSubmission.validate(3, data);
+        assertTrue(TexPreflight.inspect(ArticleSource.write(TITLE, body)).issues().isEmpty());
+        var result = apply(context, data);
+        assertFalse(result.requiresPlayer());
+        assertEquals(List.of("修订稿第 12 行排版未通过，请核对该行的文字、公式定界符和命令后重新交稿。"), result.gaps());
+        assertTrue(result.receipts().isEmpty());
+        assertEquals(context.revision(), context.currentRevision());
+        assertTrue(context.notebook().articleBuildVerified(context.id(), 1));
+        assertEquals(LINKED, context.notebook().draft(context.id()).orElseThrow().body());
+    }
+
+    @Test void rejectedTypesettingPreflightIsRepairableWithoutLocalIntervention() throws Exception {
+        var context = start(JournalStageTest.sample(), LINKED, false);
+        var body = LINKED.replace(BEFORE, AFTER + " See ../synthetic.dat for details.");
+        var data = bound(context).put("body", body);
+        ManuscriptSubmission.validate(3, data);
+        var result = apply(context, data);
+        assertFalse(result.requiresPlayer());
+        assertEquals(List.of("修订稿未通过本机排版预检，请核对公式定界符、命令和外部路径。"), result.gaps());
+        assertTrue(result.receipts().isEmpty());
+        assertEquals(context.revision(), context.currentRevision());
+        assertEquals(LINKED, context.notebook().draft(context.id()).orElseThrow().body());
+    }
+
+    @Test void missingTypesetterPausesOptimizationAndRecoversTheUnpublishedCandidate() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(TexCompiler.available(), "Requires an unprovisioned TeX environment");
+        var context = start(JournalStageTest.sample(), LINKED, false);
+        var body = LINKED.replace(BEFORE, AFTER);
+        var result = apply(context, bound(context).put("body", body));
+        assertTrue(result.requiresPlayer());
+        assertTrue(result.receipts().isEmpty());
+        assertTrue(result.gaps().contains(TexCompiler.Unavailable.NOTICE));
+        assertTrue(result.gaps().getLast().contains("载入待修稿"));
+        assertEquals(context.revision(), context.currentRevision());
+        var reopened = new Notebook(HOME, profile, profile.resolve("collection"));
+        assertEquals(LINKED, reopened.draft(context.id()).orElseThrow().body());
+        assertEquals(new Notebook.Draft(TITLE, body),
+                RevisionRecovery.load(reopened, context.id(), 1, profile).orElseThrow());
     }
 
     @Test void detachedCitationCannotBeSavedAsAnOptimizedEdition() throws Exception {
