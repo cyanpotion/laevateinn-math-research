@@ -25,17 +25,26 @@ public final class SyntheticAccounts {
     }
 
     public static ChatGptAccounts open(Path directory, Login login) throws IOException {
-        return open(directory, false, id -> Refresh.OK, login);
+        return open(directory, false, id -> Refresh.OK, login, SyntheticAccounts::token);
     }
 
     public enum Refresh { OK, OFFLINE, EXPIRED }
 
     /** Model the first token refresh after restoring previously verified local registrations. */
     public static ChatGptAccounts restore(Path directory, Function<UUID, Refresh> refresh) throws IOException {
-        return open(directory, true, refresh, null);
+        return restore(directory, refresh, SyntheticAccounts::token);
     }
 
-    private static ChatGptAccounts open(Path directory, boolean remember, Function<UUID, Refresh> refresh, Login login)
+    /** A test clock can rotate the synthetic token without replacing the restored login. */
+    public static ChatGptAccounts restore(Path directory, Function<UUID, Refresh> refresh, Function<UUID, String> token)
+            throws IOException {
+        return open(directory, true, refresh, null, token);
+    }
+
+    private static String token(UUID id) { return "synthetic-" + id; }
+
+    private static ChatGptAccounts open(Path directory, boolean remember, Function<UUID, Refresh> refresh, Login login,
+                                       Function<UUID, String> token)
             throws IOException {
         return new ChatGptAccounts(directory, remember, path -> new ChatGptAccounts.Session() {
             private Account current;
@@ -70,8 +79,9 @@ public final class SyntheticAccounts {
             }
 
             @Override public String accessToken() throws IOException {
-                return switch (refresh.apply(UUID.fromString(path.getFileName().toString()))) {
-                    case OK -> "synthetic-" + path.getFileName();
+                UUID id = UUID.fromString(path.getFileName().toString());
+                return switch (refresh.apply(id)) {
+                    case OK -> token.apply(id);
                     case OFFLINE -> throw new IOException("SENSITIVE CONNECTION");
                     case EXPIRED -> {
                         current = null;

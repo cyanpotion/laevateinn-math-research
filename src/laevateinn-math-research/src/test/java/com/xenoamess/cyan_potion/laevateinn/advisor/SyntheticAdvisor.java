@@ -5,6 +5,8 @@ import com.xenoamess.cyan_potion.laevateinn.inference.LoopbackResponses;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.UUID;
+import java.util.function.Function;
 
 /** Exercise desktop registration, catalog and Responses routing on loopback only. */
 public final class SyntheticAdvisor {
@@ -18,7 +20,12 @@ public final class SyntheticAdvisor {
 
     /** Simulate a remembered desktop sign-in, including a fresh roster on every open. */
     public static Advisor remembered(Path home, Path profile, int port) throws IOException {
-        var accounts = SyntheticAccounts.restore(profile, id -> SyntheticAccounts.Refresh.OK);
+        return remembered(home, profile, port, id -> SyntheticAccounts.Refresh.OK);
+    }
+
+    public static Advisor remembered(Path home, Path profile, int port,
+                                     Function<UUID, SyntheticAccounts.Refresh> refresh) throws IOException {
+        var accounts = SyntheticAccounts.restore(profile, refresh);
         var client = LoopbackResponses.open(port);
         return new Advisor(home, accounts, id -> new AdvisorService.Registered(accounts, id, client), true);
     }

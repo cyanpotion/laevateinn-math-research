@@ -265,11 +265,22 @@ public final class ResponsesClient implements AutoCloseable {
     }
 
     @FunctionalInterface
+    public interface AccessToken {
+        /** Resolve for this dispatch only. Never switch to another login. */
+        String current() throws IOException, InterruptedException;
+    }
+
+    @FunctionalInterface
     public interface ReconnectCheck {
         void check() throws IOException, InterruptedException;
     }
 
     public List<Model> models(String accessToken, Consumer<UsageWindows> windows, ReconnectCheck reconnect)
+            throws IOException, InterruptedException {
+        return models(() -> accessToken, windows, reconnect);
+    }
+
+    public List<Model> models(AccessToken accessToken, Consumer<UsageWindows> windows, ReconnectCheck reconnect)
             throws IOException, InterruptedException {
         JsonNode catalog = transport.models(accessToken, windows, ResponseTransport.MODELS_REFRESH_TIMEOUT, reconnect).path("models");
         if (!catalog.isArray()) {
@@ -357,7 +368,7 @@ public final class ResponsesClient implements AutoCloseable {
                           boolean webSearch, Map<String, String> documents, int maxRequests,
                           Consumer<String> delta, Consumer<String> onDocumentRead)
             throws IOException, InterruptedException {
-        return respond(accessToken, slug, effort, instructions, List.of(), prompt,
+        return respond(() -> accessToken, slug, effort, instructions, List.of(), prompt,
                 webSearch ? Search.OPTIONAL : Search.DISABLED, documents, maxRequests, delta, onDocumentRead,
                 ignored -> { }, null, null, null, null);
     }
@@ -388,6 +399,14 @@ public final class ResponsesClient implements AutoCloseable {
                               List<ChatTurns.Turn> history, String input, boolean requireSearch,
                               Consumer<String> delta, Consumer<UsageWindows> windows)
             throws IOException, InterruptedException {
+        return respondOnce(() -> token, slug, effort, instructions, history, input, requireSearch,
+                delta, windows);
+    }
+
+    public Result respondOnce(AccessToken token, String slug, String effort, String instructions,
+                              List<ChatTurns.Turn> history, String input, boolean requireSearch,
+                              Consumer<String> delta, Consumer<UsageWindows> windows)
+            throws IOException, InterruptedException {
         return respond(token, slug, effort, instructions, history, input,
                 requireSearch ? Search.REQUIRED : Search.DISABLED, Map.of(), 1, delta,
                 ignored -> { }, ignored -> { }, windows, null, null, null);
@@ -414,6 +433,14 @@ public final class ResponsesClient implements AutoCloseable {
                               List<ChatTurns.Turn> history, String input, boolean allowSearch,
                               Consumer<String> delta, Consumer<UsageWindows> windows, Runnable verify,
                               ChatMaterials materials) throws IOException, InterruptedException {
+        return respondChat(() -> token, slug, effort, instructions, history, input, allowSearch, delta,
+                windows, verify, materials);
+    }
+
+    public Result respondChat(AccessToken token, String slug, String effort, String instructions,
+                              List<ChatTurns.Turn> history, String input, boolean allowSearch,
+                              Consumer<String> delta, Consumer<UsageWindows> windows, Runnable verify,
+                              ChatMaterials materials) throws IOException, InterruptedException {
         var progress = new RoundProgress() {
             @Override public void accept(Progress event) { if (event == Progress.SENDING) verify.run(); }
             @Override public void beforeTool() { verify.run(); }
@@ -436,6 +463,12 @@ public final class ResponsesClient implements AutoCloseable {
 
     /** One draw. Reconnect inside this turn and use only the final response's search evidence. */
     public DrawResult respondDraw(String token, String slug, String effort, String instructions, String input,
+                                  Consumer<String> delta, Consumer<UsageWindows> windows)
+            throws IOException, InterruptedException {
+        return respondDraw(() -> token, slug, effort, instructions, input, delta, windows);
+    }
+
+    public DrawResult respondDraw(AccessToken token, String slug, String effort, String instructions, String input,
                                   Consumer<String> delta, Consumer<UsageWindows> windows)
             throws IOException, InterruptedException {
         var opened = new LinkedHashSet<String>();
@@ -474,6 +507,13 @@ public final class ResponsesClient implements AutoCloseable {
     public Result respondRound(String token, String slug, String effort, String instructions, String input,
                                boolean requireSearch, Consumer<String> delta, Consumer<Progress> progress,
                                Consumer<UsageWindows> windows) throws IOException, InterruptedException {
+        return respondRound(() -> token, slug, effort, instructions, input, requireSearch, delta,
+                progress, windows);
+    }
+
+    public Result respondRound(AccessToken token, String slug, String effort, String instructions, String input,
+                               boolean requireSearch, Consumer<String> delta, Consumer<Progress> progress,
+                               Consumer<UsageWindows> windows) throws IOException, InterruptedException {
         return respond(token, slug, effort, instructions, List.of(), input,
                 requireSearch ? Search.SOURCED : Search.DISABLED, Map.of(), 1, delta,
                 ignored -> { }, Objects.requireNonNull(progress), windows, null, null, null);
@@ -504,6 +544,14 @@ public final class ResponsesClient implements AutoCloseable {
                                    WebSearch mode, ResearchTools tools, int maxRequests,
                                    Consumer<String> delta, Consumer<Progress> progress, Consumer<UsageWindows> windows)
             throws IOException, InterruptedException {
+        return respondWithTools(() -> token, slug, effort, instructions, input, mode, tools,
+                maxRequests, delta, progress, windows);
+    }
+
+    public Result respondWithTools(AccessToken token, String slug, String effort, String instructions, String input,
+                                   WebSearch mode, ResearchTools tools, int maxRequests,
+                                   Consumer<String> delta, Consumer<Progress> progress, Consumer<UsageWindows> windows)
+            throws IOException, InterruptedException {
         var search = switch (mode) {
             case DISABLED -> Search.DISABLED;
             case OPTIONAL -> Search.ON_DEMAND;
@@ -515,7 +563,7 @@ public final class ResponsesClient implements AutoCloseable {
 
     private enum Search { DISABLED, OPTIONAL, CHAT, REQUIRED, SOURCED, ON_DEMAND }
 
-    private Result respond(String accessToken, String slug, String effort, String instructions,
+    private Result respond(AccessToken accessToken, String slug, String effort, String instructions,
                            List<ChatTurns.Turn> history, String prompt, Search search,
                            Map<String, String> documents, Integer maxRequests,
                            Consumer<String> delta, Consumer<String> onDocumentRead, Consumer<Progress> progress,

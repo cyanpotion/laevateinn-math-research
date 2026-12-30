@@ -144,10 +144,18 @@ final class ResponseTransport implements AutoCloseable {
 
     JsonNode models(String token, Consumer<UsageWindows> windows, Duration timeout,
                     ResponsesClient.ReconnectCheck reconnect) throws IOException, InterruptedException {
+        return models(() -> token, windows, timeout, reconnect);
+    }
+
+    JsonNode models(ResponsesClient.AccessToken token, Consumer<UsageWindows> windows, Duration timeout,
+                    ResponsesClient.ReconnectCheck reconnect) throws IOException, InterruptedException {
+        // Initial sign-in renewal precedes the catalog deadline, just as on the first login.
+        checkActive();
+        String current = token.current();
         long deadline = System.nanoTime() + timeout.toNanos();
-        var builder = request(token, "models").header("Accept", "application/json").GET();
         for (int retries = 0, httpRetries = 0; ; ) {
             checkActive();
+            var builder = request(current, "models").header("Accept", "application/json").GET();
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) throw new HttpTimeoutException("Model catalog deadline exceeded");
             HttpRequest request = builder.timeout(Duration.ofNanos(remaining)).build();
@@ -176,27 +184,49 @@ final class ResponseTransport implements AutoCloseable {
                 Thread.sleep(delay);
                 checkActive();
                 reconnect.check();
+                checkActive();
+                current = token.current();
             }
         }
     }
 
     JsonNode respond(String token, JsonNode body, Stream stream,
                      Consumer<UsageWindows> windows) throws IOException, InterruptedException {
-        // ofInputStream returns at the headers. Locally include that wait in the first
-        // event's allowance so a peer that never sends headers cannot hang a turn.
-        var builder = request(token, "responses").timeout(streamIdle)
-                .header("Accept", "text/event-stream")
-                .header("Content-Type", "application/json");
+        return respond(() -> token, body, stream, windows);
+    }
+
+    JsonNode respond(ResponsesClient.AccessToken token, JsonNode body, Stream stream,
+                     Consumer<UsageWindows> windows) throws IOException, InterruptedException {
         // Do not reserve a continuation if the tool result cannot fit in the request.
         byte[] payload = stream.bounds.encode(body);
-        checkActive();
-        UUID id = stream.newRequest();
+        UUID id = null;
         // Each tool result starts a new exchange. No partial preview from the previous one
         // belongs to it. Reconnects below reuse the original request, including tool outputs.
         var continuation = new ResponseContinuation(stream.draw);
         stream.continuation = continuation;
         for (int reconnects = 0, httpRetries = 0; ; ) {
-            HttpRequest request = builder.setHeader("X-Client-Request-Id", id.toString())
+            // A tool or reconnect delay can outlive the login. Resolve only after that wait,
+            // outside the HTTP retry block and before reserving the next POST in the ledger.
+            checkActive();
+            var builder = request(token.current(), "responses").timeout(streamIdle)
+                    .header("Accept", "text/event-stream")
+                    .header("Content-Type", "application/json");
+            checkActive();
+            if (id == null) {
+                id = stream.newRequest();
+            } else {
+                if (stream.listener != null) {
+                    UUID next = stream.listener.beforeReconnect(id, stream.accepted);
+                    if (next == null || !next.equals(id) && !stream.requestIds.add(next))
+                        throw new Failure(Kind.BUDGET, "invalid_request_id");
+                    id = next;
+                    stream.trace = new ResponseActivity.Receipt(id, "", "", -1);
+                }
+                checkActive();
+                stream.bounds.resetPreview();
+                stream.available = stream.bounds.textChars;
+            }
+            HttpRequest request = builder.header("X-Client-Request-Id", id.toString())
                     .POST(singleUseBody(payload)).build();
             try {
                 return exchange(request, stream, windows, (input, receipt) -> readStream(input, receipt, stream));
@@ -227,17 +257,6 @@ final class ResponseTransport implements AutoCloseable {
                 stream.signal(Phase.RETRYING);
                 checkActive();
                 Thread.sleep(delay);
-                checkActive();
-                if (stream.listener != null) {
-                    UUID next = stream.listener.beforeReconnect(id, stream.accepted);
-                    if (next == null || !next.equals(id) && !stream.requestIds.add(next))
-                        throw new Failure(Kind.BUDGET, "invalid_request_id");
-                    id = next;
-                    stream.trace = new ResponseActivity.Receipt(id, "", "", -1);
-                }
-                checkActive();
-                stream.bounds.resetPreview();
-                stream.available = stream.bounds.textChars;
             } catch (SSLException tls) {
                 if (stream.listener instanceof ResponsesClient.StreamObserver observer)
                     observer.stopped(new ResponsesClient.StreamStop(id, StreamCause.TLS_FAILED, false));

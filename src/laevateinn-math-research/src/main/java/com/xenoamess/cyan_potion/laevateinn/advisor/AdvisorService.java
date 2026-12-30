@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.AccessToken;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ReconnectCheck;
 import com.xenoamess.cyan_potion.laevateinn.provider.ChatMaterials;
@@ -104,6 +105,16 @@ interface AdvisorService extends AutoCloseable {
             return auth.logout();
         }
 
+        private AccessToken token() {
+            var login = account().orElse(null);
+            return () -> {
+                if (login == null || account().orElse(null) != login) throw new IOException("账号登录状态已变更。");
+                String token = auth.accessToken();
+                if (account().orElse(null) != login) throw new IOException("账号登录状态已变更。");
+                return token;
+            };
+        }
+
         @Override public List<Model> models() throws IOException, InterruptedException {
             var expected = account().orElse(null);
             return models(() -> {
@@ -112,7 +123,7 @@ interface AdvisorService extends AutoCloseable {
         }
 
         @Override public List<Model> models(ReconnectCheck reconnect) throws IOException, InterruptedException {
-            return responses.models(auth.accessToken(), null, reconnect);
+            return responses.models(token(), null, reconnect);
         }
 
         @Override public String reply(String slug, String effort, String instructions, String input,
@@ -123,7 +134,7 @@ interface AdvisorService extends AutoCloseable {
         @Override public String reply(String slug, String effort, String instructions, List<Turn> history,
                                       String input, boolean search, Consumer<String> delta)
                 throws IOException, InterruptedException {
-            return responses.respondOnce(auth.accessToken(), slug, effort, instructions, history, input,
+            return responses.respondOnce(token(), slug, effort, instructions, history, input,
                     search, delta, null).text();
         }
 
@@ -137,14 +148,14 @@ interface AdvisorService extends AutoCloseable {
                                                       String input, boolean allowSearch, Consumer<String> delta,
                                                       Runnable verify, ChatMaterials materials)
                 throws IOException, InterruptedException {
-            return responses.respondChat(auth.accessToken(), slug, effort, instructions, history, input,
+            return responses.respondChat(token(), slug, effort, instructions, history, input,
                     allowSearch, delta, null, verify, materials);
         }
 
         @Override public ResponsesClient.DrawResult draw(String slug, String effort, String instructions,
                                                          String input, Consumer<String> delta)
                 throws IOException, InterruptedException {
-            return responses.respondDraw(auth.accessToken(), slug, effort, instructions, input, delta, null);
+            return responses.respondDraw(token(), slug, effort, instructions, input, delta, null);
         }
 
         @Override public void close() {
@@ -154,7 +165,7 @@ interface AdvisorService extends AutoCloseable {
         @Override public ResponsesClient.Result round(String slug, String effort, String instructions, String input,
                                                        boolean search, Consumer<String> delta, Consumer<ResponsesClient.Progress> progress)
                 throws IOException, InterruptedException {
-            return responses.respondRound(auth.accessToken(), slug, effort, instructions, input, search, delta, progress);
+            return responses.respondRound(token(), slug, effort, instructions, input, search, delta, progress, null);
         }
     }
 
@@ -179,9 +190,23 @@ interface AdvisorService extends AutoCloseable {
 
         // Capture the verified login before token retrieval. A later sign-in, even under the same
         // local UUID and display name, must never receive this request's meter data.
-        private Consumer<UsageWindows> meter() {
-            var identity = account().filter(ChatGptAuth.Account::planEnabled).orElse(null);
-            return identity == null ? null : windows -> accounts.observeWindows(owner, identity, windows);
+        private record Dispatch(AccessToken token, Consumer<UsageWindows> meter) {}
+
+        private Dispatch dispatch() {
+            long revision = accounts.selectedGrantRevision();
+            var login = account().filter(ChatGptAuth.Account::planEnabled).orElse(null);
+            AccessToken token = () -> {
+                requireLogin(login, revision);
+                String current = accounts.accessToken(owner);
+                requireLogin(login, revision);
+                return current;
+            };
+            return new Dispatch(token, windows -> accounts.observeWindows(owner, login, windows));
+        }
+
+        private void requireLogin(ChatGptAuth.Account login, long revision) throws IOException {
+            if (login == null || login != account().orElse(null) || revision != accounts.selectedGrantRevision())
+                throw new IOException("本次请求的账号或授权已变化。");
         }
 
         @Override public List<Model> models() throws IOException, InterruptedException {
@@ -190,14 +215,14 @@ interface AdvisorService extends AutoCloseable {
         }
 
         @Override public List<Model> models(ReconnectCheck reconnect) throws IOException, InterruptedException {
-            var observer = meter();
-            return responses.models(accounts.accessToken(owner), observer, reconnect);
+            var request = dispatch();
+            return responses.models(request.token(), request.meter(), reconnect);
         }
 
         @Override public List<Model> inspectModels(ChatGptAuth.Account expected)
                 throws IOException, InterruptedException {
             var check = accounts.meterCheck(owner, expected);
-            var catalog = responses.models(accounts.meterToken(owner, expected),
+            var catalog = responses.models(() -> accounts.meterToken(owner, expected),
                     windows -> accounts.observeWindows(owner, expected, windows), check::check);
             if (account().orElse(null) != expected) {
                 throw new IOException("账号登录状态已变更，本次模型目录未采用。");
@@ -213,9 +238,9 @@ interface AdvisorService extends AutoCloseable {
         @Override public String reply(String slug, String effort, String instructions, List<Turn> history,
                                       String input, boolean search, Consumer<String> delta)
                 throws IOException, InterruptedException {
-            var observer = meter();
-            return responses.respondOnce(accounts.accessToken(owner), slug, effort, instructions, history, input,
-                    search, delta, observer).text();
+            var request = dispatch();
+            return responses.respondOnce(request.token(), slug, effort, instructions, history, input,
+                    search, delta, request.meter()).text();
         }
 
         @Override public ResponsesClient.Result chatWithSearch(String slug, String effort, String instructions,
@@ -228,33 +253,33 @@ interface AdvisorService extends AutoCloseable {
                                                       String input, boolean allowSearch, Consumer<String> delta,
                                                       Runnable verify, ChatMaterials materials)
                 throws IOException, InterruptedException {
-            var observer = meter();
-            return responses.respondChat(accounts.accessToken(owner), slug, effort, instructions, history, input,
-                    allowSearch, delta, observer, verify, materials);
+            var request = dispatch();
+            return responses.respondChat(request.token(), slug, effort, instructions, history, input,
+                    allowSearch, delta, request.meter(), verify, materials);
         }
 
         @Override public ResponsesClient.DrawResult draw(String slug, String effort, String instructions,
                                                          String input, Consumer<String> delta)
                 throws IOException, InterruptedException {
-            var observer = meter();
-            return responses.respondDraw(accounts.accessToken(owner), slug, effort, instructions, input, delta, observer);
+            var request = dispatch();
+            return responses.respondDraw(request.token(), slug, effort, instructions, input, delta, request.meter());
         }
 
         @Override public ResponsesClient.Result round(String slug, String effort, String instructions, String input,
                                                        boolean search, Consumer<String> delta, Consumer<ResponsesClient.Progress> progress)
                 throws IOException, InterruptedException {
-            var observer = meter();
-            return responses.respondRound(accounts.accessToken(owner), slug, effort, instructions, input,
-                    search, delta, progress, observer);
+            var request = dispatch();
+            return responses.respondRound(request.token(), slug, effort, instructions, input,
+                    search, delta, progress, request.meter());
         }
 
         ResponsesClient.Result roundWithTools(String slug, String effort, String instructions, String input,
                                                WebSearch search, ResearchTools tools, int maxRequests, Consumer<String> delta,
                                                ResponsesClient.RoundProgress progress)
                 throws IOException, InterruptedException {
-            var observer = meter();
-            return responses.respondWithTools(accounts.accessToken(owner), slug, effort, instructions, input,
-                    search, tools, maxRequests, delta, progress, observer);
+            var request = dispatch();
+            return responses.respondWithTools(request.token(), slug, effort, instructions, input,
+                    search, tools, maxRequests, delta, progress, request.meter());
         }
 
         @Override public void close() {
