@@ -166,12 +166,18 @@ async function checkRemovedControls(client, state, ids) {
 }
 
 async function checkCalendar(client) {
-  await press(client, 'daily');
-  const daily = await client.state();
-  assert.equal(daily.screen, 'DAILY');
-  await checkRemovedControls(client, daily, ['lecture', 'lecture_0', 'lecture_1', 'lecture_2', 'lecture_3', 'rest']);
-  await rejectDesktopAction(client, daily, 'calendar_edit');
-  await client.screenshot(join(run, 'daily.png'));
+  await press(client, 'more');
+  const menu = await client.state();
+  assert.equal(menu.screen, 'MORE');
+  for (const id of ['post', 'calendar', 'moment', 'resources', 'guide']) {
+    assert.deepEqual(menu.controls.filter(c => c.id === id).map(c => c.nativeOnly), [false], id);
+  }
+  await checkRemovedControls(client, menu, [
+    'daily', 'prologue', 'accounts', 'usage', 'lecture', 'lecture_0', 'lecture_1', 'lecture_2', 'lecture_3', 'rest',
+  ]);
+  await rejectDesktopAction(client, menu, 'room_options');
+  await rejectDesktopAction(client, menu, 'calendar_edit');
+  await client.screenshot(join(run, 'more.png'));
 
   await press(client, 'calendar');
   const calendar = await client.state();
@@ -201,7 +207,7 @@ async function checkCalendar(client) {
   await press(client, 'calendar_today');
   assert.equal((await client.state()).calendarView, 'day');
   await press(client, 'report_close');
-  assert.equal((await client.state()).screen, 'DAILY');
+  assert.equal((await client.state()).screen, 'MORE');
 }
 
 async function checkSettings(client) {
@@ -229,6 +235,7 @@ async function checkSettings(client) {
 
   await checkRemovedControls(client, restored, [
     'legacy_preview', 'rule_library', 'rule_back', 'rule_choose', 'rule_preview', 'rule_status', 'rule_revoke', 'rule_bundled',
+    'literature_watch', 'watch_back', 'watch_settings', 'watch_history', 'watch_check',
   ]);
 
   await press(client, 'accounts');
@@ -464,7 +471,11 @@ async function firstVisit(client, state) {
   await rejectDesktopAction(client, state, 'exit_game');
   await checkCalendar(client);
   await checkSettings(client);
-  for (const id of ['more', 'resources', 'resource_refresh']) await press(client, id);
+  await press(client, 'more');
+  assert.equal((await client.state()).screen, 'MORE');
+  await press(client, 'resources');
+  assert.equal((await client.state()).screen, 'RESOURCES');
+  await press(client, 'resource_refresh');
   assert.equal((await client.state()).screen, 'RESOURCES');
   await client.screenshot(join(run, 'resources.png'));
   await press(client, 'pool');
@@ -487,7 +498,7 @@ async function firstVisit(client, state) {
   await client.screenshot(join(run, 'desk.png'));
   const pages = await checkTimeline(client);
   const events = [
-    'press daily', 'press calendar', 'ui_click', // last day in the grid
+    'press more', 'press calendar', 'ui_click', // last day in the grid
     'press calendar_all', 'press calendar_summary', 'press calendar_back', 'press calendar_today', 'press report_close',
     'press settings', 'press network', 'press network_back', 'press accounts', 'press settings',
     'press more', 'press resources', 'press resource_refresh', 'press pool',

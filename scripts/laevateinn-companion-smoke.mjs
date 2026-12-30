@@ -183,7 +183,7 @@ async function windowSeasons(game) {
     for (let shift = 0; shift <= seasons.length; shift++) {
       const restored = shift === seasons.length;
       if (restored) {
-        await game.press('daily', 'DAILY');
+        await game.press('more', 'MORE');
         await game.key('ESCAPE', 'ROOM');
       } else if (shift > 0) await game.press('tower', 'ROOM', true);
       for (const id of ['clip', 'face', 'greenbook', 'bookmark']) assert.ok(game.visible(id), id);
@@ -208,10 +208,10 @@ async function windowSeasons(game) {
 let rotation;
 async function bookmarks(game, offset) {
   // Clear the last tap's portrait so the first and restored window use the same background.
-  await game.press('daily', 'DAILY');
+  await game.press('more', 'MORE');
   await game.key('ESCAPE', 'ROOM');
   await windowSeasons(game);
-  await game.press('daily', 'DAILY');
+  await game.press('more', 'MORE');
   const pages = [];
   // Midnight changes the starting bookmark. Restart the comparison once, using the new local date.
   let day = localDate(offset);
@@ -219,7 +219,7 @@ async function bookmarks(game, offset) {
     assert.ok(turn <= 22, 'Local date did not stay stable for a complete rotation');
     await game.press('moment', 'REPORT', true);
     pages.push(bookmarkText(await game.capture('bookmark-' + turn)));
-    await game.key('ESCAPE', 'DAILY');
+    await game.key('ESCAPE', 'MORE');
     const today = localDate(offset);
     if (day !== today) {
       day = today;
@@ -272,7 +272,7 @@ async function nextMorning(game, offset) {
   const season = ['WINTER', 'SPRING', 'SUMMER', 'AUTUMN'][Math.floor(month % 12 / 3)];
   assert.equal(game.state.season, season, 'Season preview survived restart');
   await game.capture('today-window');
-  await game.press('daily', 'DAILY');
+  await game.press('more', 'MORE');
   await game.press('moment', 'REPORT', true);
   const first = bookmarkText(await game.capture('today-bookmark'));
   assert.equal(localDate(offset), day);
@@ -281,7 +281,7 @@ async function nextMorning(game, offset) {
   if (!/-03-1[2-5]$/.test(rotation.day)) {
     assert.ok(first.equals(rotation.second), 'The new day did not start on the next bookmark');
   }
-  await game.key('ESCAPE', 'DAILY');
+  await game.key('ESCAPE', 'MORE');
   await game.key('ESCAPE', 'ROOM');
   pass('After a restart on the next local date the seasonal preview clears and the first bookmark changes');
 }
