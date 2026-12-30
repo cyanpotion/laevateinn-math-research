@@ -48,6 +48,26 @@ final class StudioDrawBannerTest {
         }
     }
 
+    @Test void theLeftmostMusicianStaysOutsideTheCaptionShade() {
+        var scene = new BufferedImage(1672, 941, BufferedImage.TYPE_INT_RGB);
+        var source = scene.createGraphics();
+        try {
+            source.setColor(Color.GREEN);
+            source.fillRect(405, 435, 75, 55);
+        } finally {
+            source.dispose();
+        }
+        var frame = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_RGB);
+        var g = frame.createGraphics();
+        try {
+            StudioDrawBanner.scene(g, StudioDrawPool.ANALYSIS, scene, subject -> fail(subject.name()));
+            assertEquals(Color.GREEN.getRGB(), frame.getRGB(530, 420));
+            assertEquals(Color.GREEN.getRGB(), frame.getRGB(563, 420));
+        } finally {
+            g.dispose();
+        }
+    }
+
     @Test void observatoryShowsEveryCentralSquareOnceInFourRowsWithCircularMasks() {
         var seen = EnumSet.noneOf(StudioDrawSubject.class);
         var frame = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_RGB);

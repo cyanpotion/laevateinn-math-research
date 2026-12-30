@@ -79,12 +79,15 @@ final class StudioDrawBanner {
             g.clip(FRAME);
             g.setPaint(new GradientPaint(0, 100, new Color(0x213859), 0, 610, SHADE));
             g.fill(FRAME);
+            // The keyboard player in the concert sits at 26% of the painting's width.
+            // Fit that ensemble to the right of the caption without stretching the picture.
+            int left = pool == StudioDrawPool.ANALYSIS ? 240 : 36;
             if (image != null) {
-                // Top-align the 16:9 painting. Faces live between 12% and 50% of its height.
-                int height = Math.round(1368f * image.getHeight() / image.getWidth());
-                g.drawImage(image, 36, 102, 1368, height, null);
+                int width = 1404 - left;
+                int height = Math.round((float) width * image.getHeight() / image.getWidth());
+                g.drawImage(image, left, 102, width, height, null);
             }
-            g.setPaint(new LinearGradientPaint(36, 0, 515, 0, new float[]{0, .65f, .86f, 1},
+            g.setPaint(new LinearGradientPaint(left, 0, 515, 0, new float[]{0, .65f, .86f, 1},
                     new Color[]{SHADE, new Color(0xe0051521, true), new Color(0xb2051521, true),
                             new Color(0x00051521, true)}));
             g.fill(FRAME);
