@@ -636,6 +636,31 @@ class OptimizeStageTest {
         assertEquals(1, book.store().open(context.id()).versions().size());
     }
 
+    @Test void aNewLayoutKeepsOnlyTheCheckedVenueAndCurrentPageCountForBothReviewers() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var first = start(JournalStageTest.sample(), LINKED, false);
+        var book = first.notebook();
+        assertFalse(PublicationFit.context(first).contains("PDF 共"));
+        book.saveArticle(first.id(), 1, TITLE, LINKED.replace(BEFORE, AFTER));
+        String revision = Stage.revisionOf(book, first.id());
+        var retry = first.run().finish(first.run().pending().id(), revision, StepReport.unverified(revision, "请复核新稿"));
+        var next = book.saveRun(first.id(), retry.dispatch(revision, first.run().pending().rulesVersion()));
+        var current = new Stage.Context(book, HOME, profile, next, 2, 35, revision);
+        var choice = JournalStage.firstChoice(current);
+        var layout = "第 2 版本机编译的 PDF 共 " + book.verifiedPageCount(first.id(), 2).orElseThrow() + " 页";
+        assertTrue(stage.context(current).contains(layout));
+        var review = new ReviewStage();
+        for (boolean blind : List.of(true, false)) {
+            String matter = review.material(current, blind);
+            assertTrue(matter.contains(choice.journal()) && matter.contains(choice.route()));
+            assertFalse(matter.contains(choice.basis()));
+            assertFalse(matter.contains(profile.toString()));
+            assertTrue(review.format(current, blind).contains(layout));
+        }
+        assertTrue(PublicationFit.context(current).contains(layout));
+        assertTrue(PublicationFit.layout(4, java.util.OptionalInt.of(10001)).contains("10001 页"));
+    }
+
     @Test void anOlderSelectionCannotCertifyTheCurrentUnchangedDraft() throws Exception {
         assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
         var survey = JournalStageTest.sample();

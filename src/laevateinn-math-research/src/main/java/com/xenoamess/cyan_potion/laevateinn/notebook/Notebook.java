@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -990,6 +991,15 @@ public final class Notebook {
      */
     public boolean articleBuildVerified(String id, int edition) throws IOException {
         return verifiedArticle(id, edition).isPresent();
+    }
+
+    /** The physical page count of this checked build, never a reading position or a previous edition. */
+    public OptionalInt verifiedPageCount(String id, int edition) throws IOException {
+        var article = verifiedArticle(id, edition);
+        if (article.isEmpty()) return OptionalInt.empty();
+        // ArticleBuild.checked matched this field to the PDF page tree as well as both file digests.
+        String pages = ArticleBuild.fields(article.get().build().log()).get("pages");
+        return OptionalInt.of(Integer.parseInt(pages));
     }
 
     /** A single archived snapshot. Only a verified local build has compiler provenance. */

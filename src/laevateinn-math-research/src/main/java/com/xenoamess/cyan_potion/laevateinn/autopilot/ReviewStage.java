@@ -139,8 +139,10 @@ public final class ReviewStage implements Stage {
     }
 
     @Override public String material(Context c, boolean independent) throws IOException {
-        if (!independent) return "";
-        return ReviewBasis.read(c).map(ReviewBasis::material).orElse("");
+        var target = PublicationFit.target(c);
+        if (!independent) return target;
+        var basis = ReviewBasis.read(c).map(ReviewBasis::material).orElse("");
+        return basis.isEmpty() ? target : target.isEmpty() ? basis : basis + "\n" + target;
     }
 
     @Override public String format(Context c, boolean independent) throws IOException {
@@ -152,8 +154,9 @@ public final class ReviewStage implements Stage {
         String proof = c.run().skipped().contains(4) ? "玩家跳过本机形式化，保留未核验标记。"
                 : ProofStage.current(c) ? "本版已有同版 Lean 与本机 Comparator 核验记录。"
                 : "本版暂无可核定的全量本机形式化记录。";
-        String built = c.notebook().articleBuildVerified(c.id(), c.edition())
-                ? "已回读本版编译记录和 PDF。" : "本版缺正式编译记录。";
+        var pages = c.notebook().verifiedPageCount(c.id(), c.edition());
+        String built = pages.isPresent() ? "已回读本版编译记录和 PDF。" + PublicationFit.layout(c.edition(), pages)
+                : "本版缺正式编译记录。";
         return format(independent) + "\n本机核对范围限第 " + c.edition() + " 版。" + built + proof
                 + "这些记录不代表官方核验，也不能替代对正文的独立审查。"
                 + (independent ? "" : proofInstructions(c));
@@ -163,6 +166,8 @@ public final class ReviewStage implements Stage {
         if (independent) return """
                 只读独立评审本次冻结稿。请用网页搜索工具主动检索直接前作，再打开原始文献核对。
                 只打开已知链接或在页内查找不能代替这次检索，不把检索摘要当作原文。
+                若有首投写作目标，请查阅该栏目当前的版式和篇幅要求，对照本版 PDF，在 review 说明依据及适配风险。
+                区分研究内容与投稿排版。版式不可比或要求不明时提示投稿前复核，不能仅按本机页数判定超长。
                 以论文实际提出的问题和承诺的贡献为准。区分本稿缺陷、尚未查完的证据和可另行研究的方向。
                 结合上下文核对正文中的待证表述。若后文已证明，须核对推导。若确有缺证，在 issues 中指出具体位置。
                 有实质改进空间时，指出具体缺口、影响及修正依据。能再提出一个新问题本身不构成本稿缺陷。
@@ -203,6 +208,8 @@ public final class ReviewStage implements Stage {
                 """;
         return """
                 对照本版全文、独立评审的结论、摘句、缺口和逐项评分，判断有无遗漏或矛盾，逐条处理审稿意见。
+                如有首投栏目，核对改稿及增补引用对篇幅的影响。在 impact 说明适配风险与投稿前的排版待办。
+                本机页数只对应所标版本。不能为凑页数删去关键证明或必要引用，单纯排版差异不应引发反复改稿。
                 优先查完现有结论、依据与引用。仅缺核查证据时，先在本版补查，不为开启下一轮而改稿。
                 若仍缺证据且无需改文，保留原稿，replacement 填 null，列明待核位置及下一步查证方法。
                 区分为解决本稿问题所需的修改与可另行研究的推广。需要新增数学结论时，在 impact 说明它解决的

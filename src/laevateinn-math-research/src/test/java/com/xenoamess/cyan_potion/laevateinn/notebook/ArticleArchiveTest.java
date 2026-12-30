@@ -69,6 +69,7 @@ class ArticleArchiveTest {
         var pdf = reopened.store().readPdf(id, 1, 32 * 1024 * 1024);
         assertTrue(PaperPdf.preview(pdf, 0, 360).pageCount() > 0);
         try (var document = Loader.loadPDF(pdf)) {
+            assertEquals(document.getNumberOfPages(), reopened.verifiedPageCount(id, 1).orElseThrow());
             String text = new PDFTextStripper().getText(document);
             assertTrue(text.contains("opposite terms"), text);
             assertFalse(text.contains("Plain-text preview"));
@@ -80,8 +81,10 @@ class ArticleArchiveTest {
         assertEquals(saved, reopened.store().open(id));
         reopened.saveDraft(id, 1, article.title(), article.body());
         assertFalse(reopened.articleBuildVerified(id, 2));
+        assertTrue(reopened.verifiedPageCount(id, 2).isEmpty());
         assertTrue(reopened.articleBuildVerified(id, 1));
         Files.writeString(record, "{}");
         assertThrows(IOException.class, () -> reopened.articleBuildVerified(id, 1));
+        assertThrows(IOException.class, () -> reopened.verifiedPageCount(id, 1));
     }
 }
