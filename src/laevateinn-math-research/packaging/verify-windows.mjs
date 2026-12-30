@@ -117,19 +117,69 @@ async function launch(tag, visit) {
   });
 }
 
-function checkResearchDesk(state) {
+function checkResearchDesk(state, edition = 1) {
   assert.equal(state.screen, 'DESK');
+  assert.equal(state.deskConversation, true);
+  assert.equal(state.deskPdf, false);
   assert.equal(state.cardSkin, 'folded');
   assert.equal(state.papers, 1);
-  assert.equal(state.pages, 1);
-  assert.equal(state.edition, 1);
-  assert.equal(state.versions, 1);
+  assert.equal(state.pages, edition);
+  assert.equal(state.edition, edition);
+  assert.equal(state.versions, edition);
   assert.equal(state.step, 1);
   assert.equal(state.status, 'READY');
   assert.equal(state.autoResearch, false);
-  for (const id of ['folder', 'auto_start', 'target_rate']) {
+  for (const id of ['desk_input', 'auto_start']) {
     assert.equal(state.controls.find(control => control.id === id)?.nativeOnly, true, id);
   }
+  for (const id of ['reader', 'paper_tools', 'desk_graph', 'desk_step_0', 'desk_step_7']) {
+    assert.equal(state.controls.find(control => control.id === id)?.nativeOnly, false, id);
+  }
+}
+
+async function checkDeskPdf(client, edition, capture) {
+  await press(client, 'reader');
+  const reader = await client.state();
+  assert.equal(reader.screen, 'READER');
+  assert.equal(reader.deskConversation, false);
+  assert.equal(reader.deskPdf, true);
+  assert.equal(reader.edition, edition);
+  assert.equal(reader.page, edition);
+  assert.equal(reader.pages, edition);
+  assert.equal(reader.autoResearch, false);
+  if (edition === 0) {
+    await checkRemovedControls(client, reader, ['reader_whole', 'desk_cite', 'edit', 'compile_article']);
+  } else {
+    await rejectDesktopAction(client, reader, 'desk_cite');
+    await press(client, 'reader_whole');
+    const whole = await client.state();
+    assert.equal(whole.readOffset, 0);
+    assert.ok(whole.readZoom > 0 && whole.readZoom <= 100);
+    assert.ok(!whole.controls.some(control => control.id === 'scroll_down'));
+  }
+  await client.screenshot(join(run, capture + '.png'));
+  await press(client, 'reader_close');
+  checkResearchDesk(await client.state(), edition);
+}
+
+async function checkNewConversation(client) {
+  const desk = await client.state();
+  checkResearchDesk(desk, 0);
+  await rejectDesktopAction(client, desk, 'auto_start');
+  await rejectDesktopAction(client, desk, 'desk_input');
+  await checkRemovedControls(client, desk, ['edit', 'compile_article', 'note']);
+  await click(client, 'desk_step_0');
+  const topic = await client.state();
+  assert.equal(topic.deskStep, 0);
+  assert.equal(topic.step, 1);
+  await client.screenshot(join(run, 'desk-topic.png'));
+  await press(client, 'desk_graph');
+  assert.ok(!(await client.state()).controls.some(control => control.id.startsWith('desk_step_')));
+  await press(client, 'desk_graph');
+  assert.equal((await client.state()).deskStep, 0);
+  assert.equal((await client.command('ui_key', { key: 'END' })).ok, true);
+  assert.equal((await client.state()).deskStep, -1);
+  await checkDeskPdf(client, 0, 'pdf-empty');
 }
 
 async function press(client, id) {
@@ -442,6 +492,11 @@ async function checkTimeline(client) {
   await press(client, 'research_record');
   const origin = await client.state();
   assert.equal(origin.screen, 'RESEARCH');
+  await rejectDesktopAction(client, origin, 'target_rate');
+  await openReport(client, 'step_rules');
+  await client.screenshot(join(run, 'rules.png'));
+  await press(client, 'report_close');
+  assert.equal((await client.state()).screen, 'RESEARCH');
   let report = await openReport(client, 'timeline');
   let pages = 1;
   // state.page belongs to the PDF. Report pagination is exposed through controls.
@@ -489,14 +544,19 @@ async function firstVisit(client, state) {
   await checkEmptyDiscards(client);
   await checkManualCard(client, 'first', 0);
   await verifyPaperCommand(client, 'press', { id: 'start' });
+  await checkNewConversation(client);
   await verifyPaperCommand(client, 'save_draft', {
     title: 'Three rows', body: 'Three rows of four cells contain twelve cells.',
   });
-  await openReport(client, 'step_rules');
-  await client.screenshot(join(run, 'rules.png'));
-  await press(client, 'report_close');
   checkResearchDesk(await client.state());
   await client.screenshot(join(run, 'desk.png'));
+  await checkDeskPdf(client, 1, 'pdf-whole');
+  await press(client, 'paper_tools');
+  const tools = await client.state();
+  assert.equal(tools.screen, 'PAPER_TOOLS');
+  await rejectDesktopAction(client, tools, 'folder');
+  await press(client, 'desk');
+  checkResearchDesk(await client.state());
   const pages = await checkTimeline(client);
   const events = [
     'press more', 'press calendar', 'ui_click', // last day in the grid
@@ -507,8 +567,10 @@ async function firstVisit(client, state) {
     'press card_skins', 'press skin_pick_orbit', 'press skin_cancel', 'add_topic', 'press deck_open',
     'press card_skins', 'press skin_pick_folded', 'press skin_view_x', 'ui_click', // F preview
     'press skin_view_back', 'press skin_apply', 'ui_click', 'ui_click', 'press deck_row_0', // F list to admitted card
-    'press card_detail', 'press card_close', 'press start', 'save_draft', 'press step_rules',
-    'press report_close', 'press research_record', 'press timeline',
+    'press card_detail', 'press card_close', 'press start', 'ui_click', 'press desk_graph', 'press desk_graph',
+    'key END', 'press reader', 'press reader_close', 'save_draft',
+    'press reader', 'press reader_whole', 'press reader_close', 'press paper_tools', 'press desk',
+    'press research_record', 'press step_rules', 'press report_close', 'press timeline',
     ...Array(pages - 1).fill('press report_next'), 'press report_close', 'press desk',
   ];
   await checkEvents(client, events);
@@ -534,13 +596,15 @@ async function restart(client, state) {
   await press(client, 'book_0');
   checkResearchDesk(await client.state());
   await client.screenshot(join(run, 'reopened.png'));
+  await checkDeskPdf(client, 1, 'reopened-pdf');
   assert.equal((await client.command('ui_key', { key: 'ALT+2' })).ok, true);
   await checkDeck(client, 1);
   await press(client, 'deck_row_0');
   await checkManualCard(client, 'restart', 1);
   await press(client, 'start');
   checkResearchDesk(await client.state());
-  const events = ['key F3', 'press book_0', 'key ALT+2', 'press deck_row_0', 'press card_detail', 'press card_close', 'press start'];
+  const events = ['key F3', 'press book_0', 'press reader', 'press reader_whole', 'press reader_close',
+    'key ALT+2', 'press deck_row_0', 'press card_detail', 'press card_close', 'press start'];
   await checkEvents(client, events);
   console.log(basename(source), headless ? 'headless' : 'native', 'restart MCP events:', events.length);
 }
