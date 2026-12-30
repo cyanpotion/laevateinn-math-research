@@ -137,6 +137,22 @@ class ReferenceStageIssuesTest {
         assertFalse(hint(packet).contains("删一个空格"));
     }
 
+    @Test void repairDetailsMustAgreeWithTheRecordedDiagnosisAndRow() {
+        var packet = JSON.createObjectNode().put("gap", "C1 摘录与所填 PDF 页码不符");
+        packet.putObject("manuscriptSites").put("C1", "P42").put("C2", "P43");
+        var repair = packet.putObject("sourceRepair").put("kind", "PAGE").put("id", "C1")
+                .put("position", 2).put("page", 7);
+        assertTrue(hint(packet).contains("更正该段 page"));
+        repair.put("id", "C2");
+        assertTrue(hint(packet).endsWith("C1 摘录与所填 PDF 页码不符"));
+        repair.put("id", "C1").put("kind", "QUOTE");
+        assertTrue(hint(packet).endsWith("C1 摘录与所填 PDF 页码不符"));
+        packet.put("gap", "C1 摘录未能唯一定位");
+        assertTrue(hint(packet).contains("quote 第 2 段 未能在登记页内唯一定位"));
+        repair.put("kind", "PAGE");
+        assertTrue(hint(packet).endsWith("C1 摘录未能唯一定位"));
+    }
+
     @Test void ambiguousTextWrongPageAndRegistrationFailuresStayDistinct() throws Exception {
         var packet = JSON.createObjectNode().put("gap", "C4 缺原文");
         packet.putObject("manuscriptSites").put("C4", "P42");

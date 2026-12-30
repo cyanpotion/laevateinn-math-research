@@ -1209,7 +1209,7 @@ class ReferenceStageTest {
                         yield journeyReply(INITIAL, data);
                     }
                     case "6.3.main" -> {
-                        assertTrue(input.contains("C1 缺原文") && input.contains("quote 第 2 段"));
+                        assertTrue(input.contains("C1 摘录与所填 PDF 页码不符") && input.contains("quote 第 2 段"));
                         assertTrue(input.contains("页序不符"));
                         assertFalse(input.contains("登记资料"));
                         yield journeyReply(INITIAL, auditAt(ARXIV));
@@ -1233,6 +1233,16 @@ class ReferenceStageTest {
         assertEquals(ResearchRun.Status.SHELVED, done.status());
         var reopened = new Notebook(root, c.profile());
         assertEquals(done, reopened.run(c.id()).orElseThrow());
+        if (repair) {
+            var rejected = done.history().stream().filter(e -> e.step() == 6 && e.report() != null).skip(1)
+                    .findFirst().orElseThrow();
+            assertEquals(List.of("C1 摘录与所填 PDF 页码不符"), rejected.report().localGaps());
+            var packet = ReferenceStageArchive.committed(reopened, c.id(), rejected);
+            assertEquals(rejected.report().localGaps().getFirst(), packet.path("gap").textValue());
+            assertEquals("PAGE", packet.at("/sourceRepair/kind").textValue());
+            assertEquals(2, packet.at("/sourceRepair/position").intValue());
+            assertEquals(99, packet.at("/sourceRepair/page").intValue());
+        }
         var page = SourceDesk.matchQuote(reopened, c.id(), 1, c.profile(), ARXIV, QUOTE, 1).orElseThrow();
         var event = done.history().stream().filter(e -> e.step() == 6 && e.action() == ResearchRun.Action.PASS)
                 .findFirst().orElseThrow();
@@ -1410,17 +1420,18 @@ class ReferenceStageTest {
         var blind = table();
         ((ObjectNode) blind.path("rows").get(1)).put("quote", "Every tree contains a cycle");
         var evidence = stage.apply(second, answer(compare(), "reviewer", 9, false), answer(blind, "blind", 6, true));
-        assertTrue(evidence.gaps().contains("C1 缺原文"), evidence.gaps().toString());
+        assertEquals(List.of("C1 摘录未能唯一定位"), evidence.gaps());
         assertFalse(evidence.requiresPlayer());
         assertEquals(6, finish(second, evidence).step());
         assertEquals(ResearchRun.Status.READY, finish(second, evidence).status());
         assertFalse(evidence.receipts().stream().anyMatch(r -> r.check() == Check.BLIND));
         var retry = pending(c.notebook(), c.profile(), finish(second, evidence));
         assertFalse(stage.needsIndependent(retry));
-        assertTrue(stage.context(retry).contains("C1 缺原文"));
+        assertTrue(stage.context(retry).contains("C1 摘录未能唯一定位"));
         assertTrue(stage.context(retry).contains("独立盲核表中的摘录"));
         assertTrue(stage.context(retry).contains("quote 未能在登记页内唯一定位"));
         assertFalse(stage.context(retry).contains("Every tree contains a cycle"));
+        assertFalse(stage.material(retry, true).contains("摘录未能唯一定位"));
         assertFalse(stage.material(retry, true).contains("缺原文"));
     }
 
@@ -1434,7 +1445,7 @@ class ReferenceStageTest {
                 .put("quote", "Private rejected extract").put("locator", "PDF p.1")
                 .put("result", "PASS").put("basis", "合成样例");
         var failed = stage.apply(second, answer(decision, "compare", 9, false), answer(table(), "blind", 6, true));
-        assertEquals(List.of("R1 缺原文"), failed.gaps());
+        assertEquals(List.of("R1 摘录未能唯一定位"), failed.gaps());
         assertFalse(failed.requiresPlayer());
         var reserved = finish(second, failed).dispatch(first.revision(), second.run().pending().rulesVersion(),
                 ResearchRun.CallIds.random());
@@ -1446,11 +1457,12 @@ class ReferenceStageTest {
         var retry = pending(reopened, first.profile(), reopened.run(first.id()).orElseThrow());
         assertFalse(stage.needsIndependent(retry));
         var prior = stage.context(retry);
-        assertTrue(prior.contains("主笔对照表中的摘录") && prior.contains("R1 缺原文"));
+        assertTrue(prior.contains("主笔对照表中的摘录") && prior.contains("R1 摘录未能唯一定位"));
         assertTrue(prior.contains("上次核验时本机可读取已登记原文"));
         assertFalse(prior.contains("Private rejected extract"));
         assertTrue(stage.format(retry, false).contains(gap));
         assertFalse(stage.format(retry, true).contains(gap));
+        assertFalse(stage.material(retry, true).contains("摘录未能唯一定位"));
         assertFalse(stage.material(retry, true).contains("缺原文"));
     }
 
@@ -1482,14 +1494,15 @@ class ReferenceStageTest {
         row.put("ref", "R1").put("locator", "PDF p.99");
         var wrongPage = stage.apply(second, answer(data, "page", 3, false), null);
         assertFalse(wrongPage.requiresPlayer());
-        assertEquals(List.of("C1 缺原文"), wrongPage.gaps());
+        assertEquals(List.of("C1 摘录与所填 PDF 页码不符"), wrongPage.gaps());
         var run = first.notebook().saveRun(first.id(), finish(second, wrongPage));
         var reopened = new Notebook(root, first.profile());
         var again = pending(reopened, first.profile(), reopened.run(run.id()).orElseThrow());
         var hint = stage.context(again);
-        assertTrue(hint.contains("C1 缺原文。quote 可唯一定位") && hint.contains("更正 locator"));
+        assertTrue(hint.contains("C1 摘录与所填 PDF 页码不符。quote 可唯一定位") && hint.contains("更正 locator"));
         assertFalse(hint.contains("PrivateSourceOnly") || hint.contains("PDF p.99") || hint.contains("sha256:"));
         assertFalse(stage.material(again, true).contains("页序不符"));
+        assertFalse(stage.material(again, true).contains("页码不符"));
         assertFalse(stage.needsIndependent(again));
     }
 
@@ -1633,7 +1646,8 @@ class ReferenceStageTest {
         var wrongPage = compare.deepCopy();
         ((ObjectNode) wrongPage.at("/rechecks/1")).put("locator", "PDF p.1");
         var blocked = stage.apply(next, answer(wrongPage, "wrong-page", 7, false), answer(full, "blind", 5, true));
-        assertTrue(blocked.gaps().contains("C2 缺原文"), blocked.gaps()::toString);
+        assertEquals(List.of("C2 摘录与所填 PDF 页码不符"), blocked.gaps());
+        assertFalse(blocked.requiresPlayer());
         var again = pending(old.notebook(), old.profile(), finish(next, blocked));
         var resealed = stage.apply(again, answer(full, "second-initial", 9, false), null);
         var last = pending(old.notebook(), old.profile(), finish(again, resealed));

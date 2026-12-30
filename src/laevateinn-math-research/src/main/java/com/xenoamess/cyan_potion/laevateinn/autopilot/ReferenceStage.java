@@ -74,6 +74,10 @@ public final class ReferenceStage implements Stage {
         return ReferenceStageSources.guidance(text);
     }
 
+    public static boolean citationMismatch(String text) {
+        return text != null && SourceMismatch.QUOTE_GAP.matcher(text).matches();
+    }
+
     @Override public String format(boolean independent) {
         if (independent) return """
                 仅独立只读全量盲核，先交自己的表，不修稿，不读取初核表和历史结论。
@@ -396,8 +400,8 @@ public final class ReferenceStage implements Stage {
                     return failed(c, packet, diagnosis.messages(), !diagnosis.automatic());
                 }
             }
-            if (failure instanceof SourceMismatch mismatch) mismatch.record(packet);
-            return failed(c, packet, List.of(failure.getMessage()), failure instanceof UnavailableBuild);
+            String gap = failure instanceof SourceMismatch mismatch ? mismatch.record(packet) : failure.getMessage();
+            return failed(c, packet, List.of(gap), failure instanceof UnavailableBuild);
         }
     }
 

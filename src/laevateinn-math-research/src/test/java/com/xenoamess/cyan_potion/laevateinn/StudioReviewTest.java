@@ -268,6 +268,23 @@ class StudioReviewTest {
         }
     }
 
+    @Test void registeredSourceRetriesShowOnlyTheLocalDiagnosisAcrossResume() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (String gap : List.of("C1 摘录与所填 PDF 页码不符", "R12 摘录未能唯一定位")) {
+            var limit = referenceRetry(1, gap, 1, AUDIT);
+            var pending = limit.extend().dispatch(REFERENCE_REVISION, "rules", ResearchRun.CallIds.random());
+            for (var run : List.of(limit, referenceRetry(2, gap, 1, AUDIT),
+                    mapper.readValue(mapper.writeValueAsBytes(pending), ResearchRun.class))) {
+                String notice = "上轮 " + gap + "，来源 PDF 已登记";
+                assertTrue(StudioResearch.notice(run).contains(notice));
+                for (String view : both(run)) {
+                    assertTrue(view.contains(notice) && view.contains("博士会重新核对"), view);
+                    assertFalse(view.contains("缺原文") || view.contains("登记资料") || view.contains("C88"), view);
+                }
+            }
+        }
+    }
+
     @Test void missingRegistrationsUntrustedGapsAndStaleAuditRecordsDoNotBecomeQuoteRepairs() {
         var ready = referenceRetry(1, "C7 缺原文", 1, AUDIT).extend();
         var stale = new StepReport.Receipt(AUDIT.check(), "v3-" + "c".repeat(64), AUDIT.source(), AUDIT.location());
@@ -276,6 +293,11 @@ class StudioReviewTest {
         var blocked = blocked(6, 1, 2, "C7 缺原文", outside);
         for (String view : both(blocked)) assertTrue(view.contains(outside) && view.contains("登记资料"));
         for (var run : List.of(blocked, referenceRetry(1, "C7 缺原文", 0, AUDIT),
+                referenceRetry(1, "C7 摘录与所填 PDF 页码不符", 0, AUDIT),
+                referenceRetry(1, "C7 摘录与所填 PDF 页码不符", 1, stale),
+                referenceRetry(1, "R0 摘录未能唯一定位", 1, AUDIT),
+                referenceRetry(1, "C7 摘录未能唯一定位" + SENSITIVE, 1, AUDIT),
+                referenceRetry(1, "C7 摘录未能唯一定位", 1, foreign),
                 referenceRetry(1, "C7 缺原文" + SENSITIVE, 1, AUDIT), referenceRetry(1, "C7 缺原文", 1),
                 referenceRetry(1, "C7 缺原文", 1, foreign), referenceRetry(1, "C7 缺原文", 1, stale),
                 referenceRetry(1, "C7 缺原文", 1, AUDIT, AUDIT), ready.instruct("i", SENSITIVE),

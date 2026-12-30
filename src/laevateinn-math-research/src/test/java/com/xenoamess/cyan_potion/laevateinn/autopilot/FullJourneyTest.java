@@ -836,9 +836,10 @@ final class FullJourneyTest {
                 events.stream().map(ResearchRun.Event::action).toList());
         assertTrue(events.stream().allMatch(e -> c.revision().equals(e.report().revision())));
         var rejected = events.get(1);
-        assertTrue(rejected.report().localGaps().contains("C1 缺原文"));
+        assertEquals(List.of("C1 摘录未能唯一定位"), rejected.report().localGaps());
         assertEquals(List.of(Check.COMMIT), rejected.report().receipts().stream().map(StepReport.Receipt::check).toList());
         var bad = ReferenceStageArchive.committed(c.notebook(), id, rejected);
+        assertEquals("QUOTE", bad.at("/sourceRepair/kind").textValue());
         assertEquals(AuditJourneyTest.UNSUPPORTED, bad.at("/blind/data/rows/1/quote").textValue());
         var repeated = events.get(2);
         var fresh = ReferenceStageArchive.committed(c.notebook(), id, repeated);

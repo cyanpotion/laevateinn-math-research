@@ -30,18 +30,27 @@ final class ReferenceStageIssues {
 
     private ReferenceStageIssues() {}
 
-    // Keep the local gap stable. Only the committed packet carries the sheet, field, part and submitted
-    // physical page. Never include a resolved locator, extracted source text or quotation in this hint.
+    // Only the committed packet carries the sheet, field, part and submitted physical page.
+    // Never include a resolved locator, extracted source text or quotation in this hint.
     static final class SourceMismatch extends ReferenceStageInventory.Missing {
         private static final long serialVersionUID = 1L;
 
         enum Sheet { SEALED, BLIND, COMPARISON }
 
         enum Kind {
-            ORIGIN("书目与核验来源不符。"), REF("引用来源不符。"), QUOTE("缺原文"), PAGE("缺原文");
+            ORIGIN("书目与核验来源不符。"), REF("引用来源不符。"),
+            QUOTE("缺原文", "摘录未能唯一定位"), PAGE("缺原文", "摘录与所填 PDF 页码不符");
             private final String reason;
-            Kind(String reason) { this.reason = reason; }
+            private final String diagnosis;
+            Kind(String reason) { this(reason, reason); }
+            Kind(String reason, String diagnosis) {
+                this.reason = reason;
+                this.diagnosis = diagnosis;
+            }
         }
+
+        static final Pattern QUOTE_GAP = Pattern.compile(SUBJECT + " (?:"
+                + Pattern.quote(Kind.QUOTE.diagnosis) + "|" + Pattern.quote(Kind.PAGE.diagnosis) + ")");
 
         private final String id;
         private final Kind kind;
@@ -78,11 +87,12 @@ final class ReferenceStageIssues {
             return this;
         }
 
-        void record(ObjectNode packet) {
+        String record(ObjectNode packet) {
             var repair = packet.putObject("sourceRepair").put("id", id).put("kind", kind.name()).put("position", position);
             if (sheet != null) repair.put("sheet", sheet.name());
             if (page > 0) repair.put("page", page);
             if (!spaces.isEmpty()) spaces.forEach(repair.putArray("spaces")::add);
+            return id + " " + kind.diagnosis;
         }
 
         private static String heading(JsonNode packet) {
@@ -149,7 +159,9 @@ final class ReferenceStageIssues {
             if (repair.has("page") && (!page.isInt() || page.intValue() < 1)) return "";
             String submitted = page.isInt() ? "上次填写的是来源 PDF 第 " + page.intValue() + " 页。" : "";
             for (var kind : Kind.values()) {
-                if (!kind.name().equals(repair.path("kind").textValue()) || !gap.equals(id + " " + kind.reason)) continue;
+                // Older audits recorded both QUOTE and PAGE as 缺原文.
+                if (!kind.name().equals(repair.path("kind").textValue())
+                        || !gap.equals(id + " " + kind.diagnosis) && !gap.equals(id + " " + kind.reason)) continue;
                 String part = position == 0 ? "quote" : "quote 第 " + position + " 段";
                 return switch (kind) {
                     case ORIGIN -> id.startsWith("R") && position == 0
@@ -194,7 +206,7 @@ final class ReferenceStageIssues {
                         + "查清版本差异、原文位置和支持范围，必要时提交 revise 修订完整稿件。"
                         + "不得用其他版本冒充原件。确实无法取得必要材料且需要玩家介入时说明原因并填 BLOCKED。";
             }
-            if (ROW_GAP.matcher(gap).matches()) {
+            if (ROW_GAP.matcher(gap).matches() || SourceMismatch.QUOTE_GAP.matcher(gap).matches()) {
                 String hint = SourceMismatch.hint(packet, gap);
                 return prompt + (hint.isEmpty() ? "" : SourceMismatch.heading(packet)) + gap + hint;
             }

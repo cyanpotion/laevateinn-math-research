@@ -72,7 +72,7 @@ class ReferenceRevisionJourneyTest {
         assertEquals(ResearchRun.Status.SHELVED, result.status(), result.gaps()::toString);
         var rounds = result.history().stream().filter(e -> e.step() == 6 && e.group() == 2 && e.report() != null).toList();
         assertEquals(3, rounds.size());
-        assertTrue(rounds.getFirst().gaps().stream().anyMatch(g -> g.contains("R1 缺原文")), rounds::toString);
+        assertEquals(List.of("R1 摘录未能唯一定位"), rounds.getFirst().report().localGaps());
         assertFalse(rounds.getFirst().report().receipts().stream().anyMatch(r -> r.check() == StepReport.Check.INITIAL));
         var archive = ReferenceStage.verifiedPublication(new Notebook(home, profile), id, rounds.getLast());
         assertEquals(2, archive.edition());

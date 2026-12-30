@@ -393,7 +393,9 @@ final class StudioReview {
                 || !receipt.revision().equals(report.revision()) || !receipt.location().matches("sha256:[0-9a-f]{64}")) {
             return "";
         }
-        var row = MISSING_SOURCE.matcher(report.localGaps().getFirst());
+        String gap = report.localGaps().getFirst();
+        if (ReferenceStage.citationMismatch(gap)) return "上轮 " + gap + "，来源 PDF 已登记";
+        var row = MISSING_SOURCE.matcher(gap);
         return row.matches() ? "上轮 " + row.group(1) + " 的来源 PDF 已登记，引文与页码仍待核对" : "";
     }
 
@@ -408,8 +410,8 @@ final class StudioReview {
         if (!rateLimit.isEmpty()) return List.of(rateLimit, CHECK_ACCOUNT, REAUTHORIZE);
         String citation = citationNotice(run);
         if (!citation.isEmpty()) {
-            return List.of(citation + "。请按来源 PDF 从第 1 页起算的实际页序填写精确页码，"
-                    + "逐字引文须在同一页连续出现。匹配多处时补入相邻原文，跨页时分段并分别标明页码。");
+            return List.of(citation + "。继续研究时，博士会重新核对逐字引文和精确页码。"
+                    + "来源 PDF 从第 1 页起算，逐字引文须在同一页连续出现。匹配多处时补入相邻原文，跨页时分段并分别标明页码。");
         }
         boolean betweenBatches = run.step() == 4 && run.phase() == ResearchRun.Status.READY;
         if (!betweenBatches && run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT)

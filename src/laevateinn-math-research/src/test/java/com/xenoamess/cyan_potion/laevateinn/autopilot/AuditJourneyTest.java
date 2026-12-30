@@ -296,7 +296,7 @@ final class AuditJourneyTest {
                         assertFalse(material.contains(BLIND));
                     } else {
                         assertTrue(repairBlindQuote);
-                        assertTrue(material.contains("C1 缺原文") && material.contains(UNSUPPORTED));
+                        assertTrue(material.contains("C1 摘录未能唯一定位") && material.contains(UNSUPPORTED));
                         assertTrue(SourceDesk.matchQuote(book, id, edition, profile, origin, UNSUPPORTED).isEmpty());
                         assertTrue(SourceDesk.matchQuote(book, id, edition, profile, origin, QUOTE).isPresent());
                     }

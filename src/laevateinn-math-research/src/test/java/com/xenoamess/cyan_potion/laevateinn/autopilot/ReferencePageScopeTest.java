@@ -235,7 +235,7 @@ class ReferencePageScopeTest {
             var c = dispatch(run);
             var result = apply(c, locator);
             assertFalse(result.requiresPlayer(), locator);
-            assertEquals(List.of("C1 缺原文"), result.gaps());
+            assertEquals(List.of("C1 摘录未能唯一定位"), result.gaps());
             var report = new StepReport(revision, "本轮初核已完成。", StepReport.Meaning.COMPLETE, "已完成",
                     result.gaps(), result.receipts(), result.gaps().size());
             run = c.run().finish(c.run().pending().id(), report);
