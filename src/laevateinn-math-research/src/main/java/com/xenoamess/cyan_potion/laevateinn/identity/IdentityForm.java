@@ -105,7 +105,7 @@ final class IdentityForm {
     }
 
     // ISO 7064 MOD 11-2. Only the syntax and check digit are verified locally.
-    private static String orcid(String text) throws IOException {
+    static String orcid(String text) throws IOException {
         String id = text.replaceFirst("(?i)^https://orcid\\.org/", "");
         if (!id.matches("(?:[0-9]{4}-){3}[0-9]{3}[0-9X]")) {
             throw new IOException("请填写带连字符的 ORCID 或其完整 HTTPS 链接");
@@ -226,7 +226,7 @@ final class IdentityForm {
     }
 
     // Preserve joiners inside names. Joiners and non-breaking spaces alone leave a field empty.
-    private static boolean blank(String value) {
+    static boolean blank(String value) {
         return value == null || value.codePoints().allMatch(c -> Character.isWhitespace(c)
                 || Character.isSpaceChar(c) || c == 0x200c || c == 0x200d);
     }

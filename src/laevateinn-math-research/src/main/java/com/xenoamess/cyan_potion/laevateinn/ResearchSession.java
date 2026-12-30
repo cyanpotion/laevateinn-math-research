@@ -2439,10 +2439,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     collection.toString(), false, value -> beginCollectionSwitch(Path.of(value.strip()), null));
             case "identity" -> {
                 var identity = new com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook(profile);
-                edit("本地身份卡  ·  ORCID 仅核对格式  ·  不会自动署名或上传", identity.template(), value -> {
-                    identity.save(value);
+                var fields = new StudioIdentityFields(identity);
+                form.identity(fields, () -> {
                     zenodoSettingsVisit = null;
-                    message = "身份卡已保存到本机，未添加到任何论文。";
+                    message = "本机身份卡已更新，论文署名不变。";
+                }, (image, result) -> {
+                    if (!nativeMode || DesktopPaths.automated(profile)) {
+                        result.accept("请在游戏窗口中导出身份卡图片。");
+                    } else StudioIdentityExport.choose(image, note -> accountUpdate(() -> result.accept(note)));
                 });
             }
             case "lean" -> edit("新论文的 Lean 版本  ·  stable 跟随最新正式版，也可填写具体版本",

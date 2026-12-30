@@ -57,6 +57,31 @@ public final class IdentityBook {
         return hint + editable(book.cards.getOrDefault(book.current, Map.of()));
     }
 
+    /** Unsaved draft with a blank revision, so saving cannot replace an existing card. */
+    public static String blankTemplate() {
+        return editable(Map.of());
+    }
+
+    /** Local card artwork uses the same inherited-field rules as save, even while contacts are incomplete. */
+    public static Map<String, String> previewCard(Map<String, String> source, Map<String, String> draft) {
+        var edited = new LinkedHashMap<>(draft);
+        edited.replaceAll((key, value) -> IdentityForm.blank(value) ? "" : value.strip());
+        if (draft.get("别名").strip().isEmpty()) edited.put("别名", "默认");
+        String id = edited.get("ORCID");
+        if (!id.isEmpty() && !id.equals(source.get("ORCID"))) {
+            try {
+                // The short spelling of an old identifier is still inherited.
+                edited.put("ORCID", IdentityForm.orcid(id));
+            } catch (IOException incomplete) {
+                // Show the partial draft. Saving still requires a valid check digit.
+            }
+        }
+        if (!source.get("别名").isEmpty()) IdentityForm.clearInherited(source, edited);
+        // Normalization is for comparison only. Do not publish a fallback alias or rewrite the player's text.
+        edited.replaceAll((key, value) -> value.isEmpty() || IdentityForm.blank(draft.get(key)) ? "" : draft.get(key));
+        return Collections.unmodifiableMap(edited);
+    }
+
     /** Retrieve another saved card by local alias. */
     public String template(String alias) throws IOException {
         var card = decode(file.read()).cards.get(alias);

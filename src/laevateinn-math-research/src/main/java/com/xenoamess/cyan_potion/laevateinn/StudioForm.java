@@ -19,6 +19,7 @@ final class StudioForm implements ResearchSession.Prompt {
             MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), ALERT = new Color(0x963F2A);
     private final Clipboard clipboard;
     private final StudioChatInput number;
+    private StudioIdentityEditor identity;
     private StudioChatInput body;
     private StudioChatInput dragging;
     private Consumer<String> submit;
@@ -61,7 +62,12 @@ final class StudioForm implements ResearchSession.Prompt {
         hint = "";
     }
 
-    boolean showing() { return submit != null; }
+    void identity(StudioIdentityFields fields, Runnable changed,
+                  java.util.function.BiConsumer<java.awt.image.BufferedImage, Consumer<String>> exporter) {
+        if (!showing()) identity = new StudioIdentityEditor(fields, clipboard, changed, this::clear, this::nextScope, exporter);
+    }
+
+    boolean showing() { return submit != null || identity != null; }
     int scope() { return showing() ? generation : 0; }
 
     private void nextScope() {
@@ -161,6 +167,7 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     void clear() {
+        identity = null;
         submit = null;
         articleLine = 0;
         pdfPicker = null;
@@ -245,6 +252,7 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     void key(int key, int mods) {
+        if (identity != null) { identity.key(key, mods); return; }
         if (!showing() || (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) != 0) return;
         cancelDrag();
         if (key == GLFW_KEY_ESCAPE) {
@@ -272,6 +280,7 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     void type(String committed) {
+        if (identity != null) { identity.type(committed); return; }
         if (!showing()) return;
         String before = focused().text();
         focused().type(committed);
@@ -279,10 +288,12 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     void scroll(double dy) {
+        if (identity != null) { identity.scroll(dy); return; }
         if (showing()) body.scroll(dy);
     }
 
     void click(String id, int x, int y) {
+        if (identity != null) { identity.click(id, x, y); return; }
         cancelDrag();
         if (!showing()) return;
         if (id.equals("form_cancel")) {
@@ -320,16 +331,21 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     boolean drag(int x, int y) {
+        if (identity != null) return identity.drag(x, y);
         if (dragging == null) return false;
         dragging.drag(x, y);
         return true;
     }
 
-    void cancelDrag() { dragging = null; }
+    void cancelDrag() {
+        if (identity != null) identity.cancelDrag();
+        dragging = null;
+    }
 
     private int pages() { return notes == null ? 1 : Math.max(1, Math.ceilDiv(notes.size(), TITLE_ROWS)); }
 
     void paint(StudioCanvas c) {
+        if (identity != null) { identity.paint(c); return; }
         if (!showing()) return;
         c.controls.clear();
         if (notes == null) notes = StudioTransferPanel.wrap(c.metrics(18), instructions);

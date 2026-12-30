@@ -116,9 +116,16 @@ final class StudioFormJourneyTest {
         click("settings");
         openForm("identity");
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
-        room.chatText("别名=本机甲");
+        room.chatText("本机甲");
+        int aliasScope = room.textScope();
+        room.chatKey(GLFW_KEY_TAB, 0);
+        assertNotEquals(aliasScope, room.textScope());
+        room.chatText("林星");
         room.chatKey(GLFW_KEY_ENTER, 0);
-        room.chatText("英文署名=Test Alpha");
+        room.chatText("Test Alpha");
+        click("form_tab_1");
+        click("form_corresponding_1");
+        click("form_tab_0");
         assertTrue(book.aliases().isEmpty());
         assertFalse(room.state().toString().contains("Test Alpha"));
         byte[] mask = room.screenshot();
@@ -126,16 +133,18 @@ final class StudioFormJourneyTest {
         assertEquals(List.of("本机甲"), book.aliases());
         String saved = book.template();
         assertTrue(saved.contains("英文署名=Test Alpha"));
+        assertTrue(saved.contains("原文姓名=林星"));
+        assertTrue(saved.contains("通信作者=是"));
 
         openForm("identity");
         assertArrayEquals(mask, room.screenshot());
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
-        room.chatText("别名=未确认");
+        room.chatText("未确认");
         room.chatKey(GLFW_KEY_ESCAPE, 0);
         assertTrue(room.formOpen());
         assertThrows(IllegalArgumentException.class, () -> room.execute("press",
                 JSON.createObjectNode().put("id", "form_cancel")));
-        click("form_cancel");
+        click("form_discard");
         assertFalse(room.formOpen());
         assertEquals(saved, book.template());
         assertEquals(List.of("本机甲"), book.aliases());
@@ -149,7 +158,7 @@ final class StudioFormJourneyTest {
         assertTrue(state.path("shortcuts").isEmpty());
         assertTrue(state.path("controls").valueStream().allMatch(c ->
                 c.path("nativeOnly").asBoolean() && c.path("id").asText().startsWith("form_")));
-        point("form_input");
+        point(id.equals("identity") ? "form_alias" : "form_input");
     }
 
     private ObjectNode point(String id) {
