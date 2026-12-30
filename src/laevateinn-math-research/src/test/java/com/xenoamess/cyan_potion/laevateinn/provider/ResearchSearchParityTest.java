@@ -12,6 +12,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.StageReply;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexRoundProbeTest;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -40,6 +42,7 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -88,6 +91,57 @@ final class ResearchSearchParityTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void journalReconnectKeepsOneFullTableAndOneVerifiedWorkspaceRead(int interruptAt) throws Exception {
+        var fixture = new Fixture(2, false, interruptAt);
+        var result = execute("DIRECT", fixture);
+        assertEquals(fixture.answer, result.text());
+        assertEquals(List.of(PAGE, POLICY), result.searchSources());
+        assertEquals(1, fixture.reads.get());
+        // No read until the tool proposal has a terminal event. Never repeat it after a broken answer.
+        var readsAtPost = List.copyOf(fixture.readsAtPost);
+        assertEquals(interruptAt == 1 ? List.of(0, 0, 1) : List.of(0, 1, 1), readsAtPost);
+        var ids = List.copyOf(fixture.ids);
+        assertEquals(3, Set.copyOf(ids).size());
+        assertEquals(ids.get(interruptAt - 1), fixture.interrupted.get());
+        assertEquals(ids.get(interruptAt), fixture.replacement);
+        var requests = List.copyOf(fixture.posts);
+        assertEquals(3, requests.size());
+        String pool = Files.readString(RULES.resolve(TABLE), UTF_8).replaceFirst("^\uFEFF", "").replace("\r\n", "\n");
+        String encoded = JSON.writeValueAsString(pool);
+        String block = encoded.substring(1, encoded.length() - 1);
+        for (int i = 0; i < requests.size(); i++) {
+            var post = requests.get(i);
+            assertTrue(post.required("instructions").asText().contains("\n--- " + TABLE + " ---\n" + pool + "\n"));
+            String wire = post.toString();
+            assertTrue(wire.indexOf(block) >= 0);
+            assertEquals(wire.indexOf(block), wire.lastIndexOf(block));
+            var items = post.required("input").valueStream().toList();
+            var calls = items.stream().filter(item -> "call_read".equals(item.path("call_id").asText())).toList();
+            if (readsAtPost.get(i) == 0) {
+                assertTrue(calls.isEmpty());
+                assertEquals("required", post.path("tool_choice").asText());
+            } else {
+                assertFalse(post.has("tool_choice"));
+                assertEquals(List.of("function_call", "function_call_output"),
+                        calls.stream().map(item -> item.required("type").asText()).toList());
+                assertEquals("read_file", calls.getFirst().required("name").asText());
+                assertTrue(calls.getLast().required("output").asText().contains(MANUSCRIPT));
+                assertEquals(List.of("ws_hit", "ws_open", "ws_find"), items.stream()
+                        .filter(item -> "web_search_call".equals(item.path("type").asText()))
+                        .map(item -> item.required("id").asText()).toList());
+            }
+        }
+        var sent = requests.get(interruptAt - 1).required("input").valueStream().toList();
+        var resumed = requests.get(interruptAt).required("input").valueStream().toList();
+        assertEquals(sent, resumed.subList(0, sent.size()));
+        assertEquals(sent.size() + 2, resumed.size());
+        String preview = resumed.get(sent.size()).required("content").asText();
+        assertTrue(preview.contains(interruptAt == 1 ? UNSOURCED : "半份选刊"));
+        verifyJournalEvidence(result);
+    }
+
+    @ParameterizedTest
     @CsvSource({"DIRECT", "CODEX"})
     void withdrawingFileAccessBeforeTheToolCallWithholdsTheDraft(String route) throws Exception {
         requireTransport(route);
@@ -121,6 +175,13 @@ final class ResearchSearchParityTest {
                 fixture.live::get)) {
             if (step != 2) work.restoreManuscript(MANUSCRIPT);
             var tools = work.tools(false);
+            if (fixture.interruptAt != 0) {
+                var counted = new ResearchTools(tools.definitions(), (name, arguments) -> {
+                    fixture.reads.incrementAndGet();
+                    return tools.call("call_read", name, arguments);
+                });
+                return directTurn(fixture, message, counted);
+            }
             return nativeApp ? nativeTurn(fixture, message, tools) : directTurn(fixture, message, tools);
         } finally {
             if (!fixture.posts.isEmpty()) verifyRequest(fixture.posts.element(), nativeApp, step, message);
@@ -193,7 +254,8 @@ final class ResearchSearchParityTest {
                 public void beforeTool(long in, long out) { assertEquals(11, in); assertEquals(7, out); }
                 public Advisor.Reservation next() { return new Advisor.Reservation(UUID.randomUUID(), TIMEOUT); }
             };
-            var turn = advisor.executeMeteredRound(owner, message, true, ignored -> {}, new Advisor.Choice("gpt-5.4", "high"),
+            var turn = advisor.executeMeteredRound(owner, message, true, fixture.interruptAt == 0 ? ignored -> {} : fixture,
+                    new Advisor.Choice("gpt-5.4", "high"),
                     TIMEOUT, tools, posts);
             return new ResearchProvider.Result(turn.text(), turn.searchSources(), turn.inputTokens(), turn.outputTokens());
         } finally {
@@ -250,25 +312,49 @@ final class ResearchSearchParityTest {
         assertTrue(report.contains("共 33 栏，其中 32 栏的网址在清单中，另有 1 栏需补核"), report);
     }
 
-    private static final class Fixture implements HttpHandler {
+    private static final class Fixture implements HttpHandler, ResponseActivity {
         final AtomicBoolean live = new AtomicBoolean(true);
         final ConcurrentLinkedDeque<JsonNode> posts = new ConcurrentLinkedDeque<>();
         final int step;
         final String answer;
         final boolean withdraw;
+        final int interruptAt;
+        final AtomicInteger reads = new AtomicInteger();
+        final ConcurrentLinkedDeque<Integer> readsAtPost = new ConcurrentLinkedDeque<>();
+        final ConcurrentLinkedDeque<UUID> ids = new ConcurrentLinkedDeque<>();
+        final AtomicReference<UUID> interrupted = new AtomicReference<>();
+        final UUID replacement = UUID.randomUUID();
 
         Fixture(int step, boolean withdraw) {
+            this(step, withdraw, 0);
+        }
+
+        Fixture(int step, boolean withdraw, int interruptAt) {
             this.step = step;
             this.withdraw = withdraw;
+            this.interruptAt = interruptAt;
             this.answer = reply(step);
+        }
+
+        @Override public void accept(String preview) { }
+        @Override public void activity(Phase phase) { }
+        @Override public boolean stageReply() { return true; }
+        @Override public UUID beforeReconnect(UUID current, boolean accepted) {
+            assertTrue(accepted);
+            assertTrue(interrupted.compareAndSet(null, current));
+            return replacement;
         }
 
         @Override public void handle(HttpExchange exchange) throws IOException {
             try (exchange) {
                 posts.add(JSON.readTree(exchange.getRequestBody()));
+                if (interruptAt != 0) {
+                    ids.add(UUID.fromString(exchange.getRequestHeaders().getFirst("X-Client-Request-Id")));
+                    readsAtPost.add(reads.get());
+                }
                 if (withdraw) live.set(false);
                 var output = new ArrayList<Map<String, ?>>();
-                if (posts.size() == 1) {
+                if (posts.size() == 1 || interruptAt == 1 && posts.size() == 2) {
                     output.add(Map.of("id", "ws_hit", "type", "web_search_call", "status", "completed",
                             "action", Map.of("type", "search", "query", "tree journals",
                                     "sources", List.of(Map.of("type", "url", "url", PAGE)))));
@@ -287,6 +373,19 @@ final class ResearchSearchParityTest {
                 var sse = new StringBuilder();
                 String id = "resp_" + posts.size();
                 event(sse, Map.of("type", "response.created", "response", Map.of("id", id, "status", "in_progress")));
+                if (posts.size() == interruptAt) {
+                    if (interruptAt == 1) {
+                        // Unconfirmed search material can guide recovery but cannot count as journal evidence.
+                        event(sse, Map.of("type", "response.output_item.done", "output_index", 0, "item",
+                                Map.of("type", "web_search_call", "id", "ws_hint", "status", "completed",
+                                        "action", Map.of("type", "open_page", "url", UNSOURCED))));
+                        event(sse, Map.of("type", "response.output_item.done", "output_index", 1, "item", output.getLast()));
+                    } else {
+                        event(sse, Map.of("type", "response.output_text.delta", "delta", "半份选刊"));
+                    }
+                    CodexRoundProbeTest.stream(exchange, sse.toString());
+                    return;
+                }
                 for (int i = 0; i < output.size(); i++) {
                     event(sse, Map.of("type", "response.output_item.done", "output_index", i, "item", output.get(i)));
                 }
