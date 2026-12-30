@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import struct
 import sys
@@ -15,6 +16,7 @@ import unittest
 from unittest.mock import DEFAULT, patch
 import wave
 from zipfile import ZipFile
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import package
@@ -657,8 +659,18 @@ class PackageTest(unittest.TestCase):
             stream.writeframes(bytes(4 * frames))
         return audio.getvalue()
 
+    @staticmethod
+    def draw_png(width=1672, height=941):
+        """A small test double avoids copying the full portrait and scene set into every fixture."""
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc32(kind + data))
+
+        header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        rows = zlib.compress(bytes((1 + width * 3) * height))
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", rows) + chunk(b"IEND", b"")
+
     def game_jar(self, *, omit=None, override=None):
-        """A minimal local release fixture with the real built-in artwork and one frame of silence."""
+        """A minimal local release fixture with built-in card sheets and one frame of silence."""
         source = self.root / "desktop.jar"
         resources = package.GAME / "src/main/resources"
         metadata = f"META-INF/maven/com.xenoamess.cyan_potion/{package.MODULE}"
@@ -669,6 +681,7 @@ class PackageTest(unittest.TestCase):
                  metadata + "/pom.xml": b"", "story/prologue.json": b"{}", "log4j.properties": b"",
                  package.PINS: (resources / package.PINS).read_bytes()}
         files.update(dict.fromkeys(package.MUSIC, self.silent_wav(1)))
+        files.update(dict.fromkeys(package.DRAW_PORTRAITS | package.DRAW_SCENES, self.draw_png()))
         for image in {"art/studio.png", *package.EXPRESSIONS, *package.TOPIC_CARDS, *package.DISCARD_CARDS}:
             files[image] = (resources / image).read_bytes()
         files.update(override or {})
@@ -732,6 +745,46 @@ class PackageTest(unittest.TestCase):
     def test_names_the_track_with_a_broken_header(self):
         with self.assertRaisesRegex(ValueError, r"Invalid WAV file: short\.wav"):
             package.check_music(io.BytesIO(b"RIFF"), "short.wav")
+
+    def test_draw_pool_allowlist_matches_the_game_enums(self):
+        java = package.GAME / "src/main/java/com/xenoamess/cyan_potion/laevateinn"
+        for enum, count, folder, images in (
+                ("StudioDrawSubject", 32, "art/draw-pools", package.DRAW_PORTRAITS),
+                ("StudioDrawPool", 9, "art/draw-pools/scenes", package.DRAW_SCENES)):
+            with self.subTest(enum=enum):
+                source = (java / (enum + ".java")).read_text(encoding="utf-8")
+                names = re.findall(r"^\s+([A-Z]+)\(", source, re.MULTILINE)
+                self.assertEqual(count, len(names))
+                self.assertEqual({f"{folder}/{name}.png" for name in names}, images)
+
+    def test_draw_pool_requires_each_portrait_and_scene_at_its_exact_path(self):
+        for name in ("art/draw-pools/AG.png", "art/draw-pools/scenes/MIXED.png"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory(dir=self.root) as stage:
+                jar = self.game_jar(omit=name)
+                with self.assertRaisesRegex(ValueError, "Missing draw-pool images") as error:
+                    package.game_jar(jar, Path(stage), "linux")
+                self.assertIn(name, str(error.exception))
+
+    def test_draw_pool_rejects_extra_files_wrong_case_and_swapped_folders(self):
+        for extra in ("ZZ.png", "ac.png", "MIXED.png", "scenes/AC.png", "scenes/mixed.png", "scenes/notes.txt"):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory(dir=self.root) as stage:
+                jar = self.game_jar(override={"art/draw-pools/" + extra: b"extra"})
+                with self.assertRaisesRegex(ValueError, "Unexpected game jar contents"):
+                    package.game_jar(jar, Path(stage), "windows")
+
+    def test_draw_pool_checks_png_signature_dimensions_and_ihdr_crc(self):
+        good = self.draw_png()
+        bad_crc = good[:32] + bytes([good[32] ^ 1]) + good[33:]
+        for name in ("art/draw-pools/CO.png", "art/draw-pools/scenes/PROBABILITY.png"):
+            for label, data, reason in (("signature", b"not PNG", "Missing PNG data"),
+                                        ("short", good[:32], "1672x941"), ("crc", bad_crc, "1672x941"),
+                                        ("width", self.draw_png(width=1671), "1672x941"),
+                                        ("height", self.draw_png(height=940), "1672x941")):
+                with self.subTest(name=name, case=label), tempfile.TemporaryDirectory(dir=self.root) as stage:
+                    jar = self.game_jar(override={name: data})
+                    with self.assertRaisesRegex(ValueError, reason) as error:
+                        package.game_jar(jar, Path(stage), "windows")
+                    self.assertIn(name, str(error.exception))
 
     def test_accepts_all_ten_builtin_topic_card_sheets(self):
         cards = package.GAME / "src/main/resources/art/topic-cards"

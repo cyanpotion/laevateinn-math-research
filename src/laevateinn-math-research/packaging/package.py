@@ -41,9 +41,21 @@ EXPRESSIONS = {"art/studio-laugh.png", "art/studio-puzzle.png"}
 CARD_SKINS = ("campus", "orbit", "paper", "print", "ink", "glass", "folded", "plan", "crystal", "chalk")
 TOPIC_CARDS = {f"art/topic-cards/{key}.png" for key in CARD_SKINS}
 DISCARD_CARDS = {f"art/topic-cards/discard/{key}.png" for key in CARD_SKINS}
+# StudioDrawArtwork loads these exact enum names, including case, on both platforms.
+DRAW_SUBJECTS = ("AC", "AG", "AP", "AT", "CA", "CO", "CT", "CV", "DG", "DS", "FA", "GM", "GN", "GR", "GT", "HO",
+                 "IT", "KT", "LO", "MG", "MP", "NA", "NT", "OA", "OC", "PR", "QA", "RA", "RT", "SG", "SP", "ST")
+DRAW_POOLS = ("MIXED", "ALGEBRA", "NUMBER", "ANALYSIS", "GEOMETRY", "DISCRETE", "PROBABILITY", "LOGIC", "APPLIED")
+DRAW_PORTRAITS = {f"art/draw-pools/{subject}.png" for subject in DRAW_SUBJECTS}
+DRAW_SCENES = {f"art/draw-pools/scenes/{pool}.png" for pool in DRAW_POOLS}
 # Each skin keeps its six horizontal tiles and adds a separate F card.
 CARD_HEADER = struct.pack(">I4sII", 13, b"IHDR", 6 * 224, 278)
 DISCARD_HEADER = struct.pack(">I4sII", 13, b"IHDR", 224, 278)
+DRAW_HEADER = struct.pack(">I4sII", 13, b"IHDR", 1672, 941)
+PNG_LAYOUTS = {
+    **dict.fromkeys(TOPIC_CARDS, (CARD_HEADER, "1344x278 topic-card sheet")),
+    **dict.fromkeys(DISCARD_CARDS, (DISCARD_HEADER, "224x278 discard card")),
+    **dict.fromkeys(DRAW_PORTRAITS | DRAW_SCENES, (DRAW_HEADER, "1672x941 draw-pool image")),
+}
 PUBLIC = {*rules.PACKAGE, *rules.OPTIONAL_TESTS}
 WORKSPACE_ENTRY = re.compile(r"(?:^|[/\\._+-])research[-_.]workspaces(?:[/\\._+-]|$)", re.I | re.ASCII)
 JAVA_MODULES = {"java.base", "java.desktop", "java.management", "java.net.http", "jdk.httpserver", "jdk.management"}
@@ -276,8 +288,9 @@ def game_jar(source, stage, platform):
         metadata = f"META-INF/maven/com.xenoamess.cyan_potion/{MODULE}"
         notices = {"META-INF/LICENSE": ROOT / "LICENSE",
                    "META-INF/NOTICE": GAME / "src/main/resources/META-INF/NOTICE"}
-        assets = {*MUSIC, *EXPRESSIONS, *TOPIC_CARDS, *DISCARD_CARDS, "META-INF/MANIFEST.MF", *notices,
-                  metadata + "/pom.properties", metadata + "/pom.xml", "art/studio.png", "story/prologue.json",
+        images = {"art/studio.png", *EXPRESSIONS, *PNG_LAYOUTS}
+        assets = {*MUSIC, *images, "META-INF/MANIFEST.MF", *notices,
+                  metadata + "/pom.properties", metadata + "/pom.xml", "story/prologue.json",
                   "log4j.properties", PINS}
         files = [item.filename for item in jar.infolist() if not item.is_dir()]
         if not MUSIC.issubset(files):
@@ -286,6 +299,8 @@ def game_jar(source, stage, platform):
             raise ValueError("Missing topic-card sheets in game jar: " + ", ".join(sorted(missing)))
         if missing := DISCARD_CARDS.difference(files):
             raise ValueError("Missing discard cards in game jar: " + ", ".join(sorted(missing)))
+        if missing := (DRAW_PORTRAITS | DRAW_SCENES).difference(files):
+            raise ValueError("Missing draw-pool images in game jar: " + ", ".join(sorted(missing)))
         for entry, path in notices.items():
             expected = codex.checked_path(path, directory=False).read_bytes()
             if (entry not in files or not expected.strip() or jar.getinfo(entry).file_size != len(expected)
@@ -300,16 +315,15 @@ def game_jar(source, stage, platform):
         for track in MUSIC:
             with jar.open(track) as stream:
                 check_music(stream, track)
-        for image in {"art/studio.png", *EXPRESSIONS, *TOPIC_CARDS, *DISCARD_CARDS}:
+        for image in images:
             with jar.open(image) as stream:
                 if stream.read(8) != b"\x89PNG\r\n\x1a\n":
                     raise ValueError(f"Missing PNG data in {image}.")
-                if image in TOPIC_CARDS or image in DISCARD_CARDS:
+                if image in PNG_LAYOUTS:
                     header = stream.read(25)  # Length, IHDR, 13 bytes of image metadata, CRC.
-                    expected = DISCARD_HEADER if image in DISCARD_CARDS else CARD_HEADER
+                    expected, shape = PNG_LAYOUTS[image]
                     if (len(header) != 25 or not header.startswith(expected)
                             or crc32(header[4:-4]) != int.from_bytes(header[-4:], "big")):
-                        shape = "224x278 discard card" if image in DISCARD_CARDS else "1344x278 topic-card sheet"
                         raise ValueError(f"Expected a {shape} in {image}.")
                     # PNG color type 6 carries an explicit alpha channel. Check the IHDR only.
                     if image in DISCARD_CARDS and (header[16] not in (8, 16) or header[17:21] != bytes((6, 0, 0, 0))):
