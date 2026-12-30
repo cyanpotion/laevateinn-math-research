@@ -29,7 +29,7 @@ final class DmtcsDownloadTest {
     @Test void fetchesOnlyTheOfficialRecordThenTheDocumentAndBindsBothToTheReceipt() throws Exception {
         var json = metadata(TITLE);
         var pdf = article(TITLE);
-        for (String origin : List.of("https://doi.org/" + DOI, PDF.replace("/en/", "/fr/"))) {
+        for (String origin : List.of("https://doi.org/" + DOI, PDF.replace("/en/", "/fr/"), SHORT, SHORT + "/pdf")) {
             var calls = new ArrayList<String>();
             var result = PublicPreprint.fetch(origin, () -> true, (request, handler) -> {
                 calls.add(request.uri().toString());
@@ -57,6 +57,9 @@ final class DmtcsDownloadTest {
             assertEquals(SourceDesk.hash(pdf), result.receipt().pdfSha256());
             assertArrayEquals(pdf, result.pdf());
             assertTrue(result.matches(ARTICLE));
+            assertTrue(result.matches(SHORT));
+            assertTrue(result.matches(SHORT + "/pdf"));
+            assertFalse(result.matches(SHORT + "1"));
             assertFalse(result.matches(ARTICLE.replace("3543", "3544")));
             assertThrows(IOException.class, () -> PublicPreprint.verify(origin, result.pdf()));
         }

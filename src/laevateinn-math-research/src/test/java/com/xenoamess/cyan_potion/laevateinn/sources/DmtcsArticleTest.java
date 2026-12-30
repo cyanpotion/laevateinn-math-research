@@ -11,6 +11,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class DmtcsArticleTest {
+    static final String SHORT = "https://dmtcs.episciences.org/3543";
     static final String DOI = "10.46298/dmtcs.3543";
     static final String ARTICLE = "https://dmtcs.episciences.org/en/articles/3543";
     static final String PDF = ARTICLE + "/download";
@@ -54,7 +55,7 @@ final class DmtcsArticleTest {
     }
 
     @Test void articleAndDoiAliasesUseOnlyTheEnglishJournalEndpoints() {
-        for (var origin : List.of(ARTICLE, PDF, ARTICLE.replace("/en/", "/fr/"),
+        for (var origin : List.of(ARTICLE, PDF, SHORT, SHORT + "/pdf", ARTICLE.replace("/en/", "/fr/"),
                 PDF.replace("/en/", "/fr/"), ARTICLE.replace("/en/", "/"), PDF.replace("/en/", "/"),
                 DOI, "https://doi.org/" + DOI, "https://DOI.ORG/10.46298/DMTCS.3543")) {
             var article = DmtcsArticle.parse(origin).orElseThrow();
@@ -72,7 +73,9 @@ final class DmtcsArticleTest {
                 ARTICLE.replace("3543", "0"), ARTICLE.replace("3543", "３５４３"), JSON,
                 ARTICLE.replace("3543", "%33"), ARTICLE.replace("org/", "org:443/"),
                 ARTICLE.replace("org/", "org.invalid/"), ARTICLE.replace("org/", "org@example.com/"),
-                ARTICLE.replace("articles/", "articles%2F"), "https://dmtcs.episciences.org/3543/pdf",
+                ARTICLE.replace("articles/", "articles%2F"), SHORT + "/download", SHORT + "/pdf?x",
+                SHORT + "/pdf#page=2", SHORT + "/", SHORT.replace("3543", "03543"),
+                SHORT.replace("3543", "en/3543"), SHORT.replace("org/", "org.example/"),
                 DOI + "/download", DOI + "v2", DOI.replace("3543", "-1"), DOI.replace("46298", "46299"),
                 "https://doi.org/" + DOI + "?x", "https://example.org/" + DOI, "http://doi.org/" + DOI))
             assertTrue(DmtcsArticle.parse(origin).isEmpty(), origin);

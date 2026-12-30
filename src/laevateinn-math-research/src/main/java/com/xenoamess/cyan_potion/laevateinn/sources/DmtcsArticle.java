@@ -17,7 +17,8 @@ final class DmtcsArticle {
     private static final String HOST = "dmtcs.episciences.org";
     private static final String DOI = "10.46298/dmtcs.";
     private static final Pattern ORIGIN = Pattern.compile(
-            "(?i:https://" + Pattern.quote(HOST) + ")/(?:(?:en|fr)/)?articles/([1-9][0-9]*)(?:/download)?"
+            "(?i:https://" + Pattern.quote(HOST) + ")/(?:(?:(?:en|fr)/)?articles/([1-9][0-9]*)(?:/download)?"
+            + "|([1-9][0-9]*)(?:/pdf)?)"
             + "|(?i:(?:https://doi\\.org/)?" + Pattern.quote(DOI) + ")([1-9][0-9]*)");
     private static final String HAL = "hal-(?!00000000)[0-9]{8}";
     private static final Pattern VERSION = Pattern.compile("dmtcs\\.([1-9][0-9]*)/" + HAL + "v[1-9][0-9]*");
@@ -37,7 +38,12 @@ final class DmtcsArticle {
         if (origin == null) return Optional.empty();
         var match = ORIGIN.matcher(origin);
         if (!match.matches()) return Optional.empty();
-        return Optional.of(new DmtcsArticle(match.group(1) == null ? match.group(2) : match.group(1)));
+        // The publisher still advertises /<id> and /<id>/pdf in its metadata.
+        // Accept their identifiers, but never follow a redirect or fetch the supplied URL.
+        String id = match.group(1);
+        if (id == null) id = match.group(2);
+        if (id == null) id = match.group(3);
+        return Optional.of(new DmtcsArticle(id));
     }
 
     String id() { return id; }
