@@ -36,7 +36,7 @@ final class StudioChatMarkdown {
     }
 
     private record Row(int top, int height, int baseline, int left, TextLayout label, TextLayout line, boolean block,
-                       int offset) {
+                       int offset, StudioChatTable.Band table) {
         int labelOffset() { return offset - 1 - label.getCharacterCount(); }
         float labelLeft() { return left - 9 - label.getAdvance(); }
     }
@@ -59,9 +59,9 @@ final class StudioChatMarkdown {
         this.width = width;
         String fence = null;
         int gap = 0;
-        String source = text.replace('\u2028', '\n').replace('\u2029', '\n');
-        for (var lines = source.lines().iterator(); lines.hasNext();) {
-            String raw = lines.next().replace("\t", "    ");
+        var lines = text.replace('\u2028', '\n').replace('\u2029', '\n').replace("\t", "    ").lines().toList();
+        for (int i = 0; i < lines.size(); i++) {
+            String raw = lines.get(i);
             String line = raw.strip();
             if (fence != null) {
                 if (line.startsWith(fence) && line.chars().distinct().count() == 1) {
@@ -89,8 +89,8 @@ final class StudioChatMarkdown {
                 String end = line.equals("$$") ? "$$" : "\\]";
                 var block = new ArrayList<String>();
                 block.add(raw);
-                while (lines.hasNext()) {
-                    String part = lines.next().replace("\t", "    ");
+                while (i + 1 < lines.size()) {
+                    String part = lines.get(++i);
                     block.add(part);
                     String trimmed = part.stripTrailing();
                     if (trimmed.endsWith(end) && !escaped(trimmed, trimmed.length() - end.length())) break;
@@ -102,6 +102,18 @@ final class StudioChatMarkdown {
                         ? math(block.get(1)) : null;
                 if (display != null) add(context, new Inline(display), BODY, 2, null, false);
                 else for (String part : block) add(context, new Inline(part), BODY, 2, null, false);
+                continue;
+            }
+            var table = StudioChatTable.parse(lines, i);
+            if (table != null) {
+                if (!rows.isEmpty()) height += Math.max(7, gap);
+                beginLine();
+                for (var band : table.layout(context, width, plainText)) {
+                    rows.add(new Row(height, band.height(), 0, 0, null, null, false, 0, band));
+                    height += band.height();
+                }
+                i += table.rows().size(); // The delimiter takes one more source line.
+                gap = 7;
                 continue;
             }
             var heading = HEADING.matcher(line);
@@ -131,14 +143,28 @@ final class StudioChatMarkdown {
         height = Math.max(height, 32);
     }
 
-    // Match the same font runs for wrapping and painting. Keep grapheme clusters intact even
-    // when an overlong word is the first thing on the line, and always consume at least one.
-    private void add(FontRenderContext context, Inline inline, Font font, int indent, String marker, boolean block) {
-        String text = inline.text;
+    private void beginLine() {
         if (!rows.isEmpty()) plainText.append(paragraphBreak ? "\n\n" : "\n");
         paragraphBreak = false;
+    }
+
+    StudioChatMarkdown(FontRenderContext context, Inline content, int width, boolean header, StudioChatTable.Align align) {
+        this.width = width;
+        add(context, content, header ? STRONG : BODY, 2, null, false, align);
+    }
+
+    private void add(FontRenderContext context, Inline inline, Font font, int indent, String marker, boolean block) {
+        add(context, inline, font, indent, marker, block, StudioChatTable.Align.LEFT);
+    }
+
+    // Match the same font runs for wrapping and painting. Keep grapheme clusters intact even
+    // when an overlong word is the first thing on the line, and always consume at least one.
+    private void add(FontRenderContext context, Inline inline, Font font, int indent, String marker, boolean block,
+                     StudioChatTable.Align align) {
+        String text = inline.text;
+        beginLine();
         if (text.isEmpty()) {
-            if (block) rows.add(new Row(height, 30, 0, indent, null, null, true, plainText.length()));
+            if (block) rows.add(new Row(height, 30, 0, indent, null, null, true, plainText.length(), null));
             height += block ? 30 : 32;
             return;
         }
@@ -176,7 +202,10 @@ final class StudioChatMarkdown {
             var line = measure.getLayout(start, end);
             int h = Math.max(block ? 30 : 32, (int) Math.ceil(line.getAscent() + line.getDescent()) + 6);
             int baseline = height + Math.round((h + line.getAscent() - line.getDescent()) / 2);
-            rows.add(new Row(height, h, baseline, left, label, line, block, offset + start));
+            int spare = align == StudioChatTable.Align.LEFT ? 0
+                    : Math.max(0, available - (int) Math.ceil(line.getVisibleAdvance()));
+            int x = left + (align == StudioChatTable.Align.CENTER ? spare / 2 : spare);
+            rows.add(new Row(height, h, baseline, x, label, line, block, offset + start, null));
             label = null;
             height += h;
             start = end;
@@ -202,6 +231,7 @@ final class StudioChatMarkdown {
         int i = firstRow(y);
         if (i == rows.size()) return plainText.length();
         var row = rows.get(i);
+        if (row.table != null) return row.table.offsetAt(x, y - row.top);
         if (row.label != null && x < row.left - 4) {
             return row.labelOffset() + row.label.hitTestChar(x - row.labelLeft(), 0).getInsertionIndex();
         }
@@ -220,6 +250,15 @@ final class StudioChatMarkdown {
         var g = (Graphics2D) c.g.create();
         try {
             g.clipRect(0, 0, c.frame.getWidth(), c.frame.getHeight());
+            paint(g, x, y, start, end);
+        } finally {
+            g.dispose();
+        }
+    }
+
+    void paint(Graphics2D parent, int x, int y, int start, int end) {
+        var g = (Graphics2D) parent.create();
+        try {
             g.translate(x, y);
             g.clipRect(0, 0, width, height);
             var view = g.getClipBounds();
@@ -227,6 +266,10 @@ final class StudioChatMarkdown {
             for (int i = firstRow(view.y); i < rows.size(); i++) {
                 var row = rows.get(i);
                 if (row.top >= view.y + view.height) break;
+                if (row.table != null) {
+                    row.table.paint(g, row.top, start, end);
+                    continue;
+                }
                 if (row.block) {
                     g.setColor(CODE_PAPER);
                     g.fillRect(0, row.top, width, row.height);
@@ -270,8 +313,14 @@ final class StudioChatMarkdown {
     }
 
     private record Span(int from, int to, boolean code) {}
-    private record Inline(String text, List<Span> spans) {
+    record Inline(String text, List<Span> spans) {
         Inline(String text) { this(text, List.of()); }
+
+        int preferredWidth(FontRenderContext context, boolean header) {
+            if (text.isEmpty()) return 0;
+            var line = new TextLayout(styled(header ? STRONG : BODY).getIterator(), context);
+            return (int) Math.ceil(line.getAdvance()) + 4;
+        }
 
         AttributedString styled(Font font) {
             var result = StudioCard.styled(font, text);
@@ -302,7 +351,7 @@ final class StudioChatMarkdown {
         return (index - before) % 2 != 0;
     }
 
-    private static int closing(String line, int start, String delimiter) {
+    static int closing(String line, int start, String delimiter) {
         for (int i = line.indexOf(delimiter, start); i >= 0; i = line.indexOf(delimiter, i + 1)) {
             if (!escaped(line, i)) return i;
         }
@@ -310,7 +359,7 @@ final class StudioChatMarkdown {
     }
 
     // Inline code closes on a whole run of the same length, even when it contains longer runs.
-    private static int closingCode(String line, int start, int length) {
+    static int closingCode(String line, int start, int length) {
         for (int i = line.indexOf('`', start); i >= 0; i = line.indexOf('`', i)) {
             int first = i++;
             while (i < line.length() && line.charAt(i) == '`') i++;
@@ -321,7 +370,7 @@ final class StudioChatMarkdown {
 
     // Parse one line at a time. Open bold and code spans extend through the current streaming
     // fragment. There is no global cache that could retain a discarded conversation.
-    private static Inline inline(String line) {
+    static Inline inline(String line) {
         var spans = new ArrayList<Span>();
         var out = new StringBuilder(line.length());
         String bold = null;
