@@ -1,10 +1,12 @@
 """Check the reviewed dependency catalog without a build, Maven cache or network."""
 import csv
+import hashlib
 import json
 from pathlib import Path
 import sys
 import unittest
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import package
@@ -42,6 +44,8 @@ class DependencyLicenseTest(unittest.TestCase):
     def test_source_coordinates_and_notices(self):
         markers = {
             "commonx": ('"CLASSPATH" EXCEPTION TO THE GPL', "Version 2, June 1991"),
+            "core": ("NOTICES FOR BARCODE4J", "Copyright 2002-2010 Jeremias Märki", "Apache License",
+                     "Version 2.0, January 2004", "jai-imageio"),
             "dom4j": ("MetaStuff, Ltd. and DOM4J contributors",),
             "gdx-jnigen-loader": ("Apache License", "Version 2.0, January 2004"),
             "groovy-jsr223": ("Apache Groovy", "JSR223 License", "2006, Sun Microsystems"),
@@ -78,6 +82,29 @@ class DependencyLicenseTest(unittest.TestCase):
                         self.assertIn(marker, text)
         self.assertCountEqual(markers.keys(), artifacts)
         self.assertEqual({p.name for p in DIRECTORY.glob("*.txt")}, notices)
+
+    def test_zxing_version_and_unmodified_release_notices(self):
+        pom = ElementTree.parse(package.GAME / "pom.xml")
+        dependencies = [dep for dep in pom.findall("./{*}dependencies/{*}dependency")
+                        if dep.findtext("{*}groupId") == "com.google.zxing"]
+        self.assertEqual(1, len(dependencies))
+        dependency = dependencies[0]
+        self.assertEqual("core", dependency.findtext("{*}artifactId"))
+        self.assertEqual("compile", dependency.findtext("{*}scope", "compile"))
+        self.assertEqual(package.ZXING, f"core-{dependency.findtext('{*}version')}.jar")
+        with (DIRECTORY / "SOURCES.tsv").open(encoding="utf-8", newline="") as table:
+            row = next(row for row in csv.DictReader(table, delimiter="\t") if row["jar"] == package.ZXING)
+        self.assertEqual("https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.1/core-3.5.1-sources.jar",
+                         row["source_url"])
+        notice = DIRECTORY / row["license"]
+        self.assertEqual(package.ZXING_LICENSE_SHA256, package.digest(notice))
+        data = notice.read_bytes()
+        # zxing-3.5.1 root NOTICE (664 bytes), a single LF, then LICENSE including its appendix.
+        self.assertEqual("4db4b60aace29ec6c5c4f13ca9cac1930d3c0c54bcc67dceead0c10771120e66",
+                         hashlib.sha256(data[:664]).hexdigest())
+        self.assertEqual(b"\n", data[664:665])
+        self.assertEqual("3f62881f0566227a24b12e5a754cc79f39aaa94883038e95c94812e1f50af42f",
+                         hashlib.sha256(data[665:]).hexdigest())
 
     def test_commonx_java9_overrides_match_the_published_digests(self):
         sources = DIRECTORY / "commonx-java9"

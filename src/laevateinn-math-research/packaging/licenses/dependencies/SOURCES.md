@@ -19,6 +19,7 @@
 
 | 组件 | 随附声明及出处 |
 | --- | --- |
+| ZXing Core 3.5.1 | 二维码使用 [`com.google.zxing:core:3.5.1`](https://central.sonatype.com/artifact/com.google.zxing/core/3.5.1)。[声明和许可](zxing-core-LICENSE.txt)依次保留 [zxing-3.5.1](https://github.com/zxing/zxing/releases/tag/zxing-3.5.1) 原仓库的 [NOTICE](https://github.com/zxing/zxing/blob/bb75858c9b391d37e8d78b5a5b640ff758df42fb/NOTICE) 与 [LICENSE](https://github.com/zxing/zxing/blob/bb75858c9b391d37e8d78b5a5b640ff758df42fb/LICENSE)，包括 Barcode4J 声明和 Apache 2.0 条款。上游文件覆盖整个项目，本游戏只引入 Core 模块。238 份 Java 源文件的逐文件声明保留在 `core-3.5.1-sources.jar`。 |
 | dom4j 2.1.3 | [许可](dom4j-LICENSE.txt)来自 [version-2.1.3](https://github.com/dom4j/dom4j/blob/version-2.1.3/LICENSE)。 |
 | gdx-jnigen-loader 2.5.2 | [Apache 2.0](Apache-2.0.txt) 的条款与 [gdx-jnigen 2.5.2](https://github.com/libgdx/gdx-jnigen/blob/2.5.2/LICENSE) 相同，另含使用说明附录。 |
 | groovy-jsr223 4.0.33 | [声明和许可](groovy-jsr223-LICENSE.txt)依次收录该版源码包的 `META-INF/NOTICE`、`META-INF/LICENSE` 和其中指向的 [Sun JSR223 许可](https://github.com/apache/groovy/blob/GROOVY_4_0_33/licenses/jsr223-license.txt)。 |

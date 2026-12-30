@@ -60,6 +60,15 @@ const steamJava = 'lib/steamworks4j-1.10.0-java.jar';
 const steamNotices = ['licenses/dependencies/steamworks4j-LICENSE.txt',
   'licenses/dependencies/steamworks4j-1.10.0-sources.jar',
   'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv'];
+// Check the reviewed Core JAR, matching sources and upstream NOTICE + LICENSE independently of the release.
+const zxingJar = 'lib/core-3.5.1.jar';
+const zxingSource = 'licenses/dependencies/core-3.5.1-sources.jar';
+const zxingLicense = 'licenses/dependencies/zxing-core-LICENSE.txt';
+const zxingFiles = new Map([
+  [zxingJar, '1ba7c0fbb6c267e2fb74e1497d855adae633ccc98edc8c75163aa64bc08e3059'],
+  [zxingSource, '57cd4543bfb94f301800b8b28d37b91194fa38ee3d87c10d412d49d522a37965'],
+  [zxingLicense, '88077f197552f77cf89f8af63b587d4cba3f0cc8311d2731ca1b91e1c7ebcc08'],
+]);
 // package.py adds these notices to both platforms independently of the official runtime archive.
 const codexRustNotices = ['RUST-NOTICES.txt', 'RUST-SOURCES.tsv', 'GIT-SOURCES.tsv'];
 const codexNotices = [
@@ -193,6 +202,13 @@ function parseInventory(text, platform, legacy) {
     seen.add(key);
     // GameManager links the client callbacks even with runWithSteam=0. Pin the class-only jar independently.
     if (name.startsWith('lib/base-')) required.add(steamJava);
+    if (!legacy && (key.startsWith('lib/base-') || zxingFiles.has(name))) {
+      for (const path of zxingFiles.keys()) required.add(path);
+    }
+    if (!legacy && /^(?:lib|licenses\/dependencies)\/(?:core-\d|zxing-core-)/i.test(name)) {
+      assert.ok(zxingFiles.has(name), 'Unreviewed ZXing file: ' + name);
+      assert.equal(hash, zxingFiles.get(name), 'Changed ZXing file: ' + name);
+    }
     if (!legacy && name.startsWith('lib/')) {
       if (!siblings.has(name) && supplementalPrefixes.some(prefix => key.startsWith(prefix))) {
         assert.ok(supplementalJars.has(name), 'Unreviewed supplemental dependency: ' + name);
@@ -264,6 +280,11 @@ export function checkDependencyInventory(index, inventory, legacy = false) {
     const fields = row.split('\t');
     assert.ok(fields.length === 2 && fields[1] && jars.delete(fields[0]), 'Unexpected dependency index entry');
     const locations = fields[1].split(', ');
+    if (fields[0] === zxingJar) {
+      for (const notice of [zxingSource, zxingLicense, 'licenses/dependencies/SOURCES.md', 'licenses/dependencies/SOURCES.tsv']) {
+        assert.ok(locations.includes(notice), 'Missing ZXing dependency notice: ' + notice);
+      }
+    }
     if (!legacy && supplementalJars.has(fields[0])) {
       for (const notice of supplementalJars.get(fields[0]).notices) {
         assert.ok(locations.includes(notice), 'Missing supplemental dependency notice: ' + notice);

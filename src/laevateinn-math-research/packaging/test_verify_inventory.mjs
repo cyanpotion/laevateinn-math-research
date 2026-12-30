@@ -200,6 +200,40 @@ for (const [platform, required] of Object.entries(platformFiles)) {
     }
   });
 
+  test(platform + ' pins ZXing Core, its sources and both upstream texts', async t => {
+    const { source } = await fixture(t, [], []);
+    await mkdir(source);
+    const table = 'licenses/dependencies/SOURCES.tsv';
+    const catalog = await readFile(new URL(table, import.meta.url), 'utf8');
+    const [jar, binaryHash, sourceHash, url, license] = catalog.split(/\r?\n/)
+      .find(line => line.startsWith('core-3.5.1.jar\t')).split('\t');
+    const binary = 'lib/' + jar;
+    const sources = 'licenses/dependencies/' + url.split('/').at(-1);
+    const text = 'licenses/dependencies/' + license;
+    const licenseHash = createHash('sha256').update(await readFile(new URL(text, import.meta.url))).digest('hex');
+    const entries = [[binary, binaryHash], [sources, sourceHash], [text, licenseHash]];
+    const manifest = sums + entries.map(([name, hash]) => hash + '  ' + name + '\n').join('');
+    const reject = async (input, error) => {
+      await writeFile(join(source, 'SHA256SUMS'), input);
+      await assert.rejects(verifyInventory(source, platform), error);
+    };
+    await reject(manifest, /Missing release file/);
+    for (const [name, hash] of entries) {
+      await reject(manifest.replace(hash + '  ' + name + '\n', ''), { message: 'Missing required release file: ' + name });
+      await reject(manifest.replace(hash + '  ' + name, row(name)), /Changed ZXing file/);
+      await assert.rejects(verifyInventory(source, platform, true), /Changed ZXing file/);
+    }
+    await reject(manifest + row('lib/core-3.5.0.jar'), /Unreviewed ZXing file/);
+    const notices = [text, sources, 'licenses/dependencies/SOURCES.md', table];
+    const inventory = new Set([binary, ...notices]);
+    const index = paths => 'jar\tlicense or notice\n' + binary + '\t' + paths.join(', ') + '\n';
+    checkDependencyInventory(index(notices), inventory);
+    for (const missing of notices) {
+      assert.throws(() => checkDependencyInventory(index(notices.filter(name => name !== missing)), inventory),
+        { message: 'Missing ZXing dependency notice: ' + missing });
+    }
+  });
+
   test(platform + ' requires the Java-only Steam client with its notices and rejects the original bundles', async t => {
     const { source } = await fixture(t, [], []);
     await mkdir(source);

@@ -42,7 +42,9 @@ py -3 -I -B -X utf8 .\src\laevateinn-math-research\packaging\prepare_openal.py
 
 打包时只修改暂存副本里的默认字体路径，保留工作区设置和引擎原件。两平台的发行目录都附带官方 OTF 及 `licenses/font/source-han-sans/` 下的许可和来源。打包和发行验收都会核对字体路径、原件及许可摘要。发行包无需引擎仓库中的 TTC 文件。
 
-[来源表](licenses/dependencies/SOURCES.tsv)列出了 10 个需要另附许可的 Java 依赖。请先按表中 `source_url` 准备同版 `-sources.jar`，放在本地 Maven 仓库相应运行库旁边。例如，`commonx-0.13.1.jar` 旁应有 `commonx-0.13.1-sources.jar`。源码包无需加入 `runtime-classpath.txt`。
+[来源表](licenses/dependencies/SOURCES.tsv)列出了 11 个需要另附许可的 Java 依赖。请先按表中 `source_url` 准备同版 `-sources.jar`，放在本地 Maven 仓库相应运行库旁边。例如，`commonx-0.13.1.jar` 旁应有 `commonx-0.13.1-sources.jar`。源码包无需加入 `runtime-classpath.txt`。
+
+二维码使用 `com.google.zxing:core:3.5.1`。更新依赖后重新生成 `target/runtime-classpath.txt` 并确认包含 `core-3.5.1.jar`。两平台将 `core-3.5.1-sources.jar` 和[上游声明与许可](licenses/dependencies/zxing-core-LICENSE.txt)放在 `licenses/dependencies/`，运行时只加载完整的 Core 二进制 JAR。
 
 发行设置为 `runWithSteam=0`，引擎启动仍需加载客户端回调接口。请准备 Maven 原件 `steamworks4j-1.10.0.jar` 和 `steamworks4j-1.10.0-sources.jar`。打包脚本核对原件后，仅将客户端 Java 类写入 `steamworks4j-1.10.0-java.jar`，保留 MIT 声明和原源码包，排除 Steam 原生库、服务器包及其源码包。两平台的清单验收会核对精简包的固定摘要和许可索引。
 

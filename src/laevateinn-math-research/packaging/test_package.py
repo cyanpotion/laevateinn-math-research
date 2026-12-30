@@ -1061,6 +1061,19 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(package.digest(staged), package.digest(package.steam_java(client, self.root / "again.jar")))
         self.assertEqual(original, package.digest(client))
 
+    def test_zxing_core_requires_the_reviewed_version_and_qr_writer(self):
+        manifest = self.root / "cp.txt"
+        for version, writer in (("3.5.0", True), ("3.5.1", False)):
+            source = self.root / "core" / version / f"core-{version}.jar"
+            source.parent.mkdir(parents=True)
+            with ZipFile(source, "w") as jar:
+                if writer:
+                    jar.writestr("com/google/zxing/qrcode/QRCodeWriter.class", b"synthetic")
+            manifest.write_text(str(source), encoding="utf-8")
+            for platform in ("windows", "linux"):
+                with self.subTest(version=version, platform=platform), self.assertRaisesRegex(ValueError, "ZXing QRCodeWriter"):
+                    package.dependencies(manifest, self.root / f"{platform}-{version}", platform, "1")
+
     def test_jbig2_reader_registration_implementation_and_notices_stay_together(self):
         service = "META-INF/services/javax.imageio.spi.ImageReaderSpi"
         contents = {

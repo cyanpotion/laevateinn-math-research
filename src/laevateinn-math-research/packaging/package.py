@@ -31,6 +31,8 @@ STEAM_CLIENT_SHA256 = "2da3d053f0405b6aeb68f94ab281f8eb827e7a9fc66230b7efb077be8
 STEAM_JAVA = "steamworks4j-1.10.0-java.jar"
 JBIG2 = "jbig2-imageio-3.0.3.jar"
 JBIG2_SHA256 = "c80110fda57128563d3d0656bff78da8bf35a934cf54edfa10e8b76fc6389929"
+ZXING = "core-3.5.1.jar"
+ZXING_LICENSE_SHA256 = "88077f197552f77cf89f8af63b587d4cba3f0cc8311d2731ca1b91e1c7ebcc08"
 MAIN = "com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays"
 FONT = "engine/cyan_potion/resources/www/fonts/" + prepare_font.NAME
 WORKSPACE_FONT = "engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"
@@ -407,6 +409,8 @@ def dependency_notices(stage, artifacts):
             notice = copy(source / license_file, target / license_file)
             if not notice.stat().st_size:
                 raise ValueError(f"Empty dependency notice: {license_file}")
+        if name == ZXING and digest(target / license_file) != ZXING_LICENSE_SHA256:
+            raise ValueError("Unexpected ZXing NOTICE or LICENSE.")
         files = [license_file, sources.name, "SOURCES.md", "SOURCES.tsv"]
         if name == "commonx-0.13.1.jar":
             for java, expected in COMMONX_JAVA9.items():
@@ -515,6 +519,9 @@ def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE
         stage_jar = steam_java if path.name == STEAM_CLIENT else copy
         with ZipFile(stage_jar(path, stage / relative)) as jar:
             names = jar.namelist()
+            if re.match(r"core-\d", name, re.I):
+                if name != ZXING or names.count("com/google/zxing/qrcode/QRCodeWriter.class") != 1:
+                    raise ValueError(f"Expected ZXing QRCodeWriter in {ZXING}, got {name}.")
             if name.lower().startswith("jbig2-imageio-"):
                 if name != JBIG2:
                     raise ValueError(f"Unexpected JBIG2 dependency: {name}")
@@ -544,6 +551,9 @@ def dependencies(manifest, stage, platform, version, openal_sources=OPENAL_CACHE
         raise ValueError("Incomplete engine, game or native dependencies. Use target/runtime-classpath.txt.")
     if JBIG2 not in licenses:
         raise ValueError(f"Missing {JBIG2}. Rebuild target/runtime-classpath.txt with runtime dependencies.")
+    # ZXing Core contains no standalone notice. Its binary and source digests are checked in dependency_notices.
+    if ZXING not in supplemental:
+        raise ValueError(f"Expected ZXing {ZXING}. Rebuild target/runtime-classpath.txt with runtime dependencies.")
     for artifact in ("base", "engine-mcp"):
         if f"{artifact}-{version}.jar".lower() not in seen:
             raise ValueError("Game and Cyan Potion jars must come from the same build version.")
